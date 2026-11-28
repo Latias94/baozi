@@ -557,12 +557,17 @@ impl PositionFrame {
     }
 }
 
-pub(super) fn attribute_row(domain: AttributeDomain, corner: usize, vertex: usize) -> usize {
-    match domain {
+pub(super) fn attribute_row(
+    domain: AttributeDomain,
+    corner: usize,
+    vertex: usize,
+) -> Result<usize, PostProcessError> {
+    Ok(match domain {
         AttributeDomain::Vertex => vertex,
         AttributeDomain::Corner => corner,
         AttributeDomain::Face => corner / 3,
-    }
+        _ => return Err(PostProcessError::invalid("unsupported attribute domain")),
+    })
 }
 
 pub(super) fn vector_key(vector: [f64; 3]) -> [u64; 3] {

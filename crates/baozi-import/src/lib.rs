@@ -18,8 +18,9 @@ pub mod util;
 
 #[cfg(feature = "archive")]
 pub use archive::ZipAssetIo;
+pub use baozi_core::CancellationToken;
 pub use context::ImportContext;
-pub use control::{CancellationToken, ProgressCallback, ProgressEvent};
+pub use control::{ProgressCallback, ProgressEvent};
 pub use diagnostic::{Diagnostic, Severity, SourceLocation};
 pub use error::{ImportError, ImportErrorKind, IoError};
 pub use format::{FormatImporter, FormatInfo, ImportMode, MatchConfidence, SceneSummary};

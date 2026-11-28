@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::io::Write;
 
 use baozi_core::{
-    AttributeDomain, FrontFaceWinding, Handedness, LogicalMesh, Mat4, Positions, Primitive, Scene,
-    TopologyKind,
+    AttributeDomain, FrontFaceWinding, Handedness, LogicalMesh, Mat4, NormalTransform, Positions,
+    Primitive, Scene, TopologyKind,
 };
 
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
@@ -52,13 +52,14 @@ impl FormatExporter for StlExporter {
             ..Losses::default()
         };
 
-        for placement in super::placements(scene) {
-            let mesh = &scene.meshes[placement.mesh];
+        let worlds = scene.compute_world_transforms();
+        for placement in scene.placements_with_unplaced(&worlds) {
+            let mesh = &scene[placement.mesh];
             let count = losses.inspect(mesh);
             if count == 0 {
                 continue;
             }
-            emitted_meshes[placement.mesh] = true;
+            emitted_meshes[placement.mesh.index()] = true;
             if encoding == StlEncoding::Binary {
                 binary_count = u32::try_from(count)
                     .ok()
@@ -134,26 +135,29 @@ impl Losses {
                 || primitive.smoothing_groups.is_some()
                 || !primitive.custom_attributes.is_empty()
                 || primitive.bounds.is_some();
-            if primitive.corner_count() == 0 {
-                continue;
-            }
+            let corners = primitive.corner_count();
             let count = match primitive.topology {
                 TopologyKind::Triangles
                 | TopologyKind::TriangleStrip
                 | TopologyKind::TriangleFan => primitive.face_count(),
-                TopologyKind::Polygons => {
+                TopologyKind::Polygons if corners != 0 => {
                     self.polygons = true;
-                    primitive.corner_count() - 2 * primitive.face_count()
+                    corners - 2 * primitive.face_count()
                 }
+                TopologyKind::Polygons => 0,
                 TopologyKind::Points
                 | TopologyKind::Lines
                 | TopologyKind::LineLoop
                 | TopologyKind::LineStrip => {
+                    self.topology |= corners != 0;
+                    continue;
+                }
+                _ => {
                     self.topology = true;
                     continue;
                 }
             };
-            self.precision |= matches!(primitive.positions, Positions::F64(_));
+            self.precision |= count != 0 && !matches!(primitive.positions, Positions::F32(_));
             facets += count;
         }
         facets
@@ -185,7 +189,11 @@ impl Losses {
                 "stl.triangulation",
                 "STL fan-triangulates polygon faces",
             ),
-            (self.topology, "stl.topology", "STL omits points and lines"),
+            (
+                self.topology,
+                "stl.topology",
+                "STL omits points, lines, and unsupported primitive topologies",
+            ),
             (
                 self.precision,
                 "stl.precision",
@@ -284,6 +292,7 @@ impl Solid<'_> {
                             }
                             a
                         }
+                        _ => return None,
                     };
                     self.transform.normal(normal)
                 });
@@ -313,7 +322,10 @@ fn for_each_triangle(
     match primitive.topology {
         TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
             for face in 0..primitive.face_count() {
-                visit(face, super::triangle_corners(primitive.topology, face))?;
+                let corners = primitive
+                    .triangle_corners(face)
+                    .ok_or_else(|| invalid("invalid STL triangle corners"))?;
+                visit(face, corners)?;
             }
         }
         TopologyKind::Polygons => {
@@ -337,29 +349,22 @@ fn for_each_triangle(
 
 struct FacetTransform {
     matrix: Mat4,
-    normal_columns: [[f64; 3]; 3],
+    normal_transform: NormalTransform,
     linear_is_identity: bool,
     reverse_winding: bool,
 }
 
 impl FacetTransform {
     fn new(matrix: Mat4, reverse_winding: bool) -> Result<Self, ExportError> {
-        if !matrix.is_finite() || !matrix.is_affine() {
-            return Err(invalid("STL placement is not a finite affine transform"));
-        }
-        let [a, b, c, _] = matrix.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
-        let mut normal_columns = [cross(b, c), cross(c, a), cross(a, b)];
-        let reflected = dot(a, normal_columns[0]) < 0.0;
-        // Normalization cancels the magnitude of the inverse determinant. The cofactors
-        // also map area normals through singular transforms when the direction survives.
-        if reflected {
-            normal_columns = normal_columns.map(|column| column.map(|value| -value));
-        }
+        let normal_transform = matrix
+            .normal_transform()
+            .filter(|_| matrix.is_finite() && matrix.is_affine())
+            .ok_or_else(|| invalid("STL placement is not a finite affine transform"))?;
         Ok(Self {
             matrix,
-            normal_columns,
+            normal_transform,
             linear_is_identity: matrix.columns[..3] == Mat4::IDENTITY.columns[..3],
-            reverse_winding: reverse_winding ^ reflected,
+            reverse_winding: reverse_winding ^ normal_transform.is_reflected(),
         })
     }
 
@@ -386,9 +391,14 @@ impl FacetTransform {
         if self.linear_is_identity || normal == [0.0; 3] {
             return Some(normal);
         }
-        let [x, y, z] = normal.map(f64::from);
-        let [a, b, c] = self.normal_columns;
-        unit(std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z))
+        self.normal_transform
+            .transform(normal.into())
+            .map(|direction| {
+                // Keep zero components of computed normals unsigned in ASCII output.
+                direction
+                    .to_array()
+                    .map(|value| if value == 0.0 { 0.0 } else { value })
+            })
     }
 }
 

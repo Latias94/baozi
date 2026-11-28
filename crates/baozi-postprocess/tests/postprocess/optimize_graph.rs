@@ -10,10 +10,7 @@ fn point_scene() -> Scene {
     let mut primitive = Primitive::new(TopologyKind::Points, Positions::F64(vec![point]));
     primitive.bounds = Aabb::try_from_f64_extrema(point, point);
     Scene {
-        meshes: vec![LogicalMesh {
-            primitives: vec![primitive],
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(vec![primitive])],
         ..Default::default()
     }
 }
@@ -32,10 +29,11 @@ fn trs(translation: [f32; 3], scale: [f32; 3]) -> AuthoredTransform {
 
 fn add_node(scene: &mut Scene, parent: Option<NodeId>, transform: AuthoredTransform) -> NodeId {
     let id = NodeId(scene.nodes.len() as u32);
-    scene.nodes.push(Node {
-        parent,
-        transform,
-        ..Default::default()
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.parent = parent;
+        node.transform = transform;
+        node
     });
     if let Some(parent) = parent {
         scene[parent].children.push(id);
@@ -47,13 +45,13 @@ fn add_node(scene: &mut Scene, parent: Option<NodeId>, transform: AuthoredTransf
 
 fn attach(scene: &mut Scene, node: NodeId) -> MeshInstanceId {
     let id = MeshInstanceId(scene.mesh_instances.len() as u32);
-    scene.mesh_instances.push(MeshInstance {
-        node,
-        mesh: MeshId(0),
-        instance_transforms: None,
-        skin: None,
-        morph_weights: None,
-        metadata: MetadataMap::new(),
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), node);
+        instance.instance_transforms = None;
+        instance.skin = None;
+        instance.morph_weights = None;
+        instance.metadata = MetadataMap::new();
+        instance
     });
     scene[node].mesh_instances.push(id);
     id
@@ -83,12 +81,11 @@ fn optimize(scene: &mut Scene, pass: OptimizeGraph) {
 }
 
 fn channel(target: AnimationTarget, values: AnimationValues) -> AnimationChannel {
-    AnimationChannel {
-        target,
-        interpolation: AnimationInterpolation::Step,
-        extrapolation: AnimationExtrapolation::SourceDefault,
-        timestamps: vec![0.0],
-        values,
+    {
+        let mut channel =
+            AnimationChannel::new(target, AnimationInterpolation::Step, vec![0.0], values);
+        channel.extrapolation = AnimationExtrapolation::SourceDefault;
+        channel
     }
 }
 
@@ -150,17 +147,17 @@ fn nonidentity_edges_under_animation_keep_the_order_of_matrix_products() {
         .insert("source".into(), MetadataValue::String("asset".into()));
     attach(&mut scene, mesh);
     let samples = vec![[0.0, 0.0, 0.0], [16_777_216.0, 0.0, 0.0]];
-    scene.animations.push(AnimationClip {
-        duration: 1.0,
-        channels: vec![AnimationChannel {
-            timestamps: vec![0.0, 1.0],
-            ..channel(
+    scene.animations.push(AnimationClip::new(
+        1.0,
+        vec![{
+            let mut channel = channel(
                 AnimationTarget::NodeTranslation(animated),
                 AnimationValues::Vec3(samples.clone()),
-            )
+            );
+            channel.timestamps = vec![0.0, 1.0];
+            channel
         }],
-        ..Default::default()
-    });
+    ));
     let original = scene.clone();
     optimize(&mut scene, OptimizeGraph::default());
     assert_eq!(scene.nodes.len(), 3);
@@ -209,15 +206,16 @@ fn hoists_single_placements_in_preorder_and_preserves_morph_targets() {
     let early_placement = attach(&mut scene, early);
     scene[early].mesh_instances.reverse();
     scene[morph].morph_weights = Some(vec![0.25]);
-    scene.animations.push(AnimationClip {
-        channels: vec![channel(
+    scene.animations.push({
+        let mut clip = AnimationClip::default();
+        clip.channels = vec![channel(
             AnimationTarget::MeshInstanceMorphWeights(morph),
             AnimationValues::MorphWeights {
                 target_count: 1,
                 values: vec![0.75],
             },
-        )],
-        ..Default::default()
+        )];
+        clip
     });
     let worlds = placement_worlds(&scene);
     let bounds = scene.compute_bounds().unwrap();
@@ -280,11 +278,10 @@ fn keeps_referenced_nodes_and_remaps_all_node_ids_with_their_parent_spaces() {
     let vrm_parent = add_node(&mut scene, Some(root), translate(17.0));
     let vrm_node = add_node(&mut scene, Some(vrm_parent), translate(18.0));
 
-    scene.skins.push(Skin {
-        joints: vec![joint],
-        inverse_bind_matrices: vec![translate(-3.0).to_matrix()],
-        skeleton: Some(skeleton),
-        ..Default::default()
+    scene.skins.push({
+        let mut skin = Skin::new(vec![joint], vec![translate(-3.0).to_matrix()]);
+        skin.skeleton = Some(skeleton);
+        skin
     });
     let skinned_placement = attach(&mut scene, skinned);
     scene[skinned_placement].skin = Some(SkinId(0));
@@ -295,8 +292,9 @@ fn keeps_referenced_nodes_and_remaps_all_node_ids_with_their_parent_spaces() {
     let vrm_ordinary_child = add_node(&mut scene, Some(vrm_node), translate(19.0));
     attach(&mut scene, vrm_ordinary_child);
 
-    scene.animations.push(AnimationClip {
-        channels: vec![
+    scene.animations.push({
+        let mut clip = AnimationClip::default();
+        clip.channels = vec![
             channel(
                 AnimationTarget::NodeTranslation(animated),
                 AnimationValues::Vec3(vec![[8.0, 2.0, 3.0]]),
@@ -316,8 +314,8 @@ fn keeps_referenced_nodes_and_remaps_all_node_ids_with_their_parent_spaces() {
                 },
                 AnimationValues::Vec3(vec![[0.0, 0.0, 1.0]]),
             ),
-        ],
-        ..Default::default()
+        ];
+        clip
     });
     let avatar = MetadataValue::Map(MetadataMap::from([(
         "sourceNode".into(),
@@ -386,8 +384,8 @@ fn keeps_referenced_nodes_and_remaps_all_node_ids_with_their_parent_spaces() {
         MetadataValue::Uint(u64::from(shift(vrm_node).0))
     );
     assert_eq!(
-        scene.compute_world_transforms(),
-        original.compute_world_transforms()[1..]
+        scene.compute_world_transforms().as_slice(),
+        &original.compute_world_transforms()[1..]
     );
     assert_eq!(scene.compute_bounds(), Some(bounds));
 }
@@ -516,12 +514,13 @@ fn opaque_pointer_skips_compaction_and_reports_a_diagnostic() {
     add_node(&mut scene, None, translate(37.0));
     let attached = add_node(&mut scene, None, translate(2.0));
     attach(&mut scene, attached);
-    scene.animations.push(AnimationClip {
-        channels: vec![channel(
+    scene.animations.push({
+        let mut clip = AnimationClip::default();
+        clip.channels = vec![channel(
             AnimationTarget::Pointer("/nodes/1/translation".into()),
             AnimationValues::Vec3(vec![[3.0, 0.0, 0.0]]),
-        )],
-        ..Default::default()
+        )];
+        clip
     });
     let original = scene.clone();
 

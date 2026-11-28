@@ -115,12 +115,10 @@ pub(crate) fn read_scene(
         if name_bytes != 0 {
             context.charge_embedded_bytes(name_bytes)?;
         }
-        let mut node = Node {
-            name: object.name.clone(),
-            parent,
-            transform,
-            ..Default::default()
-        };
+        let mut node = Node::new();
+        node.name = object.name.clone();
+        node.parent = parent;
+        node.transform = transform;
         node.metadata
             .insert("3mf:type".into(), MetadataValue::String(object.kind.into()));
         if let Some(number) = &object.part_number {
@@ -161,14 +159,7 @@ pub(crate) fn read_scene(
                 )?;
                 push(
                     &mut scene.mesh_instances,
-                    MeshInstance {
-                        node: node_id,
-                        mesh,
-                        instance_transforms: None,
-                        skin: None,
-                        morph_weights: None,
-                        metadata: Default::default(),
-                    },
+                    MeshInstance::new(mesh, node_id),
                     "scene mesh instances",
                 )?;
             }

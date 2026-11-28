@@ -9,8 +9,8 @@ use std::{
 
 use baozi_core::{
     AttributeDomain, ColorChannel, ColorInterpretation, CustomAttributeData, FrontFaceWinding,
-    Mat4, MetadataValue, Primitive, Scene, TexcoordChannel, TexcoordValues, TopologyKind,
-    TypedAttribute, UvOrigin,
+    Mat4, MetadataValue, NormalTransform, Positions, Primitive, Scene, TexcoordChannel,
+    TexcoordValues, TopologyKind, TypedAttribute, UvOrigin, Vec3,
 };
 
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
@@ -67,11 +67,24 @@ impl FormatExporter for ObjExporter {
         let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut totals = Indices::default();
         let mut has_smoothing_state = false;
-        for placement in super::placements(scene) {
-            let mesh = &scene.meshes[placement.mesh];
+        let worlds = scene.compute_world_transforms();
+        for placement in scene.placements_with_unplaced(&worlds) {
+            let mesh = &scene[placement.mesh];
             let frame = Frame::new(placement.transform, clockwise)?;
             let mut geometry = Vec::new();
             for primitive in &mesh.primitives {
+                use TopologyKind::*;
+                let surface = match primitive.topology {
+                    Triangles | TriangleStrip | TriangleFan | Polygons => true,
+                    Points | Lines | LineStrip | LineLoop => false,
+                    _ => {
+                        ctx.warn_loss(
+                            "obj.topology",
+                            "OBJ omits unsupported primitive topologies",
+                        )?;
+                        continue;
+                    }
+                };
                 if primitive.face_count() == 0 {
                     ctx.warn_loss(
                         "obj.empty_geometry",
@@ -79,20 +92,20 @@ impl FormatExporter for ObjExporter {
                     )?;
                     continue;
                 }
-                if matches!(
-                    primitive.topology,
-                    TopologyKind::Triangles
-                        | TopologyKind::TriangleStrip
-                        | TopologyKind::TriangleFan
-                        | TopologyKind::Polygons
-                ) {
+                if surface {
                     if primitive.smoothing_groups.is_some() {
                         has_smoothing_state = true;
                     } else if has_smoothing_state && primitive.normals.is_none() {
                         ctx.warn_loss("obj.smoothing_default", "OBJ needs an explicit smoothing state here; these faces will be marked hard")?;
                     }
                 }
-                geometry.push(Geometry::prepare(primitive, &frame, &mut totals, ctx)?);
+                geometry.push(Geometry::prepare(
+                    primitive,
+                    surface,
+                    &frame,
+                    &mut totals,
+                    ctx,
+                )?);
             }
             if geometry.is_empty() {
                 ctx.warn_loss("obj.empty_geometry", "OBJ omits objects with no elements")?;
@@ -161,7 +174,7 @@ impl FormatExporter for ObjExporter {
                 let material = library.as_ref().and_then(|library| {
                     geometry
                         .primitive
-                        .material
+                        .material_for_variant(None)
                         .map(|id| library.names[id.index()].as_str())
                 });
                 geometry.write_rows(&frame, flip_v, output.writer)?;
@@ -209,35 +222,24 @@ fn statement_name<'a>(
 
 struct Frame {
     world: Mat4,
-    normal_columns: [[f64; 3]; 3],
+    normal_transform: NormalTransform,
     preserve_normals: bool,
-    invertible: bool,
     reverse_winding: bool,
 }
 
 impl Frame {
     fn new(world: Mat4, clockwise: bool) -> Result<Self, ExportError> {
-        if !world.is_finite() || !world.is_affine() {
-            return Err(ExportErrorKind::InvalidData(
-                "non-finite or non-affine OBJ placement".into(),
-            )
-            .into());
-        }
-        let [a, b, c, _] = world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
-        let cross = |[x, y, z]: [f64; 3], [u, v, w]: [f64; 3]| {
-            [y * w - z * v, z * u - x * w, x * v - y * u]
-        };
-        let cofactors = [cross(b, c), cross(c, a), cross(a, b)];
-        let determinant: f64 = a.into_iter().zip(cofactors[0]).map(|(a, b)| a * b).sum();
-        // Unit normal directions only need the sign of the inverse determinant.
-        let normal_columns =
-            cofactors.map(|column| column.map(|value| value * determinant.signum()));
+        let normal_transform = world
+            .normal_transform()
+            .filter(|_| world.is_finite() && world.is_affine())
+            .ok_or_else(|| {
+                ExportErrorKind::InvalidData("non-finite or non-affine OBJ placement".into())
+            })?;
         Ok(Self {
             world,
-            normal_columns,
+            normal_transform,
             preserve_normals: world.columns[..3] == Mat4::IDENTITY.columns[..3],
-            invertible: determinant != 0.0,
-            reverse_winding: (determinant < 0.0) ^ clockwise,
+            reverse_winding: normal_transform.is_reflected() ^ clockwise,
         })
     }
 
@@ -253,19 +255,9 @@ impl Frame {
         if self.preserve_normals {
             return normal;
         }
-        let [x, y, z] = normal.map(f64::from);
-        let [a, b, c] = self.normal_columns;
-        let direction: [f64; 3] = std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z);
-        let length = direction
-            .iter()
-            .map(|value| value * value)
-            .sum::<f64>()
-            .sqrt();
-        if length > 0.0 {
-            direction.map(|value| (value / length) as f32)
-        } else {
-            [0.0; 3]
-        }
+        self.normal_transform
+            .transform(normal.into())
+            .map_or([0.0; 3], Vec3::to_array)
     }
 }
 
@@ -288,17 +280,17 @@ struct Geometry<'a> {
 impl<'a> Geometry<'a> {
     fn prepare(
         primitive: &'a Primitive,
+        surface: bool,
         frame: &Frame,
         totals: &mut Indices,
         ctx: &mut ExportContext<'_>,
     ) -> Result<Self, ExportError> {
-        let surface = matches!(
-            primitive.topology,
-            TopologyKind::Triangles
-                | TopologyKind::TriangleStrip
-                | TopologyKind::TriangleFan
-                | TopologyKind::Polygons
-        );
+        if !matches!(primitive.positions, Positions::F32(_) | Positions::F64(_)) {
+            ctx.warn_loss(
+                "obj.position_encoding",
+                "OBJ writes unsupported position encodings as double-precision XYZ coordinates",
+            )?;
+        }
         let points = primitive.topology == TopologyKind::Points;
         if !surface && primitive.smoothing_groups.is_some() {
             ctx.warn_loss(
@@ -320,10 +312,17 @@ impl<'a> Geometry<'a> {
                 )?;
                 None
             }
-            Some(_) if !frame.invertible => {
+            Some(_) if frame.normal_transform.is_singular() => {
                 ctx.warn_loss(
                     "obj.normals",
                     "OBJ cannot bake normals through a singular placement",
+                )?;
+                None
+            }
+            Some(normals) if !obj_attribute_domain(normals.domain) => {
+                ctx.warn_loss(
+                    "obj.normals",
+                    "OBJ omits normals in unsupported attribute domains",
                 )?;
                 None
             }
@@ -344,7 +343,20 @@ impl<'a> Geometry<'a> {
                     "OBJ can only store the first texture coordinate channel",
                 )?;
             }
-            let texcoord = primitive.texcoords.first();
+            let mut texcoord = primitive.texcoord(0);
+            if texcoord.is_some_and(|channel| {
+                !obj_attribute_domain(channel.domain)
+                    || !matches!(
+                        channel.values,
+                        TexcoordValues::Vec2(_) | TexcoordValues::Vec3(_)
+                    )
+            }) {
+                ctx.warn_loss(
+                    "obj.texcoords",
+                    "OBJ omits unsupported texture coordinate layouts",
+                )?;
+                texcoord = None;
+            }
             if texcoord.is_some_and(|channel| channel.name.is_some()) {
                 ctx.warn_loss(
                     "obj.texcoord_name",
@@ -473,6 +485,7 @@ impl<'a> Geometry<'a> {
                         writeln!(writer, "vt {u} {} {w}", v(y))?;
                     }
                 }
+                _ => unreachable!("checked OBJ texture coordinate layout"),
             }
         }
         if let Some(normals) = self.normals {
@@ -484,7 +497,7 @@ impl<'a> Geometry<'a> {
         Ok(())
     }
 
-    fn write_elements(&self, out: &mut Output<'_>, reverse: bool) -> io::Result<()> {
+    fn write_elements(&self, out: &mut Output<'_>, reverse: bool) -> Result<(), ExportError> {
         use TopologyKind::*;
 
         let primitive = self.primitive;
@@ -495,13 +508,14 @@ impl<'a> Geometry<'a> {
                 .is_none_or(|uv| uv.domain != AttributeDomain::Face)
         {
             let closing = (topology == LineLoop).then_some(0);
-            return self.write_element(
+            self.write_element(
                 out.writer,
                 "l",
                 0,
                 (0..primitive.corner_count()).chain(closing),
                 false,
-            );
+            )?;
+            return Ok(());
         }
         let mut polygon_start = 0;
         for face in 0..primitive.face_count() {
@@ -524,13 +538,12 @@ impl<'a> Geometry<'a> {
                     let next = (face + 1) % primitive.corner_count();
                     self.write_element(out.writer, "l", face, [face, next].into_iter(), false)?;
                 }
-                Triangles | TriangleStrip | TriangleFan => self.write_element(
-                    out.writer,
-                    "f",
-                    face,
-                    super::triangle_corners(topology, face).into_iter(),
-                    reverse,
-                )?,
+                Triangles | TriangleStrip | TriangleFan => {
+                    let corners = primitive.triangle_corners(face).ok_or_else(|| {
+                        ExportErrorKind::InvalidData("invalid OBJ triangle corners".into())
+                    })?;
+                    self.write_element(out.writer, "f", face, corners.into_iter(), reverse)?;
+                }
                 Polygons => {
                     let end = polygon_start
                         + primitive
@@ -540,6 +553,7 @@ impl<'a> Geometry<'a> {
                     self.write_element(out.writer, "f", face, polygon_start..end, reverse)?;
                     polygon_start = end;
                 }
+                _ => unreachable!("checked OBJ topology"),
             }
         }
         Ok(())
@@ -577,6 +591,7 @@ impl<'a> Geometry<'a> {
             AttributeDomain::Vertex => vertex,
             AttributeDomain::Corner => corner,
             AttributeDomain::Face => face,
+            _ => unreachable!("checked OBJ attribute domain"),
         };
         write!(writer, " {}", self.starts.vertex + vertex + 1)?;
         if let Some(uv) = self.texcoord {
@@ -598,6 +613,13 @@ impl<'a> Geometry<'a> {
         }
         Ok(())
     }
+}
+
+fn obj_attribute_domain(domain: AttributeDomain) -> bool {
+    matches!(
+        domain,
+        AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
+    )
 }
 
 struct Output<'a> {

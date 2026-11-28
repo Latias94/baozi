@@ -294,16 +294,18 @@ fn render(quantized: bool, skinned: bool, sample: &Witness) -> Result<RenderedFr
     };
     let camera = common::camera(&mut scene, [0.0, 0.0, -2.0], axes, 1.0);
     let light = NodeId(scene.nodes.len().try_into()?);
-    scene.nodes.push(Node {
-        lights: vec![LightId(0)],
-        ..Default::default()
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.lights = vec![LightId(0)];
+        node
     });
     scene.roots.push(light);
-    scene.lights.push(Light {
-        local_axes: axes,
-        color: [1.0; 3],
-        intensity: 1.0,
-        ..Default::default()
+    scene.lights.push({
+        let mut light = Light::default();
+        light.local_axes = axes;
+        light.color = [1.0; 3];
+        light.intensity = 1.0;
+        light
     });
     let frame = common::renderer().render(
         &scene,

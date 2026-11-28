@@ -532,37 +532,27 @@ impl Map {
     }
 
     fn binding(&self, role: TextureRole, texture: TextureId) -> TextureBinding {
-        let (color_interpretation, swizzle) = match role {
-            TextureRole::BaseColor | TextureRole::Diffuse => (
-                ColorInterpretation::SrgbColor,
-                self.channel.map_or(Swizzle::RGBA, |channel| {
-                    Swizzle::Four([channel, channel, channel, TextureChannel::Alpha])
-                }),
-            ),
+        let mut binding = TextureBinding::new(role, texture);
+        let swizzle = match role {
+            TextureRole::BaseColor | TextureRole::Diffuse => self
+                .channel
+                .map(|channel| Swizzle::Four([channel, channel, channel, TextureChannel::Alpha])),
             TextureRole::Ambient
             | TextureRole::Specular
             | TextureRole::Emissive
-            | TextureRole::SheenColor => (
-                ColorInterpretation::SrgbColor,
-                self.channel
-                    .map_or(Swizzle::RGB, |channel| Swizzle::Three([channel; 3])),
-            ),
-            TextureRole::Normal => (ColorInterpretation::Data, Swizzle::RGB),
-            _ => (
-                ColorInterpretation::Data,
-                Swizzle::One([self.channel.unwrap_or(TextureChannel::Red)]),
-            ),
+            | TextureRole::SheenColor => self.channel.map(|channel| Swizzle::Three([channel; 3])),
+            TextureRole::Normal => None,
+            _ => {
+                binding.color_interpretation = ColorInterpretation::Data;
+                Some(Swizzle::One([self.channel.unwrap_or(TextureChannel::Red)]))
+            }
         };
-        TextureBinding {
-            texture,
-            role,
-            blend_op: Default::default(),
-            transform: self.transform,
-            uv_set: 0,
-            swizzle,
-            color_interpretation,
-            strength: self.strength,
+        if let Some(swizzle) = swizzle {
+            binding.swizzle = swizzle;
         }
+        binding.transform = self.transform;
+        binding.strength = self.strength;
+        binding
     }
 }
 
@@ -588,7 +578,7 @@ impl TextureCache {
         if let Some(&texture) = self.textures.get(&key) {
             return Ok(Some(texture));
         }
-        let texture = TextureId(arena_index(scene.textures.len(), "MTL textures")?);
+        let texture_id = TextureId(arena_index(scene.textures.len(), "MTL textures")?);
         try_reserve(&mut scene.textures, 1, "MTL textures")?;
         reserve_map(&mut self.textures, "MTL texture handles")?;
         let sampler_slot = &mut self.samplers[usize::from(map.clamp)];
@@ -602,22 +592,18 @@ impl TextureCache {
             } else {
                 TextureAddressMode::Repeat
             };
-            scene.samplers.push(Sampler {
-                address_u: address,
-                address_v: address,
-                ..Sampler::default()
-            });
+            let mut sampler = Sampler::default();
+            sampler.address_u = address;
+            sampler.address_v = address;
+            scene.samplers.push(sampler);
             *sampler_slot = Some(id);
             id
         };
-        scene.textures.push(Texture {
-            image,
-            sampler: Some(sampler),
-            name: None,
-            metadata: Default::default(),
-        });
-        self.textures.insert(key, texture);
-        Ok(Some(texture))
+        let mut texture = Texture::new(image);
+        texture.sampler = Some(sampler);
+        scene.textures.push(texture);
+        self.textures.insert(key, texture_id);
+        Ok(Some(texture_id))
     }
 }
 
@@ -671,16 +657,14 @@ fn read_image(
             media_type,
         }
     };
-    let image = ImageId(arena_index(images.len(), "MTL images")?);
+    let image_id = ImageId(arena_index(images.len(), "MTL images")?);
     try_reserve(images, 1, "MTL images")?;
     reserve_map(handles, "MTL image handles")?;
-    images.push(Image {
-        name: Some(path.as_str().to_owned()),
-        data,
-        metadata: Default::default(),
-    });
-    handles.insert(path, image);
-    Ok(Some(image))
+    let mut image = Image::new(data);
+    image.name = Some(path.as_str().to_owned());
+    images.push(image);
+    handles.insert(path, image_id);
+    Ok(Some(image_id))
 }
 
 fn image_media_type(path: &AssetPath) -> Option<String> {

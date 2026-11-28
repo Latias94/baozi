@@ -21,28 +21,32 @@ fn world_transforms_follow_branches_from_multiple_roots_in_arena_order() {
     let scene = Scene {
         roots: vec![NodeId(3), NodeId(2)],
         nodes: vec![
-            Node {
-                parent: Some(NodeId(3)),
-                transform: translation([1.0, 2.0, 3.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(3));
+                node.transform = translation([1.0, 2.0, 3.0]);
+                node
             },
-            Node {
-                parent: Some(NodeId(3)),
-                transform: translation([-1.0, 1.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(3));
+                node.transform = translation([-1.0, 1.0, 0.0]);
+                node
             },
-            Node {
-                transform: translation([0.0, 0.0, 7.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.transform = translation([0.0, 0.0, 7.0]);
+                node
             },
-            Node {
-                children: vec![NodeId(0), NodeId(1)],
-                transform: AuthoredTransform::Trs {
+            {
+                let mut node = Node::new();
+                node.children = vec![NodeId(0), NodeId(1)];
+                node.transform = AuthoredTransform::Trs {
                     translation: [10.0, 0.0, 0.0].into(),
                     rotation: Quat::IDENTITY,
                     scale: [2.0, 3.0, 4.0].into(),
-                },
-                ..Default::default()
+                };
+                node
             },
         ],
         ..Default::default()
@@ -65,29 +69,34 @@ fn world_transforms_use_the_traversed_path_when_parent_links_are_stale() {
     let scene = Scene {
         roots: vec![NodeId(0), NodeId(1), NodeId(0), NodeId(u32::MAX)],
         nodes: vec![
-            Node {
-                children: vec![NodeId(2), NodeId(u32::MAX)],
-                transform: translation([10.0, 0.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.children = vec![NodeId(2), NodeId(u32::MAX)];
+                node.transform = translation([10.0, 0.0, 0.0]);
+                node
             },
-            Node {
-                parent: Some(NodeId(0)),
-                children: vec![NodeId(3)],
-                transform: translation([100.0, 0.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(0));
+                node.children = vec![NodeId(3)];
+                node.transform = translation([100.0, 0.0, 0.0]);
+                node
             },
-            Node {
-                transform: translation([1.0, 0.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.transform = translation([1.0, 0.0, 0.0]);
+                node
             },
-            Node {
-                parent: Some(NodeId(0)),
-                transform: translation([2.0, 0.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(0));
+                node.transform = translation([2.0, 0.0, 0.0]);
+                node
             },
-            Node {
-                transform: translation([9.0, 0.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.transform = translation([9.0, 0.0, 0.0]);
+                node
             },
         ],
         ..Default::default()
@@ -110,17 +119,19 @@ fn world_transforms_visit_each_node_once_in_a_reachable_cycle() {
     let scene = Scene {
         roots: vec![NodeId(0)],
         nodes: vec![
-            Node {
-                parent: Some(NodeId(1)),
-                children: vec![NodeId(1)],
-                transform: translation([3.0, 0.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(1));
+                node.children = vec![NodeId(1)];
+                node.transform = translation([3.0, 0.0, 0.0]);
+                node
             },
-            Node {
-                parent: Some(NodeId(0)),
-                children: vec![NodeId(0)],
-                transform: translation([0.0, 4.0, 0.0]),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(0));
+                node.children = vec![NodeId(0)];
+                node.transform = translation([0.0, 4.0, 0.0]);
+                node
             },
         ],
         ..Default::default()
@@ -135,53 +146,53 @@ fn populated_scene() -> Scene {
         space: SceneSpace::UNREAL,
         roots: vec![NodeId(0)],
         nodes: vec![
-            Node {
-                children: vec![NodeId(1)],
-                transform: translation([10.0, 0.0, 0.0]),
-                mesh_instances: vec![MeshInstanceId(0)],
-                cameras: vec![CameraId(0)],
-                lights: vec![LightId(0)],
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.children = vec![NodeId(1)];
+                node.transform = translation([10.0, 0.0, 0.0]);
+                node.mesh_instances = vec![MeshInstanceId(0)];
+                node.cameras = vec![CameraId(0)];
+                node.lights = vec![LightId(0)];
+                node
             },
-            Node {
-                parent: Some(NodeId(0)),
-                transform: AuthoredTransform::Matrix(Mat4::IDENTITY),
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(0));
+                node.transform = AuthoredTransform::Matrix(Mat4::IDENTITY);
+                node
             },
         ],
-        meshes: vec![LogicalMesh {
-            primitives: vec![Primitive {
-                material: Some(MaterialId(0)),
-                influences: Some(InfluenceRows {
-                    offsets: vec![0, 1],
-                    joints: vec![0],
-                    weights: vec![1.0],
-                }),
-                ..Primitive::new(
-                    TopologyKind::Points,
-                    vec![[16_777_216.25_f64, 2.0, 3.0]].into(),
-                )
-            }],
-            ..Default::default()
-        }],
-        mesh_instances: vec![MeshInstance {
-            node: NodeId(0),
-            mesh: MeshId(0),
-            instance_transforms: None,
-            skin: Some(SkinId(0)),
-            morph_weights: None,
-            metadata: MetadataMap::new(),
+        meshes: vec![LogicalMesh::new(vec![{
+            let mut primitive = Primitive::new(
+                TopologyKind::Points,
+                vec![[16_777_216.25_f64, 2.0, 3.0]].into(),
+            );
+            primitive.material = Some(MaterialId(0));
+            primitive.influences = Some(InfluenceRows {
+                offsets: vec![0, 1],
+                joints: vec![0],
+                weights: vec![1.0],
+            });
+            primitive
+        }])],
+        mesh_instances: vec![{
+            let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+            instance.instance_transforms = None;
+            instance.skin = Some(SkinId(0));
+            instance.morph_weights = None;
+            instance.metadata = MetadataMap::new();
+            instance
         }],
         materials: vec![Material {
-            bindings: vec![TextureBinding {
-                texture: TextureId(0),
-                role: TextureRole::BaseColor,
-                blend_op: TextureBlendOp::Multiply,
-                transform: TextureTransform::default(),
-                uv_set: 0,
-                swizzle: TextureChannelSwizzle::RGBA,
-                color_interpretation: ColorInterpretation::SrgbColor,
-                strength: 1.0,
+            bindings: vec![{
+                let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+                binding.blend_op = TextureBlendOp::Multiply;
+                binding.transform = TextureTransform::default();
+                binding.uv_set = 0;
+                binding.swizzle = TextureChannelSwizzle::RGBA;
+                binding.color_interpretation = ColorInterpretation::SrgbColor;
+                binding.strength = 1.0;
+                binding
             }],
             ..Default::default()
         }],
@@ -204,44 +215,49 @@ fn populated_scene() -> Scene {
             },
         ]
         .into_iter()
-        .map(|data| Image {
-            name: None,
-            data,
-            metadata: MetadataMap::new(),
+        .map(|data| {
+            let mut image = Image::new(data);
+            image.name = None;
+            image.metadata = MetadataMap::new();
+            image
         })
         .collect(),
-        samplers: vec![Sampler {
-            address_u: TextureAddressMode::ClampToEdge,
-            ..Default::default()
+        samplers: vec![{
+            let mut sampler = Sampler::default();
+            sampler.address_u = TextureAddressMode::ClampToEdge;
+            sampler
         }],
-        textures: vec![Texture {
-            image: ImageId(0),
-            sampler: Some(SamplerId(0)),
-            name: Some("Base texture".into()),
-            metadata: MetadataMap::new(),
+        textures: vec![{
+            let mut new_texture = Texture::new(ImageId(0));
+            new_texture.sampler = Some(SamplerId(0));
+            new_texture.name = Some("Base texture".into());
+            new_texture.metadata = MetadataMap::new();
+            new_texture
         }],
-        skins: vec![Skin {
-            joints: vec![NodeId(1)],
-            inverse_bind_matrices: vec![Mat4::IDENTITY],
-            skeleton: Some(NodeId(0)),
-            ..Default::default()
+        skins: vec![{
+            let mut skin = Skin::new(vec![NodeId(1)], vec![Mat4::IDENTITY]);
+            skin.skeleton = Some(NodeId(0));
+            skin
         }],
         cameras: vec![Camera::default()],
-        lights: vec![Light {
-            color: [0.25, 0.5, 1.0],
-            ..Default::default()
+        lights: vec![{
+            let mut light = Light::default();
+            light.color = [0.25, 0.5, 1.0];
+            light
         }],
-        animations: vec![AnimationClip {
-            duration: 1.25,
-            channels: vec![AnimationChannel {
-                target: AnimationTarget::NodeTranslation(NodeId(0)),
-                interpolation: AnimationInterpolation::Linear,
-                extrapolation: AnimationExtrapolation::Clamp,
-                timestamps: vec![0.0, 1.25],
-                values: AnimationValues::Vec3(vec![[10.0, 0.0, 0.0], [0.0, 0.0, 5.0]]),
+        animations: vec![AnimationClip::new(
+            1.25,
+            vec![{
+                let mut channel = AnimationChannel::new(
+                    AnimationTarget::NodeTranslation(NodeId(0)),
+                    AnimationInterpolation::Linear,
+                    vec![0.0, 1.25],
+                    AnimationValues::Vec3(vec![[10.0, 0.0, 0.0], [0.0, 0.0, 5.0]]),
+                );
+                channel.extrapolation = AnimationExtrapolation::Clamp;
+                channel
             }],
-            ..Default::default()
-        }],
+        )],
         metadata: MetadataMap::from([(
             "vendor: extension".into(),
             MetadataValue::Array(vec![
@@ -314,15 +330,18 @@ fn populated_scene_round_trips_with_all_image_representations_and_nested_metadat
         translation([1.0, 2.0, 3.0]),
         AuthoredTransform::Matrix(Mat4::IDENTITY),
     ]);
-    scene.material_variants.push(MaterialVariant {
-        name: Some("Highlight".into()),
-        metadata: MetadataMap::from([("authored".into(), MetadataValue::Bool(true))]),
+    scene.material_variants.push({
+        let mut variant = MaterialVariant::default();
+        variant.name = Some("Highlight".into());
+        variant.metadata = MetadataMap::from([("authored".into(), MetadataValue::Bool(true))]);
+        variant
     });
     scene.meshes[0].primitives[0].material_variants = vec![(MaterialVariantId(0), MaterialId(0))];
     scene.materials[0].shading_model = ShadingModel::Toon;
-    scene.materials[0].toon = Some(ToonFactors {
-        outline_width: 0.25,
-        ..ToonFactors::default()
+    scene.materials[0].toon = Some({
+        let mut toon = ToonFactors::default();
+        toon.outline_width = 0.25;
+        toon
     });
     let validated = Validated::try_from(scene.clone()).unwrap();
     let json = serde_json::to_string(&validated).unwrap();
@@ -362,33 +381,32 @@ fn instance_placements_compose_with_the_node_world_transform() {
     let mut scene = Scene {
         roots: vec![NodeId(0)],
         nodes: vec![
-            Node {
-                children: vec![NodeId(1)],
-                transform: AuthoredTransform::Trs {
+            {
+                let mut node = Node::new();
+                node.children = vec![NodeId(1)];
+                node.transform = AuthoredTransform::Trs {
                     translation: [10.0, -8.0, 1.0].into(),
                     rotation: Quat::IDENTITY,
                     scale: [2.0, 3.0, 1.0].into(),
-                },
-                ..Default::default()
+                };
+                node
             },
-            Node {
-                parent: Some(NodeId(0)),
-                transform: translation([3.0, 2.0, -1.0]),
-                mesh_instances: vec![MeshInstanceId(0)],
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.parent = Some(NodeId(0));
+                node.transform = translation([3.0, 2.0, -1.0]);
+                node.mesh_instances = vec![MeshInstanceId(0)];
+                node
             },
         ],
-        meshes: vec![LogicalMesh {
-            primitives: vec![super::triangle()],
-            ..Default::default()
-        }],
-        mesh_instances: vec![MeshInstance {
-            node: NodeId(1),
-            mesh: MeshId(0),
-            instance_transforms: None,
-            skin: None,
-            morph_weights: None,
-            metadata: MetadataMap::new(),
+        meshes: vec![LogicalMesh::new(vec![super::triangle()])],
+        mesh_instances: vec![{
+            let mut instance = MeshInstance::new(MeshId(0), NodeId(1));
+            instance.instance_transforms = None;
+            instance.skin = None;
+            instance.morph_weights = None;
+            instance.metadata = MetadataMap::new();
+            instance
         }],
         ..Default::default()
     };

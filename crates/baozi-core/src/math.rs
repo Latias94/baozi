@@ -349,6 +349,13 @@ impl Mat4 {
         self.columns
     }
 
+    /// Swaps rows and columns, keeping the result in column-major storage.
+    pub fn transpose(self) -> Self {
+        Self::from_cols_array_2d(std::array::from_fn(|column| {
+            std::array::from_fn(|row| self.columns[row][column])
+        }))
+    }
+
     /// Composes `T * R * S`, using the normalized rotation of the quaternion.
     /// A zero or non-finite quaternion produces a non-finite matrix.
     pub fn from_trs(translation: Vec3, rotation: Quat, scale: Vec3) -> Self {
@@ -360,12 +367,6 @@ impl Mat4 {
         let twice_inv_norm = 2.0 / norm_squared;
 
         // Retain the low parts of the square sums when the diagonal terms cancel.
-        let two_sum = |a: f64, b: f64| {
-            let sum = a + b;
-            let virtual_b = sum - a;
-            let residual = (a - (sum - virtual_b)) + (b - virtual_b);
-            (sum, residual)
-        };
         let diagonal = |axis_squared, other_a, other_b| {
             let (positive, positive_low) = two_sum(axis_squared, ww);
             let (negative, negative_low) = two_sum(other_a, other_b);
@@ -435,6 +436,57 @@ impl Mat4 {
         std::array::from_fn(|row| {
             f64::from(cx[row]) * x + f64::from(cy[row]) * y + f64::from(cz[row]) * z
         })
+    }
+
+    /// Computes the determinant of the upper-left 3×3 linear block in `f64`.
+    /// A negative determinant indicates a reflection of orientation.
+    pub fn determinant3x3_f64(self) -> f64 {
+        let columns = self.linear_columns_f64();
+        determinant_from_cofactor(columns, cross3_f64(columns[1], columns[2]))
+    }
+
+    /// Returns the cofactor matrix of the upper-left 3×3 linear block in `f64`.
+    /// The outer array indexes columns, as in [`Self::columns`].
+    ///
+    /// For an invertible block `A`, this is `det(A) * A⁻ᵀ`. The cofactors are also
+    /// defined for singular blocks and map oriented area vectors.
+    pub fn normal_cofactor_f64(self) -> [[f64; 3]; 3] {
+        cofactor3_f64(self.linear_columns_f64())
+    }
+
+    /// Prepares reusable coefficients for transforming multiple normals.
+    /// Returns `None` if the upper-left 3×3 linear block contains a non-finite value.
+    pub fn normal_transform(self) -> Option<NormalTransform> {
+        let columns = self.linear_columns_f64();
+        if !columns.into_iter().flatten().all(f64::is_finite) {
+            return None;
+        }
+        let cofactors = cofactor3_f64(columns);
+        let determinant = determinant_from_cofactor(columns, cofactors[0]);
+        Some(NormalTransform {
+            cofactors,
+            determinant,
+        })
+    }
+
+    /// Transforms a normal direction by the linear block and returns a unit vector.
+    ///
+    /// Invertible blocks use the inverse-transpose direction, including its sign under
+    /// reflection. A rank-two block uses the cofactor direction when it survives.
+    /// Returns `None` for a zero or non-finite input normal, a non-finite linear block,
+    /// or a normal whose transformed direction vanishes. Translation is ignored.
+    pub fn transform_normal_f64(self, normal: [f64; 3]) -> Option<[f64; 3]> {
+        self.normal_transform()?.transform_f64(normal)
+    }
+
+    /// Transforms a normal as in [`Self::transform_normal_f64`] and narrows the unit direction.
+    pub fn transform_normal(self, normal: Vec3) -> Option<Vec3> {
+        self.normal_transform()?.transform(normal)
+    }
+
+    fn linear_columns_f64(self) -> [[f64; 3]; 3] {
+        let [x, y, z, _] = self.columns;
+        [x, y, z].map(|[x, y, z, _]| [x, y, z].map(f64::from))
     }
 
     /// Multiplies two matrices. The right-hand transform acts first.
@@ -563,42 +615,150 @@ impl From<Mat4> for [f32; 16] {
     }
 }
 
-/// Linear RGBA color.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Color {
-    pub r: f32,
-    pub g: f32,
-    pub b: f32,
-    pub a: f32,
+/// Reusable normal transformation derived from a matrix's linear block.
+#[derive(Debug, Clone, Copy)]
+pub struct NormalTransform {
+    cofactors: [[f64; 3]; 3],
+    determinant: f64,
 }
 
-impl Color {
-    pub const WHITE: Self = Self::linear_rgba(1.0, 1.0, 1.0, 1.0);
+impl NormalTransform {
+    /// Reports whether the linear block has no inverse.
+    pub fn is_singular(&self) -> bool {
+        self.determinant == 0.0
+    }
 
-    pub const fn linear_rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self { r, g, b, a }
+    /// Reports whether the linear block reverses orientation.
+    pub fn is_reflected(&self) -> bool {
+        self.determinant < 0.0
+    }
+
+    /// Transforms a direction as in [`Mat4::transform_normal_f64`].
+    pub fn transform_f64(&self, normal: [f64; 3]) -> Option<[f64; 3]> {
+        if !normal.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let [a, b, c] = self.cofactors;
+        let apply = |[x, y, z]: [f64; 3]| {
+            std::array::from_fn(|row| {
+                let (sum, residual) = two_sum(a[row] * x, b[row] * y);
+                (sum + c[row] * z) + residual
+            })
+        };
+        let mut direction = apply(normal);
+        let mut scale = max_abs3(direction);
+        if scale < f64::MIN_POSITIVE || !direction.into_iter().all(f64::is_finite) {
+            // Rescale extreme inputs using only the lanes that can affect the result.
+            let contributing = std::array::from_fn(|axis| {
+                if self.cofactors[axis] == [0.0; 3] {
+                    0.0
+                } else {
+                    normal[axis]
+                }
+            });
+            let input_scale = max_abs3(contributing);
+            if input_scale == 0.0 {
+                return None;
+            }
+            // A binary scale preserves cancellation between representable terms.
+            let exponent = input_scale.to_bits() & f64::INFINITY.to_bits();
+            let power_of_two = f64::from_bits(exponent).max(f64::MIN_POSITIVE);
+            let scaled = apply(contributing.map(|value| value / power_of_two));
+            if scaled != [0.0; 3] {
+                direction = scaled;
+                scale = max_abs3(direction);
+            }
+        }
+        if scale == 0.0 {
+            return None;
+        }
+
+        let direction = direction.map(|value| value / scale);
+        let length = dot3_f64(direction, direction).sqrt();
+        if !length.is_finite() {
+            return None;
+        }
+        let divisor = if self.is_reflected() { -length } else { length };
+        Some(direction.map(|value| value / divisor))
+    }
+
+    /// Transforms a direction and narrows the normalized result to `f32`.
+    pub fn transform(&self, normal: Vec3) -> Option<Vec3> {
+        self.transform_f64(normal.to_array().map(f64::from))
+            .map(|direction| Vec3::from_array(direction.map(|value| value as f32)))
     }
 }
 
-impl Default for Color {
-    fn default() -> Self {
-        Self::WHITE
+fn cross3_f64([x, y, z]: [f64; 3], [u, v, w]: [f64; 3]) -> [f64; 3] {
+    [y * w - z * v, z * u - x * w, x * v - y * u]
+}
+
+fn cofactor3_f64([x, y, z]: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    [cross3_f64(y, z), cross3_f64(z, x), cross3_f64(x, y)]
+}
+
+fn dot3_f64([x, y, z]: [f64; 3], [u, v, w]: [f64; 3]) -> f64 {
+    x * u + y * v + z * w
+}
+
+fn max_abs3([x, y, z]: [f64; 3]) -> f64 {
+    x.abs().max(y.abs()).max(z.abs())
+}
+
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let virtual_b = sum - a;
+    let residual = (a - (sum - virtual_b)) + (b - virtual_b);
+    (sum, residual)
+}
+
+fn determinant_from_cofactor(columns: [[f64; 3]; 3], cofactor: [f64; 3]) -> f64 {
+    let [x, y, z] = columns;
+    let estimate = dot3_f64(x, cofactor);
+    if !estimate.is_finite() || cofactor == [0.0; 3] {
+        return estimate;
+    }
+
+    // Bound the rounding error in the minors, dot products, and final sum.
+    let bound = 16.0 * f64::EPSILON * max_abs3(x) * max_abs3(y) * max_abs3(z);
+    if estimate.abs() > bound {
+        estimate
+    } else {
+        determinant_with_compensation(columns)
     }
 }
 
-impl From<[f32; 4]> for Color {
-    fn from([r, g, b, a]: [f32; 4]) -> Self {
-        Self::linear_rgba(r, g, b, a)
+fn determinant_with_compensation([[ax, ay, az], [bx, by, bz], [cx, cy, cz]]: [[f64; 3]; 3]) -> f64 {
+    let terms = [
+        (ax, by, cz),
+        (ay, bz, cx),
+        (az, bx, cy),
+        (-ax, bz, cy),
+        (-ay, bx, cz),
+        (-az, by, cx),
+    ];
+    let mut partials = [0.0_f64; 12];
+    let mut count = 0;
+    for (a, b, c) in terms {
+        // The product of two widened f32 values is exact. Retain the rounding residual
+        // of the third factor and of each addition so cancellation preserves the sign.
+        let pair = a * b;
+        let product = pair * c;
+        for mut term in [product, pair.mul_add(c, -product)] {
+            let mut kept = 0;
+            for index in 0..count {
+                let (sum, residual) = two_sum(term, partials[index]);
+                if residual != 0.0 {
+                    partials[kept] = residual;
+                    kept += 1;
+                }
+                term = sum;
+            }
+            partials[kept] = term;
+            count = kept + 1;
+        }
     }
-}
-
-impl From<Color> for [f32; 4] {
-    fn from(color: Color) -> Self {
-        [color.r, color.g, color.b, color.a]
-    }
+    partials[..count].iter().sum()
 }
 
 /// An axis-aligned bounding box with minimum and maximum corners.

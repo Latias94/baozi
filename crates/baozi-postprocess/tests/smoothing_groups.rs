@@ -12,17 +12,16 @@ fn material_split(extent: f64, groups: [Option<u32>; 2]) -> Scene {
     .into_iter()
     .zip(groups)
     .enumerate()
-    .map(|(index, (positions, group))| Primitive {
-        material: Some(MaterialId::new(index as u32)),
-        smoothing_groups: group.map(|group| vec![group]),
-        ..Primitive::new(TopologyKind::Triangles, Positions::F64(positions.to_vec()))
+    .map(|(index, (positions, group))| {
+        let mut primitive =
+            Primitive::new(TopologyKind::Triangles, Positions::F64(positions.to_vec()));
+        primitive.material = Some(MaterialId::new(index as u32));
+        primitive.smoothing_groups = group.map(|group| vec![group]);
+        primitive
     })
     .collect();
     Scene {
-        meshes: vec![LogicalMesh {
-            primitives,
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(primitives)],
         materials: vec![Material::default(); 2],
         space: SceneSpace::GLTF,
         ..Default::default()
@@ -111,10 +110,7 @@ fn authored_normals_do_not_join_the_group_without_overwrite() {
 fn the_same_explicit_group_does_not_cross_meshes() {
     let mut scene = material_split(1., [Some(7), Some(7)]);
     let right = scene.meshes[0].primitives.pop().unwrap();
-    scene.meshes.push(LogicalMesh {
-        primitives: vec![right],
-        ..Default::default()
-    });
+    scene.meshes.push(LogicalMesh::new(vec![right]));
     generate(&mut scene, 95., false);
 
     assert_eq!(

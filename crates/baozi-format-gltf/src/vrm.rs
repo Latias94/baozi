@@ -404,6 +404,7 @@ impl Serialize for JsonMetadata<'_> {
             MetadataValue::Map(values) => {
                 serializer.collect_map(values.iter().map(|(key, value)| (key, JsonMetadata(value))))
             }
+            _ => Err(serde::ser::Error::custom("unsupported VRM metadata value")),
         }
     }
 }

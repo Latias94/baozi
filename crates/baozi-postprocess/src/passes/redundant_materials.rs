@@ -246,9 +246,9 @@ impl Hash for MaterialKey<'_> {
         shading_model.hash(state);
         discriminant(alpha_mode).hash(state);
         match *alpha_mode {
-            AlphaMode::Opaque => (),
             AlphaMode::Mask { cutoff } => f32_bits(cutoff).hash(state),
             AlphaMode::Blend(mode) => mode.hash(state),
+            _ => (),
         }
         double_sided.hash(state);
         pbr_metallic_roughness
@@ -342,6 +342,7 @@ impl Hash for MaterialKey<'_> {
                 swizzle,
                 color_interpretation,
                 strength,
+                ..
             } = binding;
             let TextureTransform {
                 offset,
@@ -383,7 +384,6 @@ fn hash_metadata(value: &MetadataValue, state: &mut impl Hasher) {
     use MetadataValue::*;
     discriminant(value).hash(state);
     match value {
-        Null => (),
         Bool(v) => v.hash(state),
         Int(v) => v.hash(state),
         Uint(v) => v.hash(state),
@@ -401,5 +401,6 @@ fn hash_metadata(value: &MetadataValue, state: &mut impl Hasher) {
             }
         }
         Map(v) => hash_metadata_map(v, state),
+        _ => (),
     }
 }

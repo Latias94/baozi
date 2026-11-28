@@ -4,6 +4,7 @@
 mod animation;
 mod attribute;
 mod camera;
+mod control;
 mod deform;
 mod id;
 mod light;
@@ -20,6 +21,7 @@ mod validate;
 pub use animation::*;
 pub use attribute::*;
 pub use camera::*;
+pub use control::CancellationToken;
 pub use deform::*;
 pub use id::*;
 pub use light::*;

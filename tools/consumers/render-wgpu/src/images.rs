@@ -2,8 +2,8 @@ use std::{collections::HashMap, io::Cursor};
 
 use baozi::Scene;
 use baozi::scene::{
-    ColorInterpretation, ImageData, ImageId, MipmapFilter, PixelFormat, Sampler, SamplerId,
-    TexelFilter, TextureAddressMode, TextureBinding,
+    ColorInterpretation, ImageData, ImageId, MipmapFilter, Sampler, SamplerId, TexelFilter,
+    TextureAddressMode, TextureBinding,
 };
 use image::{ImageFormat, ImageReader, Rgba32FImage, RgbaImage, imageops::FilterType};
 
@@ -111,33 +111,16 @@ fn decode(data: &ImageData, max: u32) -> Result<RgbaImage> {
             bytes,
         } => {
             dimensions(*width, *height)?;
-            let rgba = match format {
-                PixelFormat::Rgba8 => bytes.to_vec(),
-                PixelFormat::Rgb8 => bytes
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .flat_map(|&[red, green, blue]| [red, green, blue, 255])
-                    .collect(),
-                PixelFormat::Rg8 => bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .flat_map(|&[red, green]| [red, green, 0, 255])
-                    .collect(),
-                PixelFormat::R8 => bytes.iter().flat_map(|&red| [red, 0, 0, 255]).collect(),
-                _ => {
-                    return Err(Error::Scene(
-                        "renderer supports only 8-bit raw image channels".into(),
-                    ));
-                }
-            };
+            let rgba = format
+                .expand_to_rgba8(bytes)
+                .ok_or_else(|| Error::Scene("cannot expand raw image to RGBA8".into()))?;
             RgbaImage::from_raw(*width, *height, rgba)
                 .ok_or_else(|| Error::Scene("invalid raw pixel length".into()))
         }
         ImageData::External { uri, .. } => {
             Err(Error::Scene(format!("scene did not resolve image {uri}")))
         }
+        _ => Err(Error::Scene("unsupported image encoding".into())),
     }
 }
 
@@ -204,10 +187,8 @@ fn resize(image: &RgbaImage, srgb: bool) -> RgbaImage {
                 let value = f32::from(pixel[lane]) / 255.0;
                 if lane == 3 {
                     value
-                } else if value <= 0.04045 {
-                    value / 12.92
                 } else {
-                    ((value + 0.055) / 1.055).powf(2.4)
+                    ColorInterpretation::srgb_to_linear_channel(value)
                 }
             }))
         });
@@ -217,10 +198,8 @@ fn resize(image: &RgbaImage, srgb: bool) -> RgbaImage {
                 let value = filtered.get_pixel(col, row).0[lane];
                 let encoded = if lane == 3 {
                     value
-                } else if value <= 0.0031308 {
-                    12.92 * value
                 } else {
-                    1.055 * value.powf(1.0 / 2.4) - 0.055
+                    ColorInterpretation::linear_to_srgb_channel(value)
                 };
                 (255.0 * encoded.clamp(0.0, 1.0)).round() as u8
             }))
@@ -240,19 +219,21 @@ fn sampler_descriptor(state: &Sampler) -> Result<wgpu::SamplerDescriptor<'static
         ))),
     };
     let filter = |filter| match filter {
-        TexelFilter::Nearest => wgpu::FilterMode::Nearest,
-        TexelFilter::Linear => wgpu::FilterMode::Linear,
+        TexelFilter::Nearest => Ok(wgpu::FilterMode::Nearest),
+        TexelFilter::Linear => Ok(wgpu::FilterMode::Linear),
+        _ => Err(Error::Scene("unsupported texel filter".into())),
+    };
+    let mipmap_filter = match state.mipmap {
+        MipmapFilter::Linear => wgpu::MipmapFilterMode::Linear,
+        MipmapFilter::None | MipmapFilter::Nearest => wgpu::MipmapFilterMode::Nearest,
+        _ => return Err(Error::Scene("unsupported mipmap filter".into())),
     };
     Ok(wgpu::SamplerDescriptor {
         address_mode_u: address(state.address_u)?,
         address_mode_v: address(state.address_v)?,
-        mag_filter: filter(state.magnification),
-        min_filter: filter(state.minification),
-        mipmap_filter: if state.mipmap == MipmapFilter::Linear {
-            wgpu::MipmapFilterMode::Linear
-        } else {
-            wgpu::MipmapFilterMode::Nearest
-        },
+        mag_filter: filter(state.magnification)?,
+        min_filter: filter(state.minification)?,
+        mipmap_filter,
         ..Default::default()
     })
 }

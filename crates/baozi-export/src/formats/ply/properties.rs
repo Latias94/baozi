@@ -49,7 +49,7 @@ impl<'a> Attributes<'a> {
                 _ => None,
             };
             if let Some(target) = target {
-                if transform.normal_columns.is_some() {
+                if !transform.normal_transform.is_singular() {
                     target.normals = Some(&normals.values);
                 } else {
                     ctx.warn_loss(
@@ -114,6 +114,7 @@ impl<'a> Attributes<'a> {
             if let Some(target) = target
                 && attribute.lanes == 1
                 && name.bytes().all(|byte| byte.is_ascii_graphic())
+                && custom_type(&attribute.data).is_some()
             {
                 match target.entry(name) {
                     Entry::Vacant(entry) => {
@@ -124,7 +125,7 @@ impl<'a> Attributes<'a> {
             } else {
                 ctx.warn_loss(
                     "ply.custom_attributes",
-                    "PLY export requires custom vertex or polygon face scalars with ASCII property names",
+                    "PLY export requires supported custom vertex or polygon face scalars with ASCII property names",
                 )?;
             }
         }
@@ -214,7 +215,7 @@ impl<'a> Layout<'a> {
             .custom
             .iter()
             .filter_map(|(&name, &(ordinal, data))| {
-                let scalar = custom_type(data);
+                let scalar = custom_type(data)?;
                 sources
                     .clone()
                     .skip(1)
@@ -222,7 +223,7 @@ impl<'a> Layout<'a> {
                         source
                             .custom
                             .get(name)
-                            .is_some_and(|(_, data)| custom_type(data) == scalar)
+                            .is_some_and(|(_, data)| custom_type(data) == Some(scalar))
                     })
                     .then_some((ordinal, CustomProperty { name, scalar }))
             })
@@ -368,13 +369,14 @@ struct CustomProperty<'a> {
     scalar: &'static str,
 }
 
-fn custom_type(data: &CustomAttributeData) -> &'static str {
-    match data {
+fn custom_type(data: &CustomAttributeData) -> Option<&'static str> {
+    Some(match data {
         CustomAttributeData::F32(_) => "float",
         CustomAttributeData::F64(_) => "double",
         CustomAttributeData::I32(_) => "int",
         CustomAttributeData::U32(_) => "uint",
-    }
+        _ => return None,
+    })
 }
 
 fn warn_collision(ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
@@ -495,6 +497,13 @@ impl ColorEncoding {
                 let integer_alpha = colors().all(|&[_, _, _, alpha]| is_exact(rgb, alpha));
                 Ok(Self::Srgb { rgb, integer_alpha })
             }
+            _ => {
+                ctx.warn_loss(
+                    "ply.color_space",
+                    "PLY export represents unsupported color interpretations as linear colors",
+                )?;
+                Ok(Self::Linear)
+            }
         }
     }
 
@@ -577,6 +586,7 @@ impl BoundAttributes<'_> {
                 CustomAttributeData::F64(values) => Scalar::F64(values[index]),
                 CustomAttributeData::I32(values) => Scalar::I32(values[index]),
                 CustomAttributeData::U32(values) => Scalar::U32(values[index]),
+                _ => unreachable!("checked PLY custom scalar type"),
             };
             rows.scalar(scalar)?;
         }

@@ -234,21 +234,18 @@ fn morphed_tangent_shades_in_the_blended_skin_frame() {
         let id = NodeId(scene.nodes.len().try_into().unwrap());
         joints.push(id);
         scene.roots.push(id);
-        scene.nodes.push(Node {
-            transform: AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
+        scene.nodes.push({
+            let mut node = Node::new();
+            node.transform = AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
                 [0.0, -x_scale, 0.0, 0.0],
                 [y_scale, 0.0, 0.0, 0.0],
                 [0.0, 0.0, z_scale, 0.0],
                 [0.0, 0.0, 0.0, 1.0],
-            ])),
-            ..Default::default()
+            ]));
+            node
         });
     }
-    scene.skins.push(Skin {
-        joints,
-        inverse_bind_matrices: vec![Mat4::IDENTITY; 2],
-        ..Default::default()
-    });
+    scene.skins.push(Skin::new(joints, vec![Mat4::IDENTITY; 2]));
     scene.mesh_instances[0].skin = Some(SkinId(0));
     let mesh = &mut scene.meshes[0];
     mesh.morph_targets.push(MorphTargetInfo {
@@ -376,29 +373,32 @@ fn channels(scene: &mut Scene, uv: [[f32; 2]; 4]) {
 }
 
 fn texture(scene: &mut Scene, width: u32, height: u32, rgba: &[u8]) {
-    scene.images.push(Image {
-        name: None,
-        data: ImageData::Pixels {
+    scene.images.push({
+        let mut image = Image::new(ImageData::Pixels {
             width,
             height,
             format: PixelFormat::Rgba8,
             bytes: Arc::from(rgba),
-        },
-        metadata: Default::default(),
+        });
+        image.name = None;
+        image.metadata = Default::default();
+        image
     });
-    scene.samplers.push(Sampler {
-        magnification: TexelFilter::Nearest,
-        minification: TexelFilter::Nearest,
-        mipmap: MipmapFilter::None,
-        address_u: TextureAddressMode::ClampToEdge,
-        address_v: TextureAddressMode::ClampToEdge,
-        ..Default::default()
+    scene.samplers.push({
+        let mut sampler = Sampler::default();
+        sampler.magnification = TexelFilter::Nearest;
+        sampler.minification = TexelFilter::Nearest;
+        sampler.mipmap = MipmapFilter::None;
+        sampler.address_u = TextureAddressMode::ClampToEdge;
+        sampler.address_v = TextureAddressMode::ClampToEdge;
+        sampler
     });
-    scene.textures.push(Texture {
-        image: ImageId(0),
-        sampler: Some(SamplerId(0)),
-        name: None,
-        metadata: Default::default(),
+    scene.textures.push({
+        let mut texture = Texture::new(ImageId(0));
+        texture.sampler = Some(SamplerId(0));
+        texture.name = None;
+        texture.metadata = Default::default();
+        texture
     });
 }
 
@@ -407,14 +407,14 @@ fn binding(
     swizzle: TextureChannelSwizzle,
     color_interpretation: ColorInterpretation,
 ) -> TextureBinding {
-    TextureBinding {
-        texture: TextureId(0),
-        role,
-        uv_set: 1,
-        swizzle,
-        color_interpretation,
-        strength: 1.0,
-        transform: TextureTransform::IDENTITY,
-        blend_op: TextureBlendOp::Replace,
+    {
+        let mut binding = TextureBinding::new(role, TextureId(0));
+        binding.uv_set = 1;
+        binding.swizzle = swizzle;
+        binding.color_interpretation = color_interpretation;
+        binding.strength = 1.0;
+        binding.transform = TextureTransform::IDENTITY;
+        binding.blend_op = TextureBlendOp::Replace;
+        binding
     }
 }

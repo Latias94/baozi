@@ -28,6 +28,16 @@ impl ConvertSpace {
         Self::new(SceneSpace::WGPU)
     }
 
+    /// Converts to [`SceneSpace::VULKAN`].
+    pub const fn vulkan() -> Self {
+        Self::new(SceneSpace::VULKAN)
+    }
+
+    /// Converts to [`SceneSpace::OPENGL`].
+    pub const fn opengl() -> Self {
+        Self::new(SceneSpace::OPENGL)
+    }
+
     pub const fn directx() -> Self {
         Self::new(SceneSpace::DIRECTX)
     }
@@ -112,7 +122,7 @@ impl PostProcessPass for ConvertSpace {
                     map.primitive(primitive, ctx)?;
                 }
                 if flip_uv {
-                    flip_primitive_uvs(primitive);
+                    flip_primitive_uvs(primitive)?;
                 }
             }
         }
@@ -144,7 +154,7 @@ impl PostProcessPass for FlipUVs {
             .flat_map(|mesh| &mut mesh.primitives)
         {
             ctx.check_cancelled()?;
-            flip_primitive_uvs(primitive);
+            flip_primitive_uvs(primitive)?;
         }
         for material in &mut scene.materials {
             ctx.check_cancelled()?;
@@ -312,7 +322,7 @@ impl Basis {
         [x, y, z, w]
     }
 
-    fn euler_order(self, order: EulerOrder) -> EulerOrder {
+    fn euler_order(self, order: EulerOrder) -> Result<EulerOrder, PostProcessError> {
         use EulerOrder::{Xyz, Xzy, Yxz, Yzx, Zxy, Zyx};
         let target_lane = |source| {
             self.lanes
@@ -327,9 +337,10 @@ impl Basis {
             Yzx => [1, 2, 0],
             Zxy => [2, 0, 1],
             Zyx => [2, 1, 0],
+            _ => return Err(PostProcessError::invalid("unsupported Euler order")),
         }
         .map(target_lane);
-        match [x, y, z] {
+        Ok(match [x, y, z] {
             [0, 1, 2] => Xyz,
             [0, 2, 1] => Xzy,
             [1, 0, 2] => Yxz,
@@ -337,7 +348,7 @@ impl Basis {
             [2, 0, 1] => Zxy,
             [2, 1, 0] => Zyx,
             _ => unreachable!("axis permutation"),
-        }
+        })
     }
 
     fn axis(self, axis: Axis) -> Axis {
@@ -422,6 +433,7 @@ impl SpaceMap {
                 scale: self.basis.scale(scale.into()).into(),
             },
             AuthoredTransform::Matrix(matrix) => AuthoredTransform::Matrix(self.matrix(matrix)?),
+            _ => return Err(PostProcessError::invalid("unsupported local transform")),
         })
     }
 
@@ -460,7 +472,7 @@ impl SpaceMap {
         }
         for morph in &mut p.morph_deltas {
             if let Some(positions) = &mut morph.positions {
-                for value in morph_values(positions) {
+                for value in morph_values(positions)? {
                     *value = self.point32(*value)?;
                 }
             }
@@ -468,7 +480,7 @@ impl SpaceMap {
                 .into_iter()
                 .flatten()
             {
-                for value in morph_values(delta) {
+                for value in morph_values(delta)? {
                     *value = self.basis.direction(*value);
                 }
             }
@@ -516,7 +528,7 @@ impl SpaceMap {
                     AnimationTarget::NodeEulerRotation { order, .. },
                     AnimationValues::Vec3(values),
                 ) => {
-                    *order = self.basis.euler_order(*order);
+                    *order = self.basis.euler_order(*order)?;
                     for value in values {
                         *value = self.basis.axial(*value);
                     }
@@ -552,6 +564,7 @@ impl SpaceMap {
                         *extent = length(*extent);
                     }
                 }
+                _ => return Err(PostProcessError::invalid("unsupported camera projection")),
             }
             if !camera.is_valid() {
                 camera.projection = source;
@@ -573,6 +586,7 @@ impl SpaceMap {
                     *height = length(*height);
                 }
                 LightKind::Directional | LightKind::Ambient => {}
+                _ => return Err(PostProcessError::invalid("unsupported light kind")),
             }
             if let Some(coefficients) = &mut light.attenuation {
                 coefficients.linear = (f64::from(coefficients.linear) / self.units) as f32;
@@ -591,9 +605,12 @@ impl SpaceMap {
     }
 }
 
-fn morph_values(delta: &mut MorphDelta) -> &mut [[f32; 3]] {
+fn morph_values(delta: &mut MorphDelta) -> Result<&mut [[f32; 3]], PostProcessError> {
     match delta {
-        MorphDelta::Dense(values) | MorphDelta::Sparse { values, .. } => values,
+        MorphDelta::Dense(values) | MorphDelta::Sparse { values, .. } => Ok(values),
+        _ => Err(PostProcessError::invalid(
+            "unsupported morph delta encoding",
+        )),
     }
 }
 
@@ -637,11 +654,12 @@ pub(super) fn map_positions(
                 }
             }
         }
+        _ => return Err(PostProcessError::invalid("unsupported position encoding")),
     }
     Ok(())
 }
 
-fn flip_primitive_uvs(p: &mut Primitive) {
+fn flip_primitive_uvs(p: &mut Primitive) -> Result<(), PostProcessError> {
     fn flip<const N: usize>(values: &mut [[f32; N]]) {
         for uv in values {
             uv[1] = 1.0 - uv[1];
@@ -651,6 +669,7 @@ fn flip_primitive_uvs(p: &mut Primitive) {
         match &mut channel.values {
             TexcoordValues::Vec2(values) => flip(values),
             TexcoordValues::Vec3(values) => flip(values),
+            _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
         }
     }
     if let Some(tangents) = &mut p.tangents
@@ -665,6 +684,7 @@ fn flip_primitive_uvs(p: &mut Primitive) {
             *value = value.map(|lane| -lane);
         }
     }
+    Ok(())
 }
 
 fn convert_material(
@@ -757,7 +777,7 @@ pub(super) fn reverse_winding(
         let mut corners = reserved(count_out)?;
         for face in 0..face_count {
             checkpoint(ctx, face)?;
-            let [a, b, c] = fixed_face_corners(p.topology, face, count);
+            let [a, b, c] = fixed_face_corners(p, face)?;
             corners.extend([a, c, b]);
         }
         replace_faces(p, TopologyKind::Triangles, None, &corners, faces, ctx)

@@ -1,10 +1,9 @@
 use baozi_core::{
-    AlphaMode, AnisotropyFactors, BlendMode, ClearcoatFactors, ColorInterpretation, ImageId,
-    IridescenceFactors, Material, MaterialId, MetadataMap, MetadataValue, MipmapFilter,
-    PbrMetallicRoughness, PbrSpecularGlossiness, Sampler, SamplerId, Scene, ShadingModel,
-    SheenFactors, SpecularFactors, TexelFilter, Texture, TextureAddressMode, TextureBinding,
-    TextureBlendOp, TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole,
-    TextureTransform, TransmissionFactors, Vec2, VolumeFactors,
+    AlphaMode, AnisotropyFactors, BlendMode, ClearcoatFactors, ImageId, IridescenceFactors,
+    Material, MaterialId, MetadataMap, MetadataValue, MipmapFilter, PbrMetallicRoughness,
+    PbrSpecularGlossiness, Sampler, SamplerId, Scene, ShadingModel, SheenFactors, SpecularFactors,
+    TexelFilter, Texture, TextureAddressMode, TextureBinding, TextureChannelSwizzle as Swizzle,
+    TextureId, TextureRole, TextureTransform, TransmissionFactors, Vec2, VolumeFactors,
 };
 use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, try_reserve};
 use serde::Deserialize;
@@ -244,15 +243,14 @@ pub(crate) fn read_appearance(
             ImportError::invalid_data(format!("texture {index} has no supported image source"))
         })?;
         item(&doc.images, source, "image")?;
-        scene.textures.push(Texture {
-            image: ImageId(id(source)?),
-            sampler: raw
-                .sampler
-                .map(|index| id(index).map(SamplerId))
-                .transpose()?,
-            name: raw.name.clone(),
-            metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-        });
+        let mut texture = Texture::new(ImageId(id(source)?));
+        texture.sampler = raw
+            .sampler
+            .map(|index| id(index).map(SamplerId))
+            .transpose()?;
+        texture.name = raw.name.clone();
+        texture.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        scene.textures.push(texture);
     }
     let samplers = selected(
         doc.samplers.len(),
@@ -300,16 +298,15 @@ fn read_sampler(raw: &RawSampler) -> Result<Sampler, ImportError> {
         9987 => (Linear, MipmapFilter::Linear),
         value => return Err(invalid_sampler("minFilter", value)),
     };
-    Ok(Sampler {
-        name: raw.name.clone(),
-        minification,
-        magnification,
-        mipmap,
-        address_u: read_wrap("wrapS", raw.wrap_s)?,
-        address_v: read_wrap("wrapT", raw.wrap_t)?,
-        address_w: TextureAddressMode::Repeat,
-        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-    })
+    let mut sampler = Sampler::default();
+    sampler.name = raw.name.clone();
+    sampler.minification = minification;
+    sampler.magnification = magnification;
+    sampler.mipmap = mipmap;
+    sampler.address_u = read_wrap("wrapS", raw.wrap_s)?;
+    sampler.address_v = read_wrap("wrapT", raw.wrap_t)?;
+    sampler.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    Ok(sampler)
 }
 
 fn read_wrap(field: &str, value: Option<u32>) -> Result<TextureAddressMode, ImportError> {
@@ -622,21 +619,18 @@ fn read_mtoon(
         return Ok(());
     };
     crate::vrm::check_spec_version(NAME, &raw.spec_version)?;
-    let defaults = ToonFactors::default();
+    let mut toon = ToonFactors::default();
+    toon.shade_color = raw.shade_color_factor.unwrap_or(toon.shade_color);
+    toon.shading_shift = raw.shading_shift_factor.unwrap_or_default();
+    toon.shading_toony = raw.shading_toony_factor.unwrap_or(toon.shading_toony);
+    toon.matcap_color = raw.matcap_factor.unwrap_or(toon.matcap_color);
+    toon.rim_color = raw.parametric_rim_color_factor.unwrap_or(toon.rim_color);
+    toon.rim_fresnel_power = raw.parametric_rim_fresnel_power_factor.unwrap_or(5.0);
+    toon.rim_lift = raw.parametric_rim_lift_factor.unwrap_or_default();
+    toon.outline_width = raw.outline_width_factor.unwrap_or_default();
+    toon.outline_color = raw.outline_color_factor.unwrap_or(toon.outline_color);
     material.shading_model = ShadingModel::Toon;
-    material.toon = Some(ToonFactors {
-        shade_color: raw.shade_color_factor.unwrap_or(defaults.shade_color),
-        shading_shift: raw.shading_shift_factor.unwrap_or_default(),
-        shading_toony: raw.shading_toony_factor.unwrap_or(defaults.shading_toony),
-        matcap_color: raw.matcap_factor.unwrap_or(defaults.matcap_color),
-        rim_color: raw
-            .parametric_rim_color_factor
-            .unwrap_or(defaults.rim_color),
-        rim_fresnel_power: raw.parametric_rim_fresnel_power_factor.unwrap_or(5.0),
-        rim_lift: raw.parametric_rim_lift_factor.unwrap_or_default(),
-        outline_width: raw.outline_width_factor.unwrap_or_default(),
-        outline_color: raw.outline_color_factor.unwrap_or(defaults.outline_color),
-    });
+    material.toon = Some(toon);
     textures.bind(
         material,
         Some((NAME, MetadataMap::new())),
@@ -676,24 +670,24 @@ impl TextureTable<'_> {
             let Some(info) = info else { continue };
             item(self.rows, info.index, "texture")?;
             let texture = TextureId(id(info.index)?);
-            let (key, swizzle, color_interpretation) = binding_layout(role)?;
+            let (key, swizzle) = binding_layout(role)?;
+            let mut binding = TextureBinding::new(role, texture);
+            if let Some(swizzle) = swizzle {
+                binding.swizzle = swizzle;
+            }
             let mut details = metadata(info.extras.as_deref(), info.extensions.as_ref())?;
-            let mut uv_set = info.tex_coord.unwrap_or_default();
+            binding.uv_set = info.tex_coord.unwrap_or_default();
             let name = "KHR_texture_transform";
-            let transform = match extension::<RawTextureTransform>(info.extensions.as_ref(), name)?
-            {
-                Some(raw) => {
-                    uv_set = raw.tex_coord.unwrap_or(uv_set);
-                    keep_metadata(&mut details, name, raw.metadata()?);
-                    TextureTransform {
-                        offset: raw.offset.map_or(Vec2::ZERO, Vec2::from),
-                        rotation: raw.rotation.unwrap_or_default(),
-                        scale: raw.scale.map_or(Vec2::ONE, Vec2::from),
-                        pivot: Vec2::ZERO,
-                    }
-                }
-                None => TextureTransform::IDENTITY,
-            };
+            if let Some(raw) = extension::<RawTextureTransform>(info.extensions.as_ref(), name)? {
+                binding.uv_set = raw.tex_coord.unwrap_or(binding.uv_set);
+                keep_metadata(&mut details, name, raw.metadata()?);
+                binding.transform = TextureTransform {
+                    offset: raw.offset.map_or(Vec2::ZERO, Vec2::from),
+                    rotation: raw.rotation.unwrap_or_default(),
+                    scale: raw.scale.map_or(Vec2::ONE, Vec2::from),
+                    pivot: Vec2::ZERO,
+                };
+            }
             let strength = match role {
                 TextureRole::Normal | TextureRole::ClearcoatNormal | TextureRole::ShadingShift => {
                     info.scale
@@ -701,16 +695,10 @@ impl TextureTable<'_> {
                 TextureRole::Occlusion => info.strength,
                 _ => None,
             };
-            material.bindings.push(TextureBinding {
-                texture,
-                role,
-                blend_op: TextureBlendOp::Replace,
-                transform,
-                uv_set,
-                swizzle,
-                color_interpretation,
-                strength: strength.unwrap_or(1.0),
-            });
+            if let Some(strength) = strength {
+                binding.strength = strength;
+            }
+            material.bindings.push(binding);
             keep_metadata(owner, key, details);
         }
         if let Some((name, metadata)) = group {
@@ -720,40 +708,35 @@ impl TextureTable<'_> {
     }
 }
 
-fn binding_layout(
-    role: TextureRole,
-) -> Result<(&'static str, Swizzle, ColorInterpretation), ImportError> {
-    use ColorInterpretation::{Data, SrgbColor};
-    use Swizzle::{One, Two};
-    use TextureChannel::{Alpha, Blue, Green};
+fn binding_layout(role: TextureRole) -> Result<(&'static str, Option<Swizzle>), ImportError> {
     use TextureRole::*;
 
     Ok(match role {
-        BaseColor => ("baseColorTexture", Swizzle::RGBA, SrgbColor),
-        MetallicRoughness => ("metallicRoughnessTexture", Two([Blue, Green]), Data),
-        Normal => ("normalTexture", Swizzle::RGB, Data),
-        Occlusion => ("occlusionTexture", Swizzle::RED, Data),
-        Emissive => ("emissiveTexture", Swizzle::RGB, SrgbColor),
-        Clearcoat => ("clearcoatTexture", Swizzle::RED, Data),
-        ClearcoatRoughness => ("clearcoatRoughnessTexture", One([Green]), Data),
-        ClearcoatNormal => ("clearcoatNormalTexture", Swizzle::RGB, Data),
-        SheenColor => ("sheenColorTexture", Swizzle::RGB, SrgbColor),
-        SheenRoughness => ("sheenRoughnessTexture", One([Alpha]), Data),
-        SpecularFactor => ("specularTexture", One([Alpha]), Data),
-        SpecularColor => ("specularColorTexture", Swizzle::RGB, SrgbColor),
-        Transmission => ("transmissionTexture", Swizzle::RED, Data),
-        Thickness => ("thicknessTexture", One([Green]), Data),
-        Anisotropy => ("anisotropyTexture", Swizzle::RGB, Data),
-        Iridescence => ("iridescenceTexture", Swizzle::RED, Data),
-        IridescenceThickness => ("iridescenceThicknessTexture", One([Green]), Data),
-        Diffuse => ("diffuseTexture", Swizzle::RGBA, SrgbColor),
-        SpecularGlossiness => ("specularGlossinessTexture", Swizzle::RGBA, SrgbColor),
-        ShadeColor => ("shadeMultiplyTexture", Swizzle::RGB, SrgbColor),
-        ShadingShift => ("shadingShiftTexture", Swizzle::RED, Data),
-        Matcap => ("matcapTexture", Swizzle::RGB, SrgbColor),
-        Rim => ("rimMultiplyTexture", Swizzle::RGB, SrgbColor),
-        OutlineWidth => ("outlineWidthMultiplyTexture", One([Green]), Data),
-        UvAnimationMask => ("uvAnimationMaskTexture", One([Blue]), Data),
+        BaseColor => ("baseColorTexture", None),
+        MetallicRoughness => ("metallicRoughnessTexture", None),
+        Normal => ("normalTexture", None),
+        Occlusion => ("occlusionTexture", None),
+        Emissive => ("emissiveTexture", None),
+        Clearcoat => ("clearcoatTexture", None),
+        ClearcoatRoughness => ("clearcoatRoughnessTexture", Some(Swizzle::GREEN)),
+        ClearcoatNormal => ("clearcoatNormalTexture", None),
+        SheenColor => ("sheenColorTexture", None),
+        SheenRoughness => ("sheenRoughnessTexture", Some(Swizzle::ALPHA)),
+        SpecularFactor => ("specularTexture", Some(Swizzle::ALPHA)),
+        SpecularColor => ("specularColorTexture", None),
+        Transmission => ("transmissionTexture", None),
+        Thickness => ("thicknessTexture", Some(Swizzle::GREEN)),
+        Anisotropy => ("anisotropyTexture", None),
+        Iridescence => ("iridescenceTexture", None),
+        IridescenceThickness => ("iridescenceThicknessTexture", Some(Swizzle::GREEN)),
+        Diffuse => ("diffuseTexture", None),
+        SpecularGlossiness => ("specularGlossinessTexture", None),
+        ShadeColor => ("shadeMultiplyTexture", None),
+        ShadingShift => ("shadingShiftTexture", None),
+        Matcap => ("matcapTexture", None),
+        Rim => ("rimMultiplyTexture", None),
+        OutlineWidth => ("outlineWidthMultiplyTexture", Some(Swizzle::GREEN)),
+        UvAnimationMask => ("uvAnimationMaskTexture", Some(Swizzle::BLUE)),
         _ => return Err(ImportError::invalid_data("unsupported glTF texture role")),
     })
 }

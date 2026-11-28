@@ -344,7 +344,7 @@ impl<'a> UvEdits<'a> {
             return Ok(None);
         };
         let affine = UvAffine::from_transform(binding.transform);
-        let changes_tangent_axes = affine.changes_tangent_axes();
+        let changes_tangent_axes = binding.transform.changes_tangent_axes();
         let uses_tangent_space = TANGENT_SPACE_TEXTURE_ROLES.contains(&binding.role);
         let preserve = if animated {
             Some("retained an animated material's texture transform")
@@ -386,6 +386,7 @@ impl<'a> UvEdits<'a> {
         let finite = match &channel.values {
             TexcoordValues::Vec2(values) => affine.is_finite(values, context)?,
             TexcoordValues::Vec3(values) => affine.is_finite(values, context)?,
+            _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
         };
         let edit = if finite {
             self.projected.try_reserve(1)?;
@@ -430,6 +431,7 @@ impl<'a> UvEdits<'a> {
                     TexcoordValues::Vec3(values) => {
                         TexcoordValues::Vec3(edit.affine.copy_transformed(values, context)?)
                     }
+                    _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
                 };
                 edit.duplicate = Some(TexcoordChannel {
                     name: Some(format!("TEXCOORD_{}", edit.destination)),
@@ -447,24 +449,12 @@ struct UvAffine([[f64; 3]; 2]);
 
 impl UvAffine {
     fn from_transform(transform: TextureTransform) -> Self {
-        let [sx, sy] = transform.scale.to_array().map(f64::from);
-        let [px, py] = transform.pivot.to_array().map(f64::from);
-        let [ox, oy] = transform.offset.to_array().map(f64::from);
-        let (sin, cos) = f64::from(transform.rotation).sin_cos();
-        let (a, b, c, d) = (cos * sx, -sin * sy, sin * sx, cos * sy);
-        Self([
-            [a, b, ox + (1.0 - a) * px - b * py],
-            [c, d, oy - c * px + (1.0 - d) * py],
-        ])
+        let ([[a, b], [c, d]], [u, v]) = transform.to_affine2d();
+        Self([[a, b, u], [c, d, v]])
     }
 
     fn key(&self) -> [u64; 6] {
         std::array::from_fn(|i| canonical_f64_bits(self.0[i / 3][i % 3]))
-    }
-
-    fn changes_tangent_axes(&self) -> bool {
-        let [[a, b, _], [c, d, _]] = self.0;
-        b != 0.0 || c != 0.0 || a <= 0.0 || d <= 0.0
     }
 
     fn coordinate<const N: usize>(&self, value: [f32; N]) -> [f32; N] {
@@ -510,6 +500,7 @@ impl UvAffine {
             TexcoordValues::Vec3(values) => values
                 .iter_mut()
                 .for_each(|value| *value = self.coordinate(*value)),
+            _ => unreachable!("only supported UV encodings are staged"),
         }
     }
 }
@@ -646,30 +637,29 @@ mod tests {
                 values: vec![[1.0, 0.0, 0.0, 1.0]; 3],
             });
             let mut scene = Scene {
-                meshes: vec![LogicalMesh {
-                    primitives: vec![Primitive {
-                        texcoords: source.clone(),
-                        tangents: tangents.clone(),
-                        material: Some(MaterialId(0)),
-                        material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
-                        ..Primitive::new(
-                            TopologyKind::Triangles,
-                            vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
-                        )
-                    }],
-                    ..Default::default()
-                }],
+                meshes: vec![LogicalMesh::new(vec![{
+                    let mut primitive = Primitive::new(
+                        TopologyKind::Triangles,
+                        vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+                    );
+                    primitive.texcoords = source.clone();
+                    primitive.tangents = tangents.clone();
+                    primitive.material = Some(MaterialId(0));
+                    primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+                    primitive
+                }])],
                 materials: vec![
                     Material {
-                        bindings: vec![TextureBinding {
-                            texture: TextureId(0),
-                            role: TextureRole::BaseColor,
-                            blend_op: TextureBlendOp::Replace,
-                            strength: 1.0,
-                            uv_set,
-                            transform,
-                            swizzle: TextureChannelSwizzle::RGB,
-                            color_interpretation: ColorInterpretation::SrgbColor,
+                        bindings: vec![{
+                            let mut binding =
+                                TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+                            binding.blend_op = TextureBlendOp::Replace;
+                            binding.strength = 1.0;
+                            binding.uv_set = uv_set;
+                            binding.transform = transform;
+                            binding.swizzle = TextureChannelSwizzle::RGB;
+                            binding.color_interpretation = ColorInterpretation::SrgbColor;
+                            binding
                         }],
                         ..Default::default()
                     },
@@ -682,19 +672,21 @@ mod tests {
                     },
                 ],
                 material_variants: vec![MaterialVariant::default()],
-                images: vec![Image {
-                    name: None,
-                    data: ImageData::External {
+                images: vec![{
+                    let mut image = Image::new(ImageData::External {
                         uri: "color.png".into(),
                         media_type: None,
-                    },
-                    metadata: Default::default(),
+                    });
+                    image.name = None;
+                    image.metadata = Default::default();
+                    image
                 }],
-                textures: vec![Texture {
-                    image: ImageId(0),
-                    sampler: None,
-                    name: None,
-                    metadata: Default::default(),
+                textures: vec![{
+                    let mut texture = Texture::new(ImageId(0));
+                    texture.sampler = None;
+                    texture.name = None;
+                    texture.metadata = Default::default();
+                    texture
                 }],
                 ..Default::default()
             };

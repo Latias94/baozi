@@ -455,11 +455,20 @@ fn prepare_maps<'a>(
             "MTL maps can only use texture coordinate channel zero",
         );
     }
-    if binding.color_interpretation == ColorInterpretation::LinearColor {
-        ctx.warn_loss(
-            "obj.texture_color_space",
-            "MTL color maps use the sRGB transfer function",
-        )?;
+    match binding.color_interpretation {
+        ColorInterpretation::SrgbColor | ColorInterpretation::Data => {}
+        ColorInterpretation::LinearColor => {
+            ctx.warn_loss(
+                "obj.texture_color_space",
+                "MTL color maps use the sRGB transfer function",
+            )?;
+        }
+        _ => {
+            return ctx.warn_loss(
+                "obj.texture_color_space",
+                "MTL omits maps with unsupported color interpretations",
+            );
+        }
     }
     if binding.blend_op != TextureBlendOp::Replace {
         ctx.warn_loss(
@@ -511,24 +520,21 @@ fn prepare_maps<'a>(
         let clamps = |mode| matches!(mode, Decal | ClampToEdge | ClampToBorder);
         clamp = clamps(axes.0) && clamps(axes.1);
     }
-    let transform = binding.transform;
+    let mut transform = binding.transform;
     if transform.rotation != 0.0 {
         ctx.warn_loss(
             "obj.texture_transform",
             "MTL texture transforms omit rotation",
         )?;
     }
-    let mut offset = transform.offset.to_array().map(f64::from);
-    let mut pivot = transform.pivot.to_array().map(f64::from);
+    transform.rotation = 0.0;
+    let (_, mut offset) = transform.to_affine2d();
     if flip_v {
-        // Conjugate the map by v -> 1 - v before moving its pivot to the origin.
-        offset[1] = -offset[1];
-        pivot[1] = 1.0 - pivot[1];
+        // Fold the flipped pivot directly to keep small offsets through cancellation.
+        let pivot_v = 1.0 - f64::from(transform.pivot.y);
+        offset[1] = (1.0 - f64::from(transform.scale.y)) * pivot_v - f64::from(transform.offset.y);
     }
-    let scale = transform.scale.to_array().map(f64::from);
-    let offset = Vec2::from(std::array::from_fn(|axis| {
-        ((1.0 - scale[axis]) * pivot[axis] + offset[axis]) as f32
-    }));
+    let offset = Vec2::from(offset.map(|value| value as f32));
     if !offset.is_finite() {
         return ctx.warn_loss(
             "obj.texture_transform",

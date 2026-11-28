@@ -345,29 +345,27 @@ fn evaluates_one_draw_per_node_local_placement() {
     };
     let mut scene = Scene {
         roots: vec![NodeId(0)],
-        nodes: vec![Node {
-            transform: AuthoredTransform::Trs {
+        nodes: vec![{
+            let mut node = Node::new();
+            node.transform = AuthoredTransform::Trs {
                 translation: Vec3::ZERO,
                 rotation: Quat::IDENTITY,
                 scale: [2.0, 1.0, 1.0].into(),
-            },
-            mesh_instances: vec![MeshInstanceId(0)],
-            ..Default::default()
+            };
+            node.mesh_instances = vec![MeshInstanceId(0)];
+            node
         }],
-        meshes: vec![LogicalMesh {
-            primitives: vec![Primitive::new(
-                TopologyKind::Points,
-                vec![[1.0f32, 0.0, 0.0]].into(),
-            )],
-            ..Default::default()
-        }],
-        mesh_instances: vec![MeshInstance {
-            node: NodeId(0),
-            mesh: MeshId(0),
-            skin: None,
-            morph_weights: None,
-            instance_transforms: Some(vec![translated(2.0), translated(-3.0)]),
-            metadata: Default::default(),
+        meshes: vec![LogicalMesh::new(vec![Primitive::new(
+            TopologyKind::Points,
+            vec![[1.0f32, 0.0, 0.0]].into(),
+        )])],
+        mesh_instances: vec![{
+            let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+            instance.skin = None;
+            instance.morph_weights = None;
+            instance.instance_transforms = Some(vec![translated(2.0), translated(-3.0)]);
+            instance.metadata = Default::default();
+            instance
         }],
         ..Default::default()
     };

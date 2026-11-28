@@ -127,19 +127,16 @@ pub(crate) fn read_scene(
             continue;
         };
         ctx.check_cancelled()?;
-        let parent = parents[index].and_then(|parent| nodes[parent]);
-        let mut node = Node {
-            name: raw.name.clone(),
-            parent,
-            children: raw
-                .children()
-                .iter()
-                .filter_map(|&child| nodes[child])
-                .collect(),
-            transform: transform(raw, index, ctx)?,
-            metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-            ..Default::default()
-        };
+        let mut node = Node::new();
+        node.name = raw.name.clone();
+        node.parent = parents[index].and_then(|parent| nodes[parent]);
+        node.children = raw
+            .children()
+            .iter()
+            .filter_map(|&child| nodes[child])
+            .collect();
+        node.transform = transform(raw, index, ctx)?;
+        node.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         let gpu_instancing = raw
             .extensions
             .as_ref()
@@ -169,14 +166,11 @@ pub(crate) fn read_scene(
                     .transpose()?;
                 let instance = MeshInstanceId(id(scene.mesh_instances.len())?);
                 try_reserve(&mut scene.mesh_instances, 1, "glTF mesh instances")?;
-                scene.mesh_instances.push(MeshInstance {
-                    node: node_id,
-                    mesh,
-                    skin,
-                    morph_weights,
-                    instance_transforms,
-                    metadata: Default::default(),
-                });
+                let mut mesh_instance = MeshInstance::new(mesh, node_id);
+                mesh_instance.skin = skin;
+                mesh_instance.morph_weights = morph_weights;
+                mesh_instance.instance_transforms = instance_transforms;
+                scene.mesh_instances.push(mesh_instance);
                 node.mesh_instances.push(instance);
             }
             None if gpu_instancing.is_some() => {
@@ -419,13 +413,11 @@ fn read_skin(
     } else {
         inverse_bind_matrices.resize(count, Mat4::IDENTITY);
     }
-    Ok(Skin {
-        name: raw.name.clone(),
-        joints,
-        inverse_bind_matrices,
-        skeleton,
-        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-    })
+    let mut skin = Skin::new(joints, inverse_bind_matrices);
+    skin.name = raw.name.clone();
+    skin.skeleton = skeleton;
+    skin.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    Ok(skin)
 }
 
 fn filled<T: Clone>(count: usize, value: T, resource: &'static str) -> Result<Vec<T>, ImportError> {

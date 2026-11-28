@@ -184,3 +184,4 @@ an ID above the maximum.
 | [0047](0047-operation-ledger-evidence-and-resource-accounting.md) | Operation Ledger Evidence and Resource Accounting | Superseded | Historical (superseded by 0049) |
 | [0048](0048-direct-source-facts-without-derivation-graphs.md) | Direct Source Facts Without Derivation Graphs | Superseded | Historical (superseded by 0049) |
 | [0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | Fearless Pre-Release Architecture Reset and Rust Ecosystem Foundation | Accepted | Normative (Controlling Charter) |
+| [0050](0050-ecosystem-extensibility-and-api-stability-contract.md) | Ecosystem Extensibility and API Stability Contract | Proposed | Candidate |

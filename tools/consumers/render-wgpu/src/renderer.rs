@@ -1,7 +1,7 @@
 use std::{path::Path, str::FromStr, sync::mpsc, time::Duration};
 
 use baozi::Scene;
-use baozi::scene::{FrontFaceWinding, Material, MeshInstanceId, TopologyKind};
+use baozi::scene::{ColorInterpretation, FrontFaceWinding, Material, MeshInstanceId, TopologyKind};
 use baozi_asset_consumer::{EvaluatedScene, evaluate, load_for_render};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use glam::Vec3;
@@ -827,11 +827,7 @@ impl RenderedFrame {
             let encoded = [red, green, blue].map(|value| {
                 let value = straight(value).max(0.0);
                 let value = value / (1.0 + value);
-                let srgb = if value <= 0.0031308 {
-                    12.92 * value
-                } else {
-                    1.055 * value.powf(1.0 / 2.4) - 0.055
-                };
+                let srgb = ColorInterpretation::linear_to_srgb_channel(value);
                 (255.0 * srgb).round() as u8
             });
             preview.extend_from_slice(&[

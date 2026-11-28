@@ -35,8 +35,17 @@ pub(super) fn write(
                     "weights",
                     Cow::Borrowed(graph.instance_nodes[instance.index()].as_slice()),
                 ),
-                _ => {
+                AnimationTarget::Pointer(_)
+                | AnimationTarget::NodeEulerRotation { .. }
+                | AnimationTarget::SparseMorphWeight { .. } => {
                     builder.ctx.warn_loss("gltf.animation_target", "glTF 2.0 cannot store pointer, Euler rotation, or independent sparse morph tracks")?;
+                    continue;
+                }
+                _ => {
+                    builder.ctx.warn_loss(
+                        "gltf.animation_target",
+                        "glTF omits unsupported animation targets",
+                    )?;
                     continue;
                 }
             };
@@ -102,6 +111,13 @@ fn write_sampler(
             )?;
             "LINEAR"
         }
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.animation_interpolation",
+                "glTF omits channels with unsupported animation interpolation",
+            )?;
+            return Ok(None);
+        }
     };
     if channel.extrapolation != AnimationExtrapolation::Clamp {
         builder.ctx.warn_loss(
@@ -133,9 +149,6 @@ fn write_sampler(
             "glTF animation inputs store 32-bit timestamps",
         )?;
     }
-    let mut input = builder.f32_rows(&times, "SCALAR", None)?;
-    bounds(&mut input, &times, false);
-    let input = builder.accessor(input);
     let source_cubic = matches!(
         channel.interpolation,
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier
@@ -189,8 +202,17 @@ fn write_sampler(
             };
             builder.rows(&values, 1, "SCALAR", 5126, None, f32::to_le_bytes)?
         }
-        _ => unreachable!("validated animation target and values"),
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.animation_values",
+                "glTF omits channels with unsupported animation sample layouts",
+            )?;
+            return Ok(None);
+        }
     };
+    let mut input = builder.f32_rows(&times, "SCALAR", None)?;
+    bounds(&mut input, &times, false);
+    let input = builder.accessor(input);
     Ok(Some(
         json!({"input": input, "output": builder.accessor(output), "interpolation": interpolation}),
     ))

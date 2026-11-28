@@ -503,25 +503,16 @@ impl<'a> Header<'a> {
         } else {
             push(&mut surfaces, vertex, "PLY primitives")?;
         }
+        let node_id = NodeId(0);
+        let mut node = Node::new();
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        let mut mesh = LogicalMesh::new(surfaces);
+        mesh.metadata = self.metadata;
         Ok(Scene {
-            roots: vec![NodeId(0)],
-            nodes: vec![Node {
-                mesh_instances: vec![MeshInstanceId(0)],
-                ..Default::default()
-            }],
-            meshes: vec![LogicalMesh {
-                primitives: surfaces,
-                metadata: self.metadata,
-                ..Default::default()
-            }],
-            mesh_instances: vec![MeshInstance {
-                node: NodeId(0),
-                mesh: MeshId(0),
-                skin: None,
-                morph_weights: None,
-                instance_transforms: None,
-                metadata: Default::default(),
-            }],
+            roots: vec![node_id],
+            nodes: vec![node],
+            meshes: vec![mesh],
+            mesh_instances: vec![MeshInstance::new(MeshId(0), node_id)],
             ..Default::default()
         })
     }
@@ -995,16 +986,22 @@ impl Element<'_> {
             "PLY face sizes",
         )?;
         let strip_attribute_width = if kind == Kind::Strip {
-            usize::from(output.normals.is_some()) * std::mem::size_of::<[f32; 3]>()
-                + output.colors.len() * std::mem::size_of::<[f32; 4]>()
-                + output
-                    .custom_attributes
-                    .iter()
-                    .map(|attribute| match &attribute.data {
-                        CustomAttributeData::F64(_) => std::mem::size_of::<f64>(),
-                        _ => std::mem::size_of::<u32>(),
-                    })
-                    .sum::<usize>()
+            let mut width = usize::from(output.normals.is_some()) * std::mem::size_of::<[f32; 3]>()
+                + output.colors.len() * std::mem::size_of::<[f32; 4]>();
+            for attribute in &output.custom_attributes {
+                width += match &attribute.data {
+                    CustomAttributeData::F64(_) => std::mem::size_of::<f64>(),
+                    CustomAttributeData::F32(_)
+                    | CustomAttributeData::I32(_)
+                    | CustomAttributeData::U32(_) => std::mem::size_of::<u32>(),
+                    _ => {
+                        return Err(ImportError::invalid_data(
+                            "unsupported PLY custom attribute storage",
+                        ));
+                    }
+                };
+            }
+            width
         } else {
             0
         };
@@ -1248,6 +1245,11 @@ impl Record {
                     push(values, self.xyz.map(|value| value as f32), "PLY positions")?
                 }
                 Positions::F64(values) => push(values, self.xyz, "PLY positions")?,
+                _ => {
+                    return Err(ImportError::invalid_data(
+                        "unsupported PLY position storage",
+                    ));
+                }
             }
             if let Some(channel) = output.texcoords.first_mut() {
                 push(channel_values(channel), self.uv, "PLY vertex UVs")?;
@@ -1271,6 +1273,11 @@ impl Record {
                 CustomAttributeData::F64(values) => repeat(ctx, values, value, repetitions)?,
                 CustomAttributeData::I32(values) => repeat(ctx, values, value as i32, repetitions)?,
                 CustomAttributeData::U32(values) => repeat(ctx, values, value as u32, repetitions)?,
+                _ => {
+                    return Err(ImportError::invalid_data(
+                        "unsupported PLY custom attribute storage",
+                    ));
+                }
             }
         }
         Ok(())
@@ -1407,6 +1414,11 @@ fn duplicate_vertex(ctx: &ImportContext<'_>, source: &Primitive) -> Result<Primi
     let positions = match &source.positions {
         Positions::F32(values) => Positions::F32(copy_values(ctx, values)?),
         Positions::F64(values) => Positions::F64(copy_values(ctx, values)?),
+        _ => {
+            return Err(ImportError::invalid_data(
+                "unsupported PLY position storage",
+            ));
+        }
     };
     let mut output = Primitive::new(TopologyKind::Points, positions);
     if let Some(normals) = &source.normals {
@@ -1438,6 +1450,11 @@ fn duplicate_vertex(ctx: &ImportContext<'_>, source: &Primitive) -> Result<Primi
             CustomAttributeData::F64(values) => CustomAttributeData::F64(copy_values(ctx, values)?),
             CustomAttributeData::I32(values) => CustomAttributeData::I32(copy_values(ctx, values)?),
             CustomAttributeData::U32(values) => CustomAttributeData::U32(copy_values(ctx, values)?),
+            _ => {
+                return Err(ImportError::invalid_data(
+                    "unsupported PLY custom attribute storage",
+                ));
+            }
         };
         output.custom_attributes.push(CustomAttribute {
             name: copy_text(ctx, &attr.name)?,

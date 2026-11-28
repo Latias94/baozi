@@ -155,13 +155,10 @@ fn read_camera(doc: &Document, index: usize) -> Result<Camera, ImportError> {
             )));
         }
     };
-    let camera = Camera {
-        name: raw.name,
-        projection,
-        local_axes,
-        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-        ..Default::default()
-    };
+    let mut camera = Camera::new(projection);
+    camera.name = raw.name;
+    camera.local_axes = local_axes;
+    camera.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     if !camera.is_valid() {
         return Err(ImportError::invalid_data(format!(
             "camera {index} has invalid projection parameters"
@@ -197,14 +194,13 @@ fn read_light(definitions: &LightDefinitions, index: usize) -> Result<Light, Imp
             )));
         }
     };
-    let light = Light {
-        name: raw.name,
+    let mut light = Light::new(
         kind,
-        color: raw.color.unwrap_or([1.0; 3]),
-        intensity: raw.intensity.unwrap_or(1.0),
-        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-        ..Default::default()
-    };
+        raw.color.unwrap_or([1.0; 3]),
+        raw.intensity.unwrap_or(1.0),
+    );
+    light.name = raw.name;
+    light.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     if !light.is_valid() || light.color.iter().any(|&channel| channel > 1.0) {
         return Err(ImportError::invalid_data(format!(
             "light {index} has invalid emission, range, or cone parameters"

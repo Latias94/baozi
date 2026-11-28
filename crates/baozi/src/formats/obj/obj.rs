@@ -574,14 +574,10 @@ impl<'a> Parser<'a> {
         node.mesh_instances
             .push(MeshInstanceId::new(scene.mesh_instances.len() as u32));
         let node_id = NodeId::new(scene.nodes.len() as u32);
-        scene.mesh_instances.push(MeshInstance {
-            node: node_id,
-            mesh: MeshId::new(scene.meshes.len() as u32),
-            skin: None,
-            morph_weights: None,
-            instance_transforms: None,
-            metadata: Default::default(),
-        });
+        scene.mesh_instances.push(MeshInstance::new(
+            MeshId::new(scene.meshes.len() as u32),
+            node_id,
+        ));
         scene.meshes.push(mesh);
         scene.nodes.push(node);
         scene.roots.push(node_id);
@@ -722,7 +718,12 @@ impl Batch {
         let faces = match topology {
             TopologyKind::Points => count,
             TopologyKind::Lines => count - 1,
-            _ => 1,
+            TopologyKind::Triangles | TopologyKind::Polygons => 1,
+            _ => {
+                return Err(ImportError::invalid_data(
+                    "unsupported OBJ element topology",
+                ));
+            }
         };
         self.record_group(element.group, faces, group_name_bytes, ctx.limits())?;
         if topology == TopologyKind::Polygons {
@@ -751,6 +752,11 @@ impl Batch {
             }
             Some(TexcoordValues::Vec3(values)) => {
                 try_reserve(values, additional, "OBJ corner UVs")?
+            }
+            Some(_) => {
+                return Err(ImportError::invalid_data(
+                    "unsupported OBJ texture coordinate storage",
+                ));
             }
             None => {}
         }
@@ -828,6 +834,7 @@ impl Batch {
             match texcoords {
                 TexcoordValues::Vec2(values) => values.push([u, v]),
                 TexcoordValues::Vec3(values) => values.push([u, v, w]),
+                _ => unreachable!("OBJ corner UV storage was checked before appending"),
             }
         }
     }
@@ -868,20 +875,16 @@ impl Batch {
     }
 
     fn finish(self, ctx: &ImportContext<'_>) -> Result<Primitive, ImportError> {
-        let mut primitive = Primitive {
-            topology: self.key.topology,
-            material: self.key.material,
-            positions: Positions::F32(self.positions),
-            indices: Some(self.indices),
-            polygon_face_sizes: (self.key.topology == TopologyKind::Polygons)
-                .then_some(self.face_sizes),
-            smoothing_groups: self.smoothing,
-            normals: self.normals.map(|values| TypedAttribute {
-                domain: AttributeDomain::Corner,
-                values,
-            }),
-            ..Primitive::default()
-        };
+        let mut primitive = Primitive::new(self.key.topology, Positions::F32(self.positions));
+        primitive.material = self.key.material;
+        primitive.indices = Some(self.indices);
+        primitive.polygon_face_sizes =
+            (self.key.topology == TopologyKind::Polygons).then_some(self.face_sizes);
+        primitive.smoothing_groups = self.smoothing;
+        primitive.normals = self.normals.map(|values| TypedAttribute {
+            domain: AttributeDomain::Corner,
+            values,
+        });
         if let Some(values) = self.texcoords {
             primitive.texcoords.push(TexcoordChannel {
                 name: None,

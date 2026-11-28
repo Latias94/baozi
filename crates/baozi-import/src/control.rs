@@ -1,37 +1,10 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use crate::{AssetPath, CancellationToken, ImportError, ImportErrorKind};
 
-use crate::{AssetPath, ImportError, ImportErrorKind};
-
-#[derive(Debug, Clone, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
-
-impl CancellationToken {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    /// Gives callers a shared flag for APIs that accept cooperative cancellation.
-    pub fn flag(&self) -> &AtomicBool {
-        &self.0
-    }
-
-    pub(crate) fn check(&self) -> Result<(), ImportError> {
-        if self.is_cancelled() {
-            Err(ImportErrorKind::Cancelled.into())
-        } else {
-            Ok(())
-        }
+pub(crate) fn check_cancelled(token: &CancellationToken) -> Result<(), ImportError> {
+    if token.is_cancelled() {
+        Err(ImportErrorKind::Cancelled.into())
+    } else {
+        Ok(())
     }
 }
 

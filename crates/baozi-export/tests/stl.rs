@@ -10,10 +10,7 @@ const TRIANGLE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.
 
 fn scene_with(primitives: Vec<Primitive>) -> Scene {
     Scene {
-        meshes: vec![LogicalMesh {
-            primitives,
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(primitives)],
         ..Default::default()
     }
 }
@@ -105,46 +102,46 @@ fn ascii_bakes_hierarchy_and_repeated_placements_with_per_solid_names() {
         values: vec![[1.0, 2.0, 0.0]],
     });
     let mut scene = scene_with(vec![primitive]);
-    scene.meshes.push(LogicalMesh {
-        name: Some("spare".into()),
-        primitives: vec![triangle()],
-        ..Default::default()
+    scene.meshes.push({
+        let mut mesh = LogicalMesh::new(vec![triangle()]);
+        mesh.name = Some("spare".into());
+        mesh
     });
-    scene.meshes.push(LogicalMesh {
-        name: Some("disabled".into()),
-        primitives: vec![triangle()],
-        ..Default::default()
+    scene.meshes.push({
+        let mut mesh = LogicalMesh::new(vec![triangle()]);
+        mesh.name = Some("disabled".into());
+        mesh
     });
     scene.roots = vec![NodeId(0)];
     scene.nodes = vec![
-        Node {
-            children: vec![NodeId(1)],
-            transform: affine([1.0; 3], [10.0, 0.0, 0.0]),
-            ..Default::default()
+        {
+            let mut node = Node::new();
+            node.children = vec![NodeId(1)];
+            node.transform = affine([1.0; 3], [10.0, 0.0, 0.0]);
+            node
         },
-        Node {
-            name: Some("main part".into()),
-            parent: Some(NodeId(0)),
-            mesh_instances: vec![MeshInstanceId(0), MeshInstanceId(1)],
-            transform: affine([1.0; 3], [0.0, 5.0, 0.0]),
-            ..Default::default()
+        {
+            let mut node = Node::new();
+            node.name = Some("main part".into());
+            node.parent = Some(NodeId(0));
+            node.mesh_instances = vec![MeshInstanceId(0), MeshInstanceId(1)];
+            node.transform = affine([1.0; 3], [0.0, 5.0, 0.0]);
+            node
         },
     ];
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(1),
-        mesh: MeshId(0),
-        instance_transforms: Some(vec![
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), NodeId(1));
+        instance.instance_transforms = Some(vec![
             affine([-2.0, 3.0, 4.0], [0.0, 0.0, 1.0]),
             affine([1.0; 3], [4.0, 0.0, 0.0]),
-        ]),
-        skin: None,
-        morph_weights: None,
-        metadata: Default::default(),
+        ]);
+        instance
     });
-    scene.mesh_instances.push(MeshInstance {
-        mesh: MeshId(2),
-        instance_transforms: Some(Vec::new()),
-        ..scene.mesh_instances[0].clone()
+    scene.mesh_instances.push({
+        let mut instance = scene.mesh_instances[0].clone();
+        instance.mesh = MeshId(2);
+        instance.instance_transforms = Some(Vec::new());
+        instance
     });
 
     let (bytes, report) = Exporter::default()
@@ -223,6 +220,47 @@ fn ascii_bakes_hierarchy_and_repeated_placements_with_per_solid_names() {
             [[0.0, 0.0, 1.0], TRIANGLE[0], TRIANGLE[1], TRIANGLE[2]],
         ],
     );
+}
+
+#[test]
+fn flattened_formats_keep_their_rank_two_normal_policies() {
+    let mut primitive = triangle();
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, -1.0]; 3],
+    ));
+    let mut scene = scene_with(vec![primitive]);
+    let mut node = Node::new();
+    node.transform = affine([1.0, 1.0, 0.0], [0.0; 3]);
+    let node = scene.add_root_node(node);
+    scene.add_mesh_instance(node, MeshId(0)).unwrap();
+
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let (bytes, report) = strict.export_to_bytes("rank-two.stl", &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(binary_facets(&bytes)[0][0], [0.0, 0.0, -1.0]);
+
+    let lenient = Exporter::default().with_option(baozi_export::formats::ply::PlyEncoding::Ascii);
+    for (name, code, geometry, normal) in [
+        ("rank-two.obj", "obj.normals", "f 1 2 3\n", "vn "),
+        (
+            "rank-two.ply",
+            "ply.normals",
+            "element face 1\n",
+            "property float nx",
+        ),
+    ] {
+        let error = strict.export_to_bytes(name, &scene).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature { code: actual, .. } if *actual == code
+        ));
+        let (bytes, report) = lenient.export_to_bytes(name, &scene).unwrap();
+        assert_eq!(report.diagnostics[0].code, code);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains(geometry));
+        assert!(!text.contains(normal));
+    }
 }
 
 #[test]
@@ -317,9 +355,10 @@ fn stl_reports_empty_nodes_and_empty_named_meshes_with_other_geometry() {
         let strict = Exporter::default()
             .with_option(encoding)
             .with_mode(ExportMode::Strict);
-        scene.nodes.push(Node {
-            name: Some("unplaced node".into()),
-            ..Default::default()
+        scene.nodes.push({
+            let mut new_node = Node::new();
+            new_node.name = Some("unplaced node".into());
+            new_node
         });
         scene.roots.push(NodeId(0));
         assert_unsupported(&strict, &scene, "stl.hierarchy");
@@ -338,9 +377,10 @@ fn stl_reports_empty_nodes_and_empty_named_meshes_with_other_geometry() {
 
         scene.nodes.clear();
         scene.roots.clear();
-        scene.meshes.push(LogicalMesh {
-            name: Some("empty solid".into()),
-            ..Default::default()
+        scene.meshes.push({
+            let mut mesh = LogicalMesh::default();
+            mesh.name = Some("empty solid".into());
+            mesh
         });
         assert_unsupported(&strict, &scene, "stl.names");
         let (bytes, report) = Exporter::default()
@@ -425,19 +465,15 @@ fn valid_f32_scenes_can_overflow_when_placements_are_baked() {
     wide.positions = Positions::F32(positions.to_vec());
     let mut scene = scene_with(vec![triangle(), wide]);
     scene.roots = vec![NodeId(0)];
-    scene.nodes.push(Node {
-        transform: affine([f32::MAX, 1.0, 1.0], [0.0; 3]),
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Default::default()
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.transform = affine([f32::MAX, 1.0, 1.0], [0.0; 3]);
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     });
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        instance_transforms: None,
-        skin: None,
-        morph_weights: None,
-        metadata: Default::default(),
-    });
+    scene
+        .mesh_instances
+        .push(MeshInstance::new(MeshId(0), NodeId(0)));
     let exporter = Exporter::default();
     for (transforms, expected) in [
         (None, "STL world-space position"),

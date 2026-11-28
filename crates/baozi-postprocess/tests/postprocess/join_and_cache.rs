@@ -15,50 +15,38 @@ fn vertex_only_unification_rejects_invalid_draw_layouts() {
         Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
     );
     for (case, input) in [
-        (
-            "triangle index count",
-            Primitive {
-                indices: Some(vec![0, 1]),
-                ..triangle.clone()
-            },
-        ),
-        (
-            "strip index count",
-            Primitive {
-                topology: TopologyKind::TriangleStrip,
-                indices: Some(vec![0, 1]),
-                ..triangle.clone()
-            },
-        ),
-        (
-            "polygon face sizes",
-            Primitive {
-                topology: TopologyKind::Polygons,
-                polygon_face_sizes: Some(vec![4]),
-                ..triangle.clone()
-            },
-        ),
-        (
-            "out-of-range index",
-            Primitive {
-                indices: Some(vec![0, 1, 3]),
-                ..triangle.clone()
-            },
-        ),
-        (
-            "missing smoothing group",
-            Primitive {
-                smoothing_groups: Some(vec![]),
-                ..triangle.clone()
-            },
-        ),
-        (
-            "extra smoothing group",
-            Primitive {
-                smoothing_groups: Some(vec![1, 2]),
-                ..triangle
-            },
-        ),
+        ("triangle index count", {
+            let mut primitive = triangle.clone();
+            primitive.indices = Some(vec![0, 1]);
+            primitive
+        }),
+        ("strip index count", {
+            let mut primitive = triangle.clone();
+            primitive.topology = TopologyKind::TriangleStrip;
+            primitive.indices = Some(vec![0, 1]);
+            primitive
+        }),
+        ("polygon face sizes", {
+            let mut primitive = triangle.clone();
+            primitive.topology = TopologyKind::Polygons;
+            primitive.polygon_face_sizes = Some(vec![4]);
+            primitive
+        }),
+        ("out-of-range index", {
+            let mut primitive = triangle.clone();
+            primitive.indices = Some(vec![0, 1, 3]);
+            primitive
+        }),
+        ("missing smoothing group", {
+            let mut primitive = triangle.clone();
+            primitive.smoothing_groups = Some(vec![]);
+            primitive
+        }),
+        ("extra smoothing group", {
+            let mut primitive = triangle;
+            primitive.smoothing_groups = Some(vec![1, 2]);
+            primitive
+        }),
     ] {
         let mut scene = scene_with(input.clone());
         let error = UnifyAndJoinVertices
@@ -71,11 +59,8 @@ fn vertex_only_unification_rejects_invalid_draw_layouts() {
 
 #[test]
 fn vertex_only_unification_compacts_unused_rows_without_lowering_strips() {
-    let mut scene = scene_with(Primitive {
-        indices: Some(vec![4, 5, 3, 1]),
-        smoothing_groups: Some(vec![7, 11]),
-        bounds: Some(Aabb::new([-30., 0., 0.].into(), [80., 1., 0.].into())),
-        ..Primitive::new(
+    let mut scene = scene_with({
+        let mut primitive = Primitive::new(
             TopologyKind::TriangleStrip,
             Positions::F32(vec![
                 [80., 0., 0.],
@@ -85,7 +70,11 @@ fn vertex_only_unification_compacts_unused_rows_without_lowering_strips() {
                 [1., 1., 0.],
                 [0., 1., 0.],
             ]),
-        )
+        );
+        primitive.indices = Some(vec![4, 5, 3, 1]);
+        primitive.smoothing_groups = Some(vec![7, 11]);
+        primitive.bounds = Some(Aabb::new([-30., 0., 0.].into(), [80., 1., 0.].into()));
+        primitive
     });
 
     UnifyAndJoinVertices
@@ -150,25 +139,26 @@ fn unification_welds_large_sparse_morphs_without_losing_authored_rows() {
     }));
 
     let target_count = morph_deltas.len();
-    let mut scene = scene_with(Primitive {
-        normals: Some(TypedAttribute {
-            domain: AttributeDomain::Vertex,
-            values: vec![[0., 0., 1.]; vertex_count],
-        }),
-        tangents: Some(TangentAttribute {
-            domain: AttributeDomain::Vertex,
-            values: vec![[1., 0., 0., 1.]; vertex_count],
-            basis: TangentBasis::SignInW,
-        }),
-        morph_deltas,
-        ..Primitive::new(
+    let mut scene = scene_with({
+        let mut primitive = Primitive::new(
             TopologyKind::Points,
             Positions::F32(
                 (0..PAIRS)
                     .flat_map(|pair| [[pair as f32, 0., 0.]; 2])
                     .collect(),
             ),
-        )
+        );
+        primitive.normals = Some(TypedAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[0., 0., 1.]; vertex_count],
+        });
+        primitive.tangents = Some(TangentAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[1., 0., 0., 1.]; vertex_count],
+            basis: TangentBasis::SignInW,
+        });
+        primitive.morph_deltas = morph_deltas;
+        primitive
     });
     let mesh = &mut scene.meshes[0];
     mesh.morph_targets
@@ -242,10 +232,12 @@ fn cache_optimizer_resumes_the_high_valence_fan_before_disconnected_faces() {
     let positions: Vec<_> = (0..=hub)
         .map(|vertex| [vertex as f32, (vertex * vertex) as f32, 0.])
         .collect();
-    let mut scene = scene_with(Primitive {
-        indices: Some(triangles.iter().flatten().copied().collect()),
-        smoothing_groups: Some((0..triangles.len() as u32).collect()),
-        ..Primitive::new(TopologyKind::Triangles, Positions::F32(positions.clone()))
+    let mut scene = scene_with({
+        let mut primitive =
+            Primitive::new(TopologyKind::Triangles, Positions::F32(positions.clone()));
+        primitive.indices = Some(triangles.iter().flatten().copied().collect());
+        primitive.smoothing_groups = Some((0..triangles.len() as u32).collect());
+        primitive
     });
 
     OptimizeVertexCache

@@ -10,57 +10,9 @@ pub use obj::ObjExporter;
 pub use ply::PlyExporter;
 pub use stl::StlExporter;
 
-use baozi_core::{LogicalMesh, Mat4, MetadataValue, NodeId, Scene, TopologyKind};
+use baozi_core::{LogicalMesh, MetadataValue, Scene};
 
 use crate::{ExportContext, ExportError};
-
-struct Placement {
-    pub mesh: usize,
-    pub node: Option<NodeId>,
-    pub transform: Mat4,
-}
-
-fn placements(scene: &Scene) -> Vec<Placement> {
-    let worlds = scene.compute_world_transforms();
-    let mut placed = vec![false; scene.meshes.len()];
-    let mut result = Vec::new();
-    for instance in &scene.mesh_instances {
-        let mesh = instance.mesh.index();
-        placed[mesh] = true;
-        let node = Some(instance.node);
-        let world = worlds[instance.node.index()];
-        match &instance.instance_transforms {
-            None => result.push(Placement {
-                mesh,
-                node,
-                transform: world,
-            }),
-            Some(transforms) => result.extend(transforms.iter().map(|transform| Placement {
-                mesh,
-                node,
-                transform: world.mul_mat4(transform.to_matrix()),
-            })),
-        }
-    }
-    result.extend(placed.into_iter().enumerate().filter_map(|(mesh, placed)| {
-        (!placed).then_some(Placement {
-            mesh,
-            node: None,
-            transform: Mat4::IDENTITY,
-        })
-    }));
-    result
-}
-
-fn triangle_corners(topology: TopologyKind, face: usize) -> [usize; 3] {
-    match topology {
-        TopologyKind::Triangles => [3 * face, 3 * face + 1, 3 * face + 2],
-        TopologyKind::TriangleStrip if face.is_multiple_of(2) => [face, face + 1, face + 2],
-        TopologyKind::TriangleStrip => [face + 1, face, face + 2],
-        TopologyKind::TriangleFan => [0, face + 1, face + 2],
-        _ => unreachable!("fixed triangle topology"),
-    }
-}
 
 fn warn_flattened_scene(
     scene: &Scene,

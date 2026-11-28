@@ -110,7 +110,7 @@ fn remove_degenerate_faces(
     let mut removed_polygon_corners = 0;
     for face in 0..p.face_count() {
         checkpoint(Some(ctx), face)?;
-        let (width, corners) = face_corners(p, face, &mut offset);
+        let (width, corners) = face_corners(p, face, &mut offset)?;
         if is_degenerate(p, width, corners, &mut seen, ctx)? {
             rejected.try_reserve(1)?;
             rejected.push(face);
@@ -140,7 +140,7 @@ fn remove_degenerate_faces(
     let mut offset = 0;
     for face in 0..p.face_count() {
         checkpoint(Some(ctx), face)?;
-        let (width, input) = face_corners(p, face, &mut offset);
+        let (width, input) = face_corners(p, face, &mut offset)?;
         if rejected.next_if_eq(&face).is_some() {
             continue;
         }
@@ -168,17 +168,17 @@ fn face_corners(
     p: &Primitive,
     face: usize,
     offset: &mut usize,
-) -> (usize, impl Iterator<Item = usize> + use<>) {
-    if let Some(sizes) = &p.polygon_face_sizes {
+) -> Result<(usize, impl Iterator<Item = usize> + use<>), PostProcessError> {
+    Ok(if let Some(sizes) = &p.polygon_face_sizes {
         let width = sizes[face] as usize;
         let start = *offset;
         *offset += width;
         (width, (start..*offset).chain([0; 3].into_iter().take(0)))
     } else {
         let width = face_width(p.topology);
-        let fixed = fixed_face_corners(p.topology, face, p.corner_count());
+        let fixed = fixed_face_corners(p, face)?;
         (width, (0..0).chain(fixed.into_iter().take(width)))
-    }
+    })
 }
 
 fn is_degenerate(
@@ -280,19 +280,21 @@ fn sanitize_attributes(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool,
             }
         }
     }
-    let texcoords = p
-        .texcoords
-        .iter_mut()
-        .map(|channel| match &mut channel.values {
+    for channel in &mut p.texcoords {
+        let values = match &mut channel.values {
             TexcoordValues::Vec2(values) => values.as_flattened_mut(),
             TexcoordValues::Vec3(values) => values.as_flattened_mut(),
-        });
-    let colors = p
-        .colors
-        .iter_mut()
-        .map(|channel| channel.values.as_flattened_mut());
-    for values in texcoords.chain(colors) {
+            _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
+        };
         changed |= replace_invalid(values, 0.0, |value| !value.is_finite(), ctx)?;
+    }
+    for channel in &mut p.colors {
+        changed |= replace_invalid(
+            channel.values.as_flattened_mut(),
+            0.0,
+            |value| !value.is_finite(),
+            ctx,
+        )?;
     }
     for (i, attribute) in p.custom_attributes.iter_mut().enumerate() {
         checkpoint(Some(ctx), i)?;
@@ -300,6 +302,11 @@ fn sanitize_attributes(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool,
             CustomAttributeData::F32(v) => replace_invalid(v, 0.0, |v| !f32::is_finite(v), ctx)?,
             CustomAttributeData::F64(v) => replace_invalid(v, 0.0, |v| !f64::is_finite(v), ctx)?,
             CustomAttributeData::I32(_) | CustomAttributeData::U32(_) => false,
+            _ => {
+                return Err(PostProcessError::invalid(
+                    "unsupported custom attribute encoding",
+                ));
+            }
         };
     }
     if let Some(rows) = &mut p.influences {

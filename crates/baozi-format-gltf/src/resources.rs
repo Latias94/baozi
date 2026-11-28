@@ -242,11 +242,10 @@ impl<'a> Resources<'a> {
                     ));
                 }
             };
-            scene.images.push(Image {
-                name: image.name.clone(),
-                data,
-                metadata: metadata(image.extras.as_deref(), image.extensions.as_ref())?,
-            });
+            let mut decoded = Image::new(data);
+            decoded.name = image.name.clone();
+            decoded.metadata = metadata(image.extras.as_deref(), image.extensions.as_ref())?;
+            scene.images.push(decoded);
         }
         Ok(())
     }

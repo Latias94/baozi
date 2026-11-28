@@ -31,11 +31,10 @@ pub(super) fn lower_strips_with_context(
     validate_topology(p, ctx)?;
     let width = face_width(topology);
     let face_count = p.face_count();
-    let corner_count = p.corner_count();
     let mut corners = reserved(output_corner_count(face_count, width)?)?;
     for face in 0..face_count {
         checkpoint(ctx, face)?;
-        corners.extend_from_slice(&fixed_face_corners(p.topology, face, corner_count)[..width]);
+        corners.extend_from_slice(&fixed_face_corners(p, face)?[..width]);
     }
     replace_faces(p, topology, None, &corners, Rows::range(0..face_count), ctx)
 }
@@ -58,21 +57,20 @@ pub(super) fn face_width(topology: TopologyKind) -> usize {
 }
 
 pub(super) fn fixed_face_corners(
-    topology: TopologyKind,
+    p: &Primitive,
     face: usize,
-    corners: usize,
-) -> [usize; 3] {
-    match topology {
+) -> Result<[usize; 3], PostProcessError> {
+    Ok(match p.topology {
         TopologyKind::Points => [face, 0, 0],
         TopologyKind::Lines => [2 * face, 2 * face + 1, 0],
         TopologyKind::LineStrip => [face, face + 1, 0],
-        TopologyKind::LineLoop => [face, (face + 1) % corners, 0],
-        TopologyKind::Triangles => [3 * face, 3 * face + 1, 3 * face + 2],
-        TopologyKind::TriangleStrip if face.is_multiple_of(2) => [face, face + 1, face + 2],
-        TopologyKind::TriangleStrip => [face + 1, face, face + 2],
-        TopologyKind::TriangleFan => [0, face + 1, face + 2],
-        TopologyKind::Polygons => unreachable!("expected fixed-size faces"),
-    }
+        TopologyKind::LineLoop => [face, (face + 1) % p.corner_count(), 0],
+        _ => {
+            return p
+                .triangle_corners(face)
+                .ok_or_else(|| PostProcessError::invalid("invalid fixed-size triangle face"));
+        }
+    })
 }
 
 pub(super) fn checked_count(rows: usize, width: usize) -> Result<usize, PostProcessError> {
@@ -131,7 +129,11 @@ pub(super) fn validate_topology(
         (TopologyKind::Points, None) => true,
         (TopologyKind::Lines, None) => corners.is_multiple_of(2),
         (TopologyKind::Triangles, None) => corners.is_multiple_of(3),
-        (topology, None) => corners == 0 || corners >= face_width(topology),
+        (TopologyKind::LineStrip | TopologyKind::LineLoop, None) => corners == 0 || corners >= 2,
+        (TopologyKind::TriangleStrip | TopologyKind::TriangleFan, None) => {
+            corners == 0 || corners >= 3
+        }
+        _ => false,
     };
     if valid { Ok(()) } else { Err(invalid()) }
 }

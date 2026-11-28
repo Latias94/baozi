@@ -85,6 +85,7 @@ fn write_image(
             ImageData::External { .. } => "has no owned encoded payload",
             ImageData::Pixels { .. } => "contains decoded pixels without a glTF image encoding",
             ImageData::Encoded { .. } => unreachable!(),
+            _ => "uses an unsupported image representation",
         };
         builder
             .ctx
@@ -221,10 +222,24 @@ fn write_sampler(
         (LinearTexel, Nearest) => 9985,
         (NearestTexel, Linear) => 9986,
         (LinearTexel, Linear) => 9987,
+        (minification, mipmap) => {
+            ctx.warn_loss(
+                "gltf.sampler_filter",
+                format!("{location} cannot express {minification:?} minification with {mipmap:?} mip filtering; using linear filtering with linear mipmaps"),
+            )?;
+            9987
+        }
     };
     let mag = match sampler.magnification {
         NearestTexel => 9728,
         LinearTexel => 9729,
+        magnification => {
+            ctx.warn_loss(
+                "gltf.sampler_filter",
+                format!("{location} cannot express {magnification:?} magnification; using linear filtering"),
+            )?;
+            9729
+        }
     };
     row.insert("minFilter".into(), json!(min));
     row.insert("magFilter".into(), json!(mag));
@@ -234,7 +249,7 @@ fn write_sampler(
             Repeat => 10497,
             MirroredRepeat => 33648,
             ClampToEdge => 33071,
-            ClampToBorder | Decal => {
+            address => {
                 ctx.warn_loss(
                     "gltf.sampler_address",
                     format!("{location} {field} cannot express {address:?}; using ClampToEdge"),
@@ -278,7 +293,7 @@ fn appearance_object(
             )?;
         }
     }
-    Ok(object_with_metadata(name, metadata, |key| {
+    object_with_metadata(ctx, name, metadata, |key| {
         !child(key) && !extension_metadata_key(key)
-    }))
+    })
 }

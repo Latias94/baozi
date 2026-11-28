@@ -1,6 +1,7 @@
 use baozi_core::{
-    AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform, Axis, CameraId,
-    CameraProjection, LightId, LightKind, Mat4, MeshInstanceId, MetadataValue, NodeId,
+    AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AuthoredTransform, Axis, CameraId, CameraProjection, LightId, LightKind, Mat4, MeshInstanceId,
+    MetadataValue, NodeId,
 };
 use baozi_import::{ImportErrorKind, ImportLimits, ImportMode};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -210,6 +211,7 @@ fn mixed_animation_keeps_declared_duration_without_reading_omitted_payload() {
     };
     assert_eq!(channel.target, AnimationTarget::NodeTranslation(NodeId(0)));
     assert_eq!(channel.interpolation, AnimationInterpolation::Step);
+    assert_eq!(channel.extrapolation, AnimationExtrapolation::Clamp);
     assert_eq!(channel.timestamps, [0.0]);
 
     doc["animations"].as_array_mut().unwrap().remove(0);

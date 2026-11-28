@@ -7,6 +7,7 @@ use crate::{LocalAxes, MetadataMap};
 /// The default is a black directional light with zero intensity.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Light {
     pub name: Option<String>,
     pub kind: LightKind,
@@ -19,6 +20,16 @@ pub struct Light {
 }
 
 impl Light {
+    /// Creates a light with the given shape, linear RGB color, and intensity.
+    pub fn new(kind: LightKind, color: [f32; 3], intensity: f32) -> Self {
+        Self {
+            kind,
+            color,
+            intensity,
+            ..Self::default()
+        }
+    }
+
     /// Checks emission, shape, and optional attenuation coefficients.
     pub fn is_valid(&self) -> bool {
         nonnegative_finite(self.intensity)
@@ -40,6 +51,7 @@ impl Light {
 /// The shape of a light. Ranges and dimensions use scene length units.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum LightKind {
     #[default]
     Directional,

@@ -1,10 +1,10 @@
 use std::ops::{Deref, Index, IndexMut};
 
 use crate::{
-    Aabb, AnimationClip, AnimationClipId, Camera, CameraId, Image, ImageId, Light, LightId,
-    LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MaterialVariantId, MeshId,
-    MeshInstance, MeshInstanceId, MetadataMap, Node, NodeId, Sampler, SamplerId, SceneSpace, Skin,
-    SkinId, Texture, TextureId, ValidationError,
+    Aabb, AnimationClip, AnimationClipId, AuthoredTransform, Camera, CameraId, Image, ImageId,
+    Light, LightId, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MaterialVariantId,
+    MeshId, MeshInstance, MeshInstanceId, MetadataMap, Node, NodeId, Sampler, SamplerId,
+    SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError, validate::check_id,
 };
 
 /// Editable scene arenas. IDs are indices into their corresponding arenas.
@@ -32,15 +32,30 @@ pub struct Scene {
 }
 
 macro_rules! arena {
-    ($get:ident, $get_mut:ident, $field:ident, $id:ty, $value:ty) => {
+    ($field:ident, $id:ty, $value:ty, $get:ident, $get_mut:ident, $iter:ident $(, $add:ident)?) => {
         impl Scene {
+            /// Looks up a value by its arena ID.
             pub fn $get(&self, id: $id) -> Option<&$value> {
                 self.$field.get(id.index())
             }
 
+            /// Looks up a mutable value by its arena ID.
             pub fn $get_mut(&mut self, id: $id) -> Option<&mut $value> {
                 self.$field.get_mut(id.index())
             }
+
+            /// Iterates over values paired with their IDs in arena order.
+            pub fn $iter(&self) -> impl Iterator<Item = ($id, &$value)> {
+                self.$field.iter().enumerate().map(|(index, value)| (arena_id(index), value))
+            }
+
+            $(
+                /// Appends a value and returns its arena ID.
+                /// Panics if the index cannot be represented by the ID type.
+                pub fn $add(&mut self, value: $value) -> $id {
+                    push_arena(&mut self.$field, value)
+                }
+            )?
         }
 
         impl Index<$id> for Scene {
@@ -59,63 +74,318 @@ macro_rules! arena {
     };
 }
 
-arena!(node, node_mut, nodes, NodeId, Node);
-arena!(mesh, mesh_mut, meshes, MeshId, LogicalMesh);
+arena!(nodes, NodeId, Node, node, node_mut, nodes_iter);
 arena!(
-    mesh_instance,
-    mesh_instance_mut,
+    meshes,
+    MeshId,
+    LogicalMesh,
+    mesh,
+    mesh_mut,
+    meshes_iter,
+    add_mesh
+);
+arena!(
     mesh_instances,
     MeshInstanceId,
-    MeshInstance
+    MeshInstance,
+    mesh_instance,
+    mesh_instance_mut,
+    mesh_instances_iter
 );
-arena!(material, material_mut, materials, MaterialId, Material);
 arena!(
-    material_variant,
-    material_variant_mut,
+    materials,
+    MaterialId,
+    Material,
+    material,
+    material_mut,
+    materials_iter,
+    add_material
+);
+arena!(
     material_variants,
     MaterialVariantId,
-    MaterialVariant
+    MaterialVariant,
+    material_variant,
+    material_variant_mut,
+    material_variants_iter,
+    add_material_variant
 );
-arena!(image, image_mut, images, ImageId, Image);
-arena!(sampler, sampler_mut, samplers, SamplerId, Sampler);
-arena!(texture, texture_mut, textures, TextureId, Texture);
-arena!(skin, skin_mut, skins, SkinId, Skin);
-arena!(camera, camera_mut, cameras, CameraId, Camera);
-arena!(light, light_mut, lights, LightId, Light);
 arena!(
-    animation,
-    animation_mut,
+    images,
+    ImageId,
+    Image,
+    image,
+    image_mut,
+    images_iter,
+    add_image
+);
+arena!(
+    samplers,
+    SamplerId,
+    Sampler,
+    sampler,
+    sampler_mut,
+    samplers_iter,
+    add_sampler
+);
+arena!(
+    textures,
+    TextureId,
+    Texture,
+    texture,
+    texture_mut,
+    textures_iter,
+    add_texture
+);
+arena!(skins, SkinId, Skin, skin, skin_mut, skins_iter, add_skin);
+arena!(
+    cameras,
+    CameraId,
+    Camera,
+    camera,
+    camera_mut,
+    cameras_iter,
+    add_camera
+);
+arena!(
+    lights,
+    LightId,
+    Light,
+    light,
+    light_mut,
+    lights_iter,
+    add_light
+);
+arena!(
     animations,
     AnimationClipId,
-    AnimationClip
+    AnimationClip,
+    animation,
+    animation_mut,
+    animations_iter,
+    add_animation
 );
 
+fn arena_id<I: TryFrom<usize>>(index: usize) -> I {
+    I::try_from(index).ok().expect("scene arena ID overflow")
+}
+
+fn push_arena<I: TryFrom<usize>, T>(arena: &mut Vec<T>, value: T) -> I {
+    let id = arena_id(arena.len());
+    arena.push(value);
+    id
+}
+
+/// Local-to-world transforms in node arena order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorldTransforms(Vec<Mat4>);
+
+impl WorldTransforms {
+    /// Looks up a transform by its node ID.
+    pub fn get(&self, id: NodeId) -> Option<Mat4> {
+        self.0.get(id.index()).copied()
+    }
+
+    /// Borrows the transforms in node arena order.
+    pub fn as_slice(&self) -> &[Mat4] {
+        &self.0
+    }
+
+    /// Returns the owned transforms in node arena order.
+    pub fn into_vec(self) -> Vec<Mat4> {
+        self.0
+    }
+}
+
+impl Index<NodeId> for WorldTransforms {
+    type Output = Mat4;
+
+    fn index(&self, id: NodeId) -> &Mat4 {
+        &self.0[id.index()]
+    }
+}
+
+impl<I: std::slice::SliceIndex<[Mat4]>> Index<I> for WorldTransforms {
+    type Output = I::Output;
+
+    fn index(&self, index: I) -> &Self::Output {
+        &self.0[index]
+    }
+}
+
+impl Deref for WorldTransforms {
+    type Target = [Mat4];
+
+    fn deref(&self) -> &[Mat4] {
+        self.as_slice()
+    }
+}
+
+impl IntoIterator for WorldTransforms {
+    type Item = Mat4;
+    type IntoIter = std::vec::IntoIter<Mat4>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// One mesh placement, including its fully composed local-to-world transform.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ScenePlacement {
+    /// The mesh being placed.
+    pub mesh: MeshId,
+    /// The placing node, if this placement comes from a mesh instance.
+    pub node: Option<NodeId>,
+    /// The mesh instance being expanded, if present.
+    pub instance: Option<MeshInstanceId>,
+    /// The node transform composed with any additional instance transform.
+    pub transform: Mat4,
+}
+
 impl Scene {
+    /// Creates an empty editable scene with unspecified space conventions.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a node as a root, initializing its hierarchy and mesh attachment links.
+    /// Panics if the index cannot be represented by [`NodeId`].
+    pub fn add_root_node(&mut self, mut node: Node) -> NodeId {
+        node.parent = None;
+        node.children.clear();
+        node.mesh_instances.clear();
+        let id = push_arena(&mut self.nodes, node);
+        self.roots.push(id);
+        id
+    }
+
+    /// Adds a node under `parent`, initializing its hierarchy and mesh attachment links.
+    /// An invalid parent ID is rejected before any edits.
+    pub fn add_child_node(
+        &mut self,
+        parent: NodeId,
+        mut node: Node,
+    ) -> Result<NodeId, ValidationError> {
+        check_id("node", parent.0, self.nodes.len())?;
+        node.parent = Some(parent);
+        node.children.clear();
+        node.mesh_instances.clear();
+        let id = push_arena(&mut self.nodes, node);
+        self[parent].children.push(id);
+        Ok(id)
+    }
+
+    /// Places a mesh once on a node and registers the instance with the node.
+    /// Invalid node or mesh IDs are rejected before any edits.
+    pub fn add_mesh_instance(
+        &mut self,
+        node: NodeId,
+        mesh: MeshId,
+    ) -> Result<MeshInstanceId, ValidationError> {
+        check_id("node", node.0, self.nodes.len())?;
+        check_id("mesh", mesh.0, self.meshes.len())?;
+        let id = push_arena(&mut self.mesh_instances, MeshInstance::new(mesh, node));
+        self[node].mesh_instances.push(id);
+        Ok(id)
+    }
+
     /// Computes local-to-world transforms in node arena order without recursing on the hierarchy.
     /// Visits `roots` and `children` depth-first in their listed order, using the first path
     /// to each node.
     /// Unreachable nodes in an invalid scene keep their identity entries.
-    pub fn compute_world_transforms(&self) -> Vec<Mat4> {
+    pub fn compute_world_transforms(&self) -> WorldTransforms {
+        self.compute_world_transforms_with(&[])
+    }
+
+    /// Computes world transforms with local overrides in node arena order.
+    /// Nodes without an override use their authored local transform.
+    pub fn compute_world_transforms_with(&self, locals: &[AuthoredTransform]) -> WorldTransforms {
         let mut worlds = vec![Mat4::IDENTITY; self.nodes.len()];
         let mut visited = vec![false; self.nodes.len()];
-        let mut pending: Vec<(NodeId, Option<Mat4>)> =
+        let mut pending: Vec<(NodeId, Option<NodeId>)> =
             self.roots.iter().rev().map(|&id| (id, None)).collect();
         while let Some((id, parent)) = pending.pop() {
             let Some(node) = self.node(id) else { continue };
             if std::mem::replace(&mut visited[id.index()], true) {
                 continue;
             }
-            let local = node.transform.to_matrix();
-            let world = parent.map_or(local, |parent| parent.mul_mat4(local));
-            worlds[id.index()] = world;
-            pending.extend(
-                node.children
-                    .iter()
-                    .rev()
-                    .map(|&child| (child, Some(world))),
-            );
+            let local = locals
+                .get(id.index())
+                .copied()
+                .unwrap_or(node.transform)
+                .to_matrix();
+            worlds[id.index()] = parent.map_or(local, |parent| worlds[parent.index()] * local);
+            pending.extend(node.children.iter().rev().map(|&child| (child, Some(id))));
         }
-        worlds
+        WorldTransforms(worlds)
+    }
+
+    /// Iterates over placements in mesh-instance order, then local transform order.
+    /// A missing transform list places the mesh once. An empty list places it zero times.
+    /// Instances with invalid node or mesh references are skipped.
+    pub fn placements<'a>(
+        &'a self,
+        worlds: &'a WorldTransforms,
+    ) -> impl Iterator<Item = ScenePlacement> + 'a {
+        self.mesh_instances_iter()
+            .flat_map(move |(id, _)| self.instance_placements(id, worlds))
+    }
+
+    /// Iterates over the placements of one mesh instance in local transform order.
+    /// An invalid instance or an invalid node or mesh reference produces no placements.
+    pub fn instance_placements<'a>(
+        &'a self,
+        id: MeshInstanceId,
+        worlds: &'a WorldTransforms,
+    ) -> impl Iterator<Item = ScenePlacement> + 'a {
+        let source = self.mesh_instance(id).and_then(|instance| {
+            self.mesh(instance.mesh)?;
+            self.node(instance.node)?;
+            Some((instance, worlds.get(instance.node)?))
+        });
+        source.into_iter().flat_map(move |(instance, world)| {
+            let transforms = instance.instance_transforms.as_deref();
+            transforms
+                .into_iter()
+                .flatten()
+                .map(Some)
+                .chain(transforms.is_none().then_some(None))
+                .map(move |local| ScenePlacement {
+                    mesh: instance.mesh,
+                    node: Some(instance.node),
+                    instance: Some(id),
+                    transform: local.map_or(world, |local| world * local.to_matrix()),
+                })
+        })
+    }
+
+    /// Iterates over explicit placements, then unreferenced meshes at identity in mesh arena order.
+    /// Explicitly empty placement lists still count as references to their mesh.
+    pub fn placements_with_unplaced<'a>(
+        &'a self,
+        worlds: &'a WorldTransforms,
+    ) -> impl Iterator<Item = ScenePlacement> + 'a {
+        let mut placed = vec![false; self.meshes.len()];
+        for instance in &self.mesh_instances {
+            if let Some(placed) = placed.get_mut(instance.mesh.index()) {
+                *placed = true;
+            }
+        }
+        self.placements(worlds)
+            .chain(
+                self.meshes_iter()
+                    .zip(placed)
+                    .filter_map(|((mesh, _), placed)| {
+                        (!placed).then_some(ScenePlacement {
+                            mesh,
+                            node: None,
+                            instance: None,
+                            transform: Mat4::IDENTITY,
+                        })
+                    }),
+            )
     }
 
     /// Computes the bounds of authored positions in their base-pose placements.
@@ -131,20 +401,8 @@ impl Scene {
             }
         } else {
             let worlds = self.compute_world_transforms();
-            for instance in &self.mesh_instances {
-                if let (Some(mesh), Some(&world)) =
-                    (self.mesh(instance.mesh), worlds.get(instance.node.index()))
-                {
-                    match &instance.instance_transforms {
-                        None => extend_bounds(&mut extrema, mesh, world)?,
-                        Some(transforms) => {
-                            for transform in transforms {
-                                let placement = world.mul_mat4(transform.to_matrix());
-                                extend_bounds(&mut extrema, mesh, placement)?;
-                            }
-                        }
-                    }
-                }
+            for placement in self.placements(&worlds) {
+                extend_bounds(&mut extrema, &self[placement.mesh], placement.transform)?;
             }
         }
         extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max))
@@ -179,7 +437,7 @@ fn extend_bounds(
 
 /// Read-only proof that the contained scene passed structural validation.
 /// Deserialize a [`Scene`] and validate it again to obtain a new proof.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
 pub struct Validated<T>(T);

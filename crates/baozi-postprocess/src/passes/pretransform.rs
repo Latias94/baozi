@@ -1,11 +1,11 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{
-    Aabb, AnimationTarget, Mat4, MeshId, MeshInstanceId, Node, NodeId, Primitive, Scene,
-    TangentBasis,
+    Aabb, AnimationTarget, Mat4, MeshId, MeshInstanceId, Node, NodeId, NormalTransform, Primitive,
+    Scene, TangentBasis, Vec3,
 };
 
-use super::normals::{cross, dot, to_f32, unit};
+use super::normals::{to_f32, unit};
 use super::scene_references::vrm_ids;
 use super::space::{map_positions, reverse_winding};
 use super::vertex_map::{filled, reserved};
@@ -62,8 +62,8 @@ impl PostProcessPass for PreTransformVertices {
             let mesh = scene
                 .mesh(instance.mesh)
                 .ok_or_else(|| PostProcessError::invalid("mesh instance has an invalid mesh ID"))?;
-            let world = *worlds
-                .get(instance.node.index())
+            let world = worlds
+                .get(instance.node)
                 .ok_or_else(|| PostProcessError::invalid("mesh instance has an invalid node ID"))?;
             let original = instance.mesh.index();
             if world == Mat4::IDENTITY
@@ -146,10 +146,9 @@ impl PostProcessPass for PreTransformVertices {
             instance.mesh = mesh_ids[placements[id.index()].expect("baked instance has a mesh")];
             instance.node = root;
         }
-        scene.nodes.push(Node {
-            mesh_instances: baked_instances,
-            ..Node::default()
-        });
+        let mut node = Node::new();
+        node.mesh_instances = baked_instances;
+        scene.nodes.push(node);
         scene.roots.push(root);
         Ok(())
     }
@@ -167,9 +166,9 @@ fn protected_nodes(
             | AnimationTarget::NodeRotation(node)
             | AnimationTarget::NodeEulerRotation { node, .. }
             | AnimationTarget::NodeScale(node) => pending.push(node),
-            AnimationTarget::Pointer(_) => return Ok(None),
             AnimationTarget::MeshInstanceMorphWeights(_)
             | AnimationTarget::SparseMorphWeight { .. } => {}
+            _ => return Ok(None),
         }
     }
     for skin in &scene.skins {
@@ -196,8 +195,7 @@ fn protected_nodes(
 struct BakeTransform {
     world: Mat4,
     linear: [[f64; 3]; 3],
-    normal: [[f64; 3]; 3],
-    reflected: bool,
+    normal: NormalTransform,
 }
 
 impl BakeTransform {
@@ -206,18 +204,14 @@ impl BakeTransform {
             return None;
         }
         let [a, b, c, _] = world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
-        let cofactors = [cross(b, c), cross(c, a), cross(a, b)];
-        let determinant = dot(a, cofactors[0]);
-        if determinant == 0.0 {
+        let normal = world.normal_transform()?;
+        if normal.is_singular() {
             return None;
         }
-        // Normalization cancels the positive magnitude of the inverse determinant.
-        let normal = cofactors.map(|column| column.map(|lane| lane * determinant.signum()));
         Some(Self {
             world,
             linear: [a, b, c],
             normal,
-            reflected: determinant < 0.0,
         })
     }
 
@@ -243,11 +237,16 @@ impl BakeTransform {
 
         if let Some(normals) = &mut primitive.normals {
             for normal in &mut normals.values {
-                *normal = unit_direction(self.normal, *normal);
+                *normal = self
+                    .normal
+                    .transform((*normal).into())
+                    .unwrap_or(Vec3::ZERO)
+                    .into();
             }
         }
         if let Some(tangents) = &mut primitive.tangents {
-            let reverse_sign = self.reflected && tangents.basis != TangentBasis::Unknown;
+            let reverse_sign =
+                self.normal.is_reflected() && tangents.basis != TangentBasis::Unknown;
             for [x, y, z, w] in &mut tangents.values {
                 [*x, *y, *z] = unit_direction(self.linear, [*x, *y, *z]);
                 if reverse_sign {
@@ -260,7 +259,7 @@ impl BakeTransform {
                 *bitangent = unit_direction(self.linear, *bitangent);
             }
         }
-        if self.reflected {
+        if self.normal.is_reflected() {
             reverse_winding(primitive, ctx)?;
         }
         Ok(())
@@ -291,47 +290,48 @@ mod tests {
         let mut scene = Scene {
             roots: vec![NodeId(0), NodeId(2)],
             nodes: vec![
-                Node {
-                    children: vec![NodeId(1)],
-                    transform: reflected,
-                    mesh_instances: vec![MeshInstanceId(0)],
-                    ..Default::default()
+                {
+                    let mut node = Node::new();
+                    node.children = vec![NodeId(1)];
+                    node.transform = reflected;
+                    node.mesh_instances = vec![MeshInstanceId(0)];
+                    node
                 },
-                Node {
-                    parent: Some(NodeId(0)),
-                    mesh_instances: vec![MeshInstanceId(1)],
-                    ..Default::default()
+                {
+                    let mut node = Node::new();
+                    node.parent = Some(NodeId(0));
+                    node.mesh_instances = vec![MeshInstanceId(1)];
+                    node
                 },
-                Node {
-                    transform: reflected,
-                    mesh_instances: vec![MeshInstanceId(2)],
-                    ..Default::default()
+                {
+                    let mut node = Node::new();
+                    node.transform = reflected;
+                    node.mesh_instances = vec![MeshInstanceId(2)];
+                    node
                 },
             ],
             mesh_instances: (0..3)
-                .map(|id| MeshInstance {
-                    node: NodeId(id),
-                    mesh: MeshId(0),
-                    skin: None,
-                    morph_weights: None,
-                    instance_transforms: None,
-                    metadata: MetadataMap::new(),
+                .map(|id| {
+                    let mut instance = MeshInstance::new(MeshId(0), NodeId(id));
+                    instance.skin = None;
+                    instance.morph_weights = None;
+                    instance.instance_transforms = None;
+                    instance.metadata = MetadataMap::new();
+                    instance
                 })
                 .collect(),
-            meshes: vec![LogicalMesh {
-                primitives: vec![Primitive {
-                    tangents: Some(TangentAttribute {
-                        domain: AttributeDomain::Vertex,
-                        values: vec![[1.0, 0.0, 0.0, 0.25]; 3],
-                        basis: TangentBasis::Unknown,
-                    }),
-                    ..Primitive::new(
-                        TopologyKind::Triangles,
-                        vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
-                    )
-                }],
-                ..Default::default()
-            }],
+            meshes: vec![LogicalMesh::new(vec![{
+                let mut primitive = Primitive::new(
+                    TopologyKind::Triangles,
+                    vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+                );
+                primitive.tangents = Some(TangentAttribute {
+                    domain: AttributeDomain::Vertex,
+                    values: vec![[1.0, 0.0, 0.0, 0.25]; 3],
+                    basis: TangentBasis::Unknown,
+                });
+                primitive
+            }])],
             metadata: MetadataMap::from([(
                 "vrm".into(),
                 MetadataValue::Map(MetadataMap::from([(

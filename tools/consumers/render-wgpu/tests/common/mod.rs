@@ -59,24 +59,25 @@ pub fn near<const N: usize>(actual: [f32; N], expected: [f32; N], tolerance: f32
 pub fn camera(scene: &mut Scene, eye: [f32; 3], axes: LocalAxes, half_extent: f32) -> NodeId {
     let camera = CameraId(scene.cameras.len().try_into().unwrap());
     let node = NodeId(scene.nodes.len().try_into().unwrap());
-    scene.cameras.push(Camera {
-        projection: CameraProjection::Orthographic {
+    scene.cameras.push({
+        let mut camera = Camera::new(CameraProjection::Orthographic {
             xmag: half_extent,
             ymag: half_extent,
             znear: 0.1,
             zfar: 50.0,
-        },
-        local_axes: axes,
-        ..Default::default()
+        });
+        camera.local_axes = axes;
+        camera
     });
-    scene.nodes.push(Node {
-        transform: AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
             translation: eye.into(),
             scale: Vec3::ONE,
             rotation: baozi::Quat::IDENTITY,
-        },
-        cameras: vec![camera],
-        ..Default::default()
+        };
+        node.cameras = vec![camera];
+        node
     });
     scene.roots.push(node);
     node

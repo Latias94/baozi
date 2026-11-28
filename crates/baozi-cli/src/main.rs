@@ -76,6 +76,8 @@ struct Convert {
 #[derive(Clone, Copy, ValueEnum)]
 enum Space {
     Wgpu,
+    Vulkan,
+    Opengl,
     Directx,
     Unity,
     Unreal,
@@ -87,6 +89,8 @@ impl From<Space> for SceneSpace {
     fn from(space: Space) -> Self {
         match space {
             Space::Wgpu => Self::WGPU,
+            Space::Vulkan => Self::VULKAN,
+            Space::Opengl => Self::OPENGL,
             Space::Directx => Self::DIRECTX,
             Space::Unity => Self::UNITY,
             Space::Unreal => Self::UNREAL,

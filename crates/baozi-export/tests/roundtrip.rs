@@ -3,15 +3,15 @@ use std::io::Write;
 use std::sync::Arc;
 
 use baozi_core::{
-    AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationTarget, AnimationValues, AttributeDomain, AuthoredTransform, Camera, CustomAttribute,
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AttributeDomain, AuthoredTransform, Camera, ColorChannel, ColorInterpretation, CustomAttribute,
     CustomAttributeData, FrontFaceWinding, Image, ImageData, ImageId, InfluenceRows, Light,
     LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
     MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, MetadataValue,
     MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene,
     SceneSpace, ShadingModel, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture,
-    TextureBinding, TextureChannelSwizzle, TextureId, TextureRole, ToonFactors, TopologyKind,
-    TypedAttribute, UvOrigin, Vec3,
+    TextureBinding, TextureId, TextureRole, ToonFactors, TopologyKind, TypedAttribute, UvOrigin,
+    Vec3,
 };
 use baozi_export::formats::gltf::GltfBuffer;
 use baozi_export::{
@@ -34,11 +34,12 @@ fn exporter() -> Exporter {
 }
 
 fn primitive() -> Primitive {
-    Primitive {
-        positions: vec![[-1.0_f32, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]].into(),
-        indices: Some(vec![0, 1, 2]),
-        ..Primitive::default()
-    }
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[-1.0_f32, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]].into(),
+    );
+    primitive.indices = Some(vec![0, 1, 2]);
+    primitive
 }
 
 fn triangle_scene(primitive: Primitive) -> Scene {
@@ -46,22 +47,13 @@ fn triangle_scene(primitive: Primitive) -> Scene {
         name: Some("Export scene".into()),
         space: SceneSpace::GLTF,
         roots: vec![NodeId(0)],
-        nodes: vec![Node {
-            mesh_instances: vec![MeshInstanceId(0)],
-            ..Node::default()
+        nodes: vec![{
+            let mut node = Node::default();
+            node.mesh_instances = vec![MeshInstanceId(0)];
+            node
         }],
-        meshes: vec![LogicalMesh {
-            primitives: vec![primitive],
-            ..LogicalMesh::default()
-        }],
-        mesh_instances: vec![MeshInstance {
-            node: NodeId(0),
-            mesh: MeshId(0),
-            instance_transforms: None,
-            skin: None,
-            morph_weights: None,
-            metadata: MetadataMap::new(),
-        }],
+        meshes: vec![LogicalMesh::new(vec![primitive])],
+        mesh_instances: vec![MeshInstance::new(MeshId(0), NodeId(0))],
         ..Scene::default()
     }
 }
@@ -232,9 +224,10 @@ fn native_export_keeps_previous_primary_when_a_companion_conflicts() {
     let previous = fs::read(&primary).unwrap();
     let previous_buffer = fs::read(&companion).unwrap();
     exporter.export_to_file(&primary, &scene).unwrap();
-    let changed = triangle_scene(Primitive {
-        positions: vec![[0.0_f32; 3]; 3].into(),
-        ..primitive()
+    let changed = triangle_scene({
+        let mut primitive = primitive();
+        primitive.positions = vec![[0.0_f32; 3]; 3].into();
+        primitive
     });
     let error = exporter.export_to_file(&primary, &changed).unwrap_err();
     let unchanged_primary = fs::read(&primary).unwrap();
@@ -412,6 +405,28 @@ fn native_export_rolls_back_new_sidecars_on_conflict_or_primary_commit_failure()
 }
 
 #[test]
+fn gltf_decodes_srgb_vertex_colors_with_linear_alpha() {
+    let mut primitive = primitive();
+    primitive.colors.push(ColorChannel::new(
+        AttributeDomain::Vertex,
+        ColorInterpretation::SrgbColor,
+        vec![[0.02, 0.041, 0.8, 0.25]; 3],
+    ));
+    let scene = triangle_scene(primitive);
+    let (bytes, report) = exporter().export_to_bytes("srgb.glb", &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let imported = importer().read_bytes("srgb.glb", &bytes).unwrap();
+    let channel = imported.scene.meshes[0].primitives[0]
+        .primary_color()
+        .unwrap();
+    assert_eq!(channel.color_space, ColorInterpretation::LinearColor);
+    assert_eq!(
+        channel.values,
+        [[0.001_547_987_6, 0.003_174_279, 0.603_827_36, 0.25]; 3]
+    );
+}
+
+#[test]
 fn gltf_triangulates_only_polygons_and_reports_winding_lowering() {
     let positions = vec![
         [0.0_f32, 0.0, 0.0],
@@ -491,16 +506,18 @@ fn gltf_reports_space_assumptions_and_unit_conversion() {
     };
     scene.materials.push(Material {
         shading_model: ShadingModel::Toon,
-        toon: Some(ToonFactors {
-            outline_width: 0.2,
-            ..ToonFactors::default()
+        toon: Some({
+            let mut toon = ToonFactors::default();
+            toon.outline_width = 0.2;
+            toon
         }),
         ..Material::default()
     });
     scene.meshes[0].primitives[0].material = Some(MaterialId(0));
-    scene.lights.push(Light {
-        intensity: 2.0,
-        ..Light::default()
+    scene.lights.push({
+        let mut light = Light::default();
+        light.intensity = 2.0;
+        light
     });
     scene.nodes[0].lights = vec![LightId(0)];
     let error = exporter().export_to_bytes("space.glb", &scene).unwrap_err();
@@ -617,17 +634,15 @@ fn gltf_emits_zero_scale_as_trs_and_diagnoses_shear() {
 #[test]
 fn gltf_reports_non_unit_animation_samples_before_normalizing_them() {
     let mut scene = triangle_scene(primitive());
-    scene.animations.push(AnimationClip {
-        duration: 1.0,
-        channels: vec![AnimationChannel {
-            target: AnimationTarget::NodeRotation(NodeId(0)),
-            interpolation: AnimationInterpolation::Step,
-            extrapolation: AnimationExtrapolation::Clamp,
-            timestamps: vec![1.0],
-            values: AnimationValues::Quat(vec![[0.0, 0.0, 0.0, 2.0]]),
-        }],
-        ..AnimationClip::default()
-    });
+    scene.animations.push(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::NodeRotation(NodeId(0)),
+            AnimationInterpolation::Step,
+            vec![1.0],
+            AnimationValues::Quat(vec![[0.0, 0.0, 0.0, 2.0]]),
+        )],
+    ));
     let error = exporter()
         .export_to_bytes("rotation.glb", &scene)
         .unwrap_err();
@@ -690,10 +705,10 @@ fn gltf_instance_metadata_never_overwrites_authored_node_extras() {
 
 #[test]
 fn flattening_a_large_translation_promotes_ply_and_reports_stl_rounding() {
-    let mut scene = triangle_scene(Primitive {
-        positions: vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
-        ..Primitive::default()
-    });
+    let mut scene = triangle_scene(Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    ));
     scene.name = None;
     scene.space = SceneSpace::UNKNOWN;
     scene.nodes[0].transform = AuthoredTransform::Trs {
@@ -727,9 +742,10 @@ fn flattening_a_large_translation_promotes_ply_and_reports_stl_rounding() {
 
 #[test]
 fn obj_reports_when_the_default_smoothing_state_cannot_be_restored() {
-    let mut scene = triangle_scene(Primitive {
-        smoothing_groups: Some(vec![2]),
-        ..primitive()
+    let mut scene = triangle_scene({
+        let mut primitive = primitive();
+        primitive.smoothing_groups = Some(vec![2]);
+        primitive
     });
     scene.name = None;
     scene.space = SceneSpace::UNKNOWN;
@@ -753,16 +769,17 @@ fn obj_reports_when_the_default_smoothing_state_cannot_be_restored() {
 
 #[test]
 fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
-    let mut scene = triangle_scene(Primitive {
-        material: Some(MaterialId(0)),
-        material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
-        custom_attributes: vec![CustomAttribute {
+    let mut scene = triangle_scene({
+        let mut primitive = primitive();
+        primitive.material = Some(MaterialId(0));
+        primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+        primitive.custom_attributes = vec![CustomAttribute {
             name: "gltf:_IDS".into(),
             domain: AttributeDomain::Vertex,
             data: CustomAttributeData::I32(vec![1, 2, 3, 4, 5, 6, 7, 8, 9]),
             lanes: 3,
-        }],
-        ..primitive()
+        }];
+        primitive
     });
     scene.materials = vec![
         Material::default(),
@@ -771,9 +788,10 @@ fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
             ..Material::default()
         },
     ];
-    scene.material_variants = vec![MaterialVariant {
-        name: Some("Blue".into()),
-        ..MaterialVariant::default()
+    scene.material_variants = vec![{
+        let mut variant = MaterialVariant::default();
+        variant.name = Some("Blue".into());
+        variant
     }];
     let local = |x| AuthoredTransform::Trs {
         translation: Vec3::new(x, 0.0, 0.0),
@@ -785,16 +803,15 @@ fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
     scene.nodes[0].cameras = vec![baozi_core::CameraId(0)];
     scene.nodes[0].lights = vec![LightId(0)];
     scene.cameras = vec![Camera::default()];
-    scene.lights = vec![Light {
-        kind: LightKind::Spot {
+    scene.lights = vec![Light::new(
+        LightKind::Spot {
             range: Some(7.0),
             inner_cone_angle: 0.125,
             outer_cone_angle: std::f32::consts::FRAC_PI_2,
         },
-        color: [0.125, 0.5, 0.75],
-        intensity: 14.0,
-        ..Light::default()
-    }];
+        [0.125, 0.5, 0.75],
+        14.0,
+    )];
     scene.metadata.insert(
         "extras".into(),
         MetadataValue::Map(MetadataMap::from([(
@@ -860,51 +877,48 @@ fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
     }];
     let mut scene = triangle_scene(data);
     scene.roots.push(NodeId(1));
-    scene.nodes.extend((1..=5).map(|node| Node {
-        parent: (node > 1).then_some(NodeId(1)),
-        children: if node == 1 {
+    scene.nodes.extend((1..=5).map(|node| {
+        let mut new_node = Node::default();
+        new_node.parent = (node > 1).then_some(NodeId(1));
+        new_node.children = if node == 1 {
             (2..=5).map(NodeId).collect()
         } else {
             Vec::new()
-        },
-        ..Node::default()
+        };
+        new_node
     }));
     scene.mesh_instances[0].skin = Some(SkinId(0));
     scene.mesh_instances[0].morph_weights = Some(vec![0.5]);
-    scene.skins = vec![Skin {
-        joints: (1..=5).map(NodeId).collect(),
-        inverse_bind_matrices: vec![Mat4::IDENTITY; 5],
-        skeleton: Some(NodeId(1)),
-        ..Skin::default()
+    scene.skins = vec![{
+        let mut skin = Skin::new((1..=5).map(NodeId).collect(), vec![Mat4::IDENTITY; 5]);
+        skin.skeleton = Some(NodeId(1));
+        skin
     }];
     scene.meshes[0].morph_targets = vec![MorphTargetInfo {
         name: Some("Lift".into()),
         ..MorphTargetInfo::default()
     }];
     scene.meshes[0].default_morph_weights = vec![0.25];
-    scene.animations = vec![AnimationClip {
-        duration: 2.0,
-        channels: vec![
-            AnimationChannel {
-                target: AnimationTarget::MeshInstanceMorphWeights(MeshInstanceId(0)),
-                interpolation: AnimationInterpolation::CubicSpline,
-                extrapolation: AnimationExtrapolation::Clamp,
-                timestamps: vec![0.25, 2.0],
-                values: AnimationValues::MorphWeights {
+    scene.animations = vec![AnimationClip::new(
+        2.0,
+        vec![
+            AnimationChannel::new(
+                AnimationTarget::MeshInstanceMorphWeights(MeshInstanceId(0)),
+                AnimationInterpolation::CubicSpline,
+                vec![0.25, 2.0],
+                AnimationValues::MorphWeights {
                     target_count: 1,
                     values: vec![0.0, 0.5, 0.25, 0.125, 1.0, 0.0],
                 },
-            },
-            AnimationChannel {
-                target: AnimationTarget::NodeTranslation(NodeId(1)),
-                interpolation: AnimationInterpolation::Step,
-                extrapolation: AnimationExtrapolation::Clamp,
-                timestamps: vec![0.5, 1.5],
-                values: AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
-            },
+            ),
+            AnimationChannel::new(
+                AnimationTarget::NodeTranslation(NodeId(1)),
+                AnimationInterpolation::Step,
+                vec![0.5, 1.5],
+                AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+            ),
         ],
-        ..AnimationClip::default()
-    }];
+    )];
     let (glb, _) = exporter().export_to_bytes("deformed.glb", &scene).unwrap();
     let document = assert_glb(&glb);
     let primitive = &document["meshes"][0]["primitives"][0];
@@ -966,31 +980,27 @@ fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
 
 #[test]
 fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() {
-    let mut scene = triangle_scene(Primitive {
-        material: Some(MaterialId(0)),
-        texcoords: vec![TexcoordChannel {
+    let mut scene = triangle_scene({
+        let mut primitive = primitive();
+        primitive.material = Some(MaterialId(0));
+        primitive.texcoords = vec![TexcoordChannel {
             name: None,
             domain: AttributeDomain::Vertex,
             values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-        }],
-        ..primitive()
+        }];
+        primitive
     });
     let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC").unwrap();
-    scene.images = vec![Image {
-        name: Some("Albedo".into()),
-        data: ImageData::Encoded {
+    scene.images = vec![{
+        let mut image = Image::new(ImageData::Encoded {
             bytes: Arc::from(png.clone()),
             media_type: Some("image/png".into()),
             uri: None,
-        },
-        metadata: MetadataMap::new(),
+        });
+        image.name = Some("Albedo".into());
+        image
     }];
-    scene.textures = vec![Texture {
-        image: ImageId(0),
-        sampler: None,
-        name: None,
-        metadata: MetadataMap::new(),
-    }];
+    scene.textures = vec![Texture::new(ImageId(0))];
     let material = Material {
         pbr_metallic_roughness: Some(baozi_core::PbrMetallicRoughness::default()),
         emissive: [0.25, 0.125, 0.5],
@@ -1018,18 +1028,13 @@ fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() 
             factor: 0.5,
             ..baozi_core::IridescenceFactors::default()
         }),
-        bindings: vec![TextureBinding {
-            texture: TextureId(0),
-            role: TextureRole::BaseColor,
-            blend_op: baozi_core::TextureBlendOp::Replace,
-            transform: baozi_core::TextureTransform {
+        bindings: vec![{
+            let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+            binding.transform = baozi_core::TextureTransform {
                 offset: [0.25, 0.5].into(),
                 ..baozi_core::TextureTransform::default()
-            },
-            uv_set: 0,
-            swizzle: TextureChannelSwizzle::RGBA,
-            color_interpretation: baozi_core::ColorInterpretation::SrgbColor,
-            strength: 1.0,
+            };
+            binding
         }],
         ..Material::default()
     };

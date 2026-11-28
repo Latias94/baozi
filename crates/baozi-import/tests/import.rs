@@ -602,14 +602,12 @@ fn cancellation_during_a_bounded_sidecar_read_is_reported_as_cancelled() {
 #[test]
 fn scene_limits_count_distinct_images_and_only_explicit_indices() {
     let shared: Arc<[u8]> = Arc::from([13, 29]);
-    let make_image = |bytes| Image {
-        name: None,
-        data: ImageData::Encoded {
+    let make_image = |bytes| {
+        Image::new(ImageData::Encoded {
             bytes,
             media_type: None,
             uri: None,
-        },
-        metadata: Default::default(),
+        })
     };
     let mut scene = Scene {
         images: vec![make_image(shared.clone()), make_image(shared)],
@@ -633,13 +631,10 @@ fn scene_limits_count_distinct_images_and_only_explicit_indices() {
     ));
 
     scene.images.pop();
-    scene.meshes.push(LogicalMesh {
-        primitives: vec![Primitive::new(
-            TopologyKind::Triangles,
-            vec![[0.0_f32; 3]; 3].into(),
-        )],
-        ..Default::default()
-    });
+    scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f32; 3]; 3].into(),
+    )]));
     limits.validate_scene(&scene).unwrap();
     scene.meshes[0].primitives[0].indices = Some(vec![0, 1, 2]);
     assert!(matches!(

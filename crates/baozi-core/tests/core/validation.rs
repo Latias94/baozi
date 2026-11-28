@@ -3,10 +3,7 @@ use baozi_core::*;
 
 fn scene_with_primitive(primitive: Primitive) -> Scene {
     Scene {
-        meshes: vec![LogicalMesh {
-            primitives: vec![primitive],
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(vec![primitive])],
         ..Default::default()
     }
 }
@@ -16,15 +13,15 @@ fn texture_binding(
     swizzle: TextureChannelSwizzle,
     color_interpretation: ColorInterpretation,
 ) -> TextureBinding {
-    TextureBinding {
-        texture: TextureId(0),
-        role,
-        blend_op: TextureBlendOp::Replace,
-        transform: TextureTransform::IDENTITY,
-        uv_set: 0,
-        swizzle,
-        color_interpretation,
-        strength: 1.0,
+    {
+        let mut binding = TextureBinding::new(role, TextureId(0));
+        binding.blend_op = TextureBlendOp::Replace;
+        binding.transform = TextureTransform::IDENTITY;
+        binding.uv_set = 0;
+        binding.swizzle = swizzle;
+        binding.color_interpretation = color_interpretation;
+        binding.strength = 1.0;
+        binding
     }
 }
 
@@ -57,30 +54,28 @@ fn material_preserves_nonnegative_ior_and_requires_unit_sheen_color() {
 
 #[test]
 fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
-    assert_eq!(
-        ToonFactors::default(),
-        ToonFactors {
-            shade_color: [1.0; 3],
-            shading_shift: 0.0,
-            shading_toony: 0.9,
-            matcap_color: [1.0; 3],
-            rim_color: [0.0; 3],
-            rim_fresnel_power: 1.0,
-            rim_lift: 0.0,
-            outline_width: 0.0,
-            outline_color: [0.0; 3],
-        }
-    );
-    let valid = ToonFactors {
-        shade_color: [2.0; 3],
-        shading_shift: -1.25,
-        shading_toony: 1.0,
-        matcap_color: [0.25, 0.5, 1.0],
-        rim_color: [2.0; 3],
-        rim_fresnel_power: 0.0,
-        rim_lift: -1.5,
-        outline_width: 0.0,
-        outline_color: [2.0; 3],
+    let default = ToonFactors::default();
+    assert_eq!(default.shade_color, [1.0; 3]);
+    assert_eq!(default.matcap_color, [1.0; 3]);
+    assert_eq!(default.rim_color, [0.0; 3]);
+    assert_eq!(default.outline_color, [0.0; 3]);
+    assert_eq!(default.shading_shift, 0.0);
+    assert_eq!(default.shading_toony, 0.9);
+    assert_eq!(default.rim_fresnel_power, 1.0);
+    assert_eq!(default.rim_lift, 0.0);
+    assert_eq!(default.outline_width, 0.0);
+    let valid = {
+        let mut toon = ToonFactors::default();
+        toon.shade_color = [2.0; 3];
+        toon.shading_shift = -1.25;
+        toon.shading_toony = 1.0;
+        toon.matcap_color = [0.25, 0.5, 1.0];
+        toon.rim_color = [2.0; 3];
+        toon.rim_fresnel_power = 0.0;
+        toon.rim_lift = -1.5;
+        toon.outline_width = 0.0;
+        toon.outline_color = [2.0; 3];
+        toon
     };
     let mut scene = Scene {
         materials: vec![Material {
@@ -92,41 +87,50 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
     };
     assert_eq!(scene.validate(), Ok(()));
     for invalid in [
-        ToonFactors {
-            shade_color: [f32::NAN, 0.0, 0.0],
-            ..valid
+        {
+            let mut toon = valid;
+            toon.shade_color = [f32::NAN, 0.0, 0.0];
+            toon
         },
-        ToonFactors {
-            shading_shift: f32::INFINITY,
-            ..valid
+        {
+            let mut toon = valid;
+            toon.shading_shift = f32::INFINITY;
+            toon
         },
-        ToonFactors {
-            shading_toony: -0.1,
-            ..valid
+        {
+            let mut toon = valid;
+            toon.shading_toony = -0.1;
+            toon
         },
-        ToonFactors {
-            matcap_color: [-0.1, 0.0, 0.0],
-            ..valid
+        {
+            let mut toon = valid;
+            toon.matcap_color = [-0.1, 0.0, 0.0];
+            toon
         },
-        ToonFactors {
-            rim_color: [0.0, -0.1, 0.0],
-            ..valid
+        {
+            let mut toon = valid;
+            toon.rim_color = [0.0, -0.1, 0.0];
+            toon
         },
-        ToonFactors {
-            rim_fresnel_power: -0.1,
-            ..valid
+        {
+            let mut toon = valid;
+            toon.rim_fresnel_power = -0.1;
+            toon
         },
-        ToonFactors {
-            rim_lift: f32::INFINITY,
-            ..valid
+        {
+            let mut toon = valid;
+            toon.rim_lift = f32::INFINITY;
+            toon
         },
-        ToonFactors {
-            outline_width: -0.1,
-            ..valid
+        {
+            let mut toon = valid;
+            toon.outline_width = -0.1;
+            toon
         },
-        ToonFactors {
-            outline_color: [0.0, 0.0, f32::INFINITY],
-            ..valid
+        {
+            let mut toon = valid;
+            toon.outline_color = [0.0, 0.0, f32::INFINITY];
+            toon
         },
     ] {
         scene.materials[0].toon = Some(invalid);
@@ -142,15 +146,11 @@ fn legacy_toon_data_deserializes_with_defaults_for_new_factors() {
         "shade_color": [0.25, 0.5, 1.0], "shading_shift": -0.5, "shading_toony": 0.75
     });
     let decoded: Material = serde_json::from_value(material).unwrap();
-    assert_eq!(
-        decoded.toon,
-        Some(ToonFactors {
-            shade_color: [0.25, 0.5, 1.0],
-            shading_shift: -0.5,
-            shading_toony: 0.75,
-            ..ToonFactors::default()
-        })
-    );
+    let mut expected = ToonFactors::default();
+    expected.shade_color = [0.25, 0.5, 1.0];
+    expected.shading_shift = -0.5;
+    expected.shading_toony = 0.75;
+    assert_eq!(decoded.toon, Some(expected));
     let old_role: TextureRole = serde_json::from_value(serde_json::json!("ToonShade")).unwrap();
     assert_eq!(old_role, TextureRole::ShadeColor);
     assert_eq!(
@@ -334,15 +334,16 @@ fn texture_transforms_require_only_finite_components() {
 #[test]
 fn rejects_empty_image_payloads_and_invalid_pixel_byte_counts() {
     let mut scene = Scene {
-        images: vec![Image {
-            name: None,
-            data: ImageData::Pixels {
+        images: vec![{
+            let mut image = Image::new(ImageData::Pixels {
                 width: 2,
                 height: 1,
                 format: PixelFormat::Rgb8,
                 bytes: vec![0; 6].into(),
-            },
-            metadata: MetadataMap::new(),
+            });
+            image.name = None;
+            image.metadata = MetadataMap::new();
+            image
         }],
         ..Default::default()
     };
@@ -420,24 +421,23 @@ fn skinned_scene(rows: InfluenceRows) -> Scene {
     let mut primitive = triangle();
     primitive.influences = Some(rows);
     let mut scene = scene_with_primitive(primitive);
-    scene.nodes.push(Node {
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Default::default()
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     });
     scene.roots.push(NodeId(0));
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        instance_transforms: None,
-        skin: Some(SkinId(0)),
-        morph_weights: None,
-        metadata: MetadataMap::new(),
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+        instance.instance_transforms = None;
+        instance.skin = Some(SkinId(0));
+        instance.morph_weights = None;
+        instance.metadata = MetadataMap::new();
+        instance
     });
-    scene.skins.push(Skin {
-        joints: vec![NodeId(0)],
-        inverse_bind_matrices: vec![Mat4::IDENTITY],
-        ..Default::default()
-    });
+    scene
+        .skins
+        .push(Skin::new(vec![NodeId(0)], vec![Mat4::IDENTITY]));
     scene
 }
 
@@ -685,23 +685,22 @@ fn scene_with_channel(channel: AnimationChannel) -> Scene {
     Scene {
         roots: vec![NodeId(0)],
         nodes: vec![Node::default()],
-        animations: vec![AnimationClip {
-            duration: 1.0,
-            channels: vec![channel],
-            ..Default::default()
-        }],
+        animations: vec![AnimationClip::new(1.0, vec![channel])],
         ..Default::default()
     }
 }
 
 #[test]
 fn slerp_accepts_quaternion_samples_but_not_vector_samples() {
-    let mut scene = scene_with_channel(AnimationChannel {
-        target: AnimationTarget::NodeTranslation(NodeId(0)),
-        interpolation: AnimationInterpolation::Linear,
-        extrapolation: AnimationExtrapolation::Clamp,
-        timestamps: vec![0.0, 1.0],
-        values: AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+    let mut scene = scene_with_channel({
+        let mut channel = AnimationChannel::new(
+            AnimationTarget::NodeTranslation(NodeId(0)),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+        );
+        channel.extrapolation = AnimationExtrapolation::Clamp;
+        channel
     });
     assert_eq!(scene.validate(), Ok(()));
     scene.animations[0].channels[0].interpolation = AnimationInterpolation::Slerp;
@@ -728,12 +727,15 @@ fn cubic_quaternion_channels_require_three_values_per_key_and_unit_samples() {
         [0.0, 0.0, 1.0, 0.0],
         [0.0; 4],
     ];
-    let mut scene = scene_with_channel(AnimationChannel {
-        target: AnimationTarget::NodeRotation(NodeId(0)),
-        interpolation: AnimationInterpolation::CubicSpline,
-        extrapolation: AnimationExtrapolation::Clamp,
-        timestamps: vec![0.0, 1.0],
-        values: AnimationValues::Quat(samples.clone()),
+    let mut scene = scene_with_channel({
+        let mut channel = AnimationChannel::new(
+            AnimationTarget::NodeRotation(NodeId(0)),
+            AnimationInterpolation::CubicSpline,
+            vec![0.0, 1.0],
+            AnimationValues::Quat(samples.clone()),
+        );
+        channel.extrapolation = AnimationExtrapolation::Clamp;
+        channel
     });
     assert_eq!(scene.validate(), Ok(()));
     scene.animations[0].channels[0].values = AnimationValues::Quat(samples[..5].to_vec());
@@ -749,15 +751,17 @@ fn camera_and_light_attachments_may_be_shared_but_not_repeated_on_one_node() {
         cameras: vec![Camera::default(); 2],
         lights: vec![Light::default(); 2],
         nodes: vec![
-            Node {
-                cameras: vec![CameraId(0), CameraId(1)],
-                lights: vec![LightId(0), LightId(1)],
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.cameras = vec![CameraId(0), CameraId(1)];
+                node.lights = vec![LightId(0), LightId(1)];
+                node
             },
-            Node {
-                cameras: vec![CameraId(0)],
-                lights: vec![LightId(0)],
-                ..Default::default()
+            {
+                let mut node = Node::new();
+                node.cameras = vec![CameraId(0)];
+                node.lights = vec![LightId(0)];
+                node
             },
         ],
         roots: vec![NodeId(0), NodeId(1)],
@@ -800,9 +804,10 @@ fn rejects_invalid_light_ranges_cones_and_area_dimensions() {
         },
     ] {
         let scene = Scene {
-            lights: vec![Light {
-                kind,
-                ..Default::default()
+            lights: vec![{
+                let mut light = Light::default();
+                light.kind = kind;
+                light
             }],
             ..Default::default()
         };
@@ -827,10 +832,7 @@ fn rejects_invalid_clip_planes_and_orthographic_extents() {
         },
     ] {
         let scene = Scene {
-            cameras: vec![Camera {
-                projection,
-                ..Default::default()
-            }],
+            cameras: vec![Camera::new(projection)],
             ..Default::default()
         };
         assert_eq!(scene.validate(), Err(ValidationError::InvalidCamera(0)));

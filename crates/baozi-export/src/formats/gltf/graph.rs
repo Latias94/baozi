@@ -6,7 +6,7 @@ use glam::{DMat3, DQuat, DVec3};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, extension, extension_metadata_key, geometry::MeshVariants, metadata_value, object,
+    Builder, extension, extension_metadata_key, geometry::MeshVariants, metadata_value,
     object_extras, unit,
 };
 use crate::ExportError;
@@ -44,8 +44,11 @@ impl Graph {
         }
 
         let mut cameras = Vec::with_capacity(scene.cameras.len());
+        let mut camera_ids = Vec::with_capacity(scene.cameras.len());
         for camera in &scene.cameras {
-            cameras.push(Value::Object(write_camera(builder, camera)?));
+            let payload = write_camera(builder, camera)?;
+            camera_ids.push(payload.as_ref().map(|_| cameras.len()));
+            cameras.extend(payload.map(Value::Object));
         }
         builder.array("cameras", cameras);
 
@@ -77,7 +80,9 @@ impl Graph {
                 }
             }
             for &camera in &node.cameras {
-                let camera_id = camera.index();
+                let Some(camera_id) = camera_ids[camera.index()] else {
+                    continue;
+                };
                 let local = camera_axes(&scene[camera]);
                 let host = graph.attachment_host(
                     builder,
@@ -109,7 +114,10 @@ impl Graph {
                 && let Some(mesh) = mapping.rigid
             {
                 let index = graph.nodes.len();
-                let mut node = object(source.name.as_deref(), &MetadataMap::new());
+                let mut node = Map::new();
+                if let Some(name) = &source.name {
+                    node.insert("name".into(), json!(name));
+                }
                 node.insert("mesh".into(), json!(mesh));
                 graph.nodes.push(node);
                 graph.roots.push(index);
@@ -186,7 +194,7 @@ impl Graph {
             if extension_metadata_key(key) {
                 builder.warn_extension_metadata("mesh instance", key)?;
             } else {
-                metadata.insert(key.clone(), metadata_value(value));
+                metadata.insert(key.clone(), metadata_value(builder.ctx, value)?);
             }
         }
         let placement = |graph: &mut Self,
@@ -386,7 +394,7 @@ fn hierarchy_ranges(scene: &Scene) -> Vec<HierarchyRange> {
 fn write_camera(
     builder: &mut Builder<'_, '_>,
     camera: &Camera,
-) -> Result<Map<String, Value>, ExportError> {
+) -> Result<Option<Map<String, Value>>, ExportError> {
     let mut output = builder.entity_object(camera.name.as_deref(), &camera.metadata, "camera")?;
     if let Some(optics) = camera.physical_optics {
         object_extras(&mut output).insert("baoziPhysicalOptics".into(), json!({
@@ -431,8 +439,15 @@ fn write_camera(
                 json!({"xmag": xmag, "ymag": ymag, "znear": znear, "zfar": zfar}),
             );
         }
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.camera_projection",
+                "glTF omits cameras with unsupported projections",
+            )?;
+            return Ok(None);
+        }
     }
-    Ok(output)
+    Ok(Some(output))
 }
 
 fn camera_axes(camera: &Camera) -> LocalAxes {
@@ -483,6 +498,12 @@ fn write_light(
                 "gltf.light_type",
                 "glTF punctual lights cannot represent ambient or area lights",
             )?;
+            return Ok(None);
+        }
+        _ => {
+            builder
+                .ctx
+                .warn_loss("gltf.light_type", "glTF omits unsupported light kinds")?;
             return Ok(None);
         }
     };
@@ -551,6 +572,13 @@ fn transform(
                 return transform(builder, node, decompose(columns, [x, y, z].into())?);
             }
             node.insert("matrix".into(), json!(flatten(matrix)));
+        }
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.node_transform",
+                "glTF converts unsupported authored transform representations to matrices",
+            )?;
+            return transform(builder, node, AuthoredTransform::Matrix(local.to_matrix()));
         }
     }
     Ok(())

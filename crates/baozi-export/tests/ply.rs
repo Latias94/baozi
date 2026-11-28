@@ -8,10 +8,7 @@ use baozi_export::formats::ply::PlyEncoding;
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
 fn mesh(primitive: Primitive) -> LogicalMesh {
-    LogicalMesh {
-        primitives: vec![primitive],
-        ..Default::default()
-    }
+    LogicalMesh::new(vec![primitive])
 }
 
 fn scene(primitive: Primitive) -> Scene {
@@ -262,24 +259,20 @@ fn placed_meshes_offset_indices_and_reverse_reflected_corner_data() {
     let mut scene = scene(triangle.clone());
     scene.meshes.push(mesh(triangle));
     scene.roots = vec![NodeId(0)];
-    scene.nodes = vec![Node {
-        transform: AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
+    scene.nodes = vec![{
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
             [-2.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 1.0, 0.0],
             [4.0, 0.0, 0.0, 1.0],
-        ])),
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Default::default()
+        ]));
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     }];
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        skin: None,
-        morph_weights: None,
-        instance_transforms: None,
-        metadata: Default::default(),
-    });
+    scene
+        .mesh_instances
+        .push(MeshInstance::new(MeshId(0), NodeId(0)));
 
     let (bytes, report) = Exporter::default()
         .with_mode(ExportMode::Strict)

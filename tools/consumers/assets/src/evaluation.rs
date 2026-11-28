@@ -1,7 +1,7 @@
 use baozi::scene::{
     AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
     AnimationValues, AttributeDomain, AuthoredTransform, Mat4, MeshInstanceId, MorphDelta,
-    MorphMode, Primitive, Scene, TangentBasis, Vec3,
+    MorphMode, Primitive, Scene, TangentBasis, Vec3, WorldTransforms,
 };
 
 use crate::Result;
@@ -20,7 +20,7 @@ pub struct EvaluatedDraw {
 
 #[derive(Debug)]
 pub struct EvaluatedScene {
-    pub worlds: Vec<Mat4>,
+    pub worlds: WorldTransforms,
     pub draws: Vec<EvaluatedDraw>,
 }
 
@@ -50,42 +50,27 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
             apply_channel(channel, time, &mut locals, &mut weights)?;
         }
     }
-    let mut worlds = vec![Mat4::IDENTITY; scene.nodes.len()];
-    let mut pending = scene.roots.clone();
-    while let Some(id) = pending.pop() {
-        let node = &scene[id];
-        let local = locals[id.index()].to_matrix();
-        let world = node
-            .parent
-            .map_or(local, |parent| worlds[parent.index()] * local);
-        if !world.is_finite() {
-            return Err("world transform overflow".into());
-        }
-        worlds[id.index()] = world;
-        pending.extend_from_slice(&node.children);
+    let worlds = scene.compute_world_transforms_with(&locals);
+    if worlds.iter().any(|world| !world.is_finite()) {
+        return Err("world transform overflow".into());
     }
     let mut draws = Vec::new();
-    let identity_instance = [AuthoredTransform::default()];
-    for (i, instance) in scene.mesh_instances.iter().enumerate() {
-        let node_world = worlds[instance.node.index()];
-        let locals = instance
-            .instance_transforms
-            .as_deref()
-            .unwrap_or(&identity_instance);
-        if locals.is_empty() {
+    let mut palette = Vec::new();
+    for (id, instance) in scene.mesh_instances_iter() {
+        let placements = scene.instance_placements(id, &worlds);
+        let count = instance.instance_transforms.as_ref().map_or(1, Vec::len);
+        if count == 0 {
             continue;
         }
-        let palette = instance.skin.map(|skin| {
-            scene[skin]
-                .joints
-                .iter()
-                .zip(&scene[skin].inverse_bind_matrices)
-                .map(|(node, bind)| worlds[node.index()] * *bind)
-                .collect::<Vec<_>>()
-        });
+        let palette = if let Some(skin) = instance.skin {
+            scene[skin].compute_palette(&worlds, None, &mut palette)?;
+            Some(palette.as_slice())
+        } else {
+            None
+        };
         let inverse_skin_node = if palette.is_some() && instance.instance_transforms.is_some() {
             Some(
-                node_world
+                worlds[instance.node]
                     .inverse()
                     .ok_or("skinned instance node transform is not invertible")?,
             )
@@ -93,23 +78,21 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
             None
         };
         let mesh = &scene[instance.mesh];
-        let count = locals
-            .len()
+        let count = count
             .checked_mul(mesh.primitives.len())
             .ok_or("too many instanced draws")?;
         draws.try_reserve(count)?;
-        let id = MeshInstanceId(u32::try_from(i)?);
-        for local in locals {
-            let instance_world = node_world * local.to_matrix();
+        for placement in placements {
+            let instance_world = placement.transform;
             let reflected = linear_orientation(instance_world) < 0.0;
             let skin_placement = inverse_skin_node.map(|inverse| instance_world * inverse);
             for (index, primitive) in mesh.primitives.iter().enumerate() {
                 let (positions, normals, tangents) = deform(
                     primitive,
-                    &weights[i],
+                    &weights[id.index()],
                     &mesh.morph_targets,
                     instance_world,
-                    palette.as_deref(),
+                    palette,
                     skin_placement,
                 )?;
                 draws.push(EvaluatedDraw {
@@ -159,14 +142,14 @@ fn deform(
         if let Some(delta) = &target.positions {
             apply_delta(&mut positions, delta, weight, info.mode, |index| {
                 p.positions.get_f32(index)
-            });
+            })?;
         }
         if let (Some(normals), Some(base), Some(delta)) =
             (&mut normals, &p.normals, &target.normals)
         {
             apply_delta(normals, delta, weight, info.mode, |index| {
                 base.values[index]
-            });
+            })?;
         }
         if let (Some(tangents), Some(base), Some(delta)) =
             (&mut tangents, base_tangents, &target.tangents)
@@ -174,7 +157,7 @@ fn deform(
             apply_delta(tangents, delta, weight, info.mode, |index| {
                 let [direction @ .., _] = base.values[index];
                 direction
-            });
+            })?;
         }
     }
     let normal_matrix = world.inverse();
@@ -218,11 +201,11 @@ fn deform(
 }
 
 fn linear_orientation(matrix: Mat4) -> f32 {
-    let [[xx, xy, xz, _], [yx, yy, yz, _], [zx, zy, zz, _], _] =
-        matrix.columns.map(|column| column.map(f64::from));
-    let determinant =
-        xx * (yy * zz - yz * zy) - xy * (yx * zz - yz * zx) + xz * (yx * zy - yy * zx);
-    if determinant < 0.0 { -1.0 } else { 1.0 }
+    if matrix.determinant3x3_f64() < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
 }
 
 fn world_tangent(
@@ -268,7 +251,7 @@ fn apply_delta<const N: usize>(
     weight: f32,
     mode: MorphMode,
     base: impl Fn(usize) -> [f32; 3],
-) {
+) -> Result<()> {
     let mut apply = |index, delta: [f32; 3]| {
         let origin: [f32; 3] = if mode == MorphMode::Absolute {
             base(index)
@@ -290,7 +273,9 @@ fn apply_delta<const N: usize>(
             .iter()
             .zip(values)
             .for_each(|(&i, &value)| apply(i as usize, value)),
+        _ => return Err("unsupported morph delta encoding".into()),
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -316,6 +301,7 @@ impl Segment {
                     first + (time - first).rem_euclid(last - first)
                 }
                 AnimationExtrapolation::Repeat => first,
+                _ => return None,
             }
         } else {
             time

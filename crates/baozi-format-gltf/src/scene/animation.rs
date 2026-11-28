@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use baozi_core::{
-    AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationTarget, AnimationValues, AuthoredTransform, NodeId, Quat, Scene,
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AuthoredTransform, NodeId, Quat, Scene,
 };
 use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, try_reserve};
 use serde::Deserialize;
@@ -82,11 +82,9 @@ pub(super) fn read_animations(
             ctx.warn(Diagnostic::warning("gltf-animation-scope", message));
         }
 
-        let mut clip = AnimationClip {
-            name: raw.name.clone(),
-            metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-            ..Default::default()
-        };
+        let mut clip = AnimationClip::new(0.0, Vec::new());
+        clip.name = raw.name.clone();
+        clip.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         try_reserve(&mut clip.channels, retained, "glTF animation channels")?;
         let mut targets = HashSet::new();
         for channel in &raw.channels {
@@ -146,12 +144,15 @@ fn target(scene: &Scene, node: NodeId, path: &str) -> Result<AnimationTarget, Im
             )));
         }
     };
-    if matches!(scene[node].transform, AuthoredTransform::Matrix(_)) {
-        return Err(ImportError::invalid_data(
+    match scene[node].transform {
+        AuthoredTransform::Trs { .. } => Ok(target),
+        AuthoredTransform::Matrix(_) => Err(ImportError::invalid_data(
             "TRS animation targets a matrix-authored node",
-        ));
+        )),
+        _ => Err(ImportError::invalid_data(
+            "TRS animation targets a node with an unsupported authored transform",
+        )),
     }
-    Ok(target)
 }
 
 fn read_channel(
@@ -218,19 +219,23 @@ fn read_channel(
                 values: values.into_flattened(),
             }
         }
-        _ => {
+        AnimationTarget::NodeTranslation(_) | AnimationTarget::NodeScale(_) => {
             let (values, _) =
                 read_output::<3>(doc, resources, output, samples, Shape::Vec3, budget, ctx)?;
             AnimationValues::Vec3(values)
         }
+        _ => {
+            return Err(ImportError::invalid_data(
+                "unsupported glTF animation target",
+            ));
+        }
     };
-    Ok(AnimationChannel {
+    Ok(AnimationChannel::new(
         target,
         interpolation,
-        extrapolation: AnimationExtrapolation::Clamp,
         timestamps,
         values,
-    })
+    ))
 }
 
 fn read_output<const N: usize>(

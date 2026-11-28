@@ -3,10 +3,7 @@ use baozi_postprocess::{GenerateNormals, NormalMode, Pipeline, Triangulate, Unif
 
 fn scene_with(primitives: Vec<Primitive>) -> Scene {
     Scene {
-        meshes: vec![LogicalMesh {
-            primitives,
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(primitives)],
         space: SceneSpace::GLTF,
         ..Default::default()
     }
@@ -28,17 +25,18 @@ fn concave_quad_splits_from_its_reflex_corner_with_either_winding() {
             for rotation in 0..ring.len() {
                 let mut ring = ring;
                 ring.rotate_left(rotation);
-                let mut scene = scene_with(vec![Primitive {
-                    indices: Some(ring.to_vec()),
-                    polygon_face_sizes: Some(vec![4]),
-                    ..Primitive::new(
+                let mut scene = scene_with(vec![{
+                    let mut primitive = Primitive::new(
                         TopologyKind::Polygons,
                         Positions::F64(
                             points
                                 .map(|point| point.map(|value| value * scale))
                                 .to_vec(),
                         ),
-                    )
+                    );
+                    primitive.indices = Some(ring.to_vec());
+                    primitive.polygon_face_sizes = Some(vec![4]);
+                    primitive
                 }]);
 
                 let diagnostics = Pipeline::new().with(Triangulate).run(&mut scene).unwrap();
@@ -69,15 +67,19 @@ fn strip_lowering_and_vertex_unification_remap_attributes_by_domain() {
     let vertex_uvs = [[0.0; 3], [1.0; 3], [2.0; 3], [3.0; 3]];
     let face_colors = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
     let custom_rows = [[7, u32::MAX], [8, 0], [9, 1], [10, 2]];
-    let primitive = Primitive {
-        material_variants: vec![(MaterialVariantId(0), MaterialId(0))],
-        indices: Some(vec![2, 0, 1, 3]),
-        tangents: Some(TangentAttribute {
+    let primitive = {
+        let mut primitive = Primitive::new(
+            TopologyKind::TriangleStrip,
+            Positions::F64(positions.to_vec()),
+        );
+        primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(0))];
+        primitive.indices = Some(vec![2, 0, 1, 3]);
+        primitive.tangents = Some(TangentAttribute {
             domain: Vertex,
             basis: TangentBasis::SignInW,
             values: vec![[1.0, 0.0, 0.0, -1.0]; 4],
-        }),
-        texcoords: vec![
+        });
+        primitive.texcoords = vec![
             TexcoordChannel {
                 name: Some("vertices".into()),
                 domain: Vertex,
@@ -88,24 +90,21 @@ fn strip_lowering_and_vertex_unification_remap_attributes_by_domain() {
                 domain: Corner,
                 values: TexcoordValues::Vec2(corner_uvs.to_vec()),
             },
-        ],
-        colors: vec![ColorChannel {
+        ];
+        primitive.colors = vec![ColorChannel {
             name: Some("faces".into()),
             domain: Face,
             color_space: ColorInterpretation::SrgbColor,
             values: face_colors.to_vec(),
-        }],
-        smoothing_groups: Some(vec![4, 8]),
-        custom_attributes: vec![CustomAttribute {
+        }];
+        primitive.smoothing_groups = Some(vec![4, 8]);
+        primitive.custom_attributes = vec![CustomAttribute {
             name: "corner-pair".into(),
             domain: Corner,
             data: CustomAttributeData::U32(custom_rows.concat()),
             lanes: 2,
-        }],
-        ..Primitive::new(
-            TopologyKind::TriangleStrip,
-            Positions::F64(positions.to_vec()),
-        )
+        }];
+        primitive
     };
     let mut scene = scene_with(vec![primitive.clone()]);
     scene.material_variants.push(MaterialVariant::default());
@@ -199,13 +198,14 @@ fn strip_lowering_and_vertex_unification_remap_attributes_by_domain() {
 
 #[test]
 fn normal_overwrite_preserves_the_vertex_basis_for_morph_deltas() {
-    let triangle = |second, third| Primitive {
-        smoothing_groups: Some(vec![1]),
-        morph_deltas: vec![MorphTargetDeltas::default()],
-        ..Primitive::new(
+    let triangle = |second, third| {
+        let mut primitive = Primitive::new(
             TopologyKind::Triangles,
             Positions::F32(vec![[0.0; 3], second, third]),
-        )
+        );
+        primitive.smoothing_groups = Some(vec![1]);
+        primitive.morph_deltas = vec![MorphTargetDeltas::default()];
+        primitive
     };
     let mut authored = triangle([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
     authored.normals = Some(TypedAttribute {

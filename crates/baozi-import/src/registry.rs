@@ -243,14 +243,14 @@ impl Importer {
     }
 
     fn check_start(&self) -> Result<(), ImportError> {
-        self.cancellation.check()?;
+        crate::control::check_cancelled(&self.cancellation)?;
         ImportLimits::check_count("files", 1, self.limits.max_files)
     }
 
     fn open_asset(&self, io: &dyn AssetIo, path: &AssetPath) -> Result<AssetHandle, ImportError> {
         self.check_start()?;
         let opened = io.open(path);
-        self.cancellation.check()?;
+        crate::control::check_cancelled(&self.cancellation)?;
         opened.map_err(|error| ImportError::asset(path, error))
     }
 

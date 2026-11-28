@@ -349,7 +349,9 @@ fn append_morph(
         };
     }
     let MorphDelta::Sparse { indices, values } = a else {
-        unreachable!()
+        return Err(PostProcessError::invalid(
+            "unsupported morph delta encoding",
+        ));
     };
     match b {
         MorphDelta::Dense(b) => {
@@ -363,6 +365,9 @@ fn append_morph(
             append_offsets(indices, b_indices.iter().copied(), vertex_offset, context)?;
             append_rows(values, b_values)
         }
+        _ => Err(PostProcessError::invalid(
+            "unsupported morph delta encoding",
+        )),
     }
 }
 

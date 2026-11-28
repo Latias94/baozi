@@ -163,11 +163,9 @@ impl<'package> SurfaceAssets<'package> {
         let mut primitives = Vec::new();
         try_reserve(&mut primitives, groups.len(), "mesh primitives")?;
         primitives.extend(groups.into_iter().map(|group| group.primitive));
-        Ok(LogicalMesh {
-            name: object.name.clone(),
-            primitives,
-            ..Default::default()
-        })
+        let mut mesh = LogicalMesh::new(primitives);
+        mesh.name = object.name.clone();
+        Ok(mesh)
     }
 
     fn style(
@@ -284,32 +282,14 @@ impl<'package> SurfaceAssets<'package> {
                     definition.sampler.clone(),
                     "texture samplers",
                 )?;
-                let texture = TextureId(arena_id(scene.textures.len())?);
-                push(
-                    &mut scene.textures,
-                    Texture {
-                        image,
-                        sampler: Some(sampler),
-                        name: None,
-                        metadata: Default::default(),
-                    },
-                    "textures",
-                )?;
+                let texture_id = TextureId(arena_id(scene.textures.len())?);
+                let mut texture = Texture::new(image);
+                texture.sampler = Some(sampler);
+                push(&mut scene.textures, texture, "textures")?;
                 let mut material = display_material([1.0; 4]);
-                push(
-                    &mut material.bindings,
-                    TextureBinding {
-                        texture,
-                        role: TextureRole::BaseColor,
-                        blend_op: Default::default(),
-                        transform: Default::default(),
-                        uv_set: 0,
-                        swizzle: TextureChannelSwizzle::RGB,
-                        color_interpretation: ColorInterpretation::SrgbColor,
-                        strength: 1.0,
-                    },
-                    "texture bindings",
-                )?;
+                let mut binding = TextureBinding::new(TextureRole::BaseColor, texture_id);
+                binding.swizzle = TextureChannelSwizzle::RGB;
+                push(&mut material.bindings, binding, "texture bindings")?;
                 material
             }
         };
@@ -357,19 +337,13 @@ impl<'package> SurfaceAssets<'package> {
             )));
         }
         let id = ImageId(arena_id(scene.images.len())?);
-        push(
-            &mut scene.images,
-            Image {
-                name: Some(path.as_str().to_owned()),
-                data: ImageData::Encoded {
-                    bytes,
-                    media_type: Some(media_type.to_owned()),
-                    uri: Some(format!("/{path}")),
-                },
-                metadata: Default::default(),
-            },
-            "images",
-        )?;
+        let mut image = Image::new(ImageData::Encoded {
+            bytes,
+            media_type: Some(media_type.to_owned()),
+            uri: Some(format!("/{path}")),
+        });
+        image.name = Some(path.as_str().to_owned());
+        push(&mut scene.images, image, "images")?;
         put(&mut self.images, path, id, "image paths")?;
         self.image_bytes = total;
         Ok(id)

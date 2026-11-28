@@ -4,8 +4,8 @@ use std::{
 };
 
 use baozi_core::{
-    AnimationChannel, AnimationTarget, InfluenceRows, LogicalMesh, Material, MeshId, MeshInstance,
-    MeshInstanceId, Primitive, Scene, Skin, SkinId, TopologyKind, ValidationError,
+    AnimationTarget, InfluenceRows, LogicalMesh, Material, MeshId, MeshInstanceId, Primitive,
+    Scene, Skin, SkinId, TopologyKind, ValidationError,
 };
 
 use super::{
@@ -114,13 +114,11 @@ impl PostProcessPass for SplitByBoneCount {
                     let mut parts = reserved(chunks.len())?;
                     let mut reuse = (!retained_meshes[mesh_id.index()]).then_some(mesh_id.index());
                     for chunk in chunks {
-                        let mesh = LogicalMesh {
-                            name: source.name.clone(),
-                            morph_targets: source.morph_targets.clone(),
-                            default_morph_weights: source.default_morph_weights.clone(),
-                            metadata: source.metadata.clone(),
-                            primitives: chunk.primitives,
-                        };
+                        let mut mesh = LogicalMesh::new(chunk.primitives);
+                        mesh.name = source.name.clone();
+                        mesh.morph_targets = source.morph_targets.clone();
+                        mesh.default_morph_weights = source.default_morph_weights.clone();
+                        mesh.metadata = source.metadata.clone();
                         let id = MeshId(meshes.add(mesh, reuse.take())?);
                         parts.push((id, chunk.palette));
                     }
@@ -151,14 +149,10 @@ impl PostProcessPass for SplitByBoneCount {
                         }
                     }
                 };
-                let id = MeshInstanceId(instances.add(
-                    MeshInstance {
-                        mesh: *mesh,
-                        skin: Some(skin),
-                        ..instance.clone()
-                    },
-                    (part == 0).then_some(index),
-                )?);
+                let mut replacement = instance.clone();
+                replacement.mesh = *mesh;
+                replacement.skin = Some(skin);
+                let id = MeshInstanceId(instances.add(replacement, (part == 0).then_some(index))?);
                 if part != 0 {
                     extra.push(id);
                 }
@@ -537,13 +531,11 @@ fn compact_skin(source: &Skin, slots: &[u32]) -> Result<Skin, PostProcessError> 
         joints.push(*joint);
         inverse_bind_matrices.push(*bind);
     }
-    Ok(Skin {
-        name: source.name.clone(),
-        skeleton: source.skeleton,
-        metadata: source.metadata.clone(),
-        joints,
-        inverse_bind_matrices,
-    })
+    let mut skin = Skin::new(joints, inverse_bind_matrices);
+    skin.name = source.name.clone();
+    skin.skeleton = source.skeleton;
+    skin.metadata = source.metadata.clone();
+    Ok(skin)
 }
 
 fn expand_instance_references(
@@ -616,16 +608,15 @@ fn expand_instance_references(
             if let Some(ids) = extra.get(&id) {
                 additions.try_reserve(ids.len())?;
                 additions.extend(ids.iter().copied().map(mapped).map(|instance| {
-                    AnimationChannel {
-                        target: target_index.map_or(
-                            AnimationTarget::MeshInstanceMorphWeights(instance),
-                            |target_index| AnimationTarget::SparseMorphWeight {
-                                instance,
-                                target_index,
-                            },
-                        ),
-                        ..channel.clone()
-                    }
+                    let mut channel = channel.clone();
+                    channel.target = target_index.map_or(
+                        AnimationTarget::MeshInstanceMorphWeights(instance),
+                        |target_index| AnimationTarget::SparseMorphWeight {
+                            instance,
+                            target_index,
+                        },
+                    );
+                    channel
                 }));
             }
         }

@@ -1,6 +1,8 @@
 use std::io::{BufWriter, Write};
 
-use baozi_core::{Mat4, Positions, Primitive, Scene, SceneSpace, TopologyKind};
+use baozi_core::{
+    Mat4, NormalTransform, Positions, Primitive, Scene, SceneSpace, TopologyKind, Vec3,
+};
 
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
 
@@ -117,9 +119,10 @@ impl<'a> Geometry<'a> {
     fn new(scene: &'a Scene, ctx: &mut ExportContext<'_>) -> Result<Self, ExportError> {
         let mut geometry = Self::default();
         let mut has_points = false;
-        for placement in super::placements(scene) {
+        let worlds = scene.compute_world_transforms();
+        for placement in scene.placements_with_unplaced(&worlds) {
             let transform = Transform::new(placement.transform)?;
-            for primitive in &scene.meshes[placement.mesh].primitives {
+            for primitive in &scene[placement.mesh].primitives {
                 let points = match primitive.topology {
                     TopologyKind::Points => true,
                     TopologyKind::Triangles
@@ -128,6 +131,13 @@ impl<'a> Geometry<'a> {
                     | TopologyKind::Polygons => false,
                     TopologyKind::Lines | TopologyKind::LineStrip | TopologyKind::LineLoop => {
                         ctx.warn_loss("ply.lines", "PLY export omits line primitives")?;
+                        continue;
+                    }
+                    _ => {
+                        ctx.warn_loss(
+                            "ply.topology",
+                            "PLY omits unsupported primitive topologies",
+                        )?;
                         continue;
                     }
                 };
@@ -143,7 +153,17 @@ impl<'a> Geometry<'a> {
                 } else {
                     primitive.positions.len()
                 };
-                geometry.double |= matches!(primitive.positions, Positions::F64(_));
+                geometry.double |= match primitive.positions {
+                    Positions::F32(_) => false,
+                    Positions::F64(_) => true,
+                    _ => {
+                        ctx.warn_loss(
+                            "ply.position_encoding",
+                            "PLY writes unsupported position encodings as double-precision XYZ coordinates",
+                        )?;
+                        true
+                    }
+                };
                 if vertex_count == 0 {
                     continue;
                 }
@@ -261,7 +281,7 @@ impl Source<'_> {
         Ok(())
     }
 
-    fn write_faces(&self, rows: &mut Rows<'_>, layout: &FaceLayout<'_>) -> std::io::Result<()> {
+    fn write_faces(&self, rows: &mut Rows<'_>, layout: &FaceLayout<'_>) -> Result<(), ExportError> {
         let attributes = layout.properties.bind(&self.face);
         if let Some(sizes) = self.primitive.polygon_face_sizes.as_deref() {
             let mut start = 0;
@@ -273,7 +293,10 @@ impl Source<'_> {
             }
         } else {
             for face in 0..self.faces() {
-                let corners = super::triangle_corners(self.primitive.topology, face);
+                let corners = self
+                    .primitive
+                    .triangle_corners(face)
+                    .ok_or_else(|| invalid("invalid PLY triangle corners"))?;
                 self.write_face(rows, layout, &attributes, face, 3, |corner| corners[corner])?;
             }
         }
@@ -365,38 +388,20 @@ impl<'a> FaceLayout<'a> {
 #[derive(Clone, Copy)]
 struct Transform {
     matrix: Mat4,
-    normal_columns: Option<[[f64; 3]; 3]>,
+    normal_transform: NormalTransform,
     reflected: bool,
 }
 
 impl Transform {
     fn new(matrix: Mat4) -> Result<Self, ExportError> {
-        if !matrix.is_finite() || !matrix.is_affine() {
-            return Err(invalid("PLY placement is not a finite affine transform"));
-        }
-        let [x, y, z, _] = matrix.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
-        let cross = |[ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]| {
-            [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
-        };
-        let cofactor = [cross(y, z), cross(z, x), cross(x, y)];
-        let determinant = x
-            .into_iter()
-            .zip(cofactor[0])
-            .map(|(x, c)| x * c)
-            .sum::<f64>();
-        let reflected = determinant < 0.0;
-        // The cofactor matrix differs from the inverse transpose by the determinant.
-        let normal_columns = (determinant != 0.0).then(|| {
-            if reflected {
-                cofactor.map(|column| column.map(|value| -value))
-            } else {
-                cofactor
-            }
-        });
+        let normal_transform = matrix
+            .normal_transform()
+            .filter(|_| matrix.is_finite() && matrix.is_affine())
+            .ok_or_else(|| invalid("PLY placement is not a finite affine transform"))?;
         Ok(Self {
             matrix,
-            normal_columns,
-            reflected,
+            normal_transform,
+            reflected: normal_transform.is_reflected(),
         })
     }
 
@@ -412,23 +417,9 @@ impl Transform {
         if self.matrix.columns[..3] == Mat4::IDENTITY.columns[..3] || value == [0.0; 3] {
             return value;
         }
-        let columns = self
-            .normal_columns
-            .expect("normals require an invertible placement");
-        let [x, y, z] = value.map(f64::from);
-        let transformed: [f64; 3] = std::array::from_fn(|axis| {
-            x * columns[0][axis] + y * columns[1][axis] + z * columns[2][axis]
-        });
-        let length = transformed
-            .into_iter()
-            .map(|component| component * component)
-            .sum::<f64>()
-            .sqrt();
-        if length == 0.0 {
-            [0.0; 3]
-        } else {
-            transformed.map(|component| (component / length) as f32)
-        }
+        self.normal_transform
+            .transform(value.into())
+            .map_or([0.0; 3], Vec3::to_array)
     }
 }
 

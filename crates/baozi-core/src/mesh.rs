@@ -6,6 +6,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum TopologyKind {
     Points,
     Lines,
@@ -20,6 +21,7 @@ pub enum TopologyKind {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum Positions {
     F32(Vec<[f32; 3]>),
     F64(Vec<[f64; 3]>),
@@ -108,6 +110,7 @@ impl Positions {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Primitive {
     pub topology: TopologyKind,
     pub material: Option<MaterialId>,
@@ -134,6 +137,7 @@ pub struct Primitive {
 }
 
 impl Primitive {
+    /// Creates a primitive with authored positions and the given topology.
     pub fn new(topology: TopologyKind, positions: Positions) -> Self {
         Self {
             topology,
@@ -187,10 +191,76 @@ impl Primitive {
             AttributeDomain::Face => self.face_count(),
         }
     }
+
+    /// Copies explicit indices to `u16` without truncating them.
+    /// Returns `None` for unindexed primitives or any value outside the `u16` range.
+    /// For GPU strip draws, the caller must separately guard the restart index `u16::MAX`.
+    pub fn indices_u16(&self) -> Option<Vec<u16>> {
+        self.indices
+            .as_ref()?
+            .iter()
+            .map(|&index| u16::try_from(index).ok())
+            .collect()
+    }
+
+    /// Returns an override for the variant, or the primitive's base material.
+    pub fn material_for_variant(&self, variant: Option<MaterialVariantId>) -> Option<MaterialId> {
+        variant
+            .and_then(|variant| {
+                self.material_variants
+                    .iter()
+                    .find(|&&(id, _)| id == variant)
+                    .map(|&(_, material)| material)
+            })
+            .or(self.material)
+    }
+
+    /// Returns the UV channel at the given zero-based set index.
+    pub fn texcoord(&self, set: u32) -> Option<&TexcoordChannel> {
+        self.texcoords.get(set as usize)
+    }
+
+    /// Returns the first authored color channel, when present.
+    pub fn primary_color(&self) -> Option<&ColorChannel> {
+        self.colors.first()
+    }
+
+    /// Returns the three corner indices of a triangle, before resolving vertex indices.
+    /// Supports triangle lists, strips, and fans, correcting for strip parity.
+    pub fn triangle_corners(&self, face: usize) -> Option<[usize; 3]> {
+        if face >= self.face_count() {
+            return None;
+        }
+        Some(match self.topology {
+            TopologyKind::Triangles => [3 * face, 3 * face + 1, 3 * face + 2],
+            TopologyKind::TriangleStrip if face.is_multiple_of(2) => [face, face + 1, face + 2],
+            TopologyKind::TriangleStrip => [face + 1, face, face + 2],
+            TopologyKind::TriangleFan => [0, face + 1, face + 2],
+            _ => return None,
+        })
+    }
+
+    /// Returns whether every domain-tagged attribute is stored per vertex.
+    pub fn is_vertex_domain(&self) -> bool {
+        self.normals
+            .iter()
+            .map(|attribute| attribute.domain)
+            .chain(self.tangents.iter().map(|attribute| attribute.domain))
+            .chain(self.bitangents.iter().map(|attribute| attribute.domain))
+            .chain(self.texcoords.iter().map(|attribute| attribute.domain))
+            .chain(self.colors.iter().map(|attribute| attribute.domain))
+            .chain(
+                self.custom_attributes
+                    .iter()
+                    .map(|attribute| attribute.domain),
+            )
+            .all(|domain| domain == AttributeDomain::Vertex)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct LogicalMesh {
     pub name: Option<String>,
     pub primitives: Vec<Primitive>,
@@ -199,9 +269,20 @@ pub struct LogicalMesh {
     pub metadata: MetadataMap,
 }
 
+impl LogicalMesh {
+    /// Creates a logical mesh containing the given primitives.
+    pub fn new(primitives: Vec<Primitive>) -> Self {
+        Self {
+            primitives,
+            ..Self::default()
+        }
+    }
+}
+
 /// A mesh attached to a node with shared deformation and optional repeated placements.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct MeshInstance {
     pub node: NodeId,
     pub mesh: MeshId,
@@ -212,4 +293,18 @@ pub struct MeshInstance {
     pub skin: Option<SkinId>,
     pub morph_weights: Option<Vec<f32>>,
     pub metadata: MetadataMap,
+}
+
+impl MeshInstance {
+    /// Places a mesh once at a node, without skin or morph overrides.
+    pub fn new(mesh: MeshId, node: NodeId) -> Self {
+        Self {
+            node,
+            mesh,
+            instance_transforms: None,
+            skin: None,
+            morph_weights: None,
+            metadata: MetadataMap::new(),
+        }
+    }
 }

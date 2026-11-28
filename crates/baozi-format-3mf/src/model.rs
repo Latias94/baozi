@@ -377,17 +377,16 @@ impl ModelContext {
             _ => return Err(invalid("unknown 3MF texture filter")),
         };
         xml.charge_embedded_bytes(reference.len())?;
+        let mut sampler = Sampler::default();
+        sampler.minification = filter;
+        sampler.magnification = filter;
+        sampler.mipmap = mipmap;
+        sampler.address_u = tiling(wrap_u.as_deref())?;
+        sampler.address_v = tiling(wrap_v.as_deref())?;
         Ok(TextureDef {
             path: reference.to_owned(),
             media_type,
-            sampler: Sampler {
-                minification: filter,
-                magnification: filter,
-                mipmap,
-                address_u: tiling(wrap_u.as_deref())?,
-                address_v: tiling(wrap_v.as_deref())?,
-                ..Default::default()
-            },
+            sampler,
         })
     }
 
@@ -629,6 +628,7 @@ fn srgb(value: &str) -> Result<[f32; 4], ImportError> {
         let digit = |byte: u8| (byte as char).to_digit(16).unwrap_or_default();
         *lane = (digit(pair[0]) * 16 + digit(pair[1])) as f32 / 255.0;
     }
+    // Keep the transfer in f32 to preserve the decoded channel values.
     for lane in &mut color[..3] {
         *lane = if *lane <= 0.04045 {
             *lane / 12.92

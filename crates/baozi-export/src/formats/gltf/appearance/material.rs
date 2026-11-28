@@ -168,6 +168,12 @@ pub(super) fn write(
             }
             row.core.insert("alphaMode".into(), json!("BLEND"));
         }
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.material_alpha",
+                format!("{location} cannot express its alpha mode; exported as opaque"),
+            )?;
+        }
     }
 
     if row.model == Model::Unlit {
@@ -549,7 +555,7 @@ fn write_bindings(
         }
         if matches!(binding.role, BaseColor | Diffuse)
             && binding.swizzle == Swizzle::RGB
-            && material.alpha_mode == AlphaMode::Opaque
+            && !row.core.contains_key("alphaMode")
         {
             // glTF ignores sampled alpha for an opaque material, including 3MF display textures.
             binding.swizzle = Swizzle::RGBA;
@@ -601,13 +607,7 @@ fn write_bindings(
 fn packed_binding(material: &Material, factors: PbrMetallicRoughness) -> Option<TextureRole> {
     use TextureRole::{Metallic, MetallicRoughness, Roughness};
 
-    let first = |role| {
-        material
-            .bindings
-            .iter()
-            .find(|binding| binding.role == role)
-    };
-    if first(MetallicRoughness).is_some() {
+    if material.binding(MetallicRoughness).is_some() {
         return None;
     }
     let matches = |binding: &TextureBinding, swizzle| {
@@ -615,7 +615,7 @@ fn packed_binding(material: &Material, factors: PbrMetallicRoughness) -> Option<
             && binding.blend_op == TextureBlendOp::Replace
             && binding.strength == 1.0
     };
-    match (first(Metallic), first(Roughness)) {
+    match (material.binding(Metallic), material.binding(Roughness)) {
         (Some(metallic), Some(roughness))
             if matches(metallic, Swizzle::BLUE)
                 && matches(roughness, Swizzle::GREEN)

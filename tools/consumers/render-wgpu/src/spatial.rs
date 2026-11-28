@@ -143,6 +143,7 @@ impl CameraFrame {
                 Mat4::orthographic_rh(-xmag, xmag, -ymag, ymag, znear, zfar),
                 true,
             ),
+            _ => return Err(Error::Scene("unsupported camera projection".into())),
         };
         let flip_x = if reflected { -1.0 } else { 1.0 };
         Ok(Self {
@@ -210,7 +211,7 @@ impl FrameUniform {
                         authored = true;
                         continue;
                     }
-                    LightKind::Area { .. } => continue,
+                    _ => continue,
                 };
                 if count == MAX_LIGHTS {
                     return Err(Error::Scene(format!(
@@ -258,6 +259,7 @@ impl FrameUniform {
 pub(crate) fn world(evaluated: &EvaluatedScene, index: usize) -> Result<Mat4> {
     evaluated
         .worlds
+        .as_slice()
         .get(index)
         .map(|matrix| Mat4::from_cols_array_2d(&matrix.to_cols_array_2d()))
         .ok_or_else(|| Error::Scene(format!("missing evaluated transform for node {index}")))

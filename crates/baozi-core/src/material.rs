@@ -1,11 +1,22 @@
-use crate::{MetadataMap, TextureBinding};
+use crate::{MetadataMap, TextureBinding, TextureRole};
 
 /// A scene-level choice for switching primitive materials together.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct MaterialVariant {
     pub name: Option<String>,
     pub metadata: MetadataMap,
+}
+
+impl MaterialVariant {
+    /// Creates a named material variant with no metadata.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: Some(name.into()),
+            ..Self::default()
+        }
+    }
 }
 
 /// An owned surface definition with independent factor groups and ordered texture bindings.
@@ -37,6 +48,26 @@ pub struct Material {
 }
 
 impl Material {
+    /// Creates a material with the given metallic-roughness factors.
+    pub fn pbr_metallic_roughness(factors: PbrMetallicRoughness) -> Self {
+        Self {
+            pbr_metallic_roughness: Some(factors),
+            ..Self::default()
+        }
+    }
+
+    /// Returns the first texture binding with the given role in application order.
+    pub fn binding(&self, role: TextureRole) -> Option<&TextureBinding> {
+        self.bindings_for(role).next()
+    }
+
+    /// Iterates over all texture bindings with the given role in application order.
+    pub fn bindings_for(&self, role: TextureRole) -> impl Iterator<Item = &TextureBinding> {
+        self.bindings
+            .iter()
+            .filter(move |binding| binding.role == role)
+    }
+
     /// Checks local numeric factors and texture binding parameters.
     pub fn is_valid(&self) -> bool {
         self.alpha_mode.is_valid()
@@ -132,6 +163,7 @@ impl Default for Material {
 /// The primary model used to shade the material.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum ShadingModel {
     #[default]
     PbrMetallicRoughness,
@@ -145,6 +177,7 @@ pub enum ShadingModel {
 /// The coverage and blending behavior of a surface.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum AlphaMode {
     #[default]
     Opaque,
@@ -166,6 +199,7 @@ impl AlphaMode {
 /// How a translucent surface is composited with the background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum BlendMode {
     /// Source-over with straight alpha.
     #[default]
@@ -338,6 +372,7 @@ impl Default for IridescenceFactors {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct ToonFactors {
     pub shade_color: [f32; 3],
     /// Finite, signed shift of the band boundary.

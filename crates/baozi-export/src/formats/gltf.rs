@@ -218,7 +218,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 .get(key)
                 .filter(|value| field == "extras" || matches!(value, MetadataValue::String(_)))
             {
-                asset.insert(field.to_owned(), metadata_value(value));
+                asset.insert(field.to_owned(), metadata_value(self.ctx, value)?);
             }
         }
         asset.entry("generator").or_insert(json!("baozi"));
@@ -231,7 +231,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 ("vrm", MetadataValue::Map(entries)) if entries.contains_key("projection") => false,
                 _ => !extension_metadata_key(key.strip_prefix("asset.").unwrap_or(key)),
             });
-        insert_extras(&mut self.root, metadata.get("extras"), rest);
+        insert_extras(self.ctx, &mut self.root, metadata.get("extras"), rest)?;
         self.root.insert("asset".into(), Value::Object(asset));
         Ok(())
     }
@@ -254,9 +254,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 self.warn_extension_metadata(location, key)?;
             }
         }
-        Ok(object_with_metadata(name, metadata, |key| {
-            !extension_metadata_key(key)
-        }))
+        object_with_metadata(self.ctx, name, metadata, |key| !extension_metadata_key(key))
     }
 
     fn extend(&mut self, name: &'static str) {
@@ -462,10 +460,6 @@ fn extension(owner: &mut Map<String, Value>, name: &str, payload: Value) {
         .insert(name.to_owned(), payload);
 }
 
-fn object(name: Option<&str>, metadata: &MetadataMap) -> Map<String, Value> {
-    object_with_metadata(name, metadata, |_| true)
-}
-
 fn extension_metadata_key(key: &str) -> bool {
     key == "extensions"
         || key.split_once('_').is_some_and(|(prefix, suffix)| {
@@ -478,30 +472,35 @@ fn extension_metadata_key(key: &str) -> bool {
 }
 
 fn object_with_metadata(
+    ctx: &mut ExportContext<'_>,
     name: Option<&str>,
     metadata: &MetadataMap,
     include: impl Fn(&str) -> bool,
-) -> Map<String, Value> {
+) -> Result<Map<String, Value>, ExportError> {
     let mut value = Map::new();
     if let Some(name) = name {
         value.insert("name".into(), Value::from(name));
     }
     insert_extras(
+        ctx,
         &mut value,
         metadata.get("extras"),
         metadata
             .iter()
             .filter(|(key, _)| *key != "extras" && include(key)),
-    );
-    value
+    )?;
+    Ok(value)
 }
 
 fn insert_extras<'a>(
+    ctx: &mut ExportContext<'_>,
     value: &mut Map<String, Value>,
     source: Option<&MetadataValue>,
     others: impl Iterator<Item = (&'a String, &'a MetadataValue)>,
-) {
-    let source = source.map(metadata_value);
+) -> Result<(), ExportError> {
+    let source = source
+        .map(|source| metadata_value(ctx, source))
+        .transpose()?;
     let mut others = others.peekable();
     if others.peek().is_none() {
         if let Some(source) = source {
@@ -514,16 +513,20 @@ fn insert_extras<'a>(
             None => Map::new(),
         };
         for (key, item) in others {
-            extras
-                .entry(key.clone())
-                .or_insert_with(|| metadata_value(item));
+            if let serde_json::map::Entry::Vacant(entry) = extras.entry(key.clone()) {
+                entry.insert(metadata_value(ctx, item)?);
+            }
         }
         value.insert("extras".into(), Value::Object(extras));
     }
+    Ok(())
 }
 
-fn metadata_value(value: &MetadataValue) -> Value {
-    match value {
+fn metadata_value(
+    ctx: &mut ExportContext<'_>,
+    value: &MetadataValue,
+) -> Result<Value, ExportError> {
+    Ok(match value {
         MetadataValue::Null => Value::Null,
         MetadataValue::Bool(value) => json!(value),
         MetadataValue::Int(value) => json!(value),
@@ -535,14 +538,26 @@ fn metadata_value(value: &MetadataValue) -> Value {
         MetadataValue::Vec3(value) => json!(value),
         MetadataValue::Vec4(value) => json!(value),
         MetadataValue::Mat4(value) => json!(value),
-        MetadataValue::Array(values) => Value::Array(values.iter().map(metadata_value).collect()),
+        MetadataValue::Array(values) => Value::Array(
+            values
+                .iter()
+                .map(|value| metadata_value(ctx, value))
+                .collect::<Result<_, _>>()?,
+        ),
         MetadataValue::Map(values) => Value::Object(
             values
                 .iter()
-                .map(|(key, value)| (key.clone(), metadata_value(value)))
-                .collect(),
+                .map(|(key, value)| Ok((key.clone(), metadata_value(ctx, value)?)))
+                .collect::<Result<_, ExportError>>()?,
         ),
-    }
+        _ => {
+            ctx.warn_loss(
+                "gltf.metadata_value",
+                "glTF replaces unsupported metadata values with null",
+            )?;
+            Value::Null
+        }
+    })
 }
 
 fn object_extras(object: &mut Map<String, Value>) -> &mut Map<String, Value> {

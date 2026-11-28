@@ -89,6 +89,7 @@ impl Pipeline {
     }
 
     engine_presets!(
+        for_gltf => GLTF,
         for_wgpu => WGPU,
         for_vulkan => VULKAN,
         for_opengl => OPENGL,

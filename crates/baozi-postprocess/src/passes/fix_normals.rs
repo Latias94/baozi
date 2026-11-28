@@ -97,7 +97,7 @@ fn shell_repairs(
         if let Some(normals) = normals {
             for corner in 3 * face..3 * face + 3 {
                 let vertex = primitive.vertex_index(corner);
-                let value = normals.values[attribute_row(normals.domain, corner, vertex)];
+                let value = normals.values[attribute_row(normals.domain, corner, vertex)?];
                 if let Some(normal) = unit(value.map(f64::from)) {
                     shell.alignment.add(dot(normal, area));
                 }
@@ -337,17 +337,20 @@ fn apply_repairs(
         return Ok(());
     }
     let vertex_flip = |vertex| matches!(vertex_repairs.get(vertex), Some(Flip));
-    let flip_row = |domain, row: usize| match domain {
-        Vertex => vertex_flip(row),
-        Corner => repairs
-            .get(row / 3)
-            .is_some_and(|repair| repair.flip_normals),
-        Face => repairs.get(row).is_some_and(|repair| repair.flip_normals),
+    let flip_row = |domain, row: usize| {
+        Ok(match domain {
+            Vertex => vertex_flip(row),
+            Corner => repairs
+                .get(row / 3)
+                .is_some_and(|repair| repair.flip_normals),
+            Face => repairs.get(row).is_some_and(|repair| repair.flip_normals),
+            _ => return Err(PostProcessError::invalid("unsupported attribute domain")),
+        })
     };
     let negate = |normal: &mut [f32; 3]| *normal = normal.map(|value| -value);
     if let Some(normals) = &mut primitive.normals {
         for (row, normal) in normals.values.iter_mut().enumerate() {
-            if flip_row(normals.domain, row) {
+            if flip_row(normals.domain, row)? {
                 negate(normal);
             }
         }
@@ -369,13 +372,18 @@ fn apply_repairs(
                 }
             }
             None => {}
+            Some(_) => {
+                return Err(PostProcessError::invalid(
+                    "unsupported morph delta encoding",
+                ));
+            }
         }
     }
     if let Some(tangents) = &mut primitive.tangents
         && tangents.basis != TangentBasis::Unknown
     {
         for (row, tangent) in tangents.values.iter_mut().enumerate() {
-            if flip_row(tangents.domain, row) {
+            if flip_row(tangents.domain, row)? {
                 tangent[3] = -tangent[3];
             }
         }

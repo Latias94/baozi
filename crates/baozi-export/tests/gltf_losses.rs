@@ -1,8 +1,8 @@
 use baozi_core::{
-    AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationTarget, AnimationValues, Camera, Light, LightId, LightKind, LogicalMesh, Mat4,
-    MaterialVariant, MeshId, MeshInstance, MeshInstanceId, MetadataValue, MorphTargetDeltas,
-    MorphTargetInfo, Node, NodeId, Primitive, Scene, SceneSpace, Skin, TopologyKind,
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+    Camera, Light, LightId, LightKind, LogicalMesh, Mat4, MaterialVariant, MeshId, MeshInstance,
+    MeshInstanceId, MetadataValue, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive,
+    Scene, SceneSpace, Skin, TopologyKind,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 use baozi_format_gltf::GltfImporter;
@@ -34,17 +34,19 @@ fn lenient_spot_cones_remain_ordered_at_the_smallest_positive_angle() {
         let scene = Scene {
             space: SceneSpace::GLTF,
             roots: vec![NodeId(0)],
-            nodes: vec![Node {
-                lights: vec![LightId(0)],
-                ..Node::default()
+            nodes: vec![{
+                let mut node = Node::default();
+                node.lights = vec![LightId(0)];
+                node
             }],
-            lights: vec![Light {
-                kind: LightKind::Spot {
+            lights: vec![{
+                let mut light = Light::default();
+                light.kind = LightKind::Spot {
                     range: None,
                     inner_cone_angle: outer,
                     outer_cone_angle: outer,
-                },
-                ..Light::default()
+                };
+                light
             }],
             ..Scene::default()
         };
@@ -88,59 +90,59 @@ fn gltf_reports_entity_extensions_and_preserves_same_named_extras() {
     scene
         .metadata
         .insert("gltf.scene".into(), MetadataValue::Map(metadata.clone()));
-    scene.material_variants.push(MaterialVariant {
-        metadata: metadata.clone(),
-        ..Default::default()
+    scene.material_variants.push({
+        let mut variant = MaterialVariant::default();
+        variant.metadata = metadata.clone();
+        variant
     });
-    scene.cameras.push(Camera {
-        metadata: metadata.clone(),
-        ..Default::default()
+    scene.cameras.push({
+        let mut camera = Camera::default();
+        camera.metadata = metadata.clone();
+        camera
     });
-    scene.lights.push(Light {
-        metadata: metadata.clone(),
-        ..Default::default()
+    scene.lights.push({
+        let mut light = Light::default();
+        light.metadata = metadata.clone();
+        light
     });
-    scene.skins.push(Skin {
-        joints: vec![NodeId(0)],
-        inverse_bind_matrices: vec![Mat4::IDENTITY],
-        metadata: metadata.clone(),
-        ..Default::default()
+    scene.skins.push({
+        let mut skin = Skin::new(vec![NodeId(0)], vec![Mat4::IDENTITY]);
+        skin.metadata = metadata.clone();
+        skin
     });
     scene.nodes[0].mesh_instances.push(MeshInstanceId(0));
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        instance_transforms: None,
-        skin: None,
-        morph_weights: None,
-        metadata: metadata.clone(),
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+        instance.metadata = metadata.clone();
+        instance
     });
-    scene.meshes.push(LogicalMesh {
-        primitives: vec![Primitive {
-            topology: TopologyKind::Points,
-            positions: vec![[0.0f32; 3]].into(),
-            morph_deltas: vec![MorphTargetDeltas::default()],
+    scene.meshes.push({
+        let mut mesh = LogicalMesh::new(vec![{
+            let mut primitive = Primitive::new(TopologyKind::Points, vec![[0.0f32; 3]].into());
+            primitive.morph_deltas = vec![MorphTargetDeltas::default()];
+            primitive.metadata = metadata.clone();
+            primitive
+        }]);
+        mesh.morph_targets = vec![MorphTargetInfo {
             metadata: metadata.clone(),
             ..Default::default()
-        }],
-        morph_targets: vec![MorphTargetInfo {
-            metadata: metadata.clone(),
-            ..Default::default()
-        }],
-        default_morph_weights: vec![0.0],
-        metadata: metadata.clone(),
-        ..Default::default()
+        }];
+        mesh.default_morph_weights = vec![0.0];
+        mesh.metadata = metadata.clone();
+        mesh
     });
-    scene.animations.push(AnimationClip {
-        channels: vec![AnimationChannel {
-            target: AnimationTarget::NodeTranslation(NodeId(0)),
-            interpolation: AnimationInterpolation::Step,
-            extrapolation: AnimationExtrapolation::Clamp,
-            timestamps: vec![0.0],
-            values: AnimationValues::Vec3(vec![[0.0; 3]]),
-        }],
-        metadata,
-        ..Default::default()
+    scene.animations.push({
+        let mut clip = AnimationClip::new(
+            0.0,
+            vec![AnimationChannel::new(
+                AnimationTarget::NodeTranslation(NodeId(0)),
+                AnimationInterpolation::Step,
+                vec![0.0],
+                AnimationValues::Vec3(vec![[0.0; 3]]),
+            )],
+        );
+        clip.metadata = metadata;
+        clip
     });
 
     let (bytes, report) = Exporter::default()

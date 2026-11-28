@@ -231,15 +231,16 @@ impl MikkGeometry {
                 } else {
                     position
                 });
-                let uv_row = attribute_row(uvs.domain, index, vertex);
+                let uv_row = attribute_row(uvs.domain, index, vertex)?;
                 corner.uv = match &uvs.values {
                     TexcoordValues::Vec2(values) => values[uv_row],
                     TexcoordValues::Vec3(values) => {
                         let [u, v, _] = values[uv_row];
                         [u, v]
                     }
+                    _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
                 };
-                let normal = normals.values[attribute_row(normals.domain, index, vertex)];
+                let normal = normals.values[attribute_row(normals.domain, index, vertex)?];
                 if !normal.into_iter().chain(corner.uv).all(f32::is_finite) {
                     return Err(PostProcessError::invalid(
                         "non-finite normal or texture coordinate",

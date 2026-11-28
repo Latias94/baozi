@@ -5,6 +5,7 @@ use crate::{ImageId, MetadataMap, SamplerId, TextureId, Vec2};
 /// An image resource shared by one or more textures.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Image {
     pub name: Option<String>,
     pub data: ImageData,
@@ -12,6 +13,15 @@ pub struct Image {
 }
 
 impl Image {
+    /// Creates an unnamed image from its source data.
+    pub fn new(data: ImageData) -> Self {
+        Self {
+            name: None,
+            data,
+            metadata: MetadataMap::new(),
+        }
+    }
+
     /// Checks payload presence and the exact byte length of tightly packed pixels.
     pub fn is_valid(&self) -> bool {
         match &self.data {
@@ -41,6 +51,7 @@ impl Image {
 /// Encoded, decoded, or externally referenced image data.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum ImageData {
     Encoded {
         bytes: Arc<[u8]>,
@@ -64,6 +75,7 @@ pub enum ImageData {
 /// Pixel channel layout with unsigned integer or IEEE 754 float components.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum PixelFormat {
     R8,
     Rg8,
@@ -77,26 +89,80 @@ pub enum PixelFormat {
     Rg32Float,
     Rgb32Float,
     Rgba32Float,
+    /// Four unsigned 8-bit components in blue, green, red, alpha order.
+    Bgra8,
 }
 
 impl PixelFormat {
+    /// Returns the number of stored components per pixel.
+    pub const fn channels(self) -> usize {
+        match self {
+            Self::R8 | Self::R16 | Self::R32Float => 1,
+            Self::Rg8 | Self::Rg16 | Self::Rg32Float => 2,
+            Self::Rgb8 | Self::Rgb16 | Self::Rgb32Float => 3,
+            Self::Rgba8 | Self::Rgba16 | Self::Rgba32Float | Self::Bgra8 => 4,
+        }
+    }
+
+    /// Returns whether the stored components are floating-point values.
+    pub const fn is_float(self) -> bool {
+        matches!(
+            self,
+            Self::R32Float | Self::Rg32Float | Self::Rgb32Float | Self::Rgba32Float
+        )
+    }
+
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
             Self::R8 => 1,
             Self::Rg8 | Self::R16 => 2,
             Self::Rgb8 => 3,
-            Self::Rgba8 | Self::Rg16 | Self::R32Float => 4,
+            Self::Rgba8 | Self::Bgra8 | Self::Rg16 | Self::R32Float => 4,
             Self::Rgb16 => 6,
             Self::Rgba16 | Self::Rg32Float => 8,
             Self::Rgb32Float => 12,
             Self::Rgba32Float => 16,
         }
     }
+
+    /// Expands tightly packed 8-bit pixels to RGBA channel order.
+    ///
+    /// Missing color channels become zero and missing alpha becomes 255. Returns `None`
+    /// for other component widths, partial pixels, or output allocation failure.
+    pub fn expand_to_rgba8(self, bytes: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::R8 => expand_pixels(bytes, |[red]| [red, 0, 0, 255]),
+            Self::Rg8 => expand_pixels(bytes, |[red, green]| [red, green, 0, 255]),
+            Self::Rgb8 => expand_pixels(bytes, |[red, green, blue]| [red, green, blue, 255]),
+            Self::Rgba8 => expand_pixels(bytes, |pixel| pixel),
+            Self::Bgra8 => {
+                expand_pixels(bytes, |[blue, green, red, alpha]| [red, green, blue, alpha])
+            }
+            _ => None,
+        }
+    }
+}
+
+fn expand_pixels<const N: usize>(
+    bytes: &[u8],
+    to_rgba: impl Fn([u8; N]) -> [u8; 4],
+) -> Option<Vec<u8>> {
+    let (pixels, remainder) = bytes.as_chunks::<N>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(pixels.len().checked_mul(4)?).ok()?;
+    for &pixel in pixels {
+        rgba.extend_from_slice(&to_rgba(pixel));
+    }
+    Some(rgba)
 }
 
 /// Magnification or minification filtering within a mip level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum TexelFilter {
     Nearest,
     #[default]
@@ -106,6 +172,7 @@ pub enum TexelFilter {
 /// Filtering between mip levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum MipmapFilter {
     None,
     Nearest,
@@ -116,6 +183,7 @@ pub enum MipmapFilter {
 /// Addressing behavior for one texture coordinate axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum TextureAddressMode {
     #[default]
     Repeat,
@@ -129,6 +197,7 @@ pub enum TextureAddressMode {
 /// Sampling state shared by textures. The default uses linear filters and repeating addresses.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Sampler {
     pub name: Option<String>,
     pub minification: TexelFilter,
@@ -143,11 +212,24 @@ pub struct Sampler {
 /// An image paired with optional sampling state.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Texture {
     pub image: ImageId,
     pub sampler: Option<SamplerId>,
     pub name: Option<String>,
     pub metadata: MetadataMap,
+}
+
+impl Texture {
+    /// Creates an unnamed texture with no explicit sampler.
+    pub fn new(image: ImageId) -> Self {
+        Self {
+            image,
+            sampler: None,
+            name: None,
+            metadata: MetadataMap::new(),
+        }
+    }
 }
 
 /// One texture use in a material's ordered binding list.
@@ -166,6 +248,7 @@ pub struct Texture {
 /// Alpha remains linear. Data roles require [`ColorInterpretation::Data`], with no color transfer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextureBinding {
     pub texture: TextureId,
     pub role: TextureRole,
@@ -181,6 +264,24 @@ pub struct TextureBinding {
 }
 
 impl TextureBinding {
+    /// Creates a binding on UV set zero with an identity transform and unit strength.
+    ///
+    /// Color roles default to sRGB. Scalar maps read red, and packed metallic-roughness
+    /// maps read blue for metallic and green for roughness.
+    pub fn new(role: TextureRole, texture: TextureId) -> Self {
+        let (color_interpretation, swizzle) = role.default_binding_layout();
+        Self {
+            texture,
+            role,
+            blend_op: TextureBlendOp::default(),
+            transform: TextureTransform::IDENTITY,
+            uv_set: 0,
+            swizzle,
+            color_interpretation,
+            strength: 1.0,
+        }
+    }
+
     /// Checks local binding parameters without resolving the texture or UV set.
     pub fn is_valid(&self) -> bool {
         if !self.transform.is_valid() || !self.strength.is_finite() {
@@ -199,50 +300,25 @@ impl TextureBinding {
             return false;
         }
 
+        let (default_interpretation, default_swizzle) = self.role.default_binding_layout();
+        let expects_data = default_interpretation == ColorInterpretation::Data;
+        let is_data = self.color_interpretation == ColorInterpretation::Data;
         let lanes = self.swizzle.lane_count();
-        let color = self.color_interpretation != ColorInterpretation::Data;
-        match self.role {
-            TextureRole::BaseColor | TextureRole::Diffuse => color && (3..=4).contains(&lanes),
-            TextureRole::Ambient
-            | TextureRole::Specular
-            | TextureRole::SpecularColor
-            | TextureRole::Emissive
-            | TextureRole::SheenColor
-            | TextureRole::ShadeColor
-            | TextureRole::Matcap
-            | TextureRole::Rim => color && lanes == 3,
-            TextureRole::SpecularGlossiness => color && lanes == 4,
-            TextureRole::MetallicRoughness => !color && lanes == 2,
-            TextureRole::Normal | TextureRole::ClearcoatNormal => {
-                !color && (2..=3).contains(&lanes)
-            }
-            TextureRole::Anisotropy => !color && lanes == 3,
-            TextureRole::Occlusion => !color && lanes == 1 && (0.0..=1.0).contains(&self.strength),
-            TextureRole::Metallic
-            | TextureRole::Roughness
-            | TextureRole::SpecularFactor
-            | TextureRole::Glossiness
-            | TextureRole::Shininess
-            | TextureRole::Opacity
-            | TextureRole::Displacement
-            | TextureRole::Clearcoat
-            | TextureRole::ClearcoatRoughness
-            | TextureRole::Transmission
-            | TextureRole::Thickness
-            | TextureRole::SheenRoughness
-            | TextureRole::Height
-            | TextureRole::Iridescence
-            | TextureRole::IridescenceThickness
-            | TextureRole::ShadingShift
-            | TextureRole::UvAnimationMask
-            | TextureRole::OutlineWidth => !color && lanes == 1,
-        }
+        let valid_lanes = match self.role {
+            TextureRole::BaseColor | TextureRole::Diffuse => (3..=4).contains(&lanes),
+            TextureRole::Normal | TextureRole::ClearcoatNormal => (2..=3).contains(&lanes),
+            _ => lanes == default_swizzle.lane_count(),
+        };
+        expects_data == is_data
+            && valid_lanes
+            && (self.role != TextureRole::Occlusion || (0.0..=1.0).contains(&self.strength))
     }
 }
 
 /// The material property supplied by a texture binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum TextureRole {
     BaseColor,
     Diffuse,
@@ -291,9 +367,52 @@ pub enum TextureRole {
     UvAnimationMask,
 }
 
+impl TextureRole {
+    fn default_binding_layout(self) -> (ColorInterpretation, TextureChannelSwizzle) {
+        use ColorInterpretation::{Data, SrgbColor};
+        use TextureChannelSwizzle as Swizzle;
+
+        match self {
+            Self::BaseColor | Self::Diffuse | Self::SpecularGlossiness => {
+                (SrgbColor, Swizzle::RGBA)
+            }
+            Self::Ambient
+            | Self::Specular
+            | Self::SpecularColor
+            | Self::Emissive
+            | Self::SheenColor
+            | Self::ShadeColor
+            | Self::Matcap
+            | Self::Rim => (SrgbColor, Swizzle::RGB),
+            Self::MetallicRoughness => (Data, Swizzle::BLUE_GREEN),
+            Self::Normal | Self::ClearcoatNormal | Self::Anisotropy => (Data, Swizzle::RGB),
+            Self::Metallic
+            | Self::Roughness
+            | Self::Occlusion
+            | Self::SpecularFactor
+            | Self::Glossiness
+            | Self::Shininess
+            | Self::Opacity
+            | Self::Displacement
+            | Self::Clearcoat
+            | Self::ClearcoatRoughness
+            | Self::Transmission
+            | Self::Thickness
+            | Self::SheenRoughness
+            | Self::Height
+            | Self::Iridescence
+            | Self::IridescenceThickness
+            | Self::ShadingShift
+            | Self::UvAnimationMask
+            | Self::OutlineWidth => (Data, Swizzle::RED),
+        }
+    }
+}
+
 /// How a binding combines its sample with the preceding value for the same role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum TextureBlendOp {
     #[default]
     Replace,
@@ -322,6 +441,32 @@ impl TextureTransform {
         pivot: Vec2::ZERO,
     };
 
+    /// Returns the row-major Jacobian and translation for `jacobian * uv + translation`.
+    pub fn to_affine2d(self) -> ([[f64; 2]; 2], [f64; 2]) {
+        let [sx, sy] = self.scale.to_array().map(f64::from);
+        let [px, py] = self.pivot.to_array().map(f64::from);
+        let [ox, oy] = self.offset.to_array().map(f64::from);
+        let (sin, cos) = f64::from(self.rotation).sin_cos();
+        let (a, b, c, d) = (cos * sx, -sin * sy, sin * sx, cos * sy);
+        (
+            [[a, b], [c, d]],
+            [ox + (1.0 - a) * px - b * py, oy - c * px + (1.0 - d) * py],
+        )
+    }
+
+    /// Transforms one UV coordinate in double precision and rounds the result to `f32`.
+    pub fn apply(self, uv: Vec2) -> Vec2 {
+        let ([[a, b], [c, d]], [tx, ty]) = self.to_affine2d();
+        let [u, v] = uv.to_array().map(f64::from);
+        Vec2::new((a * u + b * v + tx) as f32, (c * u + d * v + ty) as f32)
+    }
+
+    /// Returns whether the Jacobian mixes, reverses, or collapses either tangent axis.
+    pub fn changes_tangent_axes(self) -> bool {
+        let ([[a, b], [c, d]], _) = self.to_affine2d();
+        b != 0.0 || c != 0.0 || a <= 0.0 || d <= 0.0
+    }
+
     /// Checks that all UV transform components are finite.
     pub fn is_valid(self) -> bool {
         self.offset.is_finite()
@@ -340,11 +485,46 @@ impl Default for TextureTransform {
 /// How a texture sample is interpreted at a particular binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum ColorInterpretation {
     /// Decode RGB using the sRGB transfer function. Alpha remains linear.
     SrgbColor,
     LinearColor,
     Data,
+}
+
+impl ColorInterpretation {
+    /// Decodes one sRGB color channel using the IEC 61966-2-1 transfer function.
+    pub fn srgb_to_linear_channel(srgb: f32) -> f32 {
+        let srgb = f64::from(srgb);
+        let linear = if srgb <= 0.04045 {
+            srgb / 12.92
+        } else {
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        };
+        linear as f32
+    }
+
+    /// Encodes one linear color channel using the IEC 61966-2-1 sRGB transfer function.
+    pub fn linear_to_srgb_channel(linear: f32) -> f32 {
+        let linear = f64::from(linear);
+        let srgb = if linear <= 0.0031308 {
+            12.92 * linear
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+        srgb as f32
+    }
+
+    /// Decodes the red, green, and blue channels of an sRGB color.
+    pub fn srgb_to_linear_rgb(rgb: [f32; 3]) -> [f32; 3] {
+        rgb.map(Self::srgb_to_linear_channel)
+    }
+
+    /// Encodes the red, green, and blue channels of a linear color as sRGB.
+    pub fn linear_to_srgb_rgb(rgb: [f32; 3]) -> [f32; 3] {
+        rgb.map(Self::linear_to_srgb_channel)
+    }
 }
 
 /// A sampled component or a constant written to an output lane.
@@ -402,6 +582,121 @@ impl TextureChannelSwizzle {
             Self::Two(_) => 2,
             Self::Three(_) => 3,
             Self::Four(_) => 4,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn srgb_transfer_uses_the_linear_and_power_branches() {
+        use ColorInterpretation as Color;
+
+        assert_eq!(
+            Color::srgb_to_linear_rgb([0.02, 0.04045, 0.5]),
+            [0.001_547_987_6, 0.003_130_805, 0.214_041_14]
+        );
+        assert_eq!(
+            Color::linear_to_srgb_rgb([0.002, 0.18, 1.0]),
+            [0.025_840_001, 0.461_356_13, 1.0]
+        );
+        for byte in 0..=u8::MAX {
+            let srgb = f32::from(byte) / 255.0;
+            let linear = Color::srgb_to_linear_channel(srgb);
+            assert!((Color::linear_to_srgb_channel(linear) - srgb).abs() <= f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn pixel_expansion_preserves_channels_and_rejects_partial_pixels() {
+        use PixelFormat::*;
+
+        for (format, source, expected) in [
+            (R8, &[1, 5][..], [1, 0, 0, 255, 5, 0, 0, 255]),
+            (Rg8, &[1, 2, 5, 6], [1, 2, 0, 255, 5, 6, 0, 255]),
+            (Rgb8, &[1, 2, 3, 5, 6, 7], [1, 2, 3, 255, 5, 6, 7, 255]),
+            (Rgba8, &[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 8]),
+            (Bgra8, &[3, 2, 1, 4, 7, 6, 5, 8], [1, 2, 3, 4, 5, 6, 7, 8]),
+        ] {
+            assert_eq!(format.channels(), source.len() / 2);
+            assert_eq!(format.bytes_per_pixel(), format.channels());
+            assert!(!format.is_float());
+            assert_eq!(format.expand_to_rgba8(source), Some(expected.to_vec()));
+            if format.channels() > 1 {
+                assert_eq!(format.expand_to_rgba8(&source[..source.len() - 1]), None);
+            }
+        }
+        assert_eq!(Bgra8.expand_to_rgba8(&[]), Some(Vec::new()));
+        assert_eq!(Rgb16.channels(), 3);
+        assert!(!Rgb16.is_float());
+        assert_eq!(Rgb16.expand_to_rgba8(&[0; 6]), None);
+        assert_eq!(Rg32Float.channels(), 2);
+        assert!(Rg32Float.is_float());
+        assert_eq!(Rg32Float.expand_to_rgba8(&[0; 8]), None);
+    }
+
+    #[test]
+    fn uv_transform_scales_and_rotates_about_the_pivot() {
+        let transform = TextureTransform {
+            offset: Vec2::new(1.0, -2.0),
+            rotation: core::f32::consts::FRAC_PI_2,
+            scale: Vec2::new(2.0, 3.0),
+            pivot: Vec2::new(4.0, 5.0),
+        };
+        let (jacobian, translation) = transform.to_affine2d();
+        for (actual, expected) in jacobian.into_iter().flatten().zip([0.0, -3.0, 2.0, 0.0]) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        assert!((translation[0] - 20.0).abs() < 1e-6);
+        assert!((translation[1] + 5.0).abs() < 1e-6);
+        assert_eq!(transform.apply(transform.pivot), Vec2::new(5.0, 3.0));
+        let mapped = transform.apply(Vec2::new(5.0, 7.0));
+        assert!((mapped.x + 1.0).abs() < 1e-6);
+        assert!((mapped.y - 5.0).abs() < 1e-6);
+        assert!(transform.changes_tangent_axes());
+    }
+
+    #[test]
+    fn uv_transform_distinguishes_positive_scaling_from_axis_collapse_or_reversal() {
+        for (scale, changes) in [
+            (Vec2::new(2.0, 3.0), false),
+            (Vec2::new(-1.0, 1.0), true),
+            (Vec2::new(1.0, -1.0), true),
+            (Vec2::new(0.0, 1.0), true),
+            (Vec2::new(1.0, -0.0), true),
+        ] {
+            let transform = TextureTransform {
+                offset: Vec2::new(2.0, 3.0),
+                scale,
+                ..TextureTransform::IDENTITY
+            };
+            assert_eq!(transform.changes_tangent_axes(), changes);
+        }
+    }
+
+    #[test]
+    fn texture_binding_defaults_follow_the_role() {
+        use ColorInterpretation::{Data, SrgbColor};
+        use TextureChannelSwizzle as Swizzle;
+        use TextureRole::*;
+
+        for (role, color, swizzle) in [
+            (BaseColor, SrgbColor, Swizzle::RGBA),
+            (Emissive, SrgbColor, Swizzle::RGB),
+            (SpecularGlossiness, SrgbColor, Swizzle::RGBA),
+            (MetallicRoughness, Data, Swizzle::BLUE_GREEN),
+            (Normal, Data, Swizzle::RGB),
+            (Anisotropy, Data, Swizzle::RGB),
+            (Occlusion, Data, Swizzle::RED),
+        ] {
+            let binding = TextureBinding::new(role, TextureId(0));
+            assert_eq!(
+                (binding.color_interpretation, binding.swizzle),
+                (color, swizzle)
+            );
+            assert!(binding.is_valid(), "{role:?}");
         }
     }
 }

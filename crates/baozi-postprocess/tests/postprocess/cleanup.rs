@@ -79,12 +79,13 @@ fn sanitize_clears_invalid_bounds_and_preserves_valid_bounds() {
     scene.meshes[0].primitives = bounds
         .into_iter()
         .enumerate()
-        .map(|(index, bounds)| Primitive {
-            bounds: Some(bounds),
-            ..Primitive::new(
+        .map(|(index, bounds)| {
+            let mut primitive = Primitive::new(
                 TopologyKind::Points,
                 Positions::F32(if index == 4 { vec![] } else { vec![[0.; 3]] }),
-            )
+            );
+            primitive.bounds = Some(bounds);
+            primitive
         })
         .collect();
 

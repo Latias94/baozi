@@ -49,6 +49,8 @@ pub enum ValidationError {
     InvalidInfluences,
     #[error("invalid skin {0}")]
     InvalidSkin(usize),
+    #[error("the skin must supply one inverse bind matrix per joint")]
+    InvalidSkinPalette,
     #[error("invalid animation {0}")]
     InvalidAnimation(usize),
     #[error("invalid material {0}")]
@@ -67,12 +69,25 @@ pub enum ValidationError {
     InvalidBounds,
 }
 
+/// An attribute stream whose length differs from the length of its domain.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{attribute} has {actual} values, expected {expected}")]
+#[non_exhaustive]
 pub struct AttributeLengthError {
     pub attribute: &'static str,
     pub expected: usize,
     pub actual: usize,
+}
+
+impl AttributeLengthError {
+    /// Describes the expected and actual element counts of the named attribute.
+    pub const fn new(attribute: &'static str, expected: usize, actual: usize) -> Self {
+        Self {
+            attribute,
+            expected,
+            actual,
+        }
+    }
 }
 
 const _: () = assert!(std::mem::size_of::<ValidationError>() <= 24);
@@ -631,11 +646,9 @@ fn check_len(
 }
 
 fn length_error(attribute: &'static str, expected: usize, actual: usize) -> ValidationError {
-    ValidationError::AttributeLengthMismatch(Box::new(AttributeLengthError {
-        attribute,
-        expected,
-        actual,
-    }))
+    ValidationError::AttributeLengthMismatch(Box::new(AttributeLengthError::new(
+        attribute, expected, actual,
+    )))
 }
 
 fn check_finite(name: &'static str, finite: bool) -> Result<(), ValidationError> {
@@ -646,7 +659,7 @@ fn check_finite(name: &'static str, finite: bool) -> Result<(), ValidationError>
     }
 }
 
-fn check_id(arena: &'static str, id: u32, len: usize) -> Result<(), ValidationError> {
+pub(crate) fn check_id(arena: &'static str, id: u32, len: usize) -> Result<(), ValidationError> {
     if (id as usize) < len {
         Ok(())
     } else {

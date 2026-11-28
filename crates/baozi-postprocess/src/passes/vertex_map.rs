@@ -34,6 +34,7 @@ impl VertexSource {
             AttributeDomain::Vertex => self.vertex,
             AttributeDomain::Corner => self.corner,
             AttributeDomain::Face => self.face,
+            _ => usize::MAX,
         }
     }
 }
@@ -87,37 +88,42 @@ impl<'a> VertexMap<'a> {
         indices: Option<Vec<u32>>,
     ) -> Result<Primitive, PostProcessError> {
         let rows = |domain| match (self, domain) {
-            (Self::Unified(sources), _) => Rows::Unified(sources, domain),
-            (Self::Separate { vertices, .. }, AttributeDomain::Vertex) => Rows::Mapped(vertices),
-            (Self::Separate { corners, .. }, AttributeDomain::Corner) => *corners,
-            (Self::Separate { .. }, AttributeDomain::Face) => faces,
+            (
+                Self::Unified(sources),
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face,
+            ) => Ok(Rows::Unified(sources, domain)),
+            (Self::Separate { vertices, .. }, AttributeDomain::Vertex) => {
+                Ok(Rows::Mapped(vertices))
+            }
+            (Self::Separate { corners, .. }, AttributeDomain::Corner) => Ok(*corners),
+            (Self::Separate { .. }, AttributeDomain::Face) => Ok(faces),
+            _ => Err(PostProcessError::invalid("unsupported attribute domain")),
         };
-        let vertices = rows(AttributeDomain::Vertex);
+        let vertices = rows(AttributeDomain::Vertex)?;
         let mut material_variants = reserved(source.material_variants.len())?;
         material_variants.extend_from_slice(&source.material_variants);
-        let mut result = Primitive {
-            topology: source.topology,
-            material: source.material,
-            material_variants,
-            indices,
-            polygon_face_sizes: source
-                .polygon_face_sizes
-                .as_ref()
-                .map(|values| gather(values, faces))
-                .transpose()?,
-            positions: match &source.positions {
-                Positions::F32(values) => Positions::F32(gather(values, vertices)?),
-                Positions::F64(values) => Positions::F64(gather(values, vertices)?),
-            },
-            influences: source
-                .influences
-                .as_ref()
-                .map(|skin| remap_influences(skin, vertices))
-                .transpose()?,
-            bounds: source.bounds,
-            metadata: source.metadata.clone(),
-            ..rebuild_attributes(source, rows, faces, matches!(self, Self::Unified(_)))?
+        let mut result = rebuild_attributes(source, rows, faces, matches!(self, Self::Unified(_)))?;
+        result.topology = source.topology;
+        result.material = source.material;
+        result.material_variants = material_variants;
+        result.indices = indices;
+        result.polygon_face_sizes = source
+            .polygon_face_sizes
+            .as_ref()
+            .map(|values| gather(values, faces))
+            .transpose()?;
+        result.positions = match &source.positions {
+            Positions::F32(values) => Positions::F32(gather(values, vertices)?),
+            Positions::F64(values) => Positions::F64(gather(values, vertices)?),
+            _ => return Err(PostProcessError::invalid("unsupported position encoding")),
         };
+        result.influences = source
+            .influences
+            .as_ref()
+            .map(|skin| remap_influences(skin, vertices))
+            .transpose()?;
+        result.bounds = source.bounds;
+        result.metadata = source.metadata.clone();
         result
             .morph_deltas
             .try_reserve_exact(source.morph_deltas.len())?;
@@ -192,6 +198,9 @@ fn remap_morph(delta: &MorphDelta, vertices: Rows<'_>) -> Result<MorphDelta, Pos
                 values: new_values,
             })
         }
+        _ => Err(PostProcessError::invalid(
+            "unsupported morph delta encoding",
+        )),
     }
 }
 

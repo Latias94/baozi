@@ -223,13 +223,14 @@ fn inverse_accepts_widely_scaled_axes_and_large_affine_translation() {
 fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
     let mut scene = Scene::default();
     for index in 0..1024u32 {
-        scene.nodes.push(Node {
-            parent: index.checked_sub(1).map(NodeId),
-            children: (index < 1023)
+        scene.nodes.push({
+            let mut node = Node::default();
+            node.parent = index.checked_sub(1).map(NodeId);
+            node.children = (index < 1023)
                 .then(|| NodeId(index + 1))
                 .into_iter()
-                .collect(),
-            transform: if index % 2 == 0 {
+                .collect();
+            node.transform = if index % 2 == 0 {
                 AuthoredTransform::Trs {
                     translation: [1.0, 0.0, 0.0].into(),
                     rotation: Quat::IDENTITY,
@@ -241,8 +242,8 @@ fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
                     Quat::IDENTITY,
                     Vec3::ONE,
                 ))
-            },
-            ..Node::default()
+            };
+            node
         });
     }
     scene.roots.push(NodeId(0));
@@ -260,24 +261,22 @@ fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
         }),
         ..Default::default()
     });
-    scene.meshes.push(LogicalMesh {
-        primitives: vec![primitive],
-        morph_targets: vec![MorphTargetInfo::default()],
-        default_morph_weights: vec![0.5],
-        ..Default::default()
+    scene.meshes.push({
+        let mut mesh = LogicalMesh::new(vec![primitive]);
+        mesh.morph_targets = vec![MorphTargetInfo::default()];
+        mesh.default_morph_weights = vec![0.5];
+        mesh
     });
-    scene.skins.push(Skin {
-        joints: vec![NodeId(0)],
-        inverse_bind_matrices: vec![Mat4::IDENTITY],
-        ..Default::default()
-    });
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(1023),
-        mesh: MeshId(0),
-        instance_transforms: None,
-        skin: Some(SkinId(0)),
-        morph_weights: Some(vec![1.0]),
-        metadata: MetadataMap::new(),
+    scene
+        .skins
+        .push(Skin::new(vec![NodeId(0)], vec![Mat4::IDENTITY]));
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), NodeId(1023));
+        instance.instance_transforms = None;
+        instance.skin = Some(SkinId(0));
+        instance.morph_weights = Some(vec![1.0]);
+        instance.metadata = MetadataMap::new();
+        instance
     });
     scene.validate().unwrap();
     assert_eq!(
@@ -291,15 +290,16 @@ fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
 
 #[test]
 fn world_transforms_follow_the_first_listed_path_to_a_shared_node() {
-    let node = |offset, parent, children| Node {
-        parent,
-        children,
-        transform: AuthoredTransform::Trs {
+    let node = |offset, parent, children| {
+        let mut node = Node::new();
+        node.parent = parent;
+        node.children = children;
+        node.transform = AuthoredTransform::Trs {
             translation: Vec3::new(offset, 0.0, 0.0),
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
-        },
-        ..Default::default()
+        };
+        node
     };
     let scene = Scene {
         roots: vec![NodeId(1), NodeId(0)],
@@ -323,30 +323,28 @@ fn world_transforms_follow_the_first_listed_path_to_a_shared_node() {
 fn bounds_reject_transformed_f64_overflow_in_validated_scene() {
     let scene = Scene {
         roots: vec![NodeId(0)],
-        nodes: vec![Node {
-            transform: AuthoredTransform::Trs {
+        nodes: vec![{
+            let mut node = Node::new();
+            node.transform = AuthoredTransform::Trs {
                 translation: Vec3::ZERO,
                 rotation: Quat::IDENTITY,
                 scale: [2.0, 1.0, 1.0].into(),
-            },
-            mesh_instances: vec![MeshInstanceId(0)],
-            ..Default::default()
+            };
+            node.mesh_instances = vec![MeshInstanceId(0)];
+            node
         }],
-        mesh_instances: vec![MeshInstance {
-            node: NodeId(0),
-            mesh: MeshId(0),
-            instance_transforms: None,
-            skin: None,
-            morph_weights: None,
-            metadata: MetadataMap::new(),
+        mesh_instances: vec![{
+            let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+            instance.instance_transforms = None;
+            instance.skin = None;
+            instance.morph_weights = None;
+            instance.metadata = MetadataMap::new();
+            instance
         }],
-        meshes: vec![LogicalMesh {
-            primitives: vec![Primitive::new(
-                TopologyKind::Points,
-                Positions::F64(vec![[1.0, 2.0, 3.0], [f64::MAX, 0.0, 0.0]]),
-            )],
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(vec![Primitive::new(
+            TopologyKind::Points,
+            Positions::F64(vec![[1.0, 2.0, 3.0], [f64::MAX, 0.0, 0.0]]),
+        )])],
         ..Default::default()
     }
     .into_validated()
@@ -357,10 +355,11 @@ fn bounds_reject_transformed_f64_overflow_in_validated_scene() {
 #[test]
 fn validation_rejects_cycles_invalid_ids_and_attribute_layouts() {
     let mut scene = Scene::default();
-    scene.nodes.push(Node {
-        parent: Some(NodeId(0)),
-        children: vec![NodeId(0)],
-        ..Default::default()
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.parent = Some(NodeId(0));
+        node.children = vec![NodeId(0)];
+        node
     });
     assert!(matches!(
         scene.validate(),
@@ -375,10 +374,7 @@ fn validation_rejects_cycles_invalid_ids_and_attribute_layouts() {
     let mut primitive = triangle();
     primitive.indices = Some(vec![0, 1]);
     scene = Scene {
-        meshes: vec![LogicalMesh {
-            primitives: vec![primitive],
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(vec![primitive])],
         ..Default::default()
     };
     assert!(matches!(
@@ -412,10 +408,11 @@ fn validation_rejects_cycles_invalid_ids_and_attribute_layouts() {
 #[test]
 fn validates_skin_animation_light_camera_and_keeps_linear_rgb_unchanged() {
     let mut scene = Scene::default();
-    scene.lights.push(Light {
-        color: [0.0, 0.0, 1.0],
-        intensity: 17.0,
-        ..Default::default()
+    scene.lights.push({
+        let mut light = Light::default();
+        light.color = [0.0, 0.0, 1.0];
+        light.intensity = 17.0;
+        light
     });
     scene.metadata.insert(
         "vendor data".into(),
@@ -446,15 +443,14 @@ fn validates_skin_animation_light_camera_and_keeps_linear_rgb_unchanged() {
         Err(ValidationError::InvalidLight(_))
     ));
     scene.lights[0].intensity = 1.0;
-    scene.cameras.push(Camera {
-        projection: CameraProjection::Perspective {
+    scene
+        .cameras
+        .push(Camera::new(CameraProjection::Perspective {
             yfov: 0.0,
             aspect_ratio: None,
             znear: 0.1,
             zfar: None,
-        },
-        ..Default::default()
-    });
+        }));
     assert!(matches!(
         scene.validate(),
         Err(ValidationError::InvalidCamera(_))
@@ -462,27 +458,25 @@ fn validates_skin_animation_light_camera_and_keeps_linear_rgb_unchanged() {
     scene.cameras.clear();
     scene.nodes.push(Node::default());
     scene.roots.push(NodeId(0));
-    scene.skins.push(Skin {
-        joints: vec![NodeId(0)],
-        inverse_bind_matrices: vec![],
-        ..Default::default()
-    });
+    scene.skins.push(Skin::new(vec![NodeId(0)], vec![]));
     assert!(matches!(
         scene.validate(),
         Err(ValidationError::InvalidSkin(_))
     ));
     scene.skins.clear();
-    scene.animations.push(AnimationClip {
-        duration: 1.0,
-        channels: vec![AnimationChannel {
-            target: AnimationTarget::NodeTranslation(NodeId(0)),
-            interpolation: AnimationInterpolation::Linear,
-            extrapolation: AnimationExtrapolation::Clamp,
-            timestamps: vec![0.0, 0.0],
-            values: AnimationValues::Vec3(vec![[0.0; 3]; 2]),
+    scene.animations.push(AnimationClip::new(
+        1.0,
+        vec![{
+            let mut channel = AnimationChannel::new(
+                AnimationTarget::NodeTranslation(NodeId(0)),
+                AnimationInterpolation::Linear,
+                vec![0.0, 0.0],
+                AnimationValues::Vec3(vec![[0.0; 3]; 2]),
+            );
+            channel.extrapolation = AnimationExtrapolation::Clamp;
+            channel
         }],
-        ..Default::default()
-    });
+    ));
     assert!(matches!(
         scene.validate(),
         Err(ValidationError::InvalidAnimation(_))
@@ -494,17 +488,19 @@ fn animated_trs_channels_require_an_authored_trs_transform() {
     let mut scene = Scene {
         roots: vec![NodeId(0)],
         nodes: vec![Node::default()],
-        animations: vec![AnimationClip {
-            duration: 1.0,
-            channels: vec![AnimationChannel {
-                target: AnimationTarget::NodeTranslation(NodeId(0)),
-                interpolation: AnimationInterpolation::Linear,
-                extrapolation: AnimationExtrapolation::Clamp,
-                timestamps: vec![0.0, 1.0],
-                values: AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+        animations: vec![AnimationClip::new(
+            1.0,
+            vec![{
+                let mut channel = AnimationChannel::new(
+                    AnimationTarget::NodeTranslation(NodeId(0)),
+                    AnimationInterpolation::Linear,
+                    vec![0.0, 1.0],
+                    AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+                );
+                channel.extrapolation = AnimationExtrapolation::Clamp;
+                channel
             }],
-            ..Default::default()
-        }],
+        )],
         ..Default::default()
     };
     scene.validate().unwrap();

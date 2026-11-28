@@ -13,9 +13,10 @@ pub(super) fn write(
     material: &Material,
     location: &str,
 ) -> Result<JsonObject, ExportError> {
-    let factors = material.toon.unwrap_or_else(|| ToonFactors {
-        rim_fresnel_power: 5.0,
-        ..ToonFactors::default()
+    let factors = material.toon.unwrap_or_else(|| {
+        let mut factors = ToonFactors::default();
+        factors.rim_fresnel_power = 5.0;
+        factors
     });
     let source = metadata_map(&material.metadata, MTOON);
     let z_write = matches!(
@@ -68,7 +69,7 @@ pub(super) fn write(
     // from the typed bindings, which use current Scene IDs.
     for (key, value) in source {
         if key == "specVersion" {
-            if super::super::metadata_value(value) != "1.0" {
+            if !matches!(value, MetadataValue::String(version) if version == "1.0") {
                 ctx.warn_loss(
                     "gltf.mtoon_property",
                     format!("{location} has an unsupported MToon specVersion; using 1.0"),
@@ -79,7 +80,7 @@ pub(super) fn write(
         if row.contains_key(key) || binding::is_slot_field(Group::Extension(MTOON), key) {
             continue;
         }
-        let value = super::super::metadata_value(value);
+        let value = super::super::metadata_value(ctx, value)?;
         if key == "extensions" && value.as_object().is_some_and(JsonObject::is_empty) {
             continue;
         }

@@ -10,18 +10,8 @@ use super::scene_with;
 
 #[test]
 fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {
-    let primitive = Primitive {
-        indices: Some(vec![0, 1, 2, 2, 1, 3]),
-        normals: Some(TypedAttribute {
-            domain: AttributeDomain::Vertex,
-            values: vec![[0.0, 0.0, 1.0]; 4],
-        }),
-        texcoords: vec![TexcoordChannel {
-            name: None,
-            domain: AttributeDomain::Vertex,
-            values: TexcoordValues::Vec2(vec![[0.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [-0.5, 0.5]]),
-        }],
-        ..Primitive::new(
+    let primitive = {
+        let mut primitive = Primitive::new(
             TopologyKind::Triangles,
             Positions::F32(vec![
                 [0.0, 0.0, 0.0],
@@ -29,7 +19,18 @@ fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {
                 [0.0, 1.0, 0.0],
                 [1.0, 1.0, 0.0],
             ]),
-        )
+        );
+        primitive.indices = Some(vec![0, 1, 2, 2, 1, 3]);
+        primitive.normals = Some(TypedAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[0.0, 0.0, 1.0]; 4],
+        });
+        primitive.texcoords = vec![TexcoordChannel {
+            name: None,
+            domain: AttributeDomain::Vertex,
+            values: TexcoordValues::Vec2(vec![[0.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [-0.5, 0.5]]),
+        }];
+        primitive
     };
     let mut scene = scene_with(primitive);
     GenerateTangents::default()
@@ -49,29 +50,30 @@ fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {
 
 #[test]
 fn generating_tangents_discards_bitangents_only_when_a_new_frame_is_written() {
-    let primitive = Primitive {
-        normals: Some(TypedAttribute {
+    let primitive = {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        );
+        primitive.normals = Some(TypedAttribute {
             domain: AttributeDomain::Vertex,
             values: vec![[0.0, 0.0, 1.0]; 3],
-        }),
-        tangents: Some(TangentAttribute {
+        });
+        primitive.tangents = Some(TangentAttribute {
             domain: AttributeDomain::Vertex,
             values: vec![[0.0, 1.0, 0.0, -1.0]; 3],
             basis: TangentBasis::SignInW,
-        }),
-        bitangents: Some(TypedAttribute {
+        });
+        primitive.bitangents = Some(TypedAttribute {
             domain: AttributeDomain::Vertex,
             values: vec![[1.0, 0.0, 0.0]; 3],
-        }),
-        texcoords: vec![TexcoordChannel {
+        });
+        primitive.texcoords = vec![TexcoordChannel {
             name: None,
             domain: AttributeDomain::Vertex,
             values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-        }],
-        ..Primitive::new(
-            TopologyKind::Triangles,
-            Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
-        )
+        }];
+        primitive
     };
     let mut without_uvs = primitive.clone();
     without_uvs.texcoords.clear();
@@ -116,20 +118,21 @@ fn flip_uvs_negates_signed_tangent_w_and_preserves_unknown_w() {
         (TangentBasis::MikkTSpace, [1.0, -1.0], [-1.0, 1.0]),
         (TangentBasis::Unknown, [0.25, -0.75], [0.25, -0.75]),
     ] {
-        let primitive = Primitive {
-            tangents: Some(TangentAttribute {
+        let primitive = {
+            let mut primitive = Primitive::new(
+                TopologyKind::Points,
+                Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+            );
+            primitive.tangents = Some(TangentAttribute {
                 domain: AttributeDomain::Vertex,
                 values: authored_w.map(|w| [1.0, 0.0, 0.0, w]).to_vec(),
                 basis,
-            }),
-            bitangents: Some(TypedAttribute {
+            });
+            primitive.bitangents = Some(TypedAttribute {
                 domain: AttributeDomain::Vertex,
                 values: vec![[0.0, 1.0, 0.0]; 2],
-            }),
-            ..Primitive::new(
-                TopologyKind::Points,
-                Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
-            )
+            });
+            primitive
         };
         let mut scene = scene_with(primitive);
         FlipUVs
@@ -155,9 +158,10 @@ fn flip_uvs_negates_signed_tangent_w_and_preserves_unknown_w() {
 
 #[test]
 fn flip_uvs_reflects_every_channel_and_the_full_texture_transform() {
-    let mut scene = scene_with(Primitive {
-        material: Some(MaterialId(0)),
-        texcoords: vec![
+    let mut scene = scene_with({
+        let mut primitive = Primitive::new(TopologyKind::Points, Positions::F32(vec![[0.0; 3]]));
+        primitive.material = Some(MaterialId(0));
+        primitive.texcoords = vec![
             TexcoordChannel {
                 name: None,
                 domain: AttributeDomain::Vertex,
@@ -168,38 +172,40 @@ fn flip_uvs_reflects_every_channel_and_the_full_texture_transform() {
                 domain: AttributeDomain::Corner,
                 values: TexcoordValues::Vec3(vec![[0.75, 1.25, 0.625]]),
             },
-        ],
-        ..Primitive::new(TopologyKind::Points, Positions::F32(vec![[0.0; 3]]))
+        ];
+        primitive
     });
-    scene.images.push(Image {
-        name: None,
-        data: ImageData::External {
+    scene.images.push({
+        let mut image = Image::new(ImageData::External {
             uri: "base.png".into(),
             media_type: None,
-        },
-        metadata: Default::default(),
+        });
+        image.name = None;
+        image.metadata = Default::default();
+        image
     });
-    scene.textures.push(Texture {
-        image: ImageId(0),
-        sampler: None,
-        name: None,
-        metadata: Default::default(),
+    scene.textures.push({
+        let mut texture = Texture::new(ImageId(0));
+        texture.sampler = None;
+        texture.name = None;
+        texture.metadata = Default::default();
+        texture
     });
     scene.materials.push(Material {
-        bindings: vec![TextureBinding {
-            texture: TextureId(0),
-            role: TextureRole::BaseColor,
-            blend_op: TextureBlendOp::Multiply,
-            transform: TextureTransform {
+        bindings: vec![{
+            let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+            binding.blend_op = TextureBlendOp::Multiply;
+            binding.transform = TextureTransform {
                 offset: Vec2::new(0.125, -0.375),
                 rotation: 0.75,
                 scale: Vec2::new(2.0, 0.5),
                 pivot: Vec2::new(0.25, 0.125),
-            },
-            uv_set: 0,
-            swizzle: TextureChannelSwizzle::RGBA,
-            color_interpretation: ColorInterpretation::SrgbColor,
-            strength: 1.0,
+            };
+            binding.uv_set = 0;
+            binding.swizzle = TextureChannelSwizzle::RGBA;
+            binding.color_interpretation = ColorInterpretation::SrgbColor;
+            binding.strength = 1.0;
+            binding
         }],
         ..Default::default()
     });

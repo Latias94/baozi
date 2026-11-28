@@ -1,19 +1,18 @@
 use baozi_core::{
     AlphaMode, AttributeDomain, AuthoredTransform, Axis, BlendMode, ClearcoatFactors,
-    ColorInterpretation, FrontFaceWinding, Image, ImageData, ImageId, LegacyMaterial, LogicalMesh,
-    Material, MaterialId, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId,
-    PbrMetallicRoughness, Primitive, Scene, ShadingModel, TexcoordChannel, TexcoordValues, Texture,
-    TextureBinding, TextureChannelSwizzle, TextureId, TextureRole, TextureTransform, TopologyKind,
-    TypedAttribute, UvOrigin, Vec2, Vec3,
+    FrontFaceWinding, Image, ImageData, ImageId, LegacyMaterial, LogicalMesh, Material, MaterialId,
+    MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId, PbrMetallicRoughness,
+    Primitive, Scene, ShadingModel, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
+    TextureId, TextureRole, TextureTransform, TopologyKind, TypedAttribute, UvOrigin, Vec2, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
 fn mesh_scene(primitive: Primitive) -> Scene {
     Scene {
-        meshes: vec![LogicalMesh {
-            name: Some("front panel".into()),
-            primitives: vec![primitive],
-            ..LogicalMesh::default()
+        meshes: vec![{
+            let mut mesh = LogicalMesh::new(vec![primitive]);
+            mesh.name = Some("front panel".into());
+            mesh
         }],
         ..Scene::default()
     }
@@ -28,20 +27,22 @@ fn triangle() -> Primitive {
 
 #[test]
 fn polygons_use_independent_corner_indices_and_shared_vertices() {
-    let mut scene = mesh_scene(Primitive {
-        topology: TopologyKind::Polygons,
-        positions: vec![
-            [0.0f32, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [2.0, 1.0, 0.0],
-        ]
-        .into(),
-        indices: Some(vec![0, 1, 2, 3, 1, 4, 5, 2]),
-        polygon_face_sizes: Some(vec![4, 4]),
-        texcoords: vec![TexcoordChannel {
+    let mut scene = mesh_scene({
+        let mut primitive = Primitive::new(
+            TopologyKind::Polygons,
+            vec![
+                [0.0f32, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0],
+            ]
+            .into(),
+        );
+        primitive.indices = Some(vec![0, 1, 2, 3, 1, 4, 5, 2]);
+        primitive.polygon_face_sizes = Some(vec![4, 4]);
+        primitive.texcoords = vec![TexcoordChannel {
             name: None,
             domain: AttributeDomain::Corner,
             values: TexcoordValues::Vec3(vec![
@@ -54,24 +55,25 @@ fn polygons_use_independent_corner_indices_and_shared_vertices() {
                 [1.0, 1.0, 6.0],
                 [0.5, 1.0, 7.0],
             ]),
-        }],
-        normals: Some(TypedAttribute {
+        }];
+        primitive.normals = Some(TypedAttribute {
             domain: AttributeDomain::Face,
             values: vec![[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]],
-        }),
-        smoothing_groups: Some(vec![42, 0]),
-        ..Primitive::default()
+        });
+        primitive.smoothing_groups = Some(vec![42, 0]);
+        primitive
     });
-    scene.meshes.push(LogicalMesh {
-        name: Some("back panel".into()),
-        primitives: vec![Primitive {
-            normals: Some(TypedAttribute {
+    scene.meshes.push({
+        let mut mesh = LogicalMesh::new(vec![{
+            let mut primitive = triangle();
+            primitive.normals = Some(TypedAttribute {
                 domain: AttributeDomain::Vertex,
                 values: vec![[0.0, 0.0, 1.0]; 3],
-            }),
-            ..triangle()
-        }],
-        ..LogicalMesh::default()
+            });
+            primitive
+        }]);
+        mesh.name = Some("back panel".into());
+        mesh
     });
     scene.space.uv_origin = Some(UvOrigin::TopLeft);
 
@@ -95,37 +97,34 @@ fn polygons_use_independent_corner_indices_and_shared_vertices() {
 
 #[test]
 fn baked_mirrors_keep_winding_and_corner_lanes_aligned() {
-    let mut scene = mesh_scene(Primitive {
-        normals: Some(TypedAttribute {
+    let mut scene = mesh_scene({
+        let mut primitive = triangle();
+        primitive.normals = Some(TypedAttribute {
             domain: AttributeDomain::Corner,
             values: vec![[1.0, 1.0, 0.0]; 3],
-        }),
-        texcoords: vec![TexcoordChannel {
+        });
+        primitive.texcoords = vec![TexcoordChannel {
             name: None,
             domain: AttributeDomain::Corner,
             values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-        }],
-        ..triangle()
+        }];
+        primitive
     });
     scene.roots.push(NodeId(0));
-    scene.nodes.push(Node {
-        name: Some("front panel".into()),
-        transform: AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::default();
+        node.name = Some("front panel".into());
+        node.transform = AuthoredTransform::Trs {
             translation: Vec3::new(4.0, 0.0, 0.0),
             rotation: Default::default(),
             scale: Vec3::new(-2.0, 1.0, 1.0),
-        },
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Node::default()
+        };
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     });
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        instance_transforms: None,
-        skin: None,
-        morph_weights: None,
-        metadata: Default::default(),
-    });
+    scene
+        .mesh_instances
+        .push(MeshInstance::new(MeshId(0), NodeId(0)));
     let exporter = Exporter::default().with_mode(ExportMode::Strict);
     let (bytes, _) = exporter.export_to_bytes("baked.obj", &scene).unwrap();
     let text = String::from_utf8(bytes).unwrap();
@@ -188,19 +187,21 @@ fn obj_text_keeps_f64_coordinates_and_literal_object_names() {
 
 #[test]
 fn mtl_keeps_legacy_and_pbr_factors_and_shares_a_packed_texture_sidecar() {
-    let mut scene = mesh_scene(Primitive {
-        material: Some(MaterialId(1)),
-        texcoords: vec![TexcoordChannel {
+    let mut scene = mesh_scene({
+        let mut primitive = triangle();
+        primitive.material = Some(MaterialId(1));
+        primitive.texcoords = vec![TexcoordChannel {
             name: None,
             domain: AttributeDomain::Vertex,
             values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-        }],
-        ..triangle()
+        }];
+        primitive
     });
     scene.space.uv_origin = Some(UvOrigin::TopLeft);
-    scene.meshes[0].primitives.push(Primitive {
-        material: Some(MaterialId(0)),
-        ..triangle()
+    scene.meshes[0].primitives.push({
+        let mut primitive = triangle();
+        primitive.material = Some(MaterialId(0));
+        primitive
     });
     scene.meshes[0].primitives.push(triangle());
     scene.materials = vec![
@@ -229,39 +230,25 @@ fn mtl_keeps_legacy_and_pbr_factors_and_shares_a_packed_texture_sidecar() {
                 factor: 0.5,
                 roughness: 0.25,
             }),
-            bindings: vec![TextureBinding {
-                texture: TextureId(0),
-                role: TextureRole::MetallicRoughness,
-                blend_op: Default::default(),
-                transform: TextureTransform {
+            bindings: vec![{
+                let mut binding = TextureBinding::new(TextureRole::MetallicRoughness, TextureId(0));
+                binding.transform = TextureTransform {
                     offset: Vec2::new(0.25, 0.125),
                     scale: Vec2::new(2.0, 0.5),
                     ..TextureTransform::IDENTITY
-                },
-                uv_set: 0,
-                swizzle: TextureChannelSwizzle::BLUE_GREEN,
-                color_interpretation: ColorInterpretation::Data,
-                strength: 1.0,
+                };
+                binding
             }],
             ..Material::default()
         },
     ];
     let image_bytes = b"\x89PNG\r\n\x1a\nfixture";
-    scene.images.push(Image {
-        name: None,
-        data: ImageData::Encoded {
-            bytes: image_bytes.as_slice().into(),
-            media_type: None,
-            uri: Some("../../source".into()),
-        },
-        metadata: Default::default(),
-    });
-    scene.textures.push(Texture {
-        image: ImageId(0),
-        sampler: None,
-        name: None,
-        metadata: Default::default(),
-    });
+    scene.images.push(Image::new(ImageData::Encoded {
+        bytes: image_bytes.as_slice().into(),
+        media_type: None,
+        uri: Some("../../source".into()),
+    }));
+    scene.textures.push(Texture::new(ImageId(0)));
     let mut assets = Vec::new();
     let report = Exporter::default()
         .with_mode(ExportMode::Strict)
@@ -389,25 +376,22 @@ fn obj_reports_names_of_parent_and_empty_nodes_it_cannot_write() {
     let mut scene = mesh_scene(triangle());
     scene.roots = vec![NodeId(0), NodeId(2)];
     scene.nodes = vec![
-        Node {
-            children: vec![NodeId(1)],
-            ..Default::default()
+        {
+            let mut node = Node::new();
+            node.children = vec![NodeId(1)];
+            node
         },
-        Node {
-            parent: Some(NodeId(0)),
-            mesh_instances: vec![MeshInstanceId(0)],
-            ..Default::default()
+        {
+            let mut node = Node::new();
+            node.parent = Some(NodeId(0));
+            node.mesh_instances = vec![MeshInstanceId(0)];
+            node
         },
         Node::default(),
     ];
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(1),
-        mesh: MeshId(0),
-        instance_transforms: None,
-        skin: None,
-        morph_weights: None,
-        metadata: Default::default(),
-    });
+    scene
+        .mesh_instances
+        .push(MeshInstance::new(MeshId(0), NodeId(1)));
 
     let strict = Exporter::default().with_mode(ExportMode::Strict);
     for (index, name) in [(0, "parent"), (2, "empty node"), (1, "")] {

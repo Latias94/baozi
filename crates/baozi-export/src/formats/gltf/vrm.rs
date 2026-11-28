@@ -13,9 +13,10 @@ pub(super) fn write(
     scene: &Scene,
     graph: &mut Graph,
 ) -> Result<(), ExportError> {
-    let Some(metadata) = scene.metadata.get("vrm").map(metadata_value) else {
+    let Some(metadata) = scene.metadata.get("vrm") else {
         return Ok(());
     };
+    let metadata = metadata_value(builder.ctx, metadata)?;
     let projection = &metadata["projection"];
     let node_count = scene.nodes.len();
     let materials = scene.materials.len();

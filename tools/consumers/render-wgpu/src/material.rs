@@ -65,6 +65,7 @@ impl<'a> Surface<'a> {
             AlphaMode::Blend(mode) => {
                 return Err(Error::Scene(format!("unsupported blend mode {mode:?}")));
             }
+            _ => return Err(Error::Scene("unsupported alpha mode".into())),
         };
         let mut surface = Self {
             uniform: MaterialUniform {
@@ -129,8 +130,8 @@ impl<'a> Surface<'a> {
 
 pub(crate) struct UvChannel<'a> {
     values: &'a TexcoordValues,
-    rows: [[f32; 2]; 2],
-    offset: [f32; 2],
+    rows: [[f64; 2]; 2],
+    offset: [f64; 2],
     origin: Option<UvOrigin>,
 }
 
@@ -142,24 +143,20 @@ impl<'a> UvChannel<'a> {
     ) -> Result<Self> {
         let name = format!("TEXCOORD_{}", binding.uv_set);
         let channel = primitive
-            .texcoords
-            .get(binding.uv_set as usize)
+            .texcoord(binding.uv_set)
             .ok_or_else(|| Error::Scene(format!("missing {name} for {:?}", binding.role)))?;
         if channel.domain != AttributeDomain::Vertex
             || channel.values.len() != primitive.positions.len()
         {
             return Err(Error::Scene(format!("{name} is not in the vertex domain")));
         }
-        let transform = binding.transform;
-        let [sx, sy] = transform.scale.to_array();
-        let [px, py] = transform.pivot.to_array();
-        let [ox, oy] = transform.offset.to_array();
-        let (sin, cos) = transform.rotation.sin_cos();
-        let rows = [[cos * sx, -sin * sy], [sin * sx, cos * sy]];
-        let offset = [
-            ox + px - rows[0][0] * px - rows[0][1] * py,
-            oy + py - rows[1][0] * px - rows[1][1] * py,
-        ];
+        if !matches!(
+            channel.values,
+            TexcoordValues::Vec2(_) | TexcoordValues::Vec3(_)
+        ) {
+            return Err(Error::Scene(format!("unsupported {name} encoding")));
+        }
+        let (rows, offset) = binding.transform.to_affine2d();
         Ok(Self {
             values: &channel.values,
             rows,
@@ -172,39 +169,37 @@ impl<'a> UvChannel<'a> {
         let [u, v] = match self.values {
             TexcoordValues::Vec2(values) => values[index],
             TexcoordValues::Vec3(values) => [values[index][0], values[index][1]],
-        };
+            _ => unreachable!("only supported UV encodings are admitted"),
+        }
+        .map(f64::from);
         let [u, v] = std::array::from_fn(|row| {
             self.rows[row][0] * u + self.rows[row][1] * v + self.offset[row]
         });
         [
-            u,
+            u as f32,
             if self.origin == Some(UvOrigin::BottomLeft) {
                 1.0 - v
             } else {
                 v
-            },
+            } as f32,
         ]
     }
 
     /// Returns the direction of the sampled U axis in tangent space and the UV orientation.
     pub fn tangent_frame(&self, primitive: &Primitive) -> [f32; 4] {
-        let tangent_uv_set = primitive
-            .tangents
-            .as_ref()
-            .and_then(|tangent| match tangent.basis {
-                TangentBasis::MikkTSpace => Some(0),
-                TangentBasis::MikkTSpaceUv(set) => Some(set as usize),
-                TangentBasis::Unknown | TangentBasis::SignInW => None,
-            });
+        let tangent_uv_set = primitive.tangents.as_ref().and_then(|tangent| {
+            tangent
+                .uv_set()
+                .or((tangent.basis == TangentBasis::MikkTSpace).then_some(0))
+        });
         if tangent_uv_set.is_some_and(|set| {
             !primitive
-                .texcoords
-                .get(set)
+                .texcoord(set)
                 .is_some_and(|channel| std::ptr::eq(&channel.values, self.values))
         }) {
             return [0.0; 4];
         }
-        let [[u_from_u, u_from_v], [v_from_u, v_from_v]] = self.rows.map(|row| row.map(f64::from));
+        let [[u_from_u, u_from_v], [v_from_u, v_from_v]] = self.rows;
         let determinant = u_from_u * v_from_v - u_from_v * v_from_u;
         if determinant == 0.0 {
             return [0.0; 4];
@@ -231,7 +226,7 @@ pub(crate) fn color_channel(primitive: &Primitive) -> Result<Option<&baozi::scen
         .iter()
         .find(|color| color.name.as_deref() == Some("COLOR_0"))
         .or_else(|| {
-            primitive.colors.first().filter(|color| {
+            primitive.primary_color().filter(|color| {
                 !color
                     .name
                     .as_deref()
@@ -250,11 +245,7 @@ pub(crate) fn vertex_color(channel: &baozi::scene::ColorChannel, index: usize) -
     let mut color = channel.values[index];
     if channel.color_space == ColorInterpretation::SrgbColor {
         for value in &mut color[..3] {
-            *value = if *value <= 0.04045 {
-                *value / 12.92
-            } else {
-                ((*value + 0.055) / 1.055).powf(2.4)
-            };
+            *value = ColorInterpretation::srgb_to_linear_channel(*value);
         }
     }
     color

@@ -2,6 +2,7 @@ use crate::{CameraId, LightId, Mat4, MeshInstanceId, MetadataMap, NodeId, Quat, 
 
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Node {
     pub name: Option<String>,
     pub parent: Option<NodeId>,
@@ -13,9 +14,17 @@ pub struct Node {
     pub metadata: MetadataMap,
 }
 
+impl Node {
+    /// Creates a detached node with an identity transform and no attachments.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// A local transform with its original representation preserved for animation and export.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum AuthoredTransform {
     Trs {
         translation: Vec3,

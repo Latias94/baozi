@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(feature = "archive")]
 use crate::ZipAssetIo;
+use crate::control::check_cancelled;
 use crate::limits::check_limit;
 use crate::{
     AssetHandle, AssetIo, AssetPath, AssetStream, Diagnostic, ImportError, ImportErrorKind,
@@ -189,7 +190,7 @@ impl<'a> ImportContext<'a> {
     }
 
     pub fn check_cancelled(&self) -> Result<(), ImportError> {
-        self.importer.cancellation.check()
+        check_cancelled(&self.importer.cancellation)
     }
 
     /// Accounts for a decoded embedded payload that does not pass through the IO backend.
@@ -225,10 +226,10 @@ impl<'a> ImportContext<'a> {
             AssetHandle::Stream(stream) => {
                 let size = stream.len_hint().unwrap_or(0).min(PROBE_BYTES as u64) as usize;
                 let read = stream.read_exact(&mut buffer[..size]);
-                self.importer.cancellation.check()?;
+                check_cancelled(&self.importer.cancellation)?;
                 read.map_err(|error| ImportError::asset(&self.path, error))?;
                 let rewind = stream.rewind();
-                self.importer.cancellation.check()?;
+                check_cancelled(&self.importer.cancellation)?;
                 rewind
                     .map(|()| &buffer[..size])
                     .map_err(|error| ImportError::asset(&self.path, error))

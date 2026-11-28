@@ -366,11 +366,12 @@ fn primitives(scene: &Scene) -> impl Iterator<Item = &Primitive> {
     scene.meshes.iter().flat_map(|mesh| &mesh.primitives)
 }
 
-fn position_width(positions: &Positions) -> usize {
-    match positions {
+fn position_width(positions: &Positions) -> Result<usize> {
+    Ok(match positions {
         Positions::F32(_) => size_of::<f32>(),
         Positions::F64(_) => size_of::<f64>(),
-    }
+        _ => return Err(Unsupported("unsupported position encoding").into()),
+    })
 }
 
 fn uv0(primitive: &Primitive) -> Option<&TexcoordChannel> {
@@ -386,9 +387,9 @@ fn source_width(scene: &Scene, fields: Fields) -> Result<usize> {
     let first = draws
         .next()
         .ok_or(Unsupported("empty geometry has no scalar lane"))?;
-    let width = position_width(&first.positions);
+    let width = position_width(&first.positions)?;
     for primitive in std::iter::once(first).chain(draws) {
-        if position_width(&primitive.positions) != width
+        if position_width(&primitive.positions)? != width
             || (width == size_of::<f64>()
                 && ((fields != Fields::Position && primitive.normals.is_some())
                     || (fields == Fields::PositionNormalUv0 && uv0(primitive).is_some())))
@@ -417,7 +418,7 @@ impl<'scene> DrawReader<'scene> {
             match uv0(primitive) {
                 Some(channel) => match &channel.values {
                     TexcoordValues::Vec2(values) => Some((channel.domain, values.as_slice())),
-                    TexcoordValues::Vec3(_) => {
+                    _ => {
                         return Err(Unsupported("UV0 needs two components").into());
                     }
                 },
@@ -426,6 +427,20 @@ impl<'scene> DrawReader<'scene> {
         } else {
             None
         };
+        if [
+            normals.map(|(domain, _)| domain),
+            uv.map(|(domain, _)| domain),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|domain| {
+            !matches!(
+                domain,
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
+            )
+        }) {
+            return Err(Unsupported("unsupported attribute domain").into());
+        }
         if !allow_missing
             && ((fields != Fields::Position && normals.is_none())
                 || (fields == Fields::PositionNormalUv0 && uv.is_none()))
@@ -453,13 +468,14 @@ impl<'scene> DrawReader<'scene> {
         corner: usize,
         vertex: usize,
     ) -> Option<[f64; N]> {
-        attribute.map(|(domain, values)| {
+        attribute.and_then(|(domain, values)| {
             let row = match domain {
                 AttributeDomain::Vertex => vertex,
                 AttributeDomain::Corner => corner,
                 AttributeDomain::Face => corner / self.corners_per_face(),
+                _ => return None,
             };
-            values[row].map(f64::from)
+            values.get(row).map(|value| value.map(f64::from))
         })
     }
 
@@ -486,6 +502,7 @@ impl<'scene> DrawReader<'scene> {
                         .flat_map(|values| std::iter::repeat_n(tuple(values), corners)),
                 );
             }
+            _ => return Err(Unsupported("unsupported attribute domain").into()),
         }
         Ok(output)
     }
@@ -494,7 +511,7 @@ impl<'scene> DrawReader<'scene> {
         let positions = &self.primitive.positions;
         Ok(Draw {
             topology: self.primitive.topology,
-            source_scalar_bytes: position_width(positions),
+            source_scalar_bytes: position_width(positions)?,
             positions: match positions {
                 Positions::F32(values) => {
                     self.copy_stream(AttributeDomain::Vertex, values, f64::from)?
@@ -502,6 +519,7 @@ impl<'scene> DrawReader<'scene> {
                 Positions::F64(values) => {
                     self.copy_stream(AttributeDomain::Vertex, values, |value| value)?
                 }
+                _ => return Err(Unsupported("unsupported position encoding").into()),
             },
             normals: self
                 .normals

@@ -275,6 +275,7 @@ impl<'a> KeyLayout<'a> {
                 lanes: 3,
                 values: Scalars::F64(values.as_flattened()),
             },
+            _ => return Err(PostProcessError::invalid("unsupported position encoding")),
         }];
         for attribute in [&primitive.normals, &primitive.bitangents]
             .into_iter()
@@ -289,6 +290,7 @@ impl<'a> KeyLayout<'a> {
             columns.push(match &attribute.values {
                 TexcoordValues::Vec2(values) => Column::f32(attribute.domain, values),
                 TexcoordValues::Vec3(values) => Column::f32(attribute.domain, values),
+                _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
             });
         }
         for attribute in &primitive.colors {
@@ -300,6 +302,11 @@ impl<'a> KeyLayout<'a> {
                 CustomAttributeData::F64(values) => Scalars::F64(values),
                 CustomAttributeData::I32(values) => Scalars::I32(values),
                 CustomAttributeData::U32(values) => Scalars::U32(values),
+                _ => {
+                    return Err(PostProcessError::invalid(
+                        "unsupported custom attribute encoding",
+                    ));
+                }
             };
             columns.push(Column {
                 values,
@@ -314,7 +321,10 @@ impl<'a> KeyLayout<'a> {
                 Scalars::I32(values) => values.len(),
                 Scalars::U32(values) => values.len(),
             };
-            if column.lanes == 0
+            if !matches!(
+                column.domain,
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
+            ) || column.lanes == 0
                 || primitive
                     .domain_len(column.domain)
                     .checked_mul(column.lanes)

@@ -1,8 +1,8 @@
 use std::{fmt::Write as _, fs, io::Write, path::Path};
 
 use baozi_core::{
-    AttributeDomain, Axis, FrontFaceWinding, Handedness, MetadataValue, NodeId, TexcoordValues,
-    TextureAddressMode, UvOrigin, Vec3,
+    AttributeDomain, Axis, ColorInterpretation, FrontFaceWinding, Handedness, MetadataValue,
+    NodeId, TexcoordValues, TextureAddressMode, TextureChannelSwizzle, TextureRole, UvOrigin, Vec3,
 };
 use baozi_format_3mf::ThreeMfImporter;
 use baozi_import::{
@@ -317,6 +317,12 @@ fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrect
     assert_eq!(scene.images.len(), 1);
     assert_eq!(scene.textures.len(), 2);
     assert_eq!(scene.textures[0].image, scene.textures[1].image);
+    let [binding] = scene[texture.material.unwrap()].bindings.as_slice() else {
+        panic!("expected one base color binding");
+    };
+    assert_eq!(binding.role, TextureRole::BaseColor);
+    assert_eq!(binding.swizzle, TextureChannelSwizzle::RGB);
+    assert_eq!(binding.color_interpretation, ColorInterpretation::SrgbColor);
     assert_eq!(
         scene.samplers[0].address_u,
         TextureAddressMode::MirroredRepeat

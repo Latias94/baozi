@@ -71,9 +71,10 @@ pub(super) fn replace_corner_face_attributes(
     let corners = Selection::checked(Rows::Mapped(corners), primitive.corner_count(), ctx)?;
     let faces = Selection::checked(faces, primitive.face_count(), ctx)?;
     let rows = |domain| match domain {
-        AttributeDomain::Vertex => Selection::default(),
-        AttributeDomain::Corner => corners,
-        AttributeDomain::Face => faces,
+        AttributeDomain::Vertex => Ok(Selection::default()),
+        AttributeDomain::Corner => Ok(corners),
+        AttributeDomain::Face => Ok(faces),
+        _ => Err(PostProcessError::invalid("unsupported attribute domain")),
     };
     let patch = project_attributes(primitive, rows, faces, Projection::Replace, ctx)?;
     checkpoint(ctx, 0)?;
@@ -88,19 +89,19 @@ pub(super) fn replace_corner_face_attributes(
     install_channels(
         &mut primitive.texcoords,
         patch.texcoords,
-        |input| rows(input.domain).rows.is_some(),
+        |input| rows(input.domain).is_ok_and(|selection| selection.rows.is_some()),
         |target, update| target.values = update.values,
     );
     install_channels(
         &mut primitive.colors,
         patch.colors,
-        |input| rows(input.domain).rows.is_some(),
+        |input| rows(input.domain).is_ok_and(|selection| selection.rows.is_some()),
         |target, update| target.values = update.values,
     );
     install_channels(
         &mut primitive.custom_attributes,
         patch.custom_attributes,
-        |input| rows(input.domain).rows.is_some(),
+        |input| rows(input.domain).is_ok_and(|selection| selection.rows.is_some()),
         |target, update| target.data = update.data,
     );
     Ok(())
@@ -108,13 +109,13 @@ pub(super) fn replace_corner_face_attributes(
 
 pub(super) fn rebuild_attributes<'a>(
     primitive: &Primitive,
-    rows: impl Fn(AttributeDomain) -> Rows<'a>,
+    rows: impl Fn(AttributeDomain) -> Result<Rows<'a>, PostProcessError>,
     faces: Rows<'a>,
     promote: bool,
 ) -> Result<Primitive, PostProcessError> {
     project_attributes(
         primitive,
-        |domain| Selection::gather(rows(domain)),
+        |domain| rows(domain).map(Selection::gather),
         Selection::gather(faces),
         Projection::Rebuild { promote },
         None,
@@ -129,7 +130,7 @@ enum Projection {
 
 fn project_attributes<'a>(
     source: &Primitive,
-    rows: impl Fn(AttributeDomain) -> Selection<'a>,
+    rows: impl Fn(AttributeDomain) -> Result<Selection<'a>, PostProcessError>,
     faces: Selection<'a>,
     mode: Projection,
     ctx: Option<&PassContext<'_>>,
@@ -147,7 +148,7 @@ fn project_attributes<'a>(
     ] {
         if let Some(input) = input {
             *output =
-                rows(input.domain).project(&input.values, 1, ctx, |values| TypedAttribute {
+                rows(input.domain)?.project(&input.values, 1, ctx, |values| TypedAttribute {
                     domain: domain(input.domain),
                     values,
                 })?;
@@ -155,7 +156,7 @@ fn project_attributes<'a>(
     }
     if let Some(input) = &source.tangents {
         result.tangents =
-            rows(input.domain).project(&input.values, 1, ctx, |values| TangentAttribute {
+            rows(input.domain)?.project(&input.values, 1, ctx, |values| TangentAttribute {
                 domain: domain(input.domain),
                 basis: input.basis,
                 values,
@@ -165,10 +166,11 @@ fn project_attributes<'a>(
         result.smoothing_groups = faces.project(input, 1, ctx, std::convert::identity)?;
     }
     result.texcoords = project_channels(&source.texcoords, rebuild, ctx, |input| {
-        let rows = rows(input.domain);
+        let rows = rows(input.domain)?;
         let values = match &input.values {
             TexcoordValues::Vec2(values) => rows.project(values, 1, ctx, TexcoordValues::Vec2)?,
             TexcoordValues::Vec3(values) => rows.project(values, 1, ctx, TexcoordValues::Vec3)?,
+            _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
         };
         Ok(values.map(|values| TexcoordChannel {
             name: name(&input.name),
@@ -177,7 +179,7 @@ fn project_attributes<'a>(
         }))
     })?;
     result.colors = project_channels(&source.colors, rebuild, ctx, |input| {
-        rows(input.domain).project(&input.values, 1, ctx, |values| ColorChannel {
+        rows(input.domain)?.project(&input.values, 1, ctx, |values| ColorChannel {
             name: name(&input.name),
             domain: domain(input.domain),
             color_space: input.color_space,
@@ -187,13 +189,18 @@ fn project_attributes<'a>(
     result.custom_attributes =
         project_channels(&source.custom_attributes, rebuild, ctx, |input| {
             use CustomAttributeData::{F32, F64, I32, U32};
-            let rows = rows(input.domain);
+            let rows = rows(input.domain)?;
             let lanes = input.lanes;
             let data = match &input.data {
                 F32(values) => rows.project(values, lanes, ctx, F32)?,
                 F64(values) => rows.project(values, lanes, ctx, F64)?,
                 I32(values) => rows.project(values, lanes, ctx, I32)?,
                 U32(values) => rows.project(values, lanes, ctx, U32)?,
+                _ => {
+                    return Err(PostProcessError::invalid(
+                        "unsupported custom attribute encoding",
+                    ));
+                }
             };
             Ok(data.map(|data| CustomAttribute {
                 name: if rebuild {

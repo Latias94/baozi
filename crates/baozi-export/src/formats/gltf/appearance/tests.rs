@@ -17,36 +17,22 @@ const TRANSFORM: &str = "KHR_texture_transform";
 fn texture_scene() -> Scene {
     Scene {
         space: SceneSpace::GLTF,
-        images: vec![Image {
-            data: ImageData::Encoded {
+        images: vec![{
+            let mut image = Image::new(ImageData::Encoded {
                 bytes: STANDARD.decode(PNG).unwrap().into(),
                 media_type: None,
                 uri: None,
-            },
-            name: Some("pixel".into()),
-            metadata: MetadataMap::new(),
+            });
+            image.name = Some("pixel".into());
+            image
         }],
-        textures: vec![Texture {
-            image: ImageId(0),
-            sampler: None,
-            name: None,
-            metadata: MetadataMap::new(),
-        }],
+        textures: vec![Texture::new(ImageId(0))],
         ..Default::default()
     }
 }
 
 fn base_color() -> TextureBinding {
-    TextureBinding {
-        texture: TextureId(0),
-        role: TextureRole::BaseColor,
-        blend_op: Default::default(),
-        transform: TextureTransform::IDENTITY,
-        uv_set: 0,
-        swizzle: Swizzle::RGBA,
-        color_interpretation: ColorInterpretation::SrgbColor,
-        strength: 1.0,
-    }
+    TextureBinding::new(TextureRole::BaseColor, TextureId(0))
 }
 
 fn export(scene: &Scene, mode: ExportMode) -> (Value, ExportReport) {
@@ -62,14 +48,10 @@ fn unsupported_image_does_not_shift_material_or_leave_a_dangling_binding() {
     let mut scene = texture_scene();
     scene.images.insert(
         0,
-        Image {
-            data: ImageData::External {
-                uri: "missing.png".into(),
-                media_type: None,
-            },
-            name: None,
-            metadata: MetadataMap::new(),
-        },
+        Image::new(ImageData::External {
+            uri: "missing.png".into(),
+            media_type: None,
+        }),
     );
     let mut texture = scene.textures[0].clone();
     texture.image = ImageId(1);
@@ -78,16 +60,18 @@ fn unsupported_image_does_not_shift_material_or_leave_a_dangling_binding() {
         Material::default(),
         Material {
             bindings: vec![
-                TextureBinding {
-                    texture: TextureId(1),
-                    swizzle: Swizzle::RGB,
-                    ..base_color()
+                {
+                    let mut binding = base_color();
+                    binding.texture = TextureId(1);
+                    binding.swizzle = Swizzle::RGB;
+                    binding
                 },
-                TextureBinding {
-                    role: TextureRole::Occlusion,
-                    swizzle: Swizzle::RED,
-                    color_interpretation: ColorInterpretation::Data,
-                    ..base_color()
+                {
+                    let mut binding = base_color();
+                    binding.role = TextureRole::Occlusion;
+                    binding.swizzle = Swizzle::RED;
+                    binding.color_interpretation = ColorInterpretation::Data;
+                    binding
                 },
             ],
             ..Default::default()
@@ -134,14 +118,15 @@ fn unsupported_image_does_not_shift_material_or_leave_a_dangling_binding() {
 fn pivot_and_texture_extras_round_trip_in_their_gltf_slots() {
     let mut scene = texture_scene();
     scene.materials.push(Material {
-        bindings: vec![TextureBinding {
-            transform: TextureTransform {
+        bindings: vec![{
+            let mut binding = base_color();
+            binding.transform = TextureTransform {
                 pivot: Vec2::new(0.25, 0.5),
                 scale: Vec2::new(2.0, 0.5),
                 ..TextureTransform::IDENTITY
-            },
-            uv_set: 2,
-            ..base_color()
+            };
+            binding.uv_set = 2;
+            binding
         }],
         metadata: MetadataMap::from([(
             "pbrMetallicRoughness".into(),
@@ -201,14 +186,16 @@ fn mtoon_uses_typed_textures_and_only_restores_safe_source_properties() {
     scene.materials.push(Material {
         shading_model: ShadingModel::Toon,
         alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-        toon: Some(ToonFactors {
-            outline_width: 0.125,
-            ..ToonFactors::default()
+        toon: Some({
+            let mut toon = ToonFactors::default();
+            toon.outline_width = 0.125;
+            toon
         }),
-        bindings: vec![TextureBinding {
-            role: TextureRole::ShadeColor,
-            swizzle: Swizzle::RGB,
-            ..base_color()
+        bindings: vec![{
+            let mut binding = base_color();
+            binding.role = TextureRole::ShadeColor;
+            binding.swizzle = Swizzle::RGB;
+            binding
         }],
         metadata: MetadataMap::from([(
             MTOON.into(),
@@ -271,15 +258,17 @@ fn duplicate_swizzle_and_unknown_extension_losses_keep_valid_texture_slots() {
     scene.materials.push(Material {
         bindings: vec![
             base_color(),
-            TextureBinding {
-                uv_set: 1,
-                ..base_color()
+            {
+                let mut binding = base_color();
+                binding.uv_set = 1;
+                binding
             },
-            TextureBinding {
-                role: TextureRole::Occlusion,
-                swizzle: Swizzle::ALPHA,
-                color_interpretation: ColorInterpretation::Data,
-                ..base_color()
+            {
+                let mut binding = base_color();
+                binding.role = TextureRole::Occlusion;
+                binding.swizzle = Swizzle::ALPHA;
+                binding.color_interpretation = ColorInterpretation::Data;
+                binding
             },
         ],
         ..Default::default()
@@ -322,9 +311,10 @@ fn volume_and_obj_illum_zero_are_written_with_valid_extension_combinations() {
                 ..LegacyMaterial::default()
             }),
             metadata: MetadataMap::from([("obj:illum".into(), MetadataValue::Int(0))]),
-            bindings: vec![TextureBinding {
-                role: TextureRole::Diffuse,
-                ..base_color()
+            bindings: vec![{
+                let mut binding = base_color();
+                binding.role = TextureRole::Diffuse;
+                binding
             }],
             ..Default::default()
         },
@@ -333,11 +323,12 @@ fn volume_and_obj_illum_zero_are_written_with_valid_extension_combinations() {
                 metallic: 0.0,
                 ..PbrMetallicRoughness::default()
             }),
-            bindings: vec![TextureBinding {
-                role: TextureRole::Roughness,
-                swizzle: Swizzle::GREEN,
-                color_interpretation: ColorInterpretation::Data,
-                ..base_color()
+            bindings: vec![{
+                let mut binding = base_color();
+                binding.role = TextureRole::Roughness;
+                binding.swizzle = Swizzle::GREEN;
+                binding.color_interpretation = ColorInterpretation::Data;
+                binding
             }],
             ..Default::default()
         },

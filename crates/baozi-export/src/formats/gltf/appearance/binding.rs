@@ -263,15 +263,7 @@ fn folded_offset(transform: TextureTransform) -> Option<[f32; 2]> {
     if transform.pivot == Vec2::ZERO {
         return Some(transform.offset.to_array());
     }
-    let [ox, oy] = transform.offset.to_array().map(f64::from);
-    let [px, py] = transform.pivot.to_array().map(f64::from);
-    let [sx, sy] = transform.scale.to_array().map(f64::from);
-    let (sin, cos) = f64::from(transform.rotation).sin_cos();
-    // Expand p + R * S * (uv - p) into a glTF transform around the origin.
-    let offset = [
-        ox + (1.0 - cos * sx) * px + sin * sy * py,
-        oy - sin * sx * px + (1.0 - cos * sy) * py,
-    ]
-    .map(|lane| lane as f32);
+    let (_, offset) = transform.to_affine2d();
+    let offset = offset.map(|lane| lane as f32);
     offset.into_iter().all(f32::is_finite).then_some(offset)
 }

@@ -104,13 +104,13 @@ impl ZipAssetIo {
         cancellation: CancellationToken,
         import_budget: Option<Arc<ByteBudget>>,
     ) -> Result<Self, ImportError> {
-        cancellation.check()?;
+        crate::control::check_cancelled(&cancellation)?;
         let mut stream: Box<dyn AssetStream> = match handle {
             AssetHandle::Bytes(bytes) => Box::new(Cursor::new(bytes)),
             AssetHandle::Stream(stream) => stream,
         };
         let length = stream.seek(SeekFrom::End(0));
-        cancellation.check()?;
+        crate::control::check_cancelled(&cancellation)?;
         let length = length.map_err(|error| ImportErrorKind::Processing(Box::new(error)))?;
         check_limit("ZIP archive bytes", length, limits.max_file_bytes)?;
         let budget = match import_budget {
@@ -137,14 +137,14 @@ impl ZipAssetIo {
             cancellation: cancellation.clone(),
         };
         let archive = ZipLocator::new().locate_in_reader(source, &mut scratch, length);
-        cancellation.check()?;
+        crate::control::check_cancelled(&cancellation)?;
         let archive = archive.map_err(|(_, error)| invalid_archive(error))?;
 
         let mut index = HashMap::new();
         let mut records = archive.entries(&mut scratch);
         loop {
             let record = records.next_entry();
-            cancellation.check()?;
+            crate::control::check_cancelled(&cancellation)?;
             let Some(record) = record.map_err(invalid_archive)? else {
                 break;
             };

@@ -20,10 +20,7 @@ mod uv_and_tangents;
 
 fn scene_with(primitive: Primitive) -> Scene {
     Scene {
-        meshes: vec![LogicalMesh {
-            primitives: vec![primitive],
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(vec![primitive])],
         space: SceneSpace::GLTF,
         ..Default::default()
     }
@@ -31,9 +28,58 @@ fn scene_with(primitive: Primitive) -> Scene {
 
 fn polygon(positions: Vec<[f32; 3]>) -> Primitive {
     let count = positions.len() as u32;
-    Primitive {
-        polygon_face_sizes: Some(vec![count]),
-        ..Primitive::new(TopologyKind::Polygons, Positions::F32(positions))
+    let mut primitive = Primitive::new(TopologyKind::Polygons, Positions::F32(positions));
+    primitive.polygon_face_sizes = Some(vec![count]);
+    primitive
+}
+
+#[test]
+fn coordinate_presets_share_the_core_space_declarations() {
+    let presets = [
+        (
+            Pipeline::for_gltf as fn(Pipeline) -> Pipeline,
+            ConvertSpace::gltf(),
+            SceneSpace::GLTF,
+        ),
+        (
+            Pipeline::for_opengl,
+            ConvertSpace::opengl(),
+            SceneSpace::OPENGL,
+        ),
+        (Pipeline::for_wgpu, ConvertSpace::wgpu(), SceneSpace::WGPU),
+        (
+            Pipeline::for_vulkan,
+            ConvertSpace::vulkan(),
+            SceneSpace::VULKAN,
+        ),
+        (
+            Pipeline::for_directx,
+            ConvertSpace::directx(),
+            SceneSpace::DIRECTX,
+        ),
+        (
+            Pipeline::for_unity,
+            ConvertSpace::unity(),
+            SceneSpace::UNITY,
+        ),
+        (
+            Pipeline::for_unreal,
+            ConvertSpace::unreal(),
+            SceneSpace::UNREAL,
+        ),
+        (
+            Pipeline::for_blender,
+            ConvertSpace::blender(),
+            SceneSpace::BLENDER,
+        ),
+    ];
+    for (configure, pass, expected) in presets {
+        let mut flagged = Scene::default();
+        let mut direct = Scene::default();
+        configure(Pipeline::new()).run(&mut flagged).unwrap();
+        pass.run(&mut direct, &mut PassContext::default()).unwrap();
+        assert_eq!(flagged.space, expected);
+        assert_eq!(direct.space, expected);
     }
 }
 
@@ -75,25 +121,26 @@ fn triangulation_keeps_corner_and_face_values() {
 
 #[test]
 fn tangent_generation_preserves_authored_morph_tangent_frames() {
-    let mut primitive = Primitive {
-        tangents: Some(TangentAttribute {
+    let mut primitive = {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        );
+        primitive.tangents = Some(TangentAttribute {
             domain: AttributeDomain::Vertex,
             values: vec![[0.0, 1.0, 0.0, 1.0]; 3],
             basis: TangentBasis::SignInW,
-        }),
-        normals: Some(TypedAttribute {
+        });
+        primitive.normals = Some(TypedAttribute {
             domain: AttributeDomain::Vertex,
             values: vec![[0.0, 0.0, 1.0]; 3],
-        }),
-        texcoords: vec![TexcoordChannel {
+        });
+        primitive.texcoords = vec![TexcoordChannel {
             domain: AttributeDomain::Vertex,
             name: None,
             values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-        }],
-        ..Primitive::new(
-            TopologyKind::Triangles,
-            Positions::F32(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
-        )
+        }];
+        primitive
     };
     primitive.morph_deltas.push(MorphTargetDeltas {
         normals: Some(MorphDelta::Dense(vec![[0.0, 1.0, -1.0]; 3])),
@@ -326,24 +373,25 @@ fn sanitizing_directions_preserves_valid_rows_and_morphs() {
     let valid_normal = [1., 0., 0.];
     let valid_tangent = [0., 1., 0., -1.];
     let normal_delta = MorphDelta::Dense(vec![[0.25, 0., 0.]; 3]);
-    let primitive = Primitive {
-        normals: Some(TypedAttribute {
+    let primitive = {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![[0., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
+        );
+        primitive.normals = Some(TypedAttribute {
             domain: AttributeDomain::Vertex,
             values: vec![valid_normal, [0.; 3], valid_normal],
-        }),
-        tangents: Some(TangentAttribute {
+        });
+        primitive.tangents = Some(TangentAttribute {
             domain: AttributeDomain::Corner,
             values: vec![valid_tangent, [1., 0., 0., 0.], [f32::NAN, 0., 0., 1.]],
             basis: TangentBasis::MikkTSpace,
-        }),
-        morph_deltas: vec![MorphTargetDeltas {
+        });
+        primitive.morph_deltas = vec![MorphTargetDeltas {
             normals: Some(normal_delta.clone()),
             ..Default::default()
-        }],
-        ..Primitive::new(
-            TopologyKind::Triangles,
-            Positions::F32(vec![[0., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
-        )
+        }];
+        primitive
     };
     let mut scene = scene_with(primitive);
     scene.meshes[0]
@@ -501,9 +549,8 @@ fn left_handed_targets_project_clockwise_and_keep_generated_frames_consistent() 
 
 #[test]
 fn infacing_repair_preserves_an_outward_left_handed_shell() {
-    let primitive = Primitive {
-        indices: Some(vec![0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]),
-        ..Primitive::new(
+    let primitive = {
+        let mut primitive = Primitive::new(
             TopologyKind::Triangles,
             Positions::F32(vec![
                 [0., 0., 0.],
@@ -511,7 +558,9 @@ fn infacing_repair_preserves_an_outward_left_handed_shell() {
                 [0., 1., 0.],
                 [0., 0., 1.],
             ]),
-        )
+        );
+        primitive.indices = Some(vec![0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]);
+        primitive
     };
     let mut scene = scene_with(primitive.clone());
     scene.space = SceneSpace::DIRECTX;
@@ -612,13 +661,14 @@ fn flip_uvs_remains_independent_without_an_explicit_target_uv_origin() {
 
 #[test]
 fn reflecting_the_scene_keeps_an_unknown_tangent_payload() {
-    let primitive = Primitive {
-        tangents: Some(TangentAttribute {
+    let primitive = {
+        let mut primitive = Primitive::new(TopologyKind::Points, vec![[0.0_f32; 3]].into());
+        primitive.tangents = Some(TangentAttribute {
             basis: TangentBasis::Unknown,
             domain: AttributeDomain::Vertex,
             values: vec![[1.0, 0.0, 0.0, 0.25]],
-        }),
-        ..Primitive::new(TopologyKind::Points, vec![[0.0_f32; 3]].into())
+        });
+        primitive
     };
     let mut scene = scene_with(primitive);
     Pipeline::new().for_directx().run(&mut scene).unwrap();
@@ -969,23 +1019,24 @@ fn static_pretransform_preserves_placed_geometry_bounds() {
         TopologyKind::Triangles,
         Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
     ));
-    scene.nodes.push(Node {
-        transform: AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
             translation: [3., 7., 9.].into(),
             rotation: Quat::IDENTITY,
             scale: [2., 2., 2.].into(),
-        },
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Default::default()
+        };
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     });
     scene.roots.push(NodeId(0));
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        skin: None,
-        morph_weights: None,
-        instance_transforms: None,
-        metadata: MetadataMap::new(),
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+        instance.skin = None;
+        instance.morph_weights = None;
+        instance.instance_transforms = None;
+        instance.metadata = MetadataMap::new();
+        instance
     });
     let bounds = scene.compute_bounds();
     Pipeline::new()
@@ -1011,21 +1062,21 @@ fn space_conversion_preserves_instanced_placements() {
         Positions::F32(vec![[1.0, 2.0, 3.0]]),
     ));
     scene.roots.push(NodeId(0));
-    scene.nodes.push(Node {
-        transform: AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
             translation: [3.0, 2.0, 7.0].into(),
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
-        },
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Default::default()
+        };
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     });
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        skin: None,
-        morph_weights: None,
-        instance_transforms: Some(vec![
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+        instance.skin = None;
+        instance.morph_weights = None;
+        instance.instance_transforms = Some(vec![
             AuthoredTransform::Trs {
                 translation: [2.0, 4.0, 6.0].into(),
                 rotation: Quat::IDENTITY,
@@ -1036,8 +1087,9 @@ fn space_conversion_preserves_instanced_placements() {
                 Quat::IDENTITY,
                 Vec3::ONE,
             )),
-        ]),
-        metadata: MetadataMap::new(),
+        ]);
+        instance.metadata = MetadataMap::new();
+        instance
     });
     assert_eq!(
         scene.compute_bounds(),
@@ -1061,30 +1113,32 @@ fn space_conversion_preserves_instanced_placements() {
 
 #[test]
 fn static_pretransform_omits_unrepresentable_bounds_without_losing_f64_positions() {
-    let mut scene = scene_with(Primitive {
-        bounds: Aabb::try_from_f64_extrema([0.; 3], [1e38, 0., 0.]),
-        ..Primitive::new(
+    let mut scene = scene_with({
+        let mut primitive = Primitive::new(
             TopologyKind::Points,
             Positions::F64(vec![[0.; 3], [1e38, 0., 0.]]),
-        )
+        );
+        primitive.bounds = Aabb::try_from_f64_extrema([0.; 3], [1e38, 0., 0.]);
+        primitive
     });
-    scene.nodes.push(Node {
-        transform: AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
             translation: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             scale: [10.; 3].into(),
-        },
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Default::default()
+        };
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     });
     scene.roots.push(NodeId(0));
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(0),
-        skin: None,
-        morph_weights: None,
-        instance_transforms: None,
-        metadata: MetadataMap::new(),
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+        instance.skin = None;
+        instance.morph_weights = None;
+        instance.instance_transforms = None;
+        instance.metadata = MetadataMap::new();
+        instance
     });
 
     scene.validate().unwrap();
@@ -1109,59 +1163,59 @@ fn unit_conversion_updates_inverse_binds_and_cubic_derivatives() {
         },
         ..Default::default()
     };
-    scene.nodes.push(Node {
-        transform: AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
             translation: [100.0, 0.0, 0.0].into(),
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
-        },
-        cameras: vec![CameraId(0)],
-        lights: vec![LightId(0)],
-        ..Default::default()
+        };
+        node.cameras = vec![CameraId(0)];
+        node.lights = vec![LightId(0)];
+        node
     });
     scene.roots.push(NodeId(0));
-    scene.skins.push(Skin {
-        joints: vec![NodeId(0)],
-        inverse_bind_matrices: vec![Mat4::from_trs(
+    scene.skins.push(Skin::new(
+        vec![NodeId(0)],
+        vec![Mat4::from_trs(
             [-200.0, 0.0, 0.0].into(),
             Quat::IDENTITY,
             Vec3::ONE,
         )],
-        ..Default::default()
-    });
-    scene.cameras.push(Camera {
-        projection: CameraProjection::Perspective {
+    ));
+    scene
+        .cameras
+        .push(Camera::new(CameraProjection::Perspective {
             yfov: 1.0,
             aspect_ratio: None,
             znear: 10.0,
             zfar: Some(800.0),
-        },
-        ..Default::default()
-    });
-    scene.lights.push(Light {
-        kind: LightKind::Point { range: Some(450.0) },
-        color: [0.0, 0.0, 1.0],
-        intensity: 3.0,
-        ..Default::default()
-    });
-    scene.animations.push(AnimationClip {
-        duration: 1.0,
-        channels: vec![AnimationChannel {
-            target: AnimationTarget::NodeTranslation(NodeId(0)),
-            interpolation: AnimationInterpolation::CubicSpline,
-            extrapolation: AnimationExtrapolation::Clamp,
-            timestamps: vec![0.0, 1.0],
-            values: AnimationValues::Vec3(vec![
-                [200.0, 0.0, 0.0],
-                [100.0, 0.0, 0.0],
-                [300.0, 0.0, 0.0],
-                [300.0, 0.0, 0.0],
-                [200.0, 0.0, 0.0],
-                [400.0, 0.0, 0.0],
-            ]),
+        }));
+    scene.lights.push(Light::new(
+        LightKind::Point { range: Some(450.0) },
+        [0.0, 0.0, 1.0],
+        3.0,
+    ));
+    scene.animations.push(AnimationClip::new(
+        1.0,
+        vec![{
+            let mut channel = AnimationChannel::new(
+                AnimationTarget::NodeTranslation(NodeId(0)),
+                AnimationInterpolation::CubicSpline,
+                vec![0.0, 1.0],
+                AnimationValues::Vec3(vec![
+                    [200.0, 0.0, 0.0],
+                    [100.0, 0.0, 0.0],
+                    [300.0, 0.0, 0.0],
+                    [300.0, 0.0, 0.0],
+                    [200.0, 0.0, 0.0],
+                    [400.0, 0.0, 0.0],
+                ]),
+            );
+            channel.extrapolation = AnimationExtrapolation::Clamp;
+            channel
         }],
-        ..Default::default()
-    });
+    ));
     Pipeline::new()
         .with(ConvertSpace::gltf())
         .run(&mut scene)

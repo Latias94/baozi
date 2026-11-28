@@ -488,27 +488,17 @@ fn append_mesh(scene: &mut Scene, name: &str, facets: Facets) -> Result<(), Impo
         domain: AttributeDomain::Face,
         values: facets.normals,
     });
-    let mesh = LogicalMesh {
-        name: owned_name(name)?,
-        primitives: vec![primitive],
-        ..Default::default()
-    };
-    let root = Node {
-        name: owned_name(name)?,
-        mesh_instances: vec![instance],
-        ..Default::default()
-    };
+    let mut mesh = LogicalMesh::new(vec![primitive]);
+    mesh.name = owned_name(name)?;
+    let mut root = Node::new();
+    root.name = owned_name(name)?;
+    root.mesh_instances = vec![instance];
     scene.roots.push(node);
     scene.nodes.push(root);
     scene.meshes.push(mesh);
-    scene.mesh_instances.push(MeshInstance {
-        node,
-        mesh: MeshId(index),
-        skin: None,
-        morph_weights: None,
-        instance_transforms: None,
-        metadata: Default::default(),
-    });
+    scene
+        .mesh_instances
+        .push(MeshInstance::new(MeshId(index), node));
     Ok(())
 }
 

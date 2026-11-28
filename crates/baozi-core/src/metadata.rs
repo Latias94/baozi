@@ -6,6 +6,7 @@ pub type MetadataMap = BTreeMap<String, MetadataValue>;
 /// A scalar, typed value, or recursively nested metadata container.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum MetadataValue {
     Null,
     Bool(bool),

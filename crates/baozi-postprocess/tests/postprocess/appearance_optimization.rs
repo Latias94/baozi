@@ -4,38 +4,40 @@ use baozi_postprocess::*;
 use super::scene_with;
 
 fn triangle() -> Primitive {
-    Primitive {
-        texcoords: vec![TexcoordChannel {
+    {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        );
+        primitive.texcoords = vec![TexcoordChannel {
             name: Some("TEXCOORD_0".into()),
             domain: AttributeDomain::Corner,
             values: TexcoordValues::Vec3(vec![[0.0, 0.0, 0.1], [1.0, 0.0, 0.2], [0.0, 1.0, 0.3]]),
-        }],
-        material: Some(MaterialId(0)),
-        ..Primitive::new(
-            TopologyKind::Triangles,
-            Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
-        )
+        }];
+        primitive.material = Some(MaterialId(0));
+        primitive
     }
 }
 
 fn binding(transform: TextureTransform) -> TextureBinding {
-    TextureBinding {
-        texture: TextureId(0),
-        role: TextureRole::BaseColor,
-        blend_op: TextureBlendOp::Replace,
-        transform,
-        uv_set: 0,
-        swizzle: TextureChannelSwizzle::RGB,
-        color_interpretation: ColorInterpretation::SrgbColor,
-        strength: 1.0,
+    {
+        let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+        binding.blend_op = TextureBlendOp::Replace;
+        binding.transform = transform;
+        binding.uv_set = 0;
+        binding.swizzle = TextureChannelSwizzle::RGB;
+        binding.color_interpretation = ColorInterpretation::SrgbColor;
+        binding.strength = 1.0;
+        binding
     }
 }
 
 fn tangent_binding(role: TextureRole, transform: TextureTransform) -> TextureBinding {
-    TextureBinding {
-        role,
-        color_interpretation: ColorInterpretation::Data,
-        ..binding(transform)
+    {
+        let mut binding = binding(transform);
+        binding.role = role;
+        binding.color_interpretation = ColorInterpretation::Data;
+        binding
     }
 }
 
@@ -62,13 +64,14 @@ fn assert_tangents(primitive: &Primitive, uv_set: u32, expected: [f32; 4]) {
 }
 
 fn image(name: &str) -> Image {
-    Image {
-        name: Some(name.into()),
-        data: ImageData::External {
+    {
+        let mut image = Image::new(ImageData::External {
             uri: format!("{name}.png"),
             media_type: None,
-        },
-        metadata: MetadataMap::new(),
+        });
+        image.name = Some(name.into());
+        image.metadata = MetadataMap::new();
+        image
     }
 }
 
@@ -76,16 +79,18 @@ fn add_texture(scene: &mut Scene, name: &str) -> TextureId {
     let image_id = ImageId(scene.images.len() as u32);
     scene.images.push(image(name));
     let sampler = SamplerId(scene.samplers.len() as u32);
-    scene.samplers.push(Sampler {
-        name: Some(name.into()),
-        ..Default::default()
+    scene.samplers.push({
+        let mut sampler = Sampler::default();
+        sampler.name = Some(name.into());
+        sampler
     });
     let texture = TextureId(scene.textures.len() as u32);
-    scene.textures.push(Texture {
-        image: image_id,
-        sampler: Some(sampler),
-        name: Some(name.into()),
-        metadata: MetadataMap::new(),
+    scene.textures.push({
+        let mut texture = Texture::new(image_id);
+        texture.sampler = Some(sampler);
+        texture.name = Some(name.into());
+        texture.metadata = MetadataMap::new();
+        texture
     });
     texture
 }
@@ -187,9 +192,10 @@ fn shared_material_is_specialized_only_for_distinct_primitive_layouts() {
         offset: Vec2::new(0.25, 0.5),
         ..Default::default()
     };
-    let binding_on_uv1 = |transform| TextureBinding {
-        uv_set: 1,
-        ..binding(transform)
+    let binding_on_uv1 = |transform| {
+        let mut binding = binding(transform);
+        binding.uv_set = 1;
+        binding
     };
     scene.materials = vec![
         Material {
@@ -233,9 +239,10 @@ fn material_compaction_remaps_variants_resources_and_vrm_targets() {
         add_texture(&mut scene, "used")
     };
     let modifiable = Material {
-        bindings: vec![TextureBinding {
-            texture: used_texture,
-            ..binding(TextureTransform::IDENTITY)
+        bindings: vec![{
+            let mut binding = binding(TextureTransform::IDENTITY);
+            binding.texture = used_texture;
+            binding
         }],
         emissive: [-0.0; 3],
         metadata: MetadataMap::from([("signedZero".into(), MetadataValue::Float(-0.0))]),
@@ -404,10 +411,11 @@ fn max_quality_retains_normal_transform_when_untextured_anisotropy_conflicts() {
         (mirrored, 1, true, false),
         (rotated, 1, false, true),
     ] {
-        let mut primitive = Primitive {
-            material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
-            bitangents: bitangents_only.then(authored_bitangents),
-            ..triangle()
+        let mut primitive = {
+            let mut primitive = triangle();
+            primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+            primitive.bitangents = bitangents_only.then(authored_bitangents);
+            primitive
         };
         if uv_set == 1 {
             primitive.texcoords.push(TexcoordChannel {
@@ -420,9 +428,10 @@ fn max_quality_retains_normal_transform_when_untextured_anisotropy_conflicts() {
         let mut scene = scene_with(primitive);
         add_texture(&mut scene, "normal");
         scene.material_variants.push(MaterialVariant::default());
-        let normal = TextureBinding {
-            uv_set,
-            ..tangent_binding(TextureRole::Normal, transform)
+        let normal = {
+            let mut binding = tangent_binding(TextureRole::Normal, transform);
+            binding.uv_set = uv_set;
+            binding
         };
         let anisotropy = AnisotropyFactors {
             strength: 0.5,
@@ -563,9 +572,10 @@ fn max_quality_bakes_color_without_changing_the_default_tangent_uv() {
         (rotated, rotated_uvs, true),
         (collapsed, collapsed_uvs, true),
     ] {
-        let primitive = Primitive {
-            bitangents: bitangents_only.then(authored_bitangents),
-            ..triangle()
+        let primitive = {
+            let mut primitive = triangle();
+            primitive.bitangents = bitangents_only.then(authored_bitangents);
+            primitive
         };
         let original_uvs = primitive.texcoords[0].values.clone();
         let mut scene = scene_with(primitive);

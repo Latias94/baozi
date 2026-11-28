@@ -81,14 +81,15 @@ fn depth_and_reflected_node_preserve_front_face_and_background() {
     scene.nodes[0].parent = Some(parent);
     scene.roots.retain(|&id| id != NodeId(0));
     scene.roots.push(parent);
-    scene.nodes.push(Node {
-        transform: AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
             translation: [0.125, 0.0, 0.0].into(),
             rotation: baozi::Quat::IDENTITY,
             scale: [-1.0, 1.0, 1.0].into(),
-        },
-        children: vec![NodeId(0)],
-        ..Default::default()
+        };
+        node.children = vec![NodeId(0)];
+        node
     });
 
     let frame = common::renderer()
@@ -136,24 +137,25 @@ fn optimized_mirrored_placement_keeps_single_sided_coverage() {
     let source = NodeId(2);
     scene.nodes[0].mesh_instances = vec![MeshInstanceId(1)];
     scene.meshes.push(LogicalMesh::default());
-    scene.mesh_instances.push(MeshInstance {
-        node: NodeId(0),
-        mesh: MeshId(1),
-        skin: None,
-        morph_weights: None,
-        instance_transforms: None,
-        metadata: Default::default(),
+    scene.mesh_instances.push({
+        let mut instance = MeshInstance::new(MeshId(1), NodeId(0));
+        instance.skin = None;
+        instance.morph_weights = None;
+        instance.instance_transforms = None;
+        instance.metadata = Default::default();
+        instance
     });
     scene.nodes[0].children = vec![source];
-    scene.nodes.push(Node {
-        parent: Some(NodeId(0)),
-        transform: baozi::scene::AuthoredTransform::Trs {
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.parent = Some(NodeId(0));
+        node.transform = baozi::scene::AuthoredTransform::Trs {
             translation: baozi::Vec3::ZERO,
             rotation: baozi::Quat::IDENTITY,
             scale: baozi::Vec3::new(-1.0, 1.0, 1.0),
-        },
-        mesh_instances: vec![MeshInstanceId(0)],
-        ..Default::default()
+        };
+        node.mesh_instances = vec![MeshInstanceId(0)];
+        node
     });
     scene.mesh_instances[0].node = source;
     let renderer = common::renderer();
@@ -185,36 +187,36 @@ fn quad() -> Scene {
     Scene {
         space: SceneSpace::GLTF,
         roots: vec![NodeId(0)],
-        nodes: vec![Node {
-            mesh_instances: vec![MeshInstanceId(0)],
-            ..Default::default()
+        nodes: vec![{
+            let mut node = Node::new();
+            node.mesh_instances = vec![MeshInstanceId(0)];
+            node
         }],
-        meshes: vec![LogicalMesh {
-            primitives: vec![Primitive {
-                topology: TopologyKind::Triangles,
-                positions: Positions::F32(vec![
+        meshes: vec![LogicalMesh::new(vec![{
+            let mut primitive = Primitive::new(
+                TopologyKind::Triangles,
+                Positions::F32(vec![
                     [-0.75, -0.75, 0.0],
                     [0.75, -0.75, 0.0],
                     [0.75, 0.75, 0.0],
                     [-0.75, 0.75, 0.0],
                 ]),
-                normals: Some(TypedAttribute {
-                    domain: AttributeDomain::Vertex,
-                    values: vec![[0.0, 0.0, 1.0]; 4],
-                }),
-                indices: Some(vec![0, 1, 2, 2, 3, 0]),
-                material: Some(MaterialId(0)),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }],
-        mesh_instances: vec![MeshInstance {
-            node: NodeId(0),
-            mesh: MeshId(0),
-            skin: None,
-            morph_weights: None,
-            instance_transforms: None,
-            metadata: Default::default(),
+            );
+            primitive.normals = Some(TypedAttribute {
+                domain: AttributeDomain::Vertex,
+                values: vec![[0.0, 0.0, 1.0]; 4],
+            });
+            primitive.indices = Some(vec![0, 1, 2, 2, 3, 0]);
+            primitive.material = Some(MaterialId(0));
+            primitive
+        }])],
+        mesh_instances: vec![{
+            let mut instance = MeshInstance::new(MeshId(0), NodeId(0));
+            instance.skin = None;
+            instance.morph_weights = None;
+            instance.instance_transforms = None;
+            instance.metadata = Default::default();
+            instance
         }],
         materials: vec![material],
         ..Default::default()
@@ -240,15 +242,17 @@ fn camera(scene: &mut Scene) -> RenderSettings {
 
 fn directional(scene: &mut Scene, local_axes: LocalAxes) {
     let node = NodeId(scene.nodes.len().try_into().unwrap());
-    scene.lights.push(Light {
-        local_axes,
-        color: [1.0; 3],
-        intensity: 1.0,
-        ..Default::default()
+    scene.lights.push({
+        let mut light = Light::default();
+        light.local_axes = local_axes;
+        light.color = [1.0; 3];
+        light.intensity = 1.0;
+        light
     });
-    scene.nodes.push(Node {
-        lights: vec![LightId(0)],
-        ..Default::default()
+    scene.nodes.push({
+        let mut node = Node::new();
+        node.lights = vec![LightId(0)];
+        node
     });
     scene.roots.push(node);
 }

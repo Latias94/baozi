@@ -22,35 +22,40 @@ fn metadata(label: &str) -> MetadataMap {
 }
 
 fn skin(joints: &[u32], bind_offset: f32) -> Skin {
-    Skin {
-        name: Some("rig".into()),
-        joints: joints.iter().copied().map(NodeId).collect(),
-        inverse_bind_matrices: joints
-            .iter()
-            .enumerate()
-            .map(|(slot, _)| {
-                Mat4::from_trs(
-                    [bind_offset + slot as f32, 0.0, 0.0].into(),
-                    Quat::IDENTITY,
-                    Vec3::ONE,
-                )
-            })
-            .collect(),
-        skeleton: Some(NodeId(0)),
-        metadata: metadata("skin"),
+    {
+        let mut new_skin = Skin::new(
+            joints.iter().copied().map(NodeId).collect(),
+            joints
+                .iter()
+                .enumerate()
+                .map(|(slot, _)| {
+                    Mat4::from_trs(
+                        [bind_offset + slot as f32, 0.0, 0.0].into(),
+                        Quat::IDENTITY,
+                        Vec3::ONE,
+                    )
+                })
+                .collect(),
+        );
+        new_skin.name = Some("rig".into());
+        new_skin.skeleton = Some(NodeId(0));
+        new_skin.metadata = metadata("skin");
+        new_skin
     }
 }
 
 fn scene_with(mesh: LogicalMesh, skins: Vec<Skin>) -> Scene {
     Scene {
         roots: vec![NodeId(0)],
-        nodes: std::iter::once(Node {
-            children: (1..10).map(NodeId).collect(),
-            ..Default::default()
+        nodes: std::iter::once({
+            let mut node = Node::new();
+            node.children = (1..10).map(NodeId).collect();
+            node
         })
-        .chain((1..10).map(|_| Node {
-            parent: Some(NodeId(0)),
-            ..Default::default()
+        .chain((1..10).map(|_| {
+            let mut node = Node::new();
+            node.parent = Some(NodeId(0));
+            node
         }))
         .collect(),
         meshes: vec![mesh],
@@ -63,13 +68,13 @@ fn scene_with(mesh: LogicalMesh, skins: Vec<Skin>) -> Scene {
 fn attach(scene: &mut Scene, node: NodeId, skin: Option<SkinId>) -> MeshInstanceId {
     let id = MeshInstanceId(scene.mesh_instances.len() as u32);
     scene[node].mesh_instances.push(id);
-    scene.mesh_instances.push(MeshInstance {
-        node,
-        mesh: MeshId(0),
-        skin,
-        instance_transforms: None,
-        morph_weights: None,
-        metadata: metadata("instance"),
+    scene.mesh_instances.push({
+        let mut new_instance = MeshInstance::new(MeshId(0), node);
+        new_instance.skin = skin;
+        new_instance.instance_transforms = None;
+        new_instance.morph_weights = None;
+        new_instance.metadata = metadata("instance");
+        new_instance
     });
     id
 }
@@ -107,32 +112,33 @@ fn partitions_indexed_draws_and_preserves_geometry_and_bindings() {
     ];
     let corner_uv = vec![[0., 0.], [1., 0.], [0., 1.], [2., 0.], [3., 0.], [2., 1.]];
     let relative: Vec<_> = (0..6).map(|vertex| [vertex as f32, 0., 0.]).collect();
-    let primitive = Primitive {
-        positions: Positions::F64(positions.clone()),
-        indices: Some(vec![2, 0, 1, 2, 4, 3]),
-        influences: Some(influences(&[
+    let primitive = {
+        let mut new_primitive = Primitive::default();
+        new_primitive.positions = Positions::F64(positions.clone());
+        new_primitive.indices = Some(vec![2, 0, 1, 2, 4, 3]);
+        new_primitive.influences = Some(influences(&[
             &[(4, 0.25), (8, 0.0), (1, 0.75)],
             &[(1, 1.0)],
             &[(4, 1.0)],
             &[(6, 0.625), (4, 0.375)],
             &[(6, 1.0)],
             &[(5, 1.0)],
-        ])),
-        texcoords: vec![TexcoordChannel {
+        ]));
+        new_primitive.texcoords = vec![TexcoordChannel {
             name: Some("uv".into()),
             domain: AttributeDomain::Corner,
             values: TexcoordValues::Vec2(corner_uv.clone()),
-        }],
-        smoothing_groups: Some(vec![7, 11]),
-        custom_attributes: vec![CustomAttribute {
+        }];
+        new_primitive.smoothing_groups = Some(vec![7, 11]);
+        new_primitive.custom_attributes = vec![CustomAttribute {
             name: "face_id".into(),
             domain: AttributeDomain::Face,
             lanes: 1,
             data: CustomAttributeData::U32(vec![101, 103]),
-        }],
-        material: Some(MaterialId(0)),
-        material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
-        morph_deltas: vec![
+        }];
+        new_primitive.material = Some(MaterialId(0));
+        new_primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+        new_primitive.morph_deltas = vec![
             MorphTargetDeltas {
                 positions: Some(MorphDelta::Dense(relative.clone())),
                 ..Default::default()
@@ -144,23 +150,24 @@ fn partitions_indexed_draws_and_preserves_geometry_and_bindings() {
                 }),
                 ..Default::default()
             },
-        ],
-        metadata: metadata("primitive"),
-        ..Default::default()
+        ];
+        new_primitive.metadata = metadata("primitive");
+        new_primitive
     };
-    let authored = LogicalMesh {
-        name: Some("body".into()),
-        primitives: vec![primitive.clone()],
-        morph_targets: vec![
+    let authored = {
+        let mut new_mesh = LogicalMesh::new(vec![primitive.clone()]);
+        new_mesh.name = Some("body".into());
+        new_mesh.morph_targets = vec![
             MorphTargetInfo::default(),
             MorphTargetInfo {
                 name: Some("pose".into()),
                 mode: MorphMode::Absolute,
                 metadata: metadata("morph"),
             },
-        ],
-        default_morph_weights: vec![0.25, 0.5],
-        metadata: metadata("mesh"),
+        ];
+        new_mesh.default_morph_weights = vec![0.25, 0.5];
+        new_mesh.metadata = metadata("mesh");
+        new_mesh
     };
     let original_skin = skin(&[1, 3, 5, 7, 9, 2, 4, 6, 8], -5.0);
     let mut scene = scene_with(authored.clone(), vec![original_skin.clone()]);
@@ -258,16 +265,15 @@ fn partitions_indexed_draws_and_preserves_geometry_and_bindings() {
 #[test]
 fn compacts_a_mostly_unused_palette_without_adding_draws() {
     for (row, slot) in [(&[(7, 1.0)][..], 7), (&[(7, 0.0)][..], 0)] {
-        let triangle = |rows| Primitive {
-            influences: rows,
-            ..Primitive::new(TopologyKind::Triangles, Positions::F32(vec![[0.; 3]; 3]))
+        let triangle = |rows| {
+            let mut primitive =
+                Primitive::new(TopologyKind::Triangles, Positions::F32(vec![[0.; 3]; 3]));
+            primitive.influences = rows;
+            primitive
         };
         let original = skin(&[1, 3, 5, 7, 9, 2, 4, 6, 8], -5.0);
         let mut scene = scene_with(
-            LogicalMesh {
-                primitives: vec![triangle(Some(influences(&[row; 3]))), triangle(None)],
-                ..Default::default()
-            },
+            LogicalMesh::new(vec![triangle(Some(influences(&[row; 3]))), triangle(None)]),
             vec![original.clone()],
         );
         let instance = attach(&mut scene, NodeId(0), Some(SkinId(0)));
@@ -306,31 +312,34 @@ fn compacts_a_mostly_unused_palette_without_adding_draws() {
 
 #[test]
 fn shares_split_geometry_across_skins_and_fans_out_morph_channels() {
-    let triangle = Primitive {
-        influences: Some(influences(&[
+    let triangle = {
+        let mut primitive =
+            Primitive::new(TopologyKind::Triangles, Positions::F32(vec![[0.; 3]; 6]));
+        primitive.influences = Some(influences(&[
             &[(1, 1.0)],
             &[(1, 1.0)],
             &[(1, 1.0)],
             &[(0, 1.0)],
             &[(0, 1.0)],
             &[(0, 1.0)],
-        ])),
-        morph_deltas: vec![MorphTargetDeltas::default(); 2],
-        ..Primitive::new(TopologyKind::Triangles, Positions::F32(vec![[0.; 3]; 6]))
+        ]));
+        primitive.morph_deltas = vec![MorphTargetDeltas::default(); 2];
+        primitive
     };
-    let line = Primitive {
-        influences: Some(influences(&[&[(2, 1.0)][..]; 2])),
-        morph_deltas: vec![MorphTargetDeltas::default(); 2],
-        ..Primitive::new(
+    let line = {
+        let mut primitive = Primitive::new(
             TopologyKind::Lines,
             Positions::F32(vec![[0.; 3], [1., 0., 0.]]),
-        )
+        );
+        primitive.influences = Some(influences(&[&[(2, 1.0)][..]; 2]));
+        primitive.morph_deltas = vec![MorphTargetDeltas::default(); 2];
+        primitive
     };
-    let original_mesh = LogicalMesh {
-        primitives: vec![triangle, line.clone()],
-        morph_targets: vec![MorphTargetInfo::default(); 2],
-        default_morph_weights: vec![0.25, 0.0],
-        ..Default::default()
+    let original_mesh = {
+        let mut mesh = LogicalMesh::new(vec![triangle, line.clone()]);
+        mesh.morph_targets = vec![MorphTargetInfo::default(); 2];
+        mesh.default_morph_weights = vec![0.25, 0.0];
+        mesh
     };
     let original_skins = vec![skin(&[1, 2, 3], -7.0), skin(&[4, 5, 6], 13.0)];
     let mut scene = scene_with(original_mesh.clone(), original_skins.clone());
@@ -356,31 +365,37 @@ fn shares_split_geometry_across_skins_and_fans_out_morph_channels() {
         )])),
     )]));
     scene.metadata.insert("vrm".into(), vrm.clone());
-    let grouped = AnimationChannel {
-        target: AnimationTarget::MeshInstanceMorphWeights(a),
-        interpolation: AnimationInterpolation::CubicSpline,
-        extrapolation: AnimationExtrapolation::SourceDefault,
-        timestamps: vec![0.0, 1.0],
-        values: AnimationValues::MorphWeights {
-            target_count: 2,
-            values: (0..12).map(|index| index as f32 * 0.25).collect(),
-        },
+    let grouped = {
+        let mut channel = AnimationChannel::new(
+            AnimationTarget::MeshInstanceMorphWeights(a),
+            AnimationInterpolation::CubicSpline,
+            vec![0.0, 1.0],
+            AnimationValues::MorphWeights {
+                target_count: 2,
+                values: (0..12).map(|index| index as f32 * 0.25).collect(),
+            },
+        );
+        channel.extrapolation = AnimationExtrapolation::SourceDefault;
+        channel
     };
-    let sparse = AnimationChannel {
-        target: AnimationTarget::SparseMorphWeight {
-            instance: b,
-            target_index: 1,
-        },
-        interpolation: AnimationInterpolation::Step,
-        extrapolation: AnimationExtrapolation::Repeat,
-        timestamps: vec![0.0, 1.0],
-        values: AnimationValues::Scalar(vec![0.2, 0.8]),
+    let sparse = {
+        let mut channel = AnimationChannel::new(
+            AnimationTarget::SparseMorphWeight {
+                instance: b,
+                target_index: 1,
+            },
+            AnimationInterpolation::Step,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![0.2, 0.8]),
+        );
+        channel.extrapolation = AnimationExtrapolation::Repeat;
+        channel
     };
-    scene.animations.push(AnimationClip {
-        name: Some("expression".into()),
-        duration: 1.0,
-        channels: vec![grouped.clone(), sparse.clone()],
-        metadata: metadata("clip"),
+    scene.animations.push({
+        let mut new_clip = AnimationClip::new(1.0, vec![grouped.clone(), sparse.clone()]);
+        new_clip.name = Some("expression".into());
+        new_clip.metadata = metadata("clip");
+        new_clip
     });
     scene.validate().unwrap();
     let before = scene.clone();
@@ -452,10 +467,9 @@ fn shares_split_geometry_across_skins_and_fans_out_morph_channels() {
                 before[source].instance_transforms
             );
             assert_eq!(instance.morph_weights, before[source].morph_weights);
-            assert!(scene.animations[0].channels.contains(&AnimationChannel {
-                target,
-                ..channel.clone()
-            }));
+            let mut expected = channel.clone();
+            expected.target = target;
+            assert!(scene.animations[0].channels.contains(&expected));
             if part == 2 {
                 assert_eq!(mesh.primitives.as_slice(), std::slice::from_ref(&line));
                 assert_eq!(palette, original);
@@ -481,22 +495,21 @@ fn shares_split_geometry_across_skins_and_fans_out_morph_channels() {
 }
 
 fn two_triangles() -> Scene {
-    let primitive = Primitive {
-        influences: Some(influences(&[
+    let primitive = {
+        let mut primitive =
+            Primitive::new(TopologyKind::Triangles, Positions::F32(vec![[0.; 3]; 6]));
+        primitive.influences = Some(influences(&[
             &[(0, 1.0)],
             &[(0, 1.0)],
             &[(0, 1.0)],
             &[(0, 1.0)],
             &[(1, 1.0)],
             &[(2, 1.0)],
-        ])),
-        ..Primitive::new(TopologyKind::Triangles, Positions::F32(vec![[0.; 3]; 6]))
+        ]));
+        primitive
     };
     let mut scene = scene_with(
-        LogicalMesh {
-            primitives: vec![primitive],
-            ..Default::default()
-        },
+        LogicalMesh::new(vec![primitive]),
         vec![skin(&[1, 2, 3], -5.0)],
     );
     attach(&mut scene, NodeId(0), Some(SkinId(0)));
@@ -536,21 +549,19 @@ fn mesh_size_splitting_cannot_bypass_the_joint_limit_for_strips_and_fans() {
 
 #[test]
 fn palette_packing_keeps_a_whole_draw_when_it_fits_on_its_own() {
-    let triangle = |joints: &[&[(u32, f32)]]| Primitive {
-        influences: Some(influences(joints)),
-        ..Primitive::new(
+    let triangle = |joints: &[&[(u32, f32)]]| {
+        let mut primitive = Primitive::new(
             TopologyKind::Triangles,
             Positions::F32(vec![[0.; 3]; joints.len()]),
-        )
+        );
+        primitive.influences = Some(influences(joints));
+        primitive
     };
     let a = &[(0, 1.0)][..];
     let b = &[(1, 1.0)][..];
     let c = &[(2, 1.0)][..];
     let mut scene = scene_with(
-        LogicalMesh {
-            primitives: vec![triangle(&[a; 3]), triangle(&[b, b, b, c, c, c])],
-            ..Default::default()
-        },
+        LogicalMesh::new(vec![triangle(&[a; 3]), triangle(&[b, b, b, c, c, c])]),
         vec![skin(&[1, 2, 3], 0.0)],
     );
     attach(&mut scene, NodeId(0), Some(SkinId(0)));
@@ -613,20 +624,18 @@ fn max_quality_limits_the_default_palette_and_fans_out_morph_targets() {
             rows.offsets.push(rows.joints.len() as u32);
         }
     }
+    let count = positions.len();
+    let mut primitive = Primitive::new(TopologyKind::Triangles, positions.into());
+    primitive.influences = Some(rows);
+    primitive.morph_deltas = vec![MorphTargetDeltas {
+        positions: Some(MorphDelta::Dense(vec![[0.0, 0.0, 1.0]; count])),
+        ..Default::default()
+    }];
+    let mut mesh = LogicalMesh::new(vec![primitive]);
+    mesh.morph_targets = vec![MorphTargetInfo::default()];
+    mesh.default_morph_weights = vec![0.0];
     let mut scene = Scene {
-        meshes: vec![LogicalMesh {
-            primitives: vec![Primitive {
-                influences: Some(rows),
-                morph_deltas: vec![MorphTargetDeltas {
-                    positions: Some(MorphDelta::Dense(vec![[0.0, 0.0, 1.0]; positions.len()])),
-                    ..Default::default()
-                }],
-                ..Primitive::new(TopologyKind::Triangles, positions.into())
-            }],
-            morph_targets: vec![MorphTargetInfo::default()],
-            default_morph_weights: vec![0.0],
-            ..Default::default()
-        }],
+        meshes: vec![mesh],
         nodes: vec![Node::default(); 66],
         roots: (0..66).map(NodeId).collect(),
         skins: vec![skin(&(1..66).collect::<Vec<_>>(), 0.0)],
@@ -634,20 +643,22 @@ fn max_quality_limits_the_default_palette_and_fans_out_morph_targets() {
         ..Default::default()
     };
     let original = attach(&mut scene, NodeId(0), Some(SkinId(0)));
-    scene.animations.push(AnimationClip {
-        duration: 1.0,
-        channels: vec![AnimationChannel {
-            target: AnimationTarget::MeshInstanceMorphWeights(original),
-            interpolation: AnimationInterpolation::Linear,
-            extrapolation: AnimationExtrapolation::Clamp,
-            timestamps: vec![0.0, 1.0],
-            values: AnimationValues::MorphWeights {
-                target_count: 1,
-                values: vec![0.0, 0.75],
-            },
+    scene.animations.push(AnimationClip::new(
+        1.0,
+        vec![{
+            let mut channel = AnimationChannel::new(
+                AnimationTarget::MeshInstanceMorphWeights(original),
+                AnimationInterpolation::Linear,
+                vec![0.0, 1.0],
+                AnimationValues::MorphWeights {
+                    target_count: 1,
+                    values: vec![0.0, 0.75],
+                },
+            );
+            channel.extrapolation = AnimationExtrapolation::Clamp;
+            channel
         }],
-        ..Default::default()
-    });
+    ));
 
     Pipeline::max_quality().run(&mut scene).unwrap();
 
@@ -739,15 +750,19 @@ fn rejects_invalid_instance_links_before_committing_splits() {
         ] {
             let mut scene = original.clone();
             if let Some((target, values)) = animation {
-                scene.animations.push(AnimationClip {
-                    channels: vec![AnimationChannel {
-                        target,
-                        interpolation: AnimationInterpolation::Step,
-                        extrapolation: AnimationExtrapolation::Clamp,
-                        timestamps: vec![0.0],
-                        values,
-                    }],
-                    ..Default::default()
+                scene.animations.push({
+                    let mut clip = AnimationClip::default();
+                    clip.channels = vec![{
+                        let mut channel = AnimationChannel::new(
+                            target,
+                            AnimationInterpolation::Step,
+                            vec![0.0],
+                            values,
+                        );
+                        channel.extrapolation = AnimationExtrapolation::Clamp;
+                        channel
+                    }];
+                    clip
                 });
             } else {
                 scene.nodes[0].mesh_instances.push(id);
@@ -789,15 +804,19 @@ fn rejects_malformed_influences_in_a_whole_unindexed_draw() {
 #[test]
 fn skips_required_splits_when_an_opaque_target_may_reference_the_arenas() {
     let mut scene = two_triangles();
-    scene.animations.push(AnimationClip {
-        channels: vec![AnimationChannel {
-            target: AnimationTarget::Pointer("/meshes/0/primitives/0/extras/weight".into()),
-            interpolation: AnimationInterpolation::Step,
-            extrapolation: AnimationExtrapolation::Clamp,
-            timestamps: vec![0.0],
-            values: AnimationValues::Scalar(vec![0.5]),
-        }],
-        ..Default::default()
+    scene.animations.push({
+        let mut clip = AnimationClip::default();
+        clip.channels = vec![{
+            let mut channel = AnimationChannel::new(
+                AnimationTarget::Pointer("/meshes/0/primitives/0/extras/weight".into()),
+                AnimationInterpolation::Step,
+                vec![0.0],
+                AnimationValues::Scalar(vec![0.5]),
+            );
+            channel.extrapolation = AnimationExtrapolation::Clamp;
+            channel
+        }];
+        clip
     });
     scene.validate().unwrap();
     let before = scene.clone();

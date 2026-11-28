@@ -35,10 +35,11 @@ pub(crate) fn read(
     let mut variants = budget.array(root.variants.len(), "glTF material variants")?;
     for variant in root.variants {
         ctx.check_cancelled()?;
-        variants.push(MaterialVariant {
-            name: Some(variant.name),
-            metadata: metadata(variant.extras.as_deref(), variant.extensions.as_ref())?,
-        });
+        let mut material_variant = MaterialVariant::default();
+        material_variant.name = Some(variant.name);
+        material_variant.metadata =
+            metadata(variant.extras.as_deref(), variant.extensions.as_ref())?;
+        variants.push(material_variant);
     }
     scene.material_variants = variants;
     Ok(())

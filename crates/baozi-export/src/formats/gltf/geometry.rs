@@ -131,7 +131,13 @@ fn write_mesh(
     Ok(Some(id))
 }
 
-fn vertex_domains(primitive: &Primitive) -> Result<Cow<'_, Primitive>, ExportError> {
+fn vertex_domains<'a>(
+    builder: &mut Builder<'_, '_>,
+    primitive: &'a Primitive,
+) -> Result<Option<Cow<'a, Primitive>>, ExportError> {
+    if primitive.is_vertex_domain() {
+        return Ok(Some(Cow::Borrowed(primitive)));
+    }
     let domains = primitive
         .normals
         .iter()
@@ -141,23 +147,27 @@ fn vertex_domains(primitive: &Primitive) -> Result<Cow<'_, Primitive>, ExportErr
         .chain(primitive.texcoords.iter().map(|a| a.domain))
         .chain(primitive.colors.iter().map(|a| a.domain))
         .chain(primitive.custom_attributes.iter().map(|a| a.domain));
-    if !domains
+    use AttributeDomain::{Corner, Face, Vertex};
+    if domains
         .into_iter()
-        .any(|domain| domain != AttributeDomain::Vertex)
+        .any(|domain| !matches!(domain, Vertex | Corner | Face))
     {
-        return Ok(Cow::Borrowed(primitive));
+        builder.ctx.warn_loss(
+            "gltf.attribute_domain",
+            "glTF omits primitives with unsupported attribute domains",
+        )?;
+        return Ok(None);
     }
     let mut scratch = Scene {
-        meshes: vec![LogicalMesh {
-            primitives: vec![primitive.clone()],
-            ..Default::default()
-        }],
+        meshes: vec![LogicalMesh::new(vec![primitive.clone()])],
         ..Default::default()
     };
     UnifyAndJoinVertices
         .run(&mut scratch, &mut PassContext::default())
         .map_err(|error| invalid(error.to_string()))?;
-    Ok(Cow::Owned(scratch.meshes.remove(0).primitives.remove(0)))
+    Ok(Some(Cow::Owned(
+        scratch.meshes.remove(0).primitives.remove(0),
+    )))
 }
 
 fn write_primitive(
@@ -176,8 +186,20 @@ fn write_primitive(
         )?;
         return Ok(None);
     }
-    let projected = vertex_domains(primitive)?;
+    let topology = primitive.topology;
+    let Some(mut mode) = topology_mode(builder, topology)? else {
+        return Ok(None);
+    };
+    let Some(projected) = vertex_domains(builder, primitive)? else {
+        return Ok(None);
+    };
     let primitive = projected.as_ref();
+    if primitive.topology != topology {
+        let Some(projected_mode) = topology_mode(builder, primitive.topology)? else {
+            return Ok(None);
+        };
+        mode = projected_mode;
+    }
     if primitive.smoothing_groups.is_some() {
         builder.ctx.warn_loss(
             "gltf.smoothing_groups",
@@ -200,10 +222,11 @@ fn write_primitive(
     let mut tangents = None;
     if primitive.tangents.is_some() {
         if let Some(normals) = &normals {
-            let values = tangents_for(builder, primitive, normals)?;
-            let accessor = builder.f32_rows(&values, "VEC4", Some(VERTEX_BUFFER))?;
-            attributes.insert("TANGENT".into(), json!(builder.accessor(accessor)));
-            tangents = Some(values);
+            if let Some(values) = tangents_for(builder, primitive, normals)? {
+                let accessor = builder.f32_rows(&values, "VEC4", Some(VERTEX_BUFFER))?;
+                attributes.insert("TANGENT".into(), json!(builder.accessor(accessor)));
+                tangents = Some(values);
+            }
         } else {
             builder
                 .ctx
@@ -221,7 +244,7 @@ fn write_primitive(
             "glTF derives bitangents from the stored normal and signed tangent",
         )?;
     }
-    write_uvs(builder, primitive, &mut attributes)?;
+    let uv_sets = write_uvs(builder, primitive, &mut attributes)?;
     write_colors(builder, primitive, &mut attributes)?;
     for attribute in &primitive.custom_attributes {
         let name = custom_name(&attribute.name);
@@ -249,16 +272,6 @@ fn write_primitive(
     }
 
     output.insert("attributes".into(), Value::Object(attributes));
-    let mode = match primitive.topology {
-        TopologyKind::Points => 0,
-        TopologyKind::Lines => 1,
-        TopologyKind::LineLoop => 2,
-        TopologyKind::LineStrip => 3,
-        TopologyKind::Triangles => 4,
-        TopologyKind::TriangleStrip => 5,
-        TopologyKind::TriangleFan => 6,
-        TopologyKind::Polygons => return Err(invalid("polygon was not triangulated")),
-    };
     if mode != 4 {
         output.insert("mode".into(), json!(mode));
     }
@@ -289,15 +302,14 @@ fn write_primitive(
         };
         output.insert("indices".into(), json!(builder.accessor(accessor)));
     }
-    if let Some(material) = primitive.material {
-        let material = materials.resolve(builder, material.index(), primitive.texcoords.len())?;
+    if let Some(material) = primitive.material_for_variant(None) {
+        let material = materials.resolve(builder, material.index(), uv_sets)?;
         output.insert("material".into(), json!(material));
     }
     if !primitive.material_variants.is_empty() {
         let mut groups: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         for &(variant, material) in &primitive.material_variants {
-            let material =
-                materials.resolve(builder, material.index(), primitive.texcoords.len())?;
+            let material = materials.resolve(builder, material.index(), uv_sets)?;
             groups.entry(material).or_default().push(variant.0);
         }
         let mappings: Vec<_> = groups
@@ -326,31 +338,23 @@ fn write_primitive(
                     .try_into()
                     .expect("three tangent lanes"),
             };
-            let index = write_morph(
+            if let Some(index) = write_morph(
                 builder,
                 delta,
                 positions.len(),
                 info.mode,
                 base,
                 name == "POSITION",
-            )?;
-            attributes.insert(name.into(), json!(index));
+            )? {
+                attributes.insert(name.into(), json!(index));
+            }
         }
         if attributes.is_empty() {
             // A glTF morph target object must specify at least one attribute.
-            let zeros = MorphDelta::Sparse {
-                indices: Vec::new(),
-                values: Vec::new(),
-            };
-            let index = write_morph(
-                builder,
-                &zeros,
-                positions.len(),
-                MorphMode::Relative,
-                |_| [0.0; 3],
-                true,
-            )?;
-            attributes.insert("POSITION".into(), json!(index));
+            let mut zeros =
+                json!({"componentType": 5126, "count": positions.len(), "type": "VEC3"});
+            bounds::<3>(&mut zeros, &[], true);
+            attributes.insert("POSITION".into(), json!(builder.accessor(zeros)));
         }
         targets.push(Value::Object(attributes));
     }
@@ -358,6 +362,29 @@ fn write_primitive(
         output.insert("targets".into(), Value::Array(targets));
     }
     Ok(Some(Value::Object(output)))
+}
+
+fn topology_mode(
+    builder: &mut Builder<'_, '_>,
+    topology: TopologyKind,
+) -> Result<Option<u8>, ExportError> {
+    Ok(Some(match topology {
+        TopologyKind::Points => 0,
+        TopologyKind::Lines => 1,
+        TopologyKind::LineLoop => 2,
+        TopologyKind::LineStrip => 3,
+        TopologyKind::Triangles => 4,
+        TopologyKind::TriangleStrip => 5,
+        TopologyKind::TriangleFan => 6,
+        TopologyKind::Polygons => return Err(invalid("polygon was not triangulated")),
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.topology",
+                "glTF omits unsupported primitive topologies",
+            )?;
+            return Ok(None);
+        }
+    }))
 }
 
 #[derive(Default)]
@@ -435,25 +462,23 @@ fn positions<'a>(
     builder: &mut Builder<'_, '_>,
     positions: &'a Positions,
 ) -> Result<Cow<'a, [[f32; 3]]>, ExportError> {
-    match positions {
-        Positions::F32(values) => Ok(Cow::Borrowed(values)),
-        Positions::F64(values) => {
-            builder.ctx.warn_loss(
-                "gltf.position_precision",
-                "converted double-precision coordinates to the glTF 32-bit float range",
-            )?;
-            Ok(Cow::Owned(
-                values
-                    .iter()
-                    .map(|row| {
-                        row.map(|source| {
-                            source.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
-                        })
-                    })
-                    .collect(),
-            ))
+    let message = match positions {
+        Positions::F32(values) => return Ok(Cow::Borrowed(values)),
+        Positions::F64(_) => {
+            "converted double-precision coordinates to the glTF 32-bit float range"
         }
-    }
+        _ => "converted an unsupported position encoding to the glTF 32-bit float range",
+    };
+    builder.ctx.warn_loss("gltf.position_precision", message)?;
+    Ok(Cow::Owned(
+        (0..positions.len())
+            .map(|index| {
+                positions.get_f64(index).map(|component| {
+                    component.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+                })
+            })
+            .collect(),
+    ))
 }
 
 fn directions<'a>(
@@ -494,8 +519,18 @@ fn tangents_for(
     builder: &mut Builder<'_, '_>,
     primitive: &Primitive,
     normals: &[[f32; 3]],
-) -> Result<Vec<[f32; 4]>, ExportError> {
+) -> Result<Option<Vec<[f32; 4]>>, ExportError> {
     let attribute = primitive.tangents.as_ref().expect("tangent attribute");
+    let reconstruct_sign = match attribute.basis {
+        TangentBasis::Unknown => true,
+        TangentBasis::SignInW | TangentBasis::MikkTSpace | TangentBasis::MikkTSpaceUv(_) => false,
+        _ => {
+            builder
+                .ctx
+                .warn_loss("gltf.tangent_basis", "glTF omits unsupported tangent bases")?;
+            return Ok(None);
+        }
+    };
     let bitangents = primitive.bitangents.as_ref();
     let mut repaired = false;
     let results = attribute
@@ -517,7 +552,7 @@ fn tangents_for(
                 normalized(vector, normal.cross(axis).normalize_or_zero().into())
             };
             let mut sign = w;
-            if attribute.basis == TangentBasis::Unknown {
+            if reconstruct_sign {
                 sign = if let Some(bitangents) = bitangents {
                     let implied = normal.cross(xyz.into());
                     let explicit: baozi_core::Vec3 = bitangents.values[row].into();
@@ -539,14 +574,14 @@ fn tangents_for(
             "glTF requires unit tangents with a signed bitangent basis",
         )?;
     }
-    Ok(results)
+    Ok(Some(results))
 }
 
 fn write_uvs(
     builder: &mut Builder<'_, '_>,
     primitive: &Primitive,
     attributes: &mut Map<String, Value>,
-) -> Result<(), ExportError> {
+) -> Result<usize, ExportError> {
     for (set, channel) in primitive.texcoords.iter().enumerate() {
         let values = match &channel.values {
             TexcoordValues::Vec2(values) => Cow::Borrowed(values.as_slice()),
@@ -559,11 +594,18 @@ fn write_uvs(
                 }
                 Cow::Owned(values.iter().map(|&[u, v, _]| [u, v]).collect())
             }
+            _ => {
+                builder.ctx.warn_loss(
+                    "gltf.texcoords",
+                    "glTF omits an unsupported texture coordinate layout and later sets to keep indices contiguous",
+                )?;
+                return Ok(set);
+            }
         };
         let accessor = builder.f32_rows(&values, "VEC2", Some(VERTEX_BUFFER))?;
         attributes.insert(format!("TEXCOORD_{set}"), json!(builder.accessor(accessor)));
     }
-    Ok(())
+    Ok(primitive.texcoords.len())
 }
 
 fn write_colors(
@@ -572,12 +614,14 @@ fn write_colors(
     attributes: &mut Map<String, Value>,
 ) -> Result<(), ExportError> {
     for (set, channel) in primitive.colors.iter().enumerate() {
-        if channel.color_space == ColorInterpretation::Data
-            || channel
-                .values
-                .iter()
-                .flatten()
-                .any(|value| !(0.0..=1.0).contains(value))
+        if !matches!(
+            channel.color_space,
+            ColorInterpretation::LinearColor | ColorInterpretation::SrgbColor
+        ) || channel
+            .values
+            .iter()
+            .flatten()
+            .any(|value| !(0.0..=1.0).contains(value))
         {
             builder
                 .ctx
@@ -590,11 +634,7 @@ fn write_colors(
                 std::array::from_fn(|lane| {
                     let value = sample[lane].clamp(0.0, 1.0);
                     if lane < 3 && channel.color_space == ColorInterpretation::SrgbColor {
-                        if value <= 0.04045 {
-                            value / 12.92
-                        } else {
-                            ((value + 0.055) / 1.055).powf(2.4)
-                        }
+                        ColorInterpretation::srgb_to_linear_channel(value)
                     } else {
                         value
                     }
@@ -679,6 +719,16 @@ fn custom(
                     floats(&mut values.iter().copied().map(f64::from))
                 }
                 CustomAttributeData::F32(_) => unreachable!(),
+                _ => {
+                    builder.ctx.warn_loss(
+                        "gltf.custom_type",
+                        format!(
+                            "glTF omits custom attribute {:?} with an unsupported scalar type",
+                            attribute.name
+                        ),
+                    )?;
+                    return Ok(None);
+                }
             };
             if rounded || !matches!(data, CustomAttributeData::F64(_)) {
                 builder.ctx.warn_loss(
@@ -801,12 +851,20 @@ fn write_morph(
     mode: MorphMode,
     base: impl Fn(usize) -> [f32; 3],
     with_bounds: bool,
-) -> Result<usize, ExportError> {
+) -> Result<Option<usize>, ExportError> {
+    let absolute = match mode {
+        MorphMode::Relative => false,
+        MorphMode::Absolute => true,
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.morph_mode",
+                "glTF omits morph deltas with an unsupported mode",
+            )?;
+            return Ok(None);
+        }
+    };
     let mut rounded = false;
     let mut relative = |index: usize, row: [f32; 3]| {
-        if mode != MorphMode::Absolute {
-            return row;
-        }
         let base = base(index);
         std::array::from_fn(|lane| {
             let value = row[lane] - base[lane];
@@ -816,7 +874,7 @@ fn write_morph(
     };
     let mut accessor = match delta {
         MorphDelta::Dense(values) => {
-            let values = if mode == MorphMode::Relative {
+            let values = if !absolute {
                 Cow::Borrowed(values.as_slice())
             } else {
                 Cow::Owned(
@@ -835,7 +893,7 @@ fn write_morph(
         }
         MorphDelta::Sparse { indices, values } => {
             let mut accessor = json!({"componentType": 5126, "count": vertices, "type": "VEC3"});
-            let values = if mode == MorphMode::Relative {
+            let values = if !absolute {
                 Cow::Borrowed(values.as_slice())
             } else {
                 Cow::Owned(
@@ -868,6 +926,13 @@ fn write_morph(
             }
             accessor
         }
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.morph_delta",
+                "glTF omits unsupported morph delta encodings",
+            )?;
+            return Ok(None);
+        }
     };
     if rounded {
         builder.ctx.warn_loss(
@@ -879,5 +944,5 @@ fn write_morph(
     if with_bounds && accessor.get("min").is_none() {
         bounds::<3>(&mut accessor, &[], true);
     }
-    Ok(builder.accessor(accessor))
+    Ok(Some(builder.accessor(accessor)))
 }
