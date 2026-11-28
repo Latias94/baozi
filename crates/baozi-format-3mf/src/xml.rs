@@ -17,11 +17,12 @@ pub(crate) const MATERIAL: &str = "http://schemas.microsoft.com/3dmanufacturing/
 pub(crate) const PRODUCTION: &str =
     "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 
+const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct Xml<'data, 'import> {
     reader: NsReader<&'data [u8]>,
-    context: &'data ImportContext<'import>,
+    context: &'data mut ImportContext<'import>,
     depth: usize,
     events: usize,
 }
@@ -30,7 +31,7 @@ impl<'data, 'import> Xml<'data, 'import> {
     pub(crate) fn parse<T>(
         bytes: &'data [u8],
         path: &AssetPath,
-        context: &'data ImportContext<'import>,
+        context: &'data mut ImportContext<'import>,
         root: (&str, &str),
         parse_root: impl FnOnce(&mut Self, BytesStart<'data>) -> Result<T, ImportError>,
     ) -> Result<T, ImportError> {
@@ -59,6 +60,14 @@ impl<'data, 'import> Xml<'data, 'import> {
                 error
             }
         })
+    }
+
+    pub(crate) fn limits(&self) -> &ImportLimits {
+        self.context.limits()
+    }
+
+    pub(crate) fn charge_embedded_bytes(&mut self, length: usize) -> Result<(), ImportError> {
+        self.context.charge_embedded_bytes(length as u64)
     }
 
     fn document<T>(
@@ -115,16 +124,11 @@ impl<'data, 'import> Xml<'data, 'import> {
                 }
                 for attr in start.attributes() {
                     let attr = attr.map_err(xml_error)?;
-                    if self.depth == 2
-                        && attr.key.into_inner() == "name"
-                        && self.is(start, CORE, "metadata")
-                    {
-                        ImportLimits::check_count(
-                            "3MF encoded metadata name bytes",
-                            attr.value.len(),
-                            MAX_METADATA_BYTES,
-                        )?;
-                    }
+                    ImportLimits::check_count(
+                        "XML attribute bytes",
+                        attr.value.len(),
+                        MAX_ATTRIBUTE_BYTES,
+                    )?;
                     if attr.key.into_inner().contains(':')
                         && matches!(
                             self.reader.resolver().resolve_attribute(attr.key).0,
@@ -156,14 +160,14 @@ impl<'data, 'import> Xml<'data, 'import> {
     }
 
     pub(crate) fn is(&self, start: &BytesStart<'_>, namespace: &str, name: &str) -> bool {
-        start.local_name().into_inner() == name && self.in_namespace(start, namespace)
+        start.local_name().into_inner() == name && self.namespace(start) == Some(namespace)
     }
 
-    pub(crate) fn in_namespace(&self, start: &BytesStart<'_>, namespace: &str) -> bool {
-        matches!(
-            self.reader.resolver().resolve_element(start.name()).0,
-            ResolveResult::Bound(uri) if uri.into_inner() == namespace
-        )
+    pub(crate) fn namespace(&self, start: &BytesStart<'_>) -> Option<&str> {
+        match self.reader.resolver().resolve_element(start.name()).0 {
+            ResolveResult::Bound(uri) => Some(uri.into_inner()),
+            _ => None,
+        }
     }
 
     pub(crate) fn extension(&self, prefix: &str) -> Option<&str> {

@@ -17,6 +17,8 @@ use crate::{
 };
 
 const MAX_RESOURCE_SLOTS: usize = 128 * 1024;
+// Dense texture tables can store a distinct coordinate for every triangle corner.
+const MAX_MATERIAL_PROPERTY_ENTRIES: usize = 16 * 1024 * 1024;
 const MAX_METADATA_ENTRIES: usize = 4096;
 
 pub(crate) struct Model<'package> {
@@ -32,7 +34,7 @@ pub(crate) enum Resource {
     Object(Box<Object>),
     Bases(Vec<Base>),
     Colors(Vec<[f32; 4]>),
-    Texture(TextureDef),
+    Texture(Box<TextureDef>),
     Uvs { texture: u32, values: Vec<[f32; 2]> },
     Unsupported,
 }
@@ -80,6 +82,7 @@ pub(crate) struct Placement {
 #[derive(Default)]
 pub(crate) struct ParseCounts {
     resource_slots: usize,
+    material_properties: usize,
     placements: usize,
     vertices: usize,
     meshes: usize,
@@ -97,6 +100,7 @@ impl<'package> Model<'package> {
         let bytes = package.bytes(&path)?;
         let relationships = package.relationships(&path, context)?;
         let is_main = path == package.main;
+        let mode = context.mode();
         let [mut resources_seen, mut build_seen] = [false; 2];
         let mut metadata = BTreeMap::new();
         let mut metadata_bytes = 0;
@@ -122,7 +126,7 @@ impl<'package> Model<'package> {
                 }
             }
             let model = ModelContext {
-                context,
+                mode,
                 materials_required,
                 is_main,
             };
@@ -130,23 +134,10 @@ impl<'package> Model<'package> {
                 if xml.is(&start, CORE, "resources") {
                     once(&mut resources_seen, "resources")?;
                     xml.children(|xml, start| {
-                        let [id] = attrs(&start, ["id"])?;
-                        let id = id.as_deref().map(resource_id).transpose()?;
-                        if id.is_some() {
-                            counts.resource_slots += 1;
-                            ImportLimits::check_count(
-                                "3MF resource slots",
-                                counts.resource_slots,
-                                MAX_RESOURCE_SLOTS,
-                            )?;
-                        }
-                        let resource = model.resource(xml, &start, counts)?;
-                        if let Some(id) = id {
-                            if put(&mut resources, id, resource, "model resource IDs")?.is_some() {
-                                return Err(invalid(format!("duplicate resource ID {id}")));
-                            }
-                        } else if !matches!(resource, Resource::Unsupported) {
-                            return Err(invalid("missing resource id"));
+                        if let Some((id, resource)) = model.resource(xml, &start, counts)?
+                            && put(&mut resources, id, resource, "model resource IDs")?.is_some()
+                        {
+                            return Err(invalid(format!("duplicate resource ID {id}")));
                         }
                         Ok(())
                     })
@@ -194,26 +185,52 @@ impl<'package> Model<'package> {
     }
 }
 
-struct ModelContext<'a, 'import> {
-    context: &'a ImportContext<'import>,
+enum ResourceKind {
+    Object,
+    Bases,
+    Colors,
+    Texture,
+    Uvs,
+    Unsupported,
+}
+
+struct ModelContext {
+    mode: ImportMode,
     materials_required: bool,
     is_main: bool,
 }
 
-impl ModelContext<'_, '_> {
+impl ModelContext {
     fn resource(
         &self,
         xml: &mut Xml<'_, '_>,
         start: &BytesStart<'_>,
         counts: &mut ParseCounts,
-    ) -> Result<Resource, ImportError> {
-        if xml.is(start, CORE, "object") {
-            return Ok(Resource::Object(Box::new(self.object(xml, start, counts)?)));
-        }
+    ) -> Result<Option<(u32, Resource)>, ImportError> {
         let name = start.local_name().into_inner();
-        if self.materials_required
-            && (xml.in_namespace(start, MATERIAL) || xml.is(start, CORE, "basematerials"))
-        {
+        let namespace = xml.namespace(start);
+        let material_namespace = namespace == Some(MATERIAL);
+        let kind = match (namespace, name) {
+            (Some(CORE), "object") => ResourceKind::Object,
+            (Some(CORE), "basematerials") => ResourceKind::Bases,
+            (Some(MATERIAL), "colorgroup") => ResourceKind::Colors,
+            (Some(MATERIAL), "texture2d") => ResourceKind::Texture,
+            (Some(MATERIAL), "texture2dgroup") => ResourceKind::Uvs,
+            _ => ResourceKind::Unsupported,
+        };
+        let [id] = attrs(start, ["id"])?;
+        let id = id.as_deref().map(resource_id).transpose()?;
+        if id.is_some() {
+            counts.resource_slots += 1;
+            ImportLimits::check_count(
+                "3MF resource slots",
+                counts.resource_slots,
+                MAX_RESOURCE_SLOTS,
+            )?;
+        } else if !matches!(kind, ResourceKind::Unsupported) {
+            return Err(invalid("missing resource id"));
+        }
+        if self.materials_required && (material_namespace || matches!(kind, ResourceKind::Bases)) {
             let [display] = attrs(start, ["displaypropertiesid"])?;
             if display.is_some() {
                 return Err(invalid(
@@ -221,53 +238,55 @@ impl ModelContext<'_, '_> {
                 ));
             }
         }
-        if xml.is(start, CORE, "basematerials") {
-            entries(xml, CORE, "base", |start| {
-                let [name, color] = attrs(start, ["name", "displaycolor"])?;
-                Ok(Base {
-                    name: required(&name, "name")?.to_owned(),
-                    color: srgb(required(&color, "displaycolor")?)?,
-                })
-            })
-            .map(Resource::Bases)
-        } else if xml.in_namespace(start, MATERIAL) {
-            match name {
-                "colorgroup" => entries(xml, MATERIAL, "color", |start| {
+        let resource = match kind {
+            ResourceKind::Object => Resource::Object(Box::new(self.object(xml, start, counts)?)),
+            ResourceKind::Bases => {
+                Resource::Bases(entries(xml, counts, CORE, "base", |xml, start| {
+                    let [name, color] = attrs(start, ["name", "displaycolor"])?;
+                    let name = required(&name, "name")?;
+                    xml.charge_embedded_bytes(name.len())?;
+                    Ok(Base {
+                        name: name.to_owned(),
+                        color: srgb(required(&color, "displaycolor")?)?,
+                    })
+                })?)
+            }
+            ResourceKind::Colors => {
+                Resource::Colors(entries(xml, counts, MATERIAL, "color", |_, start| {
                     let [color] = attrs(start, ["color"])?;
                     let mut color = srgb(required(&color, "color")?)?;
                     color[3] = 1.0;
                     Ok(color)
-                })
-                .map(Resource::Colors),
-                "texture2d" => {
-                    let texture = self.texture(start)?;
-                    xml.skip()?;
-                    Ok(Resource::Texture(texture))
-                }
-                "texture2dgroup" => {
-                    let [texture] = attrs(start, ["texid"])?;
-                    let texture = resource_id(required(&texture, "texid")?)?;
-                    let values = entries(xml, MATERIAL, "tex2coord", |start| {
-                        let [u_coord, v_coord] = attrs(start, ["u", "v"])?;
-                        Ok([
-                            finite_f32(required(&u_coord, "u")?)?,
-                            finite_f32(required(&v_coord, "v")?)?,
-                        ])
-                    })?;
-                    Ok(Resource::Uvs { texture, values })
-                }
-                _ if self.materials_required => Err(invalid(format!(
-                    "unsupported required Materials resource {name:?}"
-                ))),
-                _ => {
-                    xml.skip()?;
-                    Ok(Resource::Unsupported)
-                }
+                })?)
             }
-        } else {
-            xml.skip()?;
-            Ok(Resource::Unsupported)
-        }
+            ResourceKind::Texture => {
+                let texture = self.texture(xml, start)?;
+                xml.skip()?;
+                Resource::Texture(Box::new(texture))
+            }
+            ResourceKind::Uvs => {
+                let [texture] = attrs(start, ["texid"])?;
+                let texture = resource_id(required(&texture, "texid")?)?;
+                let values = entries(xml, counts, MATERIAL, "tex2coord", |_, start| {
+                    let [u_coord, v_coord] = attrs(start, ["u", "v"])?;
+                    Ok([
+                        finite_f32(required(&u_coord, "u")?)?,
+                        finite_f32(required(&v_coord, "v")?)?,
+                    ])
+                })?;
+                Resource::Uvs { texture, values }
+            }
+            ResourceKind::Unsupported if material_namespace && self.materials_required => {
+                return Err(invalid(format!(
+                    "unsupported required Materials resource {name:?}"
+                )));
+            }
+            ResourceKind::Unsupported => {
+                xml.skip()?;
+                Resource::Unsupported
+            }
+        };
+        Ok(id.map(|id| (id, resource)))
     }
 
     fn object(
@@ -290,21 +309,23 @@ impl ModelContext<'_, '_> {
         let index = index.as_deref().map(resource_index).transpose()?;
         let property = match (group, index) {
             (Some(group), Some(index)) => Some((group, Some(index))),
-            (Some(group), None) if self.context.mode() == ImportMode::Lenient => {
-                Some((group, None))
-            }
+            (Some(group), None) if self.mode == ImportMode::Lenient => Some((group, None)),
             (None, None) => None,
             _ => return Err(invalid("object property requires both pid and pindex")),
         };
+        let name_bytes =
+            name.as_deref().map_or(0, str::len) + part_number.as_deref().map_or(0, str::len);
+        if name_bytes != 0 {
+            xml.charge_embedded_bytes(name_bytes)?;
+        }
         let mut shape = None;
         xml.children(|xml, start| {
-            let limits = self.context.limits();
             let next = if xml.is(&start, CORE, "mesh") {
                 counts.meshes += 1;
-                ImportLimits::check_count("meshes", counts.meshes, limits.max_meshes)?;
-                read_mesh(xml, counts, limits, self.context.mode())?
+                ImportLimits::check_count("meshes", counts.meshes, xml.limits().max_meshes)?;
+                read_mesh(xml, counts, self.mode)?
             } else if xml.is(&start, CORE, "components") {
-                if property.is_some() && self.context.mode() == ImportMode::Strict {
+                if property.is_some() && self.mode == ImportMode::Strict {
                     return Err(invalid(
                         "component objects cannot declare default properties",
                     ));
@@ -331,13 +352,17 @@ impl ModelContext<'_, '_> {
         })
     }
 
-    fn texture(&self, start: &BytesStart<'_>) -> Result<TextureDef, ImportError> {
+    fn texture(
+        &self,
+        xml: &mut Xml<'_, '_>,
+        start: &BytesStart<'_>,
+    ) -> Result<TextureDef, ImportError> {
         let [path, media_type, wrap_u, wrap_v, filter] = attrs(
             start,
             ["path", "contenttype", "tilestyleu", "tilestylev", "filter"],
         )?;
         let reference = required(&path, "path")?.trim();
-        if self.context.mode() == ImportMode::Strict {
+        if self.mode == ImportMode::Strict {
             package_path_required(reference)?;
         }
         let media_type = match required(&media_type, "contenttype")? {
@@ -351,6 +376,7 @@ impl ModelContext<'_, '_> {
             "nearest" => (TexelFilter::Nearest, MipmapFilter::None),
             _ => return Err(invalid("unknown 3MF texture filter")),
         };
+        xml.charge_embedded_bytes(reference.len())?;
         Ok(TextureDef {
             path: reference.to_owned(),
             media_type,
@@ -378,7 +404,7 @@ impl ModelContext<'_, '_> {
                 ImportLimits::check_count(
                     "3MF parsed placements",
                     counts.placements,
-                    self.context.limits().max_nodes,
+                    xml.limits().max_nodes,
                 )?;
                 let [object, matrix] = attrs(&start, ["objectid", "transform"])?;
                 let reference = xml.production_path(&start)?;
@@ -390,8 +416,10 @@ impl ModelContext<'_, '_> {
                                 "only the root model can reference an external model part",
                             ));
                         }
-                        package_path_required(path.trim())?;
-                        Ok(path.trim().to_owned())
+                        let path = path.trim();
+                        package_path_required(path)?;
+                        xml.charge_embedded_bytes(path.len())?;
+                        Ok(path.to_owned())
                     })
                     .transpose()?;
                 push(
@@ -413,9 +441,9 @@ impl ModelContext<'_, '_> {
 fn read_mesh(
     xml: &mut Xml<'_, '_>,
     counts: &mut ParseCounts,
-    limits: &ImportLimits,
     mode: ImportMode,
 ) -> Result<Shape, ImportError> {
+    let limits = *xml.limits();
     let [mut vertices_seen, mut triangles_seen] = [false; 2];
     let mut vertices = Vec::new();
     let mut triangles = Vec::new();
@@ -496,14 +524,22 @@ fn read_triangle(start: &BytesStart<'_>, mode: ImportMode) -> Result<Triangle, I
 
 fn entries<T>(
     xml: &mut Xml<'_, '_>,
+    counts: &mut ParseCounts,
     namespace: &str,
     item: &str,
-    mut parse: impl FnMut(&BytesStart<'_>) -> Result<T, ImportError>,
+    mut parse: impl FnMut(&mut Xml<'_, '_>, &BytesStart<'_>) -> Result<T, ImportError>,
 ) -> Result<Vec<T>, ImportError> {
     let mut values = Vec::new();
     xml.children(|xml, start| {
         if xml.is(&start, namespace, item) {
-            push(&mut values, parse(&start)?, "material properties")?;
+            counts.material_properties = counts.material_properties.saturating_add(1);
+            ImportLimits::check_count(
+                "3MF material property entries",
+                counts.material_properties,
+                MAX_MATERIAL_PROPERTY_ENTRIES,
+            )?;
+            xml.charge_embedded_bytes(size_of::<T>())?;
+            push(&mut values, parse(xml, &start)?, "material properties")?;
         }
         xml.skip()
     })?;
@@ -609,5 +645,83 @@ fn tiling(value: Option<&str>) -> Result<TextureAddressMode, ImportError> {
         "mirror" => Ok(TextureAddressMode::MirroredRepeat),
         "clamp" | "none" => Ok(TextureAddressMode::ClampToEdge),
         _ => Err(invalid("unknown 3MF texture tile style")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::Scene;
+    use baozi_import::{
+        FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportError, ImportErrorKind,
+        Importer,
+    };
+
+    use super::{CORE, MATERIAL, MAX_MATERIAL_PROPERTY_ENTRIES, ModelContext, ParseCounts, Xml};
+
+    #[test]
+    fn caps_retained_property_entries_across_xml_parts() {
+        struct PropertyImporter;
+
+        impl FormatImporter for PropertyImporter {
+            fn info(&self) -> FormatInfo {
+                FormatInfo {
+                    id: "3mf-properties",
+                    name: "3MF property XML",
+                    extensions: &["xml"],
+                }
+            }
+
+            fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+                let bases = format!(
+                    r##"<basematerials xmlns="{CORE}" id="1">
+                        <base name="Ink" displaycolor="#123456"/>
+                    </basematerials>"##
+                );
+                let colors = format!(
+                    r##"<colorgroup xmlns="{MATERIAL}" id="2"><color color="#123456"/></colorgroup>"##
+                );
+                let uvs = context.read_primary()?;
+                let path = context.source_path().clone();
+                let model = ModelContext {
+                    mode: context.mode(),
+                    materials_required: false,
+                    is_main: true,
+                };
+                let mut counts = ParseCounts {
+                    material_properties: MAX_MATERIAL_PROPERTY_ENTRIES - 2,
+                    ..Default::default()
+                };
+                for (bytes, root) in [
+                    (bases.as_bytes(), (CORE, "basematerials")),
+                    (colors.as_bytes(), (MATERIAL, "colorgroup")),
+                    (uvs.as_ref(), (MATERIAL, "texture2dgroup")),
+                ] {
+                    Xml::parse(bytes, &path, context, root, |xml, start| {
+                        model.resource(xml, &start, &mut counts).map(|_| ())
+                    })?;
+                }
+                Ok(Scene::default())
+            }
+        }
+
+        let mut registry = FormatRegistry::new();
+        registry.register(PropertyImporter).unwrap();
+        let importer = Importer::new(registry);
+        let group = |entries: &str| {
+            format!(
+                r#"<texture2dgroup xmlns="{MATERIAL}" id="3" texid="4">{entries}</texture2dgroup>"#
+            )
+        };
+        importer
+            .read_bytes("uvs.xml", group("").as_bytes())
+            .unwrap();
+        let error = importer
+            .read_bytes("uvs.xml", group(r#"<tex2coord u="0" v="0"/>"#).as_bytes())
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { resource: "3MF material property entries", actual, maximum }
+                if *maximum == MAX_MATERIAL_PROPERTY_ENTRIES as u64 && *actual == *maximum + 1
+        ));
     }
 }

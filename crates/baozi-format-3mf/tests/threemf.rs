@@ -5,7 +5,9 @@ use baozi_core::{
     TextureAddressMode, UvOrigin, Vec3,
 };
 use baozi_format_3mf::ThreeMfImporter;
-use baozi_import::{FormatRegistry, ImportErrorKind, ImportLimits, ImportMode, Importer};
+use baozi_import::{
+    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, Importer,
+};
 use rawzip::{CompressionMethod, ZipArchiveWriter};
 
 const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
@@ -13,6 +15,7 @@ const MATERIAL: &str = "http://schemas.microsoft.com/3dmanufacturing/material/20
 const PRODUCTION: &str = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 const MODEL_REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 const IMAGE_REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture";
+const MODEL_TYPE: &str = "application/vnd.ms-package.3dmanufacturing-3dmodel+xml";
 const MODEL_PATH: &str = "3D/3dmodel.model";
 const CONTENT_TYPES_PATH: &str = "[Content_Types].xml";
 const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -20,6 +23,12 @@ const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/p
   <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
   <Default Extension="png" ContentType="image/png"/>
 </Types>"#;
+const CONTENT_TYPES_RETAINED_BYTES: usize = "rels".len()
+    + "application/vnd.openxmlformats-package.relationships+xml".len()
+    + "model".len()
+    + MODEL_TYPE.len()
+    + "png".len()
+    + "image/png".len();
 
 const VERTICES: &str = r#"<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>"#;
 const TRIANGLE: &str = r#"<triangle v1="0" v2="1" v3="2"/>"#;
@@ -106,6 +115,18 @@ fn package(xml: &str, other: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
     ];
     inputs.extend_from_slice(other);
     zip(&inputs, deflate)
+}
+
+fn assert_limit(error: &ImportError, resource: &str, actual: u64, maximum: u64) {
+    let expected = (resource, actual, maximum);
+    assert!(
+        matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { resource, actual, maximum }
+                if (*resource, *actual, *maximum) == expected
+        ),
+        "expected {expected:?}, got {error}"
+    );
 }
 
 #[test]
@@ -473,9 +494,12 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
     );
     let relationships = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
     let bytes = package(&xml, &[], true);
-    let archive_total =
-        (bytes.len() + relationships.len() + CONTENT_TYPES.len() + xml.len()) as u64;
-    let exact_total = archive_total + 2 * name.len() as u64;
+    let parsed_parts_total = (bytes.len()
+        + relationships.len()
+        + CONTENT_TYPES.len()
+        + xml.len()
+        + CONTENT_TYPES_RETAINED_BYTES) as u64;
+    let exact_total = parsed_parts_total + 3 * name.len() as u64;
     importer(ImportMode::Strict)
         .with_limits(ImportLimits {
             max_total_bytes: exact_total,
@@ -484,7 +508,7 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
         .read_bytes("names.3mf", &bytes)
         .unwrap();
     for (total, expected) in [
-        (archive_total, "ZIP total bytes"),
+        (parsed_parts_total, "ZIP total bytes"),
         (exact_total, "total bytes"),
     ] {
         let error = importer(ImportMode::Strict)
@@ -494,13 +518,114 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
             })
             .read_bytes("names.3mf", &bytes)
             .unwrap_err();
+        assert_limit(&error, expected, total, total - 1);
+    }
+}
+
+#[test]
+fn charges_unreferenced_material_entries_and_resource_strings() {
+    let resources = mesh(1, "", TRIANGLE)
+        + r##"
+          <object id="2" name="A&amp;B" partnumber="P0007"><components>
+            <component objectid="1" prod:path=" /3D/sp&#97;re.model "/>
+          </components></object>
+          <basematerials id="3"><base name="Ink&amp;Co" displaycolor="#123456"/></basematerials>
+          <materials:colorgroup id="4"><materials:color color="#123456"/></materials:colorgroup>
+          <materials:texture2d id="5" path=" /3D/unused.png " contenttype="image/png"/>
+          <materials:texture2dgroup id="6" texid="5"><materials:tex2coord u="0" v="0"/>
+          </materials:texture2dgroup>"##;
+    let xml = model("meter", "", &resources, r#"<item objectid="1"/>"#);
+    let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let bytes = package(&xml, &[], true);
+    let exact_total = (bytes.len()
+        + rels.len()
+        + CONTENT_TYPES.len()
+        + xml.len()
+        + CONTENT_TYPES_RETAINED_BYTES
+        + "A&B".len()
+        + "P0007".len()
+        + "/3D/spare.model".len()
+        + "/3D/unused.png".len()
+        + "Ink&Co".len()
+        + size_of::<String>()
+        + 2 * size_of::<[f32; 4]>()
+        + size_of::<[f32; 2]>()) as u64;
+    let report = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_total_bytes: exact_total,
+            ..Default::default()
+        })
+        .read_bytes("unused.3mf", &bytes)
+        .unwrap();
+    assert_eq!(report.scene.nodes.len(), 1);
+    assert!(report.scene.materials.is_empty());
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_total_bytes: exact_total - 1,
+            ..Default::default()
+        })
+        .read_bytes("unused.3mf", &bytes)
+        .unwrap_err();
+    assert_limit(&error, "total bytes", exact_total, exact_total - 1);
+}
+
+#[test]
+fn material_property_entries_do_not_consume_the_geometry_index_limit() {
+    let main = model(
+        "meter",
+        "",
+        r##"<basematerials id="1"><base name="Ink" displaycolor="#123456"/></basematerials>
+          <materials:colorgroup id="2"><materials:color color="#123456"/></materials:colorgroup>
+          <materials:unknown/>"##,
+        r#"<item objectid="1" prod:path="/3D/child.model"/>"#,
+    );
+    let child_resources = mesh(1, "", TRIANGLE)
+        + r#"<materials:texture2d id="2" path="/3D/unused.png" contenttype="image/png"/>
+          <materials:texture2dgroup id="3" texid="2"><materials:tex2coord u="0" v="0"/>
+            <materials:tex2coord u="1" v="1"/></materials:texture2dgroup>"#;
+    let child = model("meter", "", &child_resources, "");
+    let rels = relationships(&[("child.model", MODEL_REL)]);
+    let bytes = package(
+        &main,
+        &[
+            ("3D/_rels/3dmodel.model.rels", rels.as_bytes()),
+            ("3D/child.model", child.as_bytes()),
+        ],
+        false,
+    );
+    let report = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_indices: 3,
+            ..Default::default()
+        })
+        .read_bytes("properties.3mf", &bytes)
+        .unwrap();
+    assert_eq!(report.scene.meshes.len(), 1);
+}
+
+#[test]
+fn known_resources_require_ids_before_reading_children() {
+    for (tag, attrs) in [
+        ("object", ""),
+        ("basematerials", ""),
+        ("materials:colorgroup", ""),
+        (
+            "materials:texture2d",
+            r#"path="/3D/a.png" contenttype="image/png""#,
+        ),
+        ("materials:texture2dgroup", r#"texid="1""#),
+    ] {
+        let resources = format!("<{tag} {attrs}><undeclared:child/></{tag}>");
+        let xml = model("meter", "", &resources, "");
+        let error = importer(ImportMode::Strict)
+            .read_bytes("missing-id.3mf", &package(&xml, &[], false))
+            .unwrap_err();
         assert!(
             matches!(
                 error.kind(),
-                ImportErrorKind::LimitExceeded { resource, actual, maximum }
-                    if *resource == expected && *actual == total && *maximum == total - 1
+                ImportErrorKind::InvalidData { message, .. } if message.ends_with("missing resource id")
             ),
-            "{error}"
+            "{tag}: {error}"
         );
     }
 }
@@ -807,6 +932,96 @@ fn strict_checks_package_content_types_and_lenient_diagnoses_compatibility() {
             .meshes
             .len(),
         1
+    );
+}
+
+#[test]
+fn bounds_package_content_type_mappings_and_string_bytes() {
+    let xml = model(
+        "meter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    let types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="model" ContentType="{MODEL_TYPE}"/>
+          <Default Extension="sp&#97;re" ContentType="text/&#112;lain"/>
+          <Default Extension="png" ContentType="image/png"/>
+          <Override PartName="/{MODEL_PATH}" ContentType="{MODEL_TYPE}"/>
+        </Types>"#
+    );
+    let archive = |types: &str| package(&xml, &[(CONTENT_TYPES_PATH, types.as_bytes())], true);
+    let bytes = archive(&types);
+    let extra = types.replace(
+        "</Types>",
+        r#"<Default Extension="extra" ContentType="text/plain"/></Types>"#,
+    );
+    let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let exact_total = (bytes.len()
+        + rels.len()
+        + xml.len()
+        + types.len()
+        + "model".len()
+        + "spare".len()
+        + "text/plain".len()
+        + "png".len()
+        + "image/png".len()
+        + MODEL_PATH.len()
+        + 2 * MODEL_TYPE.len()) as u64;
+    let limits = ImportLimits {
+        max_files: 3,
+        max_total_bytes: exact_total,
+        ..Default::default()
+    };
+    importer(ImportMode::Strict)
+        .with_limits(limits)
+        .read_bytes("content-types.3mf", &bytes)
+        .unwrap();
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_total_bytes: exact_total - 1,
+            ..limits
+        })
+        .read_bytes("content-types.3mf", &bytes)
+        .unwrap_err();
+    assert_limit(&error, "ZIP total bytes", exact_total, exact_total - 1);
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_files: limits.max_files,
+            ..Default::default()
+        })
+        .read_bytes("content-types.3mf", &archive(&extra))
+        .unwrap_err();
+    assert_limit(&error, "OPC default content types", 4, 3);
+}
+
+#[test]
+fn bounds_encoded_xml_attributes_in_skipped_elements_before_normalization() {
+    let max = 64 * 1024;
+    let at_limit = "&amp;".repeat(max / 5) + &"x".repeat(max % 5);
+    let archive = |attribute: &str| {
+        let xml = model(
+            "meter",
+            &format!(r#"<ignored><nested value="{attribute}"/></ignored>"#),
+            &mesh(1, "", TRIANGLE),
+            r#"<item objectid="1"/>"#,
+        );
+        package(&xml, &[], true)
+    };
+    let importer = importer(ImportMode::Lenient);
+    importer
+        .read_bytes("attributes.3mf", &archive(&at_limit))
+        .unwrap();
+    let over_limit = at_limit + "&unknown;";
+    let error = importer
+        .read_bytes("attributes.3mf", &archive(&over_limit))
+        .unwrap_err();
+    assert_limit(
+        &error,
+        "XML attribute bytes",
+        over_limit.len() as u64,
+        max as u64,
     );
 }
 

@@ -5,8 +5,8 @@ use std::{
 };
 
 use baozi_import::{
-    AssetHandle, AssetIo, AssetPath, Diagnostic, ImportContext, ImportError, ImportMode, IoError,
-    ZipAssetIo, util::uri::normalize_relative_uri,
+    AssetHandle, AssetIo, AssetPath, Diagnostic, ImportContext, ImportError, ImportLimits,
+    ImportMode, IoError, ZipAssetIo, util::uri::normalize_relative_uri,
 };
 
 use crate::{
@@ -110,11 +110,19 @@ impl Package {
             let mut types = ContentTypes::default();
             xml.children(|xml, start| {
                 let duplicate = if xml.is(&start, TYPES_NS, "Default") {
+                    ImportLimits::check_count(
+                        "OPC default content types",
+                        types.defaults.len() + 1,
+                        xml.limits().max_files,
+                    )?;
                     let [extension, mime] = attrs(&start, ["Extension", "ContentType"])?;
+                    let extension = required(&extension, "Extension")?;
+                    let mime = required(&mime, "ContentType")?;
+                    xml.charge_embedded_bytes(extension.len() + mime.len())?;
                     put(
                         &mut types.defaults,
-                        required(&extension, "Extension")?.to_ascii_lowercase(),
-                        required(&mime, "ContentType")?.to_owned(),
+                        extension.to_ascii_lowercase(),
+                        mime.to_owned(),
                         "OPC extension content types",
                     )?
                     .is_some()
@@ -123,10 +131,12 @@ impl Package {
                     let part = required(&part, "PartName")?;
                     package_path_required(part)?;
                     let part = self.target(None, part)?;
+                    let mime = required(&mime, "ContentType")?;
+                    xml.charge_embedded_bytes(part.as_str().len() + mime.len())?;
                     put(
                         &mut types.overrides,
                         part.clone(),
-                        required(&mime, "ContentType")?.to_owned(),
+                        mime.to_owned(),
                         "OPC part content types",
                     )?
                     .is_some()
@@ -171,7 +181,7 @@ impl Package {
     pub(crate) fn relationships(
         &self,
         source: &AssetPath,
-        context: &ImportContext<'_>,
+        context: &mut ImportContext<'_>,
     ) -> Result<Relationships<'_>, ImportError> {
         read_relationships(self, Some(source), context)
     }
@@ -253,7 +263,7 @@ fn missing_part(path: &AssetPath) -> ImportError {
 fn read_relationships<'package>(
     package: &'package Package,
     source: Option<&AssetPath>,
-    context: &ImportContext<'_>,
+    context: &mut ImportContext<'_>,
 ) -> Result<Relationships<'package>, ImportError> {
     let path = match source.map(AssetPath::as_str) {
         None => AssetPath::new(ROOT_RELS)?,
