@@ -84,6 +84,12 @@ impl Importer {
         self
     }
 
+    /// Clears any default explicit format ID so calls probe automatically.
+    pub fn without_format_id(mut self) -> Self {
+        self.inner = self.inner.without_format_id();
+        self
+    }
+
     /// Replaces the default options while retaining the registry and pipeline.
     pub fn with_options(mut self, options: ImportOptions) -> Self {
         self.inner = self.inner.with_options(options);
@@ -244,11 +250,9 @@ impl Importer {
         doc = r##"
 
 ```
-let options = baozi::ImportOptions::new().with_format_id("gltf");
-let scenes = baozi::Importer::default().list_scenes_bytes_with(
-    "preview.asset",
+let scenes = baozi::Importer::default().list_scenes_bytes(
+    "preview.gltf",
     br#"{"asset":{"version":"2.0"},"scenes":[{"name":"Preview"}]}"#,
-    &options,
 )?;
 assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)]);
 # Ok::<(), baozi::ImportError>(())
@@ -264,6 +268,22 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
     }
 
     /// Lists scenes in memory using operation-specific options.
+    #[cfg_attr(
+        feature = "format-gltf",
+        doc = r##"
+
+```
+let options = baozi::ImportOptions::new().with_format_id("gltf");
+let scenes = baozi::Importer::default().list_scenes_bytes_with(
+    "preview.asset",
+    br#"{"asset":{"version":"2.0"},"scenes":[{"name":"Preview"}]}"#,
+    &options,
+)?;
+assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)]);
+# Ok::<(), baozi::ImportError>(())
+```
+"##
+    )]
     pub fn list_scenes_bytes_with(
         &self,
         name: &str,

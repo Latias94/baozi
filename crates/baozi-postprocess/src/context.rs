@@ -32,6 +32,13 @@ pub struct PostProcessProgress<'a> {
     pub fraction: f32,
 }
 
+impl<'a> PostProcessProgress<'a> {
+    /// Creates a post-processing progress event for a pass name and completion fraction.
+    pub const fn new(pass: &'a str, fraction: f32) -> Self {
+        Self { pass, fraction }
+    }
+}
+
 /// A synchronous observer for [`PostProcessProgress`] events.
 pub type PostProcessProgressCallback<'a> = dyn Fn(PostProcessProgress<'_>) + Send + Sync + 'a;
 

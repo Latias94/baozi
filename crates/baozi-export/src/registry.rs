@@ -293,6 +293,12 @@ impl Exporter {
         self
     }
 
+    /// Clears any default explicit format ID so exports select by output extension.
+    pub fn without_format_id(mut self) -> Self {
+        self.options = self.options.without_format_id();
+        self
+    }
+
     /// Sets a default option, replacing any existing value of its type.
     pub fn with_option<T: ExportOption>(mut self, option: T) -> Self {
         self.options = self.options.with_option(option);

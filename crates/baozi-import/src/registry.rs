@@ -209,6 +209,12 @@ impl Importer {
         self
     }
 
+    /// Clears any default explicit format ID so calls probe automatically.
+    pub fn without_format_id(mut self) -> Self {
+        self.options = self.options.without_format_id();
+        self
+    }
+
     /// Sets the default resource limits.
     pub fn with_limits(mut self, limits: ImportLimits) -> Self {
         self.options = self.options.with_limits(limits);

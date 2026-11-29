@@ -45,6 +45,17 @@ pub struct ProgressEvent<'a> {
     pub name: &'a str,
 }
 
+impl<'a> ProgressEvent<'a> {
+    /// Creates an export progress event for a stage, optional completion fraction, and asset name.
+    pub const fn new(stage: &'a str, fraction: Option<f32>, name: &'a str) -> Self {
+        Self {
+            stage,
+            fraction,
+            name,
+        }
+    }
+}
+
 /// A synchronous, thread-safe receiver of export progress updates.
 pub type ProgressCallback = dyn Fn(ProgressEvent<'_>) + Send + Sync;
 
