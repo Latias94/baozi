@@ -77,13 +77,15 @@ pub(super) fn read_models(
         .or_else(|| doc.template("Model", None));
     for object in doc.objects("Model") {
         context.check_cancelled()?;
-        let transform = ModelTransform::read(PropertySet::new(object.element, template), context)?;
+        let properties = PropertySet::new(object.element, template);
+        let transform = ModelTransform::read(properties, context)?;
         let mut node = Node::new();
         node.name = object
             .name()
             .map(|name| copy_string(name, context))
             .transpose()?;
         node.transform = transform.local();
+        properties.capture_user_metadata(&mut node.metadata, budget, context)?;
         let id = NodeId::try_from(scene.nodes.len()).map_err(|_| invalid("node ID exceeds u32"))?;
         scene.nodes.push(node);
         by_source.push(entries.len());
@@ -268,6 +270,7 @@ fn expand_animated_pivots(
         )?
     };
     scene[host].name = scene[base].name.take();
+    scene[host].metadata = std::mem::take(&mut scene[base].metadata);
     model.node = host;
     model.targets = [base, rotation, scale];
     model.translation_offset = offset;

@@ -221,6 +221,11 @@ impl Meshes {
             .name()
             .map(|name| copy_string(name, context))
             .transpose()?;
+        PropertySet::new(object.element, None).capture_user_metadata(
+            &mut logical.metadata,
+            budget,
+            context,
+        )?;
         reserve_one(&mut scene.meshes, context)?;
         scene.add_mesh(logical);
         push(

@@ -2,6 +2,10 @@ use baozi_import::ImportError;
 
 use crate::{invalid, tree::FbxNode};
 
+mod user;
+
+const VALUE_70: usize = 4;
+
 type Entry<'tree, 'src> = (&'tree FbxNode<'src>, usize);
 
 /// Resolves an object's properties against its class template without copying values.
@@ -24,14 +28,7 @@ impl<'tree, 'src> PropertySet<'tree, 'src> {
     }
 
     pub(crate) fn integer_any(self, keys: &[&str]) -> Result<Option<i64>, ImportError> {
-        self.read(keys, "an integer", |node, index| {
-            node.integer(index).or_else(|| {
-                let value = node.number(index)?;
-                // Some writers use floating-point storage even for integral properties.
-                (value.fract() == 0.0 && value >= i64::MIN as f64 && value < -(i64::MIN as f64))
-                    .then_some(value as i64)
-            })
-        })
+        self.read(keys, "an integer", as_integer)
     }
 
     pub(crate) fn number(self, key: &str) -> Result<Option<f64>, ImportError> {
@@ -80,13 +77,22 @@ impl<'tree, 'src> PropertySet<'tree, 'src> {
     }
 }
 
+fn as_integer(node: &FbxNode<'_>, index: usize) -> Option<i64> {
+    node.integer(index).or_else(|| {
+        let value = node.number(index)?;
+        // Some writers use floating-point storage even for integral properties.
+        (value.fract() == 0.0 && value >= i64::MIN as f64 && value < -(i64::MIN as f64))
+            .then_some(value as i64)
+    })
+}
+
 fn entry<'tree, 'src>(object: &'tree FbxNode<'src>, key: &str) -> Option<Entry<'tree, 'src>> {
     match object.name {
-        "Properties70" => named_entry(object, key, "P", 4),
+        "Properties70" => named_entry(object, key, "P", VALUE_70),
         "Properties60" => named_entry(object, key, "Property", 3),
         _ => object
             .child("Properties70")
-            .and_then(|table| named_entry(table, key, "P", 4))
+            .and_then(|table| named_entry(table, key, "P", VALUE_70))
             .or_else(|| {
                 object
                     .child("Properties60")

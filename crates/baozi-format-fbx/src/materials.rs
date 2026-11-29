@@ -184,6 +184,7 @@ fn read_material<'tree>(
             .is_some_and(|value| value != 0),
         ..Material::default()
     };
+    authored.capture_user_metadata(&mut material.metadata, budget, context)?;
     let mut uv_sets = NamedUvSets::default();
     for (source, slot) in slots {
         let role = slot.role(pbr);

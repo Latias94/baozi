@@ -1,8 +1,8 @@
 use std::io::Write;
 
-use baozi_core::Axis;
+use baozi_core::{Axis, MetadataMap, MetadataValue};
 use baozi_format_fbx::FbxImporter;
-use baozi_import::{ImportErrorKind, ImportLimits, ImportMode, Importer};
+use baozi_import::{CustomPropertiesOptions, ImportErrorKind, ImportLimits, ImportMode, Importer};
 use flate2::{Compression, write::ZlibEncoder};
 
 const HEADER_LEN: usize = 27;
@@ -233,6 +233,81 @@ fn reads_mesh_at_each_supported_version_and_byte_order() {
             assert_eq!(primitive.try_vertex_index(2), Some(2));
         }
     }
+}
+
+#[test]
+fn captures_finite_typed_binary_user_properties() {
+    let layout = Layout::little(7700);
+    let bytes = layout.file(|bytes| {
+        layout.node(bytes, "Objects", &[], |bytes| {
+            layout.node(
+                bytes,
+                "Model",
+                &[
+                    layout.id(1),
+                    layout.text("Model::Node"),
+                    layout.text("Null"),
+                ],
+                |bytes| {
+                    layout.node(bytes, "Properties70", &[], |bytes| {
+                        let mut property = |name, kind, values: Vec<Vec<u8>>| {
+                            let mut row = vec![
+                                layout.text(name),
+                                layout.text(kind),
+                                layout.text(""),
+                                layout.text("U"),
+                            ];
+                            row.extend(values);
+                            layout.leaf(bytes, "P", &row);
+                        };
+                        property("flag", "Bool", vec![vec![b'C', 1]]);
+                        property("signed", "LongLong", vec![layout.id(i64::MAX)]);
+                        property(
+                            "decimal",
+                            "double",
+                            vec![layout.scalar(b'D', (1.0 + f64::EPSILON).to_le_bytes())],
+                        );
+                        property(
+                            "vector",
+                            "Vector3D",
+                            vec![
+                                layout.scalar(b'F', 0.5_f32.to_le_bytes()),
+                                layout.scalar(b'F', (-0.0_f32).to_le_bytes()),
+                                layout.scalar(b'F', 0.25_f32.to_le_bytes()),
+                            ],
+                        );
+                        property(
+                            "nonfinite",
+                            "Number",
+                            vec![layout.scalar(b'D', f64::INFINITY.to_le_bytes())],
+                        );
+                        property("unknown", "Reference", vec![layout.id(4)]);
+                    });
+                },
+            );
+        });
+    });
+    let scene = importer()
+        .with_option(CustomPropertiesOptions::CaptureAll)
+        .read_bytes("user-props.fbx", &bytes)
+        .unwrap()
+        .scene;
+    let MetadataValue::Map(properties) = &scene.nodes[0].metadata["fbx.user_properties"] else {
+        panic!("missing binary FBX user properties");
+    };
+    assert_eq!(
+        properties,
+        &MetadataMap::from([
+            ("flag".into(), MetadataValue::Bool(true)),
+            ("signed".into(), MetadataValue::Int(i64::MAX)),
+            ("decimal".into(), MetadataValue::Float(1.0 + f64::EPSILON)),
+            ("vector".into(), MetadataValue::Vec3([0.5, -0.0, 0.25])),
+        ])
+    );
+    let MetadataValue::Vec3(vector) = properties["vector"] else {
+        panic!("expected a vector");
+    };
+    assert!(vector[1].is_sign_negative());
 }
 
 fn assert_invalid(importer: &Importer, bytes: &[u8], case: &str) {
