@@ -265,8 +265,10 @@ dependencies = [
  "baozi-core",
  "baozi-postprocess",
  "image",
+ "image-webp",
  "png",
  "rusty_dds",
+ "zune-jpeg",
 ]
 
 [[package]]

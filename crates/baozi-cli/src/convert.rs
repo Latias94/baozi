@@ -6,6 +6,7 @@ use baozi::export::formats::gltf::{GltfBuffer, GltfCompression, GltfImageStorage
 use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
 use baozi::export::{ExportMode, Exporter, SidecarPolicy};
 use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
+use baozi::image_codec::TextureTranscoder;
 use baozi::postprocess::{PassContext, PostProcessProgress, SimplifyMesh};
 use baozi::{CancellationToken, ImportLimits, Pipeline, PostProcessFlags, SceneSpace};
 use clap::{Args, ValueEnum};
@@ -23,6 +24,9 @@ pub(crate) struct Convert {
     /// For glTF and GLB, `gltf` is equivalent to omitting this option.
     #[arg(long, value_enum)]
     space: Option<Space>,
+    /// Target length unit. glTF and GLB use meters.
+    #[arg(long, value_enum)]
+    unit: Option<Unit>,
     /// Geometry processing preset.
     #[arg(long, value_enum, default_value_t = Preset::None)]
     preset: Preset,
@@ -44,6 +48,12 @@ pub(crate) struct Convert {
     /// Geometry encoding for glTF or GLB.
     #[arg(long, value_enum, default_value_t = Compression::None)]
     compress: Compression,
+    /// Texture encoding to apply before export. WebP and KTX2 require glTF or GLB.
+    #[arg(long, value_enum, default_value_t = TextureFormat::Preserve)]
+    texture_format: TextureFormat,
+    /// Generate a full mip chain down to 1x1. Requires --texture-format ktx2.
+    #[arg(long)]
+    mipmaps: bool,
     /// Target fraction of triangles to keep, from 0 to 1.
     #[arg(long, value_parser = simplify_ratio)]
     simplify: Option<f32>,
@@ -175,6 +185,33 @@ impl From<Compression> for GltfCompression {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum TextureFormat {
+    Preserve,
+    Png,
+    Webp,
+    Ktx2,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Unit {
+    Mm,
+    Cm,
+    M,
+    In,
+}
+
+impl Unit {
+    const fn meters(self) -> f64 {
+        match self {
+            Self::Mm => 0.001,
+            Self::Cm => 0.01,
+            Self::M => 1.0,
+            Self::In => 0.0254,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Buffer {
     Auto,
     Embedded,
@@ -220,15 +257,26 @@ impl Convert {
     }
 
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        if self.mipmaps && !matches!(self.texture_format, TextureFormat::Ktx2) {
+            return Err("--mipmaps requires --texture-format ktx2.");
+        }
         if self.is_gltf_output() {
             if !matches!(self.space, None | Some(Space::Gltf)) {
                 return Err(
                     "glTF and GLB outputs use glTF conventions. Omit --space or use --space gltf.",
                 );
             }
+            if !matches!(self.unit, None | Some(Unit::M)) {
+                return Err("glTF and GLB use meters. Omit --unit or use --unit m.");
+            }
             if self.writes("glb") && matches!(self.gltf_buffer, Buffer::Separate) {
                 return Err("A separate glTF buffer requires .gltf output.");
             }
+        } else if matches!(
+            self.texture_format,
+            TextureFormat::Webp | TextureFormat::Ktx2
+        ) {
+            return Err("WebP and KTX2 texture formats require .gltf or .glb output.");
         } else if !matches!(self.compress, Compression::None)
             || !matches!(self.gltf_buffer, Buffer::Embedded)
             || !matches!(self.gltf_images, Images::Embedded)
@@ -249,7 +297,12 @@ impl Convert {
 
         let gltf_output = self.is_gltf_output();
         // Preserve source declarations for the glTF exporter's normalization and loss checks.
-        let target_space = self.space.filter(|_| !gltf_output);
+        let mut target_space = self.space.filter(|_| !gltf_output).map(SceneSpace::from);
+        if !gltf_output && let Some(unit) = self.unit {
+            target_space
+                .get_or_insert(SceneSpace::UNKNOWN)
+                .unit_scale_to_meters = Some(unit.meters());
+        }
         let mut flags = Flags::empty();
         flags.set(Flags::FLIP_UVS, self.flip_uvs);
         if self.optimize {
@@ -267,8 +320,16 @@ impl Convert {
             self.simplify.is_some()
                 || self.optimize && (gltf_output || self.writes("stl") || self.writes("3mf")),
         );
+        let transcoder = match self.texture_format {
+            TextureFormat::Preserve => None,
+            TextureFormat::Png => Some(TextureTranscoder::png().with_native_passthrough(false)),
+            TextureFormat::Webp => Some(TextureTranscoder::webp()),
+            TextureFormat::Ktx2 => Some(TextureTranscoder::ktx2_uastc().with_mipmaps(self.mipmaps)),
+        };
         let mut pipeline = match self.preset {
-            Preset::None if flags.is_empty() && target_space.is_none() => return None,
+            Preset::None if flags.is_empty() && target_space.is_none() && transcoder.is_none() => {
+                return None;
+            }
             Preset::None => Pipeline::new(),
             Preset::Fast => Pipeline::realtime_fast(),
             Preset::Quality => Pipeline::realtime_quality(),
@@ -286,7 +347,10 @@ impl Convert {
             };
         }
         if let Some(space) = target_space {
-            pipeline = pipeline.with_target_space(space.into());
+            pipeline = pipeline.with_target_space(space);
+        }
+        if let Some(transcoder) = transcoder {
+            pipeline = pipeline.with(transcoder.into_pass());
         }
         Some(pipeline)
     }

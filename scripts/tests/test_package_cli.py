@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 from io import BytesIO
 from pathlib import Path
 import os
@@ -350,6 +351,51 @@ class ObjectiveCNoticeTests(unittest.TestCase):
             with self.subTest(overrides=overrides):
                 with self.assertRaisesRegex(ValueError, "no license text found"):
                     bundle_cli_licenses.package_notices(dict(self.package, **overrides))
+
+
+class CodecNoticeTests(unittest.TestCase):
+    def test_locked_codec_notices_include_full_text_from_pinned_revisions(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        apache = (bundle_cli_licenses.ROOT / "LICENSE-APACHE").read_text(encoding="utf-8")
+        github = "https://raw.githubusercontent.com"
+        zune_sha256 = "7f3a1f49123d3cdc27e9484ea62d1e64f685ee2b141e1fb2e2627189e7e5466b"
+        cases = [
+            (
+                "bcdec_rs", "0.2.1", "MIT", "LICENSE",
+                f"{github}/ScanMountGoat/image_dds/5e1ef829f8c44980e21bdcda2e1ffb574b81b57b",
+                "0194fa871df6d82a26d58f3b6e035bed033afdc413e2a6ac0ae2f15b7becbb20",
+            ),
+            (
+                "zune-core", "0.4.12", "MIT OR Apache-2.0 OR Zlib", "LICENSE.md",
+                f"{github}/etemesi254/zune-image/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f",
+                zune_sha256,
+            ),
+            (
+                "zune-jpeg", "0.4.21", "MIT OR Apache-2.0 OR Zlib", "LICENSE.md",
+                f"{github}/etemesi254/zune-image/fa2c767a01d7d9373911d0bf63e0588553d67e0e",
+                zune_sha256,
+            ),
+        ]
+        for name, version, license, filename, upstream, digest in cases:
+            package = {
+                "name": name,
+                "version": version,
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "manifest_path": str(root / "Cargo.toml"),
+                "license": license,
+                "license_file": None,
+            }
+            with self.subTest(name=name):
+                bundle = bundle_cli_licenses.package_notices(package)
+                marker = f"\n--- {filename} ({upstream}/{filename}) ---\n"
+                self.assertIn(marker, bundle)
+                text = bundle.partition(marker)[2].partition("\n--- ")[0]
+                self.assertEqual(hashlib.sha256(text.encode("utf-8")).hexdigest(), digest)
+                if name.startswith("zune-"):
+                    self.assertIn(apache, bundle)
+                for overrides in ({"version": "0.0.0"}, {"source": None}):
+                    with self.assertRaisesRegex(ValueError, "no license text found"):
+                        bundle_cli_licenses.package_notices(dict(package, **overrides))
 
 
 if __name__ == "__main__":

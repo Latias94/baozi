@@ -1,26 +1,52 @@
 # Baozi image codec
 
-This optional crate prepares in-memory Baozi scene textures for glTF export. The adapter implements
-`baozi_postprocess::ImageTranscoder` and runs through the existing `TranscodeImages` pass.
+This optional crate decodes in-memory Baozi images to RGBA8 for renderers and encodes textures for
+glTF export. Encoders implement `baozi_postprocess::ImageTranscoder` and run through `TranscodeImages`.
+
+Use `decode_image_rgba8` to borrow an image and get upload-ready pixels. Already packed RGBA8
+pixels share their existing storage. To prepare an entire scene, run `DecodeImagesToRaw` instead.
+It replaces encoded images with `ImageData::Pixels`, preserves IDs and metadata, and leaves
+URI-only images alone. It does not open files or encode PNG.
+
+```rust,no_run
+use baozi_core::{CancellationToken, Image};
+use baozi_image_codec::{DecodeLimits, DecodedImage, decode_image_rgba8};
+use baozi_postprocess::PostProcessError;
+
+fn upload_pixels(image: &Image) -> Result<DecodedImage, PostProcessError> {
+    decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new())
+}
+```
 
 ```rust,no_run
 use baozi_core::Scene;
-use baozi_image_codec::PngTranscoder;
+use baozi_image_codec::TextureTranscoder;
 use baozi_postprocess::{Pipeline, PostProcessDiagnostic, PostProcessError};
 
 fn prepare(scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessError> {
     Pipeline::new()
-        .with(PngTranscoder::default().into_pass())
+        .with(TextureTranscoder::png().into_pass())
         .run(scene)
 }
 ```
 
-The default keeps core glTF PNG and JPEG with compatible MIME declarations byte for byte. This
-path checks static PNG chunk framing and critical CRCs, or JPEG segment framing, frame component
-fields, the first-scan header, and the end-of-image marker. JPEG passthrough borrows the bytes
-without copying metadata or decoding entropy-coded data. Set `with_native_passthrough(false)`
-to encode every supported embedded input as PNG. WebP, TGA, BMP, DDS and raw pixels always produce
-RGBA8 PNG.
+Choose `TextureTranscoder::png()`, `TextureTranscoder::webp()` for lossless VP8L, or
+`TextureTranscoder::ktx2_uastc()` for lossy GPU block compression. These targets can be embedded in
+glTF or GLB. WebP and KTX2 use `EXT_texture_webp` and `KHR_texture_basisu`, respectively.
+`PngTranscoder` is also available for callers that only need PNG normalization.
+
+The PNG target keeps core glTF PNG and JPEG with compatible MIME declarations byte for byte by
+default. It checks static PNG chunk framing and critical CRCs, or JPEG segment framing, frame
+component fields, the first-scan header, and the end-of-image marker. Set
+`with_native_passthrough(false)` to encode every supported embedded input as PNG. JPEG passthrough
+does not decode entropy-coded data. JPEG decoding reads the encoded bytes from a borrowed slice.
+
+KTX2 output uses uncompressed UASTC 4×4 blocks and tags the transfer function based on material
+usage. It resamples each nonaligned source axis to the next multiple of four without changing
+the texture's UV extent. `with_mipmaps(true)` adds a full mip chain through 1×1. The box filter
+averages color in linear space and renormalizes normal-map directions. The KTX2 target cannot
+assign conflicting transfer or filtering semantics to one image. Use separate images for such
+bindings. Unbound KTX2 images are treated as linear data.
 
 Byte signatures take priority over MIME and the original URI suffix, except that BMP signature
 detection requires at least 14 bytes and no conflicting specific MIME declaration. Empty MIME and
@@ -28,26 +54,28 @@ detection requires at least 14 bytes and no conflicting specific MIME declaratio
 A specific MIME that conflicts with BMP magic also takes priority over the URI suffix. TGA 1.0
 needs a MIME or URI hint. TGA 2.0 can be identified by its footer, including up to three zero
 alignment bytes.
-Unknown encodings such as KTX2 and URI-only images stay available to the caller. Failed header
+Transcoding leaves unknown encodings such as KTX2 and URI-only images available to the caller.
+Direct RGBA8 decoding returns an error when no supported raster payload is present. Failed header
 checks, unsupported variants of a recognized format, exceeded limits and decoder errors fail the
 pass. The crate reads borrowed scene data and performs every write in memory.
 
-PNG conversion produces straight-alpha RGBA8 in top-to-bottom row order. Encoded grayscale fills
+Decoding produces straight-alpha RGBA8 in top-to-bottom row order. Encoded grayscale fills
 RGB. Raw R and RG layouts preserve their red and green lanes and fill absent color lanes with zero.
 Opaque inputs receive alpha 255. The codec maps unsigned 16-bit values to the nearest 8-bit value.
 Raw float channels must be finite in `[0, 1]` and are rounded to the nearest 8-bit value. Raw
-multibyte channels are little-endian. No color transfer, gamut conversion, tone mapping or EXIF
-orientation is applied. Newly encoded PNGs omit source color profiles, transfer tags and other file
-metadata. The pass preserves scene metadata, image IDs and the original URI. Animated PNG and WebP
-are unsupported. TGA support covers the variants accepted by `image` with a zero-based palette, if
-present, and non-interleaved rows.
+multibyte channels are little-endian. Except during KTX2 resampling, no color transfer is applied.
+There is no gamut conversion, tone mapping or EXIF orientation. Replacements omit source color
+profiles and other file metadata. The pass preserves scene metadata, image IDs and the original
+URI. Animated PNG and WebP are unsupported. TGA support covers the variants accepted by `image`
+with a zero-based palette, if present, and non-interleaved rows.
 
 DDS accepts one 2D texture. Legacy and DX10 headers are supported. The codec validates the declared
 mip layout and encodes the base level. DDS arrays, cube maps, volumes and DX10 1D textures are
-unsupported. The profile includes BC1/2/3/4/5/7, RGBA8, BGRA8, their opaque X-channel variants,
+unsupported. The profile includes BC1 through BC7, RGBA8, BGRA8, their opaque X-channel variants,
 legacy BGR24, and tightly packed normalized integer layouts including R8, RG8, R16, RG16, RGBA16,
-RGB565, RGB10A2 and legacy luminance. Unnormalized integer DXGI formats, compressed and
-uncompressed HDR, padded uncompressed rows and custom alpha are unsupported. BC4 and BC5 retain
+RGB565, RGB10A2 and legacy luminance. Signed and unsigned BC6H samples are clipped to `[0, 1]`
+without tone mapping. Unnormalized integer DXGI formats, uncompressed HDR, padded uncompressed
+rows and custom alpha are unsupported. BC4 and BC5 retain
 R and RG respectively, with zero in absent color lanes. Signed BC4/5 maps `-1`, `0` and `1` to
 `0`, `128` and `255` respectively. DDS sRGB formats keep decoded sample values. Declared opaque
 alpha becomes 255 and declared premultiplied alpha, including DXT2/DXT4, is converted to straight
@@ -62,11 +90,12 @@ the predictor and color transform maps and the color-index palette. The cap rese
 the smallest permitted tile size (4×4) and the largest palette (256 RGBA entries). It also reserves
 the larger of the transient entropy image (4-byte pixels and 2-byte indices per tile) and the
 extracted alpha plane because those allocations do not overlap. Entropy tables, color caches and
-other codec-internal scratch space are outside this pixel-plane cap. The PNG writer enforces
-the pass's remaining aggregate output budget before growing the output buffer. Cancellation is
-polled at available stage, row and block-row boundaries. Each `image` decoder's pixel decode call
-runs synchronously to completion.
+other codec-internal scratch space are outside this pixel-plane cap. WebP encoding also checks
+the input and encoder work planes. Its upstream encoder builds the compressed frame internally
+before handing bytes to the budgeted sink. PNG and WebP enforce the pass's remaining aggregate
+output budget at the sink. KTX2 checks its complete container size before allocating it.
+Cancellation is polled at available stage, row, block-row and output boundaries. Third-party
+pixel decode and WebP entropy encoding run synchronously before returning control.
 
-The crate targets Rust 1.88 and `wasm32-unknown-unknown`. The dependency set uses `image` 0.25.8
-(MIT OR Apache-2.0, declared Rust 1.85), `png` 0.18, and `rusty_dds` 0.11.6 (MIT, declared Rust
-1.73) with only the `decode` feature.
+The crate targets Rust 1.88 and `wasm32-unknown-unknown`. It uses the Rust `image`, `image-webp`,
+`png`, `zune-jpeg`, and `rusty_dds` dependencies without an external encoder or decoder.

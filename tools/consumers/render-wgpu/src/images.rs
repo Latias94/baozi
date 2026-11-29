@@ -1,11 +1,12 @@
-use std::{collections::HashMap, io::Cursor};
+use std::collections::HashMap;
 
-use baozi::Scene;
+use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
 use baozi::scene::{
-    ColorInterpretation, ImageData, ImageId, MipmapFilter, Sampler, SamplerId, TexelFilter,
+    ColorInterpretation, ImageId, MipmapFilter, Sampler, SamplerId, TexelFilter,
     TextureAddressMode, TextureBinding,
 };
-use image::{ImageFormat, ImageReader, Rgba32FImage, RgbaImage, imageops::FilterType};
+use baozi::{CancellationToken, Scene};
+use image::{ImageBuffer, Rgba32FImage, RgbaImage, imageops::FilterType};
 
 use crate::{Error, Result};
 
@@ -22,13 +23,7 @@ pub(crate) struct Images<'a> {
 
 impl<'a> Images<'a> {
     pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self {
-        let blank = upload(
-            device,
-            queue,
-            &RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])),
-            false,
-            false,
-        );
+        let blank = upload(device, queue, (1, 1), &[255; 4], false, false);
         Self {
             device,
             queue,
@@ -61,9 +56,24 @@ impl<'a> Images<'a> {
                     .limits()
                     .max_texture_dimension_2d
                     .min(MAX_IMAGE_DIMENSION);
-                let image = decode(&scene[texture.image].data, max)?;
+                let limits = DecodeLimits {
+                    max_dimension: max,
+                    ..DecodeLimits::default()
+                };
+                let image =
+                    decode_image_rgba8(&scene[texture.image], limits, &CancellationToken::new())
+                        .map_err(|error| {
+                            Error::Scene(format!("image {}: {error}", texture.image.0))
+                        })?;
                 entry
-                    .insert(upload(self.device, self.queue, &image, srgb, mips))
+                    .insert(upload(
+                        self.device,
+                        self.queue,
+                        (image.width, image.height),
+                        &image.bytes,
+                        srgb,
+                        mips,
+                    ))
                     .clone()
             }
         };
@@ -77,61 +87,15 @@ impl<'a> Images<'a> {
     }
 }
 
-fn decode(data: &ImageData, max: u32) -> Result<RgbaImage> {
-    let dimensions = |width, height| {
-        if width == 0 || height == 0 || width > max || height > max {
-            Err(Error::Scene(format!(
-                "image {width}×{height} exceeds the nonempty {max}×{max} texture profile"
-            )))
-        } else {
-            Ok(())
-        }
-    };
-    match data {
-        ImageData::Encoded { bytes, .. } => {
-            let mut reader = ImageReader::new(Cursor::new(bytes.as_ref()))
-                .with_guessed_format()
-                .map_err(image::ImageError::IoError)?;
-            if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)) {
-                return Err(Error::Scene("renderer supports encoded PNG or JPEG".into()));
-            }
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(max);
-            limits.max_image_height = Some(max);
-            limits.max_alloc = Some(128 * 1024 * 1024);
-            reader.limits(limits);
-            let decoded = reader.decode()?;
-            dimensions(decoded.width(), decoded.height())?;
-            Ok(decoded.into_rgba8())
-        }
-        ImageData::Pixels {
-            width,
-            height,
-            format,
-            bytes,
-        } => {
-            dimensions(*width, *height)?;
-            let rgba = format
-                .expand_to_rgba8(bytes)
-                .ok_or_else(|| Error::Scene("cannot expand raw image to RGBA8".into()))?;
-            RgbaImage::from_raw(*width, *height, rgba)
-                .ok_or_else(|| Error::Scene("invalid raw pixel length".into()))
-        }
-        ImageData::External { uri, .. } => {
-            Err(Error::Scene(format!("scene did not resolve image {uri}")))
-        }
-        _ => Err(Error::Scene("unsupported image encoding".into())),
-    }
-}
-
 fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    image: &RgbaImage,
+    dimensions: (u32, u32),
+    pixels: &[u8],
     srgb: bool,
     mips: bool,
 ) -> wgpu::TextureView {
-    let size = extent(image.width(), image.height());
+    let size = extent(dimensions.0, dimensions.1);
     let levels = if mips {
         size.max_mips(wgpu::TextureDimension::D2)
     } else {
@@ -153,7 +117,9 @@ fn upload(
     });
     let mut next: Option<RgbaImage> = None;
     for level in 0..levels {
-        let mip = next.as_ref().unwrap_or(image);
+        let ((width, height), pixels) = next.as_ref().map_or((dimensions, pixels), |mip| {
+            (mip.dimensions(), mip.as_raw().as_slice())
+        });
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -161,22 +127,23 @@ fn upload(
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            mip.as_raw(),
+            pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * mip.width()),
-                rows_per_image: Some(mip.height()),
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
             },
-            extent(mip.width(), mip.height()),
+            extent(width, height),
         );
         if level + 1 < levels {
-            next = Some(resize(mip, srgb));
+            let view = ImageBuffer::from_raw(width, height, pixels).expect("decoded RGBA8 pixels");
+            next = Some(resize(&view, srgb));
         }
     }
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-fn resize(image: &RgbaImage, srgb: bool) -> RgbaImage {
+fn resize(image: &ImageBuffer<image::Rgba<u8>, &[u8]>, srgb: bool) -> RgbaImage {
     let width = (image.width() / 2).max(1);
     let height = (image.height() / 2).max(1);
     if srgb {

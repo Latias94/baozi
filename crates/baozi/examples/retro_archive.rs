@@ -108,7 +108,7 @@ fn export_model(io: &dyn AssetIo, source: &AssetPath) -> Result<Vec<u8>, Box<dyn
     let original_socket = baozi::scene::NodeId::new(1);
     let mut context = PassContext::default().with_arena_remap(&scene);
     Pipeline::max_quality()
-        .with(baozi::image_codec::PngTranscoder::default().into_pass())
+        .with(baozi::image_codec::TextureTranscoder::png().into_pass())
         .run_with(&mut scene, &mut context)?;
     let remap = context.arena_remap().expect("remap capture is enabled");
     let socket = remap.node(original_socket).unwrap_or(Some(original_socket));

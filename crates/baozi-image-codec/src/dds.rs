@@ -1,17 +1,17 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use baozi_postprocess::{ImageTranscodeRequest, PostProcessError};
+use baozi_postprocess::PostProcessError;
 use rusty_dds::{
     AlphaMode, Caps2, D3D10ResourceDimension, D3DFormat, DdsView, DecodeContent, DxgiFormat,
     FourCC, Header10, SubresourceId,
 };
 
-use crate::{DecodeLimits, Dimensions, Rgba, zeroed};
+use crate::{DecodeLimits, Dimensions, Rgba, decode::DecodeContext, zeroed};
 
 pub(crate) fn decode(
     limits: DecodeLimits,
-    request: ImageTranscodeRequest<'_>,
+    request: DecodeContext<'_>,
     bytes: &[u8],
 ) -> Result<Rgba<'static>, PostProcessError> {
     let mut dds = DdsView::parse(bytes).map_err(invalid)?;
@@ -46,6 +46,7 @@ pub(crate) fn decode(
                 _ => 0,
             },
         },
+        Err(_) if dds.hdr_decode_content().is_ok() => Layout::FloatRows,
         Err(error) => uncompressed_layout(&dds).ok_or_else(|| invalid(error))?,
     };
     if dds.header.pitch.is_some() && dds.header.pitch != dds.get_pitch() {
@@ -58,7 +59,7 @@ pub(crate) fn decode(
         Layout::Rgba8 { signed_channels } => {
             decode_rgba8(request, dimensions, &dds, alpha, signed_channels)?
         }
-        Layout::Unorm => decode_unorm(request, limits, dimensions, &dds, alpha)?,
+        Layout::FloatRows => decode_float_rows(request, limits, dimensions, &dds, alpha)?,
     };
     Ok(Rgba {
         dimensions,
@@ -109,7 +110,7 @@ fn normalize_legacy_bc45(dds: &mut DdsView<'_>) {
 
 enum Layout {
     Rgba8 { signed_channels: usize },
-    Unorm,
+    FloatRows,
 }
 
 // Additional uncompressed layouts outside the library's BCn/RGBA8 decode matrix.
@@ -128,7 +129,7 @@ fn uncompressed_layout(dds: &DdsView<'_>) -> Option<Layout> {
             | DxgiFormat::R10G10B10A2_UNorm
             | DxgiFormat::B5G6R5_UNorm
             | DxgiFormat::B5G5R5A1_UNorm
-            | DxgiFormat::B4G4R4A4_UNorm => Some(Layout::Unorm),
+            | DxgiFormat::B4G4R4A4_UNorm => Some(Layout::FloatRows),
             _ => None,
         };
     }
@@ -148,13 +149,13 @@ fn uncompressed_layout(dds: &DdsView<'_>) -> Option<Layout> {
         | D3DFormat::L8
         | D3DFormat::L16
         | D3DFormat::A8L8
-        | D3DFormat::A4L4 => Some(Layout::Unorm),
+        | D3DFormat::A4L4 => Some(Layout::FloatRows),
         _ => None,
     }
 }
 
 fn decode_rgba8(
-    request: ImageTranscodeRequest<'_>,
+    request: DecodeContext<'_>,
     dimensions: Dimensions,
     dds: &DdsView<'_>,
     alpha: AlphaMode,
@@ -183,14 +184,17 @@ fn decode_rgba8(
     Ok(pixels)
 }
 
-fn decode_unorm(
-    request: ImageTranscodeRequest<'_>,
+fn decode_float_rows(
+    request: DecodeContext<'_>,
     limits: DecodeLimits,
     dimensions: Dimensions,
     dds: &DdsView<'_>,
     alpha: AlphaMode,
 ) -> Result<Vec<u8>, PostProcessError> {
-    let row_samples = dimensions.rgba_bytes() / dimensions.height as usize;
+    let base = SubresourceId::default();
+    let block_rows = dds.block_rows_f32(base).map_err(invalid)?;
+    let block_height = dds.get_pitch_height().min(dimensions.height) as usize;
+    let row_samples = dimensions.rgba_bytes() / dimensions.height as usize * block_height;
     let scratch_bytes = row_samples
         .checked_mul(size_of::<f32>())
         .ok_or_else(|| limits.pixel_limit())?;
@@ -199,10 +203,10 @@ fn decode_unorm(
     }
     let mut samples = zeroed::<f32>(row_samples)?;
     let mut pixels = zeroed::<u8>(dimensions.rgba_bytes())?;
-    let base = SubresourceId::default();
-    for (row, target) in (0..dimensions.height).zip(pixels.chunks_exact_mut(row_samples)) {
+    for (row, target) in (0..block_rows).zip(pixels.chunks_mut(row_samples)) {
         request.check_cancelled()?;
-        dds.decode_block_rows_f32_into(base, row..row + 1, &mut samples)
+        let samples = &mut samples[..target.len()];
+        dds.decode_block_rows_f32_into(base, row..row + 1, samples)
             .map_err(invalid)?;
         for (pixel, samples) in target
             .as_chunks_mut::<4>()

@@ -15,6 +15,52 @@ use baozi_render_wgpu::RenderSettings;
 use super::{camera, center, common, directional, factors, quad};
 
 #[test]
+fn png_and_lossless_webp_survive_strict_meshopt_glb_with_identical_gpu_readback() {
+    use baozi::export::formats::GltfCompression;
+    use baozi::image_codec::TextureTranscoder;
+    use baozi::{ExportMode, Exporter, ImportMode, Importer, Pipeline};
+
+    let mut source = quad();
+    let settings = camera(&mut source);
+    channels(
+        &mut source,
+        [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    );
+    factors(&mut source.materials[0], [1.0; 4]);
+    texture(&mut source, 4, 4, &[110, 48, 202, 255].repeat(16));
+    let mut base = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+    base.uv_set = 1;
+    source.materials[0].bindings = vec![base];
+
+    let renderer = common::renderer();
+    let expected = renderer.render(&source, None, 0.0, settings).unwrap();
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let exporter = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .with_option(GltfCompression::Meshopt);
+    for (codec, mime) in [
+        (TextureTranscoder::png(), "image/png"),
+        (TextureTranscoder::webp(), "image/webp"),
+    ] {
+        let mut scene = source.clone();
+        Pipeline::new()
+            .with(codec.into_pass())
+            .run(&mut scene)
+            .unwrap();
+        let (bytes, _) = exporter.export_to_bytes("textured.glb", &scene).unwrap();
+        let report = importer.read_bytes("textured.glb", &bytes).unwrap();
+        assert!(report.diagnostics.is_empty());
+        let ImageData::Encoded { media_type, .. } = &report.scene.images[0].data else {
+            panic!("expected a GLB image");
+        };
+        assert_eq!(media_type.as_deref(), Some(mime));
+        let actual = renderer.render(&report.scene, None, 0.0, settings).unwrap();
+        assert_eq!(expected.draw_ids, actual.draw_ids);
+        assert_eq!(expected.linear_rgba, actual.linear_rgba);
+    }
+}
+
+#[test]
 fn uv1_transform_swizzle_vertex_color_and_transfer_reach_sampled_pixels() {
     let mut scene = quad();
     let settings = camera(&mut scene);

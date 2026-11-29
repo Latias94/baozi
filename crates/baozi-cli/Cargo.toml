@@ -18,7 +18,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "export", "eval", "serde"] }
+baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "export", "eval", "serde", "image-codec"] }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 ctrlc = "3.5"
 serde.workspace = true

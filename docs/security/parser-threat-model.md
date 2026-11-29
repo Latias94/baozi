@@ -103,7 +103,7 @@ destination or a confined transactional sink.
 
 Encoded image bytes are not a bound on renderer allocations. Built-in writers check the parts
 of the encoded format needed for admission but do not perform a complete pixel decode. The
-optional `PngTranscoder` caps recognized input size, dimensions, and source and converted pixel
+optional `TextureTranscoder` caps recognized input size, dimensions, and source and converted pixel
 planes. PNG and JPEG inputs that pass framing checks are preserved by default without decoding
 the pixels. Disable passthrough to transcode supported embedded inputs. It never fetches unresolved
 images, and codec-internal transient buffers are separate from the pixel-plane cap.

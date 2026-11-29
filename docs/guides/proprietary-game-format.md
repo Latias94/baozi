@@ -53,13 +53,13 @@ original image IDs and URIs. This lets texture bindings and remapped IDs travel 
 the normal export pipeline.
 
 ```rust,ignore
-use baozi::image_codec::PngTranscoder;
+use baozi::image_codec::TextureTranscoder;
 use baozi::postprocess::PassContext;
 use baozi::{ExportMode, Exporter, Pipeline};
 
 let mut context = PassContext::default().with_arena_remap(&scene);
 Pipeline::max_quality()
-    .with(PngTranscoder::default().into_pass())
+    .with(TextureTranscoder::png().into_pass())
     .run_with(&mut scene, &mut context)?;
 // Rewrite plugin-owned socket IDs using context.arena_remap() before writing.
 let (assets, _) = Exporter::default()

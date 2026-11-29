@@ -51,7 +51,7 @@ pub use split_bones::SplitByBoneCount;
 pub use split_meshes::SplitLargeMeshes;
 pub use tangents::{GenerateBakedTextureTangents, GenerateTangents};
 pub use transcode_images::{
-    ImageTranscodeRequest, ImageTranscoder, TranscodeImages, TranscodedImage,
+    ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, TranscodeImages, TranscodedImage,
 };
 pub use triangulate::Triangulate;
 pub use vertex_fetch::OptimizeVertexFetch;

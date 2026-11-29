@@ -1,4 +1,5 @@
-use baozi_postprocess::{ImageTranscodeRequest, PostProcessError};
+use crate::decode::DecodeContext;
+use baozi_postprocess::PostProcessError;
 
 use crate::{DecodeLimits, Dimensions};
 
@@ -7,7 +8,7 @@ use super::Format;
 pub(super) fn checked_payload<'a>(
     bytes: &'a [u8],
     limits: DecodeLimits,
-    request: ImageTranscodeRequest<'_>,
+    request: DecodeContext<'_>,
 ) -> Result<&'a [u8], PostProcessError> {
     let malformed = || Format::WebP.invalid("invalid or truncated RIFF chunks");
     let [

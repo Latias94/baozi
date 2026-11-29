@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use baozi_core::{ImageData, Scene};
+use baozi_core::{ColorInterpretation, ImageData, Scene, TextureBinding, TextureRole};
 
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
@@ -24,6 +24,8 @@ pub trait ImageTranscoder: Send + Sync {
 pub struct ImageTranscodeRequest<'a> {
     /// The image's encoded bytes, decoded pixels, or external reference.
     pub source: &'a ImageData,
+    /// Interpretation of this image in material bindings.
+    pub usage: ImageTextureUsage,
     /// Maximum encoded bytes available for this replacement under the pass's remaining budget.
     pub max_output_bytes: usize,
     context: &'a PassContext<'a>,
@@ -33,6 +35,71 @@ impl ImageTranscodeRequest<'_> {
     /// Returns a cancellation error when the calling operation has been cancelled.
     pub fn check_cancelled(&self) -> Result<(), PostProcessError> {
         self.context.check_cancelled()
+    }
+}
+
+/// Combined material usage of an image, even when sampled through multiple textures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ImageTextureUsage {
+    /// No material binding samples this image.
+    #[default]
+    Unbound,
+    /// RGB uses the sRGB transfer function and alpha is linear.
+    SrgbColor,
+    /// Linear color samples.
+    LinearColor,
+    /// Linear, non-color samples.
+    Data,
+    /// Linear, tangent-space directions for a normal or clearcoat normal map.
+    Normal,
+    /// More than one of the above sampling interpretations is used.
+    Mixed,
+}
+
+impl ImageTextureUsage {
+    fn from_binding(binding: &TextureBinding) -> Self {
+        match binding.color_interpretation {
+            ColorInterpretation::SrgbColor => Self::SrgbColor,
+            ColorInterpretation::LinearColor => Self::LinearColor,
+            _ if matches!(
+                binding.role,
+                TextureRole::Normal | TextureRole::ClearcoatNormal
+            ) =>
+            {
+                Self::Normal
+            }
+            _ => Self::Data,
+        }
+    }
+
+    fn collect(scene: &Scene, context: &PassContext<'_>) -> Result<Vec<Self>, PostProcessError> {
+        let mut usages = Vec::new();
+        usages.try_reserve_exact(scene.images.len())?;
+        usages.resize(scene.images.len(), Self::Unbound);
+        for binding in scene
+            .materials
+            .iter()
+            .flat_map(|material| &material.bindings)
+        {
+            context.check_cancelled()?;
+            let Some(usage) = scene
+                .textures
+                .get(binding.texture.index())
+                .and_then(|texture| usages.get_mut(texture.image.index()))
+            else {
+                return Err(PostProcessError::invalid(
+                    "material binding refers to a missing texture or image",
+                ));
+            };
+            let current = Self::from_binding(binding);
+            if *usage == Self::Unbound {
+                *usage = current;
+            } else if *usage != current {
+                *usage = Self::Mixed;
+            }
+        }
+        Ok(usages)
     }
 }
 
@@ -91,10 +158,13 @@ impl PostProcessPass for TranscodeImages {
     ) -> Result<(), PostProcessError> {
         let mut remaining = self.max_output_bytes;
         let mut replacements = Vec::new();
-        for (index, image) in scene.images.iter().enumerate() {
+        context.check_cancelled()?;
+        let usages = ImageTextureUsage::collect(scene, context)?;
+        for (index, (image, usage)) in scene.images.iter().zip(usages).enumerate() {
             context.check_cancelled()?;
             let result = self.transcoder.transcode(ImageTranscodeRequest {
                 source: &image.data,
+                usage,
                 max_output_bytes: remaining,
                 context,
             });

@@ -1,14 +1,15 @@
 use std::borrow::Cow;
 
 use baozi_core::PixelFormat;
-use baozi_postprocess::{ImageTranscodeRequest, PostProcessError};
+use baozi_postprocess::PostProcessError;
 use image::ColorType;
 
+use crate::decode::DecodeContext;
 use crate::{DecodeLimits, Dimensions, Rgba};
 
 pub(crate) fn raw<'a>(
     limits: DecodeLimits,
-    request: ImageTranscodeRequest<'_>,
+    request: DecodeContext<'_>,
     dimensions: Dimensions,
     format: PixelFormat,
     bytes: &'a [u8],
@@ -61,7 +62,7 @@ pub(crate) fn raw<'a>(
 }
 
 pub(crate) fn raster(
-    request: ImageTranscodeRequest<'_>,
+    request: DecodeContext<'_>,
     dimensions: Dimensions,
     bytes: Vec<u8>,
     color: ColorType,
@@ -120,7 +121,7 @@ pub(crate) fn raster(
 }
 
 fn convert(
-    request: ImageTranscodeRequest<'_>,
+    request: DecodeContext<'_>,
     dimensions: Dimensions,
     bytes: &[u8],
     bpp: usize,

@@ -1,5 +1,5 @@
-use baozi_image_codec::{DecodeLimits, PngTranscoder};
-use baozi_postprocess::{PassContext, PostProcessPass};
+use baozi_image_codec::{DecodeLimits, TextureTranscoder, decode_image_rgba8};
+use baozi_postprocess::{CancellationToken, PassContext, PostProcessPass};
 use rusty_dds::DxgiFormat;
 
 use super::{assert_invalid, encoded, rgba, scene};
@@ -38,6 +38,7 @@ fn dx10(width: u32, height: u32, format: u32, data: &[u8]) -> Vec<u8> {
 }
 
 const RED_BC1: [u8; 8] = [0, 0xf8, 0, 0, 0, 0, 0, 0];
+const HDR_RED_BC6: [u8; 16] = (0x03_u128 | (1023 << 5) | (1023 << 35)).to_le_bytes();
 // BC7 mode 6 uses seven bits per endpoint component and one p-bit per endpoint.
 // Both endpoints are R=254, G=0, B=0, A=128, and all texel indices are zero.
 const RED_BC7: [u8; 16] =
@@ -59,10 +60,18 @@ fn decodes_all_advertised_dds_block_families() {
         (legacy(3, 2, b"ATI1", &bc4), [101, 0, 0, 255]),
         (legacy(3, 2, b"BC4U", &bc4), [101, 0, 0, 255]),
         (dx10(3, 2, 83, &bc5), [91, 72, 0, 255]),
+        (dx10(3, 2, 95, &HDR_RED_BC6), [255, 0, 0, 255]),
+        (dx10(3, 2, 96, &[0; 16]), [0, 0, 0, 255]),
         (dx10(3, 2, 99, &RED_BC7), [254, 0, 0, 128]),
     ];
     let mut scene = scene(inputs.iter().map(|(bytes, _)| encoded(bytes, None, None)));
-    PngTranscoder::default()
+    for (image, (_, pixel)) in scene.images.iter().zip(&inputs) {
+        let decoded =
+            decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new()).unwrap();
+        assert_eq!((decoded.width, decoded.height), (3, 2));
+        assert_eq!(decoded.bytes.as_ref(), pixel.repeat(6));
+    }
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -93,7 +102,7 @@ fn signed_bc5_maps_red_and_green_for_dx10_and_legacy_headers() {
 
 fn assert_signed_pixels(inputs: &[Vec<u8>], pixels: &[u8]) {
     let mut scene = scene(inputs.iter().map(|bytes| encoded(bytes, None, None)));
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .with_limits(DecodeLimits {
             max_pixel_bytes: pixels.len(),
             ..DecodeLimits::default()
@@ -111,7 +120,7 @@ fn assert_signed_pixels(inputs: &[Vec<u8>], pixels: &[u8]) {
 #[test]
 fn rejects_unnormalized_rgba8_uint() {
     let bytes = dx10(1, 1, DxgiFormat::R8G8B8A8_UInt as u32, &[6, 12, 24, 255]);
-    assert_invalid(encoded(&bytes, None, None), PngTranscoder::default(), "DDS");
+    assert_invalid(encoded(&bytes, None, None), TextureTranscoder::png(), "DDS");
 }
 
 #[test]
@@ -128,7 +137,7 @@ fn decodes_uncompressed_dds_masks_and_alpha_modes() {
     let mut bgra8 = dx10(2, 1, 87, &[24, 12, 6, 0, 15, 25, 35, 0]);
     word(&mut bgra8, 144, 3); // DDS_ALPHA_MODE_OPAQUE.
     let mut scene = scene([&rgb24, &rgba8, &bgra8].map(|bytes| encoded(bytes, None, None)));
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -148,7 +157,7 @@ fn validates_mip_layout_and_keeps_the_npot_base_level() {
     word(&mut mip_chain, 8, 0x21007); // DDSD_MIPMAPCOUNT.
     word(&mut mip_chain, 28, 2);
     let mut scene = scene([encoded(&mip_chain, None, None)]);
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -157,19 +166,19 @@ fn validates_mip_layout_and_keeps_the_npot_base_level() {
     mip_chain.pop();
     assert_invalid(
         encoded(&mip_chain, None, None),
-        PngTranscoder::default(),
+        TextureTranscoder::png(),
         "DDS",
     );
     word(&mut mip_chain, 28, u32::MAX);
     assert_invalid(
         encoded(&mip_chain, None, None),
-        PngTranscoder::default(),
+        TextureTranscoder::png(),
         "mip",
     );
 }
 
 #[test]
-fn rejects_other_dds_dimensions_and_unsupported_compression() {
+fn rejects_other_dds_dimensions_and_unsupported_layouts() {
     let mut array = dx10(4, 4, 71, &RED_BC1);
     word(&mut array, 140, 2);
     let mut cube = dx10(4, 4, 71, &RED_BC1);
@@ -179,18 +188,18 @@ fn rejects_other_dds_dimensions_and_unsupported_compression() {
     let mut texture1d = dx10(4, 1, 71, &RED_BC1);
     word(&mut texture1d, 132, 2);
     let huge = dx10(u32::MAX, u32::MAX, 71, &RED_BC1);
-    let bc6 = dx10(4, 4, 95, &[0; 16]);
+    let yuv = dx10(4, 4, 100, &[0; 64]);
     for bytes in [array, cube, volume, texture1d] {
         assert_invalid(
             encoded(&bytes, None, None),
-            PngTranscoder::default(),
+            TextureTranscoder::png(),
             "single 2D",
         );
     }
     assert_invalid(
         encoded(&huge, None, None),
-        PngTranscoder::default(),
+        TextureTranscoder::png(),
         "dimension",
     );
-    assert_invalid(encoded(&bc6, None, None), PngTranscoder::default(), "DDS");
+    assert_invalid(encoded(&yuv, None, None), TextureTranscoder::png(), "DDS");
 }

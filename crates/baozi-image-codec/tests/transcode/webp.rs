@@ -1,4 +1,4 @@
-use baozi_image_codec::{DecodeLimits, PngTranscoder};
+use baozi_image_codec::{DecodeLimits, TextureTranscoder};
 use baozi_postprocess::{PassContext, PostProcessPass};
 
 use super::{assert_invalid, encoded, rgba, scene};
@@ -33,7 +33,7 @@ fn webp_riff(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
 
 fn assert_plane_budget(bytes: &[u8], bytes_needed: usize, pixel: [u8; 4]) {
     let transcoder = |max_pixel_bytes| {
-        PngTranscoder::default().with_limits(DecodeLimits {
+        TextureTranscoder::png().with_limits(DecodeLimits {
             max_dimension: 17,
             max_pixel_bytes,
             max_input_bytes: bytes.len(),

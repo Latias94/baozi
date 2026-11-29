@@ -61,11 +61,14 @@ error unless `--overwrite` is enabled. If file publication fails, the exporter a
 new companions and restore replaced ones.
 
 - `--space wgpu|vulkan|opengl|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
+- `--unit mm|cm|m|in` overrides the target length unit, including the unit selected by `--space`. An asset with unknown source units is labeled without rescaling its coordinates. Use `--unit m` or omit the option for glTF and GLB, which always store lengths in meters.
 - `--preset none|fast|quality|max` selects a postprocessing preset. `none` is the default, and the other values use `Pipeline::realtime_fast`, `Pipeline::realtime_quality`, and `Pipeline::max_quality`, respectively.
 - `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF.
 - `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence.
 - `--scene INDEX` imports a zero-based glTF, GLB, or VRM source scene.
 - `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. The default is `none`.
+- `--texture-format preserve|png|webp|ktx2` transcodes supported textures after geometry processing. `preserve` is the default and leaves image encodings unchanged. `png` explicitly converts supported images, including JPEG, to PNG. The lossless WebP and KTX2 UASTC targets require `.gltf` or `.glb` output.
+- `--mipmaps` generates a full mip chain down to 1×1 and requires `--texture-format ktx2`. Without this flag, generated KTX2 textures contain only the base level.
 - `--simplify RATIO` triangulates surfaces and targets that fraction of each indexed triangle list. `0` requests maximum simplification. Boundary, seam, and topology constraints can retain more triangles than requested.
 - `--bake-frame SEC` samples the first animation, or the rest pose when there is no clip, and exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. It deforms authored face and corner normals by splitting vertices along attribute seams where needed. VRM SpringBone metadata is retained.
 - `--gltf-buffer auto|embedded|separate` controls buffer placement for `.gltf`. `auto` chooses a sibling `.bin` for file export. GLB stores its buffer in its binary chunk.
@@ -78,6 +81,18 @@ new companions and restore replaced ones.
 - `--loss-policy lenient|strict` controls export. `lenient` is the default and reports representation losses. `strict` rejects them.
 
 `baozi convert model.3mf model.glb --strict --loss-policy lenient` validates the input in Strict mode and reports any export losses as warnings.
+
+To convert OBJ textures such as TGA or DDS and compress geometry in the same command:
+
+```sh
+baozi convert model.obj model.glb --compress meshopt --texture-format webp
+baozi convert model.obj model.glb --compress meshopt --texture-format ktx2 --mipmaps
+```
+
+Meshopt-compressed geometry requires `EXT_meshopt_compression`. Transcoded WebP and KTX2
+textures require `EXT_texture_webp` and `KHR_texture_basisu`, respectively. The converter
+does not add PNG or JPEG fallbacks for those textures. Use `--texture-format png` for
+viewers that lack the selected texture extension.
 
 The glTF and GLB exporters always normalize to glTF coordinates and top-left UVs. When the source UV origin is known, export normalization can yield the same file-space UVs with or without `--flip-uvs`. Other outputs follow their encoders' conventions. OBJ writes bottom-left UVs and counterclockwise winding, STL writes facets without UVs, and PLY writes supported numeric UV data without a UV-origin declaration.
 

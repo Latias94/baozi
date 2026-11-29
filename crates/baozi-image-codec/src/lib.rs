@@ -5,15 +5,19 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use baozi_core::ImageData;
 use baozi_postprocess::{
-    ImageTranscodeRequest, ImageTranscoder, PostProcessError, TranscodeImages, TranscodedImage,
+    ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PostProcessError, TranscodeImages,
+    TranscodedImage,
 };
 
 mod dds;
+mod decode;
+mod ktx2;
 mod output;
 mod pixels;
 mod raster;
+
+pub use decode::{DecodeImagesToRaw, DecodedImage, decode_image_rgba8};
 
 /// Per-image limits for recognized input formats and tightly packed pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,24 +109,53 @@ struct Rgba<'a> {
     bytes: Cow<'a, [u8]>,
 }
 
-/// Converts supported in-memory textures to straight-alpha RGBA8 PNG for glTF export.
-/// Core glTF PNG and JPEG inputs are eligible for byte-for-byte passthrough by default.
+/// Output encoding for supported scene images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextureTarget {
+    /// Straight-alpha RGBA8 PNG.
+    Png,
+    /// Lossless RGB8 or straight-alpha RGBA8 WebP.
+    Webp,
+    /// KTX2 containing UASTC LDR 4×4 blocks.
+    Ktx2Uastc,
+}
+
+/// Converts supported in-memory textures for portable scene export.
 #[derive(Debug, Clone)]
-pub struct PngTranscoder {
+pub struct TextureTranscoder {
+    target: TextureTarget,
     limits: DecodeLimits,
     native_passthrough: bool,
+    mipmaps: bool,
 }
 
-impl Default for PngTranscoder {
-    fn default() -> Self {
+impl TextureTranscoder {
+    /// Creates a transcoder for the given output encoding.
+    pub fn new(target: TextureTarget) -> Self {
         Self {
+            target,
             limits: DecodeLimits::default(),
             native_passthrough: true,
+            mipmaps: false,
         }
     }
-}
 
-impl PngTranscoder {
+    /// Creates a PNG transcoder that keeps suitable core glTF PNG and JPEG inputs by default.
+    pub fn png() -> Self {
+        Self::new(TextureTarget::Png)
+    }
+
+    /// Creates a lossless WebP transcoder.
+    pub fn webp() -> Self {
+        Self::new(TextureTarget::Webp)
+    }
+
+    /// Creates a KTX2 UASTC transcoder.
+    pub fn ktx2_uastc() -> Self {
+        Self::new(TextureTarget::Ktx2Uastc)
+    }
+
     /// Sets the per-image ceilings for recognized source data.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
@@ -130,10 +163,17 @@ impl PngTranscoder {
         self
     }
 
-    /// Enables or disables byte-for-byte passthrough for core glTF PNG and JPEG inputs.
+    /// Enables or disables byte-for-byte passthrough of core glTF PNG and JPEG in PNG mode.
     #[must_use]
     pub fn with_native_passthrough(mut self, enabled: bool) -> Self {
         self.native_passthrough = enabled;
+        self
+    }
+
+    /// Enables generation of a full KTX2 mip chain. Has no effect on other targets.
+    #[must_use]
+    pub fn with_mipmaps(mut self, enabled: bool) -> Self {
+        self.mipmaps = enabled;
         self
     }
 
@@ -143,56 +183,79 @@ impl PngTranscoder {
     }
 }
 
+impl ImageTranscoder for TextureTranscoder {
+    fn transcode(
+        &self,
+        request: ImageTranscodeRequest<'_>,
+    ) -> Result<Option<TranscodedImage>, PostProcessError> {
+        let Some(rgba) = decode::rgba(
+            request.source,
+            self.limits,
+            decode::DecodeContext(&|| request.check_cancelled()),
+            self.target == TextureTarget::Png && self.native_passthrough,
+        )?
+        else {
+            return Ok(None);
+        };
+        request.check_cancelled()?;
+        let encoded = match self.target {
+            TextureTarget::Png => output::png(request, rgba),
+            TextureTarget::Webp => output::webp(request, self.limits, rgba),
+            TextureTarget::Ktx2Uastc => {
+                if request.usage == ImageTextureUsage::Mixed {
+                    return Err(PostProcessError::invalid(
+                        "KTX2 cannot encode mixed texture usages in one image; use separate images",
+                    ));
+                }
+                ktx2::encode(
+                    request,
+                    self.limits,
+                    rgba,
+                    request.usage == ImageTextureUsage::SrgbColor,
+                    request.usage == ImageTextureUsage::Normal,
+                    self.mipmaps,
+                )
+            }
+        };
+        encoded.map(Some)
+    }
+}
+
+/// A PNG-only transcoder that preserves compatible PNG and JPEG sources by default.
+#[derive(Debug, Clone)]
+pub struct PngTranscoder(TextureTranscoder);
+
+impl Default for PngTranscoder {
+    fn default() -> Self {
+        Self(TextureTranscoder::png())
+    }
+}
+
+impl PngTranscoder {
+    /// Sets the per-image input and pixel ceilings.
+    #[must_use]
+    pub fn with_limits(self, limits: DecodeLimits) -> Self {
+        Self(self.0.with_limits(limits))
+    }
+
+    /// Sets whether compatible core glTF PNG and JPEG data is left unchanged.
+    #[must_use]
+    pub fn with_native_passthrough(self, enabled: bool) -> Self {
+        Self(self.0.with_native_passthrough(enabled))
+    }
+
+    /// Creates a post-process pass with the default total output budget.
+    pub fn into_pass(self) -> TranscodeImages {
+        self.0.into_pass()
+    }
+}
+
 impl ImageTranscoder for PngTranscoder {
     fn transcode(
         &self,
         request: ImageTranscodeRequest<'_>,
     ) -> Result<Option<TranscodedImage>, PostProcessError> {
-        request.check_cancelled()?;
-        let rgba = match request.source {
-            ImageData::Encoded {
-                bytes,
-                media_type,
-                uri,
-            } => {
-                let Some(format) =
-                    raster::Format::detect(bytes, media_type.as_deref(), uri.as_deref())
-                else {
-                    return Ok(None);
-                };
-                if bytes.len() > self.limits.max_input_bytes {
-                    return Err(PostProcessError::invalid(format!(
-                        "{format} exceeds the input byte limit of {} bytes",
-                        self.limits.max_input_bytes
-                    )));
-                }
-                let allow_passthrough =
-                    self.native_passthrough && format.matches_native_mime(media_type.as_deref());
-                match format {
-                    raster::Format::Dds => dds::decode(self.limits, request, bytes)?,
-                    _ => {
-                        let Some(rgba) =
-                            raster::decode(self.limits, request, format, bytes, allow_passthrough)?
-                        else {
-                            return Ok(None);
-                        };
-                        rgba
-                    }
-                }
-            }
-            ImageData::Pixels {
-                width,
-                height,
-                format,
-                bytes,
-            } => {
-                let dimensions = self.limits.dimensions(*width, *height)?;
-                pixels::raw(self.limits, request, dimensions, *format, bytes)?
-            }
-            _ => return Ok(None),
-        };
-        request.check_cancelled()?;
-        output::encode(request, rgba).map(Some)
+        self.0.transcode(request)
     }
 }
 

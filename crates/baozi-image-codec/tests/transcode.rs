@@ -1,5 +1,9 @@
 #[path = "transcode/dds.rs"]
 mod dds;
+#[path = "transcode/decode.rs"]
+mod decode;
+#[path = "transcode/jpeg.rs"]
+mod jpeg;
 #[path = "transcode/webp.rs"]
 mod webp;
 
@@ -7,7 +11,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use baozi_core::{Image, ImageData, ImageId, MetadataValue, PixelFormat, Scene, Texture};
-use baozi_image_codec::{DecodeLimits, PngTranscoder};
+use baozi_image_codec::{DecodeLimits, TextureTranscoder};
 use baozi_postprocess::{
     CancellationToken, PassContext, Pipeline, PostProcessErrorKind, PostProcessPass,
 };
@@ -91,7 +95,7 @@ fn fixture_bmp() -> Vec<u8> {
     bytes
 }
 
-fn assert_invalid(data: ImageData, codec: PngTranscoder, expected: &str) {
+fn assert_invalid(data: ImageData, codec: TextureTranscoder, expected: &str) {
     let mut scene = scene([data]);
     let original = scene.images.clone();
     let error = codec
@@ -116,7 +120,7 @@ fn native_gltf_images_keep_bytes_and_skip_the_replacement_budget() {
     let originals = scene.images.clone();
     Pipeline::new()
         .with(
-            PngTranscoder::default()
+            TextureTranscoder::png()
                 .into_pass()
                 .with_max_output_bytes(0),
         )
@@ -150,7 +154,7 @@ fn jpeg_with_large_app2_metadata_passes_through_with_tight_limits() {
 
     let source = encoded(&jpeg, Some("image/jpeg"), None);
     let mut scene = scene([source.clone()]);
-    let codec = PngTranscoder::default().with_limits(DecodeLimits {
+    let codec = TextureTranscoder::png().with_limits(DecodeLimits {
         max_dimension: 2,
         max_pixel_bytes: 8,
         max_input_bytes: jpeg.len(),
@@ -204,7 +208,7 @@ fn jpeg_passthrough_rejects_corrupt_frame_and_scan_headers() {
         corrupt[offset] = value;
         assert_invalid(
             encoded(&corrupt, Some("image/jpeg"), None),
-            PngTranscoder::default(),
+            TextureTranscoder::png(),
             "JPEG",
         );
     }
@@ -221,7 +225,7 @@ fn png_and_jpeg_can_be_normalized_to_rgba8() {
     let mut scene = scene([encoded(&png, None, None), encoded(&jpeg, None, None)]);
     Pipeline::new()
         .with(
-            PngTranscoder::default()
+            TextureTranscoder::png()
                 .with_native_passthrough(false)
                 .into_pass(),
         )
@@ -255,7 +259,7 @@ fn webp_tga_and_bmp_are_converted_without_losing_alpha_or_image_identity() {
         .insert("origin".into(), MetadataValue::String("archive".into()));
     scene.textures.push(Texture::new(ImageId(1)));
     Pipeline::new()
-        .with(PngTranscoder::default().into_pass())
+        .with(TextureTranscoder::png().into_pass())
         .run(&mut scene)
         .unwrap();
     for image in &scene.images[..3] {
@@ -285,7 +289,7 @@ fn tga_rle_and_row_origin_are_respected() {
     tga[17] = 8; // Bottom-left origin with eight alpha bits.
     tga.extend_from_slice(&[1, 24, 12, 6, 128, 15, 25, 35, 70]);
     let mut scene = scene([encoded(&tga, Some("image/x-tga"), None)]);
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -323,7 +327,7 @@ fn raw_pixels_use_channel_order_and_little_endian_components() {
         bytes: Arc::from(*bytes),
     }));
     Pipeline::new()
-        .with(PngTranscoder::default().into_pass())
+        .with(TextureTranscoder::png().into_pass())
         .run(&mut scene)
         .unwrap();
     for (image, (_, _, expected)) in scene.images.iter().zip(samples) {
@@ -343,7 +347,7 @@ fn unknown_bytes_and_external_references_are_preserved() {
     let originals = scene.images.clone();
     Pipeline::new()
         .with(
-            PngTranscoder::default()
+            TextureTranscoder::png()
                 .with_native_passthrough(false)
                 .into_pass()
                 .with_max_output_bytes(0),
@@ -358,7 +362,7 @@ fn jpeg_magic_requires_the_next_marker_prefix() {
     let short = b"\xff\xd8";
     let mut scene = scene([encoded(short, None, None)]);
     let original = scene.images.clone();
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -367,7 +371,7 @@ fn jpeg_magic_requires_the_next_marker_prefix() {
         encoded(short, Some("image/jpeg"), None),
         encoded(short, None, Some("image.JPG?revision=1")),
     ] {
-        assert_invalid(data, PngTranscoder::default(), "JPEG");
+        assert_invalid(data, TextureTranscoder::png(), "JPEG");
     }
 }
 
@@ -382,7 +386,7 @@ fn bmp_magic_respects_media_type_and_minimum_header_length() {
         encoded(b"short", None, Some("DATA:image/bmp;base64,QUJD.bmp")),
     ]);
     let originals = scene.images.clone();
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -390,7 +394,7 @@ fn bmp_magic_respects_media_type_and_minimum_header_length() {
     for uri in ["texture.bmp", "texture.tga"] {
         assert_invalid(
             encoded(&bmp, Some("image/png"), Some(uri)),
-            PngTranscoder::default(),
+            TextureTranscoder::png(),
             "PNG",
         );
     }
@@ -430,7 +434,7 @@ fn jpeg_passthrough_rejects_dac_and_malformed_table_segments() {
     for bytes in [missing_dqt, with_dac, bad_dqt, bad_dht, bad_dri] {
         assert_invalid(
             encoded(&bytes, Some("image/jpeg"), None),
-            PngTranscoder::default(),
+            TextureTranscoder::png(),
             "JPEG",
         );
     }
@@ -448,7 +452,7 @@ fn bmp_magic_accepts_unspecified_media_types() {
         ]
         .map(|mime| encoded(&bmp, mime, None)),
     );
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -463,7 +467,7 @@ fn tga_footer_survives_up_to_three_zero_alignment_bytes() {
     tga.extend_from_slice(b"\0\0\0\0\0\0\0\0TRUEVISION-XFILE.\0\0\0\0\0");
     let mut scene = scene((0..=4).map(|trim| encoded(&tga[..tga.len() - trim], None, None)));
     let unrecognized = scene.images[0].clone();
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -483,20 +487,20 @@ fn recognized_malformed_headers_fail_and_leave_the_source_untouched() {
         (encoded(&[0; 5], Some("image/x-tga"), None), "TGA"),
         (encoded(b"DDS short", None, None), "DDS"),
     ] {
-        assert_invalid(data, PngTranscoder::default(), expected);
+        assert_invalid(data, TextureTranscoder::png(), expected);
     }
     let mut invalid_tga = TGA.to_vec();
     invalid_tga[2] = 0;
     assert_invalid(
         encoded(&invalid_tga, None, Some("invalid.tga")),
-        PngTranscoder::default(),
+        TextureTranscoder::png(),
         "TGA",
     );
 }
 
 #[test]
 fn checks_dimensions_and_pixel_memory_before_decoding() {
-    let codec = |limits| PngTranscoder::default().with_limits(limits);
+    let codec = |limits| TextureTranscoder::png().with_limits(limits);
     let tga = || encoded(TGA, Some("image/x-tga"), None);
     assert_invalid(
         tga(),
@@ -527,7 +531,7 @@ fn checks_dimensions_and_pixel_memory_before_decoding() {
     ];
     assert_invalid(
         encoded(&short_huge, Some("image/x-tga"), None),
-        PngTranscoder::default(),
+        TextureTranscoder::png(),
         "dimension",
     );
 
@@ -549,7 +553,7 @@ fn checks_png_and_jpeg_dimensions_even_when_passing_through() {
     for bytes in [png, jpeg] {
         assert_invalid(
             encoded(&bytes, None, None),
-            PngTranscoder::default().with_limits(DecodeLimits {
+            TextureTranscoder::png().with_limits(DecodeLimits {
                 max_dimension: 1,
                 ..DecodeLimits::default()
             }),
@@ -567,7 +571,7 @@ fn rejects_invalid_raw_length_and_non_normalized_floats() {
             format: PixelFormat::Bgra8,
             bytes: Arc::from([0; 3]),
         },
-        PngTranscoder::default(),
+        TextureTranscoder::png(),
         "pixel byte count",
     );
     for value in [f32::NAN, f32::INFINITY, -0.25, 1.5] {
@@ -578,7 +582,7 @@ fn rejects_invalid_raw_length_and_non_normalized_floats() {
                 format: PixelFormat::R32Float,
                 bytes: Arc::from(value.to_le_bytes()),
             },
-            PngTranscoder::default(),
+            TextureTranscoder::png(),
             "finite in [0, 1]",
         );
     }
@@ -595,7 +599,7 @@ fn webp_extended_canvas_cannot_hide_a_larger_frame() {
     extended[4..8].copy_from_slice(&riff_size.to_le_bytes());
     assert_invalid(
         encoded(&extended, None, None),
-        PngTranscoder::default(),
+        TextureTranscoder::png(),
         "canvas",
     );
 }
@@ -604,13 +608,13 @@ fn webp_extended_canvas_cannot_hide_a_larger_frame() {
 fn output_ceiling_covers_iend_and_the_aggregate_pass_budget() {
     let image = || encoded(TGA, Some("image/x-tga"), None);
     let mut converted = scene([image()]);
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut converted, &mut PassContext::default())
         .unwrap();
     let png_len = output_png(&converted.images[0]).len();
     let mut exact_fit = scene([image()]);
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .with_max_output_bytes(png_len)
         .run(&mut exact_fit, &mut PassContext::default())
@@ -620,7 +624,7 @@ fn output_ceiling_covers_iend_and_the_aggregate_pass_budget() {
     for (count, budget) in [(1, 0), (1, png_len - 1), (2, 2 * png_len - 1)] {
         let mut scene = scene((0..count).map(|_| image()));
         let original = scene.images.clone();
-        let error = PngTranscoder::default()
+        let error = TextureTranscoder::png()
             .into_pass()
             .with_max_output_bytes(budget)
             .run(&mut scene, &mut PassContext::default())
@@ -640,7 +644,7 @@ fn preserves_source_when_cancelled() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let mut context = PassContext::default().with_cancellation(cancel);
-    let error = PngTranscoder::default()
+    let error = TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut context)
         .unwrap_err();
@@ -659,7 +663,7 @@ fn png_passthrough_validates_idat_framing_and_checksum() {
     for bytes in [bad_length, bad_crc] {
         assert_invalid(
             encoded(&bytes, Some("image/png"), None),
-            PngTranscoder::default(),
+            TextureTranscoder::png(),
             "PNG",
         );
     }
@@ -681,7 +685,7 @@ fn decodes_interlaced_png_and_lossy_webp() {
     ];
     assert_invalid(
         encoded(VP8, None, None),
-        PngTranscoder::default().with_limits(DecodeLimits {
+        TextureTranscoder::png().with_limits(DecodeLimits {
             max_pixel_bytes: 389,
             ..DecodeLimits::default()
         }),
@@ -690,7 +694,7 @@ fn decodes_interlaced_png_and_lossy_webp() {
     let mut scene = scene([ADAM7, VP8].map(|bytes| encoded(bytes, None, None)));
     Pipeline::new()
         .with(
-            PngTranscoder::default()
+            TextureTranscoder::png()
                 .with_native_passthrough(false)
                 .into_pass(),
         )
@@ -715,7 +719,7 @@ fn tga_without_declared_alpha_does_not_treat_the_padding_byte_as_opacity() {
     let mut tga = TGA.to_vec();
     tga[17] = 0x20;
     let mut scene = scene([encoded(&tga, Some("image/x-tga"), None)]);
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
@@ -732,7 +736,7 @@ fn tga_bottom_origin_does_not_flip_past_the_index_plane() {
         0, 1, 1, 0, 0, 2, 0, 24, 0, 0, 0, 0, 2, 0, 2, 0, 8, 0, 0, 0, 255, 0, 255, 0, 0, 0, 1, 1,
     ];
     let mut scene = scene([encoded(&tga, Some("image/x-tga"), None)]);
-    PngTranscoder::default()
+    TextureTranscoder::png()
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
