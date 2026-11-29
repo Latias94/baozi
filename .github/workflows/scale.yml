@@ -46,8 +46,12 @@ jobs:
           if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scale.yml \
             --branch "$GITHUB_REF_NAME" --status success --limit 5 \
             --json databaseId,headSha,attempt \
-            --jq ".[] | select(.databaseId != $GITHUB_RUN_ID) | [.databaseId,headSha,attempt] | @tsv"); then
-            echo "No baseline available. The measurements will still run."
+            --jq ".[] | select(.databaseId != $GITHUB_RUN_ID) | [.databaseId,.headSha,.attempt] | @tsv"); then
+            echo "::warning::Scale baseline query failed. See gh stderr above. The measurements will still run."
+            exit 0
+          fi
+          if [[ -z "$runs" ]]; then
+            echo "No prior successful scale runs. The measurements will still run."
             exit 0
           fi
           index=0

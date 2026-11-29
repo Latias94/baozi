@@ -5,7 +5,7 @@ mod common;
 
 use baozi::scene::AuthoredTransform;
 use baozi::{ExportMode, ImportMode, Importer, Quat, Vec3};
-use baozi_render_wgpu::{CameraInput, RenderSettings};
+use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
 #[test]
 fn usd_time_samples_and_skinning_match_strict_glb_frames() {
@@ -108,12 +108,24 @@ fn pixar_crate_skin_and_inherited_materials_match_glb_frames() {
             scale: Vec3::ONE,
         };
     }
-    animated_roundtrip::verify_with_materials(
+    animated_roundtrip::verify_with_frame_check(
         binary.scene,
         &strict,
         None,
         &[],
         settings,
         ExportMode::Lenient,
+        verify_per_draw_coverage,
     );
+}
+
+fn verify_per_draw_coverage(label: &str, frame: &RenderedFrame) {
+    assert_eq!(frame.draws.len(), 4, "{label} draw count");
+    for (index, draw) in frame.draws.iter().enumerate() {
+        assert!(
+            draw.visible_pixels > 0,
+            "{label} draw {} covered no pixels",
+            index + 1
+        );
+    }
 }

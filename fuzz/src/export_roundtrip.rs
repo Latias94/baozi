@@ -7,6 +7,7 @@ use baozi::{
     ExportedAssets, Exporter, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport,
     Importer, MemoryAssetIo, Scene,
     export::formats::{GltfBuffer, GltfCompression, PlyEncoding, StlEncoding},
+    scene::TopologyKind,
 };
 
 use crate::support::{
@@ -35,6 +36,9 @@ fn roundtrip(data: &[u8]) -> Option<(ExportReport, ImportReport)> {
     let input = Input::decode(data)?;
     let report = input.read_source().ok()?;
     assert_scene_reads(&report.scene);
+    if !within_export_budget(&report.scene, input.writer) {
+        return None;
+    }
 
     let (assets, export) = match input.write(&report.scene) {
         Ok(output) => output,
@@ -100,6 +104,67 @@ fn roundtrip(data: &[u8]) -> Option<(ExportReport, ImportReport)> {
     assert_eq!(readback.loaded_assets.first(), Some(&path));
     assert_scene_reads(&readback.scene);
     Some((export, readback))
+}
+
+#[derive(Clone, Copy, Default)]
+struct ExportWork {
+    primitives: usize,
+    vertices: usize,
+    corners: usize,
+    triangles: usize,
+}
+
+impl ExportWork {
+    fn add(&mut self, rhs: Self) {
+        self.primitives = self.primitives.saturating_add(rhs.primitives);
+        self.vertices = self.vertices.saturating_add(rhs.vertices);
+        self.corners = self.corners.saturating_add(rhs.corners);
+        self.triangles = self.triangles.saturating_add(rhs.triangles);
+    }
+
+    fn admit(&mut self, additional: Self) -> bool {
+        const MAX_TRIANGLES: usize = 8_192;
+        self.add(additional);
+        self.primitives <= MAX_TRIANGLES
+            && self.vertices <= 16_384
+            && self.corners <= 3 * MAX_TRIANGLES
+            && self.triangles <= MAX_TRIANGLES
+    }
+}
+
+fn within_export_budget(scene: &Scene, writer: Writer) -> bool {
+    let mut per_mesh = scene.meshes.iter().map(|mesh| {
+        let mut work = ExportWork::default();
+        for primitive in &mesh.primitives {
+            let corners = primitive.corner_count();
+            let triangles = match primitive.topology {
+                TopologyKind::Triangles
+                | TopologyKind::TriangleStrip
+                | TopologyKind::TriangleFan => primitive.face_count(),
+                TopologyKind::Polygons => {
+                    corners.saturating_sub(primitive.face_count().saturating_mul(2))
+                }
+                _ => 0,
+            };
+            work.add(ExportWork {
+                primitives: 1,
+                vertices: primitive.positions.len(),
+                corners,
+                triangles,
+            });
+        }
+        work
+    });
+    let mut total = ExportWork::default();
+    if matches!(writer, Writer::Stl(_) | Writer::Obj | Writer::Ply(_)) {
+        let work: Vec<_> = per_mesh.collect();
+        let worlds = scene.compute_world_transforms();
+        scene
+            .placements_with_unplaced(&worlds)
+            .all(|placement| total.admit(work[placement.mesh.index()]))
+    } else {
+        per_mesh.all(|work| total.admit(work))
+    }
 }
 
 fn readback_assets(assets: ExportedAssets) -> Option<(AssetPath, MemoryAssetIo)> {
@@ -264,6 +329,50 @@ impl Writer {
             Self::ThreeMf => "roundtrip.3mf",
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn instanced_triangle_strip_is_bounded_before_flattening() {
+    fn input(placements: usize) -> Vec<u8> {
+        let document = format!(
+            r#"{{
+                "asset":{{"version":"2.0"}},
+                "extensionsUsed":["EXT_mesh_gpu_instancing"],
+                "accessors":[
+                    {{"componentType":5126,"count":130,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}},
+                    {{"componentType":5126,"count":{placements},"type":"VEC3"}}
+                ],
+                "meshes":[{{"primitives":[{{"mode":5,"attributes":{{"POSITION":0}}}}]}}],
+                "nodes":[{{"mesh":0,"extensions":{{"EXT_mesh_gpu_instancing":{{"attributes":{{"TRANSLATION":1}}}}}}}}],
+                "scenes":[{{"nodes":[0]}}],"scene":0
+            }}"#
+        );
+        let mut framed = b"\xffBZ\x00\x04".to_vec();
+        framed.extend_from_slice(document.as_bytes());
+        framed
+    }
+
+    let permitted = input(64);
+    let case = Input::decode(&permitted).unwrap();
+    let scene = case.read_source().unwrap().scene;
+    assert_eq!(scene.meshes[0].primitives[0].face_count(), 128);
+    assert!(within_export_budget(&scene, case.writer));
+
+    let amplified = input(65);
+    let case = Input::decode(&amplified).unwrap();
+    let scene = case.read_source().unwrap().scene;
+    assert_eq!(
+        scene.mesh_instances[0]
+            .instance_transforms
+            .as_ref()
+            .unwrap()
+            .len(),
+        65
+    );
+    assert!(!within_export_budget(&scene, case.writer));
+    assert!(within_export_budget(&scene, Writer::Glb));
+    assert!(roundtrip(&amplified).is_none());
 }
 
 #[cfg(test)]

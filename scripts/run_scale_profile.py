@@ -374,16 +374,36 @@ def comparison_metrics(name: str, stdout: str, triangles: int, packed: Path) -> 
         if not faces or int(faces[1]) != triangles or not seconds:
             raise RuntimeError("Assimp did not report the expected faces and import time")
         return {"import_seconds": float(seconds[1])}
-    tiles = triangles // TRIANGLES_PER_TILE
     if name == "ufbx_oracle":
-        expected = [
-            tiles, triangles, 1, 0, 0, 0,
+        data = json.loads(stdout)
+        if not isinstance(data, dict):
+            raise RuntimeError("ufbx oracle output must be a JSON object")
+        tiles = triangles // TRIANGLES_PER_TILE
+        for field, expected, number_types in (
+            ("draws", tiles, (int,)),
+            ("faces", triangles, (int,)),
+            ("unit_meters", 1, (int, float)),
+        ):
+            actual = data.get(field)
+            if type(actual) not in number_types or actual != expected:
+                raise RuntimeError(f"ufbx oracle expected {field}={expected}, got {actual!r}")
+        expected_bounds = (
+            0, 0, 0,
             min(tiles, TILE_COLUMNS) * ROW - 1,
             ((tiles - 1) // TILE_COLUMNS + 1) * ROW - 1,
             HEIGHT,
-        ]
-        if list(map(float, stdout.split())) != expected:
-            raise RuntimeError("ufbx oracle did not report the expected draws, faces and bounds")
+        )
+        bounds = data.get("rest")
+        tolerance = 1e-5
+        if (
+            not isinstance(bounds, list)
+            or len(bounds) != len(expected_bounds)
+            or not all(
+                type(actual) in (int, float) and bound - tolerance <= actual <= bound + tolerance
+                for actual, bound in zip(bounds, expected_bounds)
+            )
+        ):
+            raise RuntimeError("ufbx oracle did not report the expected rest bounds")
         return {}
     with packed.open("rb") as stream:
         header = stream.read(20)

@@ -41,7 +41,7 @@ fn vrm_avatar_and_animated_morph_match_glb_readback() {
             },
         )],
     ));
-    animated_roundtrip::verify_with_materials(
+    let roundtrip = animated_roundtrip::verify_with_materials(
         scene,
         &importer,
         Some(0),
@@ -53,4 +53,5 @@ fn vrm_avatar_and_animated_morph_match_glb_readback() {
         },
         ExportMode::Strict,
     );
+    assert!(roundtrip.metadata.contains_key("vrm"));
 }

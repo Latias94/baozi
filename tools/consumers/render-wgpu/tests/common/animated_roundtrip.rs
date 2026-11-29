@@ -1,6 +1,6 @@
 use baozi::{ExportMode, Exporter, Importer, Scene};
 use baozi_asset_consumer::prepare_for_render;
-use baozi_render_wgpu::RenderSettings;
+use baozi_render_wgpu::{RenderSettings, RenderedFrame};
 
 use crate::common;
 
@@ -24,13 +24,25 @@ pub fn verify_readback(
 }
 
 pub fn verify_with_materials(
+    scene: Scene,
+    importer: &Importer,
+    clip: Option<usize>,
+    times: &[f64],
+    settings: RenderSettings,
+    mode: ExportMode,
+) -> Scene {
+    verify_with_frame_check(scene, importer, clip, times, settings, mode, |_, _| {})
+}
+
+pub fn verify_with_frame_check(
     mut scene: Scene,
     importer: &Importer,
     clip: Option<usize>,
     times: &[f64],
     settings: RenderSettings,
     mode: ExportMode,
-) {
+    verify_frame: impl Fn(&str, &RenderedFrame),
+) -> Scene {
     let (glb, _) = Exporter::default()
         .with_mode(mode)
         .export_to_bytes("roundtrip.glb", &scene)
@@ -51,6 +63,8 @@ pub fn verify_with_materials(
         let actual = renderer
             .render(&roundtrip, active_clip, time, settings)
             .unwrap();
+        verify_frame("source", &reference);
+        verify_frame("GLB", &actual);
         if let Some(previous) = previous.take()
             && active_clip.is_some()
         {
@@ -104,4 +118,5 @@ pub fn verify_with_materials(
             previous = Some(reference.draw_ids);
         }
     }
+    roundtrip
 }
