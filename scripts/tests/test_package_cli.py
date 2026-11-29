@@ -1,3 +1,5 @@
+import gzip
+from io import BytesIO
 from pathlib import Path
 import os
 import shutil
@@ -155,6 +157,33 @@ class NativeArchiveTests(unittest.TestCase):
                     package_cli.verify(folder, self.version)
                 self.assertFalse((folder / "SHA256SUMS").exists())
                 self.assertEqual(len(list(folder.glob("*.sha256"))), len(package_cli.TARGETS))
+
+    def test_verification_rejects_non_executable_unix_binary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            binary = folder / "input"
+            binary.write_bytes(b"baozi")
+            self.build_archives(folder, binary)
+            target = package_cli.TARGETS[0]
+            name = package_cli.archive_name(self.version, target)
+            path = folder / name
+            with tarfile.open(path, "r:gz") as packed:
+                members = [(m, packed.extractfile(m).read() if m.isfile() else None)
+                           for m in packed.getmembers()]
+            with (
+                path.open("wb") as stream,
+                gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed,
+                tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as packed,
+            ):
+                for member, data in members:
+                    if member.name.endswith("/baozi"):
+                        member.mode = 0o644
+                    packed.addfile(member, BytesIO(data) if data is not None else None)
+            (folder / f"{name}.sha256").write_bytes(
+                f"{package_cli.digest(path)}  {name}\n".encode("ascii")
+            )
+            with self.assertRaisesRegex(SystemExit, "not marked executable"):
+                package_cli.verify(folder, self.version)
 
 
 class LicenseNoticeTests(unittest.TestCase):

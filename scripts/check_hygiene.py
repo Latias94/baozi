@@ -31,12 +31,12 @@ RUST_TRIVIA = re.compile(
 BLOCK_COMMENT = re.compile(r"/\*|\*/")
 ATTRIBUTE = re.compile(r"#\s*(?P<inner>!?)\s*\[")
 SPACE = re.compile(r"\s*")
-LINT = re.compile(r"\s*(forbid|deny)\s*\(([^()]*)\)\s*")
+LINT = re.compile(r"\s*(forbid|deny|allow)\s*\(([^()]*)\)\s*")
 DOC = re.compile(r"\bdoc\s*\(")
 TEST_CFG = re.compile(r"(?m)^[ \t]*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 MODULE = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])")
 LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
-LICENSE_FILE = re.compile(r"(?i)(?:^|[._-])(?:licen[cs]e|copying)(?:$|[._-])")
+LICENSE_FILE = re.compile(r"(?i)(?:^|[._-])(?:licen[cs]e|copying|unlicense|notice)(?:$|[._-])")
 MAX_MODULE_LINES = 750
 LARGE_MODULES = {
     "tools/consumers/assets/src/comparison.rs": (810, "private cross-importer comparison protocol"),
@@ -58,9 +58,18 @@ def pin_errors(path: str, tables: dict):
 
 
 def rust_code(text: str) -> str:
-    """Blank Rust comments and literals while preserving offsets and newlines."""
+    """Blank Rust shebang, comments, and literals while preserving offsets and newlines."""
     parts = []
     position = 0
+    if text.startswith("\ufeff"):
+        parts.append(" ")
+        position = 1
+    if text.startswith("#!", position) and not ATTRIBUTE.match(text, position):
+        line_end = text.find("\n", position)
+        if line_end == -1:
+            line_end = len(text)
+        parts.append(" " * (line_end - position))
+        position = line_end
     while match := RUST_TRIVIA.search(text, position):
         start, end = match.span()
         if match[0] == "/*":
@@ -92,9 +101,6 @@ def group_end(code: str, start: int, opening: str, closing: str) -> int:
 
 
 def crate_lints(code: str) -> set[tuple[str, str]]:
-    code = code.lstrip("\ufeff")
-    if code.startswith("#!") and not ATTRIBUTE.match(code):
-        code = code.partition("\n")[2]
     lints = set()
     position = 0
     for attr in ATTRIBUTE.finditer(code):
@@ -140,7 +146,10 @@ def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: boo
         lints = crate_lints(code)
         if ("forbid", "unsafe_code") not in lints:
             yield f"{path}: missing #![forbid(unsafe_code)]"
-        if require_docs and ("deny", "missing_docs") not in lints:
+        if require_docs and (
+            (("deny", "missing_docs") not in lints and ("forbid", "missing_docs") not in lints)
+            or ("allow", "missing_docs") in lints
+        ):
             yield f"{path}: missing #![deny(missing_docs)]"
     if has_hidden_docs(code):
         yield f"{path}: hidden public APIs are not allowed"
@@ -168,9 +177,11 @@ def license_errors(directory: Path, root: Path):
     grant = "Permission is hereby granted"
     mit_grant = mit[mit.index(grant):]
     for path in sorted(directory.rglob("*")):
+        if not path.is_file() or path.suffix.lower() == ".rs":
+            continue
         in_licenses = any(part.lower() in ("licenses", "licences")
                           for part in path.relative_to(directory).parts[:-1])
-        if not (LICENSE_FILE.search(path.name) or in_licenses) or not path.is_file():
+        if not (LICENSE_FILE.search(path.name) or in_licenses):
             continue
         try:
             text = path.read_text(encoding="utf-8")
@@ -232,7 +243,6 @@ def check_checksums(directory: str, subtrees: tuple[str, ...]) -> list[str]:
         (ROOT / path).relative_to(root).as_posix()
         for path in tracked.decode("utf-8").split("\0")
         if path and Path(path).name != "SHA256SUMS"
-        and path != "crates/baozi-format-usd/src/usdc/fixtures/.gitattributes"
     }
     hashes = {}
     errors = []

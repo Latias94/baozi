@@ -3,18 +3,48 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
 import tomllib
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = ROOT / "docs/release/registry-state.toml"
 PLACEHOLDER_ARCHIVE = "https://static.crates.io/crates/baozi/baozi-0.0.1.crate"
+PINNED_PLACEHOLDER_SHA256 = "e74b14d1e2410f8a062bb423f7bbc8bc9fdaa9cf4ac64b10efccc562d62bbd28"
+TOP_LEVEL_FIELDS = {
+    "schema_version",
+    "status",
+    "registry",
+    "version",
+    "tag",
+    "source_commit",
+    "placeholder",
+    "packages",
+}
+PACKAGE_FIELDS = {
+    "name",
+    "expected_presence",
+    "expected_owners",
+    "credential_route",
+    "max_token_ttl_hours",
+    "trusted_publishers",
+}
+PLACEHOLDER_FIELDS = {
+    "name",
+    "version",
+    "canonical",
+    "archive_sha256",
+    "observed_yanked",
+    "observed_on",
+    "yank",
+}
+YANK_FIELDS = {"credential_route", "crate", "max_token_ttl_hours"}
 PUBLISHER_FIELDS = {"repository_owner", "repository", "workflow", "environment"}
 
 
@@ -49,6 +79,7 @@ def check_ttl(entry: dict, location: str) -> None:
 
 def check_package(entry: dict, release: bool) -> None:
     name = entry["name"]
+    require(set(entry) == PACKAGE_FIELDS, f"{name}: unexpected or missing package manifest keys")
     check_ttl(entry, name)
     presence = entry.get("expected_presence")
     require(presence in ("absent", "present", "placeholder")
@@ -75,6 +106,8 @@ def check_package(entry: dict, release: bool) -> None:
     publishers = entry.get("trusted_publishers")
     require(isinstance(publishers, list) and (route != "trusted-publishing" or publishers),
             f"{name}: trusted_publishers must be a list and nonempty for Trusted Publishing")
+    require(presence != "absent" or not publishers,
+            f"{name}: absent packages cannot configure trusted_publishers")
     publisher_keys = set()
     for publisher in publishers:
         require(isinstance(publisher, dict) and set(publisher) == PUBLISHER_FIELDS
@@ -94,6 +127,7 @@ def validate_manifest(
     head: str = "",
     tag_commit: str = "",
 ) -> str:
+    require(set(state) == TOP_LEVEL_FIELDS, "unexpected or missing top-level registry manifest keys")
     schema = state.get("schema_version")
     require(type(schema) is int and schema == 1, "schema_version must be 1")
     require(state.get("registry") == "crates-io", "registry must be crates-io")
@@ -101,9 +135,11 @@ def validate_manifest(
     require(state.get("tag") == f"v{version}", f"manifest tag must be v{version}")
     status = state.get("status")
     require(status in ("draft", "ready"), "status must be draft or ready")
+    source_commit = state.get("source_commit")
+    require(isinstance(source_commit, str), "source_commit must be a string")
     if release:
         require(status == "ready", "release requires a reviewed manifest with status = ready")
-        require(re.fullmatch(r"[0-9a-f]{40}", head) is not None and state.get("source_commit") == head,
+        require(re.fullmatch(r"[0-9a-f]{40}", head) is not None and source_commit == head,
                 "source_commit must match the full HEAD SHA")
         require(tag_commit == head, f"tag v{version} must identify the same release commit as HEAD")
 
@@ -130,29 +166,42 @@ def validate_manifest(
 
     placeholder = state.get("placeholder")
     require(isinstance(placeholder, dict)
+            and set(placeholder) == PLACEHOLDER_FIELDS
             and placeholder.get("name") == "baozi"
             and placeholder.get("version") == "0.0.1"
-            and placeholder.get("canonical") is False,
-            "placeholder must identify the noncanonical baozi 0.0.1")
+            and placeholder.get("canonical") is False
+            and type(placeholder.get("observed_yanked")) is bool
+            and type(placeholder.get("observed_on")) is datetime.date,
+            "placeholder must identify the noncanonical baozi 0.0.1 with valid fields")
     digest = placeholder.get("archive_sha256")
-    require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None,
-            "placeholder archive_sha256 must be a lowercase SHA-256 digest")
+    require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+            and digest == PINNED_PLACEHOLDER_SHA256,
+            "placeholder archive_sha256 must match the pinned baozi 0.0.1 SHA-256 digest")
     yank = placeholder.get("yank")
-    require(isinstance(yank, dict) and yank.get("credential_route") == "yank"
+    require(isinstance(yank, dict) and set(yank) == YANK_FIELDS
+            and yank.get("credential_route") == "yank"
             and yank.get("crate") == "baozi", "placeholder.yank must use the exact-crate baozi yank route")
     check_ttl(yank, "placeholder.yank")
     return digest
 
 
 def verify_archive(expected: str, path: Path | None = None) -> None:
-    source = path.open("rb") if path is not None else urlopen(PLACEHOLDER_ARCHIVE, timeout=20)
+    if path is not None:
+        source = path.open("rb")
+    else:
+        request = Request(PLACEHOLDER_ARCHIVE, headers={"User-Agent": "Baozi registry qualification"})
+        source = urlopen(request, timeout=20)
     with source as stream:
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     require(actual == expected, f"baozi 0.0.1 placeholder archive SHA-256 mismatch: {actual}")
 
 
 def check(
-    path: Path = DEFAULT_MANIFEST, *, release: bool = False, placeholder_archive: Path | None = None,
+    path: Path = DEFAULT_MANIFEST,
+    *,
+    release: bool = False,
+    verify_remote: bool = False,
+    placeholder_archive: Path | None = None,
 ) -> None:
     with path.open("rb") as stream:
         state = tomllib.load(stream)
@@ -168,19 +217,27 @@ def check(
     digest = validate_manifest(
         state, version, release_packages(ROOT, version), release=release, head=head, tag_commit=tag_commit,
     )
-    verify_archive(digest, placeholder_archive)
+    if release or verify_remote or placeholder_archive is not None:
+        verify_archive(digest, placeholder_archive)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--draft", action="store_true", help="validate the unapproved workspace draft")
+    mode.add_argument("--draft", action="store_true", help="validate the unapproved workspace draft offline")
     mode.add_argument("--release", action="store_true", help="require the approved manifest and frozen tag")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--placeholder-archive", type=Path, help="verify a locally downloaded placeholder")
+    parser.add_argument("--verify-remote", action="store_true",
+                        help="download and verify the immutable baozi 0.0.1 placeholder even in draft mode")
     args = parser.parse_args()
     try:
-        check(args.manifest, release=args.release, placeholder_archive=args.placeholder_archive)
+        check(
+            args.manifest,
+            release=args.release,
+            verify_remote=args.verify_remote,
+            placeholder_archive=args.placeholder_archive,
+        )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise SystemExit(f"registry state: {error}") from error
     print(f"Verified registry state ({'release' if args.release else 'draft'})")

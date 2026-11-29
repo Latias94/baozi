@@ -33,6 +33,8 @@ class RustSourceTests(unittest.TestCase):
             '#[cfg_attr(feature = "sample", doc(hidden))]',
             '#[doc(alias("example"), hidden)]',
             "#[inline] #[doc(hidden,)]",
+            "#!/usr/bin/env /*\n#[doc(hidden)]\npub fn secret() {}",
+            '#!/usr/bin/env "\n#[doc(hidden)]\npub fn secret() {}\nconst X: &str = "ok";',
         ):
             with self.subTest(source=source):
                 self.assertTrue(any("hidden public APIs" in error for error in self.errors(source)))
@@ -48,6 +50,17 @@ class RustSourceTests(unittest.TestCase):
         self.assertEqual(self.errors(
             source + "\n#![deny(missing_docs, unused)]", root=True, docs=True
         ), [])
+        self.assertEqual(self.errors(
+            "#!/usr/bin/env /*\n#![forbid(unsafe_code)]\n#![forbid(missing_docs)]",
+            root=True, docs=True,
+        ), [])
+        self.assertTrue(any(
+            "missing #![deny(missing_docs)]" in error
+            for error in self.errors(
+                "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n#![allow(missing_docs)]",
+                root=True, docs=True,
+            )
+        ))
 
     def test_only_trailing_test_modules_are_excluded_from_the_line_budget(self):
         code = "fn production() {}\n" * hygiene.MAX_MODULE_LINES
@@ -91,9 +104,14 @@ class PackageLicenseTests(unittest.TestCase):
             (fixtures / "OpenUSD-LICENSE.txt").write_text(
                 "Tomorrow Open Source Technology License 1.0\n\n" + mit, encoding="utf-8"
             )
+            (fixtures / "OpenUSD-NOTICE.txt").write_text("Third-party notice\n", encoding="utf-8")
+            src = root / "crates/example/src"
+            src.mkdir(parents=True)
+            (src / "license.rs").write_text("pub const NAME: &str = \"MIT\";\n", encoding="utf-8")
             errors = list(hygiene.license_errors(fixtures.parent.parent, root))
-            self.assertEqual(len(errors), 1)
-            self.assertIn("OpenUSD-LICENSE.txt", errors[0])
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("OpenUSD-LICENSE.txt" in error for error in errors))
+            self.assertTrue(any("OpenUSD-NOTICE.txt" in error for error in errors))
 
     def test_hygiene_forwards_a_local_placeholder_archive(self):
         archive = Path("local-baozi-0.0.1.crate")

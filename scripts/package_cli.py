@@ -119,11 +119,14 @@ def check_members(path: Path, version: str, target: str) -> None:
             if damaged:
                 raise ValueError(f"cannot read {damaged!r}")
     else:
+        binary_member = f"{wrapper}/{executable_name(target)}"
         with gzip.open(path, "rb") as stream, tarfile.open(fileobj=stream, mode="r|") as packed:
             for member in packed:
                 if member.isdir():
                     names.append(member.name + "/")
                 elif member.isfile() and member.size > 0:
+                    if member.name == binary_member and (member.mode & 0o111) == 0:
+                        raise ValueError(f"packaged executable is not marked executable: {member.name!r}")
                     names.append(member.name)
                 else:
                     raise ValueError(f"invalid file or directory: {member.name!r}")

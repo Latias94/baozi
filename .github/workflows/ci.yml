@@ -74,8 +74,10 @@ jobs:
       - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
       - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval,eval-derive,image-codec --target wasm32-unknown-unknown
       - name: Package the lockstep crates
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/baozi-package-target
         run: |
-          rm -f target/package/*.crate
+          rm -rf "$CARGO_TARGET_DIR"
           cargo package --locked --all-features \
             -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-import \
             -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf \
@@ -85,7 +87,7 @@ jobs:
         with:
           toolchain: 1.88.0
           targets: wasm32-unknown-unknown
-      - run: python3 scripts/check_packaged_consumer.py target/package
+      - run: python3 scripts/check_packaged_consumer.py "${{ runner.temp }}/baozi-package-target/package"
       - run: cargo +1.88.0 check --locked --workspace --all-targets --all-features
       - run: cargo +1.88.0 check --locked -p baozi-eval --no-default-features --target wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked -p baozi-import --no-default-features --features xml --target wasm32-unknown-unknown

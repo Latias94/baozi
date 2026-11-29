@@ -29,15 +29,40 @@ class RegistryStateTests(unittest.TestCase):
     def test_draft_and_pinned_archive(self):
         digest = self.validate()
         self.assertEqual(digest, self.draft["placeholder"]["archive_sha256"])
+        with patch.object(registry, "urlopen", side_effect=AssertionError("draft must stay offline")):
+            registry.check(release=False)
         content = b"placeholder archive"
         expected = "0739cb8699664d552e580b3868a40d491f65ac6e24f34b9331c0102dbbc22972"
-        with patch.object(registry, "urlopen", return_value=BytesIO(content)):
+        with patch.object(registry, "urlopen", return_value=BytesIO(content)) as fetch:
             registry.verify_archive(expected)
+        self.assertEqual(fetch.call_args.args[0].headers["User-agent"], "Baozi registry qualification")
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory, "baozi-0.0.1.crate")
             archive.write_bytes(content + b" changed")
             with self.assertRaisesRegex(ValueError, "placeholder archive SHA-256"):
                 registry.verify_archive(expected, archive)
+
+    def test_unknown_keys_and_absent_trusted_publishers_fail_closed(self):
+        self.state["extra"] = 1
+        with self.assertRaisesRegex(ValueError, "top-level"):
+            self.validate()
+        self.state = deepcopy(self.draft)
+        self.state["packages"][0]["extra"] = True
+        with self.assertRaisesRegex(ValueError, "package manifest keys"):
+            self.validate()
+        self.state = deepcopy(self.draft)
+        self.state["placeholder"]["extra"] = True
+        with self.assertRaisesRegex(ValueError, "placeholder"):
+            self.validate()
+        self.state = deepcopy(self.draft)
+        self.state["packages"][0]["trusted_publishers"] = [{
+            "repository_owner": "Latias94",
+            "repository": "baozi",
+            "workflow": "publish.yml",
+            "environment": "release",
+        }]
+        with self.assertRaisesRegex(ValueError, "absent packages cannot configure trusted_publishers"):
+            self.validate()
 
     def test_requires_full_unique_topologically_ordered_set(self):
         packages = self.state["packages"]
