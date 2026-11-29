@@ -26,6 +26,8 @@ const READBACK_LIMITS: ImportLimits = ImportLimits {
     max_depth: PARSER_LIMITS.max_depth + 4,
     max_files: 64,
     max_asset_observation_bytes: 128 * 1024,
+    max_custom_properties: PARSER_LIMITS.max_custom_properties,
+    max_custom_property_bytes: PARSER_LIMITS.max_custom_property_bytes,
     max_diagnostics: PARSER_LIMITS.max_diagnostics,
 };
 

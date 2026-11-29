@@ -36,6 +36,37 @@ pub enum ImageLoadPolicy {
     Skip,
 }
 
+/// Selects authored custom properties to retain in scenes from FBX, OpenUSD, and COLLADA.
+///
+/// Pass this to [`ImportOptions::with_option`]. The import's [`ImportLimits`] cap the
+/// total captured properties and their storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CustomPropertiesOptions {
+    /// Skip custom property capture.
+    #[default]
+    Disabled,
+    /// Capture all supported custom properties.
+    CaptureAll,
+    /// Capture source property names that start with any of these case-sensitive prefixes.
+    PrefixAllowlist(Vec<String>),
+}
+
+impl ImportOption for CustomPropertiesOptions {}
+
+impl CustomPropertiesOptions {
+    /// Returns whether the source name matches the capture policy.
+    pub fn captures(&self, name: &str) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::CaptureAll => true,
+            Self::PrefixAllowlist(prefixes) => {
+                prefixes.iter().any(|prefix| name.starts_with(prefix))
+            }
+        }
+    }
+}
+
 /// Policy, resource limits, and typed settings for an import operation.
 ///
 /// Clones share the cancellation token, progress callback, and existing typed

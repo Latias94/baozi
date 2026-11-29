@@ -22,6 +22,8 @@ pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits {
     max_nodes: 128,
     max_depth: 32,
     max_image_bytes: MAX_INPUT_BYTES as u64,
+    max_custom_properties: 128,
+    max_custom_property_bytes: 8 * 1024,
     max_diagnostics: 16,
 };
 

@@ -28,6 +28,8 @@ const EDIT_LIMITS: ImportLimits = ImportLimits {
     max_nodes: 64,
     max_depth: 4,
     max_image_bytes: MAX_ASSET_BYTES as u64,
+    max_custom_properties: 0,
+    max_custom_property_bytes: 0,
     max_diagnostics: 16,
 };
 const STANDARD_SPACE: SceneSpace = SceneSpace {

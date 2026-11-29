@@ -26,10 +26,10 @@ pub use baozi_import as import;
 pub use baozi_import::ZipAssetIo;
 pub use baozi_import::io;
 pub use baozi_import::{
-    AssetDependency, AssetIo, AssetObservation, AssetPath, DependencyKind, Diagnostic,
-    ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportOption,
-    ImportOptions, IoError, MemoryAssetIo, ObservedAsset, PathError, ProgressEvent, SceneSummary,
-    Severity, SourceLocation,
+    AssetDependency, AssetIo, AssetObservation, AssetPath, CustomPropertiesOptions, DependencyKind,
+    Diagnostic, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    ImportOption, ImportOptions, IoError, MemoryAssetIo, ObservedAsset, PathError, ProgressEvent,
+    SceneSummary, Severity, SourceLocation,
 };
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use baozi_import::{ExternalRefPolicy, FsAssetIo};

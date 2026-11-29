@@ -51,6 +51,8 @@ fuzz_target!(|data: &[u8]| {
             max_nodes: 0,
             max_depth: 0,
             max_image_bytes: 0,
+            max_custom_properties: 0,
+            max_custom_property_bytes: 0,
             max_diagnostics: 0,
         });
         for index in order {

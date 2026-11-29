@@ -4,6 +4,8 @@ use std::cell::Cell;
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use baozi_core::MetadataValue;
+
 use crate::limits::try_reserve_exact;
 use crate::{ImportError, ImportLimits, IoError};
 
@@ -112,7 +114,7 @@ impl Drop for ByteReservation {
     }
 }
 
-/// Per-decoder geometry and image quotas backed by an import's shared byte budget.
+/// Per-decoder geometry, image, and custom property quotas backed by a shared byte budget.
 #[derive(Debug)]
 pub struct DecodeBudget {
     limits: ImportLimits,
@@ -121,10 +123,11 @@ pub struct DecodeBudget {
     vertices: Cell<usize>,
     indices: Cell<usize>,
     image_bytes: Cell<u64>,
+    custom_properties: Cell<(usize, u64)>,
 }
 
 impl DecodeBudget {
-    /// Starts with zero vertices, indices, and image bytes on the supplied ledger.
+    /// Starts with empty decoder quotas on the supplied ledger.
     pub fn new(limits: ImportLimits, bytes: SharedByteBudget) -> Self {
         Self {
             limits,
@@ -133,6 +136,7 @@ impl DecodeBudget {
             vertices: Cell::new(0),
             indices: Cell::new(0),
             image_bytes: Cell::new(0),
+            custom_properties: Cell::new((0, 0)),
         }
     }
 
@@ -189,6 +193,44 @@ impl DecodeBudget {
             .ok_or_else(|| ImportError::invalid_data("image byte count overflow"))?;
         self.limits.check_image_bytes(total)?;
         Ok(total)
+    }
+
+    /// Charges one captured property before allocating its owned key or value.
+    ///
+    /// The supplied sizes include the key bytes and any owned value payload.
+    /// The charge also accounts for one metadata map entry and shares the total import budget.
+    pub fn charge_custom_property(
+        &self,
+        key_bytes: usize,
+        payload_bytes: usize,
+    ) -> Result<(), ImportError> {
+        let (count, bytes) = self.custom_properties.get();
+        let count = count
+            .checked_add(1)
+            .ok_or_else(|| ImportError::invalid_data("custom property count overflow"))?;
+        ImportLimits::check_count(
+            "custom properties",
+            count,
+            self.limits.max_custom_properties,
+        )?;
+        let length = array_bytes(&[
+            (1, size_of::<(String, MetadataValue)>()),
+            (key_bytes, 1),
+            (payload_bytes, 1),
+        ])?;
+        let bytes = bytes
+            .checked_add(length)
+            .ok_or_else(|| ImportError::invalid_data("custom property byte count overflow"))?;
+        ImportLimits::check_bytes(
+            "custom property bytes",
+            bytes,
+            self.limits.max_custom_property_bytes,
+        )?;
+        self.bytes
+            .reserve("custom property bytes", length)?
+            .commit();
+        self.custom_properties.set((count, bytes));
+        Ok(())
     }
 
     /// Charges arrays specified by `(element count, element size in bytes)` pairs.

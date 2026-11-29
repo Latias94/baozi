@@ -31,6 +31,10 @@ pub struct ImportLimits {
     pub max_depth: usize,
     /// Maximum cumulative size of distinct image payloads in bytes.
     pub max_image_bytes: u64,
+    /// Maximum number of selected DCC properties captured across the import.
+    pub max_custom_properties: usize,
+    /// Maximum storage charged for captured DCC property keys, values, and entry slots.
+    pub max_custom_property_bytes: u64,
     /// Maximum diagnostics retained in the report.
     pub max_diagnostics: usize,
 }
@@ -48,6 +52,8 @@ impl Default for ImportLimits {
             max_nodes: 65_536,
             max_depth: 256,
             max_image_bytes: 512 * 1024 * 1024,
+            max_custom_properties: 16_384,
+            max_custom_property_bytes: 4 * 1024 * 1024,
             max_diagnostics: 1024,
         }
     }
