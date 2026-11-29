@@ -25,5 +25,6 @@ thiserror.workspace = true
 bitflags.workspace = true
 earcut.workspace = true
 mikktspace.workspace = true
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
 rayon = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }

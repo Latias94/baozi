@@ -14,6 +14,8 @@ Use `load_bytes` for self-contained inputs or implement `import::AssetIo` to sup
 assets and sidecars. The `scene` module contains typed scene entities and the `postprocess` module
 contains configurable geometry passes. Disable default features for a parser-free host, or
 select only the needed format features. For WebAssembly, use memory or application-supplied IO.
+The optional `draco` feature handles Draco 2.2 triangle meshes in glTF and GLB. A decoder
+provided with `formats::gltf::GltfOptions::with_draco_decoder` takes precedence.
 
 When the source name does not identify its format, set `Importer::with_format_id` for all
 operations or use `ImportOptions::new().with_format_id(...)` with a `read_*_with` or

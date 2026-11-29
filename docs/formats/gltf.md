@@ -30,6 +30,10 @@ Custom instance accessors participate in layout and count validation and emit a 
 when their values are omitted from the scene.
 Variant mappings keep materials referenced only by alternatives, including their textures.
 
+`KHR_animation_pointer` supports whole floating-point properties on materials, texture
+transforms, cameras, and punctual lights. The scene stores paths with current arena IDs. Use
+`SceneEvaluator::evaluate_pointers_at` to sample these properties independently of node poses.
+
 ## Compression
 
 The standalone crate enables its pure Rust `meshopt` feature by default. It decodes
@@ -39,12 +43,13 @@ version 0 and index streams versions 0 and 1. Each expanded buffer view is charg
 once to the same budget as geometry, skins, and animation. Disabling the feature uses the
 uncompressed fallback for optional meshopt assets and rejects the required extension.
 
-To read `KHR_draco_mesh_compression`, configure `GltfOptions::with_draco_decoder` with an
-`Arc` to your `DracoDecoder`. Baozi passes the compressed bytes and exact output layout,
-counts, and byte limit, then validates the returned accessors before importing them. The
-decoder remains responsible for limiting its own scratch memory. Without a decoder, only
-an optional Draco asset with readable uncompressed accessors can fall back. An implicit
-all-zero accessor needs explicit zero `min` and `max` values to establish a fallback.
+Enable `baozi/draco` to decode `KHR_draco_mesh_compression` for Draco 2.2 meshes. Set
+`GltfOptions::with_draco_decoder` to use a custom decoder with the facade or the standalone
+importer. Baozi passes the compressed bytes and exact output layout, counts, and byte limit,
+then validates the returned accessors. The decoder is responsible for limiting its own
+working memory. Lenient mode reports stale Draco accessor extrema and uses the decoded
+geometry. Without a decoder, optional Draco assets need readable uncompressed accessors
+to fall back. An implicit all-zero accessor needs explicit zero `min` and `max` values.
 
 ## VRM 1.0
 

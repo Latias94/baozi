@@ -535,6 +535,39 @@ fn malformed_decoder_outputs_are_rejected_before_becoming_geometry() {
 }
 
 #[test]
+fn stale_draco_extrema_are_diagnostic_only_in_lenient_mode() {
+    let mut source = document(true);
+    source["accessors"][0]["max"] = json!([1.5, 1.5, 0.5]);
+    source["accessors"][1]["min"] = json!([0]);
+    source["accessors"][1]["max"] = json!([1]);
+    let importer = with_decoder(|request| Ok(decoded(request)));
+    let error = read(&importer, &source).unwrap_err();
+    assert!(error.to_string().contains("min/max disagrees"), "{error}");
+
+    let report = read(&importer.with_mode(ImportMode::Lenient), &source).unwrap();
+    let primitive = &report.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.positions, Positions::F32(POSITIONS.to_vec()));
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "gltf-draco-accessor-bounds")
+            .count(),
+        2
+    );
+
+    let importer = with_decoder(|request| {
+        let mut output = decoded(request);
+        output.indices.as_mut().unwrap().bytes[2] = 3;
+        Ok(output)
+    })
+    .with_mode(ImportMode::Lenient);
+    let error = read(&importer, &source).unwrap_err();
+    assert!(error.to_string().contains("out of range"), "{error}");
+}
+
+#[test]
 fn optional_draco_can_fall_back_to_an_explicitly_zero_accessor() {
     let mut document = document(false);
     add_fallback(&mut document);

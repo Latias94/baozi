@@ -67,6 +67,14 @@ max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
+name = "baozi-draco"
+expected_presence = "absent"
+expected_owners = []
+credential_route = "publish-new"
+max_token_ttl_hours = 24
+trusted_publishers = []
+
+[[packages]]
 name = "baozi-format-3mf"
 expected_presence = "absent"
 expected_owners = []

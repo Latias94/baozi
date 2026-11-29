@@ -18,7 +18,7 @@ allocation-metrics = ["dep:allocation-counter"]
 parallel = ["baozi/parallel"]
 
 [dev-dependencies]
-baozi = { workspace = true, features = ["export", "serde"] }
+baozi = { workspace = true, features = ["export", "serde", "draco"] }
 rayon.workspace = true
 
 [[test]]

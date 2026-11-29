@@ -105,6 +105,7 @@ pub(crate) struct AccessorData<'a> {
     base: Option<Source<'a>>,
     sparse: Option<SparseData<'a>>,
     divisor: Option<f64>,
+    draco: bool,
 }
 
 impl<'a> AccessorData<'a> {
@@ -135,6 +136,7 @@ impl<'a> AccessorData<'a> {
             base,
             sparse,
             divisor,
+            draco: false,
         })
     }
 
@@ -183,6 +185,7 @@ impl<'a> AccessorData<'a> {
             }),
             sparse,
             divisor,
+            draco: true,
         })
     }
 
@@ -280,6 +283,16 @@ impl<'a> AccessorData<'a> {
                 let bound = self.accessor.bound(bound);
                 if bound == actual {
                     continue;
+                }
+                if self.draco && ctx.mode() == ImportMode::Lenient {
+                    ctx.warn(Diagnostic::warning(
+                        "gltf-draco-accessor-bounds",
+                        format!(
+                            "accessor {} min/max was replaced by the decoded Draco extrema",
+                            self.index
+                        ),
+                    ));
+                    return Ok(());
                 }
                 let tolerance = 1e-6 * bound.abs().max(actual.abs()).max(1.0);
                 if self.accessor.component != Component::F32

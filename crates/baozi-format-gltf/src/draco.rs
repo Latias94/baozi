@@ -9,7 +9,10 @@ use crate::integer::{self, Integer};
 
 pub(crate) const EXTENSION: &str = "KHR_draco_mesh_compression";
 
-/// A caller-supplied Draco decoder. Baozi does not bundle a Draco implementation.
+/// A Draco decoder configured for the glTF importer.
+///
+/// This crate does not select a decoder. The `baozi` facade installs its optional
+/// Draco implementation when built with its `draco` feature.
 pub trait DracoDecoder: Send + Sync {
     /// Decodes one primitive and writes only the requested attributes and indices.
     ///

@@ -1,6 +1,6 @@
 # Baozi fuzz targets
 
-The eleven cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
+The twelve cargo-fuzz targets exercise the public Baozi APIs. Each format target registers its own
 `FormatImporter` in a `baozi::Importer`. The lifecycle target also runs `Pipeline` steps on the
 owned `Scene`. The round-trip target writes asset bundles in memory and reimports the primary and
 its sidecars. The targets share their input drivers with the deterministic regressions.
@@ -18,6 +18,7 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
 | `export_roundtrip` | A legacy one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
+| `draco_decode` | Nine bytes describing glTF accessors followed by up to 16 KiB of Draco mesh bytes. Checks decoder output and work limits directly. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
@@ -111,6 +112,17 @@ successful export within budget must pass Strict readback, with one STL exceptio
 export reports `stl.empty` and Strict readback rejects the empty STL, Lenient readback must return
 an empty scene with the corresponding diagnostic.
 
+## Draco request frame
+
+The prefix contains a flag byte, little-endian `u16` position and index counts, and one-byte
+Draco IDs for `NORMAL`, `POSITION`, `TEXCOORD_0`, and `_EXTRA`, in that order. Bits 0–7 select
+triangle strips, unindexed output, normals, UVs, `u32` rather than `u16` indices, a one-byte-short
+output budget, a smaller work budget, and a normalized `u8` color-shaped attribute.
+The Box seed prepends this frame to the Draco buffer view from the pinned Khronos model.
+The generated mesh seeds use Google Draco 1.5.7 to cover raw and rANS sequential streams,
+valence Edgebreaker traversal, and dependent attributes in a shared connectivity group.
+[Box license](../tools/consumers/assets/fixtures/upstream/Models/Box/LICENSE.md)
+
 ## Seed regressions
 
 The corpus files are the input to both the fuzz targets and the deterministic tests. Assertions
@@ -139,7 +151,7 @@ Verify the checked-in seed bytes with `shasum -a 256 -c --quiet SHA256SUMS` from
 ## Serial validation and retained campaigns
 
 Refresh the standalone lockfile after dependency changes, then run the seed suite and build the
-eleven fuzz binaries from the repository root.
+twelve fuzz binaries from the repository root.
 
 ```text
 cargo +1.88.0 test --locked --manifest-path fuzz/Cargo.toml
@@ -163,7 +175,7 @@ with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,
 arguments, resulting corpus and any crashes.
 
-The scheduled workflow uploads corpus and logs for all eleven targets. A manual run can set
+The scheduled workflow uploads corpus and logs for all twelve targets. A manual run can set
 `resume_run_id` to a previous **Scheduled Fuzz** run in this repository. Each matrix job restores
 its own `corpus/<target>/` entries from the corresponding artifact and records the run ID in
 `environment.log`. A missing artifact or empty corpus fails that job.

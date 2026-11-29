@@ -24,6 +24,7 @@ format-stl = ["baozi-import/encoding_rs"]
 format-obj = ["baozi-import/encoding_rs"]
 format-ply = []
 format-gltf = ["dep:baozi-format-gltf"]
+draco = ["format-gltf", "dep:baozi-draco"]
 format-3mf = ["dep:baozi-format-3mf", "baozi-export?/format-3mf"]
 format-fbx = ["dep:baozi-format-fbx"]
 format-collada = ["dep:baozi-format-collada"]
@@ -49,6 +50,7 @@ baozi-import.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
 baozi-export = { workspace = true, optional = true }
 baozi-format-gltf = { workspace = true, optional = true }
+baozi-draco = { workspace = true, optional = true }
 baozi-format-3mf = { workspace = true, optional = true }
 baozi-format-fbx = { workspace = true, optional = true }
 baozi-format-collada = { workspace = true, optional = true }

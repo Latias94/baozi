@@ -9,6 +9,9 @@ use super::topology::{
 use super::vertex_map::Rows;
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
+// Earcut 0.4 uses 31 bits to encode each source vertex index.
+pub(super) const MAX_POLYGON_CORNERS: usize = (i32::MAX as usize) + 1;
+
 /// Converts polygon faces, triangle strips, and triangle fans into triangle lists.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Triangulate;
@@ -75,8 +78,7 @@ pub fn triangulate_primitive(
     for (face, &size) in p.polygon_face_sizes.as_ref().unwrap().iter().enumerate() {
         checkpoint(Some(ctx), face)?;
         let size = size as usize;
-        // earcut 0.4 uses 31 bits to encode each source vertex index.
-        if size > (i32::MAX as usize) + 1 {
+        if size > MAX_POLYGON_CORNERS {
             return Err(PostProcessError::invalid(
                 "polygon exceeds earcut's vertex limit",
             ));
@@ -124,7 +126,7 @@ pub fn triangulate_primitive(
     Ok(())
 }
 
-fn triangulate_face(
+pub(super) fn triangulate_face(
     points: &mut [[f64; 3]],
     earcut: &mut Earcut<f64>,
     triangles: &mut Vec<usize>,

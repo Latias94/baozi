@@ -61,8 +61,8 @@ def release_packages(root: Path, version: str) -> dict[str, set[str]]:
         package["name"]: package for package in metadata["packages"]
         if package["publish"] is None or "crates-io" in package["publish"]
     }
-    require(len(publishable) == 14 and {"baozi", "baozi-cli"} <= publishable.keys(),
-            "expected exactly 14 publishable Cargo packages including the facade and CLI")
+    require(len(publishable) == 15 and {"baozi", "baozi-cli", "baozi-draco"} <= publishable.keys(),
+            "expected exactly 15 publishable Cargo packages including the facade, CLI, and Draco")
     for name, package in publishable.items():
         require(package["version"] == version, f"{name}: does not match the workspace version")
     return {

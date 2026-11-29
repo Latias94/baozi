@@ -1,0 +1,26 @@
+[package]
+name = "baozi-draco"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Budgeted pure Rust Draco mesh decoding for Baozi's glTF importer"
+readme = "README.md"
+keywords = ["3d", "draco", "gltf", "mesh", "wasm"]
+categories = ["compression", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+baozi-core.workspace = true
+baozi-format-gltf.workspace = true
+baozi-import.workspace = true
+# Recheck the preflight's codec allocation and work accounting on lockfile updates.
+draco-core = { version = "~2.5.1", default-features = false, features = ["decoder", "edgebreaker_valence_decode", "legacy_bitstream_decode"] }
+
+[dev-dependencies]
+base64.workspace = true
+serde_json.workspace = true

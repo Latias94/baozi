@@ -1,7 +1,7 @@
 # Fuzzing
 
 The `fuzz/` directory is a separate Cargo workspace. It contains eight format targets and
-`registry_detection`, `edit_lifecycle`, and `export_roundtrip`. The format targets use bounded in-memory input and
+`registry_detection`, `edit_lifecycle`, `export_roundtrip`, and `draco_decode`. The format targets use bounded in-memory input and
 require every successful Strict import to succeed in Lenient mode, too. FBX, COLLADA, and OpenUSD
 also run scene and dependency discovery with selectable in-memory reference policies. Their framed
 seeds supply relative textures and, for OpenUSD, an external layer. The lifecycle target
@@ -11,6 +11,8 @@ deforms imported geometry with `baozi-eval`. `export_roundtrip` selects import a
 independently and reads GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ output from an
 in-memory asset bundle. It budgets repeated placements for flattening and OpenUSD writers, and
 also bounds the dense joint, weight, and morph arrays authored by OpenUSD.
+`draco_decode` varies the compressed payload, accessor layout, and independent output and work
+budgets through the direct decoder API.
 The checked-in corpora also serve as deterministic regressions. The input protocols, readback
 invariants, and checksum command are in the [fuzz workspace README](../../fuzz/README.md).
 

@@ -20,4 +20,4 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-baozi = { workspace = true, features = ["export"] }
+baozi = { workspace = true, features = ["export", "draco"] }

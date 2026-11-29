@@ -349,13 +349,16 @@ impl Basis {
     }
 }
 
-struct SpaceMap {
+pub(super) struct SpaceMap {
     basis: Basis,
     units: f64,
 }
 
 impl SpaceMap {
-    fn new(source: SceneSpace, target: SceneSpace) -> Result<(Self, SceneSpace), PostProcessError> {
+    pub(super) fn new(
+        source: SceneSpace,
+        target: SceneSpace,
+    ) -> Result<(Self, SceneSpace), PostProcessError> {
         validate_space(source)?;
         validate_space(target)?;
         let source_axes = resolve_axes(source, target);
@@ -390,7 +393,7 @@ impl SpaceMap {
         ))
     }
 
-    fn point(&self, value: [f64; 3]) -> [f64; 3] {
+    pub(super) fn point(&self, value: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| {
             value[self.basis.lanes[i]] * f64::from(self.basis.signs[i]) * self.units
         })

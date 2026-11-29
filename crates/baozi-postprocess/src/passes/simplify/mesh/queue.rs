@@ -48,12 +48,15 @@ impl PartialEq for Candidate {
 impl Eq for Candidate {}
 
 impl Mesh<'_> {
-    pub(in crate::passes::simplify) fn reduce(
+    pub(in crate::passes) fn reduce(
         &mut self,
         target: usize,
         options: &SimplifyMesh,
         context: &PassContext<'_>,
     ) -> Result<(), PostProcessError> {
+        if self.remaining <= target {
+            return Ok(());
+        }
         let mut candidates = Vec::new();
         for (index, (&edge, &sides)) in self.edges.iter().enumerate() {
             checkpoint(Some(context), index)?;
@@ -63,7 +66,7 @@ impl Mesh<'_> {
         }
         let mut queue = Queue::from(candidates);
         let mut touched = Vec::new();
-        let mut generation = 0;
+        let mut generation = self.generation;
         while self.remaining > target {
             context.check_cancelled()?;
             let Some(Reverse(candidate)) = queue.pop() else {
@@ -97,6 +100,7 @@ impl Mesh<'_> {
                 });
             }
         }
+        self.generation = generation;
         Ok(())
     }
 
@@ -120,17 +124,20 @@ impl Mesh<'_> {
                 return None;
             }
             let (quadric, length_squared, distance) = *metrics.get_or_insert_with(|| {
-                let mut quadric = left.quadric;
-                quadric.add(right.quadric);
+                let (mut quadric, added) = match &self.unlocked_quadrics {
+                    Some(quadrics) if !options.lock_borders => (quadrics[a], quadrics[b]),
+                    _ => (left.quadric, right.quadric),
+                };
+                quadric.add(added);
                 let length_squared = qem::distance_squared(left.point, right.point);
-                let distance = options.max_error.map_or(0.0, |_| {
-                    qem::distance(self.positions.get_f64(a), self.positions.get_f64(b))
+                let distance = self.geometric_error.map_or(0.0, |_| {
+                    qem::distance_bound(self.positions.get_f64(a), self.positions.get_f64(b))
                 });
                 (quadric, length_squared, distance)
             });
             // Each cluster already has a radius around its representative. The triangle
             // inequality bounds how far any member can be from the receiving endpoint.
-            let radius = to.radius.max(from.radius + distance);
+            let radius = to.radius.max(qem::add_bound(from.radius, distance));
             if options
                 .max_error
                 .is_some_and(|limit| radius > f64::from(limit))

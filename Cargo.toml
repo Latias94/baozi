@@ -8,6 +8,7 @@ members = [
     "crates/baozi-import",
     "crates/baozi-postprocess",
     "crates/baozi-format-gltf",
+    "crates/baozi-draco",
     "crates/baozi-format-3mf",
     "crates/baozi-format-fbx",
     "crates/baozi-format-collada",
@@ -35,6 +36,7 @@ authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 baozi = { path = "crates/baozi", version = "0.1.0", default-features = false }
 baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0" }
 baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
+baozi-draco = { path = "crates/baozi-draco", version = "0.1.0" }
 baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.0" }
 baozi-format-fbx = { path = "crates/baozi-format-fbx", version = "0.1.0" }
 baozi-format-collada = { path = "crates/baozi-format-collada", version = "0.1.0" }

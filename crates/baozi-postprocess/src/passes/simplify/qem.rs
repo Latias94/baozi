@@ -92,9 +92,42 @@ pub(super) fn boundary_normal(a: Point, b: Point, face_normal: Point) -> Option<
     (length > 0.0).then(|| normal.map(|value| value / length))
 }
 
-pub(super) fn distance(a: Point, b: Point) -> f64 {
-    let [x, y, z] = difference(a, b);
-    x.hypot(y).hypot(z)
+pub(super) fn distance_bound(a: Point, b: Point) -> f64 {
+    let delta: Point =
+        std::array::from_fn(|axis| add_bound(a[axis].max(b[axis]), -a[axis].min(b[axis])));
+    if delta.iter().filter(|&&value| value != 0.0).count() <= 1 {
+        return max_component(delta);
+    }
+    let squared = delta.into_iter().map(square_bound).fold(0.0, add_bound);
+    let length = squared.sqrt();
+    if squared < PRODUCT_RESIDUAL_FLOOR || length.mul_add(length, -squared) < 0.0 {
+        length.next_up()
+    } else {
+        length
+    }
+}
+
+pub(super) fn add_bound(a: f64, b: f64) -> f64 {
+    let sum = a + b;
+    let (large, small) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+    // FastTwoSum recovers the rounding direction, including for coordinate differences.
+    if small > sum - large {
+        sum.next_up()
+    } else {
+        sum
+    }
+}
+
+// Below this magnitude a fused product residual can underflow. Round outwards there.
+const PRODUCT_RESIDUAL_FLOOR: f64 = f64::MIN_POSITIVE / f64::EPSILON / f64::EPSILON;
+
+fn square_bound(value: f64) -> f64 {
+    let squared = value * value;
+    if value != 0.0 && (squared < PRODUCT_RESIDUAL_FLOOR || value.mul_add(value, -squared) > 0.0) {
+        squared.next_up()
+    } else {
+        squared
+    }
 }
 
 pub(super) fn distance_squared(a: Point, b: Point) -> f64 {

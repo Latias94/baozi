@@ -1,0 +1,62 @@
+pub(crate) mod compat;
+pub(crate) mod decode;
+mod dequantize;
+mod prediction;
+
+use baozi_format_gltf::{DracoAccessorFormat, DracoAccessorShape, DracoComponentType};
+use draco_core::draco_types::DataType;
+
+pub(crate) struct Layout {
+    pub(crate) component_bytes: usize,
+    pub(crate) column_bytes: usize,
+    pub(crate) rows: usize,
+    pub(crate) columns: usize,
+}
+
+impl Layout {
+    pub(crate) fn new(format: DracoAccessorFormat) -> Self {
+        use DracoAccessorShape::*;
+        use DracoComponentType::*;
+        let (rows, columns) = match format.shape {
+            Scalar => (1, 1),
+            Vec2 => (2, 1),
+            Vec3 => (3, 1),
+            Vec4 => (4, 1),
+            Mat2 => (2, 2),
+            Mat3 => (3, 3),
+            Mat4 => (4, 4),
+        };
+        let component_bytes = match format.component_type {
+            I8 | U8 => 1,
+            I16 | U16 => 2,
+            U32 | F32 => 4,
+        };
+        let column_bytes = rows * component_bytes;
+        let column_bytes = if columns > 1 {
+            (column_bytes + 3) & !3
+        } else {
+            column_bytes
+        };
+        Self {
+            component_bytes,
+            column_bytes,
+            rows,
+            columns,
+        }
+    }
+
+    pub(crate) fn stride(&self) -> usize {
+        self.columns * self.column_bytes
+    }
+
+    pub(crate) fn components(&self) -> usize {
+        self.rows * self.columns
+    }
+}
+
+pub(crate) fn supports(data: DataType, format: DracoAccessorFormat) -> bool {
+    match format.component_type {
+        DracoComponentType::F32 => data == DataType::Float32,
+        _ => data.is_integral(),
+    }
+}

@@ -4,6 +4,10 @@ The glTF fixtures come from the official Khronos glTF-Sample-Assets repository, 
 [`8f492390ddc7a2ae221a1369ef560589cf8c70fb`](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb).
 The original ten models use the upstream `glTF/` variant with its external resources.
 SimpleInstancing uses the upstream `glTF-Binary/` variant.
+Box and CesiumMan also include the upstream `glTF-Draco/` variants. Their CPU tests compare
+decoded geometry against `glTF/`, and the headless wgpu test compares Box draw IDs and colors.
+The upstream Draco accessors declare extrema that disagree with the decoded arrays. The
+tests verify Strict rejection and use the decoded data from Lenient import for comparison.
 
 ## Indexed Rendering
 
@@ -86,7 +90,7 @@ applicable full license texts accompany them. Upstream links can point to screen
 alternative variants omitted from this fixture set. `upstream/** -text` in `.gitattributes`
 preserves the pinned line endings.
 
-- BoxTextured, BoxInterleaved, and RiggedSimple are by Cesium under CC-BY-4.0. BoxTextured includes the Cesium logo notice.
+- Box, BoxTextured, BoxInterleaved, and RiggedSimple are by Cesium under CC-BY-4.0. BoxTextured includes the Cesium logo notice.
 - CesiumMan is by Cesium (2017) under CC-BY-4.0 and includes the original Cesium logo notice (2015).
 - SimpleMeshes, SimpleSkin and SimpleInstancing are by Marco Hutter under CC0-1.0.
 - AnimatedMorphCube is by Microsoft under CC0-1.0.

@@ -41,6 +41,53 @@ impl FormatImporter for Fixture {
 }
 
 #[test]
+#[cfg(feature = "draco")]
+fn draco_feature_does_not_replace_a_caller_supplied_decoder() {
+    use baozi::formats::gltf::{
+        DracoDecodeRequest, DracoDecodedPrimitive, DracoDecoder, GltfOptions,
+    };
+
+    struct CustomDecoder;
+
+    impl DracoDecoder for CustomDecoder {
+        fn decode(
+            &self,
+            request: DracoDecodeRequest<'_>,
+        ) -> Result<DracoDecodedPrimitive, ImportError> {
+            assert_eq!(request.compressed, b"mock");
+            assert_eq!(request.vertex_count, 3);
+            Err(ImportError::invalid_data("custom decoder was called"))
+        }
+    }
+
+    let input = br#"{
+        "asset":{"version":"2.0"},
+        "extensionsUsed":["KHR_draco_mesh_compression"],
+        "extensionsRequired":["KHR_draco_mesh_compression"],
+        "scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0}],
+        "buffers":[{"uri":"data:application/octet-stream;base64,bW9jaw==","byteLength":4}],
+        "bufferViews":[{"buffer":0,"byteLength":4}],
+        "accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"extensions":{
+            "KHR_draco_mesh_compression":{"bufferView":0,"attributes":{"POSITION":0}}
+        }}]}]
+    }"#;
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let error = importer.read_bytes("model.gltf", input).unwrap_err();
+    assert!(error.to_string().contains("Draco:"), "{error}");
+    let options = ImportOptions::new()
+        .with_option(GltfOptions::default().with_draco_decoder(Arc::new(CustomDecoder)));
+    let error = importer
+        .read_bytes_with("model.gltf", input, &options)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("custom decoder was called"),
+        "{error}"
+    );
+}
+
+#[test]
 fn explicit_format_imports_use_per_call_options() {
     let bytes = b"asset";
     let importer = Importer::new(FormatRegistry::new())

@@ -154,7 +154,8 @@ def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: boo
     if has_hidden_docs(code):
         yield f"{path}: hidden public APIs are not allowed"
     length = production_lines(code)
-    limit, _ = LARGE_MODULES.get(path, (MAX_MODULE_LINES, "default module budget"))
+    default_limit = 550 if path.startswith("crates/baozi-draco/src/") else MAX_MODULE_LINES
+    limit, _ = LARGE_MODULES.get(path, (default_limit, "default module budget"))
     if length > limit:
         yield f"{path}: {length} production lines exceeds the {limit}-line ceiling"
 

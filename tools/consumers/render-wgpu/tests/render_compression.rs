@@ -17,6 +17,24 @@ const RGB_TOLERANCE: f32 = 0.006;
 const MIN_MESHOPT_PAYLOAD_SAVINGS_PERCENT: usize = 25;
 
 #[test]
+fn khronos_box_draco_preserves_gpu_readback() {
+    let mut original = gltf_corpus::import_khronos("Box");
+    let path = gltf_corpus::fixtures().join("upstream/Models/Box/glTF-Draco/Box.gltf");
+    let mut draco = gltf_corpus::import(&path, ImportMode::Lenient);
+    prepare_for_render(&mut original).unwrap();
+    prepare_for_render(&mut draco).unwrap();
+    let renderer = common::renderer();
+    let settings = RenderSettings {
+        width: 128,
+        height: 96,
+        ..Default::default()
+    };
+    let reference = renderer.render(&original, None, 0.0, settings).unwrap();
+    let compressed = renderer.render(&draco, None, 0.0, settings).unwrap();
+    assert!(readback_error("Khronos Box Draco", &reference, &compressed) <= RGB_TOLERANCE);
+}
+
+#[test]
 fn cesium_man_compresses_and_preserves_gpu_readback() {
     verify_compression("CesiumMan", gltf_corpus::import_khronos("CesiumMan"), 1);
 }

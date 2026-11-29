@@ -26,6 +26,14 @@ after cleanup and before normal and tangent generation. Enable `OPTIMIZE_OVERDRA
 and `OPTIMIZE_VERTEX_FETCH` to reorder opaque triangle clusters within the cache
 budget and lay out vertex streams in first-use order before computing bounds.
 
+Use `build_lod_chain` for multiple levels from one source scene. Each level specifies a target
+ratio relative to LOD0 and can set an error cap and lock open borders. Inspect the achieved ratios
+and diagnostics when geometry constraints prevent reaching a requested target.
+
+Use `canonical_geometry_hash(&scene, 1e-5)` to compare placed geometry on a ten-micrometer
+grid in meters. The SHA-256 fingerprint normalizes coordinate conventions, face order,
+primitive grouping, and instancing. Compare assets with the same grid and surface tessellation.
+
 Enable the `parallel` feature and add `rayon = "1.11"` to the host's dependencies to supply a
 worker pool. Baozi uses the pool for independent work in space conversion, normal and tangent
 generation, vertex joining, mesh simplification, and vertex cache and fetch optimization.

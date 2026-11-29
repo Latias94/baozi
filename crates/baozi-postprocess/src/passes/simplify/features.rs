@@ -6,7 +6,7 @@ use super::super::float_scale::canonical_f64_bits;
 use crate::util::topology::checkpoint;
 use crate::{PassContext, PostProcessError};
 
-pub(super) struct CoincidentPositions(HashMap<[u64; 3], bool>);
+pub(in crate::passes) struct CoincidentPositions(HashMap<[u64; 3], bool>);
 
 impl CoincidentPositions {
     pub(super) fn collect(

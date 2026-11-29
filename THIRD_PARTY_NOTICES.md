@@ -121,6 +121,13 @@ The bundler reproduces it and preserves the packaged `rusty_dds` `THIRD-PARTY-NO
 which credits `ddsfile`, `bcdec_rs`, and the original `bcdec`. The omitted texts are bundled
 without fetching them during release. [Supported image profiles](crates/baozi-image-codec/README.md)
 
+## Draco
+
+The optional `baozi-draco` crate uses the Apache-2.0 `draco-core` codec from
+[draco-rust](https://github.com/Filyus/draco-rust). Baozi's decoder regressions include
+generated meshes compared with Google's [Draco 1.5.7](https://github.com/google/draco/tree/8786740086a9f4d83f44aa83badfbea4dce7a1b5).
+The development-only reference implementation is not part of the Baozi package.
+
 ## Khronos glTF Sample Assets
 
 `tools/consumers/assets/fixtures/upstream` contains unchanged selected models and notices from
@@ -130,3 +137,7 @@ each original per-model `LICENSE.md`; metadocumentation and the Cesium logo have
 retained notices. The [fixture inventory](tools/consumers/assets/fixtures/README.md) identifies the
 authors, exact models, scope, and checksums. Complete applicable license texts and upstream notices
 are retained under that fixture directory. These assets are independent of Baozi's source license.
+The `fuzz/corpus/draco_decode/khronos_box.bin` seed adds a decoder request prefix to the Draco
+buffer from the Cesium Box model. The model authors and CC-BY-4.0 terms appear in the pinned
+fixture metadata and license.
+[Box fixture](tools/consumers/assets/fixtures/upstream/Models/Box/)

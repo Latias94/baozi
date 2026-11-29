@@ -11,8 +11,22 @@ mod features;
 mod mesh;
 mod qem;
 
-use features::CoincidentPositions;
-use mesh::{Mesh, Unsupported};
+pub(super) use features::CoincidentPositions;
+pub(super) use mesh::Mesh;
+use mesh::Unsupported;
+
+#[derive(Clone, Copy)]
+pub(super) enum ReductionMode {
+    Single,
+    Chain { mixed_borders: bool },
+}
+
+pub(super) struct Skipped {
+    pub(super) code: &'static str,
+    pub(super) message: &'static str,
+}
+
+type ReductionStart<'a> = Result<Option<Mesh<'a>>, Skipped>;
 
 /// Simplifies triangle lists with quadric error metrics in mesh-local space.
 ///
@@ -152,7 +166,7 @@ impl PostProcessPass for SimplifyMesh {
 }
 
 impl SimplifyMesh {
-    fn needs_reduction(&self, primitive: &Primitive) -> bool {
+    pub(super) fn needs_reduction(&self, primitive: &Primitive) -> bool {
         primitive.topology == TopologyKind::Triangles
             && primitive.indices.is_some()
             && primitive.morph_deltas.is_empty()
@@ -167,7 +181,7 @@ impl SimplifyMesh {
         }
     }
 
-    fn coincident_positions(
+    pub(super) fn coincident_positions(
         &self,
         mesh: &LogicalMesh,
         context: &PassContext<'_>,
@@ -196,54 +210,76 @@ impl SimplifyMesh {
         edit: &mut Option<Primitive>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        if let Some((code, message)) =
-            self.simplify(primitive, has_morphs, coincident, context, edit)?
-        {
+        let mut reduction = match self.begin(
+            primitive,
+            has_morphs,
+            coincident,
+            ReductionMode::Single,
+            context,
+        )? {
+            Ok(Some(reduction)) => reduction,
+            Ok(None) => return Ok(()),
+            Err(skipped) => {
+                context.warn_with_code(
+                    self.name(),
+                    skipped.code,
+                    format!("mesh {mesh} primitive {index}: {}", skipped.message),
+                );
+                return Ok(());
+            }
+        };
+        let original = primitive.face_count();
+        let target = self.target(original);
+        reduction.reduce(target, self, context)?;
+        let remaining = reduction.face_count();
+        if remaining < original {
+            *edit = Some(rebuild(primitive, &reduction, context)?);
+        }
+        if remaining > target {
             context.warn_with_code(
                 self.name(),
-                code,
-                format!("mesh {mesh} primitive {index}: {message}"),
+                "simplify_mesh.target_unreached",
+                format!("mesh {mesh} primitive {index}: stopped at {remaining} triangles above the target of {target}"),
             );
         }
         Ok(())
     }
 
-    fn target(&self, faces: usize) -> usize {
+    pub(super) fn target(&self, faces: usize) -> usize {
         self.target_triangles
             .unwrap_or_else(|| (faces as f64 * f64::from(self.target_ratio)).ceil() as usize)
     }
 
-    fn simplify(
+    pub(super) fn begin<'a>(
         &self,
-        primitive: &Primitive,
+        primitive: &'a Primitive,
         has_morphs: bool,
         coincident: Option<&CoincidentPositions>,
+        mode: ReductionMode,
         context: &PassContext<'_>,
-        edit: &mut Option<Primitive>,
-    ) -> Result<Option<(&'static str, String)>, PostProcessError> {
+    ) -> Result<ReductionStart<'a>, PostProcessError> {
         if primitive.topology != TopologyKind::Triangles {
-            return Ok(Some((
-                "simplify_mesh.unsupported_topology",
-                "simplification requires a triangle list".into(),
-            )));
+            return Ok(Err(Skipped {
+                code: "simplify_mesh.unsupported_topology",
+                message: "simplification requires a triangle list",
+            }));
         }
         if has_morphs || !primitive.morph_deltas.is_empty() {
-            return Ok(Some((
-                "simplify_mesh.morph_targets",
-                "skipped triangle simplification to preserve morph targets".into(),
-            )));
+            return Ok(Err(Skipped {
+                code: "simplify_mesh.morph_targets",
+                message: "skipped triangle simplification to preserve morph targets",
+            }));
         }
         validate_topology(primitive, Some(context))?;
         let original = primitive.face_count();
-        let target = self.target(original);
-        if original <= target {
-            return Ok(None);
+        if original <= self.target(original) {
+            return Ok(Ok(None));
         }
         if primitive.indices.is_none() {
-            return Ok(Some((
-                "simplify_mesh.target_unreached",
-                "unindexed triangles have no shared topology to collapse".into(),
-            )));
+            return Ok(Err(Skipped {
+                code: "simplify_mesh.target_unreached",
+                message: "unindexed triangles have no shared topology to collapse",
+            }));
         }
         if u32::try_from(primitive.positions.len().saturating_sub(1)).is_err() {
             return Err(PostProcessError::invalid(
@@ -251,38 +287,25 @@ impl SimplifyMesh {
             ));
         }
 
-        let mut mesh = match Mesh::new(primitive, coincident, self, context)? {
-            Ok(mesh) => mesh,
-            Err(Unsupported::NonManifold) => {
-                return Ok(Some((
-                    "simplify_mesh.non_manifold",
-                    "skipped non-manifold or inconsistently wound triangles".into(),
-                )));
-            }
-            Err(Unsupported::Degenerate) => {
-                return Ok(Some((
-                    "simplify_mesh.degenerate",
-                    "skipped degenerate or numerically unstable triangles".into(),
-                )));
-            }
-        };
-        mesh.reduce(target, self, context)?;
-        let remaining = mesh.face_count();
-        if remaining < original {
-            *edit = Some(rebuild(primitive, mesh, context)?);
-        }
-        Ok((remaining > target).then(|| {
-            (
-                "simplify_mesh.target_unreached",
-                format!("stopped at {remaining} triangles above the target of {target}"),
-            )
-        }))
+        Ok(
+            match Mesh::new(primitive, coincident, self, mode, context)? {
+                Ok(mesh) => Ok(Some(mesh)),
+                Err(Unsupported::NonManifold) => Err(Skipped {
+                    code: "simplify_mesh.non_manifold",
+                    message: "skipped non-manifold or inconsistently wound triangles",
+                }),
+                Err(Unsupported::Degenerate) => Err(Skipped {
+                    code: "simplify_mesh.degenerate",
+                    message: "skipped degenerate or numerically unstable triangles",
+                }),
+            },
+        )
     }
 }
 
-fn rebuild(
+pub(super) fn rebuild(
     source: &Primitive,
-    mesh: Mesh<'_>,
+    mesh: &Mesh<'_>,
     context: &PassContext<'_>,
 ) -> Result<Primitive, PostProcessError> {
     let face_count = mesh.face_count();
@@ -291,8 +314,7 @@ fn rebuild(
     let mut indices = reserved(corner_count)?;
     let mut order = VertexOrder::new(source.positions.len())?;
     let [min, max] = mesh.bounds();
-    let (triangles, corner_sources) = mesh.into_faces();
-    for (face, triangle) in triangles.into_iter().enumerate() {
+    for (face, triangle) in mesh.faces().iter().enumerate() {
         checkpoint(Some(context), face)?;
         if let Some(triangle) = triangle {
             faces.push(face);
@@ -306,8 +328,8 @@ fn rebuild(
         corners: Rows::TriangleCorners(&faces),
     }
     .remap_with_context(source, Rows::Mapped(&faces), Some(indices), Some(context))?;
-    if let Some(corner_sources) = corner_sources {
-        features::remap_corner_features(source, &mut output, &faces, &corner_sources, context)?;
+    if let Some(corner_sources) = mesh.corner_sources() {
+        features::remap_corner_features(source, &mut output, &faces, corner_sources, context)?;
     }
     output.bounds = source
         .bounds

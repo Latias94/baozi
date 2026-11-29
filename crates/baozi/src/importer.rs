@@ -441,6 +441,22 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
         options: &ImportOptions,
         import: impl FnOnce(&ImportOptions) -> Result<baozi_import::ImportReport, ImportError>,
     ) -> Result<ImportReport, ImportError> {
+        #[cfg(feature = "draco")]
+        let default_options = {
+            use crate::formats::gltf::GltfOptions;
+
+            let gltf = options.option::<GltfOptions>();
+            (!gltf.is_some_and(GltfOptions::has_draco_decoder)).then(|| {
+                let gltf = gltf
+                    .cloned()
+                    .unwrap_or_default()
+                    .with_draco_decoder(Arc::new(baozi_draco::DracoMeshDecoder::default()));
+                options.clone().with_option(gltf)
+            })
+        };
+        #[cfg(feature = "draco")]
+        let options = default_options.as_ref().unwrap_or(options);
+
         #[cfg(feature = "postprocess")]
         if let Some(pipeline) = &self.pipeline {
             let report = if let Some(callback) = options.shared_progress() {

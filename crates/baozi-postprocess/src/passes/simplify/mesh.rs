@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use baozi_core::{Positions, Primitive};
 
 use super::super::{topology::finite_position, vertex_map::reserved};
-use super::SimplifyMesh;
 use super::features::{CoincidentPositions, EdgeRows, Features};
 use super::qem::{self, Frame, Point, Quadric};
+use super::{ReductionMode, SimplifyMesh};
 use crate::util::topology::{checked_vertex, checkpoint};
 use crate::{PassContext, PostProcessError};
 
@@ -22,13 +22,16 @@ pub(super) enum Unsupported {
     Degenerate,
 }
 
-pub(super) struct Mesh<'a> {
+pub(in crate::passes) struct Mesh<'a> {
     positions: &'a Positions,
     vertices: Vec<Vertex>,
     faces: Vec<Option<Face>>,
     corners: Option<Vec<[usize; 3]>>,
     edges: HashMap<Edge, Sides>,
+    unlocked_quadrics: Option<Vec<Quadric>>,
     remaining: usize,
+    geometric_error: Option<f64>,
+    generation: usize,
     bounds: [Point; 2],
     extrema: [usize; 6],
 }
@@ -57,10 +60,19 @@ impl<'a> Mesh<'a> {
         source: &'a Primitive,
         coincident: Option<&CoincidentPositions>,
         options: &SimplifyMesh,
+        mode: ReductionMode,
         context: &PassContext<'_>,
     ) -> Result<Result<Self, Unsupported>, PostProcessError> {
         let face_count = source.face_count();
         let features = Features::new(source, options.preserve_seams, context)?;
+        let mixed_borders = matches!(
+            mode,
+            ReductionMode::Chain {
+                mixed_borders: true
+            }
+        );
+        let measure_error =
+            matches!(mode, ReductionMode::Chain { .. }) || options.max_error.is_some();
         let mut mesh = Self {
             positions: &source.positions,
             vertices: reserved(source.positions.len())?,
@@ -70,7 +82,12 @@ impl<'a> Mesh<'a> {
                 .then(|| reserved(face_count))
                 .transpose()?,
             edges: HashMap::new(),
+            unlocked_quadrics: mixed_borders
+                .then(|| reserved(source.positions.len()))
+                .transpose()?,
             remaining: face_count,
+            geometric_error: measure_error.then_some(0.0),
+            generation: 0,
             bounds: [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]],
             extrema: [0; 6],
         };
@@ -82,6 +99,9 @@ impl<'a> Mesh<'a> {
                 feature: coincident.is_some_and(|positions| positions.contains(point)),
                 ..Vertex::default()
             });
+            if let Some(quadrics) = &mut mesh.unlocked_quadrics {
+                quadrics.push(Quadric::default());
+            }
         }
         for face in 0..face_count {
             checkpoint(Some(context), face)?;
@@ -128,16 +148,24 @@ impl<'a> Mesh<'a> {
         Ok(Ok(mesh))
     }
 
-    pub(super) fn face_count(&self) -> usize {
+    pub(in crate::passes) fn face_count(&self) -> usize {
         self.remaining
+    }
+
+    pub(in crate::passes) fn geometric_error(&self) -> f64 {
+        self.geometric_error.unwrap_or(0.0)
     }
 
     pub(super) fn bounds(&self) -> [Point; 2] {
         self.bounds
     }
 
-    pub(super) fn into_faces(self) -> (Vec<Option<Face>>, Option<Vec<[usize; 3]>>) {
-        (self.faces, self.corners)
+    pub(super) fn faces(&self) -> &[Option<Face>] {
+        &self.faces
+    }
+
+    pub(super) fn corner_sources(&self) -> Option<&[[usize; 3]]> {
+        self.corners.as_deref()
     }
 
     fn face(&self, face: usize) -> Face {
@@ -201,6 +229,7 @@ impl<'a> Mesh<'a> {
             }
         }
         // Floating-point sums follow the source face order independently of hash iteration.
+        // When the lock can change, retain both sums so each setting uses its own quadric.
         for index in 0..self.faces.len() {
             checkpoint(Some(context), index)?;
             let face = self.face(index);
@@ -208,8 +237,11 @@ impl<'a> Mesh<'a> {
             let quadric = Quadric::plane(face.normal, self.vertices[first].point, 1.0);
             for vertex in face.vertices {
                 self.vertices[vertex].quadric.add(quadric);
+                if let Some(quadrics) = &mut self.unlocked_quadrics {
+                    quadrics[vertex].add(quadric);
+                }
             }
-            if !lock_borders {
+            if !lock_borders || self.unlocked_quadrics.is_some() {
                 for (edge, _) in face_edges(face.vertices) {
                     let [a, b] = edge.0;
                     if self.edges[&edge].boundary()
@@ -221,8 +253,13 @@ impl<'a> Mesh<'a> {
                     {
                         let quadric =
                             Quadric::plane(normal, self.vertices[a].point, BOUNDARY_WEIGHT);
-                        self.vertices[a].quadric.add(quadric);
-                        self.vertices[b].quadric.add(quadric);
+                        if let Some(quadrics) = &mut self.unlocked_quadrics {
+                            quadrics[a].add(quadric);
+                            quadrics[b].add(quadric);
+                        } else {
+                            self.vertices[a].quadric.add(quadric);
+                            self.vertices[b].quadric.add(quadric);
+                        }
                     }
                 }
             }
@@ -308,7 +345,14 @@ impl<'a> Mesh<'a> {
         }
         let quadric = self.vertices[remove].quadric;
         self.vertices[keep].quadric.add(quadric);
+        if let Some(quadrics) = &mut self.unlocked_quadrics {
+            let quadric = quadrics[remove];
+            quadrics[keep].add(quadric);
+        }
         self.vertices[keep].radius = radius;
+        if let Some(error) = &mut self.geometric_error {
+            *error = error.max(radius);
+        }
         Ok(())
     }
 }

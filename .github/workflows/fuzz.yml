@@ -42,6 +42,7 @@ jobs:
           - registry_detection
           - edit_lifecycle
           - export_roundtrip
+          - draco_decode
         include:
           - target: fbx_import
             seconds: 600

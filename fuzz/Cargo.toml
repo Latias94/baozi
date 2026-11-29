@@ -14,6 +14,7 @@ fuzzing = ["dep:libfuzzer-sys", "dep:rawzip"]
 
 [dependencies]
 baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess", "export", "eval"] }
+baozi-draco = { path = "../crates/baozi-draco", version = "0.1.0" }
 libfuzzer-sys = { version = "0.4", optional = true }
 rawzip = { version = "0.5.3", optional = true }
 
@@ -103,6 +104,14 @@ bench = false
 [[bin]]
 name = "export_roundtrip"
 path = "fuzz_targets/export_roundtrip.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "draco_decode"
+path = "fuzz_targets/draco_decode.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false
