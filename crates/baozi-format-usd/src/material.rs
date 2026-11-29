@@ -4,7 +4,8 @@ use std::mem::size_of;
 
 use baozi_core::{
     AlphaMode, BlendMode, ClearcoatFactors, Material, MaterialId, PbrMetallicRoughness,
-    PbrSpecularGlossiness, Primitive, Scene, ShadingModel, TextureRole,
+    PbrSpecularGlossiness, Primitive, Scene, ShadingModel, TextureBinding, TextureBlendOp,
+    TextureChannel, TextureChannelSwizzle, TextureRole,
 };
 use baozi_import::{
     AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, try_reserve_map,
@@ -131,19 +132,10 @@ impl Materials {
             double_sided,
             ..Material::default()
         };
-        let sample_count = samples.iter().flatten().count();
-        let mut bindings = budget.array(
-            sample_count
-                + usize::from(
-                    samples[NORMAL].is_some()
-                        && (uniform[COAT][0] != 0.0 || samples[COAT].is_some()),
-                ),
-            "OpenUSD material texture slots",
-        )?;
         let mut values = uniform;
-        let mut attached = [false; INPUTS.len()];
+        let mut bindings = [None; INPUTS.len()];
         for (slot, sample) in samples.into_iter().enumerate() {
-            if slot == COAT_ROUGHNESS && values[COAT][0] == 0.0 && !attached[COAT] {
+            if slot == COAT_ROUGHNESS && values[COAT][0] == 0.0 && bindings[COAT].is_none() {
                 continue;
             }
             if let Some(sample) = sample
@@ -151,9 +143,8 @@ impl Materials {
                     self.resources
                         .binding(sample, &mut network, scene, budget)?
             {
-                bindings.push(binding);
+                bindings[slot] = Some(binding);
                 values[slot] = sample.factor;
-                attached[slot] = true;
             } else {
                 values[slot] = INPUTS[slot].validate(shader, values[slot], &mut network)?;
             }
@@ -163,7 +154,7 @@ impl Materials {
         let opacity = values[OPACITY][0];
         if cutoff > 0.0 {
             material.alpha_mode = AlphaMode::Mask { cutoff };
-        } else if opacity < 1.0 || attached[OPACITY] {
+        } else if opacity < 1.0 || bindings[OPACITY].is_some() {
             let mode = network.text(shader, "inputs:opacityMode", "transparent")?;
             if mode != "presence" {
                 let reason = if mode == "transparent" {
@@ -190,21 +181,25 @@ impl Materials {
             });
         }
         material.emissive = values[EMISSIVE];
-        if values[COAT][0] > 0.0 || attached[COAT] {
+        if values[COAT][0] > 0.0 || bindings[COAT].is_some() {
             material.clearcoat = Some(ClearcoatFactors {
                 factor: values[COAT][0],
                 roughness: values[COAT_ROUGHNESS][0],
             });
-            if let Some(mut normal) = bindings
-                .iter()
-                .find(|binding| binding.role == TextureRole::Normal)
-                .copied()
-            {
-                normal.role = TextureRole::ClearcoatNormal;
-                bindings.push(normal);
-            }
         }
-        material.bindings = bindings;
+        let coat_normal = bindings[NORMAL]
+            .filter(|_| material.clearcoat.is_some())
+            .map(|mut normal| {
+                normal.role = TextureRole::ClearcoatNormal;
+                normal
+            });
+        combine_texture_bindings(&mut bindings);
+        material.bindings = budget.array(
+            bindings.iter().flatten().count() + usize::from(coat_normal.is_some()),
+            "OpenUSD material texture slots",
+        )?;
+        material.bindings.extend(bindings.into_iter().flatten());
+        material.bindings.extend(coat_normal);
         let id = MaterialId::try_from(scene.materials.len()).map_err(|_| {
             network.invalid(target, "outputs:surface", "material index exceeds u32")
         })?;
@@ -234,6 +229,44 @@ const NORMAL: usize = 6;
 const COAT: usize = 7;
 const COAT_ROUGHNESS: usize = 8;
 const DISPLACEMENT: usize = 10;
+
+fn combine_texture_bindings(bindings: &mut [Option<TextureBinding>; INPUTS.len()]) {
+    if let (Some(mut color), Some(opacity)) = (bindings[DIFFUSE], bindings[OPACITY])
+        && opacity.swizzle == TextureChannelSwizzle::ALPHA
+        && opacity.strength == 1.0
+        && same_sampling(&color, &opacity)
+        && let &[red, green, blue] = color.swizzle.as_slice()
+    {
+        color.swizzle = TextureChannelSwizzle::Four([red, green, blue, TextureChannel::Alpha]);
+        if opacity.blend_op == TextureBlendOp::Multiply {
+            color.blend_op = TextureBlendOp::Multiply;
+        }
+        bindings[DIFFUSE] = Some(color);
+        bindings[OPACITY] = None;
+    }
+
+    if let (Some(mut metallic), Some(roughness)) = (bindings[METALLIC], bindings[ROUGHNESS])
+        && metallic.color_interpretation == roughness.color_interpretation
+        && metallic.strength == roughness.strength
+        && same_sampling(&metallic, &roughness)
+        && let (&[metallic_channel], &[roughness_channel]) =
+            (metallic.swizzle.as_slice(), roughness.swizzle.as_slice())
+    {
+        metallic.role = TextureRole::MetallicRoughness;
+        metallic.swizzle = TextureChannelSwizzle::Two([metallic_channel, roughness_channel]);
+        if roughness.blend_op == TextureBlendOp::Multiply {
+            metallic.blend_op = TextureBlendOp::Multiply;
+        }
+        bindings[METALLIC] = Some(metallic);
+        bindings[ROUGHNESS] = None;
+    }
+}
+
+fn same_sampling(left: &TextureBinding, right: &TextureBinding) -> bool {
+    left.texture == right.texture
+        && left.uv_set == right.uv_set
+        && left.transform == right.transform
+}
 
 const INPUTS: [Input; 11] = [
     Input::color("inputs:diffuseColor", TextureRole::BaseColor, [0.18; 3]),

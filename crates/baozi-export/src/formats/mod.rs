@@ -12,6 +12,8 @@ pub mod ply;
 pub mod stl;
 #[cfg(feature = "format-3mf")]
 pub mod threemf;
+#[cfg(feature = "format-usd")]
+pub mod usd;
 
 #[cfg(feature = "format-gltf")]
 pub use gltf::{
@@ -26,3 +28,5 @@ pub use ply::{PlyEncoding, PlyExporter};
 pub use stl::{StlEncoding, StlExporter};
 #[cfg(feature = "format-3mf")]
 pub use threemf::ThreeMfExporter;
+#[cfg(feature = "format-usd")]
+pub use usd::{UsdEncoding, UsdExporter, UsdOptions};

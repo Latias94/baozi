@@ -1,4 +1,4 @@
-# OpenUSD runtime import
+# OpenUSD runtime profile
 
 Enable `baozi/format-usd` or register `baozi_format_usd::UsdImporter`. It opens USDA 1.0,
 USDC Crate 0.8.0, and USDZ packages with a USDA or USDC root. A `.usd` file can contain either
@@ -26,7 +26,9 @@ emitters are retained. OpenUSD sphere and disk shapes lack a matching Baozi emit
 that loss and Lenient can approximate them with point lights.
 
 UsdSkel import supports inherited skeleton bindings, rest and bind transforms, remapped joint
-lists, geometry bind transforms, linear skinning, and sampled joint TRS. Use `baozi-eval` to evaluate
+lists, geometry bind transforms, linear skinning, and sampled joint TRS. Sparse and dense
+blend shapes retain position and normal offsets and map animation weights into mesh target
+order. In-between shapes are outside the runtime profile. Use `baozi-eval` to evaluate
 the scene and vertex-domain streams. The renderer's preparation pipeline unifies corner attributes
 before evaluating vertex normals. [Pixar deformation oracle](../testing/usd-oracle.md)
 
@@ -41,9 +43,27 @@ remain in the package namespace.
 A prim may select one local default variant with disjoint opinions and use a single reference or
 payload to a prim in the same document or a sibling layer. Unresolved optional projections and
 unsupported opinions produce diagnostics in Lenient and errors in Strict. General sublayer stacks,
-layer offsets, interacting variant sets, overlapping composition opinions, USD blend shapes,
-dual-quaternion skinning, animated matrix ops, and procedural prim types are outside this profile.
+layer offsets, interacting variant sets, overlapping composition opinions, dual-quaternion
+skinning, animated matrix ops, and procedural prim types are outside this profile.
 Subdivision output is the authored control cage in Lenient mode, with a diagnostic.
+
+## Export
+
+Enable `baozi/export` with `baozi/format-usd`, or enable `baozi-export/format-usd` directly.
+The `.usda`, `.usdc`, and `.usdz` extensions select the encoding. All three preserve the authored
+length unit and normalize the stage to OpenUSD's right-handed Y-up or Z-up coordinate system.
+Standalone layers use sibling PNG/JPEG textures. USDZ stores an aligned `scene.usdc` first and
+includes its textures in the package.
+
+```sh
+baozi convert model.glb model.usdz --texture-format png --loss-policy lenient
+```
+
+The exporter writes mesh faces and material subsets, selected UsdPreviewSurface graphs,
+cameras and supported lights, joint and blend shape deformation, and one timeline with
+linear or spherical interpolation. Losses such as unsupported topology, extra clips,
+nonlinear interpolation, or narrowing `point3f` and joint `half3` values reject in Strict
+mode and are diagnosed in Lenient mode.
 
 ## Verification
 

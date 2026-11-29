@@ -8,8 +8,9 @@ seeds supply relative textures and, for OpenUSD, an external layer. The lifecycl
 exercises all 22 built-in pass flags with OBJ, PLY, glTF, and GLB inputs, including simplification,
 overdraw and vertex-fetch optimization, cancellation, and edit failure. It also samples poses and
 deforms imported geometry with `baozi-eval`. `export_roundtrip` selects import and export modes
-independently and reads GLB, glTF, OBJ/MTL, PLY, STL, and 3MF output from an in-memory asset bundle.
-It checks the geometry budget before export, counting repeated placements for flattening writers.
+independently and reads GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ output from an
+in-memory asset bundle. It budgets repeated placements for flattening and OpenUSD writers, and
+also bounds the dense joint, weight, and morph arrays authored by OpenUSD.
 The checked-in corpora also serve as deterministic regressions. The input protocols, readback
 invariants, and checksum command are in the [fuzz workspace README](../../fuzz/README.md).
 

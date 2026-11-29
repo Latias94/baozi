@@ -7,7 +7,7 @@ use baozi::{
     ExportedAssets, Exporter, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport,
     Importer, MemoryAssetIo, Scene,
     export::formats::{GltfBuffer, GltfCompression, PlyEncoding, StlEncoding},
-    scene::TopologyKind,
+    scene::{AnimationTarget, TopologyKind},
 };
 
 use crate::support::{
@@ -134,6 +134,9 @@ impl ExportWork {
 }
 
 fn within_export_budget(scene: &Scene, writer: Writer) -> bool {
+    if writer.is_usd() && !within_usd_deform_budget(scene) {
+        return false;
+    }
     let mut per_mesh = scene.meshes.iter().map(|mesh| {
         let mut work = ExportWork::default();
         for primitive in &mesh.primitives {
@@ -157,7 +160,7 @@ fn within_export_budget(scene: &Scene, writer: Writer) -> bool {
         work
     });
     let mut total = ExportWork::default();
-    if matches!(writer, Writer::Stl(_) | Writer::Obj | Writer::Ply(_)) {
+    if writer.is_usd() || matches!(writer, Writer::Stl(_) | Writer::Obj | Writer::Ply(_)) {
         let work: Vec<_> = per_mesh.collect();
         let worlds = scene.compute_world_transforms();
         scene
@@ -166,6 +169,59 @@ fn within_export_budget(scene: &Scene, writer: Writer) -> bool {
     } else {
         per_mesh.all(|work| total.admit(work))
     }
+}
+
+fn within_usd_deform_budget(scene: &Scene) -> bool {
+    const MAX_CELLS: usize = 128 * 1024;
+    let (mut node_samples, mut morph_samples) = (0_usize, 0_usize);
+    if let Some(clip) = scene.animations.first() {
+        for channel in &clip.channels {
+            let count = channel.timestamps.len();
+            match channel.target {
+                AnimationTarget::NodeTranslation(_)
+                | AnimationTarget::NodeScale(_)
+                | AnimationTarget::NodeRotation(_) => {
+                    node_samples = node_samples.saturating_add(count);
+                }
+                AnimationTarget::MeshInstanceMorphWeights(_)
+                | AnimationTarget::SparseMorphWeight { .. } => {
+                    morph_samples = morph_samples.saturating_add(count);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut cells = 0_usize;
+    for instance in &scene.mesh_instances {
+        let placements = instance.instance_transforms.as_ref().map_or(1, Vec::len);
+        let mesh = &scene[instance.mesh];
+        let points = mesh
+            .primitives
+            .iter()
+            .map(|part| part.positions.len())
+            .sum::<usize>();
+        let shapes = mesh.morph_targets.len();
+        let morphs = shapes.saturating_mul(points.saturating_add(morph_samples));
+        let skin = if instance.skin.is_some() && instance.instance_transforms.is_none() {
+            let width = mesh
+                .primitives
+                .iter()
+                .filter_map(|part| part.influences.as_ref())
+                .flat_map(|rows| rows.offsets.windows(2).map(|pair| pair[1] - pair[0]))
+                .max()
+                .unwrap_or_default() as usize;
+            points
+                .saturating_mul(width)
+                .saturating_add(scene.nodes.len().saturating_mul(node_samples))
+        } else {
+            0
+        };
+        cells = cells.saturating_add(placements.saturating_mul(morphs.saturating_add(skin)));
+        if cells > MAX_CELLS {
+            return false;
+        }
+    }
+    true
 }
 
 fn readback_assets(assets: ExportedAssets) -> Option<(AssetPath, MemoryAssetIo)> {
@@ -266,7 +322,7 @@ impl<'a> Input<'a> {
             Writer::Gltf(buffer) => options.with_option(buffer).with_option(compression),
             Writer::Ply(encoding) => options.with_option(encoding),
             Writer::Stl(encoding) => options.with_option(encoding),
-            Writer::Obj | Writer::ThreeMf => options,
+            Writer::Obj | Writer::ThreeMf | Writer::Usda | Writer::Usdc | Writer::Usdz => options,
         }
     }
 
@@ -286,10 +342,19 @@ enum Writer {
     Ply(PlyEncoding),
     Stl(StlEncoding),
     ThreeMf,
+    Usda,
+    Usdc,
+    Usdz,
 }
 
 impl Writer {
     fn decode(control: u8) -> Self {
+        match control {
+            0x10 => return Self::Usda,
+            0x11 => return Self::Usdc,
+            0x12 => return Self::Usdz,
+            _ => {}
+        }
         let ascii = control & 8 != 0;
         match control & 7 {
             0 => Self::Glb,
@@ -310,6 +375,10 @@ impl Writer {
         }
     }
 
+    fn is_usd(self) -> bool {
+        matches!(self, Self::Usda | Self::Usdc | Self::Usdz)
+    }
+
     fn format(self) -> &'static str {
         match self {
             Self::Glb | Self::Gltf(_) => "gltf",
@@ -317,6 +386,7 @@ impl Writer {
             Self::Ply(_) => "ply",
             Self::Stl(_) => "stl",
             Self::ThreeMf => "3mf",
+            Self::Usda | Self::Usdc | Self::Usdz => "usd",
         }
     }
 
@@ -328,6 +398,9 @@ impl Writer {
             Self::Ply(_) => "roundtrip.ply",
             Self::Stl(_) => "roundtrip.stl",
             Self::ThreeMf => "roundtrip.3mf",
+            Self::Usda => "roundtrip.usda",
+            Self::Usdc => "roundtrip.usdc",
+            Self::Usdz => "roundtrip.usdz",
         }
     }
 }
@@ -477,6 +550,53 @@ fn writer_seeds_reach_strict_readback_in_both_export_modes() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn openusd_writers_roundtrip_a_triangle_in_both_export_modes() {
+    let source = &include_bytes!("../corpus/export_roundtrip/gltf_separate_triangle.bin")[5..];
+    for (selector, name) in [
+        (0x10, "roundtrip.usda"),
+        (0x11, "roundtrip.usdc"),
+        (0x12, "roundtrip.usdz"),
+    ] {
+        for mode in [0x10, 0x30] {
+            let mut input = vec![0xff, b'B', b'Z', mode, selector];
+            input.extend_from_slice(source);
+            let (export, readback) =
+                roundtrip(&input).unwrap_or_else(|| panic!("{name} rejected mode {mode:#04x}"));
+            assert!(export.diagnostics.is_empty());
+            crate::support::assert_loaded_assets(&readback, &[name]);
+            let geometry = crate::support::only_primitive(&readback.scene);
+            assert_eq!(geometry.face_count(), 1);
+            assert_eq!(geometry.positions.len(), 3);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn openusd_morph_expansion_is_bounded_before_writing() {
+    use baozi::scene::{LogicalMesh, MorphTargetDeltas, MorphTargetInfo, Node, Primitive};
+
+    let mut scene = Scene::new();
+    let mut primitive = Primitive::new(TopologyKind::Triangles, vec![[0.0_f32; 3]; 1024].into());
+    primitive.indices = Some(vec![0, 1, 2]);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+    for (count, permitted) in [(128, true), (129, false)] {
+        let mesh = &mut scene[mesh];
+        mesh.morph_targets.resize(count, MorphTargetInfo::default());
+        mesh.default_morph_weights.resize(count, 0.0);
+        mesh.primitives[0]
+            .morph_deltas
+            .resize(count, MorphTargetDeltas::default());
+        scene.validate().unwrap();
+        assert_eq!(within_export_budget(&scene, Writer::Usdz), permitted);
+        assert!(within_export_budget(&scene, Writer::Glb));
     }
 }
 

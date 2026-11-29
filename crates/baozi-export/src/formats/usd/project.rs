@@ -1,0 +1,437 @@
+use std::{borrow::Cow, sync::Arc};
+
+use baozi_core::{AuthoredTransform, Axis, Mat4, MeshInstanceId, Scene, SceneSpace, UvOrigin};
+use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostProcessPass as _};
+
+use crate::{ExportContext, ExportError, ExportErrorKind};
+
+use super::{
+    animation::Motion,
+    deform::Skeletons,
+    geometry, identifier,
+    layer::{Field, Layer, Prim, Value},
+    materials, matrix_values, visuals,
+};
+
+pub(super) struct Stage {
+    pub(super) layer: Layer,
+    pub(super) images: Vec<(String, Arc<[u8]>)>,
+}
+
+pub(super) fn build(
+    scene: &Scene,
+    package: bool,
+    ctx: &mut ExportContext<'_>,
+) -> Result<Stage, ExportError> {
+    let adapted = adapt(scene, ctx)?;
+    let scene = adapted.as_ref();
+    if !scene.metadata.is_empty() {
+        ctx.warn_loss(
+            "usd.scene_metadata",
+            "scene metadata has no mapping in the OpenUSD export profile",
+        )?;
+    }
+    if !scene.material_variants.is_empty() {
+        ctx.warn_loss(
+            "usd.material_variants",
+            "OpenUSD export writes only base material assignments",
+        )?;
+    }
+    let mut layer = Layer::default();
+    let name = identifier(scene.name.as_deref().unwrap_or("Scene"));
+    let has_deformation = !scene.skins.is_empty()
+        || scene
+            .meshes
+            .iter()
+            .any(|mesh| !mesh.morph_targets.is_empty());
+    let root = layer.add_prim(
+        None,
+        name.clone(),
+        if has_deformation { "SkelRoot" } else { "Xform" },
+    );
+    layer.prims[root].display_name(scene.name.as_deref());
+    layer.metadata = vec![
+        Field::new("defaultPrim", Value::Token(name)),
+        Field::new(
+            "upAxis",
+            Value::Token(
+                if scene.space.up_axis == Some(Axis::PosZ) {
+                    "Z"
+                } else {
+                    "Y"
+                }
+                .into(),
+            ),
+        ),
+        Field::new(
+            "metersPerUnit",
+            Value::Double(scene.space.unit_scale_to_meters.unwrap_or(1.0)),
+        ),
+    ];
+    let motion = Motion::new(scene, &mut layer, ctx)?;
+    let materials = materials::write(&mut layer, root, scene, package, ctx)?;
+    let mut project = Projection {
+        scene,
+        root,
+        layer,
+        motion,
+        skeletons: Skeletons::default(),
+        material_paths: &materials.material_paths,
+    };
+    project.write(ctx)?;
+    Ok(Stage {
+        layer: project.layer,
+        images: materials.images,
+    })
+}
+
+struct Projection<'a> {
+    scene: &'a Scene,
+    layer: Layer,
+    root: usize,
+    motion: Motion<'a>,
+    skeletons: Skeletons,
+    material_paths: &'a [String],
+}
+
+impl Projection<'_> {
+    fn write(&mut self, ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
+        let scene = self.scene;
+        let mut nodes = scene
+            .roots
+            .iter()
+            .rev()
+            .map(|&id| (id, self.root))
+            .collect::<Vec<_>>();
+        let mut referenced = vec![false; scene.meshes.len()];
+        while let Some((id, parent)) = nodes.pop() {
+            ctx.check_cancelled()?;
+            let node = &scene[id];
+            if !node.metadata.is_empty() {
+                ctx.warn_loss(
+                    "usd.node_metadata",
+                    "node metadata has no mapping in the OpenUSD export profile",
+                )?;
+            }
+            let prim = self.layer.add_prim(
+                Some(parent),
+                numbered_name("Node", id.0 as usize, node.name.as_deref()),
+                "Xform",
+            );
+            self.layer.prims[prim].display_name(node.name.as_deref());
+            self.motion
+                .node(id, node.transform, &mut self.layer.prims[prim], ctx)?;
+            for &instance in &node.mesh_instances {
+                let value = &scene[instance];
+                let mesh_index = value.mesh.0 as usize;
+                referenced[mesh_index] = true;
+                if !value.metadata.is_empty() {
+                    ctx.warn_loss(
+                        "usd.instance_metadata",
+                        "mesh instance metadata has no mapping in the OpenUSD export profile",
+                    )?;
+                }
+                if let Some(transforms) = &value.instance_transforms {
+                    ctx.warn_loss(
+                        "usd.instancing",
+                        "OpenUSD export expands instance batches into separate mesh prims",
+                    )?;
+                    for (placement, transform) in transforms.iter().enumerate() {
+                        self.mesh(prim, instance, Some((placement, *transform)), ctx)?;
+                    }
+                } else {
+                    self.mesh(prim, instance, None, ctx)?;
+                }
+            }
+            for (slot, &camera) in node.cameras.iter().enumerate() {
+                visuals::camera(
+                    &mut self.layer,
+                    prim,
+                    slot,
+                    &scene[camera],
+                    scene.space,
+                    ctx,
+                )?;
+            }
+            for (slot, &light) in node.lights.iter().enumerate() {
+                visuals::light(&mut self.layer, prim, slot, &scene[light], ctx)?;
+            }
+            nodes.extend(node.children.iter().rev().map(|&child| (child, prim)));
+        }
+        if referenced.contains(&false) {
+            ctx.warn_loss(
+                "usd.unplaced_mesh",
+                "unreferenced meshes are omitted; OpenUSD Mesh prims are placements",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn mesh(
+        &mut self,
+        parent: usize,
+        instance: MeshInstanceId,
+        placement: Option<(usize, AuthoredTransform)>,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        ctx.check_cancelled()?;
+        let value = &self.scene[instance];
+        let mesh = &self.scene[value.mesh];
+        if !mesh.metadata.is_empty() {
+            ctx.warn_loss(
+                "usd.mesh_metadata",
+                "mesh metadata has no mapping in the OpenUSD export profile",
+            )?;
+        }
+        let mut name = numbered_name("Mesh", instance.0 as usize, mesh.name.as_deref());
+        if let Some((ordinal, _)) = placement {
+            name.push_str(&format!("_placement{ordinal}"));
+        }
+        let prim = self.layer.add_prim(Some(parent), name, "Mesh");
+        self.layer.prims[prim].display_name(mesh.name.as_deref());
+        if let Some((_, transform)) = placement {
+            matrix(&mut self.layer.prims[prim], transform.to_matrix());
+        }
+        let geometry = geometry::write(
+            &mut self.layer,
+            prim,
+            mesh,
+            self.material_paths,
+            self.scene.space.uv_origin == Some(UvOrigin::TopLeft),
+            ctx,
+        )?;
+        if !self.layer.prims[prim]
+            .properties
+            .iter()
+            .any(|property| property.name == "points")
+        {
+            self.layer.prims[prim].schema = "Xform";
+            return Ok(());
+        }
+        self.skeletons.bind(
+            &mut self.layer,
+            self.root,
+            prim,
+            self.scene,
+            instance,
+            &geometry.sources,
+            placement.is_some(),
+            &self.motion,
+            ctx,
+        )
+    }
+}
+
+pub(super) fn numbered_name(prefix: &str, ordinal: usize, name: Option<&str>) -> String {
+    match name.filter(|name| !name.is_empty()) {
+        Some(name) => format!("{prefix}{ordinal}_{}", identifier(name)),
+        None => format!("{prefix}{ordinal}"),
+    }
+}
+
+pub(super) fn matrix(prim: &mut Prim, transform: Mat4) {
+    if transform != Mat4::IDENTITY {
+        prim.attribute(
+            "xformOp:transform",
+            "matrix4d",
+            Value::Matrix(matrix_values(transform)),
+        );
+        xform_order(prim, ["xformOp:transform"]);
+    }
+}
+
+pub(super) fn xform_order<const COUNT: usize>(prim: &mut Prim, order: [&str; COUNT]) {
+    prim.uniform(
+        "xformOpOrder",
+        "token[]",
+        Value::Tokens(order.map(str::to_owned).to_vec()),
+    );
+}
+
+fn adapt<'a>(scene: &'a Scene, ctx: &mut ExportContext<'_>) -> Result<Cow<'a, Scene>, ExportError> {
+    let source = scene.space;
+    let target = SceneSpace {
+        unit_scale_to_meters: source.unit_scale_to_meters.or(Some(1.0)),
+        uv_origin: Some(UvOrigin::BottomLeft),
+        ..if matches!(source.up_axis, Some(Axis::PosZ | Axis::NegZ)) {
+            SceneSpace::BLENDER
+        } else {
+            SceneSpace::GLTF
+        }
+    };
+    let spatial = !scene.nodes.is_empty() || !scene.meshes.is_empty();
+    if spatial
+        && (source.up_axis.is_none()
+            || source.front_axis.is_none()
+            || source.handedness.is_none()
+            || source.unit_scale_to_meters.is_none()
+            || !scene.meshes.is_empty() && source.front_face_winding.is_none())
+        || source.uv_origin.is_none()
+            && scene
+                .meshes
+                .iter()
+                .flat_map(|mesh| &mesh.primitives)
+                .any(|primitive| !primitive.texcoords.is_empty())
+    {
+        ctx.warn_loss("usd.unknown_space", "authored data lacks one or more coordinate conventions; using OpenUSD defaults for those conventions")?;
+    }
+    ctx.check_cancelled()?;
+    let target_with_source_uvs = SceneSpace {
+        uv_origin: source.uv_origin,
+        ..target
+    };
+    if source == target_with_source_uvs {
+        // Geometry and texture bindings project explicitly top-left UVs into USD space.
+        return Ok(Cow::Borrowed(scene));
+    }
+    let mut adapted = scene.clone();
+    let mut passes = PassContext::new(Some(ctx.cancellation().as_atomic()));
+    ConvertSpace::new(target)
+        .run(&mut adapted, &mut passes)
+        .map_err(|error| {
+            if matches!(error.kind(), PostProcessErrorKind::Cancelled) {
+                ExportErrorKind::Cancelled.into()
+            } else {
+                ExportError::invalid_data(error.to_string())
+            }
+        })?;
+    for diagnostic in passes.into_diagnostics() {
+        ctx.warn_loss("usd.space_conversion", diagnostic.message)?;
+    }
+    adapted.validate().map_err(ExportErrorKind::Validation)?;
+    Ok(Cow::Owned(adapted))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use baozi_core::{
+        AttributeDomain, Image, ImageData, LogicalMesh, Material, Node, PbrMetallicRoughness,
+        Primitive, Scene, SceneSpace, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
+        TextureRole, TopologyKind, UvOrigin, Vec2,
+    };
+    use baozi_postprocess::{ConvertSpace, PassContext, PostProcessPass as _};
+
+    use crate::{ExportContext, ExportErrorKind, ExportMode, ExportOptions, Exporter};
+
+    use super::adapt;
+
+    fn textured_scene(space: SceneSpace) -> Scene {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\x0dIDAT\x78\x9c\x63\x50\x75\x68\x38\0\0\x03\x19\x01\xa6\xbe\xad\x8e\xd3\0\0\0\0IEND\xae\x42\x60\x82";
+        let mut scene = Scene::new();
+        scene.space = space;
+        let image = scene.add_image(Image::new(ImageData::Encoded {
+            bytes: PNG.into(),
+            media_type: Some("image/png".into()),
+            uri: None,
+        }));
+        let texture = scene.add_texture(Texture::new(image));
+        let mut binding = TextureBinding::new(TextureRole::BaseColor, texture);
+        binding.transform.offset = Vec2::new(0.25, -0.125);
+        binding.transform.pivot = Vec2::new(0.125, 0.375);
+        binding.transform.scale = Vec2::new(1.25, -0.75);
+        binding.transform.rotation = std::f32::consts::FRAC_PI_3;
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+        material.bindings.push(binding);
+        let material = scene.add_material(material);
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+        );
+        primitive.material = Some(material);
+        primitive.texcoords = vec![
+            TexcoordChannel::new(
+                AttributeDomain::Vertex,
+                TexcoordValues::Vec2(vec![[1.25, -0.25], [-0.5, 1.125], [0.0, -0.0]]),
+            ),
+            TexcoordChannel::new(
+                AttributeDomain::Corner,
+                TexcoordValues::Vec3(vec![
+                    [f32::MAX, -f32::MAX, 0.75],
+                    [-0.0, 0.5, -0.5],
+                    [0.25, f32::MAX, 0.0],
+                ]),
+            ),
+        ];
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+        let node = scene.add_root_node(Node::new());
+        scene.add_mesh_instance(node, mesh).unwrap();
+        scene
+    }
+
+    #[test]
+    fn uv_only_adaptation_borrows_the_scene() {
+        let mut scene = textured_scene(SceneSpace::GLTF);
+        let options = ExportOptions::new().with_mode(ExportMode::Strict);
+        let mut ctx = ExportContext::new("texture.usda", &options, true);
+        let adapted = adapt(&scene, &mut ctx).unwrap();
+        assert!(matches!(adapted, Cow::Borrowed(source) if std::ptr::eq(source, &scene)));
+
+        scene.space = SceneSpace::WGPU;
+        let adapted = adapt(&scene, &mut ctx).unwrap();
+        assert!(matches!(adapted, Cow::Owned(_)));
+    }
+
+    #[test]
+    fn texture_projection_matches_eager_space_conversion() {
+        let target = SceneSpace {
+            uv_origin: Some(UvOrigin::BottomLeft),
+            ..SceneSpace::GLTF
+        };
+        for (space, mode) in [
+            (SceneSpace::GLTF, ExportMode::Strict),
+            (SceneSpace::WGPU, ExportMode::Strict),
+            (SceneSpace::GLTF, ExportMode::Lenient),
+        ] {
+            let mut source = textured_scene(space);
+            if mode == ExportMode::Lenient {
+                source.meshes[0].primitives.push(Primitive::new(
+                    TopologyKind::Triangles,
+                    vec![[2.0_f32, 0.0, 0.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]].into(),
+                ));
+            }
+            let mut converted = source.clone();
+            ConvertSpace::new(target)
+                .run(&mut converted, &mut PassContext::default())
+                .unwrap();
+            let exporter = Exporter::default().with_mode(mode);
+            for name in ["texture.usda", "texture.usdc", "texture.usdz"] {
+                let (projected, report) = exporter.export_to_memory(name, &source).unwrap();
+                let (expected, reference) = exporter.export_to_memory(name, &converted).unwrap();
+                assert_eq!(projected.primary, expected.primary, "{name} in {space:?}");
+                assert_eq!(projected.sidecars, expected.sidecars);
+                assert_eq!(
+                    projected.sidecars.len(),
+                    usize::from(!name.ends_with(".usdz"))
+                );
+                assert_eq!(report.diagnostics, reference.diagnostics);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_uv_origin_preserves_coordinates_in_lenient_mode() {
+        let mut scene = textured_scene(SceneSpace {
+            uv_origin: None,
+            ..SceneSpace::GLTF
+        });
+        let strict = Exporter::default().with_mode(ExportMode::Strict);
+        let error = strict.export_to_memory("unknown.usda", &scene).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "usd.unknown_space",
+                ..
+            }
+        ));
+        let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+        let (unknown, report) = lenient.export_to_memory("unknown.usda", &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.unknown_space");
+
+        scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+        let (bottom_left, _) = strict.export_to_memory("unknown.usda", &scene).unwrap();
+        assert_eq!(unknown.primary, bottom_left.primary);
+    }
+}

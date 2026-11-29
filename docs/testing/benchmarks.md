@@ -129,6 +129,14 @@ The before and after GLBs were byte-identical in all 14 pairs. The indexed case 
 roughly 2 MiB of process high-water mark for a 3.9% lower median on this tiled input.
 The smaller STL difference can be sensitive to run-to-run variation.
 
+### Staged export sink
+
+On macOS arm64, the owned-byte and staged `ExportSink` paths each wrote a 525,000,084-byte
+binary STL from the same synthetic scene. The owned sink peaked at 864.6 MiB RSS and the
+staged file sink peaked at 362.5 MiB, a 58% reduction for this workload. An opt-in sink
+can use the same path for standalone USDA and USDC layers. USDZ buffers the root Crate
+layer to assemble the package. [Staged sink contract](../../crates/baozi-export/README.md)
+
 ## Reproduce
 
 Run from the workspace root. Use a new artifact directory for each run.

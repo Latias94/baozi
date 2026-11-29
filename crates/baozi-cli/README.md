@@ -55,8 +55,9 @@ Reports include up to 64 entries and count further differences in `omitted_diffe
 ## Convert
 
 `convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`,
-`.gltf`, `.obj`, `.stl`, `.ply`, and `.3mf`. The CLI defaults to an embedded `.gltf` buffer. OBJ can write
-companion MTL and texture files. Identical companions are reused. A conflicting sidecar is an
+`.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, `.usda`, `.usdc`, and `.usdz`. The CLI defaults to an embedded
+`.gltf` buffer. OBJ, USDA, and USDC can write companion files. USDZ packages the layer and
+textures together. Identical companions are reused. A conflicting sidecar is an
 error unless `--overwrite` is enabled. If file publication fails, the exporter attempts to remove
 new companions and restore replaced ones.
 

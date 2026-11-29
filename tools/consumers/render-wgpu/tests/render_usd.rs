@@ -4,7 +4,8 @@ mod animated_roundtrip;
 mod common;
 
 use baozi::scene::AuthoredTransform;
-use baozi::{ExportMode, ImportMode, Importer, Quat, Vec3};
+use baozi::{ExportMode, Exporter, ImportMode, Importer, Quat, Vec3};
+use baozi_asset_consumer::prepare_for_render;
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
 #[test]
@@ -38,6 +39,112 @@ fn usd_time_samples_and_skinning_match_strict_glb_frames() {
             &[0.0, 0.37, 0.73],
             settings,
         );
+    }
+}
+
+#[test]
+fn usd_export_preserves_animated_mesh_and_skin_pixels() {
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let renderer = common::renderer();
+    for (input, bytes, eye) in [
+        (
+            "moving_mesh.usda",
+            include_bytes!("../../../../crates/baozi-format-usd/tests/fixtures/moving_mesh.usda")
+                .as_slice(),
+            [0.0, 0.0, 4.0],
+        ),
+        (
+            "animated_skin.usda",
+            include_bytes!("../../../../crates/baozi-format-usd/tests/fixtures/animated_skin.usda")
+                .as_slice(),
+            [-2.0, 0.0, 4.0],
+        ),
+    ] {
+        let mut source = importer.read_bytes(input, bytes).unwrap().scene;
+        let settings = RenderSettings {
+            width: 144,
+            height: 128,
+            camera: CameraInput::Eye(eye),
+        };
+        let encoded = ["stage.usda", "stage.usdc", "stage.usdz"].map(|file| {
+            let (bytes, report) = exporter.export_to_bytes(file, &source).unwrap();
+            assert!(report.diagnostics.is_empty(), "{input} -> {file}");
+            (file, bytes)
+        });
+        prepare_for_render(&mut source).unwrap();
+        let times = [0.0, 0.37, 0.73];
+        let expected = times.map(|time| renderer.render(&source, Some(0), time, settings).unwrap());
+        assert!(expected[0].draw_ids.iter().filter(|&&id| id > 0).count() > 24);
+        assert_ne!(expected[0].draw_ids, expected[1].draw_ids);
+        for (file, bytes) in encoded {
+            let mut restored = importer.read_bytes(file, &bytes).unwrap().scene;
+            prepare_for_render(&mut restored).unwrap();
+            for (time, expected) in times.into_iter().zip(&expected) {
+                let actual = renderer.render(&restored, Some(0), time, settings).unwrap();
+                assert_eq!(
+                    actual.draw_ids, expected.draw_ids,
+                    "{input} -> {file} at {time}s"
+                );
+                for (&actual, &expected) in actual.linear_rgba.iter().zip(&expected.linear_rgba) {
+                    common::near(actual, expected, 0.0005);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn usd_export_preserves_implicit_smooth_triangle_normals() {
+    use baozi::scene::{LogicalMesh, Node, Primitive, Scene, SceneSpace, TopologyKind};
+
+    let mut source = Scene::new();
+    source.space = SceneSpace::WGPU;
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [-0.875_f32, -0.75, 0.0],
+            [0.0, -0.75, 0.0],
+            [0.0, 0.75, 0.0],
+            [0.875, 0.75, 0.625],
+        ]
+        .into(),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 1, 3, 2]);
+    let mesh = source.add_mesh(LogicalMesh::new(vec![primitive]));
+    let node = source.add_root_node(Node::new());
+    source.add_mesh_instance(node, mesh).unwrap();
+
+    let settings = RenderSettings {
+        width: 96,
+        height: 96,
+        camera: CameraInput::Eye([0.0, 0.0, 2.0]),
+    };
+    let renderer = common::renderer();
+    let mut prepared = source.clone();
+    prepare_for_render(&mut prepared).unwrap();
+    let expected = renderer.render(&prepared, None, 0.0, settings).unwrap();
+    assert!(expected.draw_ids.iter().filter(|&&id| id > 0).count() > 500);
+
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    for file in ["smooth.usda", "smooth.usdc", "smooth.usdz"] {
+        let (bytes, report) = exporter.export_to_bytes(file, &source).unwrap();
+        assert!(report.diagnostics.is_empty());
+        let report = importer.read_bytes(file, &bytes).unwrap();
+        assert!(report.diagnostics.is_empty());
+        let mut restored = report.scene;
+        prepare_for_render(&mut restored).unwrap();
+        let actual = renderer.render(&restored, None, 0.0, settings).unwrap();
+        assert_eq!(actual.draw_ids, expected.draw_ids, "{file}");
+        let max_error = actual
+            .linear_rgba
+            .iter()
+            .zip(&expected.linear_rgba)
+            .flat_map(|(actual, expected)| actual.iter().zip(expected))
+            .map(|(actual, expected)| (actual - expected).abs())
+            .fold(0.0, f32::max);
+        assert!(max_error <= 0.0005, "{file} channel error: {max_error}");
     }
 }
 

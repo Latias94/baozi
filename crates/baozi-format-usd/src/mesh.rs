@@ -35,6 +35,25 @@ pub(crate) fn read<'a, 'data>(
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
 ) -> Result<Geometry<'a>, ImportError> {
+    read_projected(prim, subsets, false, budget, context)
+}
+
+pub(crate) fn read_with_morph_normals<'a, 'data>(
+    prim: &'a Prim<'data>,
+    subsets: impl Iterator<Item = &'a Prim<'data>>,
+    budget: &DecodeBudget,
+    context: &mut ImportContext<'_>,
+) -> Result<Geometry<'a>, ImportError> {
+    read_projected(prim, subsets, true, budget, context)
+}
+
+fn read_projected<'a, 'data>(
+    prim: &'a Prim<'data>,
+    subsets: impl Iterator<Item = &'a Prim<'data>>,
+    morph_normals: bool,
+    budget: &DecodeBudget,
+    context: &mut ImportContext<'_>,
+) -> Result<Geometry<'a>, ImportError> {
     context.check_cancelled()?;
     check_animation(prim, context)?;
     let topology = topology::Topology::read(prim, budget, context)?;
@@ -47,7 +66,14 @@ pub(crate) fn read<'a, 'data>(
     let mut binding_owners = budget.array(groups.len(), "OpenUSD material binding owners")?;
     for group in groups {
         context.check_cancelled()?;
-        let (mut primitive, points) = projector.project(&group, budget, context)?;
+        let seam_normals = if morph_normals {
+            let projection = projection::Projection::new(&topology, &group, &[]);
+            attributes.angular_normals(&projection, budget, context)?
+        } else {
+            None
+        };
+        let (mut primitive, points) =
+            projector.project(&group, seam_normals.as_ref(), budget, context)?;
         let projection = projection::Projection::new(&topology, &group, &points);
         attributes.apply(&mut primitive, &projection, budget, context)?;
         primitives.push(primitive);

@@ -188,9 +188,7 @@ fn preview_network_preserves_uv_order_channels_color_and_sidecar_identity() {
         material.pbr_metallic_roughness.unwrap().base_color,
         [0.5, 0.75, 1.0, 1.0]
     );
-    let alpha = material.binding(TextureRole::Opacity).unwrap();
-    assert_eq!(alpha.swizzle, TextureChannelSwizzle::ALPHA);
-    assert_eq!(alpha.color_interpretation, ColorInterpretation::Data);
+    assert!(material.binding(TextureRole::Opacity).is_none());
     let normal = material.binding(TextureRole::Normal).unwrap();
     assert_eq!(normal.color_interpretation, ColorInterpretation::Data);
     assert_eq!(normal.uv_set, 1);
@@ -206,7 +204,7 @@ fn preview_network_preserves_uv_order_channels_color_and_sidecar_identity() {
         0
     );
     assert_eq!(color.uv_set, 1);
-    assert_eq!(color.swizzle, TextureChannelSwizzle::RGB);
+    assert_eq!(color.swizzle, TextureChannelSwizzle::RGBA);
     let point = color.transform.apply(Vec2::new(0.5, 0.25));
     assert!((point - Vec2::new(-0.5, 1.5)).length() < 1e-6);
     let sampler = &scene[scene[color.texture].sampler.unwrap()];
@@ -342,12 +340,14 @@ fn auto_gray_alpha_repeats_gray_and_preserves_the_alpha_channel() {
     assert_eq!(color.color_interpretation, ColorInterpretation::LinearColor);
     assert_eq!(
         color.swizzle,
-        TextureChannelSwizzle::Three([TextureChannel::Red; 3])
+        TextureChannelSwizzle::Four([
+            TextureChannel::Red,
+            TextureChannel::Red,
+            TextureChannel::Red,
+            TextureChannel::Alpha,
+        ])
     );
-    assert_eq!(
-        material.binding(TextureRole::Opacity).unwrap().swizzle,
-        TextureChannelSwizzle::ALPHA
-    );
+    assert!(material.binding(TextureRole::Opacity).is_none());
     assert_eq!(
         scene[scene[color.texture].sampler.unwrap()].address_v,
         TextureAddressMode::ClampToBorder

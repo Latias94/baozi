@@ -1,0 +1,328 @@
+use std::sync::Arc;
+
+use baozi_core::{
+    AlphaMode, AttributeDomain, BlendMode, ClearcoatFactors, ColorInterpretation, Image, ImageData,
+    LogicalMesh, Material, MeshId, Node, PbrMetallicRoughness, PbrSpecularGlossiness, Primitive,
+    Sampler, Scene, SceneSpace, ShadingModel, TexcoordChannel, TexcoordValues, TexelFilter,
+    Texture, TextureAddressMode, TextureBinding, TextureChannel, TextureChannelSwizzle,
+    TextureRole, TopologyKind, Vec2,
+};
+use baozi_format_usd::UsdImporter;
+use baozi_import::{AssetPath, ImportMode, Importer, MemoryAssetIo};
+
+use super::{Materials, write};
+use crate::formats::usd::{
+    layer::{Field, Layer, Value},
+    usda,
+};
+use crate::{
+    ExportContext, ExportErrorKind, ExportFormatInfo, ExportMode, ExportOptions, Exporter,
+};
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\x0dIDAT\x78\x9c\x63\x50\x75\x68\x38\0\0\x03\x19\x01\xa6\xbe\xad\x8e\xd3\0\0\0\0IEND\xae\x42\x60\x82";
+const GRAY_JPEG: &[u8] = b"\
+    \xff\xd8\xff\xe0\x00\x10\x4a\x46\x49\x46\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdb\x00\x43\
+    \x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\x09\x09\x08\x0a\x0c\x14\x0d\x0c\x0b\x0b\x0c\x19\x12\
+    \x13\x0f\x14\x1d\x1a\x1f\x1e\x1d\x1a\x1c\x1c\x20\x24\x2e\x27\x20\x22\x2c\x23\x1c\x1c\x28\x37\x29\
+    \x2c\x30\x31\x34\x34\x34\x1f\x27\x39\x3d\x38\x32\x3c\x2e\x33\x34\x32\xff\xc0\x00\x0b\x08\x00\x01\
+    \x00\x01\x01\x01\x11\x00\xff\xc4\x00\x14\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x3f\xff\xd9";
+
+fn fixture(data: ImageData) -> Scene {
+    let mut scene = Scene::new();
+    let image = scene.add_image(Image::new(data));
+    let mut sampler = Sampler::default();
+    sampler.address_u = TextureAddressMode::MirroredRepeat;
+    sampler.address_v = TextureAddressMode::ClampToEdge;
+    let sampler = scene.add_sampler(sampler);
+    let mut texture = Texture::new(image);
+    texture.sampler = Some(sampler);
+    let texture = scene.add_texture(texture);
+    let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+        base_color: [0.25, 0.5, 0.75, 0.6],
+        metallic: 0.75,
+        roughness: 0.25,
+    });
+    material.name = Some("Coated paint".into());
+    material.alpha_mode = AlphaMode::Mask { cutoff: 0.3 };
+    material.emissive = [0.25, 0.5, 1.0];
+    material.emissive_strength = 2.0;
+    material.ior = Some(1.4);
+    material.clearcoat = Some(ClearcoatFactors {
+        factor: 0.5,
+        roughness: 0.25,
+    });
+    let mut base = TextureBinding::new(TextureRole::BaseColor, texture);
+    base.uv_set = 1;
+    base.transform.pivot = Vec2::new(0.25, 0.75);
+    base.transform.rotation = std::f32::consts::FRAC_PI_2;
+    base.transform.scale = Vec2::new(2.0, 0.75);
+    let mut occlusion = TextureBinding::new(TextureRole::Occlusion, texture);
+    occlusion.strength = 0.25;
+    occlusion.swizzle = TextureChannelSwizzle::ALPHA;
+    material.bindings = vec![
+        base,
+        TextureBinding::new(TextureRole::MetallicRoughness, texture),
+        occlusion,
+    ];
+    let material = scene.add_material(material);
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    );
+    primitive.material = Some(material);
+    for _ in 0..2 {
+        primitive.texcoords.push(TexcoordChannel::new(
+            AttributeDomain::Vertex,
+            TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        ));
+    }
+    scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    scene
+}
+
+fn encoded(bytes: Arc<[u8]>) -> ImageData {
+    ImageData::Encoded {
+        bytes,
+        media_type: None,
+        uri: None,
+    }
+}
+
+fn project(
+    scene: &Scene,
+    package: bool,
+    ctx: &mut ExportContext<'_>,
+) -> Result<(Layer, Materials), crate::ExportError> {
+    let mut layer = Layer::default();
+    layer
+        .metadata
+        .push(Field::new("defaultPrim", Value::Token("World".into())));
+    let root = layer.add_prim(None, "World", "Xform");
+    let materials = write(&mut layer, root, scene, package, ctx)?;
+    let mesh = layer.add_prim(Some(root), "Triangle", "Mesh");
+    let prim = &mut layer.prims[mesh];
+    prim.apply_schema("MaterialBindingAPI");
+    prim.relationship(
+        "material:binding",
+        vec![materials.material_paths[0].clone()],
+    );
+    prim.attribute("subdivisionScheme", "token", Value::Token("none".into()));
+    prim.attribute(
+        "points",
+        "point3f[]",
+        Value::Vec3s(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+    );
+    prim.attribute("faceVertexCounts", "int[]", Value::Ints(vec![3]));
+    prim.attribute("faceVertexIndices", "int[]", Value::Ints(vec![0, 1, 2]));
+    for name in ["primvars:st", "primvars:st1"] {
+        prim.attribute(
+            name,
+            "texCoord2f[]",
+            Value::Vec2s(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        )
+        .metadata
+        .push(Field::new("interpolation", Value::Token("vertex".into())));
+    }
+    Ok((layer, materials))
+}
+
+#[test]
+fn reads_back_pbr_factors_channels_and_transformed_secondary_uv_from_a_companion() {
+    let scene = fixture(encoded(PNG.into()));
+    let options = ExportOptions::new().with_mode(ExportMode::Strict);
+    let mut ctx = ExportContext::new("paint.usda", &options, true);
+    let (layer, materials) = project(&scene, false, &mut ctx).unwrap();
+    assert!(materials.images.is_empty());
+    let mut text = Vec::new();
+    usda::write(&layer, &ctx, &mut text).unwrap();
+    let primary = AssetPath::new("models/paint.usda").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(primary.clone(), text);
+    let mut sidecars = ctx.sidecars.unwrap();
+    assert_eq!(sidecars.len(), 1);
+    let (name, bytes) = sidecars.pop().unwrap();
+    assert_eq!(bytes, PNG);
+    io.insert(AssetPath::new(format!("models/{name}")).unwrap(), bytes);
+    let report = Importer::default()
+        .with_format(UsdImporter)
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &primary)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.scene.images.len(), 1);
+    assert_eq!(report.scene.textures.len(), 1);
+    let material = &report.scene.materials[0];
+    let original = &scene.materials[0];
+    assert_eq!(
+        material.pbr_metallic_roughness,
+        original.pbr_metallic_roughness
+    );
+    assert_eq!(material.alpha_mode, original.alpha_mode);
+    assert_eq!(material.clearcoat, original.clearcoat);
+    assert_eq!(material.ior, original.ior);
+    assert_eq!(material.emissive, [0.5, 1.0, 2.0]);
+    let base = material.binding(TextureRole::BaseColor).unwrap();
+    assert_eq!(base.uv_set, 1);
+    assert_eq!(base.color_interpretation, ColorInterpretation::SrgbColor);
+    assert_eq!(base.swizzle, TextureChannelSwizzle::RGBA);
+    let position = Vec2::new(0.125, 0.5);
+    let expected = original.bindings[0].transform.apply(position);
+    let actual = base.transform.apply(position);
+    assert!((actual - expected).length() < 1e-6);
+    assert!(material.binding(TextureRole::Opacity).is_none());
+    let packed = material.binding(TextureRole::MetallicRoughness).unwrap();
+    assert_eq!(packed.texture, base.texture);
+    assert_eq!(packed.uv_set, 0);
+    assert_eq!(packed.swizzle, TextureChannelSwizzle::BLUE_GREEN);
+    assert_eq!(packed.color_interpretation, ColorInterpretation::Data);
+    assert!(material.binding(TextureRole::Metallic).is_none());
+    assert!(material.binding(TextureRole::Roughness).is_none());
+    let occlusion = material.binding(TextureRole::Occlusion).unwrap();
+    assert_eq!(occlusion.swizzle, TextureChannelSwizzle::ALPHA);
+    assert_eq!(occlusion.strength, 0.25);
+    let sampler = &report.scene.samplers[0];
+    assert_eq!(sampler.address_u, TextureAddressMode::MirroredRepeat);
+    assert_eq!(sampler.address_v, TextureAddressMode::ClampToEdge);
+}
+
+#[test]
+fn packages_each_referenced_image_once_without_copying_its_bytes() {
+    let bytes: Arc<[u8]> = PNG.into();
+    let scene = fixture(encoded(Arc::clone(&bytes)));
+    let options = ExportOptions::new().with_mode(ExportMode::Strict);
+    let mut ctx = ExportContext::new("paint.usdz", &options, false);
+    let (_, materials) = project(&scene, true, &mut ctx).unwrap();
+    let [(path, packaged)] = materials.images.as_slice() else {
+        panic!("expected one image member");
+    };
+    assert_eq!(path, "textures/image_0.png");
+    assert!(Arc::ptr_eq(&bytes, packaged));
+}
+
+#[test]
+fn unavailable_images_do_not_leave_dangling_shader_connections() {
+    let scene = fixture(ImageData::External {
+        uri: "unavailable.png".into(),
+        media_type: Some("image/png".into()),
+    });
+    let options = ExportOptions::new().with_mode(ExportMode::Strict);
+    let mut ctx = ExportContext::new("paint.usdz", &options, false);
+    let Err(error) = project(&scene, true, &mut ctx) else {
+        panic!("strict export accepted an unavailable dependency");
+    };
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "usd.texture_asset",
+            ..
+        }
+    ));
+    let options = ExportOptions::new().with_mode(ExportMode::Lenient);
+    let mut ctx = ExportContext::new("paint.usdz", &options, false);
+    let (layer, materials) = project(&scene, true, &mut ctx).unwrap();
+    assert!(materials.images.is_empty());
+    let mut text = Vec::new();
+    usda::write(&layer, &ctx, &mut text).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("color3f inputs:diffuseColor = (0.25, 0.5, 0.75)"));
+    assert!(!text.contains("UsdUVTexture"));
+    let report = ctx.into_report(ExportFormatInfo::new("usd", "OpenUSD", &["usdz"]));
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "usd.texture_asset");
+}
+
+#[test]
+fn specular_preview_with_a_grayscale_jpeg_roundtrips_in_all_encodings() {
+    let mut scene = fixture(encoded(GRAY_JPEG.into()));
+    scene.space = SceneSpace::GLTF;
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, MeshId(0)).unwrap();
+    let material = &mut scene.materials[0];
+    let texture = material.bindings[0].texture;
+    let factors = PbrSpecularGlossiness {
+        diffuse: [0.25, 0.5, 0.75, 0.5],
+        specular: [0.5, 0.625, 0.75],
+        glossiness: 0.75,
+    };
+    material.shading_model = ShadingModel::PbrSpecularGlossiness;
+    material.pbr_metallic_roughness = None;
+    material.pbr_specular_glossiness = Some(factors);
+    material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    let diffuse = TextureBinding::new(TextureRole::Diffuse, texture);
+    let mut specular = TextureBinding::new(TextureRole::SpecularColor, texture);
+    specular.swizzle = TextureChannelSwizzle::Three([TextureChannel::Red; 3]);
+    specular.color_interpretation = ColorInterpretation::LinearColor;
+    material.bindings = vec![diffuse, specular];
+    scene.samplers[0].address_w = TextureAddressMode::Decal;
+
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let importer = Importer::default()
+        .with_format(UsdImporter)
+        .with_mode(ImportMode::Strict);
+    for extension in ["usda", "usdc", "usdz"] {
+        let name = format!("gray.{extension}");
+        let (assets, exported) = exporter.export_to_memory(&name, &scene).unwrap();
+        assert!(exported.diagnostics.is_empty());
+        if extension == "usdz" {
+            assert!(assets.sidecars.is_empty());
+        } else {
+            assert_eq!(
+                assets.sidecars,
+                [("gray_image_0.jpg".into(), GRAY_JPEG.to_vec())]
+            );
+        }
+        let primary = AssetPath::new(&name).unwrap();
+        let mut io = MemoryAssetIo::new();
+        io.insert(primary.clone(), assets.primary);
+        for (name, bytes) in assets.sidecars {
+            io.insert(AssetPath::new(name).unwrap(), bytes);
+        }
+        let restored = importer.read_asset(&io, &primary).unwrap();
+        assert!(restored.diagnostics.is_empty());
+        let material = &restored.scene.materials[0];
+        assert_eq!(material.pbr_specular_glossiness, Some(factors));
+        assert_eq!(material.alpha_mode, AlphaMode::Blend(BlendMode::Alpha));
+        assert!(material.binding(TextureRole::Opacity).is_none());
+        let specular = material.binding(TextureRole::SpecularColor).unwrap();
+        assert_eq!(
+            specular.swizzle,
+            TextureChannelSwizzle::Three([TextureChannel::Red; 3])
+        );
+        assert_eq!(
+            specular.color_interpretation,
+            ColorInterpretation::LinearColor
+        );
+        let ImageData::Encoded { bytes, .. } = &restored.scene.images[0].data else {
+            panic!("expected the original JPEG");
+        };
+        assert_eq!(bytes.as_ref(), GRAY_JPEG);
+    }
+}
+
+#[test]
+fn standalone_outputs_require_companions_and_authored_nondefault_filters_warn() {
+    let mut scene = fixture(encoded(PNG.into()));
+    let strict = ExportOptions::new().with_mode(ExportMode::Strict);
+    let mut ctx = ExportContext::new("paint.usda", &strict, false);
+    let Err(error) = project(&scene, false, &mut ctx) else {
+        panic!("strict export left its texture dependencies unstaged");
+    };
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "usd.texture_sidecar",
+            ..
+        }
+    ));
+
+    scene.samplers[0].minification = TexelFilter::Nearest;
+    let lenient = ExportOptions::new().with_mode(ExportMode::Lenient);
+    let mut ctx = ExportContext::new("paint.usdz", &lenient, false);
+    let (_, materials) = project(&scene, true, &mut ctx).unwrap();
+    assert_eq!(materials.images.len(), 1);
+    let report = ctx.into_report(ExportFormatInfo::new("usd", "OpenUSD", &["usdz"]));
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "usd.texture_filter");
+}

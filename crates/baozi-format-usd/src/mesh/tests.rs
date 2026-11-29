@@ -291,7 +291,7 @@ fn relative_subset_bindings_keep_their_anchor_and_the_authored_point_count() {
             assert_eq!(geometry.bindings, [Some("Local"), Some("Local")]);
             assert_eq!(geometry.binding_owners, [Some("First"), Some("Second")]);
             assert_eq!(geometry.point_count, 6);
-            assert_eq!(geometry.source_points, [vec![0, 1, 2, 3], vec![2, 1, 4]]);
+            assert_eq!(geometry.source_points, [vec![0, 1, 2, 3, 5], vec![2, 1, 4]]);
         },
     )
     .unwrap();

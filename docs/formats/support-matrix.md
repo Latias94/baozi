@@ -22,8 +22,8 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 
 Enable `baozi/export` or use `baozi-export` directly. Export mode is configured independently of
 import mode. All writers validate the scene before encoding it. Strict rejects representation
-losses, and Lenient returns diagnostics for the changes it applies. 3MF output through the facade
-requires both `export` and `format-3mf`. [Standalone exporter features](../../crates/baozi-export/README.md)
+losses, and Lenient returns diagnostics for the changes it applies. 3MF and OpenUSD output through
+the facade require their matching format feature as well as `export`. [Standalone exporter features](../../crates/baozi-export/README.md)
 
 | Output | Encoding and scene data |
 | --- | --- |
@@ -32,6 +32,7 @@ requires both `export` and `format-3mf`. [Standalone exporter features](../../cr
 | PLY | Binary little-endian or ASCII 1.0 with double coordinates, polygons, colors and custom scalar properties. |
 | STL | Binary or ASCII F32 triangles and facet normals. Lenient triangulates polygon fans and reports geometry or attribute loss. |
 | 3MF | Self-contained 3MF package with shared triangles, component and build transforms, base materials, corner colors, and PNG/JPEG textures. |
+| OpenUSD | USDA 1.0, USDC Crate 0.8, or 64-byte-aligned USDZ with polygon meshes, material subsets, Preview Surface, PNG/JPEG textures, cameras, skeletal skinning, blend shapes, and keyframe animation. |
 
 3MF and VRM 1.0 scenes can be converted to GLB. GLB retains supported VRM payloads and MToon
 extensions. Importing a feature does not imply that every writer can preserve it. The output

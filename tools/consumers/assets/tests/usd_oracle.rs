@@ -114,6 +114,57 @@ fn pixar_crate_skeletal_positions_match_the_pinned_oracle() {
 }
 
 #[test]
+fn skinned_blend_shape_matches_openusd_25_11_across_export_encodings() {
+    use baozi::{ExportMode, Exporter};
+
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let original = importer
+        .read_bytes(
+            "skinned_morph.usda",
+            include_bytes!("../../../../crates/baozi-format-usd/tests/fixtures/skinned_morph.usda"),
+        )
+        .unwrap();
+    let evaluator = SceneEvaluator::new();
+    let mut geometry = EvaluatedPrimitive::default();
+    for name in ["scene.usda", "scene.usdc", "scene.usdz"] {
+        let (bytes, report) = exporter.export_to_bytes(name, &original.scene).unwrap();
+        assert!(report.diagnostics.is_empty());
+        let restored = importer.read_bytes(name, &bytes).unwrap();
+        assert!(restored.diagnostics.is_empty());
+        let scene = restored.scene;
+        assert_eq!(scene.mesh_instances.len(), 1);
+        let (instance, _) = scene.mesh_instances_iter().next().unwrap();
+        let mut pose = ScenePose::from_rest(&scene).unwrap();
+        for (time, x) in [
+            (None, [1.0, 2.0, 0.0]),
+            (Some(0.0), [0.0, 1.0, 0.0]),
+            (Some(0.25), [1.25, 2.0, 0.5]),
+            (Some(0.5), [3.0, 3.0, 1.0]),
+            (Some(0.875), [6.5625, 4.5, 1.75]),
+            (Some(1.0), [8.0, 5.0, 2.0]),
+        ] {
+            if let Some(seconds) = time {
+                evaluator
+                    .evaluate_clip(&scene, AnimationClipId::new(0), seconds, &mut pose)
+                    .unwrap();
+            }
+            evaluator
+                .deform_positions_at(&scene, &pose, instance, 0, 0, &mut geometry)
+                .unwrap();
+            let expected = vec![[x[0], 0.0, 0.0], [x[1], 0.0, 0.0], [x[2], 1.0, 0.0]];
+            assert_point_multiset(
+                &format!("{time:?}"),
+                name,
+                geometry.positions.iter().map(|point| point.map(f64::from)),
+                expected,
+                0.0,
+            );
+        }
+    }
+}
+
+#[test]
 fn pinned_pixar_lbs_projects_a_shared_rig_and_matches_world_space_skinning() {
     let error = read_oracle(ImportMode::Strict).unwrap_err();
     assert!(

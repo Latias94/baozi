@@ -11,7 +11,7 @@ use crate::{
     layer::{Field, Layer, Prim, Specifier, Value, field, push},
     material::Materials,
     mesh,
-    skel::Skeletons,
+    skel::{BlendShapes, Skeletons},
     visuals, xform,
 };
 
@@ -232,7 +232,7 @@ struct MeshScope<'a, 'layer> {
     files: &'a Files<'a>,
     nodes: &'a [Option<NodeId>],
     start: usize,
-    skeletons: Skeletons,
+    skeletons: Skeletons<'layer>,
     material_ancestors: MaterialAncestors<'layer>,
 }
 
@@ -280,7 +280,8 @@ impl Projection<'_> {
                 continue;
             }
             let formulation = match prim.type_name.as_ref() {
-                "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "SkelAnimation" => {
+                "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "SkelAnimation"
+                | "BlendShape" => {
                     row = index.ends[row];
                     continue;
                 }
@@ -405,14 +406,20 @@ impl Projection<'_> {
             .children(row)
             .map(|child| index.nth(child))
             .filter(|child| child.type_name == "GeomSubset");
-        let mut geometry = mesh::read(prim, subsets, self.budget, ctx)?;
+        let shapes = BlendShapes::read(index, row, self.budget, ctx)?;
+        let mut geometry = if shapes.has_normal_offsets() {
+            mesh::read_with_morph_normals(prim, subsets, self.budget, ctx)?
+        } else {
+            mesh::read(prim, subsets, self.budget, ctx)?
+        };
+        shapes.apply(&mut geometry, self.budget, ctx)?;
         let projected_node = |row: usize| {
             row.checked_sub(scope.start)
                 .and_then(|row| scope.nodes.get(row))
                 .copied()
                 .flatten()
         };
-        let skin = scope.skeletons.bind(
+        let skeleton_binding = scope.skeletons.bind(
             index,
             row,
             projected_node,
@@ -482,7 +489,15 @@ impl Projection<'_> {
             .map_err(|_| invalid("scene mesh IDs exceed u32"))?;
         push(&mut self.scene.meshes, geometry.mesh, self.budget)?;
         let instance = add_instance(&mut self.scene, node, id, self.budget)?;
-        self.scene[instance].skin = skin;
+        self.scene[instance].skin = skeleton_binding.skin;
+        skeleton_binding.animate_morphs(
+            &mut self.scene[id],
+            shapes.tokens(),
+            instance,
+            &mut self.timeline,
+            self.budget,
+            ctx,
+        )?;
         Ok(())
     }
 }

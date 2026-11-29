@@ -1,11 +1,13 @@
+use std::collections::HashMap;
+
 use baozi_core::{AttributeDomain, Primitive, TopologyKind, TypedAttribute};
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
-use crate::layer::push;
+use crate::{invalid, layer::push};
 
 use super::subsets::Group;
 use super::topology::Topology;
-use super::{checkpoint, filled};
+use super::{checkpoint, filled, reserve_map_entry};
 
 const UNMAPPED: u32 = u32::MAX;
 
@@ -14,6 +16,7 @@ pub(super) struct Projector<'a> {
     remap: Option<Vec<u32>>,
     // Topology already charged the authored points to the vertex quota.
     precounted_points: usize,
+    first_group: bool,
 }
 
 impl<'a> Projector<'a> {
@@ -38,12 +41,14 @@ impl<'a> Projector<'a> {
             topology,
             remap,
             precounted_points: topology.points.len(),
+            first_group: true,
         })
     }
 
     pub(super) fn project(
         &mut self,
         group: &Group<'_>,
+        seam_normals: Option<&TypedAttribute<[f32; 3]>>,
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
     ) -> Result<(Primitive, Vec<u32>), ImportError> {
@@ -54,23 +59,54 @@ impl<'a> Projector<'a> {
             Some(budget.array(group.faces.len(), "OpenUSD polygon counts")?)
         };
         let mut source_points = Vec::new();
-        for &face in &group.faces {
+        let mut normals_by_vertex = Vec::new();
+        let mut seams = HashMap::new();
+        for (face_row, &face) in group.faces.iter().enumerate() {
             if let Some(sizes) = &mut sizes {
                 sizes.push(self.topology.face(face).len() as u32);
             }
             for corner in self.topology.corners(face) {
                 checkpoint(indices.len(), context)?;
                 let point = self.topology.indices[corner];
-                let point_index = if let Some(remap) = &mut self.remap {
+                let point_index = if let Some(normals) = seam_normals {
+                    let normal = normals.values[match normals.domain {
+                        AttributeDomain::Face => face_row,
+                        AttributeDomain::Corner => indices.len(),
+                        _ => unreachable!("only angular normals require a seam remap"),
+                    }];
+                    let key = (
+                        point,
+                        normal.map(|component| {
+                            if component == 0.0 {
+                                0
+                            } else {
+                                component.to_bits()
+                            }
+                        }),
+                    );
+                    if let Some(&mapped) = seams.get(&key) {
+                        mapped
+                    } else {
+                        let mapped = map_vertex(
+                            point,
+                            &mut source_points,
+                            &mut self.precounted_points,
+                            budget,
+                        )?;
+                        push(&mut normals_by_vertex, normal, budget)?;
+                        reserve_map_entry(&mut seams, budget, "OpenUSD normal seam lookup")?;
+                        seams.insert(key, mapped);
+                        mapped
+                    }
+                } else if let Some(remap) = &mut self.remap {
                     let mapped = &mut remap[point as usize];
                     if *mapped == UNMAPPED {
-                        if self.precounted_points == 0 {
-                            budget.count_geometry(1, 0)?;
-                        } else {
-                            self.precounted_points -= 1;
-                        }
-                        *mapped = source_points.len() as u32;
-                        push(&mut source_points, point, budget)?;
+                        *mapped = map_vertex(
+                            point,
+                            &mut source_points,
+                            &mut self.precounted_points,
+                            budget,
+                        )?;
                     }
                     *mapped
                 } else {
@@ -79,17 +115,29 @@ impl<'a> Projector<'a> {
                 indices.push(point_index);
             }
         }
-        if let Some(remap) = &mut self.remap {
-            for (vertex, &point) in source_points.iter().enumerate() {
-                checkpoint(vertex, context)?;
-                remap[point as usize] = UNMAPPED;
+        if seam_normals.is_none() {
+            if let Some(remap) = &mut self.remap {
+                for (vertex, &point) in source_points.iter().enumerate() {
+                    checkpoint(vertex, context)?;
+                    remap[point as usize] = UNMAPPED;
+                }
+            } else {
+                source_points =
+                    budget.array(self.topology.points.len(), "OpenUSD source points")?;
+                for point in 0..self.topology.points.len() {
+                    checkpoint(point, context)?;
+                    source_points.push(point as u32);
+                }
             }
-        } else {
-            source_points = budget.array(self.topology.points.len(), "OpenUSD source points")?;
-            for point in 0..self.topology.points.len() {
-                checkpoint(point, context)?;
-                source_points.push(point as u32);
-            }
+        }
+        if std::mem::take(&mut self.first_group) && (self.remap.is_some() || seam_normals.is_some())
+        {
+            self.append_unused_points(
+                &mut source_points,
+                seam_normals.is_some().then_some(&mut normals_by_vertex),
+                budget,
+                context,
+            )?;
         }
         let mut positions = budget.array(source_points.len(), "OpenUSD projected positions")?;
         for (vertex, &point) in source_points.iter().enumerate() {
@@ -105,8 +153,85 @@ impl<'a> Projector<'a> {
         let mut primitive = Primitive::new(kind, positions.into());
         primitive.indices = Some(indices);
         primitive.polygon_face_sizes = sizes;
+        if seam_normals.is_some() {
+            primitive.normals = Some(TypedAttribute::new(
+                AttributeDomain::Vertex,
+                normals_by_vertex,
+            ));
+        }
         Ok((primitive, source_points))
     }
+
+    fn append_unused_points(
+        &mut self,
+        source_points: &mut Vec<u32>,
+        mut normals: Option<&mut Vec<[f32; 3]>>,
+        budget: &DecodeBudget,
+        context: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        let point_count = self.topology.points.len();
+        let bits_per_word = u32::BITS as usize;
+        let word_count = point_count.div_ceil(bits_per_word);
+        let mut scratch;
+        let unused_by_word = if let Some(remap) = &mut self.remap {
+            &mut remap[..word_count]
+        } else {
+            scratch = filled(
+                word_count,
+                UNMAPPED,
+                "OpenUSD unused point mask",
+                budget,
+                context,
+            )?;
+            &mut scratch
+        };
+        for (corner, &point) in self.topology.indices.iter().enumerate() {
+            checkpoint(corner, context)?;
+            let point = point as usize;
+            unused_by_word[point / bits_per_word] &= !(1 << (point % bits_per_word));
+        }
+        for (word, bits) in unused_by_word.iter_mut().enumerate() {
+            let first_point = word * bits_per_word;
+            checkpoint(first_point, context)?;
+            let mut unused = std::mem::replace(bits, UNMAPPED);
+            while unused != 0 {
+                let point = first_point + unused.trailing_zeros() as usize;
+                if point >= point_count {
+                    break;
+                }
+                map_vertex(
+                    point as u32,
+                    source_points,
+                    &mut self.precounted_points,
+                    budget,
+                )?;
+                if let Some(normals) = normals.as_deref_mut() {
+                    push(normals, [0.0; 3], budget)?;
+                }
+                unused &= unused - 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn map_vertex(
+    point: u32,
+    source_points: &mut Vec<u32>,
+    precounted_points: &mut usize,
+    budget: &DecodeBudget,
+) -> Result<u32, ImportError> {
+    if *precounted_points == 0 {
+        budget.count_geometry(1, 0)?;
+    } else {
+        *precounted_points -= 1;
+    }
+    let row = u32::try_from(source_points.len())
+        .ok()
+        .filter(|&row| row != UNMAPPED)
+        .ok_or_else(|| invalid("OpenUSD projected vertex IDs exceed u32"))?;
+    push(source_points, point, budget)?;
+    Ok(row)
 }
 
 #[derive(Default)]

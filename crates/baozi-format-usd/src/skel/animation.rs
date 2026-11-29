@@ -1,21 +1,39 @@
 use baozi_core::{
     AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
-    NodeId,
+    LogicalMesh, MeshInstanceId, NodeId,
 };
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError};
 use glam::{DAffine3, DMat4};
 
 use crate::{
     invalid,
-    layer::{Prim, Value, field},
+    layer::{Prim, Value},
     stage::{Index, Timeline},
     xform::{checkpoint, orientation, scalar, tuple, vec3},
 };
 
 use super::{
-    JointOrder, check_joint_count, has_value, optional_array, relationship, required_array,
-    scratch, token,
+    JointOrder, has_value, inactive, optional_array, relationship, required_array, scratch, token,
 };
+
+pub(super) fn source(
+    index: &Index<'_, '_>,
+    host: usize,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Option<usize>, ImportError> {
+    let row = relationship(index, host, "skel:animationSource", "SkelAnimation", ctx)?;
+    if let Some(row) = row
+        && inactive(index, row)
+    {
+        ctx.recover(
+            "usd.skel_animation",
+            format!("animation source {} is inactive", index.path(row)),
+            None,
+        )?;
+        return Ok(None);
+    }
+    Ok(row)
+}
 
 pub(super) struct Animation<'a, 'data> {
     columns: Vec<Option<usize>>,
@@ -30,29 +48,11 @@ pub(super) struct Animation<'a, 'data> {
 impl<'a, 'data> Animation<'a, 'data> {
     pub(super) fn read(
         index: &Index<'a, 'data>,
-        skeleton_row: usize,
+        row: usize,
         order: JointOrder<'_, '_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Option<Self>, ImportError> {
-        let Some(row) = relationship(
-            index,
-            skeleton_row,
-            "skel:animationSource",
-            "SkelAnimation",
-            ctx,
-        )?
-        else {
-            return Ok(None);
-        };
         let prim = index.nth(row);
-        if inactive(index, row) {
-            ctx.recover(
-                "usd.skel_animation",
-                format!("animation source {} is inactive", index.path(row)),
-                None,
-            )?;
-            return Ok(None);
-        }
         let joint_properties = ["translations", "rotations", "scales"];
         let mut has_joint_properties = false;
         for (i, property) in prim.properties.iter().enumerate() {
@@ -107,21 +107,11 @@ impl<'a, 'data> Animation<'a, 'data> {
         if !mapped {
             return Ok(None);
         }
-        let translation = Track::read(
-            prim,
-            "translations",
-            "translations.timeSamples",
-            joints.len(),
-            ctx,
-        )?;
-        let rotation = Track::read(
-            prim,
-            "rotations",
-            "rotations.timeSamples",
-            joints.len(),
-            ctx,
-        )?;
-        let scale = Track::read(prim, "scales", "scales.timeSamples", joints.len(), ctx)?;
+        let count = (joints.len(), "joints");
+        let translation =
+            Track::read(prim, "translations", "translations.timeSamples", count, ctx)?;
+        let rotation = Track::read(prim, "rotations", "rotations.timeSamples", count, ctx)?;
+        let scale = Track::read(prim, "scales", "scales.timeSamples", count, ctx)?;
         let tracks = [&translation, &rotation, &scale];
         if tracks
             .iter()
@@ -205,12 +195,19 @@ impl<'a, 'data> Track<'a, 'data> {
         prim: &'a Prim<'data>,
         name: &str,
         samples_name: &str,
-        joint_count: usize,
+        (width, order): (usize, &str),
         ctx: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
+        let check_count = |values: &[Value<'_>], name: &str| {
+            if values.len() == width {
+                Ok(())
+            } else {
+                Err(invalid(format_args!("{name} count does not match {order}")))
+            }
+        };
         let default = optional_array(prim, name)?;
         if let Some(default) = default {
-            check_joint_count(default, joint_count, name)?;
+            check_count(default, name)?;
         }
         let authored = match prim.value(samples_name) {
             None | Some(Value::None) => &[][..],
@@ -222,7 +219,7 @@ impl<'a, 'data> Track<'a, 'data> {
             }
         };
         let (mut samples, sample_bytes) =
-            scratch(authored.len(), "OpenUSD joint sample index", ctx)?;
+            scratch(authored.len(), "OpenUSD animation sample index", ctx)?;
         for (i, (time, value)) in authored.iter().enumerate() {
             checkpoint(i, ctx)?;
             let time = scalar(time)?;
@@ -231,7 +228,7 @@ impl<'a, 'data> Track<'a, 'data> {
                     "{samples_name} values must be arrays"
                 )));
             };
-            check_joint_count(values, joint_count, samples_name)?;
+            check_count(values, samples_name)?;
             samples.push(Frame { time, values });
         }
         if !samples.is_empty() {
@@ -285,6 +282,155 @@ impl<'a, 'data> Track<'a, 'data> {
             }
         }
         Ok(Some(Samples { times, values }))
+    }
+}
+
+pub(super) struct Weights<'a> {
+    columns: Vec<(&'a str, usize)>,
+    default: Option<Vec<f32>>,
+    times: Vec<f64>,
+    samples: Vec<f32>,
+}
+
+impl<'a> Weights<'a> {
+    pub(super) fn read(
+        index: &Index<'a, '_>,
+        row: usize,
+        budget: &DecodeBudget,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Option<Self>, ImportError> {
+        let prim = index.nth(row);
+        for name in [
+            "blendShapes.timeSamples",
+            "blendShapes.connect",
+            "blendShapeWeights.connect",
+        ] {
+            if prim.value(name).is_some_and(has_value) {
+                ctx.recover(
+                    "usd.skel_blend_shape_weights",
+                    format!("unsupported {name} on {}", index.path(row)),
+                    None,
+                )?;
+            }
+        }
+        let names = optional_array(prim, "blendShapes")?.unwrap_or_default();
+        let track = Track::read(
+            prim,
+            "blendShapeWeights",
+            "blendShapeWeights.timeSamples",
+            (names.len(), "blendShapes"),
+            ctx,
+        )?;
+        if names.is_empty() || (track.default.is_none() && track.samples.is_empty()) {
+            return Ok(None);
+        }
+        let mut columns = budget.array(names.len(), "OpenUSD morph animation columns")?;
+        for (column, name) in names.iter().enumerate() {
+            checkpoint(column, ctx)?;
+            columns.push((token(name)?, column));
+        }
+        columns.sort_unstable();
+        ctx.check_cancelled()?;
+        if columns.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(invalid(format_args!(
+                "duplicate animation blendShapes token on {}",
+                index.path(row)
+            )));
+        }
+        let decode = |values: &[Value<'_>], weights: &mut Vec<f32>| {
+            for (column, value) in values.iter().enumerate() {
+                checkpoint(column, ctx)?;
+                let weight = scalar(value)? as f32;
+                if !weight.is_finite() {
+                    return Err(invalid(
+                        "blendShapeWeights value exceeds the finite f32 range",
+                    ));
+                }
+                weights.push(weight);
+            }
+            Ok::<_, ImportError>(())
+        };
+        let default = track
+            .default
+            .map(|values| {
+                let mut weights = budget.array(names.len(), "OpenUSD authored morph defaults")?;
+                decode(values, &mut weights)?;
+                Ok::<_, ImportError>(weights)
+            })
+            .transpose()?;
+        let sample_count = track
+            .samples
+            .len()
+            .checked_mul(names.len())
+            .ok_or_else(|| invalid("blend shape sample size overflows"))?;
+        let mut times = budget.array(track.samples.len(), "OpenUSD authored morph time codes")?;
+        let mut samples = budget.array(sample_count, "OpenUSD authored morph weight samples")?;
+        for frame in track.samples {
+            ctx.check_cancelled()?;
+            times.push(frame.time);
+            decode(frame.values, &mut samples)?;
+        }
+        Ok(Some(Self {
+            columns,
+            default,
+            times,
+            samples,
+        }))
+    }
+
+    pub(super) fn apply<'name>(
+        &self,
+        mesh: &mut LogicalMesh,
+        tokens: impl ExactSizeIterator<Item = &'name str>,
+        instance: MeshInstanceId,
+        timeline: &mut Timeline,
+        budget: &DecodeBudget,
+        ctx: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        let width = tokens.len();
+        let (mut mapped, _charge) = scratch(width, "OpenUSD morph animation remap", ctx)?;
+        for (column, name) in tokens.enumerate() {
+            checkpoint(column, ctx)?;
+            let source = self
+                .columns
+                .binary_search_by(|&(token, _)| token.cmp(name))
+                .ok()
+                .map(|index| self.columns[index].1);
+            mapped.push(source);
+            if let Some((defaults, source)) = self.default.as_ref().zip(source) {
+                mesh.default_morph_weights[column] = defaults[source];
+            }
+        }
+        if self.times.is_empty() || !mapped.iter().any(Option::is_some) {
+            return Ok(());
+        }
+        let sample_count = width
+            .checked_mul(self.times.len())
+            .ok_or_else(|| invalid("projected morph weight sample size overflows"))?;
+        let mut values = budget.array(sample_count, "OpenUSD projected morph weights")?;
+        let mut times = budget.array(self.times.len(), "OpenUSD projected morph time codes")?;
+        for (&time, sample) in self
+            .times
+            .iter()
+            .zip(self.samples.chunks_exact(self.columns.len()))
+        {
+            ctx.check_cancelled()?;
+            times.push(time);
+            for (column, source) in mapped.iter().enumerate() {
+                checkpoint(column, ctx)?;
+                values.push(source.map_or(0.0, |source| sample[source]));
+            }
+        }
+        let channel = AnimationChannel::new(
+            AnimationTarget::MeshInstanceMorphWeights(instance),
+            AnimationInterpolation::Linear,
+            times,
+            AnimationValues::MorphWeights {
+                target_count: width,
+                values,
+            },
+        );
+        timeline.add_channel(channel, budget)
     }
 }
 
@@ -400,12 +546,4 @@ fn quaternion(value: &Value<'_>) -> Result<[f32; 4], ImportError> {
     Ok(orientation(value, false)?
         .to_array()
         .map(|value| value as f32))
-}
-
-fn inactive(index: &Index<'_, '_>, row: usize) -> bool {
-    std::iter::successors(Some(row), |&row| index.parent(row)).any(|row| {
-        let prim = index.nth(row);
-        prim.specifier == crate::layer::Specifier::Class
-            || matches!(field(&prim.fields, "active"), Some(Value::Bool(false)))
-    })
 }

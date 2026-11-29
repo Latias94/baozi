@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
 use baozi::scene::{
-    AttributeDomain, AuthoredTransform, Axis, ColorChannel, ColorInterpretation, Image, ImageData,
-    ImageId, InfluenceRows, LocalAxes, MipmapFilter, MorphDelta, MorphMode, MorphTargetDeltas,
-    MorphTargetInfo, Node, NodeId, PixelFormat, Sampler, SamplerId, Scene, ShadingModel, Skin,
-    SkinId, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, TexelFilter, Texture,
-    TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel, TextureChannelSwizzle,
-    TextureId, TextureRole, TextureTransform,
+    AlphaMode, AttributeDomain, AuthoredTransform, Axis, ColorChannel, ColorInterpretation, Image,
+    ImageData, ImageId, InfluenceRows, LocalAxes, Material, MipmapFilter, MorphDelta, MorphMode,
+    MorphTargetDeltas, MorphTargetInfo, Node, NodeId, PbrMetallicRoughness, PixelFormat, Positions,
+    Sampler, SamplerId, Scene, ShadingModel, Skin, SkinId, TangentAttribute, TangentBasis,
+    TexcoordChannel, TexcoordValues, TexelFilter, Texture, TextureAddressMode, TextureBinding,
+    TextureBlendOp, TextureChannel, TextureChannelSwizzle, TextureId, TextureRole,
+    TextureTransform,
 };
 use baozi::{Mat4, Quat, Vec3};
 use baozi_asset_consumer::evaluate;
-use baozi_render_wgpu::RenderSettings;
+use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
 use super::{camera, center, common, directional, factors, quad};
 
@@ -58,6 +59,159 @@ fn png_and_lossless_webp_survive_strict_meshopt_glb_with_identical_gpu_readback(
         assert_eq!(expected.draw_ids, actual.draw_ids);
         assert_eq!(expected.linear_rgba, actual.linear_rgba);
     }
+}
+
+#[test]
+fn openusd_textured_surfaces_match_gpu_readback_in_every_encoding() {
+    use baozi::Pipeline;
+    use baozi::image_codec::TextureTranscoder;
+
+    let mut source = quad();
+    let settings = RenderSettings {
+        width: 48,
+        height: 48,
+        camera: CameraInput::Eye([0.0, 0.0, 2.0]),
+    };
+    source.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+    source.materials[0].pbr_metallic_roughness = Some(PbrMetallicRoughness {
+        base_color: [0.5, 0.75, 1.0, 0.75],
+        metallic: 0.75,
+        roughness: 0.75,
+    });
+    source.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.375 };
+    directional(&mut source, LocalAxes::default());
+    channels(
+        &mut source,
+        [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    );
+    texture(
+        &mut source,
+        2,
+        2,
+        &[
+            160, 128, 96, 255, 160, 128, 96, 255, 160, 128, 96, 0, 160, 128, 96, 0,
+        ],
+    );
+    source.textures[0].sampler = None;
+    source.samplers.clear();
+    let mut base = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+    base.uv_set = 1;
+    base.transform.offset = [0.125, 0.0].into();
+    base.strength = 0.5;
+    source.materials[0].bindings.push(base);
+    let packed_image = source.add_image(Image::new(ImageData::Pixels {
+        width: 2,
+        height: 2,
+        format: PixelFormat::Rgba8,
+        bytes: Arc::from([0, 160, 32, 255, 0, 255, 240, 255].repeat(2)),
+    }));
+    let packed_texture = source.add_texture(Texture::new(packed_image));
+    let mut packed = TextureBinding::new(TextureRole::MetallicRoughness, packed_texture);
+    packed.uv_set = 1;
+    source.materials[0].bindings.push(packed);
+    Pipeline::new()
+        .with(TextureTranscoder::png().into_pass())
+        .run(&mut source)
+        .unwrap();
+    let renderer = common::renderer();
+    let expected = renderer.render(&source, None, 0.0, settings).unwrap();
+    let probes = [(17, 17), (30, 17), (24, 30)];
+    let pixels = |frame: &RenderedFrame| probes.map(|(x, y)| frame.pixel(x, y).unwrap());
+    let [left, right, cutout] = pixels(&expected);
+    assert!(expected.draws[0].visible_pixels > 100);
+    assert_eq!([left[3], right[3]], [1.0; 2]);
+    assert!((left[0] - right[0]).abs() > 0.01);
+    assert_eq!(cutout, [0.0; 4]);
+    let actual = openusd_roundtrips(&source).map(|(file, scene)| {
+        let actual = renderer.render(&scene, None, 0.0, settings).unwrap();
+        (
+            file,
+            pixels(&actual),
+            expected.draw_ids == actual.draw_ids,
+            expected.linear_rgba == actual.linear_rgba,
+        )
+    });
+    assert!(
+        actual
+            .iter()
+            .all(|(_, _, coverage, color)| *coverage && *color),
+        "expected sampled pixels {:?}, got {actual:?}",
+        pixels(&expected),
+    );
+}
+
+#[test]
+fn openusd_material_subsets_shade_distinct_visible_pixels_in_every_encoding() {
+    let mut source = quad();
+    let settings = RenderSettings {
+        width: 48,
+        height: 48,
+        camera: CameraInput::Eye([0.0, 0.0, 2.0]),
+    };
+    source.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+    factors(&mut source.materials[0], [1.0, 0.0, 0.0, 1.0]);
+    let green = source.add_material(Material::pbr_metallic_roughness(PbrMetallicRoughness {
+        base_color: [0.0, 1.0, 0.0, 1.0],
+        metallic: 0.0,
+        roughness: 1.0,
+    }));
+    directional(&mut source, LocalAxes::default());
+    let parts = &mut source.meshes[0].primitives;
+    let mut right = parts[0].clone();
+    right.material = Some(green);
+    for (part, offset) in [(&mut parts[0], -0.5), (&mut right, 0.5)] {
+        let Positions::F32(points) = &mut part.positions else {
+            unreachable!();
+        };
+        for point in points {
+            point[0] = point[0] * 0.5 + offset;
+        }
+    }
+    parts.push(right);
+
+    let renderer = common::renderer();
+    let probes = |frame: &RenderedFrame| [18, 30].map(|x| frame.pixel(x, 24).unwrap());
+    let expected = renderer.render(&source, None, 0.0, settings).unwrap();
+    let [red, green] = probes(&expected);
+    assert!(red[0] - red[1] > 0.1 && green[1] - green[0] > 0.1);
+    for (file, scene) in openusd_roundtrips(&source) {
+        assert_eq!(scene.meshes[0].primitives.len(), 2, "{file}");
+        let actual = renderer.render(&scene, None, 0.0, settings).unwrap();
+        assert_eq!(actual.draws.len(), 2, "{file}");
+        assert!(
+            actual.draws.iter().all(|draw| draw.visible_pixels > 0),
+            "{file}"
+        );
+        assert_eq!(probes(&actual), [red, green], "{file}");
+    }
+}
+
+fn openusd_roundtrips(source: &Scene) -> [(&'static str, Scene); 3] {
+    use baozi::{AssetPath, ExportMode, Exporter, ImportMode, Importer, MemoryAssetIo};
+
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    ["scene.usda", "scene.usdc", "scene.usdz"].map(|file| {
+        let (assets, report) = exporter.export_to_memory(file, source).unwrap();
+        assert!(
+            report.diagnostics.is_empty(),
+            "{file}: {:?}",
+            report.diagnostics
+        );
+        let path = AssetPath::new(file).unwrap();
+        let mut io = MemoryAssetIo::new();
+        io.insert(path.clone(), assets.primary);
+        for (name, data) in assets.sidecars {
+            io.insert(AssetPath::new(&name).unwrap(), data);
+        }
+        let readback = importer.read_asset(&io, &path).unwrap();
+        assert!(
+            readback.diagnostics.is_empty(),
+            "{file}: {:?}",
+            readback.diagnostics
+        );
+        (file, readback.scene)
+    })
 }
 
 #[test]

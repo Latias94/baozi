@@ -1,9 +1,9 @@
 # baozi-export
 
-Export Baozi scenes to GLB, glTF 2.0, STL, OBJ/MTL, PLY, and 3MF. The built-in
+Export Baozi scenes to GLB, glTF 2.0, STL, OBJ/MTL, PLY, 3MF, and OpenUSD. The built-in
 plugins are enabled by default through `format-gltf`, `format-stl`, `format-obj`,
-`format-ply`, and `format-3mf`. With `default-features = false`, the registry starts empty
-and accepts custom plugins. Every export validates the input scene.
+`format-ply`, `format-3mf`, and `format-usd`. With `default-features = false`, opt into
+individual plugins or register your own. Every export validates the input scene.
 
 ```rust
 use baozi_export::{ExportMode, Exporter};
@@ -47,6 +47,11 @@ to select ASCII. OBJ can write an MTL library and encoded image sidecars.
 3MF writes a self-contained ZIP package with shared triangle meshes, build components, and
 supported base materials, corner colors, and PNG or JPEG textures.
 
+OpenUSD writes USDA text, USDC Crate 0.8, or an aligned, stored USDZ archive. It supports
+triangle and polygon meshes, material subsets, Preview Surface, cameras, skinning, morph shapes,
+and one keyframed timeline. USDA and USDC write PNG and JPEG textures as companions. USDZ
+includes them in the archive. Set `formats::UsdOptions` to override extension-based encoding.
+
 Use `ExportOptions` with a per-call export method to change loss policy, progress,
 or cancellation while reusing a registry. All destinations accept
 `ExportOptions::with_format_id` to choose a registered encoder without relying on
@@ -66,6 +71,10 @@ processes that write assets into a shared directory. The driver honors cancellat
 until it publishes the first changed sibling, or until it publishes the primary
 asset when all siblings are reused. A direct writer can contain partial output after
 an encoding, cancellation, or I/O error.
+
+An application sink can implement `ExportSink::open_asset` to stream a primary into an
+unpublished `StagedExportAsset`. The exporter commits it only after sidecar writes succeed.
+Sinks that do not offer staging continue to receive the complete primary buffer.
 
 GLB and glTF preserve Baozi mesh instance metadata in the placing node's
 `extras.baoziInstanceMetadata`. Read that field from the node after importing

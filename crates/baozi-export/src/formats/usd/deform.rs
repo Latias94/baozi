@@ -1,0 +1,357 @@
+use std::collections::{HashMap, hash_map::Entry};
+
+use baozi_core::{Mat4, MeshInstanceId, NodeId, Scene, Skin, SkinId};
+use glam::DMat4;
+use half::f16;
+
+use crate::{ExportContext, ExportError};
+
+use super::{
+    animation::{Motion, Trs, check_row, reserve, timestamps},
+    layer::{Layer, Value},
+    matrix_values,
+    project::numbered_name,
+};
+
+mod influences;
+mod morph;
+
+#[derive(Default)]
+pub(super) struct Skeletons {
+    rigs: HashMap<(SkinId, Option<MeshInstanceId>), Option<Rig>>,
+}
+
+struct Rig {
+    skeleton: usize,
+    animation: Option<usize>,
+    palette: Vec<i32>,
+}
+
+impl Skeletons {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn bind(
+        &mut self,
+        layer: &mut Layer,
+        root: usize,
+        prim: usize,
+        scene: &Scene,
+        instance_id: MeshInstanceId,
+        sources: &[(usize, usize)],
+        expanded: bool,
+        motion: &Motion<'_>,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let instance = &scene[instance_id];
+        let mesh = &scene[instance.mesh];
+        let has_morph = !mesh.morph_targets.is_empty();
+        let mut bound = None;
+        if let Some(skin_id) = instance.skin {
+            if expanded {
+                ctx.warn_loss(
+                    "usd.instanced_skin",
+                    "expanded skin placements are written without their skeleton",
+                )?;
+            } else if let Some(rows) = influences::read(mesh, sources, ctx)? {
+                let entry = self.rigs.entry((skin_id, has_morph.then_some(instance_id)));
+                let rig = match entry {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(Rig::write(
+                        layer,
+                        root,
+                        scene,
+                        skin_id,
+                        has_morph.then_some(instance_id),
+                        motion,
+                        ctx,
+                    )?),
+                };
+                if let Some(rig) = rig {
+                    influences::write(&mut layer.prims[prim], rows, &rig.palette, ctx)?;
+                    bound = Some((rig.skeleton, rig.animation));
+                }
+            }
+        } else if mesh.primitives.iter().any(|part| part.influences.is_some()) {
+            ctx.warn_loss(
+                "usd.unbound_skin",
+                "joint influences of an instance without a skin are not exported",
+            )?;
+        }
+        if has_morph {
+            let (skeleton, animation) = bound.unwrap_or_else(|| {
+                let name = format!("MorphRig{prim}");
+                let skeleton = layer.add_prim(Some(root), name, "Skeleton");
+                let prim = &mut layer.prims[skeleton];
+                prim.uniform("joints", "token[]", Value::Tokens(vec!["Root".into()]));
+                for attr in ["bindTransforms", "restTransforms"] {
+                    prim.uniform(
+                        attr,
+                        "matrix4d[]",
+                        Value::Matrices(vec![matrix_values(Mat4::IDENTITY)]),
+                    );
+                }
+                (skeleton, None)
+            });
+            let animation = animation.unwrap_or_else(|| add_animation(layer, root, skeleton));
+            morph::write(layer, prim, animation, mesh, sources, ctx)?;
+            let weights = instance
+                .morph_weights
+                .as_deref()
+                .unwrap_or(&mesh.default_morph_weights);
+            let samples = motion.morph_samples(instance_id, weights, ctx)?;
+            layer.prims[animation].sampled(
+                "blendShapeWeights",
+                "float[]",
+                Value::Floats(weights.to_vec()),
+                samples,
+            );
+            let animation_path = layer.path(animation);
+            layer.prims[prim].relationship("skel:animationSource", vec![animation_path]);
+            bound = Some((skeleton, Some(animation)));
+        }
+        if let Some((skeleton, _)) = bound {
+            let path = layer.path(skeleton);
+            let mesh = &mut layer.prims[prim];
+            mesh.apply_schema("SkelBindingAPI");
+            mesh.relationship("skel:skeleton", vec![path]);
+        }
+        Ok(())
+    }
+}
+
+impl Rig {
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        layer: &mut Layer,
+        root: usize,
+        scene: &Scene,
+        skin_id: SkinId,
+        morph_instance: Option<MeshInstanceId>,
+        motion: &Motion<'_>,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<Option<Self>, ExportError> {
+        let skin = &scene[skin_id];
+        if !skin.metadata.is_empty() {
+            ctx.warn_loss(
+                "usd.skin_metadata",
+                "skin metadata has no mapping in the OpenUSD export profile",
+            )?;
+        }
+        let rig = JointOrder::new(scene, skin, ctx)?;
+        let mut bind = vec![matrix_values(Mat4::IDENTITY); rig.joints.len()];
+        let mut palette = Vec::with_capacity(skin.joints.len());
+        for (ordinal, (&node, &inverse_bind)) in skin
+            .joints
+            .iter()
+            .zip(&skin.inverse_bind_matrices)
+            .enumerate()
+        {
+            check_row(ordinal, ctx)?;
+            let slot = rig.indices[&node];
+            let matrix = DMat4::from_cols_array(&matrix_values(inverse_bind));
+            if matrix.determinant() == 0.0 {
+                ctx.warn_loss(
+                    "usd.singular_bind",
+                    "OpenUSD requires invertible bind matrices; omitting this skin",
+                )?;
+                return Ok(None);
+            }
+            let inverted = matrix.inverse();
+            if !inverted.is_finite() {
+                ctx.warn_loss(
+                    "usd.singular_bind",
+                    "inverting a bind matrix exceeds the OpenUSD finite range; omitting this skin",
+                )?;
+                return Ok(None);
+            }
+            bind[slot] = inverted.to_cols_array();
+            palette.push(
+                i32::try_from(slot)
+                    .map_err(|_| ExportError::invalid_data("OpenUSD joint index exceeds i32"))?,
+            );
+        }
+        let mut name = numbered_name("Skin", skin_id.index(), skin.name.as_deref());
+        if let Some(instance) = morph_instance {
+            name.push_str(&format!("_Morph{}", instance.0));
+        }
+        let skeleton = layer.add_prim(Some(root), name, "Skeleton");
+        let skeleton_prim = &mut layer.prims[skeleton];
+        skeleton_prim.display_name(skin.name.as_deref());
+        skeleton_prim.uniform("joints", "token[]", Value::Tokens(rig.paths.clone()));
+        skeleton_prim.uniform("jointNames", "token[]", Value::Tokens(rig.labels(scene)));
+        skeleton_prim.uniform("bindTransforms", "matrix4d[]", Value::Matrices(bind));
+        let rest = rig
+            .joints
+            .iter()
+            .map(|&id| matrix_values(scene[id].transform.to_matrix()))
+            .collect();
+        skeleton_prim.uniform("restTransforms", "matrix4d[]", Value::Matrices(rest));
+        let animated = rig
+            .joints
+            .iter()
+            .zip(&rig.paths)
+            .filter_map(|(&id, path)| motion.node_tracks(id).map(|motion| (id, path, motion)))
+            .collect::<Vec<_>>();
+        let animation = if animated.is_empty() {
+            None
+        } else {
+            let animation = add_animation(layer, root, skeleton);
+            let prim = &mut layer.prims[animation];
+            prim.uniform(
+                "joints",
+                "token[]",
+                Value::Tokens(
+                    animated
+                        .iter()
+                        .map(|(_, path, _)| (*path).clone())
+                        .collect(),
+                ),
+            );
+            let rest = animated
+                .iter()
+                .map(|(id, _, _)| Trs::from_transform(scene[*id].transform))
+                .collect::<Result<Vec<_>, _>>()?;
+            let times = |lane| {
+                timestamps(
+                    animated
+                        .iter()
+                        .filter_map(|(_, _, tracks)| tracks.timestamps(lane)),
+                    ctx,
+                )
+            };
+            let translations = joint_track(
+                rest.len(),
+                times(0)?,
+                |row, time| animated[row].2.vector(0, time, rest[row].translation),
+                Value::Vec3s,
+                ctx,
+            )?;
+            let rotations = joint_track(
+                rest.len(),
+                times(1)?,
+                |row, time| animated[row].2.rotation(time, rest[row].rotation),
+                Value::Quats,
+                ctx,
+            )?;
+            let mut rounded_scales = false;
+            let scales = joint_track(
+                rest.len(),
+                times(2)?,
+                |row, time| {
+                    animated[row]
+                        .2
+                        .vector(2, time, rest[row].scale)
+                        .map(|scale| {
+                            let half = f16::from_f32(scale.clamp(-65504.0, 65504.0));
+                            rounded_scales |= half.to_f32() != scale;
+                            half.to_bits()
+                        })
+                },
+                Value::Half3s,
+                ctx,
+            )?;
+            if rounded_scales {
+                ctx.warn_loss(
+                    "usd.skel_scale_precision",
+                    "OpenUSD SkelAnimation stores joint scales as half precision",
+                )?;
+            }
+            for (name, kind, (value, samples)) in [
+                ("translations", "float3[]", translations),
+                ("rotations", "quatf[]", rotations),
+                ("scales", "half3[]", scales),
+            ] {
+                prim.sampled(name, kind, value, samples);
+            }
+            Some(animation)
+        };
+        Ok(Some(Self {
+            skeleton,
+            animation,
+            palette,
+        }))
+    }
+}
+
+fn add_animation(layer: &mut Layer, root: usize, skeleton: usize) -> usize {
+    let animation = layer.add_prim(Some(root), format!("Motion{skeleton}"), "SkelAnimation");
+    let animation_path = layer.path(animation);
+    let prim = &mut layer.prims[skeleton];
+    prim.apply_schema("SkelBindingAPI");
+    prim.relationship("skel:animationSource", vec![animation_path]);
+    animation
+}
+
+struct JointOrder {
+    joints: Vec<NodeId>,
+    paths: Vec<String>,
+    indices: HashMap<NodeId, usize>,
+}
+
+impl JointOrder {
+    fn new(scene: &Scene, skin: &Skin, ctx: &ExportContext<'_>) -> Result<Self, ExportError> {
+        let mut order = Self {
+            joints: Vec::new(),
+            paths: Vec::new(),
+            indices: HashMap::new(),
+        };
+        let mut parents = Vec::new();
+        for &joint in &skin.joints {
+            ctx.check_cancelled()?;
+            let mut current = Some(joint);
+            while let Some(node) = current.filter(|node| !order.indices.contains_key(node)) {
+                check_row(parents.len(), ctx)?;
+                parents.push(node);
+                current = scene[node].parent;
+            }
+            while let Some(node) = parents.pop() {
+                check_row(order.joints.len(), ctx)?;
+                let name = format!("Joint{}", node.0);
+                let path = scene[node].parent.map_or_else(
+                    || name.clone(),
+                    |parent| format!("{}/{}", order.paths[order.indices[&parent]], name),
+                );
+                order.indices.insert(node, order.joints.len());
+                order.joints.push(node);
+                order.paths.push(path);
+            }
+        }
+        Ok(order)
+    }
+
+    fn labels(&self, scene: &Scene) -> Vec<String> {
+        self.joints
+            .iter()
+            .map(|&id| {
+                scene[id]
+                    .name
+                    .as_deref()
+                    .map_or_else(|| format!("Joint{}", id.0), str::to_owned)
+            })
+            .collect()
+    }
+}
+
+fn joint_track<T>(
+    joints: usize,
+    times: Vec<f64>,
+    mut sample: impl FnMut(usize, Option<f64>) -> T,
+    encode: impl Fn(Vec<T>) -> Value,
+    ctx: &ExportContext<'_>,
+) -> Result<(Value, Vec<(f64, Value)>), ExportError> {
+    let mut collect = |time| {
+        let mut output = Vec::new();
+        reserve(&mut output, joints)?;
+        for row in 0..joints {
+            check_row(row, ctx)?;
+            output.push(sample(row, time));
+        }
+        Ok::<_, ExportError>(encode(output))
+    };
+    let default = collect(None)?;
+    let mut samples = Vec::new();
+    reserve(&mut samples, times.len())?;
+    for time in times {
+        samples.push((time, collect(Some(time))?));
+    }
+    Ok((default, samples))
+}

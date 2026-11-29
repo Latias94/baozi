@@ -10,7 +10,7 @@ use crate::options::check_cancelled;
 use crate::util::is_output_filename;
 use crate::{
     CancellationToken, ExportContext, ExportError, ExportErrorKind, ExportMode, ExportOption,
-    ExportOptions, ExportReport, ExportSink, ExportedAssets, ProgressEvent,
+    ExportOptions, ExportReport, ExportSink, ExportedAssets, ProgressEvent, StagedExportAsset,
 };
 
 /// Identity and recognized filename extensions of a format plugin.
@@ -209,6 +209,8 @@ impl Default for Exporter {
                 Box::new(crate::formats::PlyExporter),
                 #[cfg(feature = "format-3mf")]
                 Box::new(crate::formats::ThreeMfExporter),
+                #[cfg(feature = "format-usd")]
+                Box::new(crate::formats::UsdExporter),
             ],
         };
         Self::new(registry)
@@ -386,10 +388,16 @@ impl Exporter {
         Ok(result)
     }
 
-    /// Encodes all assets before writing them to the sink, starting with the sidecars.
+    /// Exports named assets to a sink, publishing the sidecars before the primary.
     ///
-    /// Cancellation takes effect until the first sink write. After that, the export
-    /// reports the sink's actual outcome.
+    /// If [`ExportSink::open_asset`] supplies a staged writer, the exporter streams and
+    /// flushes the primary into it before writing any sidecars. The exporter checks
+    /// for cancellation through the last sidecar write. Once commit starts, its
+    /// outcome is reported. Already written sidecars may remain on error or cancellation.
+    ///
+    /// Otherwise, the exporter encodes all assets before publication. Cancellation
+    /// takes effect until the first sink write, after which the export reports the
+    /// sink's actual outcome.
     pub fn export_to_sink(
         &self,
         name: &str,
@@ -399,7 +407,7 @@ impl Exporter {
         self.export_to_sink_with(name, scene, sink, &self.options)
     }
 
-    /// Encodes and writes assets to the sink with the supplied options in place of the defaults.
+    /// Like [`Self::export_to_sink`], using the supplied options in place of the defaults.
     pub fn export_to_sink_with(
         &self,
         name: &str,
@@ -407,13 +415,42 @@ impl Exporter {
         mut sink: impl ExportSink,
         options: &ExportOptions,
     ) -> Result<ExportReport, ExportError> {
-        let (assets, report) = self.encode_assets(name, scene, options)?;
+        validate_asset_name(name)?;
+        let (exporter, mut context) = self.prepare(name, scene, true, options)?;
+        let primary_error = |source| asset_error(name, source);
+        let primary = match sink.open_asset(name).map_err(primary_error)? {
+            Some(mut writer) => {
+                context.check_cancelled()?;
+                exporter
+                    .export(scene, &mut context, &mut StagedWriter(writer.as_mut()))
+                    .map_err(|error| {
+                        error.map_io(|source| match source.downcast::<StagedWriteError>() {
+                            Ok(source) => primary_error(source.0),
+                            Err(source) => source.into(),
+                        })
+                    })?;
+                context.check_cancelled()?;
+                writer.flush().map_err(primary_error)?;
+                SinkPrimary::Staged(writer)
+            }
+            None => SinkPrimary::Owned(exporter.export_owned(scene, &mut context)?),
+        };
+        context.check_cancelled()?;
+        let sidecars = context.sidecars.take().unwrap_or_default();
+        let mut report = context.into_report(exporter.info());
         options.report_progress(name, "publish", None);
         check_cancelled(options.cancellation())?;
-        for (name, bytes) in assets.sidecars {
-            send(&mut sink, name, bytes)?;
+        for (sidecar, bytes) in sidecars {
+            send(&mut sink, &sidecar, bytes)?;
+            if matches!(primary, SinkPrimary::Staged(_)) {
+                check_cancelled(options.cancellation())?;
+            }
+            report.written_sidecars.push(sidecar);
         }
-        send(&mut sink, assets.primary_name, assets.primary)?;
+        match primary {
+            SinkPrimary::Owned(bytes) => send(&mut sink, name, bytes)?,
+            SinkPrimary::Staged(writer) => writer.commit().map_err(primary_error)?,
+        }
         options.report_progress(name, "complete", Some(1.0));
         Ok(report)
     }
@@ -424,11 +461,7 @@ impl Exporter {
         scene: &Scene,
         options: &ExportOptions,
     ) -> Result<(ExportedAssets, ExportReport), ExportError> {
-        if !is_output_filename(name) {
-            return Err(ExportError::invalid_data(
-                "expected a sibling output filename",
-            ));
-        }
+        validate_asset_name(name)?;
         let (format, context, primary) = self.run_owned(name, scene, true, options)?;
         Ok(context.into_assets_and_report(format, primary))
     }
@@ -486,10 +519,53 @@ impl Exporter {
     }
 }
 
-fn send(sink: &mut impl ExportSink, name: String, bytes: Vec<u8>) -> Result<(), ExportError> {
-    let label = name.clone();
-    sink.write_owned_asset(name, bytes)
-        .map_err(|source| asset_error(label, source))
+enum SinkPrimary {
+    Owned(Vec<u8>),
+    Staged(Box<dyn StagedExportAsset>),
+}
+
+struct StagedWriter<'a>(&'a mut dyn StagedExportAsset);
+
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct StagedWriteError(io::Error);
+
+impl StagedWriteError {
+    fn mark(source: io::Error) -> io::Error {
+        io::Error::new(source.kind(), Self(source))
+    }
+}
+
+impl Write for StagedWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes).map_err(StagedWriteError::mark)
+    }
+
+    fn write_vectored(&mut self, bytes: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.0.write_vectored(bytes).map_err(StagedWriteError::mark)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.write_all(bytes).map_err(StagedWriteError::mark)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(StagedWriteError::mark)
+    }
+}
+
+fn validate_asset_name(name: &str) -> Result<(), ExportError> {
+    if !is_output_filename(name) {
+        return Err(ExportError::invalid_data(
+            "expected a sibling output filename",
+        ));
+    }
+    Ok(())
+}
+
+fn send(sink: &mut impl ExportSink, name: &str, bytes: Vec<u8>) -> Result<(), ExportError> {
+    sink.write_owned_asset(name.to_owned(), bytes)
+        .map_err(|source| asset_error(name, source))
 }
 
 fn asset_error(name: impl Into<String>, source: io::Error) -> ExportError {

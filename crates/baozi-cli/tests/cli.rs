@@ -120,6 +120,29 @@ fn convert_writes_a_self_contained_3mf_package() {
 }
 
 #[test]
+fn convert_selects_all_three_openusd_encodings() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("triangle.obj"), OBJ).unwrap();
+    for (file, signature) in [
+        ("scene.usda", b"#usda 1.0".as_slice()),
+        ("scene.usdc", b"PXR-USDC".as_slice()),
+        ("scene.usdz", b"PK\x03\x04".as_slice()),
+    ] {
+        let output = run(dir.path(), &["convert", "triangle.obj", file, "--strict"]);
+        assert!(output.status.success(), "{output:?}");
+        let path = dir.path().join(file);
+        assert!(fs::read(&path).unwrap().starts_with(signature));
+        let report = Importer::default()
+            .with_mode(ImportMode::Strict)
+            .read_file(path)
+            .unwrap();
+        assert_eq!(report.format.id, "usd");
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+    }
+}
+
+#[test]
 fn import_modes_report_diagnostics_with_source_locations() {
     let dir = tempfile::tempdir().unwrap();
     let input = "partial mesh.obj";

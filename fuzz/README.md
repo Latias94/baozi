@@ -17,7 +17,7 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `usd_import` | Raw USDA 1.0, USDC Crate 0.8.0, or aligned USDZ, or an asset frame with relative layer and texture sidecars. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
-| `export_roundtrip` | A legacy one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, and 3MF. |
+| `export_roundtrip` | A legacy one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
@@ -93,10 +93,11 @@ and can use the applicable sidecar frame. The 3MF source must be a ZIP package.
 | 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
 | 6–7 | `00` writes uncompressed glTF buffers, `01` selects Quantized, and `10` selects Meshopt. `11` selects 3MF in the legacy encoding and uncompressed buffers for glTF writers in the extended encoding. |
 
-Legacy control bit 3 selects GLB (`0`) or embedded glTF (`1`) for glTF output. The extended encoding
-uses writer bits 0–2, with values 0–7 selecting GLB, embedded glTF, glTF with a separate `.bin`,
-OBJ/MTL, PLY, STL, and 3MF for values 6 and 7. Writer bit 3 selects ASCII (`1`) or binary (`0`) for
-PLY and STL. The extended encoding ignores control bit 3 and writer bits 4–7.
+Legacy control bit 3 selects GLB (`0`) or embedded glTF (`1`) for glTF output. Extended writer
+bytes `0x10`, `0x11`, and `0x12` select USDA, USDC, and USDZ. Other writer bytes use bits 0–2:
+values 0–7 select GLB, embedded glTF, glTF with a separate `.bin`, OBJ/MTL, PLY, STL, and 3MF for
+values 6 and 7. Writer bit 3 selects ASCII (`1`) or binary (`0`) for PLY and STL. The extended
+encoding ignores control bit 3.
 
 The target uses `export_to_memory` with the selected options and checks that the report names the
 emitted sidecars. Strict exports also require an empty diagnostic list. Readback uses a fresh

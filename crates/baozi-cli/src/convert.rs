@@ -17,6 +17,7 @@ use crate::{bake, finite_seconds, importer, read, write_import_diagnostics};
 pub(crate) struct Convert {
     #[arg(value_name = "IN")]
     input: PathBuf,
+    /// Output asset. Supports glTF, GLB, OBJ, PLY, STL, 3MF, USDA, USDC, and USDZ.
     #[arg(value_name = "OUT")]
     output: PathBuf,
     /// Target scene conventions before export. glTF and GLB accept only `gltf`.

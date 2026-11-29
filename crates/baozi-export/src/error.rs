@@ -67,6 +67,13 @@ impl ExportError {
     pub fn kind(&self) -> &ExportErrorKind {
         &self.0
     }
+
+    pub(crate) fn map_io(self, map: impl FnOnce(std::io::Error) -> Self) -> Self {
+        match *self.0 {
+            ExportErrorKind::Io(source) => map(source),
+            _ => self,
+        }
+    }
 }
 
 impl From<ExportErrorKind> for ExportError {

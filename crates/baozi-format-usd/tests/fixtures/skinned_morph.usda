@@ -1,0 +1,44 @@
+#usda 1.0
+(
+    defaultPrim = "Rig"
+    upAxis = "Y"
+    metersPerUnit = 1
+    timeCodesPerSecond = 20
+    startTimeCode = 10
+    endTimeCode = 30
+)
+def SkelRoot "Rig" (prepend apiSchemas = ["SkelBindingAPI"]) {
+    rel skel:skeleton = <Skeleton>
+    def Skeleton "Skeleton" (prepend apiSchemas = ["SkelBindingAPI"]) {
+        rel skel:animationSource = <../Motion>
+        uniform token[] joints = ["Joint"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+    }
+    def SkelAnimation "Motion" {
+        uniform token[] joints = ["Joint"]
+        float3[] translations = [(0, 0, 0)]
+        float3[] translations.timeSamples = {10: [(0, 0, 0)], 30: [(2, 0, 0)]}
+        quatf[] rotations = [(1, 0, 0, 0)]
+        half3[] scales = [(2, 1, 1)]
+        half3[] scales.timeSamples = {10: [(1, 1, 1)], 30: [(3, 1, 1)]}
+        uniform token[] blendShapes = ["Push"]
+        float[] blendShapeWeights = [0.25]
+        float[] blendShapeWeights.timeSamples = {10: [0], 30: [1]}
+    }
+    def Mesh "Panel" (prepend apiSchemas = ["SkelBindingAPI"]) {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        int[] primvars:skel:jointIndices = [0] (interpolation = "constant"; elementSize = 1)
+        float[] primvars:skel:jointWeights = [1] (interpolation = "constant"; elementSize = 1)
+        uniform token[] skel:blendShapes = ["Push"]
+        rel skel:blendShapeTargets = <PushShape>
+        def BlendShape "PushShape" {
+            uniform int[] pointIndices = [0]
+            uniform vector3f[] offsets = [(2, 0, 0)]
+        }
+    }
+}

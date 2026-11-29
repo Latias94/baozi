@@ -17,4 +17,4 @@ pub use options::{
     ExportMode, ExportOption, ExportOptions, ProgressCallback, ProgressEvent, SidecarPolicy,
 };
 pub use registry::{ExportFormatInfo, ExportRegistry, Exporter, FormatExporter};
-pub use sink::{ExportSink, ExportedAssets};
+pub use sink::{ExportSink, ExportedAssets, StagedExportAsset};

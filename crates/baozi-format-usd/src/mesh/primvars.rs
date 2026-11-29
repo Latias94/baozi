@@ -355,6 +355,38 @@ impl<'a> Primvars<'a> {
         Ok(result)
     }
 
+    pub(super) fn angular_normals(
+        &self,
+        projection: &Projection<'_>,
+        budget: &DecodeBudget,
+        context: &ImportContext<'_>,
+    ) -> Result<Option<TypedAttribute<[f32; 3]>>, ImportError> {
+        if self
+            .normal
+            .as_ref()
+            .is_some_and(|normal| normal.interpolation.domain() == AttributeDomain::Vertex)
+        {
+            return Ok(None);
+        }
+        self.normals(projection, budget, context)
+    }
+
+    fn normals(
+        &self,
+        projection: &Projection<'_>,
+        budget: &DecodeBudget,
+        context: &ImportContext<'_>,
+    ) -> Result<Option<TypedAttribute<[f32; 3]>>, ImportError> {
+        if let Some(normal) = &self.normal {
+            Ok(Some(TypedAttribute::new(
+                normal.interpolation.domain(),
+                normal.project(projection, budget, context)?,
+            )))
+        } else {
+            projection.faceted_normals(budget, context)
+        }
+    }
+
     pub(super) fn apply(
         &self,
         primitive: &mut Primitive,
@@ -362,14 +394,9 @@ impl<'a> Primvars<'a> {
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        primitive.normals = if let Some(normal) = &self.normal {
-            Some(TypedAttribute::new(
-                normal.interpolation.domain(),
-                normal.project(projection, budget, context)?,
-            ))
-        } else {
-            projection.faceted_normals(budget, context)?
-        };
+        if primitive.normals.is_none() {
+            primitive.normals = self.normals(projection, budget, context)?;
+        }
         primitive.texcoords = budget.array(self.uv.len(), "OpenUSD texture coordinate channels")?;
         for &(name, ref uv) in &self.uv {
             context.check_cancelled()?;

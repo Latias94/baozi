@@ -1,6 +1,6 @@
 use std::{collections::HashMap, hash::Hash, mem::size_of};
 
-use baozi_core::{AuthoredTransform, NodeId, Scene, Skin, SkinId};
+use baozi_core::{AuthoredTransform, LogicalMesh, MeshInstanceId, NodeId, Scene, Skin, SkinId};
 use baozi_import::{
     ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_exact,
     try_reserve_map,
@@ -9,25 +9,52 @@ use glam::{DAffine3, DMat4, DVec4};
 
 use crate::{
     copy_text, invalid,
-    layer::{ListOp, Prim, Value, push},
+    layer::{ListOp, Prim, Specifier, Value, field, push},
     mesh::Geometry,
     stage::{Index, Timeline, add_node},
     xform::{checkpoint, matrix, to_scene_matrix},
 };
 
 mod animation;
+mod blendshapes;
 mod influences;
 
+pub(crate) use blendshapes::BlendShapes;
+
 #[derive(Default)]
-pub(crate) struct Skeletons {
+pub(crate) struct Skeletons<'a> {
     rigs: HashMap<usize, Rig>,
+    weights: HashMap<usize, Option<animation::Weights<'a>>>,
 }
 
-impl Skeletons {
+#[derive(Default)]
+pub(crate) struct Binding<'a, 'layer> {
+    pub(crate) skin: Option<SkinId>,
+    weights: Option<&'a animation::Weights<'layer>>,
+}
+
+impl Binding<'_, '_> {
+    pub(crate) fn animate_morphs<'name>(
+        self,
+        mesh: &mut LogicalMesh,
+        tokens: impl ExactSizeIterator<Item = &'name str>,
+        instance: MeshInstanceId,
+        timeline: &mut Timeline,
+        budget: &DecodeBudget,
+        ctx: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        if let Some(weights) = self.weights {
+            weights.apply(mesh, tokens, instance, timeline, budget, ctx)?;
+        }
+        Ok(())
+    }
+}
+
+impl<'a> Skeletons<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn bind(
         &mut self,
-        index: &Index<'_, '_>,
+        index: &Index<'a, '_>,
         mesh_row: usize,
         projected_node: impl Fn(usize) -> Option<NodeId>,
         geometry: &mut Geometry<'_>,
@@ -35,36 +62,64 @@ impl Skeletons {
         timeline: &mut Timeline,
         budget: &DecodeBudget,
         ctx: &mut ImportContext<'_>,
+    ) -> Result<Binding<'_, 'a>, ImportError> {
+        let morphs = !geometry.mesh.morph_targets.is_empty();
+        let influences = influences::Binding::read(index, mesh_row, geometry.point_count, ctx)?;
+        if influences.is_none() && !morphs {
+            return Ok(Binding::default());
+        }
+        let skeleton = relationship(index, mesh_row, "skel:skeleton", "Skeleton", ctx)?;
+        let skin = match (influences, skeleton) {
+            (Some(influences), Some(skeleton_row)) => self.bind_skin(
+                index,
+                mesh_row,
+                skeleton_row,
+                projected_node,
+                influences,
+                geometry,
+                scene,
+                timeline,
+                budget,
+                ctx,
+            )?,
+            (Some(_), None) => {
+                if index.inherited(mesh_row, "skel:skeleton").is_none() {
+                    ctx.recover(
+                        "usd.skel_binding",
+                        format!(
+                            "joint influences at {} have no skeleton binding",
+                            index.path(mesh_row)
+                        ),
+                        None,
+                    )?;
+                }
+                None
+            }
+            (None, _) => None,
+        };
+        let weights = if morphs {
+            self.morph_weights(index, mesh_row, skeleton, budget, ctx)?
+        } else {
+            None
+        };
+        Ok(Binding { skin, weights })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_skin(
+        &mut self,
+        index: &Index<'_, '_>,
+        mesh_row: usize,
+        skeleton_row: usize,
+        projected_node: impl Fn(usize) -> Option<NodeId>,
+        influences: influences::Binding<'_, '_>,
+        geometry: &mut Geometry<'_>,
+        scene: &mut Scene,
+        timeline: &mut Timeline,
+        budget: &DecodeBudget,
+        ctx: &mut ImportContext<'_>,
     ) -> Result<Option<SkinId>, ImportError> {
         let path = index.path(mesh_row);
-        let prim = index.nth(mesh_row);
-        if ["skel:blendShapes", "skel:blendShapeTargets"]
-            .into_iter()
-            .filter_map(|name| prim.value(name))
-            .any(has_value)
-        {
-            ctx.recover(
-                "usd.skel_blend_shapes",
-                format!("unsupported skel blend shapes at {path}"),
-                None,
-            )?;
-        }
-        let Some(influences) =
-            influences::Binding::read(index, mesh_row, geometry.point_count, ctx)?
-        else {
-            return Ok(None);
-        };
-        let Some(skeleton_row) = relationship(index, mesh_row, "skel:skeleton", "Skeleton", ctx)?
-        else {
-            if index.inherited(mesh_row, "skel:skeleton").is_none() {
-                ctx.recover(
-                    "usd.skel_binding",
-                    format!("joint influences at {path} have no skeleton binding"),
-                    None,
-                )?;
-            }
-            return Ok(None);
-        };
         let Some(root) = projected_node(skeleton_row) else {
             ctx.recover(
                 "usd.skel_binding",
@@ -106,6 +161,34 @@ impl Skeletons {
         rig.skin(geom_bind, &skeleton.name, scene, budget, ctx)
             .map(Some)
     }
+
+    fn morph_weights(
+        &mut self,
+        index: &Index<'a, '_>,
+        mesh_row: usize,
+        skeleton: Option<usize>,
+        budget: &DecodeBudget,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Option<&animation::Weights<'a>>, ImportError> {
+        let host = skeleton
+            .filter(|&row| {
+                !inactive(index, row) && index.inherited(row, "skel:animationSource").is_some()
+            })
+            .unwrap_or(mesh_row);
+        let source = match self.rigs.get(&host) {
+            Some(rig) => rig.animation_source,
+            None => animation::source(index, host, ctx)?,
+        };
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        if !self.weights.contains_key(&source) {
+            reserve_cache_entry(&mut self.weights, budget, "OpenUSD morph animation cache")?;
+            let weights = animation::Weights::read(index, source, budget, ctx)?;
+            self.weights.insert(source, weights);
+        }
+        Ok(self.weights.get(&source).and_then(Option::as_ref))
+    }
 }
 
 struct Rig {
@@ -114,6 +197,7 @@ struct Rig {
     inverse_binds: Vec<DAffine3>,
     by_name: Vec<usize>,
     skins: HashMap<[u64; 12], SkinId>,
+    animation_source: Option<usize>,
     _joint_bytes: ByteReservation,
 }
 
@@ -195,7 +279,11 @@ impl Rig {
             names: joints,
             sorted: &by_name,
         };
-        let animation = animation::Animation::read(index, row, order, ctx)?;
+        let animation_source = animation::source(index, row, ctx)?;
+        let animation = animation_source
+            .map(|source| animation::Animation::read(index, source, order, ctx))
+            .transpose()?
+            .flatten();
         let mut nodes = reserved(joints.len(), "OpenUSD projected joints")?;
         for (i, joint) in joints.iter().enumerate() {
             checkpoint(i, ctx)?;
@@ -210,7 +298,10 @@ impl Rig {
                 None => root,
             };
             let label = labels
-                .map(|labels| token(&labels[i]))
+                .map(|labels| match &labels[i] {
+                    Value::Text(value) => Ok(value.as_ref()),
+                    _ => Err(invalid("jointNames entries must be text")),
+                })
                 .transpose()?
                 .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
             let rest = rest.map(|rest| affine(&rest[i])).transpose()?;
@@ -243,6 +334,7 @@ impl Rig {
             inverse_binds,
             by_name,
             skins: HashMap::new(),
+            animation_source,
             _joint_bytes: joint_bytes,
         })
     }
@@ -360,7 +452,7 @@ fn relationship(
     };
     if let Some(target) = target_ordinal(index, owner, target, ctx)?
         && index.nth(target).type_name == target_type
-        && index.nth(target).specifier == crate::layer::Specifier::Def
+        && index.nth(target).specifier == Specifier::Def
     {
         return Ok(Some(target));
     }
@@ -475,7 +567,19 @@ fn optional_array<'a, 'data>(
 }
 
 fn has_value(value: &Value<'_>) -> bool {
-    !matches!(value, Value::None) && value.sequence().is_none_or(|array| !array.is_empty())
+    match value {
+        Value::None => false,
+        Value::Dictionary(values) => !values.is_empty(),
+        _ => value.sequence().is_none_or(|array| !array.is_empty()),
+    }
+}
+
+fn inactive(index: &Index<'_, '_>, row: usize) -> bool {
+    std::iter::successors(Some(row), |&row| index.parent(row)).any(|row| {
+        let prim = index.nth(row);
+        prim.specifier == Specifier::Class
+            || matches!(field(&prim.fields, "active"), Some(Value::Bool(false)))
+    })
 }
 
 fn affine(value: &Value<'_>) -> Result<DAffine3, ImportError> {

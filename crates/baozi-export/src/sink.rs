@@ -30,9 +30,18 @@ impl ExportedAssets {
 
 /// Receives the named assets produced by a multi-file export.
 ///
-/// The exporter passes sibling filenames, writes sidecars first, and stops on
+/// The exporter passes sibling filenames, publishes sidecars first, and stops on
 /// the first I/O error. A sink controls replacement and cleanup of its outputs.
 pub trait ExportSink {
+    /// Optionally opens a staged writer for the primary asset without publishing it.
+    ///
+    /// Return `Ok(None)` to accept the primary as owned bytes instead. The writer
+    /// cannot borrow the sink because sidecars still go through
+    /// [`Self::write_owned_asset`] before the writer commits.
+    fn open_asset(&mut self, _name: &str) -> io::Result<Option<Box<dyn StagedExportAsset>>> {
+        Ok(None)
+    }
+
     /// Writes a named asset from borrowed bytes.
     fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
 
@@ -40,6 +49,18 @@ pub trait ExportSink {
     fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
         self.write_asset(&name, &bytes)
     }
+}
+
+/// An owned writer for a staged asset.
+///
+/// Writes and flushes must not publish the asset. Dropping the writer without
+/// committing must discard its staged data and leave any existing asset unchanged.
+pub trait StagedExportAsset: io::Write {
+    /// Publishes the staged asset and consumes the writer.
+    ///
+    /// On error, the implementation must discard the staged data and leave any
+    /// existing asset unchanged.
+    fn commit(self: Box<Self>) -> io::Result<()>;
 }
 
 impl<F> ExportSink for F

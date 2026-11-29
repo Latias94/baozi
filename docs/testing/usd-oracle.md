@@ -101,3 +101,51 @@ From the output directory, run `usdzip lbs.usdz lbs.usda`. `points.txt` contains
 3. For each Mesh and sample, compare the multisets of points because importer vertex order can differ from authored point order. Match each Baozi point to the nearest unused Pixar point using maximum absolute component distance. Run `compute_animated_bounds` on the original scene for each pose as a separate check.
 
 On Rust 1.88, the three encodings each matched 384 reference positions across six poses. The largest absolute component difference was **`1.21e-7`** in stage length units for each encoding. The two fractional samples exercised interpolation at time codes 7.5 and 19.25. Animated bounds evaluation succeeded for every pose. The publishable USD crate instead uses Baozi-authored fixtures to test typed skinning data and deformation across encodings. [USD integration tests](../../crates/baozi-format-usd/tests/usd.rs) · [Skin projection tests](../../crates/baozi-format-usd/tests/skel.rs)
+
+## Verify Baozi-authored layers and packages
+
+Run from the repository root with `usdcat` and `usdchecker` on `PATH`. The first three inputs
+use Strict export. `BoxTextured` uses Lenient export because it carries glTF asset metadata
+and a non-default texture filter.
+
+```sh
+cargo build --locked -p baozi-cli
+out="$(mktemp -d)"
+fixtures=crates/baozi-format-usd/tests/fixtures
+texture=tools/consumers/assets/fixtures/upstream/Models/BoxTextured/glTF/BoxTextured.gltf
+for extension in usda usdc usdz; do
+    for sample in moving_mesh animated_skin inherited_material; do
+        file="$out/$sample.$extension"
+        target/debug/baozi convert "$fixtures/$sample.usda" "$file" \
+            --strict --loss-policy strict
+        usdcat --loadOnly "$file"
+        usdchecker "$file"
+    done
+    file="$out/texture.$extension"
+    target/debug/baozi convert "$texture" "$file" --strict --loss-policy lenient
+    usdcat --loadOnly "$file"
+    usdchecker "$file"
+done
+for file in "$out"/*.usdz; do
+    usdchecker --arkit "$file"
+done
+```
+
+The native checks accepted all 12 assets and accepted all four packages under the ARKit
+rules. For runtime verification, the exporter integration tests also compare strict
+reimport of material subsets, texture bytes, camera extents, and world-space skeletal and
+blend shape motion. The renderer tests compare the actual pixels for animated geometry,
+skin deformation, and a textured surface using a secondary UV set.
+
+The pinned OpenUSD 25.11 Python bindings also evaluated the `skinned_morph.usda` fixture
+and its Strict export in all three encodings. For each pose, `UsdSkel.BlendShapeQuery` applied
+shape weights and offsets before `ComputeSkinnedPoints` applied the skeleton matrices. The
+source poses were Default and time codes 10, 15, 20, 27.5, and 30. Exported poses used Default
+and seconds 0, 0.25, 0.5, 0.875, and 1. The 18 deformed world-space positions matched exactly
+in each encoding. The CPU oracle test also checks these coordinates against each export encoding.
+[Fixture](../../crates/baozi-format-usd/tests/fixtures/skinned_morph.usda) · [CPU oracle tests](../../tools/consumers/assets/tests/usd_oracle.rs)
+
+```sh
+BAOZI_GPU_BACKEND=metal cargo nextest run --locked -p baozi-render-wgpu \
+  -E 'test(usd_export_preserves_animated_mesh_and_skin_pixels) | test(openusd_textured_surfaces_match_gpu_readback_in_every_encoding)'
+```
