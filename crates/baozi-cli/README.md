@@ -42,7 +42,8 @@ A diagnostic's `location` is `null` when unavailable. Otherwise it is an object 
 `--quality` measures each base-pose placement. It joins exactly coincident positions across a
 mesh's parts so UV and material seams can share topology. Area and signed volume use square and
 cubic scene units. Use the volume for closed, consistently oriented surfaces. Inverted winding
-reverses its sign.
+reverses its sign. A watertight surface can still have inconsistent winding, which the
+`inconsistent_winding_edges` count reports separately.
 
 ## Discover and compare
 

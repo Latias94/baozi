@@ -1,3 +1,5 @@
+use baozi_core::Mat4;
+
 use crate::EvalError;
 
 pub(super) type Point = [f64; 3];
@@ -44,9 +46,14 @@ impl Face {
         }
     }
 
-    pub(super) fn triangle(&mut self, b: Point, c: Point) -> Result<(), EvalError> {
-        let ab = subtract(b, self.origin);
-        let ac = subtract(c, self.origin);
+    pub(super) fn triangle(
+        &mut self,
+        b: Point,
+        c: Point,
+        transform: Mat4,
+    ) -> Result<(), EvalError> {
+        let ab = transform.transform_vector3_f64(subtract(b, self.origin));
+        let ac = transform.transform_vector3_f64(subtract(c, self.origin));
         let cross = cross(ab, ac);
         let double_area = length(cross);
         if double_area == 0.0 {
@@ -68,11 +75,18 @@ impl Face {
 #[derive(Default)]
 pub(super) struct Measurements {
     double_area: Sum,
-    sixfold_volume: Sum,
+    components: Vec<(usize, u8)>,
+    face_volume: Vec<(usize, Point)>,
 }
 
 impl Measurements {
-    pub(super) fn add_face(&mut self, face: Face) -> Result<bool, EvalError> {
+    pub(super) fn push_vertex(&mut self) -> Result<(), EvalError> {
+        self.components.try_reserve(1)?;
+        self.components.push((self.components.len(), 0));
+        Ok(())
+    }
+
+    pub(super) fn add_face(&mut self, face: Face, vertices: &[usize]) -> Result<bool, EvalError> {
         let normal = face.vector_area.map(|sum| sum.total());
         let double_area = if face.planar {
             length(normal)
@@ -80,19 +94,57 @@ impl Measurements {
             face.fan_area.total()
         };
         self.double_area.add(double_area)?;
-        self.sixfold_volume.add(dot(face.origin, normal))?;
-        Ok(double_area > 0.0)
+        if double_area == 0.0 {
+            return Ok(false);
+        }
+        let vertex = vertices[0];
+        for &other in &vertices[1..] {
+            self.join(vertex, other);
+        }
+        self.face_volume.try_reserve(1)?;
+        self.face_volume.push((vertex, normal));
+        Ok(true)
     }
 
-    pub(super) fn finish(self) -> (f64, f64) {
-        (
-            self.double_area.total() * 0.5,
-            self.sixfold_volume.total() / 6.0,
-        )
+    fn root(&mut self, mut vertex: usize) -> usize {
+        while self.components[vertex].0 != vertex {
+            let parent = self.components[vertex].0;
+            self.components[vertex].0 = self.components[parent].0;
+            vertex = self.components[vertex].0;
+        }
+        vertex
+    }
+
+    fn join(&mut self, left: usize, right: usize) {
+        let mut left = self.root(left);
+        let mut right = self.root(right);
+        if left == right {
+            return;
+        }
+        if self.components[left].1 < self.components[right].1 {
+            std::mem::swap(&mut left, &mut right);
+        }
+        self.components[right].0 = left;
+        self.components[left].1 += u8::from(self.components[left].1 == self.components[right].1);
+    }
+
+    pub(super) fn finish(
+        mut self,
+        points: &[Point],
+        transform: Mat4,
+    ) -> Result<(f64, f64), EvalError> {
+        let mut sixfold_volume = Sum::default();
+        for (vertex, normal) in std::mem::take(&mut self.face_volume) {
+            let reference = self.root(vertex);
+            let relative =
+                transform.transform_vector3_f64(subtract(points[vertex], points[reference]));
+            sixfold_volume.add(dot(relative, normal))?;
+        }
+        Ok((self.double_area.total() * 0.5, sixfold_volume.total() / 6.0))
     }
 }
 
-pub(super) fn subtract(left: Point, right: Point) -> Point {
+fn subtract(left: Point, right: Point) -> Point {
     [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
 }
 

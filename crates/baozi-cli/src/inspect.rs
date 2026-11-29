@@ -109,6 +109,11 @@ pub fn write_text(
         )?;
         writeln!(
             out,
+            "  Inconsistent winding edges: {}",
+            quality.inconsistent_winding_edges
+        )?;
+        writeln!(
+            out,
             "  Degenerate triangles: {}",
             quality.degenerate_triangles
         )?;
@@ -128,6 +133,7 @@ fn quality_json(report: &MeshQualityReport) -> Value {
         "boundary_edges": report.boundary_edges,
         "non_manifold_edges": report.non_manifold_edges,
         "non_manifold_vertices": report.non_manifold_vertices,
+        "inconsistent_winding_edges": report.inconsistent_winding_edges,
         "degenerate_triangles": report.degenerate_triangles,
         "duplicate_triangles": report.duplicate_triangles,
         "is_watertight": report.is_watertight,

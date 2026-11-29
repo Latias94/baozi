@@ -72,6 +72,31 @@ fn cube_quality_matches_across_welded_polygon_and_unindexed_triangle_inputs() {
 }
 
 #[test]
+fn distant_shells_keep_their_local_precision_independent_of_order() {
+    let near = cube(true, false, 0.0).primitives.pop().unwrap();
+    let mut distant = near.clone();
+    distant.positions = CUBE
+        .map(|[x, y, z]| [2.0f64.powi(54) + 4.0 * x, y, z])
+        .to_vec()
+        .into();
+    for order in [[distant.clone(), near.clone()], [near, distant]] {
+        let report = analyze_mesh_quality(&LogicalMesh::new(order.to_vec())).unwrap();
+        assert!(report.is_watertight, "{report:?}");
+        assert_eq!(report.surface_area, 24.0);
+        assert_eq!(report.signed_volume, 5.0);
+    }
+}
+
+#[test]
+fn an_inverted_face_reports_winding_conflicts_on_a_watertight_shell() {
+    let mut mesh = cube(true, false, 0.0);
+    mesh.primitives[0].indices.as_mut().unwrap()[..4].reverse();
+    let report = analyze_mesh_quality(&mesh).unwrap();
+    assert!(report.is_watertight);
+    assert_eq!(report.inconsistent_winding_edges, 4);
+}
+
+#[test]
 fn concave_polygon_area_and_triangle_strip_winding_are_preserved() {
     let mut part = Primitive::new(
         TopologyKind::Polygons,

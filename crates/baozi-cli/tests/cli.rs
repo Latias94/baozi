@@ -106,6 +106,7 @@ fn inspect_quality_reports_open_surface_in_json_and_text() {
         json!({
             "triangle_count": 1, "vertex_count": 3,
             "boundary_edges": 3, "non_manifold_edges": 0, "non_manifold_vertices": 0,
+            "inconsistent_winding_edges": 0,
             "degenerate_triangles": 0, "duplicate_triangles": 0, "is_watertight": false,
             "surface_area": 0.5, "signed_volume": 0.0,
         })

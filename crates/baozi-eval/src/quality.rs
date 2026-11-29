@@ -25,18 +25,22 @@ pub struct MeshQualityReport {
     pub non_manifold_edges: usize,
     /// Number of welded vertices whose incident faces cannot form one disk or half disk.
     pub non_manifold_vertices: usize,
+    /// Number of two-face edges whose incident faces traverse them in the same direction.
+    pub inconsistent_winding_edges: usize,
     /// Number of collapsed or zero-area triangles. A zero-area polygon contributes `n - 2`.
     pub degenerate_triangles: usize,
     /// Number of repeated triangles, ignoring winding and cyclic order. Repeated polygons
     /// contribute `n - 2` each.
     pub duplicate_triangles: usize,
-    /// Whether the surface is nonempty, closed, and free of the reported topology defects.
+    /// Whether the surface is nonempty, closed, manifold, and free of degenerate or duplicate faces.
+    /// This geometric test does not require consistent winding.
     pub is_watertight: bool,
     /// Surface area in square units of the measured coordinates.
     pub surface_area: f64,
     /// Oriented tetrahedron sum in cubic units of the measured coordinates.
     /// A closed exterior with counterclockwise front faces in right-handed coordinates is positive.
-    /// For an open surface the sum depends on the choice of reference point.
+    /// For an open or inconsistently wound surface the sum depends on the reference point,
+    /// which is selected separately for each connected component.
     pub signed_volume: f64,
 }
 
@@ -78,6 +82,10 @@ pub fn analyze_scene_quality(scene: &Scene) -> Result<MeshQualityReport, EvalErr
         add(
             &mut report.non_manifold_vertices,
             entry.non_manifold_vertices,
+        )?;
+        add(
+            &mut report.inconsistent_winding_edges,
+            entry.inconsistent_winding_edges,
         )?;
         add(&mut report.degenerate_triangles, entry.degenerate_triangles)?;
         add(&mut report.duplicate_triangles, entry.duplicate_triangles)?;
@@ -138,9 +146,9 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
                 face.clear();
                 face.try_reserve_exact(size as usize)?;
                 for corner in base..end {
-                    face.push(analysis.vertex(primitive, corner, &mut vertex_ids, transform)?);
+                    face.push(analysis.vertex(primitive, corner, &mut vertex_ids)?);
                 }
-                analysis.face(&face)?;
+                analysis.face(&face, transform)?;
                 base = end;
             }
             if base != corners {
@@ -154,23 +162,22 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
                     .triangle_corners(row)
                     .expect("surface triangle topology");
                 let triangle = [
-                    analysis.vertex(primitive, a, &mut vertex_ids, transform)?,
-                    analysis.vertex(primitive, b, &mut vertex_ids, transform)?,
-                    analysis.vertex(primitive, c, &mut vertex_ids, transform)?,
+                    analysis.vertex(primitive, a, &mut vertex_ids)?,
+                    analysis.vertex(primitive, b, &mut vertex_ids)?,
+                    analysis.vertex(primitive, c, &mut vertex_ids)?,
                 ];
-                analysis.face(&triangle)?;
+                analysis.face(&triangle, transform)?;
             }
         }
     }
-    analysis.finish()
+    analysis.finish(transform)
 }
 
 #[derive(Default)]
 struct Surface {
-    origin: Option<Point>,
     welded: HashMap<[u64; 3], usize>,
     points: Vec<Point>,
-    edges: HashMap<[usize; 2], usize>,
+    edges: HashMap<[usize; 2], [usize; 2]>,
     triangles: HashSet<[usize; 3]>,
     polygons: HashSet<Vec<usize>>,
     polygon_vertices: HashSet<usize>,
@@ -185,7 +192,6 @@ impl Surface {
         primitive: &Primitive,
         corner: usize,
         vertex_ids: &mut [usize],
-        transform: Mat4,
     ) -> Result<usize, EvalError> {
         let vertex = primitive
             .try_vertex_index(corner)
@@ -210,16 +216,12 @@ impl Surface {
         let id = match self.welded.get(&key) {
             Some(&id) => id,
             None => {
-                let origin = *self.origin.get_or_insert(point);
-                let relative = transform.transform_vector3_f64(measure::subtract(point, origin));
-                if !relative.into_iter().all(f64::is_finite) {
-                    return Err(EvalError::NonFinite("transformed surface position"));
-                }
                 let id = self.points.len();
                 self.welded.try_reserve(1)?;
                 self.points.try_reserve(1)?;
+                self.measures.push_vertex()?;
                 self.welded.insert(key, id);
-                self.points.push(relative);
+                self.points.push(point);
                 id
             }
         };
@@ -227,14 +229,14 @@ impl Surface {
         Ok(id)
     }
 
-    fn face(&mut self, vertices: &[usize]) -> Result<(), EvalError> {
+    fn face(&mut self, vertices: &[usize], transform: Mat4) -> Result<(), EvalError> {
         let triangle_count = vertices.len() - 2;
         add(&mut self.report.triangle_count, triangle_count)?;
         let mut face = measure::Face::new(self.points[vertices[0]]);
         for pair in vertices[1..].windows(2) {
-            face.triangle(self.points[pair[0]], self.points[pair[1]])?;
+            face.triangle(self.points[pair[0]], self.points[pair[1]], transform)?;
         }
-        if !self.measures.add_face(face)? {
+        if !self.measures.add_face(face, vertices)? {
             add(&mut self.report.degenerate_triangles, triangle_count)?;
             return Ok(());
         }
@@ -256,14 +258,11 @@ impl Surface {
                 continue;
             }
             self.links.push([current, previous, next]);
+            let direction = usize::from(current > next);
             let mut edge = [current, next];
             edge.sort_unstable();
-            if let Some(faces) = self.edges.get_mut(&edge) {
-                add(faces, 1)?;
-            } else {
-                self.edges.try_reserve(1)?;
-                self.edges.insert(edge, 1);
-            }
+            self.edges.try_reserve(1)?;
+            add(&mut self.edges.entry(edge).or_default()[direction], 1)?;
         }
         Ok(())
     }
@@ -293,17 +292,24 @@ impl Surface {
         Ok(true)
     }
 
-    fn finish(mut self) -> Result<MeshQualityReport, EvalError> {
+    fn finish(mut self, transform: Mat4) -> Result<MeshQualityReport, EvalError> {
         self.report.non_manifold_vertices = links::non_manifold_vertices(&mut self.links)?;
-        self.report.boundary_edges = self.edges.values().filter(|&&count| count == 1).count();
-        self.report.non_manifold_edges = self.edges.values().filter(|&&count| count > 2).count();
+        for &[forward, backward] in self.edges.values() {
+            match forward.saturating_add(backward) {
+                1 => self.report.boundary_edges += 1,
+                2 if forward == 0 || backward == 0 => self.report.inconsistent_winding_edges += 1,
+                3.. => self.report.non_manifold_edges += 1,
+                _ => {}
+            }
+        }
         self.report.is_watertight = !self.edges.is_empty()
             && self.report.boundary_edges == 0
             && self.report.non_manifold_edges == 0
             && self.report.non_manifold_vertices == 0
             && self.report.degenerate_triangles == 0
             && self.report.duplicate_triangles == 0;
-        (self.report.surface_area, self.report.signed_volume) = self.measures.finish();
+        (self.report.surface_area, self.report.signed_volume) =
+            self.measures.finish(&self.points, transform)?;
         Ok(self.report)
     }
 }
