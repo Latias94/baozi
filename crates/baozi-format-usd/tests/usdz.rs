@@ -148,6 +148,143 @@ def Xform "World" (prepend references = @../outside.usda@) {}
     }
 }
 
+fn textured_layer(reference: &str) -> String {
+    format!(
+        r#"#usda 1.0
+def Material "Paint" {{
+    token outputs:surface.connect = </Paint/Surface.outputs:surface>
+    def Shader "Surface" {{
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </Paint/Image.outputs:rgb>
+        token outputs:surface
+    }}
+    def Shader "Image" {{
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @{reference}@
+        float3 outputs:rgb
+    }}
+}}
+def Mesh "Triangle" {{
+    uniform token subdivisionScheme = "none"
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (interpolation = "vertex")
+    rel material:binding = </Paint>
+}}
+"#
+    )
+}
+
+#[test]
+fn a_package_texture_cannot_escape_to_the_host_backend() {
+    let layer = textured_layer("../secret.png");
+    let path = AssetPath::new("models/model.usdz").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(
+        path.clone(),
+        zip(&[Member::stored(ROOT.name, layer.as_bytes())]),
+    );
+
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let error = importer(mode).read_asset(&io, &path).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Asset { path, .. } if path.as_str() == ROOT.name),
+            "{mode:?}: {error}"
+        );
+        assert!(
+            matches!(error.io_error(), Some(IoError::OutsideRoot)),
+            "{mode:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn missing_package_texture_is_recoverable_only_in_lenient_mode() {
+    let layer = textured_layer("missing.png");
+    let bytes = zip(&[Member::stored(ROOT.name, layer.as_bytes())]);
+    let error = importer(ImportMode::Strict)
+        .read_bytes("model.usdz", &bytes)
+        .unwrap_err();
+    assert!(error.is_not_found(), "{error}");
+    assert!(
+        matches!(error.kind(), ImportErrorKind::Asset { path, .. } if path.as_str() == "missing.png"),
+        "{error}"
+    );
+
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("model.usdz", &bytes)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "usd.texture_asset");
+    assert!(report.scene.materials[0].bindings.is_empty());
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn filesystem_texture_io_denials_are_fatal_in_both_modes() {
+    use std::{fs, mem::discriminant, path::PathBuf, time::SystemTime};
+
+    use baozi_import::{ExternalRefPolicy, FsAssetIo};
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let tick = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("baozi-usd-{}-{tick}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let root = Cleanup(directory);
+    fs::create_dir(root.0.join("directory.png")).unwrap();
+    let path = AssetPath::new(ROOT.name).unwrap();
+
+    for (reference, policy, source) in [
+        (
+            "paint.png",
+            ExternalRefPolicy::Deny,
+            IoError::ExternalDenied,
+        ),
+        (
+            "../secret.png",
+            ExternalRefPolicy::SameRoot,
+            IoError::OutsideRoot,
+        ),
+        (
+            "directory.png",
+            ExternalRefPolicy::SameRoot,
+            IoError::UnsupportedPath,
+        ),
+    ] {
+        fs::write(root.0.join(ROOT.name), textured_layer(reference)).unwrap();
+        let io = FsAssetIo::new(&root.0).with_policy(policy);
+        for mode in [ImportMode::Strict, ImportMode::Lenient] {
+            let error = importer(mode).read_asset(&io, &path).unwrap_err();
+            assert_eq!(
+                error.io_error().map(discriminant),
+                Some(discriminant(&source)),
+                "{mode:?}: {error}"
+            );
+            match source {
+                IoError::UnsupportedPath => assert!(
+                    matches!(error.kind(), ImportErrorKind::Asset { path, .. } if path.as_str() == reference),
+                    "{mode:?}: {error}"
+                ),
+                _ => assert!(
+                    matches!(error.kind(), ImportErrorKind::Reference { origin, reference: name, .. }
+                        if origin == &path && name == reference),
+                    "{mode:?}: {error}"
+                ),
+            }
+        }
+    }
+}
+
 #[test]
 fn package_discovery_lists_the_root_scene_and_keeps_dependencies_internal() {
     let panel = br#"#usda 1.0

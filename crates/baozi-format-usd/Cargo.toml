@@ -23,3 +23,6 @@ half = { version = "2", default-features = false }
 
 [dev-dependencies]
 baozi-eval.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+baozi-import = { workspace = true, features = ["fs"] }

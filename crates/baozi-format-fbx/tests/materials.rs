@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi_core::{
@@ -595,22 +596,25 @@ fn binary_video_retains_raw_image_bytes() {
     assert_eq!(media_type.as_deref(), Some("image/jpeg"));
 }
 
-#[test]
-fn cancelling_a_sidecar_open_is_fatal_in_lenient_mode() {
-    let input = ascii(
+fn sidecar_scene() -> String {
+    ascii(
         r#"
         Material: 1, "Material::Surface", "" {}
         Texture: 2, "Texture::File", "" { RelativeFilename: "image.png" }
         "#,
         r#"C: "OP",2,1,"DiffuseColor""#,
-    );
+    )
+}
+
+#[test]
+fn cancelling_a_sidecar_open_is_fatal_in_lenient_mode() {
     let path = AssetPath::new("scene.fbx").unwrap();
     let token = CancellationToken::new();
     let mut io = ObservedIo {
         cancel_sidecar: Some(token.clone()),
         ..ObservedIo::default()
     };
-    io.memory.insert(path.clone(), input.into_bytes());
+    io.memory.insert(path.clone(), sidecar_scene().into_bytes());
     let error = importer(ImportMode::Lenient)
         .with_cancellation(token)
         .read_asset(&io, &path)
@@ -621,24 +625,17 @@ fn cancelling_a_sidecar_open_is_fatal_in_lenient_mode() {
 
 #[test]
 fn sidecar_policy_errors_remain_structured_in_both_modes() {
-    let input = ascii(
-        r#"
-        Material: 1, "Material::Surface", "" {}
-        Texture: 2, "Texture::File", "" { RelativeFilename: "image.png" }
-        "#,
-        r#"C: "OP",2,1,"DiffuseColor""#,
-    );
     let model = AssetPath::new("scene.fbx").unwrap();
     let mut memory = MemoryAssetIo::new();
-    memory.insert(model.clone(), input.into_bytes());
+    memory.insert(model.clone(), sidecar_scene().into_bytes());
     let denied = ObservedIo {
         memory: memory.clone(),
-        deny_references: true,
+        resolve_error: Some(|| IoError::ExternalDenied),
         ..ObservedIo::default()
     };
     let outside = ObservedIo {
         memory,
-        outside_sidecar: true,
+        sidecar_open_error: Some(|| IoError::OutsideRoot),
         ..ObservedIo::default()
     };
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
@@ -655,6 +652,97 @@ fn sidecar_policy_errors_remain_structured_in_both_modes() {
                 if path.as_str() == "image.png"),
             "{mode:?}: {error:?}"
         );
+    }
+}
+
+#[test]
+fn missing_sidecar_preserves_not_found_in_strict_mode() {
+    let model = AssetPath::new("scene.fbx").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(model.clone(), sidecar_scene().into_bytes());
+    let error = importer(ImportMode::Strict)
+        .read_asset(&io, &model)
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::Asset { path, .. } if path.as_str() == "image.png")
+            && error.is_not_found(),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn missing_sidecar_backend_preserves_no_backend_in_strict_mode() {
+    let error = importer(ImportMode::Strict)
+        .read_bytes("scene.fbx", sidecar_scene().as_bytes())
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::Reference { origin, reference, .. }
+            if origin.as_str() == "scene.fbx" && reference == "image.png")
+            && matches!(error.io_error(), Some(IoError::NoBackend)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn sidecar_permission_denied_is_fatal_in_both_modes() {
+    let model = AssetPath::new("scene.fbx").unwrap();
+    let mut io = ObservedIo {
+        sidecar_open_error: Some(|| std::io::Error::from(ErrorKind::PermissionDenied).into()),
+        ..ObservedIo::default()
+    };
+    io.memory
+        .insert(model.clone(), sidecar_scene().into_bytes());
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        let error = importer(mode).read_asset(&io, &model).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Asset {
+                path, source: IoError::Io(source)
+            } if path.as_str() == "image.png" && source.kind() == ErrorKind::PermissionDenied),
+            "{mode:?}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_sidecar_resolution_is_fatal_in_both_modes() {
+    let model = AssetPath::new("scene.fbx").unwrap();
+    let mut io = ObservedIo {
+        resolve_error: Some(|| IoError::Unsupported),
+        ..ObservedIo::default()
+    };
+    io.memory
+        .insert(model.clone(), sidecar_scene().into_bytes());
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        let error = importer(mode).read_asset(&io, &model).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Reference {
+                origin, reference, source: IoError::Unsupported,
+            } if origin == &model && reference == "image.png"),
+            "{mode:?}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn missing_or_empty_sidecars_warn_in_lenient_mode() {
+    let input = sidecar_scene();
+    let model = AssetPath::new("scene.fbx").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(model.clone(), input.as_bytes());
+    let lenient = importer(ImportMode::Lenient);
+    let missing = lenient.read_asset(&io, &model).unwrap();
+    io.insert(AssetPath::new("image.png").unwrap(), b"".as_slice());
+    for report in [
+        missing,
+        lenient.read_asset(&io, &model).unwrap(),
+        lenient.read_bytes("scene.fbx", input.as_bytes()).unwrap(),
+    ] {
+        assert!(report.scene.images.is_empty());
+        assert!(report.scene.textures.is_empty());
+        assert!(matches!(
+            report.diagnostics.as_slice(),
+            [diagnostic] if diagnostic.code == "fbx.texture_reference"
+        ));
     }
 }
 
@@ -693,27 +781,27 @@ struct ObservedIo {
     memory: MemoryAssetIo,
     resolutions: AtomicUsize,
     cancel_sidecar: Option<CancellationToken>,
-    deny_references: bool,
-    outside_sidecar: bool,
+    resolve_error: Option<fn() -> IoError>,
+    sidecar_open_error: Option<fn() -> IoError>,
 }
 
 impl AssetIo for ObservedIo {
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
-        if path.as_str() == "image.png" && self.outside_sidecar {
-            return Err(IoError::OutsideRoot);
-        }
-        if path.as_str() == "image.png"
-            && let Some(token) = &self.cancel_sidecar
-        {
-            token.cancel();
+        if path.as_str() == "image.png" {
+            if let Some(error) = self.sidecar_open_error {
+                return Err(error());
+            }
+            if let Some(token) = &self.cancel_sidecar {
+                token.cancel();
+            }
         }
         self.memory.open(path)
     }
 
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
         self.resolutions.fetch_add(1, Ordering::Relaxed);
-        if self.deny_references {
-            return Err(IoError::ExternalDenied);
+        if let Some(error) = self.resolve_error {
+            return Err(error());
         }
         self.memory.resolve(origin, reference)
     }

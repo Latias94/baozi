@@ -1,5 +1,5 @@
 use baozi_core::NodeId;
-use baozi_import::{ImportContext, ImportError, ImportLimits};
+use baozi_import::{ImportContext, ImportError, ImportLimits, ImportMode};
 
 use crate::{
     Files, copy_text, decode, invalid, is_layer_path,
@@ -28,7 +28,7 @@ impl Projection<'_> {
             let resolved = files.read_path(asset, ctx, |_| Ok(()));
             let (path, bytes) = match resolved {
                 Ok(resolved) => resolved,
-                Err(error) if error.is_not_found() => {
+                Err(error) if ctx.mode() == ImportMode::Lenient && error.is_not_found() => {
                     return ctx.recover("usd.reference", error.to_string(), None);
                 }
                 Err(error) => return Err(error),

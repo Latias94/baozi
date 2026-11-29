@@ -6,7 +6,7 @@ use baozi_core::{
     TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel, TextureChannelSwizzle,
     TextureId, TextureRole,
 };
-use baozi_import::{AssetPath, DecodeBudget, ImportError, ImportErrorKind, IoError};
+use baozi_import::{AssetPath, DecodeBudget, ImportError, ImportErrorKind, ImportMode, IoError};
 
 use crate::copy_text;
 use crate::layer::{Value, push};
@@ -331,11 +331,13 @@ impl Resources {
         network: &mut Network<'_, '_, '_, '_>,
         budget: &DecodeBudget,
     ) -> Result<Option<&mut Asset>, ImportError> {
+        let lenient = network.ctx.mode() == ImportMode::Lenient;
         let path = match network.files.resolve(sample.reference, network.ctx) {
             Ok(path) => path,
             Err(error)
-                if unavailable(&error)
-                    || matches!(error.kind(), ImportErrorKind::InvalidData { .. }) =>
+                if lenient
+                    && (unavailable(&error)
+                        || matches!(error.kind(), ImportErrorKind::InvalidData { .. })) =>
             {
                 network.loss(sample.node, "usd.texture_asset", "inputs:file", &error)?;
                 return Ok(None);
@@ -365,7 +367,7 @@ impl Resources {
                             image: None,
                         })
                     }
-                    Err(error) if unavailable(&error) => {
+                    Err(error) if lenient && unavailable(&error) => {
                         network.loss(sample.node, "usd.texture_asset", "inputs:file", &error)?;
                         None
                     }
@@ -412,14 +414,5 @@ impl Resources {
 }
 
 fn unavailable(error: &ImportError) -> bool {
-    error.is_not_found()
-        || matches!(
-            error.io_error(),
-            Some(
-                IoError::NoBackend
-                    | IoError::ExternalDenied
-                    | IoError::OutsideRoot
-                    | IoError::UnsupportedPath
-            )
-        )
+    error.is_not_found() || matches!(error.io_error(), Some(IoError::NoBackend))
 }

@@ -594,3 +594,98 @@ fn lenient_images_propagate_paths_and_resource_limits() {
         );
     }
 }
+
+#[test]
+fn image_quota_checks_unique_sidecar_lengths_before_buffering() {
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use baozi::import::AssetStream;
+
+    struct MeasuredImage {
+        bytes: Cursor<&'static [u8]>,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl Read for MeasuredImage {
+        fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.bytes.read(dst)?;
+            self.reads.fetch_add(read, Ordering::Relaxed);
+            Ok(read)
+        }
+    }
+
+    impl Seek for MeasuredImage {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.bytes.seek(to)
+        }
+    }
+
+    impl AssetStream for MeasuredImage {}
+
+    struct MeasureReads {
+        files: MemoryAssetIo,
+        images: [Arc<AtomicUsize>; 2],
+    }
+
+    impl AssetIo for MeasureReads {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            let index = match path.as_str() {
+                "models/materials/first.png" => 0,
+                "models/materials/second.png" => 1,
+                _ => return self.files.open(path),
+            };
+            Ok(AssetHandle::Stream(Box::new(MeasuredImage {
+                bytes: Cursor::new(TILE),
+                reads: Arc::clone(&self.images[index]),
+            })))
+        }
+    }
+
+    let size = TILE.len();
+    for (maps, quota, expected_reads, exceeded) in [
+        ("map_Kd first.png", size - 1, [0, 0], Some(size)),
+        (
+            "map_Kd first.png\nmap_Ka second.png",
+            size,
+            [size, 0],
+            Some(2 * size),
+        ),
+        (
+            "map_Kd first.png\nmap_Ka ./first.png",
+            size,
+            [size, 0],
+            None,
+        ),
+    ] {
+        let mtl = format!("newmtl paint\n{maps}\n");
+        let io = MeasureReads {
+            files: bundle(OBJ, mtl.as_bytes(), &[]),
+            images: Default::default(),
+        };
+        let result = Importer::default()
+            .with_mode(ImportMode::Strict)
+            .with_limits(ImportLimits {
+                max_image_bytes: quota as u64,
+                max_total_bytes: 4096,
+                ..ImportLimits::default()
+            })
+            .read_asset(&io, &AssetPath::new(OBJ_PATH).unwrap());
+        if let Some(exceeded) = exceeded {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ImportErrorKind::LimitExceeded { resource: "image bytes", actual, maximum }
+                    if (*actual, *maximum) == (exceeded as u64, quota as u64)
+            ));
+        } else {
+            assert_eq!(result.unwrap().scene.images.len(), 1);
+        }
+        assert_eq!(
+            io.images.map(|read| read.load(Ordering::Relaxed)),
+            expected_reads
+        );
+    }
+}

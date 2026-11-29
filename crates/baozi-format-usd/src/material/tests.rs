@@ -4,7 +4,7 @@ use baozi_core::{
 };
 use baozi_import::{
     AssetPath, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
-    MemoryAssetIo,
+    IoError, MemoryAssetIo,
 };
 
 use crate::UsdImporter;
@@ -377,6 +377,12 @@ fn lossy_data_transfer_and_missing_image_fall_back_without_dropping_the_surface(
     source.push_str(&triangle("One", false));
     let error = read(&source, Some(RGBA), ImportMode::Strict, u64::MAX).unwrap_err();
     assert!(error.to_string().contains("sRGB"));
+    let error = read(&source, None, ImportMode::Strict, u64::MAX).unwrap_err();
+    assert!(error.is_not_found(), "{error}");
+    assert!(
+        matches!(error.kind(), ImportErrorKind::Asset { path, .. } if path.as_str() == "model/rgba.png"),
+        "{error}"
+    );
     for (image, code) in [
         (Some(RGBA), "usd.texture_color_space"),
         (None, "usd.texture_asset"),
@@ -413,4 +419,54 @@ fn lossy_data_transfer_and_missing_image_fall_back_without_dropping_the_surface(
             ..
         }
     ));
+}
+
+#[test]
+fn bytes_only_texture_import_falls_back_only_in_lenient_mode() {
+    let mut source = surface(
+        "color3f inputs:diffuseColor.connect = </Surface/Tex.outputs:rgb>",
+        r#"
+        def Shader "Tex" {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @rgba.png@
+            float4 inputs:fallback = (0.25, 0.5, 0.75, 1)
+            float3 outputs:rgb
+        }
+        "#,
+    );
+    source.push_str(&triangle("One", false));
+    let invalid_reference = source.replace("@rgba.png@", "@/rgba.png@");
+    let read = |layer: &str, mode| {
+        Importer::default()
+            .with_format(UsdImporter)
+            .with_mode(mode)
+            .read_bytes("model/root.usda", layer.as_bytes())
+    };
+    let error = read(&source, ImportMode::Strict).unwrap_err();
+    assert!(
+        matches!(error.io_error(), Some(IoError::NoBackend)),
+        "{error}"
+    );
+    assert!(
+        matches!(error.kind(), ImportErrorKind::Reference { origin, reference, .. }
+            if origin.as_str() == "model/root.usda" && reference == "rgba.png"),
+        "{error}"
+    );
+    let error = read(&invalid_reference, ImportMode::Strict).unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::InvalidData { .. }),
+        "{error}"
+    );
+
+    for layer in [&source, &invalid_reference] {
+        let report = read(layer, ImportMode::Lenient).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.texture_asset");
+        let material = &report.scene.materials[0];
+        assert!(material.bindings.is_empty());
+        assert_eq!(
+            material.pbr_metallic_roughness.unwrap().base_color,
+            [0.25, 0.5, 0.75, 1.0]
+        );
+    }
 }

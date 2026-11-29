@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use baozi_core::{Image, ImageData, ImageId, Scene};
 use baozi_import::{
-    AssetHandle, DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportLimits, IoError,
-    try_reserve_exact,
+    AssetHandle, DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportLimits,
+    ImportMode, IoError, try_reserve_exact,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -91,15 +91,10 @@ impl Textures<'_> {
         let (_, bytes) = match loaded {
             Ok(loaded) => loaded,
             Err(error)
-                if !matches!(
-                    error.io_error(),
-                    Some(IoError::ExternalDenied | IoError::OutsideRoot)
-                ) && matches!(
-                    error.kind(),
-                    ImportErrorKind::InvalidData { .. }
-                        | ImportErrorKind::Asset { .. }
-                        | ImportErrorKind::Reference { .. }
-                ) =>
+                if context.mode() == ImportMode::Lenient
+                    && (matches!(error.kind(), ImportErrorKind::InvalidData { .. })
+                        || error.is_not_found()
+                        || matches!(error.io_error(), Some(IoError::NoBackend))) =>
             {
                 context.recover(
                     "fbx.texture_reference",

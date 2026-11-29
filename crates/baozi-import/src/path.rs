@@ -27,7 +27,7 @@ pub enum PathError {
     /// The base or reference is invalid or cannot be resolved.
     #[error("invalid asset URI or URI reference")]
     InvalidUri,
-    /// The resolved URI changes origin, or a URI has no comparable origin.
+    /// The resolved URI changes origin, has no comparable origin, or contains userinfo.
     #[error("asset URI cannot be resolved within the same origin")]
     CrossOrigin,
 }
@@ -61,7 +61,11 @@ impl AssetPath {
     pub fn parent_dir(&self) -> Self {
         if self.is_uri() {
             return match self.resolve_uri(".") {
-                Ok((base, directory)) if !base.scheme().as_str().eq_ignore_ascii_case("data") => {
+                Ok((base, directory))
+                    if !base.scheme().as_str().eq_ignore_ascii_case("data")
+                        && (base.authority().is_some()
+                            || base.path().as_str().starts_with('/')) =>
+                {
                     Self(directory.into_string())
                 }
                 _ => self.clone(),
@@ -119,7 +123,8 @@ impl AssetPath {
     /// address. An absent or empty port uses the scheme's registered default when known.
     /// A port that does not fit in a `u16` returns [`PathError::InvalidUri`].
     /// A `file:` URI, a URI without a nonempty host, or a different origin returns
-    /// [`PathError::CrossOrigin`]. The returned URI preserves the spelling from resolution.
+    /// [`PathError::CrossOrigin`]. Userinfo in either the base or destination is also rejected.
+    /// The returned URI preserves the spelling from resolution.
     pub fn resolve_uri_same_origin(&self, reference: &str) -> Result<Self, PathError> {
         let (base, resolved) = self.resolve_uri(reference)?;
         let scheme = base.scheme();
@@ -129,7 +134,11 @@ impl AssetPath {
         let (Some(base), Some(destination)) = (base.authority(), resolved.authority()) else {
             return Err(PathError::CrossOrigin);
         };
-        if base.host().is_empty() || !same_uri_host(base.host(), destination.host()) {
+        if base.userinfo().is_some()
+            || destination.userinfo().is_some()
+            || base.host().is_empty()
+            || !same_uri_host(base.host(), destination.host())
+        {
             return Err(PathError::CrossOrigin);
         }
         let base_port = base.port_to_u16().map_err(|_| PathError::InvalidUri)?;
@@ -541,6 +550,9 @@ mod tests {
             ("asset:/models/cube.pvx", "asset:/models/"),
             ("file:///models/cube.pvx", "file:///models/"),
             ("data:,inline", "data:,inline"),
+            ("data:/not/a/directory", "data:/not/a/directory"),
+            ("urn:isbn:0451450523", "urn:isbn:0451450523"),
+            ("mailto:user@example.test", "mailto:user@example.test"),
         ] {
             assert_eq!(
                 AssetPath::new(path).unwrap().parent_dir(),
@@ -665,5 +677,27 @@ mod tests {
                 .resolve_uri_same_origin("mesh.bin"),
             Err(PathError::InvalidUri)
         );
+    }
+
+    #[test]
+    fn same_origin_resolution_rejects_userinfo_in_either_uri() {
+        let clean = "https://cdn.example.test/models/cube.pvx";
+        let credentialed = "https://reader:password@cdn.example.test/models/cube.pvx";
+        for (base, reference) in [
+            (clean, "//attacker:secret@cdn.example.test/tex.png"),
+            (clean, "https://attacker@cdn.example.test/tex.png"),
+            (clean, "//@cdn.example.test/tex.png"),
+            (credentialed, "tex.png"),
+            (credentialed, "https://cdn.example.test/tex.png"),
+            (credentialed, "//reader:other@cdn.example.test/tex.png"),
+        ] {
+            assert_eq!(
+                AssetPath::new(base)
+                    .unwrap()
+                    .resolve_uri_same_origin(reference),
+                Err(PathError::CrossOrigin),
+                "{base:?} {reference:?}"
+            );
+        }
     }
 }

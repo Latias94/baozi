@@ -36,7 +36,7 @@ impl<'tree, 'source> Object<'tree, 'source> {
         {
             name
         } else {
-            return Some(name);
+            name
         };
         (!stripped.is_empty()).then_some(stripped)
     }

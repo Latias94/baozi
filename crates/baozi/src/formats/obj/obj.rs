@@ -368,7 +368,6 @@ struct Parser<'a> {
     materials: Materials<'a>,
     output_vertices: usize,
     output_indices: usize,
-    group_name_bytes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -551,13 +550,7 @@ impl<'a> Parser<'a> {
                 .then_some(self.smoothing)
                 .flatten(),
         };
-        batch.add_element(
-            element,
-            &self.geometry,
-            &mut self.output_vertices,
-            &mut self.group_name_bytes,
-            ctx,
-        )?;
+        batch.add_element(element, &self.geometry, &mut self.output_vertices, ctx)?;
         self.output_indices += index_count;
         Ok(())
     }
@@ -727,7 +720,6 @@ impl Batch {
         element: Element<'_>,
         geometry: &Geometry,
         output_vertices: &mut usize,
-        group_name_bytes: &mut usize,
         ctx: &ImportContext<'_>,
     ) -> Result<(), ImportError> {
         let count = element.corners.len();
@@ -742,7 +734,7 @@ impl Batch {
                 ));
             }
         };
-        self.record_group(element.group, faces, group_name_bytes, ctx.limits())?;
+        self.record_group(element.group, faces, ctx)?;
         if topology == TopologyKind::Polygons {
             try_reserve(&mut self.face_sizes, 1, "OBJ polygon face sizes")?;
             self.face_sizes.push(count as u32);
@@ -860,8 +852,7 @@ impl Batch {
         &mut self,
         group: &Group,
         faces: usize,
-        group_name_bytes: &mut usize,
-        limits: &ImportLimits,
+        ctx: &ImportContext<'_>,
     ) -> Result<(), ImportError> {
         if let Some(run) = self.groups.last_mut() {
             if run.revision == group.revision || run.name == group.name {
@@ -872,14 +863,7 @@ impl Batch {
         } else if group.name.is_empty() {
             return Ok(());
         }
-        let total = group_name_bytes
-            .checked_add(group.name.len())
-            .ok_or_else(|| ImportError::invalid_data("OBJ group name bytes overflow"))?;
-        ImportLimits::check_count(
-            "OBJ group name bytes",
-            total,
-            usize::try_from(limits.max_total_bytes).unwrap_or(usize::MAX),
-        )?;
+        let names = ctx.reserve_bytes("OBJ group name bytes", group.name.len() as u64)?;
         try_reserve(&mut self.groups, 1, "OBJ group memberships")?;
         self.groups.push(GroupRun {
             name: copy_string(&group.name)?,
@@ -887,7 +871,7 @@ impl Batch {
             start: self.face_count,
             count: faces,
         });
-        *group_name_bytes = total;
+        names.commit();
         Ok(())
     }
 
@@ -1047,7 +1031,7 @@ impl<'a> Materials<'a> {
     }
 
     fn finish(mut self, scene: &mut Scene, ctx: &mut ImportContext<'_>) -> Result<(), ImportError> {
-        let mut textures = mtl::TextureCache::default();
+        let mut textures = mtl::TextureCache::new(ctx);
         try_reserve(&mut scene.materials, self.order.len(), "OBJ materials")?;
         for (index, (name, location)) in self.order.into_iter().enumerate() {
             if index.is_multiple_of(GEOMETRY_CHUNK) {

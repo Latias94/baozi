@@ -1,4 +1,8 @@
-use std::{collections::HashMap, hash::Hash, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    sync::Arc,
+};
 
 use baozi_core::{
     AlphaMode, AnisotropyFactors, BlendMode, ClearcoatFactors, ColorInterpretation, Image,
@@ -8,8 +12,8 @@ use baozi_core::{
     TextureTransform, Vec2,
 };
 use baozi_import::{
-    AssetPath, Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    SourceLocation, try_reserve,
+    AssetHandle, AssetPath, DecodeBudget, Diagnostic, ImportContext, ImportError, ImportErrorKind,
+    ImportLimits, ImportMode, SourceLocation, try_reserve, try_reserve_set,
     util::text::{TextScanner, decode_text},
 };
 
@@ -583,14 +587,25 @@ impl Map {
     }
 }
 
-#[derive(Default)]
 pub(super) struct TextureCache {
+    budget: DecodeBudget,
+    payloads: HashSet<(*const u8, usize)>,
     images: HashMap<AssetPath, ImageId>,
     textures: HashMap<(ImageId, bool), TextureId>,
     samplers: [Option<SamplerId>; 2],
 }
 
 impl TextureCache {
+    pub(super) fn new(ctx: &ImportContext<'_>) -> Self {
+        Self {
+            budget: DecodeBudget::new(*ctx.limits(), ctx.budget()),
+            payloads: HashSet::new(),
+            images: HashMap::new(),
+            textures: HashMap::new(),
+            samplers: [None; 2],
+        }
+    }
+
     fn read(
         &mut self,
         map: &Map,
@@ -598,7 +613,7 @@ impl TextureCache {
         ctx: &mut ImportContext<'_>,
         scene: &mut Scene,
     ) -> Result<Option<TextureId>, ImportError> {
-        let Some(image) = read_image(map, source, ctx, &mut scene.images, &mut self.images)? else {
+        let Some(image) = self.read_image(map, source, ctx, &mut scene.images)? else {
             return Ok(None);
         };
         let key = (image, map.clamp);
@@ -632,66 +647,82 @@ impl TextureCache {
         self.textures.insert(key, texture_id);
         Ok(Some(texture_id))
     }
-}
 
-fn read_image(
-    map: &Map,
-    source: Statement<'_>,
-    ctx: &mut ImportContext<'_>,
-    images: &mut Vec<Image>,
-    handles: &mut HashMap<AssetPath, ImageId>,
-) -> Result<Option<ImageId>, ImportError> {
-    let read = ctx.read_relative(source.origin, &map.path);
-    ctx.check_cancelled()?;
-    let (path, bytes) = match read {
-        Ok((path, bytes)) => (path, Some(bytes)),
-        Err(error) if ctx.mode() == ImportMode::Lenient && not_found(&error) => {
-            let path = match error.kind() {
-                ImportErrorKind::Asset { path, .. } => path.clone(),
-                _ => source.origin.resolve_from_file(&map.path)?,
-            };
-            (path, None)
+    fn read_image(
+        &mut self,
+        map: &Map,
+        source: Statement<'_>,
+        ctx: &mut ImportContext<'_>,
+        images: &mut Vec<Image>,
+    ) -> Result<Option<ImageId>, ImportError> {
+        let identity = |bytes: &[u8]| (bytes.as_ptr(), bytes.len());
+        let mut empty = false;
+        let read = ctx.read_relative_checked(source.origin, &map.path, |handle, size| {
+            if size == 0 {
+                empty = true;
+                return Err(ImportError::invalid_data("empty MTL texture image"));
+            }
+            if !matches!(handle, AssetHandle::Bytes(bytes) if self.payloads.contains(&identity(bytes))) {
+                self.budget.check_image_bytes(size)?;
+            }
+            Ok(())
+        });
+        ctx.check_cancelled()?;
+        let (path, bytes) = match read {
+            Ok((path, bytes)) => (path, Some(bytes)),
+            Err(_) if empty => {
+                source.issue(
+                    ctx,
+                    "obj.mtl_empty_image",
+                    format!("empty MTL texture image {}", map.path),
+                )?;
+                return Ok(None);
+            }
+            Err(error) if ctx.mode() == ImportMode::Lenient && not_found(&error) => {
+                let path = match error.kind() {
+                    ImportErrorKind::Asset { path, .. } => path.clone(),
+                    _ => source.origin.resolve_from_file(&map.path)?,
+                };
+                (path, None)
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(&image) = self.images.get(&path) {
+            return Ok(Some(image));
         }
-        Err(error) => return Err(error),
-    };
-    if let Some(&image) = handles.get(&path) {
-        return Ok(Some(image));
-    }
-    let media_type = image_media_type(&path);
-    let data = if let Some(bytes) = bytes {
-        ctx.limits().check_image_bytes(bytes.len() as u64)?;
-        if bytes.is_empty() {
+        let media_type = image_media_type(&path);
+        let data = if let Some(bytes) = bytes {
+            let key = identity(&bytes);
+            if !self.payloads.contains(&key) {
+                self.budget.count_image_bytes(bytes.len() as u64)?;
+                try_reserve_set(&mut self.payloads, 1, "MTL image payloads")?;
+                self.payloads.insert(key);
+            }
+            ImageData::Encoded {
+                bytes,
+                media_type,
+                uri: Some(map.path.clone()),
+            }
+        } else {
             source.issue(
                 ctx,
-                "obj.mtl_empty_image",
-                format!("empty MTL texture image {path}"),
+                "obj.mtl_missing_image",
+                format!("MTL texture image {path} is missing"),
             )?;
-            return Ok(None);
-        }
-        ImageData::Encoded {
-            bytes,
-            media_type,
-            uri: Some(map.path.clone()),
-        }
-    } else {
-        source.issue(
-            ctx,
-            "obj.mtl_missing_image",
-            format!("MTL texture image {path} is missing"),
-        )?;
-        ImageData::External {
-            uri: path.as_str().to_owned(),
-            media_type,
-        }
-    };
-    let image_id = ImageId(arena_index(images.len(), "MTL images")?);
-    try_reserve(images, 1, "MTL images")?;
-    reserve_map(handles, "MTL image handles")?;
-    let mut image = Image::new(data);
-    image.name = Some(path.as_str().to_owned());
-    images.push(image);
-    handles.insert(path, image_id);
-    Ok(Some(image_id))
+            ImageData::External {
+                uri: path.as_str().to_owned(),
+                media_type,
+            }
+        };
+        let image_id = ImageId(arena_index(images.len(), "MTL images")?);
+        try_reserve(images, 1, "MTL images")?;
+        reserve_map(&mut self.images, "MTL image handles")?;
+        let mut image = Image::new(data);
+        image.name = Some(path.as_str().to_owned());
+        images.push(image);
+        self.images.insert(path, image_id);
+        Ok(Some(image_id))
+    }
 }
 
 fn image_media_type(path: &AssetPath) -> Option<String> {

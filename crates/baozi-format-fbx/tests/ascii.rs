@@ -49,12 +49,13 @@ fn imports_quoted_triangle_with_wrapped_numeric_arrays() {
 }
 
 #[test]
-fn empty_class_qualified_model_names_are_absent() {
+fn empty_model_names_are_absent() {
     let source = format!(
         r#"{HEADER}
         Objects: {{
             Model: 1, "Model::", "Null" {{}}
-            Model: 2, "Model::Rig::Joint", "Null" {{}}
+            Model: 2, "", "Null" {{}}
+            Model: 3, "Model::Rig::Joint", "Null" {{}}
         }}"#,
     );
     let scene = importer()
@@ -62,7 +63,8 @@ fn empty_class_qualified_model_names_are_absent() {
         .unwrap()
         .scene;
     assert_eq!(scene.nodes[0].name, None);
-    assert_eq!(scene.nodes[1].name.as_deref(), Some("Rig::Joint"));
+    assert_eq!(scene.nodes[1].name, None);
+    assert_eq!(scene.nodes[2].name.as_deref(), Some("Rig::Joint"));
 }
 
 #[test]

@@ -172,6 +172,27 @@ fn obj_preserves_group_ranges_and_repeated_object_names() {
 }
 
 #[test]
+fn obj_group_names_spend_the_input_byte_budget() {
+    let input = format!("{POSITIONS}g front\nf 1 2 3\n");
+    let limits = ImportLimits {
+        max_total_bytes: input.len() as u64 + 4,
+        ..ImportLimits::default()
+    };
+    let error = Importer::default()
+        .with_limits(limits)
+        .read_bytes("group.obj", input.as_bytes())
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "OBJ group name bytes",
+            actual,
+            maximum,
+        } if (*actual, *maximum) == (input.len() as u64 + 5, limits.max_total_bytes)
+    ));
+}
+
+#[test]
 fn obj_partial_channels_are_filled_only_in_lenient_mode() {
     let input = format!("{POSITIONS}vt 0.5\nvn 0 0 1\nf 1/1/1 2//1 3/1\n");
     let report = baozi::load_bytes("partial.obj", input.as_bytes()).unwrap();

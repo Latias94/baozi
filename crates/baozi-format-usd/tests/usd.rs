@@ -116,6 +116,33 @@ def Xform "Assembly" (prepend references = @parts/Panel.usda@) {
 }
 
 #[test]
+fn missing_referenced_layer_is_recoverable_only_in_lenient_mode() {
+    let layer: &[u8] = br#"#usda 1.0
+def Xform "Assembly" (prepend references = @parts/absent.usda@) {}
+"#;
+    let path = AssetPath::new("models/root.usda").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(path.clone(), layer);
+
+    let error = importer(ImportMode::Strict)
+        .read_asset(&io, &path)
+        .unwrap_err();
+    assert!(error.is_not_found(), "{error}");
+    assert!(
+        matches!(error.kind(), ImportErrorKind::Asset { path, .. }
+            if path.as_str() == "models/parts/absent.usda"),
+        "{error}"
+    );
+
+    let report = importer(ImportMode::Lenient)
+        .read_asset(&io, &path)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "usd.reference");
+    assert_eq!(report.loaded_assets, [path]);
+}
+
+#[test]
 fn transform_order_inverse_pivot_and_reset_are_applied_in_world_space() {
     let layer = br#"#usda 1.0
 def Xform "Top" {
