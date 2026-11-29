@@ -5,12 +5,15 @@
 //! Build and edit a [`Scene`] using its entity arenas and typed IDs. Declare the
 //! coordinate and unit conventions with [`SceneSpace`], then use [`Scene::validate`]
 //! to check the edited scene or [`Scene::into_validated`] to obtain a read-only wrapper.
+//! Use [`Scene::inspect_features`] to audit authored data and [`Scene::check_capabilities`]
+//! to compare it with a consumer's feature whitelist.
 
 mod animation;
 mod attribute;
 mod camera;
 mod control;
 mod deform;
+mod features;
 mod id;
 mod light;
 mod material;
@@ -28,6 +31,7 @@ pub use attribute::*;
 pub use camera::*;
 pub use control::CancellationToken;
 pub use deform::*;
+pub use features::*;
 pub use id::*;
 pub use light::*;
 pub use material::*;

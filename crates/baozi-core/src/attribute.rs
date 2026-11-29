@@ -103,6 +103,26 @@ impl TexcoordValues {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Moves the two-component vector without copying.
+    ///
+    /// Returns the original stream as `Err` if it does not have two components.
+    pub fn into_vec2(self) -> Result<Vec<[f32; 2]>, Self> {
+        match self {
+            Self::Vec2(values) => Ok(values),
+            other => Err(other),
+        }
+    }
+
+    /// Moves the three-component vector without copying.
+    ///
+    /// Returns the original stream as `Err` if it does not have three components.
+    pub fn into_vec3(self) -> Result<Vec<[f32; 3]>, Self> {
+        match self {
+            Self::Vec3(values) => Ok(values),
+            other => Err(other),
+        }
+    }
 }
 
 /// One texture coordinate set in the primitive's ordered list of UV channels.
@@ -155,6 +175,11 @@ impl ColorChannel {
             color_space,
             values,
         }
+    }
+
+    /// Moves the authored RGBA vector without copying or changing its color space.
+    pub fn into_rgba_f32(self) -> Vec<[f32; 4]> {
+        self.values
     }
 }
 

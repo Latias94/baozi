@@ -123,6 +123,18 @@ pub enum ValidationError {
     /// A primitive supplies invalid extrema or bounds for an empty position stream.
     #[error("invalid primitive bounds")]
     InvalidBounds,
+    /// Appending the scenes would mix different coordinate, unit, or rendering conventions.
+    #[error("cannot append scenes with different space conventions")]
+    IncompatibleSceneSpace,
+    /// The resulting arena cannot be indexed by its scene ID type. The payload names the arena.
+    #[error("{0} arena exceeds the range of scene IDs")]
+    ArenaIdOverflow(&'static str),
+    /// The named reference kind cannot be safely remapped during scene composition.
+    #[error("cannot remap {0}")]
+    UnsupportedSceneReference(&'static str),
+    /// Both scenes supply unequal values for the named scene metadata key.
+    #[error("conflicting scene metadata for key {0:?}")]
+    ConflictingSceneMetadata(Box<str>),
 }
 
 /// An attribute stream with an unexpected element or scalar count.

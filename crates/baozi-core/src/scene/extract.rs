@@ -1,0 +1,306 @@
+use crate::{
+    AnimationClip, AnimationTarget, LogicalMesh, MeshInstance, Node, NodeId, ValidationError,
+    validate::check_id,
+};
+
+use super::{
+    Scene,
+    append::{SceneExtractMap, SceneRemap, check_remappable_references},
+};
+
+impl Scene {
+    /// Extracts a subtree and its transitive resource dependencies into a new scene.
+    ///
+    /// The selected node and its descendants keep their attachments. Their ancestors,
+    /// referenced skin joints and skeleton roots, and their ancestors are retained as
+    /// transform-only dependencies so world transforms and skinning remain unchanged.
+    /// Clips keep only channels targeting retained nodes or instances; empty clips are omitted.
+    /// Entity arenas are compacted in source order, so IDs can change. Canonical node paths
+    /// can also change if a sibling group loses members.
+    ///
+    /// Application metadata on the scene and retained entities is copied as stored.
+    /// Application-defined IDs in metadata are not remapped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid root, invalid scene data, opaque pointer animation, or
+    /// scene-level VRM index data. Both the input and the extracted scene are validated.
+    pub fn extract_subtree(&self, root: NodeId) -> Result<Self, ValidationError> {
+        check_id("node", root.0, self.nodes.len())?;
+        self.validate()?;
+        check_remappable_references(self)?;
+
+        let mut visible = vec![false; self.nodes.len()];
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            visible[node.index()] = true;
+            pending.extend_from_slice(&self[node].children);
+        }
+        let mut selection = Selection::new(self);
+        selection.nodes.copy_from_slice(&visible);
+        retain_ancestors(self, &mut selection.nodes, self[root].parent);
+        selection.select_render_assets(self, &visible);
+        for (skin, &selected) in self.skins.iter().zip(&selection.skins) {
+            if selected {
+                for joint in skin.joints.iter().copied().chain(skin.skeleton) {
+                    retain_ancestors(self, &mut selection.nodes, Some(joint));
+                }
+            }
+        }
+        selection.project(self, Some(&visible))
+    }
+
+    /// Extracts the complete hierarchy, skins, and clips into a scene without render payloads.
+    ///
+    /// The hierarchy and its node IDs are preserved. Meshes and mesh instances targeted by
+    /// morph animation retain their bindings, target definitions, and rest weights as
+    /// lightweight descriptors. They have no primitives or repeated placement transforms.
+    /// Their mesh and instance IDs can change when the arenas are compacted.
+    /// Unanimated instances, appearance resources, cameras, and lights are omitted.
+    /// Application metadata on the scene and retained entities is copied without remapping.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid scene data, opaque pointer animation, or scene-level VRM
+    /// index data. Both the input and the extracted scene are validated.
+    pub fn extract_animations(&self) -> Result<Self, ValidationError> {
+        self.validate()?;
+        check_remappable_references(self)?;
+
+        let mut selection = Selection::new(self);
+        selection.nodes.fill(true);
+        selection.skins.fill(true);
+        for channel in self.animations.iter().flat_map(|clip| &clip.channels) {
+            if let AnimationTarget::MeshInstanceMorphWeights(instance)
+            | AnimationTarget::SparseMorphWeight { instance, .. } = channel.target
+            {
+                selection.mesh_instances[instance.index()] = true;
+                selection.meshes[self[instance].mesh.index()] = true;
+            }
+        }
+        selection.project(self, None)
+    }
+}
+
+fn retain_ancestors(scene: &Scene, selected: &mut [bool], mut next: Option<NodeId>) {
+    while let Some(node) = next {
+        if std::mem::replace(&mut selected[node.index()], true) {
+            break;
+        }
+        next = scene[node].parent;
+    }
+}
+
+struct Selection {
+    nodes: Vec<bool>,
+    meshes: Vec<bool>,
+    mesh_instances: Vec<bool>,
+    skins: Vec<bool>,
+    cameras: Vec<bool>,
+    lights: Vec<bool>,
+    materials: Vec<bool>,
+    material_variants: Vec<bool>,
+    textures: Vec<bool>,
+    images: Vec<bool>,
+    samplers: Vec<bool>,
+}
+
+impl Selection {
+    fn new(scene: &Scene) -> Self {
+        Self {
+            nodes: vec![false; scene.nodes.len()],
+            meshes: vec![false; scene.meshes.len()],
+            mesh_instances: vec![false; scene.mesh_instances.len()],
+            skins: vec![false; scene.skins.len()],
+            cameras: vec![false; scene.cameras.len()],
+            lights: vec![false; scene.lights.len()],
+            materials: vec![false; scene.materials.len()],
+            material_variants: vec![false; scene.material_variants.len()],
+            textures: vec![false; scene.textures.len()],
+            images: vec![false; scene.images.len()],
+            samplers: vec![false; scene.samplers.len()],
+        }
+    }
+
+    fn select_render_assets(&mut self, scene: &Scene, visible: &[bool]) {
+        for (node, &visible) in scene.nodes.iter().zip(visible) {
+            if !visible {
+                continue;
+            }
+            for &id in &node.mesh_instances {
+                self.mesh_instances[id.index()] = true;
+                let instance = &scene[id];
+                self.meshes[instance.mesh.index()] = true;
+                if let Some(skin) = instance.skin {
+                    self.skins[skin.index()] = true;
+                }
+            }
+            for camera in &node.cameras {
+                self.cameras[camera.index()] = true;
+            }
+            for light in &node.lights {
+                self.lights[light.index()] = true;
+            }
+        }
+        for mesh in selected_values(&scene.meshes, &self.meshes) {
+            for primitive in &mesh.primitives {
+                if let Some(material) = primitive.material {
+                    self.materials[material.index()] = true;
+                }
+                for (variant, material) in &primitive.material_variants {
+                    self.material_variants[variant.index()] = true;
+                    self.materials[material.index()] = true;
+                }
+            }
+        }
+        for material in selected_values(&scene.materials, &self.materials) {
+            for binding in &material.bindings {
+                self.textures[binding.texture.index()] = true;
+            }
+        }
+        for texture in selected_values(&scene.textures, &self.textures) {
+            self.images[texture.image.index()] = true;
+            if let Some(sampler) = texture.sampler {
+                self.samplers[sampler.index()] = true;
+            }
+        }
+    }
+
+    fn project(&self, source: &Scene, visible: Option<&[bool]>) -> Result<Scene, ValidationError> {
+        let mut scene = Scene {
+            name: source.name.clone(),
+            space: source.space,
+            roots: source
+                .roots
+                .iter()
+                .copied()
+                .filter(|root| self.nodes[root.index()])
+                .collect(),
+            metadata: source.metadata.clone(),
+            ..Scene::default()
+        };
+        let mut ids = SceneExtractMap::default();
+        let animations_only = visible.is_none();
+        macro_rules! project {
+            ($arena:ident, $build:expr) => {
+                (scene.$arena, ids.$arena) =
+                    project_arena(stringify!($arena), &source.$arena, &self.$arena, $build)?;
+            };
+            ($arena:ident) => {
+                project!($arena, |_, value| value.clone());
+            };
+        }
+        project!(nodes, |index, node: &Node| {
+            let mut node = node.clone();
+            node.children.retain(|child| self.nodes[child.index()]);
+            node.mesh_instances
+                .retain(|instance| self.mesh_instances[instance.index()]);
+            if !visible.is_some_and(|visible| visible[index]) {
+                node.cameras.clear();
+                node.lights.clear();
+            }
+            node
+        });
+        project!(skins);
+        if animations_only {
+            project!(mesh_instances, |_, instance: &MeshInstance| MeshInstance {
+                node: instance.node,
+                mesh: instance.mesh,
+                instance_transforms: None,
+                skin: instance.skin,
+                morph_weights: instance.morph_weights.clone(),
+                metadata: instance.metadata.clone(),
+            });
+            project!(meshes, |_, mesh: &LogicalMesh| LogicalMesh {
+                name: mesh.name.clone(),
+                primitives: Vec::new(),
+                morph_targets: mesh.morph_targets.clone(),
+                default_morph_weights: mesh.default_morph_weights.clone(),
+                metadata: mesh.metadata.clone(),
+            });
+            scene.animations.clone_from(&source.animations);
+        } else {
+            project!(mesh_instances);
+            project!(meshes);
+            project!(cameras);
+            project!(lights);
+            project!(materials);
+            project!(material_variants);
+            project!(textures);
+            project!(images);
+            project!(samplers);
+            scene.animations = self.project_clips(source);
+        }
+        SceneRemap::Extract(&ids).rebase(&mut scene)?;
+        scene.validate()?;
+        Ok(scene)
+    }
+
+    fn project_clips(&self, source: &Scene) -> Vec<AnimationClip> {
+        source
+            .animations
+            .iter()
+            .filter_map(|clip| {
+                let channels: Vec<_> = clip
+                    .channels
+                    .iter()
+                    .filter(|channel| match channel.target {
+                        AnimationTarget::NodeTranslation(node)
+                        | AnimationTarget::NodeRotation(node)
+                        | AnimationTarget::NodeScale(node)
+                        | AnimationTarget::NodeEulerRotation { node, .. } => {
+                            self.nodes[node.index()]
+                        }
+                        AnimationTarget::MeshInstanceMorphWeights(instance)
+                        | AnimationTarget::SparseMorphWeight { instance, .. } => {
+                            self.mesh_instances[instance.index()]
+                        }
+                        AnimationTarget::Pointer(_) => false,
+                    })
+                    .cloned()
+                    .collect();
+                (!channels.is_empty()).then(|| AnimationClip {
+                    name: clip.name.clone(),
+                    duration: clip.duration,
+                    channels,
+                    metadata: clip.metadata.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+fn selected_values<'a, Value>(
+    values: &'a [Value],
+    selected: &'a [bool],
+) -> impl Iterator<Item = &'a Value> {
+    values
+        .iter()
+        .zip(selected)
+        .filter(|(_, keep)| **keep)
+        .map(|(value, _)| value)
+}
+
+fn project_arena<Id: TryFrom<usize>, Value>(
+    arena: &'static str,
+    source: &[Value],
+    keep: &[bool],
+    mut copy: impl FnMut(usize, &Value) -> Value,
+) -> Result<(Vec<Value>, Vec<Option<Id>>), ValidationError> {
+    let mut values = Vec::new();
+    let ids = source
+        .iter()
+        .zip(keep)
+        .enumerate()
+        .map(|(index, (value, &keep))| {
+            if !keep {
+                return Ok(None);
+            }
+            let id =
+                Id::try_from(values.len()).map_err(|_| ValidationError::ArenaIdOverflow(arena))?;
+            values.push(copy(index, value));
+            Ok(Some(id))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((values, ids))
+}

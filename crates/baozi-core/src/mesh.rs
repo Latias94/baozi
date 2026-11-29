@@ -123,6 +123,30 @@ impl Positions {
             Self::F64(values) => values.clone(),
         }
     }
+
+    /// Moves the `f32` vector without copying, or narrows `f64` positions with `as f32`.
+    ///
+    /// Narrowing does not validate the result. It can round, underflow, or overflow to infinity.
+    pub fn into_f32_vec(self) -> Vec<[f32; 3]> {
+        match self {
+            Self::F32(values) => values,
+            Self::F64(values) => values
+                .into_iter()
+                .map(|value| value.map(|component| component as f32))
+                .collect(),
+        }
+    }
+
+    /// Moves the `f64` vector without copying, or widens `f32` positions to `f64`.
+    pub fn into_f64_vec(self) -> Vec<[f64; 3]> {
+        match self {
+            Self::F32(values) => values
+                .into_iter()
+                .map(|value| value.map(f64::from))
+                .collect(),
+            Self::F64(values) => values,
+        }
+    }
 }
 
 /// A drawable part of a [`LogicalMesh`] with one topology and base material assignment.

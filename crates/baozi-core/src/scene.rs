@@ -7,6 +7,13 @@ use crate::{
     SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError, validate::check_id,
 };
 
+mod append;
+mod extract;
+mod queries;
+
+pub use append::SceneAppendMap;
+pub use queries::ResolvedTexture;
+
 /// An editable 3D scene with typed IDs into its entity arenas.
 ///
 /// IDs are zero-based indices within this scene. Appending entities or editing them in

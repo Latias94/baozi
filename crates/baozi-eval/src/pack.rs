@@ -134,40 +134,13 @@ impl PackedIndices {
     /// empty `U16` buffer. Line and triangle strips reserve the all-ones index for primitive
     /// restart, so a strip referencing vertex 65,535 uses `U32`.
     pub fn from_primitive(primitive: &Primitive) -> Result<Self, EvalError> {
-        let vertex_count = primitive.positions.len();
-        let explicit = primitive.indices.as_deref();
-        let max = if let Some(indices) = explicit {
-            let max = indices.iter().copied().max();
-            if max.is_some_and(|index| usize::try_from(index).map_or(true, |i| i >= vertex_count)) {
-                return Err(EvalError::InvalidData("index exceeds the vertex count"));
-            }
-            max.unwrap_or(0)
-        } else {
-            u32::try_from(vertex_count.saturating_sub(1))
-                .map_err(|_| EvalError::Unsupported("implicit index does not fit u32"))?
-        };
-        let strip = matches!(
-            primitive.topology,
-            TopologyKind::LineStrip | TopologyKind::TriangleStrip
-        );
-        if strip && max == u32::MAX {
-            return Err(EvalError::Unsupported("strip uses the u32 restart index"));
-        }
-        let indices = (0..primitive.corner_count()).map(|corner| match explicit {
-            Some(values) => values[corner],
-            None => corner as u32,
-        });
-        if max <= u32::from(u16::MAX) - u32::from(strip) {
-            let mut packed = Vec::new();
-            packed.try_reserve_exact(indices.len())?;
-            packed.extend(indices.map(|index| index as u16));
-            Ok(Self::U16(packed))
-        } else {
-            let mut packed = Vec::new();
-            packed.try_reserve_exact(indices.len())?;
-            packed.extend(indices);
-            Ok(Self::U32(packed))
-        }
+        let (mut narrow, mut wide) = (Vec::new(), Vec::new());
+        Ok(
+            match pack_indices_into(primitive, &mut narrow, &mut wide)? {
+                PackedIndexSlice::U16(_) => Self::U16(narrow),
+                PackedIndexSlice::U32(_) => Self::U32(wide),
+            },
+        )
     }
 
     /// Returns the number of indices.
@@ -203,6 +176,73 @@ impl PackedIndices {
     }
 }
 
+/// The selected index width and the corresponding packed slice in a caller-owned buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PackedIndexSlice<'a> {
+    /// 16-bit unsigned indices.
+    U16(&'a [u16]),
+    /// 32-bit unsigned indices.
+    U32(&'a [u32]),
+}
+
+/// Packs indices using the same width and validation rules as [`PackedIndices::from_primitive`].
+///
+/// Replaces only the selected vector and returns its contents. The other vector is not touched.
+/// Keep both vectors to reuse their capacity across calls that select different index widths.
+/// If the selected vector has sufficient capacity, this operation does not allocate.
+///
+/// # Errors
+///
+/// Invalid indices, unrepresentable index streams, and reservation failures leave both vectors
+/// unchanged.
+pub fn pack_indices_into<'out>(
+    primitive: &Primitive,
+    narrow: &'out mut Vec<u16>,
+    wide: &'out mut Vec<u32>,
+) -> Result<PackedIndexSlice<'out>, EvalError> {
+    let vertex_count = primitive.positions.len();
+    let explicit = primitive.indices.as_deref();
+    let max = if let Some(indices) = explicit {
+        let max = indices.iter().copied().max();
+        if max
+            .is_some_and(|index| usize::try_from(index).map_or(true, |index| index >= vertex_count))
+        {
+            return Err(EvalError::InvalidData("index exceeds the vertex count"));
+        }
+        max.unwrap_or(0)
+    } else {
+        u32::try_from(vertex_count.saturating_sub(1))
+            .map_err(|_| EvalError::Unsupported("implicit index does not fit u32"))?
+    };
+    let strip = matches!(
+        primitive.topology,
+        TopologyKind::LineStrip | TopologyKind::TriangleStrip
+    );
+    if strip && max == u32::MAX {
+        return Err(EvalError::Unsupported("strip uses the u32 restart index"));
+    }
+    let indices = (0..primitive.corner_count()).map(|corner| match explicit {
+        Some(values) => values[corner],
+        None => corner as u32,
+    });
+    if max <= u32::from(u16::MAX) - u32::from(strip) {
+        replace_indices(narrow, indices.map(|index| index as u16)).map(PackedIndexSlice::U16)
+    } else {
+        replace_indices(wide, indices).map(PackedIndexSlice::U32)
+    }
+}
+
+fn replace_indices<T>(
+    out: &mut Vec<T>,
+    indices: impl ExactSizeIterator<Item = T>,
+) -> Result<&[T], EvalError> {
+    out.try_reserve_exact(indices.len().saturating_sub(out.len()))?;
+    out.clear();
+    out.extend(indices);
+    Ok(out)
+}
+
 /// Packs the selected attributes in vertex and layout order.
 ///
 /// All domain-tagged attributes must be in the `Vertex` domain. Run `UnifyAndJoinVertices` first
@@ -217,44 +257,97 @@ pub fn pack_primitive(
     primitive: &Primitive,
     layout: &VertexLayout,
 ) -> Result<PackedMesh, EvalError> {
-    if !primitive.is_vertex_domain() {
-        return Err(EvalError::Unsupported(
-            "run UnifyAndJoinVertices before packing corner- or face-domain attributes",
-        ));
-    }
-
-    let vertex_count = primitive.positions.len();
-    let stride = layout.stride()?;
-    let byte_count = buffer_size(vertex_count, stride)?;
-    let mut attributes = Vec::new();
-    attributes.try_reserve_exact(layout.attributes.len())?;
-    for &spec in &layout.attributes {
-        attributes.push(Attribute::resolve(spec, primitive)?);
-    }
-    let influences = primitive
-        .influences
-        .as_ref()
-        .filter(|_| attributes.iter().any(Attribute::is_skinning));
-    if let Some(rows) = influences {
-        validate_influences(rows, vertex_count)?;
-    }
-
+    let packing = VertexPacking::new(primitive, layout)?;
     let indices = PackedIndices::from_primitive(primitive)?;
     let mut vertices = Vec::new();
-    vertices.try_reserve_exact(byte_count)?;
-    for vertex in 0..vertex_count {
-        let row = match influences {
-            Some(rows) => rows
-                .row(vertex)
-                .ok_or(EvalError::InvalidData("invalid skin influence row"))?,
-            None => Default::default(),
-        };
-        for attribute in &attributes {
-            attribute.write(vertex, row, &mut vertices)?;
-        }
+    packing.write(&mut vertices)?;
+    Ok(PackedMesh::new(
+        vertices,
+        indices,
+        packing.stride,
+        primitive.positions.len(),
+    ))
+}
+
+/// Replaces `out` with the vertex bytes that [`pack_primitive`] would produce.
+///
+/// This operation does not read or validate indices. Use [`pack_indices_into`] separately if
+/// needed. With a prebuilt layout and enough output capacity, packing does not allocate.
+///
+/// # Errors
+///
+/// Returns the same vertex data errors as [`pack_primitive`], or a reservation error if the
+/// buffer cannot grow. On any error `out` is empty and keeps its capacity, which may have grown.
+pub fn pack_primitive_into(
+    primitive: &Primitive,
+    layout: &VertexLayout,
+    out: &mut Vec<u8>,
+) -> Result<(), EvalError> {
+    let result = VertexPacking::new(primitive, layout).and_then(|packing| packing.write(out));
+    if result.is_err() {
+        out.clear();
     }
-    debug_assert_eq!(vertices.len(), byte_count);
-    Ok(PackedMesh::new(vertices, indices, stride, vertex_count))
+    result
+}
+
+struct VertexPacking<'a> {
+    primitive: &'a Primitive,
+    layout: &'a VertexLayout,
+    influences: Option<&'a InfluenceRows>,
+    stride: usize,
+    byte_count: usize,
+}
+
+impl<'a> VertexPacking<'a> {
+    fn new(primitive: &'a Primitive, layout: &'a VertexLayout) -> Result<Self, EvalError> {
+        if !primitive.is_vertex_domain() {
+            return Err(EvalError::Unsupported(
+                "run UnifyAndJoinVertices before packing corner- or face-domain attributes",
+            ));
+        }
+
+        let vertex_count = primitive.positions.len();
+        let stride = layout.stride()?;
+        let byte_count = buffer_size(vertex_count, stride)?;
+        let mut skinning = false;
+        for &spec in &layout.attributes {
+            skinning |= Attribute::resolve(spec, primitive)?.is_skinning();
+        }
+        let influences = primitive.influences.as_ref().filter(|_| skinning);
+        if let Some(rows) = influences {
+            validate_influences(rows, vertex_count)?;
+        }
+        Ok(Self {
+            primitive,
+            layout,
+            influences,
+            stride,
+            byte_count,
+        })
+    }
+
+    fn write(&self, out: &mut Vec<u8>) -> Result<(), EvalError> {
+        out.try_reserve_exact(self.byte_count.saturating_sub(out.len()))?;
+        out.resize(self.byte_count, 0);
+
+        let mut offset = 0;
+        for &spec in &self.layout.attributes {
+            let attribute = Attribute::resolve(spec, self.primitive)?;
+            let influences = self.influences.filter(|_| attribute.is_skinning());
+            let end = offset + spec.byte_size();
+            for (vertex, record) in out.chunks_exact_mut(self.stride).enumerate() {
+                let row = match influences {
+                    Some(rows) => rows
+                        .row(vertex)
+                        .ok_or(EvalError::InvalidData("invalid skin influence row"))?,
+                    None => Default::default(),
+                };
+                attribute.write(vertex, row, &mut record[offset..end])?;
+            }
+            offset = end;
+        }
+        Ok(())
+    }
 }
 
 enum Attribute<'a> {
@@ -339,7 +432,7 @@ impl<'a> Attribute<'a> {
         &self,
         vertex: usize,
         (joints, weights): (&[u32], &[f32]),
-        out: &mut Vec<u8>,
+        out: &mut [u8],
     ) -> Result<(), EvalError> {
         match *self {
             Self::Position(positions) => write_f32(out, &positions.get_f32(vertex), "position"),
@@ -349,18 +442,22 @@ impl<'a> Attribute<'a> {
             Self::Color(values) => write_f32(out, &values[vertex], "color"),
             Self::ColorUnorm8(values) => write_unorm8(out, values[vertex], "color"),
             Self::JointsU16(set) => {
-                for joint in influence_set(joints, set) {
+                for (lane, joint) in out
+                    .as_chunks_mut::<{ size_of::<u16>() }>()
+                    .0
+                    .iter_mut()
+                    .zip(influence_set(joints, set))
+                {
                     let joint = u16::try_from(joint)
                         .map_err(|_| EvalError::InvalidData("joint index does not fit u16"))?;
-                    out.extend_from_slice(&joint.to_le_bytes());
+                    lane.copy_from_slice(&joint.to_le_bytes());
                 }
                 Ok(())
             }
             Self::JointsU8(set) => {
-                for joint in influence_set(joints, set) {
-                    let joint = u8::try_from(joint)
+                for (lane, joint) in out.iter_mut().zip(influence_set(joints, set)) {
+                    *lane = u8::try_from(joint)
                         .map_err(|_| EvalError::InvalidData("joint index does not fit u8"))?;
-                    out.push(joint);
                 }
                 Ok(())
             }
@@ -422,23 +519,28 @@ fn influence_set<T: Copy + Default>(row: &[T], set: u32) -> [T; 4] {
     lanes
 }
 
-fn write_f32(out: &mut Vec<u8>, values: &[f32], name: &'static str) -> Result<(), EvalError> {
-    for value in values {
+fn write_f32(out: &mut [u8], values: &[f32], name: &'static str) -> Result<(), EvalError> {
+    for (lane, value) in out
+        .as_chunks_mut::<{ size_of::<f32>() }>()
+        .0
+        .iter_mut()
+        .zip(values)
+    {
         if !value.is_finite() {
             return Err(EvalError::NonFinite(name));
         }
-        out.extend_from_slice(&value.to_le_bytes());
+        lane.copy_from_slice(&value.to_le_bytes());
     }
     Ok(())
 }
 
-fn write_unorm8(out: &mut Vec<u8>, values: [f32; 4], name: &'static str) -> Result<(), EvalError> {
-    for value in values {
+fn write_unorm8(out: &mut [u8], values: [f32; 4], name: &'static str) -> Result<(), EvalError> {
+    for (lane, value) in out.iter_mut().zip(values) {
         if !value.is_finite() {
             return Err(EvalError::NonFinite(name));
         }
         let scaled = f64::from(value.clamp(0.0, 1.0)) * 255.0;
-        out.push(scaled.round() as u8);
+        *lane = scaled.round() as u8;
     }
     Ok(())
 }

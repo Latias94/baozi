@@ -86,6 +86,16 @@ pub enum ImageData {
     },
 }
 
+impl ImageData {
+    /// Moves the shared encoded or pixel bytes without copying, or returns `None` for a URI.
+    pub fn into_bytes(self) -> Option<Arc<[u8]>> {
+        match self {
+            Self::Encoded { bytes, .. } | Self::Pixels { bytes, .. } => Some(bytes),
+            Self::External { .. } => None,
+        }
+    }
+}
+
 /// Pixel channel layout with unsigned integer or IEEE 754 float components.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
