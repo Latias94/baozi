@@ -161,7 +161,7 @@ fn preview_network_preserves_uv_order_channels_color_and_sidecar_identity() {
     }
     let report = read(&source, Some(RGBA), ImportMode::Strict, RGBA.len() as u64).unwrap();
     assert!(report.diagnostics.is_empty());
-    assert_eq!(report.loaded_assets.len(), 2);
+    assert_eq!(report.loaded_assets().count(), 2);
     let scene = report.scene;
     scene.validate().unwrap();
     assert_eq!(
@@ -256,7 +256,7 @@ fn a_referenced_material_reads_its_declaring_layers_sidecar() {
         .with_mode(ImportMode::Strict)
         .read_asset(&io, &root)
         .unwrap();
-    assert_eq!(report.loaded_assets, [root, child_path, image_path]);
+    assert!(report.loaded_assets().eq([&root, &child_path, &image_path]));
     let scene = report.scene;
     assert_eq!(
         (

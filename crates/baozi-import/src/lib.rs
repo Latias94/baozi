@@ -14,6 +14,7 @@ mod format;
 mod fs;
 pub mod io;
 mod limits;
+mod observation;
 mod options;
 mod path;
 mod registry;
@@ -35,6 +36,7 @@ pub use format::{
 pub use fs::{ExternalRefPolicy, FsAssetIo};
 pub use io::{AssetHandle, AssetIo, AssetStream, MemoryAssetIo};
 pub use limits::{ImportLimits, try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set};
-pub use options::{ImportOption, ImportOptions};
+pub use observation::{AssetObservation, ObservedAsset};
+pub use options::{ImageLoadPolicy, ImportOption, ImportOptions};
 pub use path::{AssetPath, PathError};
 pub use registry::{FormatRegistry, ImportReport, Importer};

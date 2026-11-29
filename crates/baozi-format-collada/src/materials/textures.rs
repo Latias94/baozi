@@ -4,7 +4,9 @@ use baozi_core::{
     ImageId, MipmapFilter, Sampler, SamplerId, Scene, TexelFilter, Texture, TextureAddressMode,
     TextureId,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportMode};
+use baozi_import::{
+    DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind, ImportMode,
+};
 
 use crate::xml::{Document, Element};
 use crate::{fragment, invalid, push, reserve_map};
@@ -50,6 +52,9 @@ impl Textures {
         ctx: &mut ImportContext<'_>,
     ) -> Result<Option<TextureId>, ImportError> {
         ctx.check_cancelled()?;
+        if ctx.image_load_policy() == ImageLoadPolicy::Skip {
+            return Ok(None);
+        }
         let sid = element
             .attr("texture")
             .map(local_name)

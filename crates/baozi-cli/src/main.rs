@@ -24,7 +24,13 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Print an asset's scene summary and diagnostics.
-    Inspect(Listing),
+    Inspect {
+        #[command(flatten)]
+        listing: Listing,
+        /// Include audited features and their arena IDs.
+        #[arg(long)]
+        features: bool,
+    },
     /// Import an asset and check its scene structure.
     Validate {
         input: PathBuf,
@@ -113,17 +119,22 @@ fn run(
     stderr: &mut impl Write,
 ) -> Result<Outcome, Box<dyn Error>> {
     match command {
-        Command::Inspect(Listing {
-            input,
-            json,
-            strict,
-        }) => {
+        Command::Inspect {
+            listing:
+                Listing {
+                    input,
+                    json,
+                    strict,
+                },
+            features,
+        } => {
             let report = read(&importer(strict, cancellation), &input)?;
+            let features = features.then(|| report.scene.inspect_features());
             if json {
-                inspect::write_json(&report, stdout)?;
+                inspect::write_json(&report, features.as_ref(), stdout)?;
             } else {
                 write_import_diagnostics(&report.diagnostics, stderr)?;
-                inspect::write_text(&report, stdout)?;
+                inspect::write_text(&report, features.as_ref(), stdout)?;
             }
         }
         Command::Validate { input, strict } => {

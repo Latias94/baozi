@@ -7,7 +7,9 @@ use baozi_core::{
     TextureBinding, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, TextureTransform,
     Vec2,
 };
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, try_reserve};
+use baozi_import::{
+    AssetPath, Diagnostic, ImageLoadPolicy, ImportContext, ImportError, ImportMode, try_reserve,
+};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -130,9 +132,15 @@ impl Appearance {
     pub(crate) fn validate_images(
         &mut self,
         scene: &mut Scene,
+        paths: &[Option<AssetPath>],
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        texture_extensions::validate_images(scene, std::mem::take(&mut self.image_checks), ctx)
+        texture_extensions::validate_images(
+            scene,
+            std::mem::take(&mut self.image_checks),
+            paths,
+            ctx,
+        )
     }
 }
 
@@ -185,7 +193,7 @@ pub(crate) fn read_appearance(
             .materials
             .push(read_material(raw, &texture_table, ctx)?);
     }
-    let textures = selected(
+    let mut textures = selected(
         doc.textures.len(),
         scene
             .materials
@@ -194,11 +202,14 @@ pub(crate) fn read_appearance(
             .map(|binding| binding.texture.index()),
         "texture",
     )?;
-    try_reserve(
-        &mut scene.textures,
-        selected_count(&textures),
-        "glTF textures",
-    )?;
+    let keep_images = ctx.image_load_policy() != ImageLoadPolicy::Skip;
+    if keep_images {
+        try_reserve(
+            &mut scene.textures,
+            selected_count(&textures),
+            "glTF textures",
+        )?;
+    }
     let sources = TextureSources::new(doc);
     let mut image_checks = Vec::new();
     for (index, (raw, &keep)) in doc.textures.iter().zip(&textures).enumerate() {
@@ -209,7 +220,7 @@ pub(crate) fn read_appearance(
         }
         ctx.check_cancelled()?;
         let (source, format) = sources.select(raw, index, ctx)?;
-        if !keep {
+        if !keep || !keep_images {
             continue;
         }
         let mut texture = Texture::new(ImageId(id(source)?));
@@ -237,6 +248,12 @@ pub(crate) fn read_appearance(
             image_checks.push((scene.textures.len(), format));
         }
         scene.textures.push(texture);
+    }
+    if !keep_images {
+        textures.fill(false);
+        for material in &mut scene.materials {
+            material.bindings.clear();
+        }
     }
     let samplers = selected(
         doc.samplers.len(),

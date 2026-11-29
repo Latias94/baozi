@@ -180,11 +180,11 @@ impl FormatImporter for GltfImporter {
         #[cfg(not(feature = "vrm"))]
         let thumbnail = None;
         let images = resources.read_images(&mut scene, thumbnail, ctx)?;
-        appearance.validate_images(&mut scene, ctx)?;
+        appearance.validate_images(&mut scene, &images.external_paths, ctx)?;
         let projection = extensions::Projection {
             graph: &graph,
             appearance: &appearance,
-            images: &images,
+            images: &images.ids,
         };
         extensions::read(events, &doc, &resources, projection, &mut scene, ctx)?;
         Ok(scene)

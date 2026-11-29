@@ -1,6 +1,11 @@
 # Reading Scenes
 
-`Importer` returns an `ImportReport` with `scene`, `format`, `diagnostics`, and `loaded_assets`.
+`Importer` returns an `ImportReport` with `scene`, `format`, `diagnostics`, and `observed_assets`.
+The observations record the primary asset and attempted sidecars in first-access order.
+Use `loaded_assets()`, `missing_assets()`, or `failed_assets()` to filter by outcome without
+allocating. An `ImportError` exposes the observations and diagnostics collected before failure.
+Use `ImageLoadPolicy::ExternalRefOnly` to defer referenced image loads, or `ImageLoadPolicy::Skip`
+to omit images and their texture bindings while retaining geometry and material factors.
 Inspect the scene through its public arenas. `scene[mesh_id]` indexes a known mesh.
 `scene.mesh(mesh_id)` returns an optional reference for an unchecked ID.
 

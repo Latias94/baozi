@@ -2,8 +2,8 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use baozi_core::{Image, ImageData, ImageId, Scene};
 use baozi_import::{
-    AssetHandle, DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportLimits,
-    ImportMode, IoError, try_reserve_exact, util::uri::normalize_relative_uri,
+    AssetHandle, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind,
+    ImportLimits, ImportMode, IoError, try_reserve_exact, util::uri::normalize_relative_uri,
 };
 
 use crate::xml::Element;
@@ -98,7 +98,7 @@ impl Images {
             .or_else(|| element.child("data"))
         {
             let bytes = decode_hex(hex.text(), budget, ctx)?;
-            let media_type = media_type(&bytes, hex.attr("format"))
+            let media_type = media_type(Some(&bytes), hex.attr("format"))
                 .map(|media| copy_text(media, ctx))
                 .transpose()?;
             return Ok(ImageData::Encoded {
@@ -110,6 +110,15 @@ impl Images {
         let uri =
             image_reference(element).ok_or_else(|| invalid("image has no supported source"))?;
         let reference = normalize_image_reference(uri, ctx)?;
+        if ctx.image_load_policy() == ImageLoadPolicy::ExternalRefOnly {
+            let path = ctx.resolve_reference(ctx.source_path(), &reference)?;
+            return Ok(ImageData::External {
+                uri: copy_text(path.as_str(), ctx)?,
+                media_type: media_type(None, path.extension())
+                    .map(|media| copy_text(media, ctx))
+                    .transpose()?,
+            });
+        }
         let origin = ctx.source_path().clone();
         let (path, bytes) = ctx.read_relative_checked(&origin, &reference, |handle, length| {
             if length == 0 {
@@ -126,7 +135,7 @@ impl Images {
             reserve_map(&mut self.external, budget, "COLLADA external image bytes")?;
             self.external.insert(key, ());
         }
-        let media_type = media_type(&bytes, path.extension())
+        let media_type = media_type(Some(&bytes), path.extension())
             .map(|media| copy_text(media, ctx))
             .transpose()?;
         Ok(ImageData::Encoded {
@@ -188,15 +197,17 @@ fn identity(bytes: &[u8]) -> (*const u8, usize) {
     (bytes.as_ptr(), bytes.len())
 }
 
-fn media_type(bytes: &[u8], format: Option<&str>) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(b"\xff\xd8\xff") {
-        return Some("image/jpeg");
-    }
-    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        return Some("image/webp");
+fn media_type(bytes: Option<&[u8]>, format: Option<&str>) -> Option<&'static str> {
+    if let Some(bytes) = bytes {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Some("image/png");
+        }
+        if bytes.starts_with(b"\xff\xd8\xff") {
+            return Some("image/jpeg");
+        }
+        if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            return Some("image/webp");
+        }
     }
     let format = format?;
     [

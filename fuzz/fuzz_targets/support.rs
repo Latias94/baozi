@@ -15,6 +15,7 @@ pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits {
     max_file_bytes: MAX_INPUT_BYTES as u64,
     max_total_bytes: 2 * MAX_INPUT_BYTES as u64,
     max_files: 4,
+    max_asset_observation_bytes: (2 * MAX_INPUT_BYTES) as u64,
     max_vertices: 1_024,
     max_indices: 3_072,
     max_meshes: 32,
@@ -376,9 +377,9 @@ fn read_with_discovery(
         }
     }
     if let Ok(report) = &result.report {
-        assert_eq!(report.loaded_assets.first(), Some(&path));
+        assert_eq!(report.loaded_assets().next(), Some(&path));
         if input.policy == ReferencePolicy::Deny {
-            assert_eq!(report.loaded_assets.len(), 1);
+            assert_eq!(report.loaded_assets().count(), 1);
         }
     }
     result
@@ -425,7 +426,7 @@ pub fn assert_scene_reads(scene: &Scene) {
 
 #[cfg(test)]
 pub(crate) fn assert_loaded_assets(report: &ImportReport, expected: &[&str]) {
-    let paths: Vec<_> = report.loaded_assets.iter().map(AssetPath::as_str).collect();
+    let paths: Vec<_> = report.loaded_assets().map(AssetPath::as_str).collect();
     assert_eq!(paths.as_slice(), expected);
 }
 

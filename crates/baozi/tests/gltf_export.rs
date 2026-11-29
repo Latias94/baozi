@@ -1150,7 +1150,7 @@ fn gltf_separate_modern_textures_round_trip_strict() {
             }
             let copy = importer().read_asset(&io, &primary).unwrap();
             assert!(copy.diagnostics.is_empty());
-            assert!(copy.loaded_assets.contains(&image_path));
+            assert!(copy.loaded_assets().any(|loaded| loaded == &image_path));
             assert_eq!(copy.scene.materials, scene.materials);
             assert_eq!(copy.scene.textures, scene.textures);
             assert_eq!(copy.scene.images.len(), 1);
@@ -1250,7 +1250,7 @@ fn gltf_optional_modern_texture_preserves_core_fallback_and_skips_sidecar() {
         .unwrap();
     assert_eq!(report.scene.textures[0].image, ImageId(0));
     assert_eq!(report.scene.images.len(), 1);
-    assert_eq!(report.loaded_assets.len(), 1);
+    assert_eq!(report.loaded_assets().count(), 1);
     assert_eq!(
         report.scene.textures[0].metadata["EXT_texture_webp"],
         MetadataValue::String(r#"{"source":1}"#.into())

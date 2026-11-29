@@ -3,7 +3,10 @@ use baozi_core::{
     MipmapFilter, PbrMetallicRoughness, SamplerId, ShadingModel, TexelFilter, TextureAddressMode,
     TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
 };
-use baozi_import::ImportMode;
+use baozi_import::{
+    AssetHandle, AssetIo, AssetObservation, AssetPath, ImageLoadPolicy, ImportMode, IoError,
+    MemoryAssetIo,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -470,6 +473,130 @@ fn core_fallback_repairs_a_mismatched_mime_in_lenient_mode() {
             }
         );
     }
+}
+
+#[test]
+fn image_policy_preserves_selected_external_and_inline_sources_without_opening_images() {
+    use std::sync::Mutex;
+
+    struct RecordedIo(MemoryAssetIo, Mutex<Vec<AssetPath>>);
+
+    impl AssetIo for RecordedIo {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            self.1.lock().unwrap().push(path.clone());
+            self.0.open(path)
+        }
+    }
+
+    let mut doc = texture_document(
+        json!([{"extensions": {(WEBP): {"source": 0}}}, {"source": 1}]),
+        json!([{"uri": "textures/tile%20one.webp"}, data_image("image/webp", WEBP_IMAGE)]),
+    );
+    doc["textures"][1] = json!({"extensions": {(WEBP): {"source": 1}}});
+    doc["extensionsUsed"] = json!([WEBP]);
+    doc["extensionsRequired"] = json!([WEBP]);
+    let source = AssetPath::new("models/scene.gltf").unwrap();
+    let mut memory = MemoryAssetIo::new();
+    memory.insert(source.clone(), doc.to_string().as_bytes());
+    let io = RecordedIo(memory, Mutex::new(Vec::new()));
+    let importer = importer().with_mode(ImportMode::Strict);
+
+    let report = importer
+        .read_asset_with(
+            &io,
+            &source,
+            &importer
+                .options()
+                .clone()
+                .with_image_load_policy(ImageLoadPolicy::ExternalRefOnly),
+        )
+        .unwrap();
+    assert_eq!(report.scene.images.len(), 2);
+    assert_eq!(
+        report.scene.images[0].data,
+        ImageData::External {
+            uri: "models/textures/tile one.webp".into(),
+            media_type: Some("image/webp".into()),
+        }
+    );
+    assert!(
+        matches!(&report.scene.images[1].data, ImageData::Encoded { bytes, .. }
+        if **bytes == STANDARD.decode(WEBP_IMAGE).unwrap())
+    );
+    assert_eq!(report.scene.materials[0].bindings.len(), 2);
+    assert_eq!(report.observed_assets.len(), 1);
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(
+        io.1.lock().unwrap().as_slice(),
+        std::slice::from_ref(&source)
+    );
+    io.1.lock().unwrap().clear();
+
+    let report = importer
+        .with_image_load_policy(ImageLoadPolicy::Skip)
+        .read_asset(&io, &source)
+        .unwrap();
+    assert!(report.scene.images.is_empty());
+    assert!(report.scene.textures.is_empty());
+    assert!(report.scene.materials[0].bindings.is_empty());
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.observed_assets.len(), 1);
+    assert_eq!(*io.1.lock().unwrap(), [source]);
+}
+
+#[test]
+fn corrupt_companion_image_preserves_its_path_and_previous_diagnostics() {
+    let doc = texture_document(
+        json!([
+            {"extensions": {(WEBP): {"source": 0}}},
+            {"source": 1, "extensions": {(BASISU): {"source": 2}}}
+        ]),
+        json!([
+            {"uri": "bad%20image.webp"},
+            data_image("image/png", "iVBORw0KGgo="),
+            {"uri": "unselected.ktx2"}
+        ]),
+    );
+    let mut doc = doc;
+    doc["extensionsUsed"] = json!([WEBP, BASISU]);
+    doc["extensionsRequired"] = json!([WEBP]);
+    let source = AssetPath::new("models/scene.gltf").unwrap();
+    let image = AssetPath::new("models/bad image.webp").unwrap();
+    let json = doc.to_string();
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), json.as_bytes());
+    io.insert(image.clone(), &b"not a WebP file"[..]);
+
+    let error = importer()
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &source)
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid WebP header"));
+    assert_eq!(error.format().unwrap().id, "gltf");
+    assert_eq!(error.asset_path(), Some(&image));
+    assert_eq!(error.diagnostics()[0].code, "gltf-texture-fallback");
+    assert_eq!(error.observed_assets().len(), 2);
+    assert_eq!(error.observed_assets()[0].path, source);
+    assert_eq!(
+        error.observed_assets()[0].status,
+        AssetObservation::Loaded {
+            byte_len: json.len() as u64
+        }
+    );
+    assert_eq!(error.observed_assets()[1].path, image);
+    assert_eq!(error.observed_assets()[1].status, AssetObservation::Failed);
+
+    let report = importer().read_asset(&io, &source).unwrap();
+    assert_eq!(report.failed_assets().collect::<Vec<_>>(), [&image]);
+    assert_eq!(report.loaded_assets().collect::<Vec<_>>(), [&source]);
+    assert!(report.diagnostics.iter().any(|row| {
+        row.code == "gltf-image-header"
+            && row
+                .location
+                .as_ref()
+                .and_then(|location| location.path.as_ref())
+                == Some(&image)
+    }));
 }
 
 #[test]

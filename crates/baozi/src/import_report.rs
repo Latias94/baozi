@@ -1,0 +1,116 @@
+use baozi_import::FormatInfo;
+
+use crate::{
+    AssetObservation, AssetPath, Diagnostic, ObservedAsset, Scene, Severity, SourceLocation,
+};
+
+/// A validated scene and the results of importing and optionally preparing it.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ImportReport {
+    /// The imported scene, after the configured pipeline if present.
+    pub scene: Scene,
+    /// The format plugin that imported the asset.
+    pub format: FormatInfo,
+    /// Diagnostics emitted during import and post-processing.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Distinct resolved paths attempted during import, in first-seen order.
+    pub observed_assets: Vec<ObservedAsset>,
+    /// Source IDs mapped through the configured pipeline's built-in compactions.
+    #[cfg(feature = "postprocess")]
+    pub postprocess_remap: Option<baozi_postprocess::ArenaRemap>,
+}
+
+impl ImportReport {
+    /// Iterates over successfully loaded assets in first-seen order.
+    pub fn loaded_assets(&self) -> impl Iterator<Item = &AssetPath> {
+        self.paths(|status| matches!(status, AssetObservation::Loaded { .. }))
+    }
+
+    /// Iterates over missing assets in first-seen order.
+    pub fn missing_assets(&self) -> impl Iterator<Item = &AssetPath> {
+        self.paths(|status| status == AssetObservation::Missing)
+    }
+
+    /// Iterates over assets that failed for a reason other than being missing.
+    pub fn failed_assets(&self) -> impl Iterator<Item = &AssetPath> {
+        self.paths(|status| status == AssetObservation::Failed)
+    }
+
+    fn paths(
+        &self,
+        predicate: impl Fn(AssetObservation) -> bool,
+    ) -> impl Iterator<Item = &AssetPath> {
+        self.observed_assets
+            .iter()
+            .filter_map(move |asset| predicate(asset.status).then_some(&asset.path))
+    }
+}
+
+impl From<baozi_import::ImportReport> for ImportReport {
+    fn from(report: baozi_import::ImportReport) -> Self {
+        Self {
+            scene: report.scene,
+            format: report.format,
+            diagnostics: report.diagnostics,
+            observed_assets: report.observed_assets,
+            #[cfg(feature = "postprocess")]
+            postprocess_remap: None,
+        }
+    }
+}
+
+/// Shared diagnostic access for import, post-processing, and export.
+pub trait DiagnosticView {
+    /// Returns the severity of the diagnostic.
+    fn severity(&self) -> Severity;
+    /// Returns the stable machine-readable identifier.
+    fn code(&self) -> &'static str;
+    /// Borrows the human-readable message.
+    fn message(&self) -> &str;
+    /// Borrows the source location when the operation has one.
+    fn location(&self) -> Option<&SourceLocation> {
+        None
+    }
+}
+
+impl DiagnosticView for Diagnostic {
+    fn severity(&self) -> Severity {
+        self.severity
+    }
+    fn code(&self) -> &'static str {
+        self.code
+    }
+    fn message(&self) -> &str {
+        &self.message
+    }
+    fn location(&self) -> Option<&SourceLocation> {
+        self.location.as_ref()
+    }
+}
+
+#[cfg(feature = "postprocess")]
+impl DiagnosticView for baozi_postprocess::PostProcessDiagnostic {
+    fn severity(&self) -> Severity {
+        Severity::Warning
+    }
+    fn code(&self) -> &'static str {
+        self.code
+    }
+    fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+#[cfg(feature = "export")]
+impl DiagnosticView for baozi_export::ExportDiagnostic {
+    fn severity(&self) -> Severity {
+        Severity::Warning
+    }
+    fn code(&self) -> &'static str {
+        self.code
+    }
+    fn message(&self) -> &str {
+        &self.message
+    }
+}

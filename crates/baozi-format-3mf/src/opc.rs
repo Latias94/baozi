@@ -1,12 +1,13 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     io::ErrorKind,
     sync::Arc,
 };
 
 use baozi_import::{
-    AssetHandle, AssetIo, AssetPath, Diagnostic, ImportContext, ImportError, ImportLimits,
-    ImportMode, IoError, ZipAssetIo, util::uri::normalize_relative_uri,
+    AssetHandle, AssetIo, AssetPath, Diagnostic, ImageLoadPolicy, ImportContext, ImportError,
+    ImportLimits, ImportMode, IoError, ZipAssetIo, util::uri::normalize_relative_uri,
 };
 
 use crate::{
@@ -34,8 +35,8 @@ pub(crate) struct Package {
 
 #[derive(Default)]
 pub(crate) struct Relationships<'package> {
-    pub(crate) models: HashSet<&'package AssetPath>,
-    pub(crate) textures: HashSet<&'package AssetPath>,
+    pub(crate) models: HashSet<Cow<'package, AssetPath>>,
+    pub(crate) textures: HashSet<Cow<'package, AssetPath>>,
 }
 
 #[derive(Default)]
@@ -71,8 +72,8 @@ impl Package {
         if relationships.models.len() > 1 {
             return Err(invalid("multiple package StartPart relationships"));
         }
-        if let Some(path) = relationships.models.into_iter().next().cloned() {
-            package.main = path;
+        if let Some(path) = relationships.models.into_iter().next() {
+            package.main = path.into_owned();
         } else {
             if context.mode() == ImportMode::Strict {
                 return Err(invalid("missing package StartPart relationship"));
@@ -106,6 +107,7 @@ impl Package {
             return Ok(None);
         };
         let bytes = self.bytes(path)?;
+        let image_policy = context.image_load_policy();
         Xml::parse(&bytes, path, context, (TYPES_NS, "Types"), |xml, _| {
             let mut types = ContentTypes::default();
             xml.children(|xml, start| {
@@ -130,12 +132,20 @@ impl Package {
                     let [part, mime] = attrs(&start, ["PartName", "ContentType"])?;
                     let part = required(&part, "PartName")?;
                     package_path_required(part)?;
-                    let part = self.target(None, part)?;
                     let mime = required(&mime, "ContentType")?;
+                    let part = if mime.eq_ignore_ascii_case(TEXTURE_TYPE)
+                        || mime
+                            .split_once('/')
+                            .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("image"))
+                    {
+                        self.texture_target(None, part, image_policy)?
+                    } else {
+                        Cow::Borrowed(self.target(None, part)?)
+                    };
                     xml.charge_embedded_bytes(part.as_str().len() + mime.len())?;
                     put(
                         &mut types.overrides,
-                        part.clone(),
+                        part.into_owned(),
                         mime.to_owned(),
                         "OPC part content types",
                     )?
@@ -191,6 +201,34 @@ impl Package {
         source: Option<&AssetPath>,
         reference: &str,
     ) -> Result<&AssetPath, ImportError> {
+        match self.part_target(source, reference, false)? {
+            Cow::Borrowed(path) => Ok(path),
+            Cow::Owned(path) => Err(missing_part(&path)),
+        }
+    }
+
+    pub(crate) fn texture_target(
+        &self,
+        source: Option<&AssetPath>,
+        reference: &str,
+        policy: ImageLoadPolicy,
+    ) -> Result<Cow<'_, AssetPath>, ImportError> {
+        if matches!(
+            policy,
+            ImageLoadPolicy::ExternalRefOnly | ImageLoadPolicy::Skip
+        ) {
+            self.part_target(source, reference, true)
+        } else {
+            self.target(source, reference).map(Cow::Borrowed)
+        }
+    }
+
+    fn part_target(
+        &self,
+        source: Option<&AssetPath>,
+        reference: &str,
+        preserve_unresolved_uri: bool,
+    ) -> Result<Cow<'_, AssetPath>, ImportError> {
         let reference = reference.trim();
         let (source, relative) = reference
             .strip_prefix('/')
@@ -204,12 +242,18 @@ impl Package {
             None => AssetPath::new(path),
         };
         let decoded = resolve(&normalized)?;
-        if relative != normalized
-            && let Some(encoded) = self.find(&resolve(relative)?)
-        {
-            return Ok(encoded);
+        let mut unresolved = decoded;
+        let decoded_part = self.find(&unresolved);
+        if relative != normalized {
+            let encoded = resolve(relative)?;
+            if let Some(path) = self.find(&encoded) {
+                return Ok(Cow::Borrowed(path));
+            }
+            if preserve_unresolved_uri && decoded_part.is_none() {
+                unresolved = encoded;
+            }
         }
-        self.find(&decoded).ok_or_else(|| missing_part(&decoded))
+        Ok(decoded_part.map_or(Cow::Owned(unresolved), Cow::Borrowed))
     }
 
     pub(crate) fn bytes(&self, path: &AssetPath) -> Result<Arc<[u8]>, ImportError> {
@@ -234,7 +278,7 @@ pub(crate) fn package_path_required(reference: &str) -> Result<(), ImportError> 
 }
 
 pub(crate) fn require_relationship(
-    paths: &HashSet<&AssetPath>,
+    paths: &HashSet<Cow<'_, AssetPath>>,
     target: &AssetPath,
     owner: &AssetPath,
     context: &mut ImportContext<'_>,
@@ -279,6 +323,7 @@ fn read_relationships<'package>(
         }
         Err(error) => return Err(ImportError::asset(&path, error)),
     };
+    let image_policy = context.image_load_policy();
     Xml::parse(
         &bytes,
         &path,
@@ -289,22 +334,34 @@ fn read_relationships<'package>(
             xml.children(|xml, start| {
                 if xml.is(&start, OPC_REL, "Relationship") {
                     let [kind, reference, mode] = attrs(&start, ["Type", "Target", "TargetMode"])?;
-                    let destinations = match required(&kind, "Type")? {
-                        MODEL_REL => Some(&mut result.models),
-                        TEXTURE_REL if source.is_some() => Some(&mut result.textures),
-                        _ => None,
+                    let texture = match required(&kind, "Type")? {
+                        MODEL_REL => false,
+                        TEXTURE_REL if source.is_some() => true,
+                        _ => return xml.skip(),
                     };
-                    if let Some(destinations) = destinations {
-                        if mode.is_some_and(|mode| mode != "Internal") {
-                            return Err(invalid("external OPC model or texture relationship"));
-                        }
-                        let path = package.target(source, required(&reference, "Target")?)?;
-                        destinations
-                            .try_reserve(1)
-                            .map_err(|_| reserve("OPC relationships", 1))?;
-                        if !destinations.insert(path) {
-                            return Err(invalid("duplicate OPC relationship target"));
-                        }
+                    if mode.is_some_and(|mode| mode != "Internal") {
+                        return Err(invalid("external OPC model or texture relationship"));
+                    }
+                    let reference = required(&reference, "Target")?;
+                    let (destinations, path) = if texture {
+                        (
+                            &mut result.textures,
+                            package.texture_target(source, reference, image_policy)?,
+                        )
+                    } else {
+                        (
+                            &mut result.models,
+                            Cow::Borrowed(package.target(source, reference)?),
+                        )
+                    };
+                    if let Cow::Owned(path) = &path {
+                        xml.charge_embedded_bytes(path.as_str().len())?;
+                    }
+                    destinations
+                        .try_reserve(1)
+                        .map_err(|_| reserve("OPC relationships", 1))?;
+                    if !destinations.insert(path) {
+                        return Err(invalid("duplicate OPC relationship target"));
                     }
                 }
                 xml.skip()

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use baozi_import::{ImportContext, ImportError};
+use baozi_import::{ImageLoadPolicy, ImportContext, ImportError};
 
 use crate::invalid;
 use crate::tree::{Array, FbxNode, FbxProperty, Parsed, check_depth, check_version, push};
@@ -59,7 +59,7 @@ pub(crate) fn parse<'a>(
     let mut declared_version = None;
     let mut nodes = Vec::new();
     while let Token::Name(name) = parser.token {
-        let node = parser.node(name, 1)?;
+        let node = parser.node(name, 1, false)?;
         if name == HEADER {
             for declaration in node.children_named("FBXVersion") {
                 let ([FbxProperty::Integer(version)], []) = (
@@ -141,7 +141,12 @@ struct Parser<'a, 'context, 'io> {
 }
 
 impl<'a> Parser<'a, '_, '_> {
-    fn node(&mut self, name: &'a str, depth: usize) -> Result<FbxNode<'a>, ImportError> {
+    fn node(
+        &mut self,
+        name: &'a str,
+        depth: usize,
+        borrow_text: bool,
+    ) -> Result<FbxNode<'a>, ImportError> {
         check_depth(depth, self.context)?;
         self.advance()?;
         let mut properties = Vec::new();
@@ -149,7 +154,7 @@ impl<'a> Parser<'a, '_, '_> {
         if self.token == Token::Comma {
             self.advance()?;
         }
-        while let Some(property) = self.property()? {
+        while let Some(property) = self.property(borrow_text)? {
             push(&mut properties, property, self.context)?;
             if self.token != Token::Comma {
                 break;
@@ -160,8 +165,10 @@ impl<'a> Parser<'a, '_, '_> {
         let mut children = Vec::new();
         if self.token == Token::Open {
             self.advance()?;
+            let skip_image = matches!(name, "Video" | "Texture")
+                && self.context.image_load_policy() == ImageLoadPolicy::Skip;
             while let Token::Name(child) = self.token {
-                let child = self.node(child, depth + 1)?;
+                let child = self.node(child, depth + 1, skip_image && child == "Content")?;
                 push(&mut children, child, self.context)?;
             }
             self.expect(Token::Close, "expected closing brace for node")?;
@@ -173,9 +180,10 @@ impl<'a> Parser<'a, '_, '_> {
         })
     }
 
-    fn property(&mut self) -> Result<Option<FbxProperty<'a>>, ImportError> {
+    fn property(&mut self, borrow_text: bool) -> Result<Option<FbxProperty<'a>>, ImportError> {
         let property = match self.token {
             Token::Atom(word) => self.scalar(word)?,
+            Token::Quoted(text) if borrow_text => FbxProperty::Text(Cow::Borrowed(text)),
             Token::Quoted(text) => FbxProperty::Text(self.text(text)?),
             Token::Star => return self.array().map(Some),
             _ => return Ok(None),

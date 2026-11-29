@@ -21,6 +21,7 @@ const EDIT_LIMITS: ImportLimits = ImportLimits {
     max_file_bytes: MAX_ASSET_BYTES as u64,
     max_total_bytes: MAX_ASSET_BYTES as u64,
     max_files: 1,
+    max_asset_observation_bytes: (2 * MAX_ASSET_BYTES) as u64,
     max_vertices: 128,
     max_indices: 512,
     max_meshes: 4,
@@ -249,7 +250,7 @@ fn direct_flags(selection: u8, operations: u8, policy: u8, control: u8) -> PostP
     let mask = u32::from(operations & 0x7f)
         | (u32::from(policy & 0x7f) << 7)
         | (u32::from(control >> 3) << 14)
-        | (u32::from((selection >> 1) & 7) << 19);
+        | (u32::from((selection >> 1) & 0x1f) << 19);
     PostProcessFlags::from_bits_truncate(mask)
 }
 
@@ -421,7 +422,7 @@ mod tests {
     #[test]
     fn each_builtin_pass_has_a_distinct_direct_flag_bit() {
         let mut observed = PostProcessFlags::empty();
-        for (byte, bits) in [7u8, 7, 5, 3].into_iter().enumerate() {
+        for (byte, bits) in [7u8, 7, 5, 5].into_iter().enumerate() {
             for bit in 0..bits {
                 let value = 1 << bit;
                 let (selection, operations, policy, control) = match byte {

@@ -70,7 +70,7 @@ fn explicit_format_imports_use_per_call_options() {
     let from_io = importer.read_asset_with(&io, &path, &options).unwrap();
     assert_eq!(from_bytes, from_io);
     assert_eq!(from_bytes.format.id, "fixture");
-    assert_eq!(from_bytes.loaded_assets, [path]);
+    assert_eq!(from_bytes.loaded_assets().collect::<Vec<_>>(), [&path]);
     assert_eq!(from_bytes.diagnostics[0].code, "fixture.recovery");
     let stages = stages.lock().unwrap();
     assert_eq!(
@@ -84,6 +84,47 @@ fn explicit_format_imports_use_per_call_options() {
             .filter(|stage| *stage == "import_complete")
             .count(),
         2
+    );
+}
+
+#[cfg(all(feature = "format-gltf", feature = "postprocess"))]
+#[test]
+fn report_maps_imported_material_ids_through_the_pipeline() {
+    use baozi::{PostProcessFlags, scene::MaterialId};
+
+    let document = br#"{
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [
+            {"attributes": {"POSITION": 0}, "material": 0, "mode": 0},
+            {"attributes": {"POSITION": 0}, "material": 1, "mode": 0}
+        ]}],
+        "accessors": [
+            {"type": "VEC3", "componentType": 5126, "count": 1, "min": [0, 0, 0], "max": [0, 0, 0]}
+        ],
+        "materials": [{}, {}]
+    }"#;
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let original = importer.read_bytes("model.gltf", document).unwrap();
+    assert!(original.postprocess_remap.is_none());
+    assert_eq!(original.scene.materials.len(), 2);
+
+    let report = importer
+        .with_flags(PostProcessFlags::REMOVE_REDUNDANT_MATERIALS)
+        .read_bytes("model.gltf", document)
+        .unwrap();
+    let remap = report.postprocess_remap.unwrap();
+    assert_eq!(remap.material(MaterialId(0)), Some(Some(MaterialId(0))));
+    assert_eq!(remap.material(MaterialId(1)), Some(Some(MaterialId(0))));
+    assert_eq!(remap.material(MaterialId(2)), None);
+    assert_eq!(report.scene.materials.len(), 1);
+    assert!(
+        report.scene.meshes[0]
+            .primitives
+            .iter()
+            .all(|row| row.material == Some(MaterialId(0)))
     );
 }
 

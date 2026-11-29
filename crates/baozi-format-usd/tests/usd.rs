@@ -99,7 +99,7 @@ def Xform "Assembly" (prepend references = @parts/Panel.usda@) {
     assert_eq!(dependencies.len(), 1);
     assert_eq!(dependencies[0].resolved.as_ref(), Some(&part));
     let report = importer.read_asset(&io, &file).unwrap();
-    assert_eq!(report.loaded_assets, [file.clone(), part]);
+    assert!(report.loaded_assets().eq([&file, &part]));
     assert_eq!(minimum(&report.scene, 0.0), [2.5, 3.5, 5.0]);
 
     let error = importer
@@ -139,7 +139,7 @@ def Xform "Assembly" (prepend references = @parts/absent.usda@) {}
         .unwrap();
     assert_eq!(report.diagnostics.len(), 1);
     assert_eq!(report.diagnostics[0].code, "usd.reference");
-    assert_eq!(report.loaded_assets, [path]);
+    assert!(report.loaded_assets().eq([&path]));
 }
 
 #[test]

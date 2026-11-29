@@ -6,8 +6,8 @@ use baozi_core::{
     TextureId, TextureRole, TextureTransform, Vec2,
 };
 use baozi_import::{
-    AssetHandle, AssetPath, DecodeBudget, ImportContext, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, try_reserve, try_reserve_set,
+    AssetHandle, AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
+    ImportErrorKind, ImportLimits, ImportMode, try_reserve, try_reserve_set,
 };
 
 use super::super::{not_found, path_operand};
@@ -251,6 +251,9 @@ impl TextureCache {
         ctx: &mut ImportContext<'_>,
         scene: &mut Scene,
     ) -> Result<Option<TextureId>, ImportError> {
+        if ctx.image_load_policy() == ImageLoadPolicy::Skip {
+            return Ok(None);
+        }
         let Some(image) = self.read_image(map, source, ctx, &mut scene.images)? else {
             return Ok(None);
         };
@@ -294,31 +297,39 @@ impl TextureCache {
         images: &mut Vec<Image>,
     ) -> Result<Option<ImageId>, ImportError> {
         let identity = |bytes: &[u8]| (bytes.as_ptr(), bytes.len());
-        let read = ctx.read_relative_checked(source.origin, &map.path, |handle, size| {
-            if !matches!(handle, AssetHandle::Bytes(bytes) if self.payloads.contains(&identity(bytes))) {
-                self.budget.check_image_bytes(size)?;
+        let reference_only = ctx.image_load_policy() == ImageLoadPolicy::ExternalRefOnly;
+        let (path, bytes) = if reference_only {
+            (ctx.resolve_reference(source.origin, &map.path)?, None)
+        } else {
+            let read = ctx.read_relative_checked(source.origin, &map.path, |handle, size| {
+                if !matches!(handle, AssetHandle::Bytes(bytes) if self.payloads.contains(&identity(bytes))) {
+                    self.budget.check_image_bytes(size)?;
+                }
+                Ok(())
+            });
+            ctx.check_cancelled()?;
+            match read {
+                Ok((path, bytes)) if bytes.is_empty() => {
+                    ctx.mark_asset_failed(&path);
+                    source
+                        .issue(
+                            ctx,
+                            "obj.mtl_empty_image",
+                            format!("empty MTL texture image {}", map.path),
+                        )
+                        .map_err(|error| error.with_asset_path(path))?;
+                    return Ok(None);
+                }
+                Ok((path, bytes)) => (path, Some(bytes)),
+                Err(error) if ctx.mode() == ImportMode::Lenient && not_found(&error) => {
+                    let path = match error.kind() {
+                        ImportErrorKind::Asset { path, .. } => path.clone(),
+                        _ => source.origin.resolve_from_file(&map.path)?,
+                    };
+                    (path, None)
+                }
+                Err(error) => return Err(error),
             }
-            Ok(())
-        });
-        ctx.check_cancelled()?;
-        let (path, bytes) = match read {
-            Ok((_, bytes)) if bytes.is_empty() => {
-                source.issue(
-                    ctx,
-                    "obj.mtl_empty_image",
-                    format!("empty MTL texture image {}", map.path),
-                )?;
-                return Ok(None);
-            }
-            Ok((path, bytes)) => (path, Some(bytes)),
-            Err(error) if ctx.mode() == ImportMode::Lenient && not_found(&error) => {
-                let path = match error.kind() {
-                    ImportErrorKind::Asset { path, .. } => path.clone(),
-                    _ => source.origin.resolve_from_file(&map.path)?,
-                };
-                (path, None)
-            }
-            Err(error) => return Err(error),
         };
         if let Some(&image) = self.images.get(&path) {
             return Ok(Some(image));
@@ -337,11 +348,13 @@ impl TextureCache {
                 uri: Some(map.path.clone()),
             }
         } else {
-            source.issue(
-                ctx,
-                "obj.mtl_missing_image",
-                format!("MTL texture image {path} is missing"),
-            )?;
+            if !reference_only {
+                source.issue(
+                    ctx,
+                    "obj.mtl_missing_image",
+                    format!("MTL texture image {path} is missing"),
+                )?;
+            }
             ImageData::External {
                 uri: path.as_str().to_owned(),
                 media_type,

@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use baozi_core::{
     AlphaMode, AttributeDomain, BlendMode, ColorChannel, ColorInterpretation, Image, ImageData,
@@ -7,7 +10,8 @@ use baozi_core::{
     TextureChannelSwizzle, TextureId, TextureRole, TopologyKind,
 };
 use baozi_import::{
-    AssetPath, Diagnostic, ImportContext, ImportError, ImportLimits, ImportMode, try_reserve,
+    AssetPath, Diagnostic, ImageLoadPolicy, ImportContext, ImportError, ImportLimits, ImportMode,
+    try_reserve,
 };
 
 use crate::{
@@ -40,7 +44,7 @@ pub(crate) struct SurfaceAssets<'package> {
     package: &'package Package,
     root_units: f64,
     materials: HashMap<(usize, Style), MaterialId>,
-    images: HashMap<&'package AssetPath, ImageId>,
+    images: HashMap<Cow<'package, AssetPath>, ImageId>,
     image_bytes: u64,
     vertices: usize,
     ignored: HashSet<(usize, u32)>,
@@ -271,25 +275,30 @@ impl<'package> SurfaceAssets<'package> {
                         "texture group refers to missing texture {resource}"
                     )));
                 };
-                let path = self.package.target(Some(&model.path), &definition.path)?;
-                require_relationship(&model.relationships.textures, path, &model.path, context)?;
+                let policy = context.image_load_policy();
+                let path =
+                    self.package
+                        .texture_target(Some(&model.path), &definition.path, policy)?;
+                require_relationship(&model.relationships.textures, &path, &model.path, context)?;
                 self.package
-                    .check_content_type(path, definition.media_type, context)?;
-                let image = self.image(path, definition.media_type, scene, context)?;
-                let sampler = SamplerId(arena_id(scene.samplers.len())?);
-                push(
-                    &mut scene.samplers,
-                    definition.sampler.clone(),
-                    "texture samplers",
-                )?;
-                let texture_id = TextureId(arena_id(scene.textures.len())?);
-                let mut texture = Texture::new(image);
-                texture.sampler = Some(sampler);
-                push(&mut scene.textures, texture, "textures")?;
+                    .check_content_type(&path, definition.media_type, context)?;
                 let mut material = display_material([1.0; 4]);
-                let mut binding = TextureBinding::new(TextureRole::BaseColor, texture_id);
-                binding.swizzle = TextureChannelSwizzle::RGB;
-                push(&mut material.bindings, binding, "texture bindings")?;
+                if policy != ImageLoadPolicy::Skip {
+                    let image = self.image(path, definition.media_type, scene, context)?;
+                    let sampler = SamplerId(arena_id(scene.samplers.len())?);
+                    push(
+                        &mut scene.samplers,
+                        definition.sampler.clone(),
+                        "texture samplers",
+                    )?;
+                    let texture_id = TextureId(arena_id(scene.textures.len())?);
+                    let mut texture = Texture::new(image);
+                    texture.sampler = Some(sampler);
+                    push(&mut scene.textures, texture, "textures")?;
+                    let mut binding = TextureBinding::new(TextureRole::BaseColor, texture_id);
+                    binding.swizzle = TextureChannelSwizzle::RGB;
+                    push(&mut material.bindings, binding, "texture bindings")?;
+                }
                 material
             }
         };
@@ -301,13 +310,17 @@ impl<'package> SurfaceAssets<'package> {
 
     fn image(
         &mut self,
-        path: &'package AssetPath,
+        path: Cow<'package, AssetPath>,
         media_type: &str,
         scene: &mut Scene,
-        context: &ImportContext<'_>,
+        context: &mut ImportContext<'_>,
     ) -> Result<ImageId, ImportError> {
-        if let Some(&id) = self.images.get(path) {
+        if let Some(&id) = self.images.get(path.as_ref()) {
             if let ImageData::Encoded {
+                media_type: declared,
+                ..
+            }
+            | ImageData::External {
                 media_type: declared,
                 ..
             } = &scene[id].data
@@ -319,33 +332,43 @@ impl<'package> SurfaceAssets<'package> {
             }
             return Ok(id);
         }
-        let declared = self.package.image_size(path)?;
-        let total = self
-            .image_bytes
-            .checked_add(declared)
-            .ok_or_else(|| invalid("image byte count overflow"))?;
-        context.limits().check_image_bytes(total)?;
-        let bytes = self.package.bytes(path)?;
-        let signature: &[u8] = if media_type == "image/png" {
-            b"\x89PNG\r\n\x1a\n"
+        let data = if context.image_load_policy() == ImageLoadPolicy::ExternalRefOnly {
+            let len = context.source_path().as_str().len() as u64 + 3 + path.as_str().len() as u64;
+            context.charge_embedded_bytes(len)?;
+            ImageData::External {
+                uri: format!("{}[/{path}]", context.source_path()),
+                media_type: Some(media_type.to_owned()),
+            }
         } else {
-            b"\xff\xd8"
+            let declared = self.package.image_size(&path)?;
+            let total = self
+                .image_bytes
+                .checked_add(declared)
+                .ok_or_else(|| invalid("image byte count overflow"))?;
+            context.limits().check_image_bytes(total)?;
+            let bytes = self.package.bytes(&path)?;
+            let signature: &[u8] = if media_type == "image/png" {
+                b"\x89PNG\r\n\x1a\n"
+            } else {
+                b"\xff\xd8"
+            };
+            if !bytes.starts_with(signature) {
+                return Err(invalid(format!(
+                    "image {path} does not match its declared content type"
+                )));
+            }
+            self.image_bytes = total;
+            ImageData::Encoded {
+                bytes,
+                media_type: Some(media_type.to_owned()),
+                uri: Some(format!("/{path}")),
+            }
         };
-        if !bytes.starts_with(signature) {
-            return Err(invalid(format!(
-                "image {path} does not match its declared content type"
-            )));
-        }
         let id = ImageId(arena_id(scene.images.len())?);
-        let mut image = Image::new(ImageData::Encoded {
-            bytes,
-            media_type: Some(media_type.to_owned()),
-            uri: Some(format!("/{path}")),
-        });
+        let mut image = Image::new(data);
         image.name = Some(path.as_str().to_owned());
         push(&mut scene.images, image, "images")?;
         put(&mut self.images, path, id, "image paths")?;
-        self.image_bytes = total;
         Ok(id)
     }
 }

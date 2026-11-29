@@ -146,7 +146,7 @@ fn explicit_scene_loads_only_its_sidecar_and_remaps_its_mesh() {
 }
 
 fn assert_loaded_assets(report: &ImportReport, expected: &[&str]) {
-    let loaded: Vec<_> = report.loaded_assets.iter().map(AssetPath::as_str).collect();
+    let loaded: Vec<_> = report.loaded_assets().map(AssetPath::as_str).collect();
     assert_eq!(loaded.as_slice(), expected);
 }
 

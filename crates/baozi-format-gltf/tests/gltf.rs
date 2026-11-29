@@ -121,7 +121,7 @@ fn selected_scene_ignores_unused_resource_uris_and_shares_encoded_images() {
     };
     assert!(std::sync::Arc::ptr_eq(a, b));
     assert_eq!(&**a, &[0, 1, 2]);
-    assert_eq!(report.loaded_assets.len(), 1);
+    assert_eq!(report.loaded_assets().count(), 1);
     doc["textures"][0] = json!({"extensions":{"VENDOR_image":{"source":0}}});
     let report = read(&importer(), &doc).unwrap();
     assert_eq!(report.scene.textures.len(), 2);

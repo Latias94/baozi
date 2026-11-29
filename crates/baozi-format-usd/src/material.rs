@@ -6,7 +6,9 @@ use baozi_core::{
     AlphaMode, BlendMode, ClearcoatFactors, Material, MaterialId, PbrMetallicRoughness,
     PbrSpecularGlossiness, Primitive, Scene, ShadingModel, TextureRole,
 };
-use baozi_import::{AssetPath, DecodeBudget, ImportContext, ImportError, try_reserve_map};
+use baozi_import::{
+    AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, try_reserve_map,
+};
 
 use crate::layer::push;
 use crate::stage::Index;
@@ -278,6 +280,13 @@ impl Input {
         }
     }
 
+    fn has_constant(self) -> bool {
+        !matches!(
+            self.role,
+            TextureRole::Normal | TextureRole::Displacement | TextureRole::Occlusion
+        )
+    }
+
     fn value(
         self,
         node: usize,
@@ -299,12 +308,12 @@ impl Input {
         value: [f32; 3],
         network: &mut Network<'_, '_, '_, '_>,
     ) -> Result<[f32; 3], ImportError> {
-        let projected = match self.role {
-            TextureRole::Normal | TextureRole::Displacement | TextureRole::Occlusion => {
-                self.fallback
-            }
-            TextureRole::Emissive => value.map(|lane| lane.max(0.0)),
-            _ => value.map(|lane| lane.clamp(0.0, 1.0)),
+        let projected = if !self.has_constant() {
+            self.fallback
+        } else if self.role == TextureRole::Emissive {
+            value.map(|lane| lane.max(0.0))
+        } else {
+            value.map(|lane| lane.clamp(0.0, 1.0))
         };
         if value != projected {
             network.loss(
@@ -392,6 +401,7 @@ impl<'layer> Prepared<'layer> {
         }
         let mut uniform = INPUTS.map(|input| input.fallback);
         let mut samples = [None; INPUTS.len()];
+        let skip_images = network.ctx.image_load_policy() == ImageLoadPolicy::Skip;
         for (slot, mut input) in INPUTS.into_iter().enumerate() {
             network.ctx.check_cancelled()?;
             if matches!((slot, specular), (METALLIC, true) | (SPECULAR, false))
@@ -408,8 +418,10 @@ impl<'layer> Prepared<'layer> {
                     if let Some(output) = Output::from_port(port.name, input.rgb)
                         && network.shader(port.node)? == Some("UsdUVTexture")
                     {
-                        (uniform[slot], samples[slot]) =
-                            Sample::read(port, input.role, output, primitive, network)?;
+                        if !skip_images || input.has_constant() {
+                            (uniform[slot], samples[slot]) =
+                                Sample::read(port, input.role, output, primitive, network)?;
+                        }
                     } else {
                         network.loss(
                             shader,

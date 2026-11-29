@@ -285,7 +285,7 @@ impl<'a> InstancePose<'a> {
                 "mesh instance references an unknown skin",
             ))?;
             let palette = pose
-                .skin_palette(skin_id)
+                .skin_palette_world(skin_id)
                 .ok_or(EvalError::InvalidData("pose is missing the skin palette"))?;
             if palette.is_empty() || palette.len() != skin.joints.len() {
                 return Err(EvalError::InvalidData(

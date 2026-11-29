@@ -16,6 +16,7 @@ pub struct ScenePose {
     traversal: WorldTransformScratch,
     weights: Vec<Vec<f32>>,
     palettes: Vec<Vec<Mat4>>,
+    sampled_arenas: Option<[(usize, usize); 3]>,
     #[cfg(feature = "vrm")]
     constraint_worlds: Vec<Mat4>,
 }
@@ -56,12 +57,74 @@ impl ScenePose {
         self.weights.get(instance.index()).map(Vec::as_slice)
     }
 
-    /// Returns a skin's sampled `joint_world * inverse_bind` matrices in joint order.
-    pub fn skin_palette(&self, skin: SkinId) -> Option<&[Mat4]> {
+    /// Borrows the sampled `joint_world * inverse_bind` matrices in skin joint order.
+    ///
+    /// These matrices map mesh-local bind positions to world space.
+    /// Use [`Self::skin_palette_for_instance`] when a draw also applies its model transform.
+    pub fn skin_palette_world(&self, skin: SkinId) -> Option<&[Mat4]> {
         self.palettes.get(skin.index()).map(Vec::as_slice)
     }
 
+    /// Replaces `out` with `mesh_world_inverse * joint_world * inverse_bind` in skin joint order.
+    ///
+    /// `mesh_world` is the sampled world transform of the instance's owning node.
+    /// Every batch placement shares this palette, even if the batch has no placements.
+    /// After skinning, apply `mesh_world * placement_local` for each batch placement,
+    /// or just `mesh_world` for an unbatched instance.
+    ///
+    /// An instance without a skin returns an empty palette. Capacity is reused, and
+    /// `out` is empty on any error, including a non-finite matrix product.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsampled pose, mismatched scene arenas, an out-of-range
+    /// instance, node, or skin, or a skinned node whose world transform has no finite inverse.
+    /// Pass the same scene used to sample this pose. Sample it again after edits because
+    /// the arena check does not track in-place changes.
+    pub fn skin_palette_for_instance(
+        &self,
+        scene: &Scene,
+        instance: MeshInstanceId,
+        out: &mut Vec<Mat4>,
+    ) -> Result<(), EvalError> {
+        out.clear();
+        if self.sampled_arenas != Some(scene_arenas(scene)) {
+            return Err(EvalError::InvalidData("pose does not match the scene"));
+        }
+        let instance = scene.mesh_instance(instance).ok_or(EvalError::InvalidData(
+            "mesh instance index is out of range",
+        ))?;
+        let mesh_world = self
+            .worlds
+            .get(instance.node)
+            .ok_or(EvalError::InvalidData(
+                "pose is missing the mesh node transform",
+            ))?;
+        let Some(skin) = instance.skin else {
+            return Ok(());
+        };
+        let world_palette = self
+            .skin_palette_world(skin)
+            .filter(|palette| !palette.is_empty())
+            .ok_or(EvalError::InvalidData("pose is missing the skin palette"))?;
+        let mesh_world_inverse = mesh_world.inverse().ok_or(EvalError::InvalidData(
+            "skin palette requires an invertible mesh node world transform",
+        ))?;
+
+        out.try_reserve(world_palette.len())?;
+        for &world in world_palette {
+            let local = mesh_world_inverse * world;
+            if !local.is_finite() {
+                out.clear();
+                return Err(EvalError::NonFinite("mesh-local skin palette"));
+            }
+            out.push(local);
+        }
+        Ok(())
+    }
+
     fn reset_inputs(&mut self, scene: &Scene) -> Result<(), EvalError> {
+        self.sampled_arenas = None;
         self.locals.clear();
         self.locals.try_reserve(scene.nodes.len())?;
         self.locals
@@ -118,8 +181,20 @@ impl ScenePose {
             palette.try_reserve(skin.joints.len())?;
             skin.compute_palette(&self.worlds, None, palette)?;
         }
+        self.sampled_arenas = Some(scene_arenas(scene));
         Ok(())
     }
+}
+
+fn scene_arenas(scene: &Scene) -> [(usize, usize); 3] {
+    [
+        (scene.nodes.as_ptr().addr(), scene.nodes.len()),
+        (
+            scene.mesh_instances.as_ptr().addr(),
+            scene.mesh_instances.len(),
+        ),
+        (scene.skins.as_ptr().addr(), scene.skins.len()),
+    ]
 }
 
 /// Samples animation and evaluates runtime geometry for a Baozi scene.

@@ -134,7 +134,7 @@ fn obj_url_discovers_and_imports_multiple_material_libraries() {
     let report = importer.read_asset(&io, &path).unwrap();
     assert!(report.diagnostics.is_empty());
     assert_eq!(
-        report.loaded_assets,
+        report.loaded_assets().cloned().collect::<Vec<_>>(),
         [path, red_path, blue_path, image_path]
     );
     let [red, blue] = report.scene.materials.as_slice() else {

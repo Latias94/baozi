@@ -9,14 +9,20 @@ use std::sync::Arc;
 
 use baozi_core::{Image, ImageData, Scene};
 use baozi_import::{
-    AssetHandle, AssetPath, DecodeBudget, Diagnostic, ImportContext, ImportError, ImportLimits,
-    ImportMode, try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set, util::uri,
+    AssetHandle, AssetPath, DecodeBudget, Diagnostic, ImageLoadPolicy, ImportContext, ImportError,
+    ImportLimits, ImportMode, try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set,
+    util::uri,
 };
 
 use crate::schema::{Document, item};
 
 type Bytes = Arc<[u8]>;
 type UriData = (Bytes, Option<String>);
+
+pub(crate) struct ProjectedImages {
+    pub(crate) ids: Vec<Option<u32>>,
+    pub(crate) external_paths: Vec<Option<AssetPath>>,
+}
 
 pub(crate) struct Resources<'a> {
     doc: &'a Document,
@@ -114,11 +120,19 @@ impl<'a> Resources<'a> {
         let bytes = if let Some(uri) = &buffer.uri {
             let cached = &self.external[index];
             if cached.get().is_none() {
-                let (bytes, _) = read_uri(uri, ctx, UriKind::Buffer)?;
+                let (bytes, path) = if is_data_uri(uri) {
+                    (read_data_uri(uri, ctx, UriKind::Buffer)?.0, None)
+                } else {
+                    let (path, bytes) = read_external_uri(uri, ctx, UriKind::Buffer)?;
+                    (bytes, Some(path))
+                };
                 if bytes.len() < buffer.byte_length {
-                    return Err(ImportError::invalid_data(
-                        "external buffer is shorter than declared",
-                    ));
+                    let error =
+                        ImportError::invalid_data("external buffer is shorter than declared");
+                    return Err(match path {
+                        Some(path) => error.with_asset_path(path),
+                        None => error,
+                    });
                 }
                 let _ = cached.set(bytes);
             }
@@ -141,32 +155,36 @@ impl<'a> Resources<'a> {
         scene: &mut Scene,
         thumbnail: Option<usize>,
         ctx: &mut ImportContext<'_>,
-    ) -> Result<Vec<Option<u32>>, ImportError> {
+    ) -> Result<ProjectedImages, ImportError> {
         let mut ranges = HashMap::<ImageView, Bytes>::new();
         let mut inline = HashMap::<&str, UriData>::new();
         let mut external = HashSet::new();
-        let embedded = thumbnail.filter(|&source| {
+        let policy = ctx.image_load_policy();
+        let selected_thumbnail = thumbnail.filter(|&source| {
             let image = &self.doc.images[source];
-            image.buffer_view.is_some() || image.uri.as_deref().is_some_and(is_data_uri)
+            policy != ImageLoadPolicy::Skip
+                && (policy == ImageLoadPolicy::ExternalRefOnly
+                    || image.buffer_view.is_some()
+                    || image.uri.as_deref().is_some_and(is_data_uri))
         });
-        let selected = crate::appearance::image_projection(scene, self.doc.images.len(), embedded)?;
+        let ids =
+            crate::appearance::image_projection(scene, self.doc.images.len(), selected_thumbnail)?;
         #[cfg(feature = "vrm")]
         if let Some((source, id)) =
-            thumbnail.and_then(|source| Some((source, selected.get(source).copied().flatten()?)))
+            thumbnail.and_then(|source| Some((source, ids.get(source).copied().flatten()?)))
         {
             crate::vrm::project_thumbnail_image(scene, source, id as usize, &self.budget)?;
         }
-        try_reserve(
-            &mut scene.images,
-            selected.iter().flatten().count(),
-            "glTF images",
-        )?;
-        for (image, id) in self.doc.images.iter().zip(&selected) {
+        let count = ids.iter().flatten().count();
+        try_reserve(&mut scene.images, count, "glTF images")?;
+        let mut external_paths = Vec::new();
+        try_reserve(&mut external_paths, count, "glTF image paths")?;
+        for (image, id) in self.doc.images.iter().zip(&ids) {
             if id.is_none() {
                 continue;
             }
             ctx.check_cancelled()?;
-            let data = match (&image.uri, image.buffer_view) {
+            let (data, path) = match (&image.uri, image.buffer_view) {
                 (None, Some(index)) => {
                     let view = item(&self.doc.buffer_views, index, "image buffer view")?;
                     if view.byte_stride.is_some() {
@@ -202,43 +220,41 @@ impl<'a> Resources<'a> {
                         charge.commit();
                         bytes
                     };
-                    ImageData::Encoded {
-                        bytes,
-                        media_type: image.mime_type.clone(),
-                        uri: None,
-                    }
+                    (
+                        ImageData::Encoded {
+                            bytes,
+                            media_type: image.mime_type.clone(),
+                            uri: None,
+                        },
+                        None,
+                    )
                 }
-                (Some(uri), None) => {
-                    let read = if is_data_uri(uri) {
-                        if let Some(entry) = inline.get(uri.as_str()) {
-                            Ok(entry.clone())
-                        } else {
-                            try_reserve_map(&mut inline, 1, "glTF image data URIs")?;
-                            read_uri(uri, ctx, UriKind::Image(&self.budget, &mut external)).inspect(
-                                |entry| {
-                                    inline.insert(uri, entry.clone());
-                                },
-                            )
-                        }
+                (Some(uri), None) if is_data_uri(uri) => {
+                    let (bytes, media_type) = if let Some(entry) = inline.get(uri.as_str()) {
+                        entry.clone()
                     } else {
-                        read_uri(uri, ctx, UriKind::Image(&self.budget, &mut external))
+                        try_reserve_map(&mut inline, 1, "glTF image data URIs")?;
+                        let entry =
+                            read_data_uri(uri, ctx, UriKind::Image(&self.budget, &mut external))?;
+                        inline.insert(uri, entry.clone());
+                        entry
                     };
-                    match read {
-                        Ok((bytes, media_type)) => ImageData::Encoded {
+                    (
+                        ImageData::Encoded {
                             bytes,
                             media_type: image.mime_type.clone().or(media_type),
-                            uri: (!is_data_uri(uri)).then(|| uri.clone()),
+                            uri: None,
                         },
-                        Err(error) if ctx.mode() == ImportMode::Lenient && error.is_not_found() => {
-                            ctx.warn(Diagnostic::warning("missing-image", error.to_string()));
-                            ImageData::External {
-                                uri: uri.clone(),
-                                media_type: image.mime_type.clone(),
-                            }
-                        }
-                        Err(error) => return Err(error),
-                    }
+                        None,
+                    )
                 }
+                (Some(uri), None) => read_image_reference(
+                    uri,
+                    image.mime_type.clone(),
+                    ctx,
+                    &self.budget,
+                    &mut external,
+                )?,
                 _ => {
                     return Err(ImportError::invalid_data(
                         "image must declare exactly one URI or buffer view",
@@ -251,8 +267,12 @@ impl<'a> Resources<'a> {
                 .doc
                 .metadata(image.extras.as_deref(), image.extensions.as_ref())?;
             scene.images.push(decoded);
+            external_paths.push(path);
         }
-        Ok(selected)
+        Ok(ProjectedImages {
+            ids,
+            external_paths,
+        })
     }
 }
 
@@ -292,69 +312,120 @@ enum UriKind<'a> {
     Image(&'a DecodeBudget, &'a mut HashSet<(*const u8, usize)>),
 }
 
-fn read_uri(
+impl UriKind<'_> {
+    fn max_bytes(&self, ctx: &ImportContext<'_>) -> u64 {
+        match self {
+            Self::Buffer => ctx.limits().max_file_bytes,
+            Self::Image(..) => ctx.limits().max_image_bytes,
+        }
+    }
+}
+
+fn read_image_reference(
+    reference: &str,
+    media_type: Option<String>,
+    ctx: &mut ImportContext<'_>,
+    budget: &DecodeBudget,
+    external: &mut HashSet<(*const u8, usize)>,
+) -> Result<(ImageData, Option<AssetPath>), ImportError> {
+    if ctx.image_load_policy() == ImageLoadPolicy::ExternalRefOnly {
+        let normalized = external_reference(reference, ctx)?;
+        let path = ctx.resolve_reference(ctx.source_path(), &normalized)?;
+        return Ok((
+            ImageData::External {
+                uri: path.as_str().to_owned(),
+                media_type,
+            },
+            None,
+        ));
+    }
+    match read_external_uri(reference, ctx, UriKind::Image(budget, external)) {
+        Ok((path, bytes)) => Ok((
+            ImageData::Encoded {
+                bytes,
+                media_type,
+                uri: Some(reference.to_owned()),
+            },
+            Some(path),
+        )),
+        Err(error) if ctx.mode() == ImportMode::Lenient && error.is_not_found() => {
+            ctx.warn(Diagnostic::warning("missing-image", error.to_string()));
+            Ok((
+                ImageData::External {
+                    uri: reference.to_owned(),
+                    media_type,
+                },
+                None,
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn read_data_uri(
     reference: &str,
     ctx: &mut ImportContext<'_>,
     kind: UriKind<'_>,
 ) -> Result<UriData, ImportError> {
-    let maximum = match kind {
-        UriKind::Buffer => ctx.limits().max_file_bytes,
-        UriKind::Image(..) => ctx.limits().max_image_bytes,
-    };
-    if is_data_uri(reference) {
-        let data = uri::split_data_uri(reference)?;
-        if matches!(kind, UriKind::Image(..)) {
-            let unescaped_maximum = if data.is_base64 {
-                maximum.div_ceil(3).saturating_mul(4)
-            } else {
-                maximum
-            };
-            let encoded_maximum = unescaped_maximum.saturating_mul(3);
-            ImportLimits::check_bytes(
-                "glTF encoded image data URI bytes",
-                data.payload.len() as u64,
-                encoded_maximum,
-            )?;
-        }
-        let size = uri::data_uri_byte_len(&data)?;
-        ImportLimits::check_bytes("glTF resource bytes", size, maximum)?;
-        if let UriKind::Image(budget, _) = kind {
-            budget.count_image_bytes(size)?;
-        }
-        let charge = reserve_embedded(ctx, size)?;
-        let bytes = uri::decode_data_uri(&data, maximum, ctx.mode())?.into();
-        charge.commit();
-        let media = data
-            .metadata
-            .split(';')
-            .next()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        Ok((bytes, media))
-    } else {
-        let normalized = external_reference(reference, ctx)?;
-        let source = ctx.source_path().clone();
-        let (_, bytes) = ctx.read_relative_checked(&source, &normalized, |handle, length| {
-            ImportLimits::check_bytes("glTF resource bytes", length, maximum)?;
-            if let UriKind::Image(budget, external) = &kind {
-                let counted = matches!(handle, AssetHandle::Bytes(bytes)
-                    if external.contains(&(bytes.as_ptr(), bytes.len())));
-                if !counted {
-                    budget.check_image_bytes(length)?;
-                }
-            }
-            Ok(())
-        })?;
-        if let UriKind::Image(budget, external) = kind {
-            let identity = (bytes.as_ptr(), bytes.len());
-            if !external.contains(&identity) {
-                budget.count_image_bytes(bytes.len() as u64)?;
-                try_reserve_set(external, 1, "glTF external image identities")?;
-                external.insert(identity);
-            }
-        }
-        Ok((bytes, None))
+    let maximum = kind.max_bytes(ctx);
+    let data = uri::split_data_uri(reference)?;
+    if matches!(kind, UriKind::Image(..)) {
+        let unescaped_maximum = if data.is_base64 {
+            maximum.div_ceil(3).saturating_mul(4)
+        } else {
+            maximum
+        };
+        ImportLimits::check_bytes(
+            "glTF encoded image data URI bytes",
+            data.payload.len() as u64,
+            unescaped_maximum.saturating_mul(3),
+        )?;
     }
+    let size = uri::data_uri_byte_len(&data)?;
+    ImportLimits::check_bytes("glTF resource bytes", size, maximum)?;
+    if let UriKind::Image(budget, _) = kind {
+        budget.count_image_bytes(size)?;
+    }
+    let charge = reserve_embedded(ctx, size)?;
+    let bytes = uri::decode_data_uri(&data, maximum, ctx.mode())?.into();
+    charge.commit();
+    let media = data
+        .metadata
+        .split(';')
+        .next()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    Ok((bytes, media))
+}
+
+fn read_external_uri(
+    reference: &str,
+    ctx: &mut ImportContext<'_>,
+    kind: UriKind<'_>,
+) -> Result<(AssetPath, Bytes), ImportError> {
+    let maximum = kind.max_bytes(ctx);
+    let normalized = external_reference(reference, ctx)?;
+    let source = ctx.source_path().clone();
+    let (path, bytes) = ctx.read_relative_checked(&source, &normalized, |handle, length| {
+        ImportLimits::check_bytes("glTF resource bytes", length, maximum)?;
+        if let UriKind::Image(budget, external) = &kind {
+            let counted = matches!(handle, AssetHandle::Bytes(bytes)
+                if external.contains(&(bytes.as_ptr(), bytes.len())));
+            if !counted {
+                budget.check_image_bytes(length)?;
+            }
+        }
+        Ok(())
+    })?;
+    if let UriKind::Image(budget, external) = kind {
+        let identity = (bytes.as_ptr(), bytes.len());
+        if !external.contains(&identity) {
+            budget.count_image_bytes(bytes.len() as u64)?;
+            try_reserve_set(external, 1, "glTF external image identities")?;
+            external.insert(identity);
+        }
+    }
+    Ok((path, bytes))
 }
 
 fn reserve_embedded(

@@ -1,11 +1,23 @@
 use std::io::{self, Write};
 
 use baozi::import::Severity;
-use baozi::scene::TopologyKind;
+use baozi::scene::{SceneFeatureReport, TopologyKind};
 use baozi::{AssetPath, Diagnostic, ImportReport, Scene};
 use serde_json::{Value, json};
 
-pub fn write_json(report: &ImportReport, out: &mut impl Write) -> io::Result<()> {
+pub fn write_json(
+    report: &ImportReport,
+    features: Option<&SceneFeatureReport>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    #[derive(serde::Serialize)]
+    struct JsonReport<'a> {
+        #[serde(flatten)]
+        summary: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        features: Option<&'a SceneFeatureReport>,
+    }
+
     let scene = &report.scene;
     let bounds = scene
         .compute_bounds()
@@ -19,11 +31,15 @@ pub fn write_json(report: &ImportReport, out: &mut impl Write) -> io::Result<()>
         ("counts", Value::from_iter(counts(scene))),
         ("diagnostics", Value::Array(diagnostics)),
     ]);
-    serde_json::to_writer_pretty(&mut *out, &summary)?;
+    serde_json::to_writer_pretty(&mut *out, &JsonReport { summary, features })?;
     writeln!(out)
 }
 
-pub fn write_text(report: &ImportReport, out: &mut impl Write) -> io::Result<()> {
+pub fn write_text(
+    report: &ImportReport,
+    features: Option<&SceneFeatureReport>,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let scene = &report.scene;
     writeln!(out, "Format: {} ({})", report.format.name, report.format.id)?;
     writeln!(
@@ -45,6 +61,21 @@ pub fn write_text(report: &ImportReport, out: &mut impl Write) -> io::Result<()>
     writeln!(out, "Counts:")?;
     for (name, count) in counts(scene) {
         writeln!(out, "  {name}: {count}")?;
+    }
+    if let Some(features) = features {
+        writeln!(out, "Features:")?;
+        if features.is_empty() {
+            writeln!(out, "  (none)")?;
+        }
+        for (feature, entities) in features.iter() {
+            write!(out, "  {feature:?}:")?;
+            let mut separator = " ";
+            for entity in entities {
+                write!(out, "{separator}{entity}")?;
+                separator = ", ";
+            }
+            writeln!(out)?;
+        }
     }
     Ok(())
 }

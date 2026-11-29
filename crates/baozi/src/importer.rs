@@ -6,8 +6,8 @@ use baozi_import::ImportErrorKind;
 use baozi_import::{FormatImporter, FormatRegistry, ProgressEvent};
 
 use crate::{
-    AssetDependency, AssetIo, AssetPath, CancellationToken, ImportError, ImportLimits, ImportMode,
-    ImportOption, ImportOptions, ImportReport, SceneSummary,
+    AssetDependency, AssetIo, AssetPath, CancellationToken, ImageLoadPolicy, ImportError,
+    ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport, SceneSummary,
 };
 #[cfg(feature = "postprocess")]
 use crate::{Diagnostic, Pipeline, PostProcessFlags};
@@ -125,6 +125,12 @@ impl Importer {
     /// Sets the default recovery policy.
     pub fn with_mode(mut self, mode: ImportMode) -> Self {
         self.inner = self.inner.with_mode(mode);
+        self
+    }
+
+    /// Sets the default policy for loading authored images.
+    pub fn with_image_load_policy(mut self, policy: ImageLoadPolicy) -> Self {
+        self.inner = self.inner.with_image_load_policy(policy);
         self
     }
 
@@ -433,7 +439,7 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
     fn load(
         &self,
         options: &ImportOptions,
-        import: impl FnOnce(&ImportOptions) -> Result<ImportReport, ImportError>,
+        import: impl FnOnce(&ImportOptions) -> Result<baozi_import::ImportReport, ImportError>,
     ) -> Result<ImportReport, ImportError> {
         #[cfg(feature = "postprocess")]
         if let Some(pipeline) = &self.pipeline {
@@ -454,9 +460,9 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
             } else {
                 import(options)?
             };
-            return Self::prepare(report, pipeline, options);
+            return Self::prepare(report.into(), pipeline, options);
         }
-        import(options)
+        import(options).map(ImportReport::from)
     }
 
     #[cfg(feature = "postprocess")]
@@ -469,48 +475,62 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
         let max_diagnostics = limits
             .max_diagnostics
             .saturating_sub(report.diagnostics.len());
-        let path = &report.loaded_assets[0];
+        let path = report.observed_assets[0].path.clone();
         let progress = |event: crate::postprocess::PostProcessProgress<'_>| {
             if event.fraction < 1.0
                 && let Some(callback) = options.progress()
             {
                 let fraction = (0.5 + event.fraction * 0.5).min(1.0 - f32::EPSILON);
-                callback(ProgressEvent::new(event.pass, Some(fraction), path));
+                callback(ProgressEvent::new(event.pass, Some(fraction), &path));
             }
         };
         let mut context = crate::postprocess::PassContext::default()
             .with_cancellation(options.cancellation().clone())
-            .with_max_diagnostics(max_diagnostics);
+            .with_max_diagnostics(max_diagnostics)
+            .with_arena_remap(&report.scene);
         if options.progress().is_some() {
             context = context.with_progress(&progress);
         }
-        pipeline
-            .run_with(&mut report.scene, &mut context)
-            .map_err(|error| {
-                if matches!(
-                    error.kind(),
-                    crate::postprocess::PostProcessErrorKind::Cancelled
-                ) {
-                    ImportErrorKind::Cancelled
-                } else {
-                    ImportErrorKind::Processing(Box::new(error))
-                }
-            })?;
-        limits.validate_scene(&report.scene)?;
+        let result =
+            pipeline
+                .run_with(&mut report.scene, &mut context)
+                .map_err(|error| -> ImportError {
+                    if matches!(
+                        error.kind(),
+                        crate::postprocess::PostProcessErrorKind::Cancelled
+                    ) {
+                        ImportErrorKind::Cancelled.into()
+                    } else {
+                        ImportErrorKind::Processing(Box::new(error)).into()
+                    }
+                });
+        report.postprocess_remap = context.take_arena_remap();
         report.diagnostics.extend(
             context
                 .into_diagnostics()
                 .into_iter()
                 .map(|warning| Diagnostic::warning(warning.code, warning.message)),
         );
-        if options.cancellation().is_cancelled() {
-            return Err(ImportErrorKind::Cancelled.into());
-        }
-        if let Some(callback) = options.progress() {
-            callback(ProgressEvent::new("complete", Some(1.0), path));
-        }
-        if options.cancellation().is_cancelled() {
-            return Err(ImportErrorKind::Cancelled.into());
+        let result = result.and_then(|()| {
+            limits.validate_scene(&report.scene)?;
+            if options.cancellation().is_cancelled() {
+                return Err(ImportErrorKind::Cancelled.into());
+            }
+            if let Some(callback) = options.progress() {
+                callback(ProgressEvent::new("complete", Some(1.0), &path));
+            }
+            if options.cancellation().is_cancelled() {
+                return Err(ImportErrorKind::Cancelled.into());
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            return Err(error.with_import_context(
+                Some(report.format),
+                Some(path),
+                report.observed_assets,
+                report.diagnostics,
+            ));
         }
         Ok(report)
     }

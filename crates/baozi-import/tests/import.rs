@@ -465,7 +465,7 @@ fn resources_share_memory_and_charge_each_opened_path_once() {
         .with_limits(limits)
         .read_asset(&io, &primary)
         .unwrap();
-    assert_eq!(report.loaded_assets.len(), 3);
+    assert_eq!(report.loaded_assets().count(), 3);
     assert_eq!(report.diagnostics.len(), 1);
     for limits in [
         ImportLimits {
@@ -749,7 +749,7 @@ fn rejected_admissions_do_not_count_against_the_file_limit() {
             .with_limits(limits)
             .read_asset(&io, &path)
             .unwrap();
-        assert_eq!(report.loaded_assets.len(), 2);
+        assert_eq!(report.loaded_assets().count(), 2);
     }
 }
 
@@ -791,7 +791,7 @@ fn backend_limit_failures_do_not_cache_or_consume_the_file_budget() {
         .read_asset(&io, &AssetPath::new("model.toy").unwrap())
         .unwrap();
     assert_eq!(refused.load(Ordering::Relaxed), 2);
-    assert_eq!(report.loaded_assets.len(), 2);
+    assert_eq!(report.loaded_assets().count(), 2);
 }
 
 #[test]
@@ -826,7 +826,7 @@ fn bounded_reads_retry_interruptions_cap_growth_and_refund_truncated_sidecars() 
         })
         .read_asset(&io, &AssetPath::new("model.toy").unwrap())
         .unwrap();
-    assert_eq!(report.loaded_assets.len(), 2);
+    assert_eq!(report.loaded_assets().count(), 2);
 }
 
 #[test]
@@ -854,7 +854,7 @@ fn primary_can_be_reopened_as_a_relative_reference_without_double_charging() {
         .read_asset(&io, &path)
         .unwrap();
     assert_eq!(opens.load(Ordering::Relaxed), 2);
-    assert_eq!(report.loaded_assets, [path]);
+    assert_eq!(report.loaded_assets().collect::<Vec<_>>(), [&path]);
 }
 
 #[test]
@@ -963,7 +963,7 @@ fn filesystem_stream_keeps_io_errors_and_resolves_nested_sidecars() {
     );
     assert!(io.resolve(&path, "../outside.bin").is_err());
     let result = importer(Resources).read_asset(&io, &path).unwrap();
-    assert_eq!(result.loaded_assets.len(), 3);
+    assert_eq!(result.loaded_assets().count(), 3);
     let named = importer(Named);
     assert_eq!(
         named.list_scenes_file(&native).unwrap(),

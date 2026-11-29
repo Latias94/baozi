@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use baozi_core::{
-    ImageId, Sampler, SamplerId, Scene, Texture, TextureAddressMode, TextureId, TextureTransform,
-    Vec2,
+    Sampler, SamplerId, Scene, Texture, TextureAddressMode, TextureId, TextureTransform, Vec2,
 };
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
@@ -19,8 +18,7 @@ mod images;
 #[derive(Default)]
 pub(super) struct Textures<'tree> {
     textures: HashMap<i64, Option<FileTexture<'tree>>>,
-    embedded: HashMap<i64, Option<ImageId>>,
-    external: HashMap<(*const u8, usize), ImageId>,
+    images: images::Images,
 }
 
 #[derive(Clone, Copy)]
@@ -169,7 +167,7 @@ impl<'tree> Textures<'tree> {
         } else {
             None
         };
-        let Some(image) = self.load_image(object, video, scene, budget, context)? else {
+        let Some(image) = self.images.read(object, video, scene, budget, context)? else {
             return Ok(None);
         };
 

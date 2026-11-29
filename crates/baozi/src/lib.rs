@@ -3,6 +3,7 @@
 //! Load 3D assets into owned scenes and prepare them with composable passes.
 
 pub mod formats;
+mod import_report;
 mod importer;
 
 pub use baozi_core as scene;
@@ -25,9 +26,10 @@ pub use baozi_import as import;
 pub use baozi_import::ZipAssetIo;
 pub use baozi_import::io;
 pub use baozi_import::{
-    AssetDependency, AssetIo, AssetPath, DependencyKind, Diagnostic, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport, IoError, MemoryAssetIo,
-    PathError, ProgressEvent, SceneSummary, Severity, SourceLocation,
+    AssetDependency, AssetIo, AssetObservation, AssetPath, DependencyKind, Diagnostic,
+    ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportOption,
+    ImportOptions, IoError, MemoryAssetIo, ObservedAsset, PathError, ProgressEvent, SceneSummary,
+    Severity, SourceLocation,
 };
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use baozi_import::{ExternalRefPolicy, FsAssetIo};
@@ -36,6 +38,7 @@ pub use baozi_postprocess as postprocess;
 #[cfg(feature = "postprocess")]
 pub use baozi_postprocess::{Pipeline, PostProcessFlags};
 
+pub use import_report::{DiagnosticView, ImportReport};
 pub use importer::Importer;
 
 /// Loads a model and its external resources from the model's directory.

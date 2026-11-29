@@ -14,6 +14,11 @@ pub struct ImportLimits {
     pub max_total_bytes: u64,
     /// Maximum number of files admitted, including the primary asset.
     pub max_files: usize,
+    /// Maximum path and row bytes retained for distinct asset observations.
+    ///
+    /// This separate metadata limit includes unresolved I/O attempts such as missing sidecars.
+    /// Missing files do not consume the file or source-byte budgets.
+    pub max_asset_observation_bytes: u64,
     /// Maximum number of vertices across all mesh primitives.
     pub max_vertices: usize,
     /// Maximum number of explicit indices across all mesh primitives.
@@ -36,6 +41,7 @@ impl Default for ImportLimits {
             max_file_bytes: 512 * 1024 * 1024,
             max_total_bytes: 1024 * 1024 * 1024,
             max_files: 4096,
+            max_asset_observation_bytes: 16 * 1024 * 1024,
             max_vertices: 16_000_000,
             max_indices: 48_000_000,
             max_meshes: 65_536,

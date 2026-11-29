@@ -61,7 +61,7 @@ fn compressed_interleaved_accessors_and_triangle_indices_import() {
         [[0.0, 0.0, 1.0]; 3]
     );
     assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
-    assert_eq!(report.loaded_assets.len(), 1);
+    assert_eq!(report.loaded_assets().count(), 1);
 }
 
 #[cfg(feature = "meshopt")]
@@ -94,7 +94,7 @@ fn a_compressed_view_in_an_unselected_scene_does_not_open_its_sidecar() {
     let read = |doc: &Value| importer().read_bytes("mesh.gltf", &serde_json::to_vec(doc).unwrap());
     let report = read(&document).unwrap();
     assert_eq!(report.scene.meshes.len(), 1);
-    assert_eq!(report.loaded_assets.len(), 1);
+    assert_eq!(report.loaded_assets().count(), 1);
 
     document["scene"] = json!(1);
     let error = read(&document).unwrap_err();

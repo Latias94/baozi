@@ -305,7 +305,10 @@ fn obj_material_library_prefers_the_full_unquoted_path() {
         .with_mode(ImportMode::Strict)
         .read_asset(&io, &source)
         .unwrap();
-    assert_eq!(report.loaded_assets, [source, library]);
+    assert_eq!(
+        report.loaded_assets().collect::<Vec<_>>(),
+        [&source, &library]
+    );
     assert_eq!(
         report.scene.materials[0].legacy.unwrap().diffuse,
         [0., 1., 0.]
@@ -324,7 +327,10 @@ fn obj_material_library_quotes_protect_spaces_and_comment_markers() {
     io.insert(library.clone(), &b"newmtl paint\n"[..]);
     let importer = Importer::default().with_mode(ImportMode::Strict);
     let report = importer.read_asset(&io, &source).unwrap();
-    assert_eq!(report.loaded_assets, [source.clone(), library.clone()]);
+    assert_eq!(
+        report.loaded_assets().collect::<Vec<_>>(),
+        [&source, &library]
+    );
     io.remove(&library).unwrap();
     let error = importer.read_asset(&io, &source).unwrap_err();
     assert!(matches!(
@@ -399,8 +405,8 @@ fn obj_material_library_falls_back_only_on_unquoted_not_found() {
             .read_asset(&io, &source)
             .unwrap();
         assert_eq!(
-            report.loaded_assets,
-            [source.clone(), red.clone(), blue.clone()]
+            report.loaded_assets().collect::<Vec<_>>(),
+            [&source, &red, &blue]
         );
         assert!(report.diagnostics.is_empty());
         assert_eq!(
@@ -436,7 +442,7 @@ fn obj_material_library_falls_back_only_on_unquoted_not_found() {
         error: || IoError::NoBackend,
     };
     let report = lenient.read_asset(&no_backend, &source).unwrap();
-    assert_eq!(report.loaded_assets, [source]);
+    assert_eq!(report.loaded_assets().collect::<Vec<_>>(), [&source]);
     assert_eq!(
         report
             .diagnostics
@@ -474,12 +480,15 @@ fn obj_lenient_texture_turbulence_accepts_short_tuples_without_changing_mm() {
         );
         if keeps_map {
             assert_eq!(
-                report.loaded_assets,
-                [source.clone(), library.clone(), tile.clone()]
+                report.loaded_assets().collect::<Vec<_>>(),
+                [&source, &library, &tile]
             );
             assert_eq!(report.diagnostics.len(), 1);
         } else {
-            assert_eq!(report.loaded_assets, [source.clone(), library.clone()]);
+            assert_eq!(
+                report.loaded_assets().collect::<Vec<_>>(),
+                [&source, &library]
+            );
             assert_eq!(report.diagnostics[1].code, "obj.mtl_bad_map");
         }
     }
@@ -503,7 +512,10 @@ fn obj_uses_material_order_from_geometry_and_resolves_late_libraries() {
         .read_asset(&io, &source)
         .unwrap();
     assert!(report.diagnostics.is_empty());
-    assert_eq!(report.loaded_assets, [source, library]);
+    assert_eq!(
+        report.loaded_assets().collect::<Vec<_>>(),
+        [&source, &library]
+    );
     let scene = report.scene;
     assert_eq!(scene.materials.len(), 2);
     assert_eq!(scene[MaterialId(0)].name.as_deref(), Some("red"));

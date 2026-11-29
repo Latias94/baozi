@@ -1,14 +1,14 @@
 #![cfg(feature = "vrm")]
 
 use baozi_core::{
-    ColorInterpretation, ImageId, MaterialId, MetadataMap, MetadataValue, NodeId, ShadingModel,
-    TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
+    ColorInterpretation, ImageData, ImageId, MaterialId, MetadataMap, MetadataValue, NodeId,
+    ShadingModel, TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
 };
 use baozi_format_gltf::{
     GltfImporter, GltfOptions, GltfSceneSelection, VrmMetadata,
     vrm::{VrmSourceImageIndex, VrmSourceMaterialIndex},
 };
-use baozi_import::{FormatRegistry, ImportMode, Importer};
+use baozi_import::{FormatRegistry, ImageLoadPolicy, ImportMode, Importer};
 use serde_json::{Value, json};
 
 fn importer() -> Importer {
@@ -348,6 +348,45 @@ fn vrm_metadata_resolves_references_without_overwriting_source_indices() {
     );
     assert_eq!(uv.texture_transform_binds[0].scale, [1.0, 1.0]);
     assert_eq!(uv.texture_transform_binds[0].offset, [0.5, 0.0]);
+}
+
+#[test]
+fn image_policy_keeps_inline_thumbnail_projection_unless_images_are_skipped() {
+    let mut document = avatar_document();
+    document["images"][0]["uri"] = json!("data:image/png;base64,iVBORw0KGgo=");
+    let bytes = document.to_string();
+    for (policy, expected) in [
+        (ImageLoadPolicy::Load, Some(ImageId(0))),
+        (ImageLoadPolicy::ExternalRefOnly, Some(ImageId(0))),
+        (ImageLoadPolicy::Skip, None),
+    ] {
+        let report = importer()
+            .with_image_load_policy(policy)
+            .read_bytes("avatar.gltf", bytes.as_bytes())
+            .unwrap();
+        let metadata = VrmMetadata::from_scene(&report.scene).unwrap();
+        assert_eq!(metadata.image_id(VrmSourceImageIndex(0)), expected);
+        assert_eq!(report.scene.images.len(), usize::from(expected.is_some()));
+    }
+}
+
+#[test]
+fn reference_only_keeps_the_vrm_thumbnail_without_an_asset_backend() {
+    let report = importer()
+        .with_image_load_policy(ImageLoadPolicy::ExternalRefOnly)
+        .read_bytes(
+            "models/avatar.gltf",
+            avatar_document().to_string().as_bytes(),
+        )
+        .unwrap();
+    let metadata = VrmMetadata::from_scene(&report.scene).unwrap();
+    assert_eq!(metadata.image_id(VrmSourceImageIndex(0)), Some(ImageId(0)));
+    assert!(
+        matches!(&report.scene.images[0].data, ImageData::External { uri, .. }
+        if uri == "models/thumbnail.png")
+    );
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.observed_assets.len(), 1);
 }
 
 #[test]

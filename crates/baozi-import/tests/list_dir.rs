@@ -409,7 +409,7 @@ fn external_importer_lists_and_reads_zip_siblings_through_context() {
     .read_asset(&archive, &asset("bundle/model.toy"))
     .unwrap();
     assert_eq!(
-        report.loaded_assets,
+        report.loaded_assets().cloned().collect::<Vec<_>>(),
         [asset("bundle/model.toy"), asset("bundle/animations/a.anim")]
     );
     cancellation.cancel();

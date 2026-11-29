@@ -44,6 +44,7 @@ fuzz_target!(|data: &[u8]| {
             max_file_bytes: MAX_PRIMARY_BYTES as u64,
             max_total_bytes: MAX_PRIMARY_BYTES as u64,
             max_files: 1,
+            max_asset_observation_bytes: 4096,
             max_vertices: 0,
             max_indices: 0,
             max_meshes: 0,
@@ -135,8 +136,12 @@ enum Route {
 fn observe(importer: &Importer, source: &str, primary: &[u8]) -> Route {
     match importer.read_bytes(source, primary) {
         Ok(report) => {
-            assert_eq!(report.loaded_assets.len(), 1);
-            assert_eq!(report.loaded_assets[0].as_str(), source);
+            assert!(
+                report
+                    .loaded_assets()
+                    .map(|path| path.as_str())
+                    .eq([source])
+            );
             Route::Selected(report.format.id)
         }
         Err(error) => match error.kind() {

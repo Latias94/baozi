@@ -4,8 +4,8 @@ use baozi::scene::{
     TextureAddressMode, TextureChannel, TextureChannelSwizzle, TextureRole,
 };
 use baozi::{
-    AssetIo, AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer,
-    MemoryAssetIo, Vec2,
+    AssetIo, AssetPath, ImageLoadPolicy, ImportError, ImportLimits, ImportMode, ImportReport,
+    Importer, MemoryAssetIo, Vec2,
 };
 
 const OBJ_PATH: &str = "models/model.obj";
@@ -273,7 +273,7 @@ disp ../textures/tile.png
     assert_eq!(bytes.as_ref(), TILE);
     assert_eq!(uri.as_deref(), Some("../textures/tile.png"));
     assert_eq!(media_type.as_deref(), Some("image/png"));
-    assert_eq!(report.loaded_assets.len(), 3);
+    assert_eq!(report.loaded_assets().count(), 3);
 }
 
 #[test]
@@ -366,7 +366,7 @@ refl -type sphere spherical.hdr
     }
     assert!(paint.bindings.is_empty());
     assert!(report.scene.images.is_empty());
-    assert_eq!(report.loaded_assets.len(), 2);
+    assert_eq!(report.loaded_assets().count(), 2);
     assert!(
         report
             .diagnostics
@@ -398,7 +398,7 @@ fn lenient_maps_skip_full_mm_and_t_tuples_before_resolving_the_filename() {
         scene[texture.sampler.unwrap()].address_u,
         TextureAddressMode::Decal
     );
-    assert_eq!(report.loaded_assets.len(), 3);
+    assert_eq!(report.loaded_assets().count(), 3);
     assert!(report.diagnostics.iter().map(|warning| warning.code).eq([
         "obj.mtl_unsupported_texture_option",
         "obj.mtl_unsupported_texture_option",
@@ -450,7 +450,7 @@ fn libraries_share_resolved_resources_and_keep_the_first_definition() {
         ),
         (1, 2, 2)
     );
-    assert_eq!(report.loaded_assets.len(), 4);
+    assert_eq!(report.loaded_assets().count(), 4);
     assert_eq!(report.diagnostics.len(), 1);
     assert_eq!(report.diagnostics[0].code, "obj.mtl_duplicate_material");
 }
@@ -466,7 +466,7 @@ fn unused_mtl_maps_do_not_fail_import_or_consume_sidecar_budget() {
                 ..Default::default()
             });
         let report = import_mtl(importer, mtl, &[]).unwrap();
-        assert_eq!(report.loaded_assets.len(), 2);
+        assert_eq!(report.loaded_assets().count(), 2);
         assert!(report.diagnostics.is_empty());
         assert_eq!(report.scene.materials.len(), 1);
         assert_eq!(
@@ -482,9 +482,17 @@ fn unused_mtl_maps_do_not_fail_import_or_consume_sidecar_budget() {
 #[test]
 fn missing_images_are_external_only_in_lenient_mode() {
     let mtl = b"newmtl paint\nmap_Kd ../textures/missing.png\nmap_d ../textures/./missing.png\n";
-    let report = import_mtl(Importer::default(), mtl, &[]).unwrap();
-    assert_eq!(report.diagnostics.len(), 1);
-    assert_eq!(report.diagnostics[0].code, "obj.mtl_missing_image");
+    let obj = [b"mtllib missing.mtl\n".as_slice(), OBJ].concat();
+    let report = import_obj(Importer::default(), &obj, mtl, &[]).unwrap();
+    assert_eq!(report.diagnostics.len(), 2);
+    assert_eq!(report.diagnostics[1].code, "obj.mtl_missing_image");
+    assert_eq!(
+        report
+            .missing_assets()
+            .map(AssetPath::as_str)
+            .collect::<Vec<_>>(),
+        ["models/missing.mtl", "models/textures/missing.png"]
+    );
     assert_eq!(report.scene.images.len(), 1);
     assert_eq!(
         report.scene.images[0].data,
@@ -502,6 +510,67 @@ fn missing_images_are_external_only_in_lenient_mode() {
     assert!(
         matches!(error.kind(), ImportErrorKind::Asset { source: IoError::Io(io), .. } if io.kind() == std::io::ErrorKind::NotFound)
     );
+}
+
+#[test]
+fn image_policy_does_not_open_texture_paths_or_skip_material_libraries() {
+    use std::sync::Mutex;
+
+    struct RecordedIo(MemoryAssetIo, Mutex<Vec<AssetPath>>);
+
+    impl AssetIo for RecordedIo {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            self.1.lock().unwrap().push(path.clone());
+            self.0.open(path)
+        }
+    }
+
+    let files = RecordedIo(
+        bundle(
+            OBJ,
+            b"newmtl paint\nKd 0.25 0.5 0.75\nmap_Kd ../textures/tile.png\n",
+            &[],
+        ),
+        Mutex::new(Vec::new()),
+    );
+    let source = AssetPath::new(OBJ_PATH).unwrap();
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    for policy in [ImageLoadPolicy::ExternalRefOnly, ImageLoadPolicy::Skip] {
+        let report = importer
+            .read_asset_with(
+                &files,
+                &source,
+                &importer.options().clone().with_image_load_policy(policy),
+            )
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.observed_assets.len(), 2);
+        assert_eq!(
+            material(&report, "paint").bindings.len(),
+            usize::from(policy != ImageLoadPolicy::Skip)
+        );
+        assert_eq!(
+            material(&report, "paint").legacy.as_ref().unwrap().diffuse,
+            [0.25, 0.5, 0.75]
+        );
+        if policy == ImageLoadPolicy::Skip {
+            assert!(report.scene.images.is_empty());
+            assert!(report.scene.textures.is_empty());
+            assert!(report.scene.samplers.is_empty());
+        } else {
+            assert_eq!(
+                report.scene.images[0].data,
+                ImageData::External {
+                    uri: "models/textures/tile.png".into(),
+                    media_type: Some("image/png".into()),
+                }
+            );
+        }
+        assert_eq!(
+            std::mem::take(&mut *files.1.lock().unwrap()),
+            [source.clone(), AssetPath::new(MTL_PATH).unwrap()]
+        );
+    }
 }
 
 #[test]
@@ -662,7 +731,14 @@ fn empty_textures_are_admitted_and_count_toward_the_file_quota() {
         })
         .read_asset(&files, &path)
         .unwrap();
-    assert_eq!(report.loaded_assets.len(), 4);
+    assert_eq!(report.loaded_assets().count(), 2);
+    assert_eq!(
+        report
+            .failed_assets()
+            .map(AssetPath::as_str)
+            .collect::<Vec<_>>(),
+        ["models/materials/first.png", "models/materials/second.png"]
+    );
     assert!(report.scene.images.is_empty());
     assert_eq!(
         report

@@ -1,5 +1,99 @@
+use std::sync::Arc;
+
 use baozi_core::TextureAddressMode;
-use baozi_import::{ImportContext, ImportError};
+use baozi_import::{
+    AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
+    util::uri::{data_uri_byte_len, decode_data_uri, split_data_uri},
+};
+
+use crate::{Files, copy_text};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    Load,
+    Inline,
+    Reference,
+}
+
+impl Access {
+    pub(super) fn for_reference(reference: &str, ctx: &ImportContext<'_>) -> Self {
+        if ctx.image_load_policy() != ImageLoadPolicy::ExternalRefOnly {
+            Self::Load
+        } else if reference
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("data"))
+        {
+            Self::Inline
+        } else {
+            Self::Reference
+        }
+    }
+
+    pub(super) fn path(
+        self,
+        reference: &str,
+        files: &Files<'_>,
+        ctx: &ImportContext<'_>,
+    ) -> Result<AssetPath, ImportError> {
+        match self {
+            Self::Load => files.resolve(reference, ctx),
+            Self::Inline => Ok(AssetPath::new(reference)?),
+            Self::Reference if files.in_package() => files.resolve(reference, ctx),
+            Self::Reference => {
+                if reference.chars().any(char::is_control) {
+                    return Err(crate::invalid("control character in texture reference"));
+                }
+                if files.origin.is_uri() {
+                    if let Ok(path) = AssetPath::new(reference)
+                        && path.is_uri()
+                    {
+                        return Ok(path);
+                    }
+                    return Ok(files.origin.resolve_uri_relative(reference)?);
+                }
+                Ok(files.origin.resolve_from_file(reference)?)
+            }
+        }
+    }
+}
+
+pub(super) fn reference_uri(
+    path: &AssetPath,
+    files: &Files<'_>,
+    ctx: &ImportContext<'_>,
+) -> Result<String, ImportError> {
+    if !files.in_package() {
+        return copy_text(path.as_str(), ctx);
+    }
+    let package = ctx.source_path().as_str();
+    let length = package.len() + path.as_str().len() + 2;
+    let charge = ctx.reserve_bytes("OpenUSD package image identifier", length as u64)?;
+    let mut uri = String::new();
+    uri.try_reserve_exact(length)
+        .map_err(|_| ImportError::allocation("OpenUSD package image identifier", length))?;
+    uri.push_str(package);
+    uri.push('[');
+    uri.push_str(path.as_str());
+    uri.push(']');
+    charge.commit();
+    Ok(uri)
+}
+
+pub(super) fn read_inline(
+    reference: &str,
+    budget: &DecodeBudget,
+    ctx: &ImportContext<'_>,
+) -> Result<Arc<[u8]>, ImportError> {
+    let data = split_data_uri(reference)?;
+    let size = data_uri_byte_len(&data)?;
+    budget.check_image_bytes(size)?;
+    let charge = ctx.reserve_bytes("OpenUSD inline image", size)?;
+    let decoded = decode_data_uri(&data, size, ctx.mode())?;
+    ctx.check_cancelled()?;
+    let bytes = decoded.into();
+    charge.commit();
+    Ok(bytes)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ImageInfo {
@@ -11,6 +105,42 @@ pub(super) struct ImageInfo {
 }
 
 impl ImageInfo {
+    pub(super) fn reference(path: &AssetPath) -> Self {
+        let extension = if path.is_uri() {
+            path.extension()
+        } else {
+            path.as_str()
+                .split(['?', '#'])
+                .next()
+                .and_then(|value| value.rsplit('/').next())
+                .and_then(|name| name.rsplit_once('.'))
+                .map(|(_, extension)| extension)
+        };
+        let media_type = extension.and_then(|extension| {
+            [
+                (&["png"][..], "image/png"),
+                (&["jpg", "jpeg", "jpe"], "image/jpeg"),
+                (&["exr"], "image/x-exr"),
+                (&["avif"], "image/avif"),
+                (&["heic", "heif"], "image/heic"),
+                (&["webp"], "image/webp"),
+            ]
+            .into_iter()
+            .find(|(extensions, _)| {
+                extensions
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+            })
+            .map(|(_, media_type)| media_type)
+        });
+        Self {
+            media_type,
+            grayscale: None,
+            srgb: None,
+            wrap: [None; 2],
+        }
+    }
+
     pub(super) fn read(bytes: &[u8], ctx: &ImportContext<'_>) -> Result<Self, ImportError> {
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             png(bytes, ctx)

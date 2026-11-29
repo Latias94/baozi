@@ -6,13 +6,15 @@ use baozi_core::{
     TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel, TextureChannelSwizzle,
     TextureId, TextureRole,
 };
-use baozi_import::{AssetPath, DecodeBudget, ImportError, ImportErrorKind, ImportMode, IoError};
+use baozi_import::{
+    AssetPath, DecodeBudget, ImageLoadPolicy, ImportError, ImportErrorKind, ImportMode, IoError,
+};
 
 use crate::copy_text;
 use crate::layer::{Value, push};
 
 use super::{
-    image::{ImageInfo, address},
+    image::{Access, ImageInfo, address, read_inline, reference_uri},
     network::{Coordinates, Network, Port},
     reserve_entry,
 };
@@ -99,7 +101,7 @@ impl<'layer> Sample<'layer> {
         }
         let scale = output.select(scale);
         let bias = output.select(bias);
-        if scale == [0.0; 3] {
+        if scale == [0.0; 3] || network.ctx.image_load_policy() == ImageLoadPolicy::Skip {
             return Ok((fallback, None));
         }
         let reference = match network.constant(node, "inputs:file")? {
@@ -213,9 +215,14 @@ pub(super) struct Resources {
 }
 
 struct Asset {
-    bytes: Arc<[u8]>,
     info: ImageInfo,
-    image: Option<ImageId>,
+    image: AssetImage,
+}
+
+enum AssetImage {
+    Encoded(Arc<[u8]>),
+    Reference(String),
+    Projected(ImageId),
 }
 
 impl Resources {
@@ -226,11 +233,13 @@ impl Resources {
         scene: &mut Scene,
         budget: &DecodeBudget,
     ) -> Result<Option<TextureBinding>, ImportError> {
-        let Some(asset) = self.asset(sample, network, budget)? else {
+        let access = Access::for_reference(sample.reference, network.ctx);
+        let deferred = access == Access::Reference;
+        let Some(asset) = self.asset(sample, access, network, budget)? else {
             return Ok(None);
         };
         let info = asset.info;
-        let Some(media_type) = info.media_type else {
+        if !deferred && info.media_type.is_none() {
             network.loss(
                 sample.node,
                 "usd.texture_asset",
@@ -238,7 +247,7 @@ impl Resources {
                 "unsupported texture image format",
             )?;
             return Ok(None);
-        };
+        }
         let data = !matches!(
             sample.role,
             TextureRole::BaseColor
@@ -250,6 +259,7 @@ impl Resources {
         let color = match (sample.color, uses_rgb) {
             (_, false) | (SourceColor::Raw, _) => Some(false),
             (SourceColor::Srgb, _) => Some(true),
+            (SourceColor::Auto, _) if deferred => Some(!data),
             (SourceColor::Auto, _) => info.srgb,
         };
         let interpretation = match (data, color) {
@@ -275,7 +285,7 @@ impl Resources {
                 return Ok(None);
             }
         };
-        if uses_rgb && info.grayscale.is_none() {
+        if !deferred && uses_rgb && info.grayscale.is_none() {
             network.loss(
                 sample.node,
                 "usd.texture_channels",
@@ -288,7 +298,7 @@ impl Resources {
         for (axis, name) in ["inputs:wrapS", "inputs:wrapT"].into_iter().enumerate() {
             if let Some(mode) = sample.wrap[axis].or(info.wrap[axis]) {
                 wraps[axis] = mode;
-            } else {
+            } else if !deferred {
                 network.loss(
                     sample.node,
                     "usd.texture_wrap",
@@ -297,19 +307,28 @@ impl Resources {
                 )?;
             }
         }
-        let image = if let Some(image) = asset.image {
-            image
+        let image = if let AssetImage::Projected(image) = &asset.image {
+            *image
         } else {
             let id = ImageId::try_from(scene.images.len()).map_err(|_| {
                 network.invalid(sample.node, "inputs:file", "image index exceeds u32")
             })?;
-            let data = ImageData::Encoded {
-                bytes: Arc::clone(&asset.bytes),
-                media_type: Some(copy_text(media_type, network.ctx)?),
-                uri: Some(copy_text(sample.reference, network.ctx)?),
+            let media_type = info
+                .media_type
+                .map(|value| copy_text(value, network.ctx))
+                .transpose()?;
+            let data = match std::mem::replace(&mut asset.image, AssetImage::Projected(id)) {
+                AssetImage::Encoded(bytes) => ImageData::Encoded {
+                    bytes,
+                    media_type,
+                    uri: (access == Access::Load)
+                        .then(|| copy_text(sample.reference, network.ctx))
+                        .transpose()?,
+                },
+                AssetImage::Reference(uri) => ImageData::External { uri, media_type },
+                AssetImage::Projected(_) => unreachable!(),
             };
             push(&mut scene.images, Image::new(data), budget)?;
-            asset.image = Some(id);
             id
         };
         let texture = self.texture(image, wraps, scene, budget)?;
@@ -328,11 +347,12 @@ impl Resources {
     fn asset(
         &mut self,
         sample: Sample<'_>,
+        access: Access,
         network: &mut Network<'_, '_, '_, '_>,
         budget: &DecodeBudget,
     ) -> Result<Option<&mut Asset>, ImportError> {
         let lenient = network.ctx.mode() == ImportMode::Lenient;
-        let path = match network.files.resolve(sample.reference, network.ctx) {
+        let path = match access.path(sample.reference, network.files, network.ctx) {
             Ok(path) => path,
             Err(error)
                 if lenient
@@ -350,23 +370,8 @@ impl Resources {
         let value = match self.assets.entry(path) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let read = network.files.read(sample.reference, network.ctx, |size| {
-                    if size == 0 {
-                        return Err(ImportError::invalid_data("OpenUSD texture image is empty"));
-                    }
-                    budget.check_image_bytes(size)
-                });
-                let value = match read {
-                    Ok(bytes) => {
-                        budget.count_image_bytes(bytes.len() as u64)?;
-                        let info = ImageInfo::read(&bytes, network.ctx)
-                            .map_err(|error| error.with_location(network.location()))?;
-                        Some(Asset {
-                            bytes,
-                            info,
-                            image: None,
-                        })
-                    }
+                let value = match read_asset(access, entry.key(), sample, network, budget) {
+                    Ok(asset) => Some(asset),
                     Err(error) if lenient && unavailable(&error) => {
                         network.loss(sample.node, "usd.texture_asset", "inputs:file", &error)?;
                         None
@@ -411,6 +416,36 @@ impl Resources {
         self.textures.insert((image, sampler), id);
         Ok(id)
     }
+}
+
+fn read_asset(
+    access: Access,
+    path: &AssetPath,
+    sample: Sample<'_>,
+    network: &mut Network<'_, '_, '_, '_>,
+    budget: &DecodeBudget,
+) -> Result<Asset, ImportError> {
+    let ctx = &mut *network.ctx;
+    let bytes = match access {
+        Access::Reference => {
+            return Ok(Asset {
+                info: ImageInfo::reference(path),
+                image: AssetImage::Reference(reference_uri(path, network.files, ctx)?),
+            });
+        }
+        Access::Inline => read_inline(sample.reference, budget, ctx)?,
+        Access::Load => network.files.read(sample.reference, ctx, |size| {
+            if size == 0 {
+                return Err(ImportError::invalid_data("OpenUSD texture image is empty"));
+            }
+            budget.check_image_bytes(size)
+        })?,
+    };
+    budget.count_image_bytes(bytes.len() as u64)?;
+    Ok(Asset {
+        info: ImageInfo::read(&bytes, ctx)?,
+        image: AssetImage::Encoded(bytes),
+    })
 }
 
 fn unavailable(error: &ImportError) -> bool {

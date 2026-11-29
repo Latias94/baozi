@@ -287,7 +287,7 @@ fn relative_sidecars_share_the_image_quota_across_path_aliases() {
         })
         .read_asset(&io, &path)
         .unwrap();
-    assert_eq!(report.loaded_assets, [path.clone(), image]);
+    assert!(report.loaded_assets().eq([&path, &image]));
     assert_eq!(report.scene.images.len(), 1);
     assert_eq!(report.scene.materials[0].bindings.len(), 2);
 
@@ -336,7 +336,7 @@ fn unsafe_authoring_paths_never_reach_the_backend() {
         let report = importer(ImportMode::Lenient)
             .read_asset(&io, &path)
             .unwrap();
-        assert_eq!(report.loaded_assets, [path]);
+        assert!(report.loaded_assets().eq([&path]));
         assert!(report.scene.images.is_empty());
         assert!(
             report

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use baozi_import::{
-    ImportContext, ImportError, ImportErrorKind, SourceLocation,
+    ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind, SourceLocation,
     util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader},
 };
 use quick_xml::{NsReader, events::Event as ProbeEvent};
@@ -132,6 +132,7 @@ impl<'a> Document<'a> {
                 ids: Vec::new(),
             },
             namespace: None,
+            skip_image_payloads: context.image_load_policy() == ImageLoadPolicy::Skip,
         };
         parser.read(context).map_err(|error| {
             if matches!(error.kind(), ImportErrorKind::InvalidData { .. }) {
@@ -175,6 +176,7 @@ struct Parser<'a> {
     stack: Vec<Frame>,
     document: Document<'a>,
     namespace: Option<&'static str>,
+    skip_image_payloads: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -317,6 +319,28 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn skips_text(&self, id: u32) -> bool {
+        if id == NO_ELEMENT {
+            return true;
+        }
+        if !self.skip_image_payloads {
+            return false;
+        }
+        let ancestor = |depth| {
+            self.stack
+                .iter()
+                .rev()
+                .nth(depth)
+                .and_then(|frame| self.document.rows.get(frame.id as usize))
+                .map(|row| row.name)
+        };
+        match self.document.rows[id as usize].name {
+            "data" => ancestor(1) == Some("image"),
+            "hex" => ancestor(1) == Some("init_from") && ancestor(2) == Some("image"),
+            _ => false,
+        }
+    }
+
     fn text(
         &mut self,
         value: Cow<'a, str>,
@@ -326,7 +350,7 @@ impl<'a> Parser<'a> {
             .stack
             .last()
             .ok_or_else(|| invalid("XML text outside the root element"))?;
-        if frame.id == NO_ELEMENT {
+        if self.skips_text(frame.id) {
             return Ok(());
         }
         let text = &mut self.document.rows[frame.id as usize].text;
@@ -346,7 +370,7 @@ impl<'a> Parser<'a> {
             .stack
             .last()
             .ok_or_else(|| invalid("XML entity outside the root element"))?;
-        if frame.id == NO_ELEMENT {
+        if self.skips_text(frame.id) {
             return Ok(());
         }
         append(

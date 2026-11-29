@@ -428,7 +428,7 @@ fn external_image_aliases_share_the_original_io_charge() {
     io.insert(AssetPath::new("tile.png").unwrap(), &b"A"[..]);
     let report = limited_importer(maximum, 5).read_asset(&io, &path).unwrap();
     assert_eq!(report.scene.images.len(), 3);
-    assert_eq!(report.loaded_assets.len(), 2);
+    assert_eq!(report.loaded_assets().count(), 2);
     assert_limit(
         limited_importer(maximum, 4)
             .read_asset(&io, &path)

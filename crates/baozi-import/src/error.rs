@@ -1,6 +1,9 @@
 use std::{error::Error, fmt, sync::Arc};
 
-use crate::{AssetPath, PathError, SourceLocation, diagnostic::LocationSuffix};
+use crate::{
+    AssetPath, Diagnostic, FormatInfo, ObservedAsset, PathError, SourceLocation,
+    diagnostic::LocationSuffix,
+};
 use baozi_core::ValidationError;
 
 /// A failure returned by an asset I/O backend.
@@ -44,6 +47,30 @@ pub enum IoError {
 }
 
 impl IoError {
+    /// Returns a stable machine-readable category for this I/O failure.
+    pub fn code(&self) -> &'static str {
+        use std::io::ErrorKind;
+
+        match self {
+            Self::Io(error) => match error.kind() {
+                ErrorKind::NotFound => "io.not_found",
+                ErrorKind::PermissionDenied => "io.permission_denied",
+                ErrorKind::UnexpectedEof => "io.unexpected_eof",
+                ErrorKind::InvalidData => "io.invalid_data",
+                ErrorKind::InvalidInput => "io.invalid_input",
+                _ => "io.failure",
+            },
+            Self::Path(_) => "io.path",
+            Self::NoBackend => "io.no_backend",
+            Self::ExternalDenied => "io.external_denied",
+            Self::OutsideRoot => "io.outside_root",
+            Self::UnsupportedPath => "io.unsupported_path",
+            Self::Unsupported => "io.unsupported",
+            Self::Cancelled => "import.cancelled",
+            Self::LimitExceeded { .. } => "import.limit_exceeded",
+        }
+    }
+
     pub(crate) fn check_limit(
         resource: &'static str,
         actual: u64,
@@ -144,10 +171,20 @@ pub enum ImportErrorKind {
 #[derive(Debug, Clone)]
 pub struct ImportError {
     kind: Arc<ImportErrorKind>,
-    attached_location: Option<Arc<SourceLocation>>,
+    context: Option<Arc<FailureContext>>,
 }
 
 const _: () = assert!(std::mem::size_of::<ImportError>() <= 24);
+
+#[derive(Debug, Clone, Default)]
+struct FailureContext {
+    location: Option<SourceLocation>,
+    asset_path: Option<AssetPath>,
+    primary: Option<AssetPath>,
+    format: Option<FormatInfo>,
+    observed_assets: Vec<ObservedAsset>,
+    diagnostics: Vec<Diagnostic>,
+}
 
 impl ImportError {
     /// Borrows the error kind and its details.
@@ -162,16 +199,111 @@ impl ImportError {
                 location: Some(location),
                 ..
             } => Some(location),
-            _ => self.attached_location.as_deref(),
+            _ => self
+                .context
+                .as_ref()
+                .and_then(|context| context.location.as_ref()),
         }
     }
 
     /// Attaches a location to a failure that does not already have one.
     pub fn with_location(mut self, location: SourceLocation) -> Self {
         if self.location().is_none() {
-            self.attached_location = Some(Arc::new(location));
+            self.context_mut().location = Some(location);
         }
         self
+    }
+
+    /// Returns a stable machine-readable code for the error kind or underlying I/O failure.
+    pub fn code(&self) -> &'static str {
+        match self.kind() {
+            ImportErrorKind::Asset { source, .. } | ImportErrorKind::Reference { source, .. } => {
+                source.code()
+            }
+            ImportErrorKind::InvalidData { .. } => "import.invalid_data",
+            ImportErrorKind::Path(_) => "import.path",
+            ImportErrorKind::Cancelled => "import.cancelled",
+            ImportErrorKind::LimitExceeded { .. } => "import.limit_exceeded",
+            ImportErrorKind::Allocation { .. } => "import.allocation",
+            ImportErrorKind::UnknownFormat(_) => "import.unknown_format",
+            ImportErrorKind::UnknownFormatId(_) => "import.unknown_format_id",
+            ImportErrorKind::AmbiguousFormat(_) => "import.ambiguous_format",
+            ImportErrorKind::DuplicateFormat(_) => "import.duplicate_format",
+            ImportErrorKind::StreamTaken => "import.stream_taken",
+            ImportErrorKind::Validation(_) => "import.validation",
+            ImportErrorKind::Processing(_) => "import.processing",
+        }
+    }
+
+    /// Returns the selected format, when selection succeeded before the failure.
+    pub fn format(&self) -> Option<FormatInfo> {
+        self.context.as_ref().and_then(|context| context.format)
+    }
+
+    /// Returns the offending asset, or the primary asset if there is no more specific location.
+    pub fn asset_path(&self) -> Option<&AssetPath> {
+        self.context
+            .as_ref()
+            .and_then(|context| context.asset_path.as_ref())
+            .or(match self.kind() {
+                ImportErrorKind::Asset { path, .. } | ImportErrorKind::UnknownFormat(path) => {
+                    Some(path)
+                }
+                _ => None,
+            })
+            .or_else(|| self.location().and_then(|location| location.path.as_ref()))
+            .or(match self.kind() {
+                ImportErrorKind::Reference { origin, .. } => Some(origin),
+                _ => None,
+            })
+            .or_else(|| {
+                self.context
+                    .as_ref()
+                    .and_then(|context| context.primary.as_ref())
+            })
+    }
+
+    /// Returns asset observations made before the enclosing operation failed, in first-seen order.
+    pub fn observed_assets(&self) -> &[ObservedAsset] {
+        self.context
+            .as_ref()
+            .map_or(&[], |context| context.observed_assets.as_slice())
+    }
+
+    /// Returns diagnostics retained before the enclosing operation failed.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        self.context
+            .as_ref()
+            .map_or(&[], |context| context.diagnostics.as_slice())
+    }
+
+    /// Identifies the asset whose data or access caused this error.
+    pub fn with_asset_path(mut self, path: AssetPath) -> Self {
+        self.context_mut().asset_path = Some(path);
+        self
+    }
+
+    /// Attaches the enclosing import's report to a failure without replacing its cause.
+    ///
+    /// Host adapters can use this when an operation fails after parsing but before serving
+    /// the report to their caller.
+    pub fn with_import_context(
+        mut self,
+        format: Option<FormatInfo>,
+        primary: Option<AssetPath>,
+        observed_assets: Vec<ObservedAsset>,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Self {
+        let context = self.context_mut();
+        context.format = format.or(context.format);
+        context.primary = primary.or_else(|| context.primary.take());
+        context.observed_assets = observed_assets;
+        context.diagnostics = diagnostics;
+        self
+    }
+
+    fn context_mut(&mut self) -> &mut FailureContext {
+        Arc::make_mut(self.context.get_or_insert_with(Arc::default))
     }
 
     /// Returns the I/O error from opening, reading, or resolving an asset.
@@ -228,10 +360,15 @@ impl ImportError {
 
     /// Adds the asset path to an I/O failure, preserving limit and cancellation kinds.
     pub fn asset(path: &AssetPath, source: impl Into<IoError>) -> Self {
-        Self::from_io(source.into(), |source| ImportErrorKind::Asset {
+        let result = Self::from_io(source.into(), |source| ImportErrorKind::Asset {
             path: path.clone(),
             source,
-        })
+        });
+        if matches!(result.kind(), ImportErrorKind::Asset { .. }) {
+            result
+        } else {
+            result.with_asset_path(path.clone())
+        }
     }
 
     pub(crate) fn reference(origin: &AssetPath, reference: &str, source: IoError) -> Self {
@@ -264,7 +401,11 @@ impl fmt::Display for ImportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self.kind(), formatter)?;
         fmt::Display::fmt(
-            &LocationSuffix(self.attached_location.as_deref()),
+            &LocationSuffix(
+                self.context
+                    .as_ref()
+                    .and_then(|context| context.location.as_ref()),
+            ),
             formatter,
         )
     }
@@ -280,7 +421,7 @@ impl From<ImportErrorKind> for ImportError {
     fn from(error: ImportErrorKind) -> Self {
         Self {
             kind: Arc::new(error),
-            attached_location: None,
+            context: None,
         }
     }
 }

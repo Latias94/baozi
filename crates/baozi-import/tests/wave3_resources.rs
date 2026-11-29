@@ -211,7 +211,7 @@ fn interleaved_sidecar_reads_charge_the_largest_opened_length_once() {
     let path = AssetPath::new("model.toy").unwrap();
     let report = import.read_asset(&io, &path).unwrap();
     assert_eq!(
-        report.loaded_assets,
+        report.loaded_assets().cloned().collect::<Vec<_>>(),
         [path, AssetPath::new("side.bin").unwrap()]
     );
     assert_eq!(opens.load(Ordering::Relaxed), 3);
@@ -262,7 +262,7 @@ fn relative_open_shares_missing_errors_and_allows_retry_after_a_limit() {
     })
     .read_asset(&io, &AssetPath::new("model.toy").unwrap())
     .unwrap();
-    assert_eq!(report.loaded_assets.len(), 2);
+    assert_eq!(report.loaded_assets().count(), 2);
     assert_eq!(misses.load(Ordering::Relaxed), 1);
 }
 
@@ -364,7 +364,7 @@ fn uri_origins_resolve_offline_and_through_memory_asset_io() {
     })
     .read_asset(&io, &origin)
     .unwrap();
-    assert_eq!(report.loaded_assets.len(), 2);
+    assert_eq!(report.loaded_assets().count(), 2);
     assert_eq!(
         origin
             .resolve_uri_relative("//other.test/a/../file.bin")

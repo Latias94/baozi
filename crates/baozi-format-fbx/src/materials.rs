@@ -5,7 +5,7 @@ use baozi_core::{
     PbrMetallicRoughness, Scene, ShadingModel, SheenFactors, SpecularFactors, TextureBinding,
     TextureRole,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError};
+use baozi_import::{DecodeBudget, ImageLoadPolicy, ImportContext, ImportError};
 
 use crate::document::{Document, Object};
 use crate::properties::PropertySet;
@@ -125,6 +125,7 @@ fn read_material<'tree>(
         || ["StingrayPBS", "PBR", "Principled BSDF", "standard_surface"]
             .iter()
             .any(|name| model.eq_ignore_ascii_case(name));
+    let load_textures = context.image_load_policy() != ImageLoadPolicy::Skip;
     let mut slots = Vec::new();
     for link in doc.incoming(object.id) {
         context.check_cancelled()?;
@@ -156,7 +157,9 @@ fn read_material<'tree>(
         };
         if slot.enabled(property, authored)? {
             pbr |= slot.pbr;
-            push(&mut slots, (source, slot), context)?;
+            if load_textures {
+                push(&mut slots, (source, slot), context)?;
+            }
         }
     }
     if !pbr && !model.is_empty() && !phong && !model.eq_ignore_ascii_case("lambert") {

@@ -69,7 +69,7 @@ fn explicit_format_detects_a_seekable_usdz_stream() {
         .read_asset_with(&StreamedPackage, &path, &options)
         .unwrap();
     assert_eq!(report.scene.name.as_deref(), Some("World"));
-    assert_eq!(report.loaded_assets, [path]);
+    assert!(report.loaded_assets().eq([&path]));
     assert!(report.diagnostics.is_empty());
 }
 
@@ -342,7 +342,7 @@ def Xform "Panel" { def Xform "Attached" {} }
                 .iter()
                 .any(|node| node.name.as_deref() == Some("Attached"))
         );
-        assert_eq!(report.loaded_assets, [AssetPath::new(name).unwrap()]);
+        assert!(report.loaded_assets().eq([&AssetPath::new(name).unwrap()]));
     }
 }
 

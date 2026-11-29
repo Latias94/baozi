@@ -227,7 +227,7 @@ fn custom_only_instances_default_to_identity_on_all_primitive_modes() {
     );
 
     let report = read(&importer(), &doc).unwrap();
-    assert_eq!(report.loaded_assets.len(), 1);
+    assert_eq!(report.loaded_assets().count(), 1);
     assert_eq!(
         report
             .diagnostics

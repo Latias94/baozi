@@ -200,7 +200,7 @@ fn mixed_animation_keeps_declared_duration_without_reading_omitted_payload() {
     );
 
     let report = read(&importer(), &doc).unwrap();
-    assert_eq!(report.loaded_assets.len(), 1);
+    assert_eq!(report.loaded_assets().count(), 1);
     assert_eq!(report.diagnostics.len(), 1);
     assert_eq!(report.diagnostics[0].code, "gltf-animation-scope");
     let [clip] = report.scene.animations.as_slice() else {

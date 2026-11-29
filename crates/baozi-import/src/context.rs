@@ -1,6 +1,8 @@
+mod stream;
+
 use std::collections::HashMap;
 use std::fmt;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::SeekFrom;
 use std::sync::Arc;
 
 #[cfg(feature = "archive")]
@@ -8,15 +10,18 @@ use crate::ZipAssetIo;
 use crate::budget::{ByteReservation, SharedByteBudget};
 use crate::control::check_cancelled;
 use crate::io::check_directory_count;
-use crate::limits::{try_reserve, try_reserve_exact, try_reserve_map};
+use crate::limits::{try_reserve_exact, try_reserve_map};
+use crate::observation::ObservationLedger;
 use crate::options::{ImportOption, ImportOptions};
 use crate::{
-    AssetHandle, AssetIo, AssetPath, AssetStream, CancellationToken, Diagnostic, ImportError,
-    ImportErrorKind, ImportLimits, ImportMode, IoError, ProgressEvent, SourceLocation,
+    AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, FormatInfo,
+    ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode, IoError,
+    ObservedAsset, ProgressEvent, SourceLocation,
 };
 
+use stream::{BoundedStream, buffer_stream, read_exact, seek_asset};
+
 pub(crate) const PROBE_BYTES: usize = 4096;
-const READ_CHUNK: usize = 64 * 1024;
 
 /// Per-import resource access, diagnostics, options, and progress.
 pub struct ImportContext<'a> {
@@ -30,7 +35,7 @@ pub struct ImportContext<'a> {
     files: usize,
     byte_budget: SharedByteBudget,
     diagnostics: Vec<Diagnostic>,
-    loaded_assets: Vec<AssetPath>,
+    observations: ObservationLedger,
 }
 
 enum RelativeAsset {
@@ -96,10 +101,21 @@ impl<'a> ImportContext<'a> {
             files: 1,
             byte_budget: SharedByteBudget::new(options.limits().max_total_bytes),
             diagnostics: Vec::new(),
-            loaded_assets: vec![path.clone()],
+            observations: ObservationLedger::default(),
         };
-        let (handle, length) = context.bound(path, handle)?;
-        context.reserve_bytes("total bytes", length)?.commit();
+        let admitted = (|| {
+            let observation = context.observe(path)?;
+            let (handle, length) = context.bound(path, handle)?;
+            context.reserve_bytes("total bytes", length)?.commit();
+            context
+                .observations
+                .record(observation, AssetObservation::Loaded { byte_len: length });
+            Ok((handle, length))
+        })();
+        let (handle, length) = match admitted {
+            Ok(value) => value,
+            Err(error) => return Err(context.into_error(error, None)),
+        };
         context.primary = Some(handle);
         context.primary_len = length;
         context.primary_charge = length;
@@ -143,11 +159,19 @@ impl<'a> ImportContext<'a> {
         let handle = self.open_primary()?;
         let bytes = self
             .buffer(&self.path, handle, self.primary_len)
-            .inspect_err(|_| {
+            .inspect_err(|error| {
                 self.byte_budget
                     .release(std::mem::take(&mut self.primary_charge));
+                self.observations
+                    .record_invalid(&self.path, AssetObservation::from_error(error));
             })?;
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
+        self.observations.record(
+            0,
+            AssetObservation::Loaded {
+                byte_len: bytes.len() as u64,
+            },
+        );
         Ok(bytes)
     }
 
@@ -291,6 +315,11 @@ impl<'a> ImportContext<'a> {
         self.options.mode()
     }
 
+    /// Returns the selected policy for loading authored images.
+    pub fn image_load_policy(&self) -> ImageLoadPolicy {
+        self.options.image_load_policy()
+    }
+
     /// Returns the supplied typed format option, if present.
     pub fn option<T: ImportOption>(&self) -> Option<&T> {
         self.options.option()
@@ -301,6 +330,16 @@ impl<'a> ImportContext<'a> {
         if self.diagnostics.len() < self.limits().max_diagnostics {
             self.diagnostics.push(diagnostic);
         }
+    }
+
+    /// Records that a previously accessed asset could not be decoded.
+    ///
+    /// A plugin that recovers from malformed sidecar data should call this with the path returned
+    /// by [`Self::read_relative`] or [`Self::open_relative`]. A later successful access can replace
+    /// the failure. Paths not already in the import's observation ledger are ignored.
+    pub fn mark_asset_failed(&mut self, path: &AssetPath) {
+        self.observations
+            .record_invalid(path, AssetObservation::Failed);
     }
 
     /// Reports a recoverable format issue as invalid data in Strict mode or a warning in Lenient mode.
@@ -393,8 +432,35 @@ impl<'a> ImportContext<'a> {
         }
     }
 
-    pub(crate) fn finish(self) -> (Vec<Diagnostic>, Vec<AssetPath>) {
-        (self.diagnostics, self.loaded_assets)
+    pub(crate) fn finish(self) -> (Vec<Diagnostic>, Vec<ObservedAsset>) {
+        (self.diagnostics, self.observations.finish())
+    }
+
+    pub(crate) fn into_error(
+        mut self,
+        error: ImportError,
+        format: Option<FormatInfo>,
+    ) -> ImportError {
+        if matches!(
+            error.kind(),
+            ImportErrorKind::Asset { .. } | ImportErrorKind::InvalidData { .. }
+        ) {
+            let path = error.asset_path().unwrap_or(&self.path);
+            self.observations
+                .record_invalid(path, AssetObservation::from_error(&error));
+        }
+        error.with_import_context(
+            format,
+            Some(self.path),
+            self.observations.finish(),
+            self.diagnostics,
+        )
+    }
+
+    fn observe(&mut self, path: &AssetPath) -> Result<usize, ImportError> {
+        self.observations
+            .begin(path, self.options.limits().max_asset_observation_bytes)
+            .map_err(|error| error.with_asset_path(path.clone()))
     }
 
     fn check_primary_range(&self, offset: u64, len: usize) -> Result<u64, ImportError> {
@@ -422,20 +488,31 @@ impl<'a> ImportContext<'a> {
         check: impl FnOnce(&AssetHandle, u64) -> Result<(), ImportError>,
     ) -> Result<(AssetPath, AssetHandle), ImportError> {
         self.check_cancelled()?;
-        let io = self
-            .io
-            .ok_or_else(|| ImportError::reference(origin, reference, IoError::NoBackend))?;
         let path = self.resolve_reference(origin, reference)?;
+        let observation = self.observe(&path)?;
+        let io = self.io.ok_or_else(|| {
+            ImportError::reference(origin, reference, IoError::NoBackend)
+                .with_asset_path(path.clone())
+        })?;
         if path == self.path {
             let handle = self.relative_primary(io, &path, access, check)?;
+            self.observations.record(
+                observation,
+                AssetObservation::Loaded {
+                    byte_len: self.primary_len,
+                },
+            );
             return Ok((path, handle));
         }
 
         let admitted = match self.cache.get(&path) {
             Some(RelativeAsset::Buffered(bytes)) => {
                 let handle = AssetHandle::Bytes(bytes.clone());
-                check(&handle, bytes.len() as u64)?;
+                let length = bytes.len() as u64;
+                check(&handle, length).map_err(|error| error.with_asset_path(path.clone()))?;
                 self.check_cancelled()?;
+                self.observations
+                    .record(observation, AssetObservation::Loaded { byte_len: length });
                 return Ok((path, handle));
             }
             Some(RelativeAsset::Failed(error)) => return Err(error.clone()),
@@ -446,9 +523,9 @@ impl<'a> ImportContext<'a> {
             self.files
         } else {
             let files = self.files.saturating_add(1);
-            ImportLimits::check_count("files", files, self.limits().max_files)?;
+            ImportLimits::check_count("files", files, self.limits().max_files)
+                .map_err(|error| error.with_asset_path(path.clone()))?;
             try_reserve_map(&mut self.cache, 1, "asset cache")?;
-            try_reserve(&mut self.loaded_assets, 1, "loaded assets")?;
             files
         };
         let accounted = admitted.unwrap_or(0);
@@ -456,8 +533,9 @@ impl<'a> ImportContext<'a> {
             Ok((handle, length)) => {
                 if admitted.is_none() {
                     self.files = files;
-                    self.loaded_assets.push(path.clone());
                 }
+                self.observations
+                    .record(observation, AssetObservation::Loaded { byte_len: length });
                 let entry = match &handle {
                     AssetHandle::Bytes(bytes) => RelativeAsset::Buffered(bytes.clone()),
                     AssetHandle::Stream(_) => RelativeAsset::Streamed(accounted.max(length)),
@@ -465,13 +543,15 @@ impl<'a> ImportContext<'a> {
                 self.cache.insert(path.clone(), entry);
                 Ok((path, handle))
             }
-            Err(RelativeLoadError::Rejected(error)) => Err(error),
+            Err(RelativeLoadError::Rejected(error)) => Err(error.with_asset_path(path)),
             Err(RelativeLoadError::Asset(error)) => {
+                self.observations
+                    .record(observation, AssetObservation::from_error(&error));
                 if matches!(
                     error.kind(),
                     ImportErrorKind::LimitExceeded { .. } | ImportErrorKind::Cancelled
                 ) {
-                    return Err(error);
+                    return Err(error.with_asset_path(path));
                 }
                 let missing = error.is_not_found();
                 if !missing {
@@ -554,12 +634,7 @@ impl<'a> ImportContext<'a> {
                 let length = measured.map_err(|error| ImportError::asset(path, error))?;
                 ImportLimits::check_bytes("file bytes", length, maximum)?;
                 seek_asset(stream.as_mut(), 0, path, cancellation)?;
-                let stream = BoundedStream {
-                    stream,
-                    length,
-                    offset: 0,
-                    cancellation: cancellation.clone(),
-                };
+                let stream = BoundedStream::new(stream, length, cancellation.clone());
                 Ok((AssetHandle::Stream(Box::new(stream)), length))
             }
         }
@@ -579,123 +654,5 @@ impl<'a> ImportContext<'a> {
             ImportError::invalid_data("asset is too large to buffer on this target")
         })?;
         buffer_stream(stream.as_mut(), length, path, self.options.cancellation()).map(Into::into)
-    }
-}
-
-fn seek_asset(
-    stream: &mut dyn AssetStream,
-    offset: u64,
-    path: &AssetPath,
-    cancellation: &CancellationToken,
-) -> Result<(), ImportError> {
-    let position = stream.seek(SeekFrom::Start(offset));
-    check_cancelled(cancellation)?;
-    if position.map_err(|error| ImportError::asset(path, error))? != offset {
-        return Err(ImportError::asset(
-            path,
-            io::Error::other("asset stream did not seek to the requested offset"),
-        ));
-    }
-    Ok(())
-}
-
-fn read_exact(
-    stream: &mut dyn AssetStream,
-    buffer: &mut [u8],
-    path: &AssetPath,
-    cancellation: &CancellationToken,
-) -> Result<(), ImportError> {
-    let result = stream.read_exact(buffer);
-    check_cancelled(cancellation)?;
-    result.map_err(|error| ImportError::asset(path, error))
-}
-
-fn buffer_stream(
-    stream: &mut dyn AssetStream,
-    length: usize,
-    path: &AssetPath,
-    cancellation: &CancellationToken,
-) -> Result<Vec<u8>, ImportError> {
-    let mut bytes = Vec::new();
-    while bytes.len() < length {
-        check_cancelled(cancellation)?;
-        let start = bytes.len();
-        let end = start.saturating_add(READ_CHUNK).min(length);
-        if bytes.capacity() < end {
-            let capacity = end.max(bytes.capacity().saturating_mul(2)).min(length);
-            try_reserve_exact(&mut bytes, capacity - start, "asset bytes")?;
-        }
-        bytes.resize(end, 0);
-        read_exact(stream, &mut bytes[start..end], path, cancellation)?;
-    }
-    Ok(bytes)
-}
-
-/// Keeps reads within the length admitted at open, including for files that grow.
-struct BoundedStream {
-    stream: Box<dyn AssetStream>,
-    length: u64,
-    offset: u64,
-    cancellation: CancellationToken,
-}
-
-impl BoundedStream {
-    fn check_cancelled(&self) -> io::Result<()> {
-        if self.cancellation.is_cancelled() {
-            Err(io::Error::other("import cancelled"))
-        } else {
-            Ok(())
-        }
-    }
-}
-
-impl Read for BoundedStream {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.check_cancelled()?;
-        let allowed = self
-            .length
-            .saturating_sub(self.offset)
-            .min(buffer.len() as u64)
-            .min(READ_CHUNK as u64) as usize;
-        if allowed == 0 {
-            return Ok(0);
-        }
-        let count = self.stream.read(&mut buffer[..allowed]);
-        self.check_cancelled()?;
-        let count = count?;
-        if count > allowed {
-            return Err(io::Error::other(
-                "asset stream returned an invalid byte count",
-            ));
-        }
-        self.offset += count as u64;
-        Ok(count)
-    }
-}
-
-impl Seek for BoundedStream {
-    fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
-        self.check_cancelled()?;
-        let absolute = match at {
-            SeekFrom::Start(offset) => Some(offset),
-            SeekFrom::End(delta) => self.length.checked_add_signed(delta),
-            SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
-        }
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid asset seek offset"))?;
-        let position = self.stream.seek(SeekFrom::Start(absolute));
-        self.check_cancelled()?;
-        self.offset = position?;
-        if self.offset != absolute {
-            return Err(io::Error::other(
-                "asset stream did not seek to the requested offset",
-            ));
-        }
-        Ok(self.offset)
-    }
-}
-
-impl AssetStream for BoundedStream {
-    fn len_hint(&self) -> Option<u64> {
-        Some(self.length)
     }
 }

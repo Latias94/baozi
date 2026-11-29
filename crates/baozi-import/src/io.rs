@@ -1,5 +1,7 @@
 //! Asset handles and pluggable I/O backends.
 
+mod observing;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{Cursor, Error, ErrorKind, Read, Seek};
@@ -7,6 +9,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use crate::{AssetPath, CancellationToken, IoError, SharedByteBudget};
+
+pub use observing::{AssetRead, ObservingAssetIo};
 
 const DIRECTORY_LISTING_BYTES: &str = "directory listing bytes";
 

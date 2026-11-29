@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use baozi_core::{Image, ImageData, ImageId, Scene};
 use baozi_import::{
-    AssetHandle, DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportLimits,
-    ImportMode, IoError, try_reserve_exact,
+    AssetHandle, AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
+    ImportErrorKind, ImportLimits, ImportMode, IoError, try_reserve_exact,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -13,10 +13,15 @@ use crate::scene::reserve_map;
 use crate::tree::{FbxNode, FbxProperty, reserve_one};
 use crate::{copy_string, invalid};
 
-use super::Textures;
+#[derive(Default)]
+pub(super) struct Images {
+    embedded: HashMap<i64, Option<ImageId>>,
+    external: HashMap<(*const u8, usize), ImageId>,
+    references: HashMap<AssetPath, ImageId>,
+}
 
-impl Textures<'_> {
-    pub(super) fn load_image(
+impl Images {
+    pub(super) fn read(
         &mut self,
         texture: Object<'_, '_>,
         video: Option<Object<'_, '_>>,
@@ -33,14 +38,10 @@ impl Textures<'_> {
                 return Ok(image);
             }
             let image = match decode_embedded(content, budget, context) {
-                Ok(bytes) => Some(add_image(
-                    scene,
-                    source,
-                    bytes,
-                    reference(source.element),
-                    None,
-                    context,
-                )?),
+                Ok(bytes) => {
+                    let data = encoded_data(bytes, reference(source.element), None, context)?;
+                    Some(add_image(scene, source, data, context)?)
+                }
                 Err(error) if matches!(error.kind(), ImportErrorKind::InvalidData { .. }) => {
                     context.recover(
                         "fbx.texture_content",
@@ -76,6 +77,26 @@ impl Textures<'_> {
             )?;
             return Ok(None);
         };
+
+        if context.image_load_policy() == ImageLoadPolicy::ExternalRefOnly {
+            let path = context.resolve_reference(context.source_path(), path)?;
+            if let Some(&image) = self.references.get(&path) {
+                return Ok(Some(image));
+            }
+            reserve_map(&mut self.references, budget, "FBX referenced image IDs")?;
+            let reservation =
+                context.reserve_bytes("FBX referenced image paths", path.as_str().len() as u64)?;
+            let data = ImageData::External {
+                uri: copy_string(path.as_str(), context)?,
+                media_type: media_type(None, path.extension())
+                    .map(|kind| copy_string(kind, context))
+                    .transpose()?,
+            };
+            let image = add_image(scene, source, data, context)?;
+            self.references.insert(path, image);
+            reservation.commit();
+            return Ok(Some(image));
+        }
 
         let origin = context.source_path().clone();
         let loaded = context.read_relative_checked(&origin, path, |handle, length| {
@@ -113,7 +134,8 @@ impl Textures<'_> {
             return Ok(Some(image));
         }
         budget.count_image_bytes(bytes.len() as u64)?;
-        let image = add_image(scene, source, bytes, Some(path), Some(path), context)?;
+        let data = encoded_data(bytes, Some(path), Some(path), context)?;
+        let image = add_image(scene, source, data, context)?;
         reserve_map(&mut self.external, budget, "FBX external image IDs")?;
         self.external.insert(key, image);
         Ok(Some(image))
@@ -127,20 +149,10 @@ fn identity(bytes: &[u8]) -> (*const u8, usize) {
 fn add_image(
     scene: &mut Scene,
     source: Object<'_, '_>,
-    bytes: Arc<[u8]>,
-    filename: Option<&str>,
-    uri: Option<&str>,
+    data: ImageData,
     context: &ImportContext<'_>,
 ) -> Result<ImageId, ImportError> {
-    let media_type = media_type(&bytes, filename)
-        .map(|kind| copy_string(kind, context))
-        .transpose()?;
-    let uri = uri.map(|value| copy_string(value, context)).transpose()?;
-    let mut image = Image::new(ImageData::Encoded {
-        bytes,
-        media_type,
-        uri,
-    });
+    let mut image = Image::new(data);
     image.name = source
         .name()
         .map(|name| copy_string(name, context))
@@ -151,17 +163,39 @@ fn add_image(
     Ok(id)
 }
 
-fn media_type(bytes: &[u8], filename: Option<&str>) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
+fn encoded_data(
+    bytes: Arc<[u8]>,
+    filename: Option<&str>,
+    uri: Option<&str>,
+    context: &ImportContext<'_>,
+) -> Result<ImageData, ImportError> {
+    let extension = filename
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, extension)| extension);
+    let media_type = media_type(Some(&bytes), extension)
+        .map(|kind| copy_string(kind, context))
+        .transpose()?;
+    let uri = uri.map(|value| copy_string(value, context)).transpose()?;
+    Ok(ImageData::Encoded {
+        bytes,
+        media_type,
+        uri,
+    })
+}
+
+fn media_type(bytes: Option<&[u8]>, extension: Option<&str>) -> Option<&'static str> {
+    if let Some(bytes) = bytes {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Some("image/png");
+        }
+        if bytes.starts_with(b"\xff\xd8\xff") {
+            return Some("image/jpeg");
+        }
+        if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            return Some("image/webp");
+        }
     }
-    if bytes.starts_with(b"\xff\xd8\xff") {
-        return Some("image/jpeg");
-    }
-    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        return Some("image/webp");
-    }
-    let extension = filename?.rsplit_once('.')?.1;
+    let extension = extension?;
     [
         ("png", "image/png"),
         ("jpg", "image/jpeg"),

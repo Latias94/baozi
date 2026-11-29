@@ -25,6 +25,7 @@ const READBACK_LIMITS: ImportLimits = ImportLimits {
     max_nodes: 4 * PARSER_LIMITS.max_nodes,
     max_depth: PARSER_LIMITS.max_depth + 4,
     max_files: 64,
+    max_asset_observation_bytes: 128 * 1024,
     max_diagnostics: PARSER_LIMITS.max_diagnostics,
 };
 
@@ -101,7 +102,7 @@ fn roundtrip(data: &[u8]) -> Option<(ExportReport, ImportReport)> {
         Ok(report) => report,
     };
     assert_eq!(readback.format.id, export.format.id);
-    assert_eq!(readback.loaded_assets.first(), Some(&path));
+    assert_eq!(readback.loaded_assets().next(), Some(&path));
     assert_scene_reads(&readback.scene);
     Some((export, readback))
 }

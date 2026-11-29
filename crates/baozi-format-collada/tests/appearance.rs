@@ -152,7 +152,7 @@ fn surface_sampler_and_instance_uv_bindings_keep_shared_images() {
         })
         .read_asset(&io, &model)
         .unwrap();
-    assert_eq!(report.loaded_assets, [model, image_path]);
+    assert!(report.loaded_assets().eq([&model, &image_path]));
     let scene = report.scene;
     scene.validate().unwrap();
     assert_eq!(scene.images.len(), 1);
@@ -601,7 +601,7 @@ fn collada_15_discovers_ref_and_counts_embedded_hex_in_image_quota() {
     let report = importer(ImportMode::Strict)
         .read_asset(&io, &model)
         .unwrap();
-    assert_eq!(report.loaded_assets, [model.clone(), image_path]);
+    assert!(report.loaded_assets().eq([&model, &image_path]));
     let scene = report.scene;
     scene.validate().unwrap();
     assert_eq!(scene.images.len(), 2);

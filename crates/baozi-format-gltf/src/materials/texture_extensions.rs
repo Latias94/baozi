@@ -1,5 +1,5 @@
 use baozi_core::{ImageData, MetadataMap, MetadataValue, Scene};
-use baozi_import::{ImportContext, ImportError, try_reserve_exact};
+use baozi_import::{AssetPath, ImportContext, ImportError, SourceLocation, try_reserve_exact};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -165,6 +165,7 @@ fn extension_source(payload: &RawValue) -> Result<usize, ImportError> {
 pub(super) fn validate_images(
     scene: &mut Scene,
     checks: Vec<(usize, ImageFormat)>,
+    paths: &[Option<AssetPath>],
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
     if scene.textures.is_empty() {
@@ -184,9 +185,9 @@ pub(super) fn validate_images(
             Some((_, ImageFormat::Webp)) => uses.webp = true,
         }
     }
-    for (image, (row, uses)) in scene.images.iter_mut().zip(uses).enumerate() {
+    for (image, ((row, uses), path)) in scene.images.iter_mut().zip(uses).zip(paths).enumerate() {
         ctx.check_cancelled()?;
-        uses.validate(image, &mut row.data, ctx)?;
+        uses.validate(image, &mut row.data, path.as_ref(), ctx)?;
     }
     Ok(())
 }
@@ -204,6 +205,7 @@ impl ImageUses {
         self,
         image: usize,
         data: &mut ImageData,
+        path: Option<&AssetPath>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
         let (media_type, bytes) = match data {
@@ -213,6 +215,7 @@ impl ImageUses {
             ImageData::External { media_type, .. } => (media_type, None),
             _ => return Ok(()),
         };
+        let location = || path.cloned().map(SourceLocation::new);
         // Every use observes the MIME from the resource loader before any repair.
         if self.core
             && (media_type.as_deref().is_some_and(|mime| {
@@ -223,11 +226,10 @@ impl ImageUses {
             ctx.recover(
                 "gltf-image-mime",
                 format!("texture image {image} requires its glTF texture extension"),
-                None,
+                location(),
             )?;
         }
         let Some(bytes) = bytes else {
-            // The resource loader already reported a missing external image.
             if media_type.is_none() {
                 *media_type = match (self.basisu, self.webp) {
                     (true, false) => Some("image/ktx2".into()),
@@ -256,10 +258,13 @@ impl ImageUses {
                 ImageFormat::CoreFallback => (core_image_mime(bytes), "PNG or JPEG"),
             };
             let Some(actual) = actual else {
+                if let Some(path) = path {
+                    ctx.mark_asset_failed(path);
+                }
                 ctx.recover(
                     "gltf-image-header",
                     format!("texture image {image} has an invalid {header} header"),
-                    None,
+                    location(),
                 )?;
                 continue;
             };
@@ -272,7 +277,7 @@ impl ImageUses {
                     format!(
                         "texture image {image} declares {declared:?} but its header is {actual}"
                     ),
-                    None,
+                    location(),
                 )?;
             }
             if mismatch.is_some() || format != ImageFormat::CoreFallback {

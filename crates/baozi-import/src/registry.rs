@@ -5,10 +5,10 @@ use baozi_core::Scene;
 
 use crate::context::PROBE_BYTES;
 use crate::{
-    AssetDependency, AssetHandle, AssetIo, AssetPath, CancellationToken, Diagnostic,
-    FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind, ImportLimits,
-    ImportMode, ImportOption, ImportOptions, MatchConfidence, ProbeInput, ProgressEvent,
-    SceneSummary,
+    AssetDependency, AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken,
+    Diagnostic, FormatImporter, FormatInfo, ImageLoadPolicy, ImportContext, ImportError,
+    ImportErrorKind, ImportLimits, ImportMode, ImportOption, ImportOptions, MatchConfidence,
+    ObservedAsset, ProbeInput, ProgressEvent, SceneSummary,
 };
 
 /// The format plugins available for automatic probing or explicit selection by ID.
@@ -123,8 +123,31 @@ pub struct ImportReport {
     pub format: FormatInfo,
     /// Diagnostics emitted during import.
     pub diagnostics: Vec<Diagnostic>,
-    /// The primary asset and any sidecars successfully loaded during import.
-    pub loaded_assets: Vec<AssetPath>,
+    /// Distinct resolved paths attempted during import, in first-seen order.
+    pub observed_assets: Vec<ObservedAsset>,
+}
+
+impl ImportReport {
+    /// Iterates over successfully loaded assets in first-seen order.
+    pub fn loaded_assets(&self) -> impl Iterator<Item = &AssetPath> {
+        self.observed_assets.iter().filter_map(|asset| {
+            matches!(asset.status, AssetObservation::Loaded { .. }).then_some(&asset.path)
+        })
+    }
+
+    /// Iterates over missing assets in first-seen order.
+    pub fn missing_assets(&self) -> impl Iterator<Item = &AssetPath> {
+        self.observed_assets
+            .iter()
+            .filter_map(|asset| (asset.status == AssetObservation::Missing).then_some(&asset.path))
+    }
+
+    /// Iterates over assets that failed for a reason other than being missing.
+    pub fn failed_assets(&self) -> impl Iterator<Item = &AssetPath> {
+        self.observed_assets
+            .iter()
+            .filter_map(|asset| (asset.status == AssetObservation::Failed).then_some(&asset.path))
+    }
 }
 
 /// A reusable import host with a format registry and default options.
@@ -224,6 +247,12 @@ impl Importer {
     /// Sets the default policy for recoverable import problems.
     pub fn with_mode(mut self, mode: ImportMode) -> Self {
         self.options = self.options.with_mode(mode);
+        self
+    }
+
+    /// Sets the default policy for loading authored images.
+    pub fn with_image_load_policy(mut self, policy: ImageLoadPolicy) -> Self {
+        self.options = self.options.with_image_load_policy(policy);
         self
     }
 
@@ -515,19 +544,24 @@ impl Importer {
         options: &'a ImportOptions,
     ) -> Result<(&'a dyn FormatImporter, ImportContext<'a>), ImportError> {
         let mut context = ImportContext::new(options, io, path, handle)?;
-        context.report_progress(Some(0.0), "probe")?;
-        let importer = if let Some(id) = options.format_id() {
-            self.registry
-                .get(id)
-                .ok_or_else(|| ImportErrorKind::UnknownFormatId(id.to_owned()).into())
-        } else {
-            let len = context.primary_len();
-            let mut buffer = [0; PROBE_BYTES];
-            self.registry
-                .select(path, context.header(&mut buffer)?, len)
+        let selection = (|| {
+            context.report_progress(Some(0.0), "probe")?;
+            if let Some(id) = options.format_id() {
+                self.registry
+                    .get(id)
+                    .ok_or_else(|| ImportErrorKind::UnknownFormatId(id.to_owned()).into())
+            } else {
+                let len = context.primary_len();
+                let mut buffer = [0; PROBE_BYTES];
+                self.registry
+                    .select(path, context.header(&mut buffer)?, len)
+            }
+        })();
+        let importer = match selection {
+            Ok(importer) => importer,
+            Err(error) => return Err(context.into_error(error, None)),
         };
-        context.check_cancelled()?;
-        Ok((importer?, context))
+        Ok((importer, context))
     }
 
     fn discover<T>(
@@ -538,13 +572,8 @@ impl Importer {
         options: &ImportOptions,
         list: impl FnOnce(&dyn FormatImporter, &mut ImportContext<'_>) -> Result<T, ImportError>,
     ) -> Result<T, ImportError> {
-        let (importer, mut context) = self.prepare(io, path, handle, options)?;
-        context.report_progress(None, "parse")?;
-        let result = list(importer, &mut context);
-        context.check_cancelled()?;
-        let items = result?;
-        context.report_progress(Some(1.0), "complete")?;
-        Ok(items)
+        self.execute(io, path, handle, options, list)
+            .map(|(items, _, _)| items)
     }
 
     fn run(
@@ -554,23 +583,46 @@ impl Importer {
         handle: AssetHandle,
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
-        let (importer, mut context) = self.prepare(io, path, handle, options)?;
-        let format = importer.info();
-        #[cfg(feature = "tracing")]
-        let _span = tracing::debug_span!("import asset", format = format.id).entered();
-        context.report_progress(None, "parse")?;
-        let result = importer.import(&mut context);
-        context.check_cancelled()?;
-        let scene = result?;
-        options.limits().validate_scene(&scene)?;
-        context.report_progress(Some(1.0), "complete")?;
-        let (diagnostics, loaded_assets) = context.finish();
+        let (scene, format, context) =
+            self.execute(io, path, handle, options, |importer, context| {
+                let scene = importer.import(context)?;
+                context.check_cancelled()?;
+                options.limits().validate_scene(&scene)?;
+                Ok(scene)
+            })?;
+        let (diagnostics, observed_assets) = context.finish();
         Ok(ImportReport {
             scene,
             format,
             diagnostics,
-            loaded_assets,
+            observed_assets,
         })
+    }
+
+    fn execute<'a, T>(
+        &'a self,
+        io: Option<&'a dyn AssetIo>,
+        path: &AssetPath,
+        handle: AssetHandle,
+        options: &'a ImportOptions,
+        operation: impl FnOnce(&dyn FormatImporter, &mut ImportContext<'_>) -> Result<T, ImportError>,
+    ) -> Result<(T, FormatInfo, ImportContext<'a>), ImportError> {
+        let (importer, mut context) = self.prepare(io, path, handle, options)?;
+        let format = importer.info();
+        #[cfg(feature = "tracing")]
+        let _span = tracing::debug_span!("import asset", format = format.id).entered();
+        let result = (|| {
+            context.report_progress(None, "parse")?;
+            let attempted = operation(importer, &mut context);
+            context.check_cancelled()?;
+            let output = attempted?;
+            context.report_progress(Some(1.0), "complete")?;
+            Ok(output)
+        })();
+        match result {
+            Ok(output) => Ok((output, format, context)),
+            Err(error) => Err(context.into_error(error, Some(format))),
+        }
     }
 }
 
@@ -580,11 +632,13 @@ fn memory_asset(
     bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>,
 ) -> Result<(AssetPath, AssetHandle), ImportError> {
     check_start(options)?;
+    let path = AssetPath::new(name)?;
     let len = bytes.as_ref().len() as u64;
     let limits = options.limits();
-    ImportLimits::check_bytes("file bytes", len, limits.max_file_bytes)?;
-    ImportLimits::check_bytes("total bytes", len, limits.max_total_bytes)?;
-    Ok((AssetPath::new(name)?, AssetHandle::Bytes(bytes.into())))
+    ImportLimits::check_bytes("file bytes", len, limits.max_file_bytes)
+        .and_then(|()| ImportLimits::check_bytes("total bytes", len, limits.max_total_bytes))
+        .map_err(|error| failed_primary(&path, error))?;
+    Ok((path, AssetHandle::Bytes(bytes.into())))
 }
 
 fn check_start(options: &ImportOptions) -> Result<(), ImportError> {
@@ -597,10 +651,21 @@ fn open_asset(
     io: &dyn AssetIo,
     path: &AssetPath,
 ) -> Result<AssetHandle, ImportError> {
-    check_start(options)?;
+    check_start(options).map_err(|error| error.with_asset_path(path.clone()))?;
     let opened = io.open(path);
-    crate::control::check_cancelled(options.cancellation())?;
-    opened.map_err(|error| ImportError::asset(path, error))
+    crate::control::check_cancelled(options.cancellation())
+        .and_then(|()| opened.map_err(|error| ImportError::asset(path, error)))
+        .map_err(|error| failed_primary(path, error))
+}
+
+fn failed_primary(path: &AssetPath, error: ImportError) -> ImportError {
+    let status = AssetObservation::from_error(&error);
+    error.with_import_context(
+        None,
+        Some(path.clone()),
+        vec![ObservedAsset::new(path.clone(), status)],
+        Vec::new(),
+    )
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]

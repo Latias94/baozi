@@ -442,7 +442,7 @@ fn strict_crate_import_projects_the_same_textured_preview_surface_as_usda() {
     assert_eq!(dependencies[0].resolved.as_ref(), Some(&image));
     let binary = importer.read_asset(&io, &path).unwrap();
     assert!(binary.diagnostics.is_empty());
-    assert_eq!(binary.loaded_assets, [path.clone(), image]);
+    assert!(binary.loaded_assets().eq([&path, &image]));
     io.insert(path.clone(), &include_bytes!("fixtures/preview.usda")[..]);
     let text = importer.read_asset(&io, &path).unwrap();
     assert_eq!(binary.scene, text.scene);
@@ -486,7 +486,7 @@ fn strict_crate_import_resolves_one_local_or_external_arc_per_prim() {
     );
     let report = importer.read_asset(&io, &path).unwrap();
     assert!(report.diagnostics.is_empty());
-    assert_eq!(report.loaded_assets, [path.clone(), binary, text]);
+    assert!(report.loaded_assets().eq([&path, &binary, &text]));
     io.insert(path.clone(), &include_bytes!("fixtures/arcs.usda")[..]);
     let text = importer.read_asset(&io, &path).unwrap();
     assert_eq!(report.scene, text.scene);

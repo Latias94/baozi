@@ -3,12 +3,13 @@ use std::fmt;
 use baozi_core::{Scene, SceneSpace};
 
 use crate::{
-    BakeTextureTransforms, ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents,
-    GenerateBounds, GenerateNormals, GenerateTangents, LimitBoneWeights, NormalMode, OptimizeGraph,
-    OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch, PassContext,
-    PostProcessDiagnostic, PostProcessError, PreTransformVertices, RemoveDegenerates,
-    RemoveRedundantMaterials, SanitizeInvalidData, SimplifyMesh, SplitByBoneCount,
-    SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
+    BakeTextureTransforms, ConvertMaterialsToMetallicRoughness, ConvertSpace, FixInfacingNormals,
+    FlipUVs, GenerateBakedTextureTangents, GenerateBounds, GenerateNormals, GenerateTangents,
+    LimitBoneWeights, NarrowPositionsToF32, NormalMode, OptimizeGraph, OptimizeMeshes,
+    OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch, PassContext, PostProcessDiagnostic,
+    PostProcessError, PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials,
+    SanitizeInvalidData, SimplifyMesh, SplitByBoneCount, SplitLargeMeshes, Triangulate,
+    UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -77,6 +78,10 @@ bitflags::bitflags! {
         const OPTIMIZE_OVERDRAW = 1 << 20;
         /// Lays out vertices in the index stream's first-use order.
         const OPTIMIZE_VERTEX_FETCH = 1 << 21;
+        /// Narrows mesh positions to finite `f32` before generating attributes.
+        const NARROW_POSITIONS_TO_F32 = 1 << 22;
+        /// Fits metallic-roughness factors for specular-glossiness and legacy Phong materials.
+        const CONVERT_MATERIALS_TO_METALLIC_ROUGHNESS = 1 << 23;
     }
 }
 
@@ -91,13 +96,13 @@ pub enum PassStage {
     Topology,
     /// Removal of degenerates, repair of invalid data, and mesh simplification.
     Cleanup,
-    /// Normal generation, UV baking, and tangent generation.
+    /// Position narrowing, normal generation, UV baking, and tangent generation.
     Attributes,
     /// Attribute domain unification and vertex welding.
     VertexLayout,
     /// Skin-weight limits and geometry splitting.
     Partitioning,
-    /// Material, graph, mesh, overdraw, and vertex access optimization.
+    /// Material conversion, then material, graph, mesh, and vertex access optimization.
     Optimization,
     /// Derived bounds and final custom passes.
     Finalize,
@@ -159,6 +164,7 @@ macro_rules! engine_presets {
 pub struct Pipeline {
     flags: PostProcessFlags,
     target_space: Option<SceneSpace>,
+    use_material_tangent_uvs: bool,
     normals: GenerateNormals,
     bone_weights: LimitBoneWeights,
     bone_count: SplitByBoneCount,
@@ -236,6 +242,38 @@ impl Pipeline {
         for_unreal => UNREAL,
         for_blender => BLENDER,
     );
+
+    /// Prepares scene geometry and material factors for a GPU renderer in `space`.
+    ///
+    /// Converts space and triangulates surfaces before narrowing positions to `f32`. Triangulation
+    /// precedes space conversion when front-face winding must be reversed. Lines and points remain
+    /// non-triangular. Connected lines may become line lists when unifying attribute domains.
+    ///
+    /// Generates missing triangle normals and MikkTSpace tangents before unifying the streams
+    /// to the vertex domain, so differences at UV or normal seams are preserved. Tangents require
+    /// suitable UVs and use the first bound tangent-space UV set where present. Authored tangent
+    /// data is retained. Keeps at most four skin influences per vertex and normalizes non-empty
+    /// rows.
+    ///
+    /// Fits metallic-roughness factors with [`ConvertMaterialsToMetallicRoughness`].
+    /// This preset does not bake textures or guarantee renderer capability compatibility.
+    pub fn for_gpu(space: SceneSpace) -> Self {
+        use PostProcessFlags as Flags;
+
+        Self {
+            use_material_tangent_uvs: true,
+            ..Self::from_flags(
+                Flags::TRIANGULATE
+                    | Flags::NARROW_POSITIONS_TO_F32
+                    | Flags::GENERATE_NORMALS
+                    | Flags::GENERATE_TANGENTS
+                    | Flags::UNIFY_AND_JOIN_VERTICES
+                    | Flags::CONVERT_MATERIALS_TO_METALLIC_ROUGHNESS,
+            )
+            .with_target_space(space)
+            .with_max_bone_weights(4)
+        }
+    }
 
     /// Enables smooth normal generation at the given crease angle, in radians.
     pub fn with_normal_angle(mut self, radians: f32) -> Self {
@@ -385,7 +423,8 @@ impl Pipeline {
                 .then_some(self.split_meshes.max_vertices),
         };
         let tangent_generation = GenerateTangents::default();
-        let tangents: &dyn PostProcessPass = if self.flags.contains(Flags::BAKE_TEXTURE_TRANSFORMS)
+        let tangents: &dyn PostProcessPass = if self.use_material_tangent_uvs
+            || self.flags.contains(Flags::BAKE_TEXTURE_TRANSFORMS)
         {
             &GenerateBakedTextureTangents
         } else {
@@ -399,6 +438,11 @@ impl Pipeline {
             (Cleanup, Flags::SANITIZE_INVALID_DATA, &SanitizeInvalidData),
             (Cleanup, Flags::SIMPLIFY_MESH, &self.simplify),
             (Cleanup, Flags::FIX_INFACING_NORMALS, &FixInfacingNormals),
+            (
+                Attributes,
+                Flags::NARROW_POSITIONS_TO_F32,
+                &NarrowPositionsToF32,
+            ),
             (Attributes, Flags::GENERATE_NORMALS, &self.normals),
             (
                 Attributes,
@@ -414,6 +458,11 @@ impl Pipeline {
             (Partitioning, Flags::LIMIT_BONE_WEIGHTS, &self.bone_weights),
             (Partitioning, Flags::SPLIT_BY_BONE_COUNT, &self.bone_count),
             (Partitioning, Flags::SPLIT_LARGE_MESHES, &self.split_meshes),
+            (
+                Optimization,
+                Flags::CONVERT_MATERIALS_TO_METALLIC_ROUGHNESS,
+                &ConvertMaterialsToMetallicRoughness,
+            ),
             (
                 Optimization,
                 Flags::REMOVE_REDUNDANT_MATERIALS,
@@ -511,6 +560,7 @@ impl fmt::Debug for Pipeline {
             .debug_struct("Pipeline")
             .field("flags", &self.flags)
             .field("target_space", &self.target_space)
+            .field("use_material_tangent_uvs", &self.use_material_tangent_uvs)
             .field("normals", &self.normals)
             .field("bone_weights", &self.bone_weights)
             .field("bone_count", &self.bone_count)

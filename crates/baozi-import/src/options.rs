@@ -20,6 +20,22 @@ use crate::{CancellationToken, ImportLimits, ImportMode, ProgressCallback, Progr
 /// ```
 pub trait ImportOption: Any + Send + Sync + 'static {}
 
+/// Controls which authored image payloads built-in importers load.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ImageLoadPolicy {
+    /// Loads embedded images and opens referenced image resources.
+    #[default]
+    Load,
+    /// Loads inline image payloads and preserves image references without opening them.
+    ///
+    /// A package member referenced by path is treated as a referenced image, not an inline payload.
+    /// The reference retains the source namespace. The caller must resolve it to load the image.
+    ExternalRefOnly,
+    /// Omits image resources and their texture bindings while preserving other scene data.
+    Skip,
+}
+
 /// Policy, resource limits, and typed settings for an import operation.
 ///
 /// Clones share the cancellation token, progress callback, and existing typed
@@ -27,6 +43,7 @@ pub trait ImportOption: Any + Send + Sync + 'static {}
 #[derive(Clone, Default)]
 pub struct ImportOptions {
     mode: ImportMode,
+    image_load_policy: ImageLoadPolicy,
     format_id: Option<String>,
     limits: ImportLimits,
     cancellation: CancellationToken,
@@ -39,6 +56,7 @@ impl fmt::Debug for ImportOptions {
         formatter
             .debug_struct("ImportOptions")
             .field("mode", &self.mode)
+            .field("image_load_policy", &self.image_load_policy)
             .field("format_id", &self.format_id)
             .field("limits", &self.limits)
             .field("cancellation", &self.cancellation)
@@ -57,6 +75,11 @@ impl ImportOptions {
     /// Returns the policy for handling recoverable format problems.
     pub fn mode(&self) -> ImportMode {
         self.mode
+    }
+
+    /// Returns the policy for loading authored images.
+    pub fn image_load_policy(&self) -> ImageLoadPolicy {
+        self.image_load_policy
     }
 
     /// Returns the explicit format ID, or `None` to select by automatic probing.
@@ -92,6 +115,12 @@ impl ImportOptions {
     /// Sets the policy for handling recoverable format problems.
     pub fn with_mode(mut self, mode: ImportMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Sets the policy for loading authored images.
+    pub fn with_image_load_policy(mut self, policy: ImageLoadPolicy) -> Self {
+        self.image_load_policy = policy;
         self
     }
 

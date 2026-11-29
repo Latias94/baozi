@@ -211,7 +211,7 @@ fn pinned_pixar_lbs_projects_a_shared_rig_and_matches_world_space_skinning() {
 
     let mut expected = reference_points();
     evaluate_oracle_pose(&evaluator, &scene, &mut pose, POINT_SAMPLE);
-    let palette = pose.skin_palette(skin_id).unwrap();
+    let palette = pose.skin_palette_world(skin_id).unwrap();
     for (name, domain) in [
         ("Mesh", AttributeDomain::Face),
         ("MeshWithFaceVaryingNormals", AttributeDomain::Corner),
