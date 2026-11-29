@@ -13,6 +13,7 @@ cargo install --locked --path crates/baozi-cli
 ```sh
 baozi inspect "assets/Part A.obj"
 baozi inspect "assets/Part A.obj" --json
+baozi inspect part.3mf --quality --json
 baozi validate "assets/Part A.obj" --strict
 baozi list-scenes scenes.gltf --json
 baozi list-deps scenes.gltf
@@ -34,8 +35,14 @@ On success, `inspect INPUT --json` writes one object with these fields.
 | `bounds` | `min` and `max` XYZ arrays, or `null` when bounds are unavailable. Bounds use authored positions in their base-pose placements, before skinning or morph evaluation. |
 | `counts` | `nodes`, `meshes`, `primitives`, `vertices`, `triangles`, `materials`, `images`, `skins`, `animations`, and `variants`. Mesh geometry is counted once per stored primitive. The triangle count includes strips and fans and counts a polygon with *n* corners as *n* − 2 triangles. Points and lines contribute zero triangles. |
 | `diagnostics` | An array of import diagnostics with `severity` (`info`, `warning`, or `error`), `code`, `message`, and `location`. |
+| `quality` | Present with `--quality`. Surface counts, watertightness, boundary and non-manifold defects, degenerate and duplicate triangles, surface area, and signed volume. |
 
 A diagnostic's `location` is `null` when unavailable. Otherwise it is an object with `path`, one-based `line` and `column`, and a `byte_span` with zero-based `start` and exclusive `end`. Unavailable fields are `null`. The importer supplies the asset path, which can identify the input file, a companion resource, or a member of a container.
+
+`--quality` measures each base-pose placement. It joins exactly coincident positions across a
+mesh's parts so UV and material seams can share topology. Area and signed volume use square and
+cubic scene units. Use the volume for closed, consistently oriented surfaces. Inverted winding
+reverses its sign.
 
 ## Discover and compare
 

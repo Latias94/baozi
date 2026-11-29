@@ -12,6 +12,7 @@ mod deform;
 mod error;
 pub mod pack;
 mod pose;
+pub mod quality;
 mod spatial;
 
 #[cfg(feature = "derive")]

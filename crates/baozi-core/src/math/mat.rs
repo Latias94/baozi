@@ -114,7 +114,8 @@ impl Mat4 {
             .into()
     }
 
-    fn transform_vector3_f64(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    /// Applies the linear transform with F64 intermediates and output.
+    pub fn transform_vector3_f64(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
         let [cx, cy, cz, _] = self.columns;
         std::array::from_fn(|row| {
             f64::from(cx[row]) * x + f64::from(cy[row]) * y + f64::from(cz[row]) * z

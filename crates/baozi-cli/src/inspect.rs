@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 
+use baozi::eval::quality::MeshQualityReport;
 use baozi::import::Severity;
 use baozi::scene::{SceneFeatureReport, TopologyKind};
 use baozi::{AssetPath, Diagnostic, ImportReport, Scene};
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 pub fn write_json(
     report: &ImportReport,
     features: Option<&SceneFeatureReport>,
+    quality: Option<&MeshQualityReport>,
     out: &mut impl Write,
 ) -> io::Result<()> {
     #[derive(serde::Serialize)]
@@ -16,6 +18,8 @@ pub fn write_json(
         summary: Value,
         #[serde(skip_serializing_if = "Option::is_none")]
         features: Option<&'a SceneFeatureReport>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quality: Option<Value>,
     }
 
     let scene = &report.scene;
@@ -31,13 +35,21 @@ pub fn write_json(
         ("counts", Value::from_iter(counts(scene))),
         ("diagnostics", Value::Array(diagnostics)),
     ]);
-    serde_json::to_writer_pretty(&mut *out, &JsonReport { summary, features })?;
+    serde_json::to_writer_pretty(
+        &mut *out,
+        &JsonReport {
+            summary,
+            features,
+            quality: quality.map(quality_json),
+        },
+    )?;
     writeln!(out)
 }
 
 pub fn write_text(
     report: &ImportReport,
     features: Option<&SceneFeatureReport>,
+    quality: Option<&MeshQualityReport>,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let scene = &report.scene;
@@ -77,7 +89,51 @@ pub fn write_text(
             writeln!(out)?;
         }
     }
+    if let Some(quality) = quality {
+        writeln!(out, "Mesh quality:")?;
+        writeln!(
+            out,
+            "  Watertight: {}",
+            if quality.is_watertight { "yes" } else { "no" }
+        )?;
+        writeln!(out, "  Surface area: {}", quality.surface_area)?;
+        writeln!(out, "  Signed volume: {}", quality.signed_volume)?;
+        writeln!(out, "  Surface vertices: {}", quality.vertex_count)?;
+        writeln!(out, "  Surface triangles: {}", quality.triangle_count)?;
+        writeln!(out, "  Boundary edges: {}", quality.boundary_edges)?;
+        writeln!(out, "  Non-manifold edges: {}", quality.non_manifold_edges)?;
+        writeln!(
+            out,
+            "  Non-manifold vertices: {}",
+            quality.non_manifold_vertices
+        )?;
+        writeln!(
+            out,
+            "  Degenerate triangles: {}",
+            quality.degenerate_triangles
+        )?;
+        writeln!(
+            out,
+            "  Duplicate triangles: {}",
+            quality.duplicate_triangles
+        )?;
+    }
     Ok(())
+}
+
+fn quality_json(report: &MeshQualityReport) -> Value {
+    json!({
+        "vertex_count": report.vertex_count,
+        "triangle_count": report.triangle_count,
+        "boundary_edges": report.boundary_edges,
+        "non_manifold_edges": report.non_manifold_edges,
+        "non_manifold_vertices": report.non_manifold_vertices,
+        "degenerate_triangles": report.degenerate_triangles,
+        "duplicate_triangles": report.duplicate_triangles,
+        "is_watertight": report.is_watertight,
+        "surface_area": report.surface_area,
+        "signed_volume": report.signed_volume,
+    })
 }
 
 fn counts(scene: &Scene) -> [(&'static str, usize); 10] {

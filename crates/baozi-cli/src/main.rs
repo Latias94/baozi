@@ -30,6 +30,9 @@ enum Command {
         /// Include audited features and their arena IDs.
         #[arg(long)]
         features: bool,
+        /// Include surface defects, watertightness, area, and signed volume.
+        #[arg(long)]
+        quality: bool,
     },
     /// Import an asset and check its scene structure.
     Validate {
@@ -127,14 +130,19 @@ fn run(
                     strict,
                 },
             features,
+            quality,
         } => {
             let report = read(&importer(strict, cancellation), &input)?;
             let features = features.then(|| report.scene.inspect_features());
+            let quality = quality
+                .then(|| baozi::eval::quality::analyze_scene_quality(&report.scene))
+                .transpose()
+                .map_err(|error| format!("inspect quality {}: {error}", input.display()))?;
             if json {
-                inspect::write_json(&report, features.as_ref(), stdout)?;
+                inspect::write_json(&report, features.as_ref(), quality.as_ref(), stdout)?;
             } else {
                 write_import_diagnostics(&report.diagnostics, stderr)?;
-                inspect::write_text(&report, features.as_ref(), stdout)?;
+                inspect::write_text(&report, features.as_ref(), quality.as_ref(), stdout)?;
             }
         }
         Command::Validate { input, strict } => {

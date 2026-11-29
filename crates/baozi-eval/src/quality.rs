@@ -1,0 +1,316 @@
+//! Surface topology and double-precision mesh measurements.
+
+use std::collections::{HashMap, HashSet};
+
+use baozi_core::{FrontFaceWinding, Handedness, LogicalMesh, Mat4, Primitive, Scene, TopologyKind};
+
+use crate::EvalError;
+
+mod links;
+mod measure;
+
+use measure::{Measurements, Point};
+
+/// Topology and geometric measurements for a mesh or the placements in a scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct MeshQualityReport {
+    /// Number of authored position rows in surface primitives, including unused rows.
+    pub vertex_count: usize,
+    /// Face count in triangles. A polygon with `n` corners contributes `n - 2`.
+    pub triangle_count: usize,
+    /// Number of undirected surface edges incident to one nondegenerate face.
+    pub boundary_edges: usize,
+    /// Number of undirected surface edges incident to more than two nondegenerate faces.
+    pub non_manifold_edges: usize,
+    /// Number of welded vertices whose incident faces cannot form one disk or half disk.
+    pub non_manifold_vertices: usize,
+    /// Number of collapsed or zero-area triangles. A zero-area polygon contributes `n - 2`.
+    pub degenerate_triangles: usize,
+    /// Number of repeated triangles, ignoring winding and cyclic order. Repeated polygons
+    /// contribute `n - 2` each.
+    pub duplicate_triangles: usize,
+    /// Whether the surface is nonempty, closed, and free of the reported topology defects.
+    pub is_watertight: bool,
+    /// Surface area in square units of the measured coordinates.
+    pub surface_area: f64,
+    /// Oriented tetrahedron sum in cubic units of the measured coordinates.
+    /// A closed exterior with counterclockwise front faces in right-handed coordinates is positive.
+    /// For an open surface the sum depends on the choice of reference point.
+    pub signed_volume: f64,
+}
+
+/// Analyzes a logical mesh in local coordinates, joining exactly coincident surface positions.
+///
+/// The position weld spans all primitives, including those divided by material or attribute seams.
+/// Lines and points do not contribute. Polygon boundary edges retain their authored connectivity.
+/// Polygon area uses its signed planar area when the face is planar, and a first-corner fan for
+/// nonplanar faces. The signed volume uses the same fan integration and is meaningful for closed
+/// consistently oriented surfaces.
+pub fn analyze_mesh_quality(mesh: &LogicalMesh) -> Result<MeshQualityReport, EvalError> {
+    analyze(mesh, Mat4::IDENTITY)
+}
+
+/// Analyzes the scene's base-pose mesh placements and includes unplaced meshes at identity.
+///
+/// Topology is accumulated per placement. Coincident instances retain separate surfaces.
+/// Area and volume use the linear part of each placement in scene units. Known scene winding
+/// and handedness set the volume sign convention. Reflections contribute a signed volume.
+/// Skinning, morph weights, and animation are independent of this measurement.
+pub fn analyze_scene_quality(scene: &Scene) -> Result<MeshQualityReport, EvalError> {
+    scene.validate()?;
+    let worlds = scene.compute_world_transforms();
+    let mut report = MeshQualityReport::default();
+    let mut watertight = true;
+    let mut area = measure::Sum::default();
+    let mut volume = measure::Sum::default();
+    let reverse = (scene.space.handedness == Some(Handedness::LeftHanded))
+        ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
+    for placement in scene.placements_with_unplaced(&worlds) {
+        let entry = analyze(&scene[placement.mesh], placement.transform)?;
+        if entry.triangle_count != 0 {
+            watertight &= entry.is_watertight;
+        }
+        add(&mut report.vertex_count, entry.vertex_count)?;
+        add(&mut report.triangle_count, entry.triangle_count)?;
+        add(&mut report.boundary_edges, entry.boundary_edges)?;
+        add(&mut report.non_manifold_edges, entry.non_manifold_edges)?;
+        add(
+            &mut report.non_manifold_vertices,
+            entry.non_manifold_vertices,
+        )?;
+        add(&mut report.degenerate_triangles, entry.degenerate_triangles)?;
+        add(&mut report.duplicate_triangles, entry.duplicate_triangles)?;
+        area.add(entry.surface_area)?;
+        volume.add(entry.signed_volume)?;
+    }
+    report.is_watertight = watertight && report.triangle_count != 0;
+    report.surface_area = area.total();
+    report.signed_volume = if reverse {
+        -volume.total()
+    } else {
+        volume.total()
+    };
+    Ok(report)
+}
+
+fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, EvalError> {
+    if !transform.is_finite() {
+        return Err(EvalError::NonFinite("quality placement transform"));
+    }
+    let mut analysis = Surface::default();
+    let mut vertex_ids = Vec::new();
+    let mut face = Vec::new();
+    for primitive in &mesh.primitives {
+        let corners = primitive.corner_count();
+        let polygon_sizes = match (primitive.topology, &primitive.polygon_face_sizes) {
+            (TopologyKind::Triangles, None) if corners.is_multiple_of(3) => None,
+            (TopologyKind::TriangleStrip | TopologyKind::TriangleFan, None)
+                if corners == 0 || corners >= 3 =>
+            {
+                None
+            }
+            (TopologyKind::Polygons, Some(sizes)) => Some(sizes),
+            (
+                TopologyKind::Triangles
+                | TopologyKind::TriangleStrip
+                | TopologyKind::TriangleFan
+                | TopologyKind::Polygons,
+                _,
+            ) => {
+                return Err(EvalError::InvalidData("invalid surface corner count"));
+            }
+            _ => continue,
+        };
+        add(&mut analysis.report.vertex_count, primitive.positions.len())?;
+        vertex_ids.clear();
+        vertex_ids.try_reserve_exact(primitive.positions.len())?;
+        vertex_ids.resize(primitive.positions.len(), usize::MAX);
+        if let Some(sizes) = polygon_sizes {
+            let mut base = 0usize;
+            for &size in sizes {
+                let end = base
+                    .checked_add(size as usize)
+                    .filter(|end| *end <= corners);
+                let Some(end) = end.filter(|_| size >= 3) else {
+                    return Err(EvalError::InvalidData("invalid polygon corner count"));
+                };
+                face.clear();
+                face.try_reserve_exact(size as usize)?;
+                for corner in base..end {
+                    face.push(analysis.vertex(primitive, corner, &mut vertex_ids, transform)?);
+                }
+                analysis.face(&face)?;
+                base = end;
+            }
+            if base != corners {
+                return Err(EvalError::InvalidData(
+                    "polygon sizes do not cover all corners",
+                ));
+            }
+        } else {
+            for row in 0..primitive.face_count() {
+                let [a, b, c] = primitive
+                    .triangle_corners(row)
+                    .expect("surface triangle topology");
+                let triangle = [
+                    analysis.vertex(primitive, a, &mut vertex_ids, transform)?,
+                    analysis.vertex(primitive, b, &mut vertex_ids, transform)?,
+                    analysis.vertex(primitive, c, &mut vertex_ids, transform)?,
+                ];
+                analysis.face(&triangle)?;
+            }
+        }
+    }
+    analysis.finish()
+}
+
+#[derive(Default)]
+struct Surface {
+    origin: Option<Point>,
+    welded: HashMap<[u64; 3], usize>,
+    points: Vec<Point>,
+    edges: HashMap<[usize; 2], usize>,
+    triangles: HashSet<[usize; 3]>,
+    polygons: HashSet<Vec<usize>>,
+    polygon_vertices: HashSet<usize>,
+    links: Vec<[usize; 3]>,
+    measures: Measurements,
+    report: MeshQualityReport,
+}
+
+impl Surface {
+    fn vertex(
+        &mut self,
+        primitive: &Primitive,
+        corner: usize,
+        vertex_ids: &mut [usize],
+        transform: Mat4,
+    ) -> Result<usize, EvalError> {
+        let vertex = primitive
+            .try_vertex_index(corner)
+            .ok_or(EvalError::InvalidData(
+                "surface vertex index is out of bounds",
+            ))?;
+        let slot = &mut vertex_ids[vertex];
+        if *slot != usize::MAX {
+            return Ok(*slot);
+        }
+        let point = primitive.positions.get_f64(vertex);
+        if !point.into_iter().all(f64::is_finite) {
+            return Err(EvalError::NonFinite("surface position"));
+        }
+        let key = point.map(|component| {
+            if component == 0.0 {
+                0
+            } else {
+                component.to_bits()
+            }
+        });
+        let id = match self.welded.get(&key) {
+            Some(&id) => id,
+            None => {
+                let origin = *self.origin.get_or_insert(point);
+                let relative = transform.transform_vector3_f64(measure::subtract(point, origin));
+                if !relative.into_iter().all(f64::is_finite) {
+                    return Err(EvalError::NonFinite("transformed surface position"));
+                }
+                let id = self.points.len();
+                self.welded.try_reserve(1)?;
+                self.points.try_reserve(1)?;
+                self.welded.insert(key, id);
+                self.points.push(relative);
+                id
+            }
+        };
+        *slot = id;
+        Ok(id)
+    }
+
+    fn face(&mut self, vertices: &[usize]) -> Result<(), EvalError> {
+        let triangle_count = vertices.len() - 2;
+        add(&mut self.report.triangle_count, triangle_count)?;
+        let mut face = measure::Face::new(self.points[vertices[0]]);
+        for pair in vertices[1..].windows(2) {
+            face.triangle(self.points[pair[0]], self.points[pair[1]])?;
+        }
+        if !self.measures.add_face(face)? {
+            add(&mut self.report.degenerate_triangles, triangle_count)?;
+            return Ok(());
+        }
+        if let &[a, b, c] = vertices {
+            let mut key = [a, b, c];
+            key.sort_unstable();
+            self.triangles.try_reserve(1)?;
+            if !self.triangles.insert(key) {
+                add(&mut self.report.duplicate_triangles, 1)?;
+            }
+        } else if !self.record_polygon(vertices)? {
+            return Ok(());
+        }
+        self.links.try_reserve(vertices.len())?;
+        let cycle = vertices.iter().copied().cycle();
+        let adjacent = cycle.clone().zip(cycle.clone().skip(1)).zip(cycle.skip(2));
+        for ((previous, current), next) in adjacent.take(vertices.len()) {
+            if previous == current || current == next || previous == next {
+                continue;
+            }
+            self.links.push([current, previous, next]);
+            let mut edge = [current, next];
+            edge.sort_unstable();
+            if let Some(faces) = self.edges.get_mut(&edge) {
+                add(faces, 1)?;
+            } else {
+                self.edges.try_reserve(1)?;
+                self.edges.insert(edge, 1);
+            }
+        }
+        Ok(())
+    }
+
+    fn record_polygon(&mut self, vertices: &[usize]) -> Result<bool, EvalError> {
+        self.polygon_vertices.clear();
+        self.polygon_vertices.try_reserve(vertices.len())?;
+        self.polygon_vertices.extend(vertices.iter().copied());
+        let collapsed = vertices.len() - self.polygon_vertices.len();
+        if collapsed != 0 {
+            add(&mut self.report.degenerate_triangles, collapsed)?;
+            return Ok(false);
+        }
+        let len = vertices.len();
+        let start = (0..len).min_by_key(|&i| vertices[i]).expect("polygon");
+        let reverse = vertices[(start + len - 1) % len] < vertices[(start + 1) % len];
+        let mut key = Vec::new();
+        key.try_reserve_exact(len)?;
+        key.extend((0..len).map(|i| {
+            let offset = if reverse { len - i } else { i };
+            vertices[(start + offset) % len]
+        }));
+        self.polygons.try_reserve(1)?;
+        if !self.polygons.insert(key) {
+            add(&mut self.report.duplicate_triangles, len - 2)?;
+        }
+        Ok(true)
+    }
+
+    fn finish(mut self) -> Result<MeshQualityReport, EvalError> {
+        self.report.non_manifold_vertices = links::non_manifold_vertices(&mut self.links)?;
+        self.report.boundary_edges = self.edges.values().filter(|&&count| count == 1).count();
+        self.report.non_manifold_edges = self.edges.values().filter(|&&count| count > 2).count();
+        self.report.is_watertight = !self.edges.is_empty()
+            && self.report.boundary_edges == 0
+            && self.report.non_manifold_edges == 0
+            && self.report.non_manifold_vertices == 0
+            && self.report.degenerate_triangles == 0
+            && self.report.duplicate_triangles == 0;
+        (self.report.surface_area, self.report.signed_volume) = self.measures.finish();
+        Ok(self.report)
+    }
+}
+
+fn add(total: &mut usize, next: usize) -> Result<(), EvalError> {
+    *total = total
+        .checked_add(next)
+        .ok_or(EvalError::InvalidData("mesh quality count overflows"))?;
+    Ok(())
+}

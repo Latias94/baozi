@@ -91,6 +91,34 @@ fn inspect_json_reports_scene_space_bounds_and_geometry_counts() {
 }
 
 #[test]
+fn inspect_quality_reports_open_surface_in_json_and_text() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("sheet.stl"), STL).unwrap();
+    let output = run(
+        dir.path(),
+        &["inspect", "sheet.stl", "--quality", "--json", "--features"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(json.get("features").is_some());
+    assert_eq!(
+        json["quality"],
+        json!({
+            "triangle_count": 1, "vertex_count": 3,
+            "boundary_edges": 3, "non_manifold_edges": 0, "non_manifold_vertices": 0,
+            "degenerate_triangles": 0, "duplicate_triangles": 0, "is_watertight": false,
+            "surface_area": 0.5, "signed_volume": 0.0,
+        })
+    );
+    let output = run(dir.path(), &["inspect", "sheet.stl", "--quality"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(text.contains("Watertight: no"));
+    assert!(text.contains("Surface area: 0.5"));
+    assert!(inspect(dir.path(), "sheet.stl").get("quality").is_none());
+}
+
+#[test]
 fn convert_writes_a_self_contained_3mf_package() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
