@@ -377,7 +377,9 @@ fn bmp_magic_respects_media_type_and_minimum_header_length() {
     let mut scene = scene([
         encoded(&bmp, Some("image/vnd.other"), None),
         encoded(&bmp, Some("image/vnd.other"), Some("texture.bmp")),
+        encoded(b"BMshort", Some("image/vnd.other"), Some("texture.bmp")),
         encoded(b"BMshort", Some("application/octet-stream"), None),
+        encoded(b"short", None, Some("DATA:image/bmp;base64,QUJD.bmp")),
     ]);
     let originals = scene.images.clone();
     PngTranscoder::default()
@@ -390,6 +392,46 @@ fn bmp_magic_respects_media_type_and_minimum_header_length() {
             encoded(&bmp, Some("image/png"), Some(uri)),
             PngTranscoder::default(),
             "PNG",
+        );
+    }
+}
+
+#[test]
+fn jpeg_passthrough_rejects_dac_and_malformed_table_segments() {
+    let sof_sos_eoi: &[u8] = &[
+        0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, // SOF0
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, // SOS
+        0x00, 0xff, 0xd9, // entropy + EOI
+    ];
+    let mut valid_dqt = vec![0xff, 0xdb, 0x00, 0x43, 0x00];
+    valid_dqt.extend_from_slice(&[1; 64]);
+
+    let mut missing_dqt = vec![0xff, 0xd8];
+    missing_dqt.extend_from_slice(sof_sos_eoi);
+
+    let mut with_dac = vec![0xff, 0xd8];
+    with_dac.extend_from_slice(&valid_dqt);
+    with_dac.extend_from_slice(&[0xff, 0xcc, 0x00, 0x02]);
+    with_dac.extend_from_slice(sof_sos_eoi);
+
+    let mut bad_dqt = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 0x02];
+    bad_dqt.extend_from_slice(sof_sos_eoi);
+
+    let mut bad_dht = vec![0xff, 0xd8];
+    bad_dht.extend_from_slice(&valid_dqt);
+    bad_dht.extend_from_slice(&[0xff, 0xc4, 0x00, 0x03, 0xff]);
+    bad_dht.extend_from_slice(sof_sos_eoi);
+
+    let mut bad_dri = vec![0xff, 0xd8];
+    bad_dri.extend_from_slice(&valid_dqt);
+    bad_dri.extend_from_slice(&[0xff, 0xdd, 0x00, 0x03, 0x00]);
+    bad_dri.extend_from_slice(sof_sos_eoi);
+
+    for bytes in [missing_dqt, with_dac, bad_dqt, bad_dht, bad_dri] {
+        assert_invalid(
+            encoded(&bytes, Some("image/jpeg"), None),
+            PngTranscoder::default(),
+            "JPEG",
         );
     }
 }

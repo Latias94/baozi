@@ -53,14 +53,13 @@ impl Format {
             return Some(Self::WebP);
         }
         let media = media_type.unwrap_or_default().split(';').next()?.trim();
+        let bmp_media_allowed = media.is_empty()
+            || media.eq_ignore_ascii_case("application/octet-stream")
+            || BMP_MEDIA_TYPES
+                .iter()
+                .any(|kind| media.eq_ignore_ascii_case(kind));
         let bmp_magic = bytes.len() >= 14 && bytes.starts_with(b"BM");
-        if bmp_magic
-            && (media.is_empty()
-                || media.eq_ignore_ascii_case("application/octet-stream")
-                || BMP_MEDIA_TYPES
-                    .iter()
-                    .any(|kind| media.eq_ignore_ascii_case(kind)))
-        {
+        if bmp_magic && bmp_media_allowed {
             return Some(Self::Bmp);
         }
         if bytes.starts_with(b"DDS ") {
@@ -75,7 +74,12 @@ impl Format {
         }
         // TGA 1.0 has no magic number. Only explicit hints may select it without a footer.
         let extension = uri
-            .filter(|uri| !bmp_magic && !uri.starts_with("data:"))
+            .filter(|uri| {
+                !(bytes.starts_with(b"BM") && !bmp_media_allowed)
+                    && !uri
+                        .get(..5)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+            })
             .and_then(|uri| uri.split(['?', '#']).next())
             .and_then(|path| path.rsplit_once('.').map(|(_, extension)| extension));
         let hint = |types: &[&str], extensions: &[&str]| {
@@ -331,6 +335,7 @@ fn jpeg_header(
         .and_then(|bytes| bytes.strip_suffix(b"\xff\xd9"))
         .ok_or_else(malformed)?;
     let mut frame = None;
+    let mut has_dqt = false;
     while segments.first() == Some(&0xff) {
         request.check_cancelled()?;
         let marker_start = segments
@@ -373,7 +378,7 @@ fn jpeg_header(
                 frame = Some(components);
             }
             0xda => {
-                let components = frame.ok_or_else(malformed)?;
+                let components = frame.filter(|_| has_dqt).ok_or_else(malformed)?;
                 let (&count, scan) = data.split_first().ok_or_else(malformed)?;
                 let count = usize::from(count);
                 if count == 0
@@ -401,8 +406,49 @@ fn jpeg_header(
                 }
                 return Ok(components.len() as u8);
             }
-            // Tables, restart interval, application data, and comments.
-            0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
+            // Define Quantization Table(s).
+            0xdb => {
+                if data.is_empty() {
+                    return Err(malformed());
+                }
+                let mut tables = data;
+                while let Some((&pq_tq, tail)) = tables.split_first() {
+                    let precision = pq_tq >> 4;
+                    let id = pq_tq & 0x0f;
+                    if precision > 1 || id >= 4 {
+                        return Err(malformed());
+                    }
+                    let size = if precision == 0 { 64 } else { 128 };
+                    tables = tail.get(size..).ok_or_else(malformed)?;
+                }
+                has_dqt = true;
+            }
+            // Define Huffman Table(s).
+            0xc4 => {
+                if data.is_empty() {
+                    return Err(malformed());
+                }
+                let mut tables = data;
+                while let Some((&tc_th, tail)) = tables.split_first() {
+                    if tc_th >> 4 > 1 || tc_th & 0x0f >= 4 {
+                        return Err(malformed());
+                    }
+                    let counts = tail.first_chunk::<16>().ok_or_else(malformed)?;
+                    let symbols: usize = counts.iter().map(|&count| usize::from(count)).sum();
+                    if symbols > 256 {
+                        return Err(malformed());
+                    }
+                    tables = tail.get(16 + symbols..).ok_or_else(malformed)?;
+                }
+            }
+            // Define Restart Interval.
+            0xdd => {
+                if length != 4 {
+                    return Err(malformed());
+                }
+            }
+            // Application data and comments.
+            0xe0..=0xef | 0xfe => {}
             _ => return Err(malformed()),
         }
     }
