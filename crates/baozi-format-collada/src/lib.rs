@@ -13,6 +13,7 @@ use baozi_import::{
 mod animation;
 mod controllers;
 mod discovery;
+mod extra;
 mod geometry;
 mod materials;
 mod scene;
@@ -46,7 +47,8 @@ impl FormatImporter for ColladaImporter {
 
     fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = context.read_primary()?;
-        let doc = Document::read(&bytes, context)?;
+        let capture_extra = extra::selection(context).is_some();
+        let doc = Document::read(&bytes, capture_extra, context)?;
         check_version(&doc)?;
         let budget = DecodeBudget::new(*context.limits(), context.budget())
             .with_resource("COLLADA decoded bytes");
@@ -58,7 +60,7 @@ impl FormatImporter for ColladaImporter {
         context: &mut ImportContext<'_>,
     ) -> Result<Vec<SceneSummary>, ImportError> {
         let bytes = context.read_primary()?;
-        let doc = Document::read(&bytes, context)?;
+        let doc = Document::read(&bytes, false, context)?;
         check_version(&doc)?;
         discovery::scenes(&doc, context)
     }
@@ -68,7 +70,7 @@ impl FormatImporter for ColladaImporter {
         context: &mut ImportContext<'_>,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         let bytes = context.read_primary()?;
-        let doc = Document::read(&bytes, context)?;
+        let doc = Document::read(&bytes, false, context)?;
         check_version(&doc)?;
         discovery::dependencies(&doc, context)
     }

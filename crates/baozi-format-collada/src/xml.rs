@@ -111,6 +111,7 @@ pub(crate) fn matches_header(header: &[u8]) -> bool {
 impl<'a> Document<'a> {
     pub(crate) fn read(
         bytes: &'a [u8],
+        capture_extra: bool,
         context: &mut ImportContext<'_>,
     ) -> Result<Self, ImportError> {
         let input = std::str::from_utf8(bytes).map_err(|_| invalid("XML input must be UTF-8"))?;
@@ -133,6 +134,8 @@ impl<'a> Document<'a> {
             },
             namespace: None,
             skip_image_payloads: context.image_load_policy() == ImageLoadPolicy::Skip,
+            capture_extra,
+            extra_depth: None,
         };
         parser.read(context).map_err(|error| {
             if matches!(error.kind(), ImportErrorKind::InvalidData { .. }) {
@@ -177,6 +180,8 @@ struct Parser<'a> {
     document: Document<'a>,
     namespace: Option<&'static str>,
     skip_image_payloads: bool,
+    capture_extra: bool,
+    extra_depth: Option<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -191,6 +196,9 @@ impl<'a> Parser<'a> {
                 Event::Start(start) => self.start(start, false, context)?,
                 Event::Empty(start) => self.start(start, true, context)?,
                 Event::End(_) => {
+                    if self.extra_depth == Some(self.stack.len()) {
+                        self.extra_depth = None;
+                    }
                     self.stack
                         .pop()
                         .ok_or_else(|| invalid("unexpected XML end tag"))?;
@@ -253,16 +261,25 @@ impl<'a> Parser<'a> {
                 _ => return Err(invalid("unknown COLLADA root namespace")),
             });
         }
-        let accepted = self.namespace == Some(namespace)
-            && self.stack.last().is_none_or(|frame| frame.id != NO_ELEMENT);
+        let in_extra = self.extra_depth.is_some();
+        let accepted = in_extra
+            || (self.namespace == Some(namespace)
+                && self.stack.last().is_none_or(|frame| frame.id != NO_ELEMENT));
         let mut id = NO_ELEMENT;
         if accepted {
+            if !in_extra && !empty && self.starts_extra_technique(&start) {
+                self.extra_depth = Some(self.stack.len() + 1);
+            }
+            let name = if in_extra { start.name() } else { local };
             let offset = self.document.attributes.len();
-            for attribute in start.drain_attributes() {
-                if attribute.name.contains(':') || attribute.name == "xmlns" {
-                    continue;
+            // Technique payloads can use vendor namespaces and have their own ID semantics.
+            if !in_extra {
+                for attribute in start.drain_attributes() {
+                    if attribute.name.contains(':') || attribute.name == "xmlns" {
+                        continue;
+                    }
+                    push(&mut self.document.attributes, attribute, context)?;
                 }
-                push(&mut self.document.attributes, attribute, context)?;
             }
             id = u32::try_from(self.document.rows.len())
                 .ok()
@@ -297,7 +314,7 @@ impl<'a> Parser<'a> {
             push(
                 &mut self.document.rows,
                 Row {
-                    name: local,
+                    name,
                     text: Cow::Borrowed(""),
                     attributes,
                     first_child: NO_ELEMENT,
@@ -319,11 +336,31 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn starts_extra_technique(&self, start: &StartTag<'_, '_>) -> bool {
+        if !self.capture_extra || start.local_name() != "technique" {
+            return false;
+        }
+        let mut ancestors = self
+            .stack
+            .iter()
+            .rev()
+            .map(|frame| self.document.rows[frame.id as usize].name);
+        ancestors.next() == Some("extra")
+            && match ancestors.next() {
+                Some("COLLADA" | "node" | "geometry" | "material") => true,
+                Some("mesh") => ancestors.next() == Some("geometry"),
+                _ => false,
+            }
+            && start.attributes().iter().any(|attribute| {
+                attribute.name == "profile" && !attribute.value().trim().is_empty()
+            })
+    }
+
     fn skips_text(&self, id: u32) -> bool {
         if id == NO_ELEMENT {
             return true;
         }
-        if !self.skip_image_payloads {
+        if !self.skip_image_payloads || self.extra_depth.is_some() {
             return false;
         }
         let ancestor = |depth| {

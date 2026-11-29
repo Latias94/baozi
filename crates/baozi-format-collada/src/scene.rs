@@ -7,7 +7,7 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::transform::Transform;
 use crate::xml::{Document, Element};
-use crate::{animation, copy_text, discovery, invalid, materials, push, reserve_one};
+use crate::{animation, copy_text, discovery, extra, invalid, materials, push, reserve_one};
 
 mod attachments;
 
@@ -38,6 +38,7 @@ pub(crate) fn read(
 ) -> Result<Scene, ImportError> {
     let mut scene = Scene::new();
     scene.space = scene_space(doc.root())?;
+    extra::capture(doc.root(), &mut scene.metadata, budget, context)?;
     let source = discovery::active(doc, context)?;
     scene.name = source
         .and_then(|scene| scene.attr("name").or_else(|| scene.attr("id")))
@@ -68,6 +69,7 @@ pub(crate) fn read(
         budget,
         context,
     )?;
+    materials.capture_extras(&mut scene, budget, context)?;
     animation::read(doc, &placements, &morphs, &mut scene, budget, context)?;
     Ok(scene)
 }
@@ -240,6 +242,7 @@ impl<'a> Expansion<'a, '_> {
             ImportLimits::check_count("node depth", depth, context.limits().max_depth)?;
             add_node(self.scene, root, authored, name, context)?
         };
+        extra::capture(source, &mut self.scene[host].metadata, self.budget, context)?;
         let placement = self.nodes.len();
         push(
             &mut self.nodes,

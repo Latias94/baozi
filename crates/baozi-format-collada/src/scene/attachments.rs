@@ -8,11 +8,11 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use super::{MorphPlacement, NodePlacement, add_node};
 use crate::controllers::{Controller, JointKind, SkinBinding};
-use crate::materials::{BoundMaterial, UvVariants};
+use crate::materials::{BoundMaterial, Materials, UvVariants};
 use crate::xml::{Document, Element};
 use crate::{
-    copy_text, discovery::target, fragment, geometry, invalid, push, reserve_map, reserve_one,
-    visuals,
+    copy_text, discovery::target, extra, fragment, geometry, invalid, push, reserve_map,
+    reserve_one, visuals,
 };
 
 type Symbols<'a> = Vec<(&'a str, BoundMaterial)>;
@@ -26,6 +26,7 @@ struct MeshEntry<'a> {
 struct State<'a, 'b> {
     doc: &'a Document<'a>,
     nodes: &'b [NodePlacement<'a>],
+    materials: &'b Materials<'a>,
     budget: &'b DecodeBudget,
     meshes: HashMap<(&'a str, Symbols<'a>), usize>,
     entries: Vec<MeshEntry<'a>>,
@@ -40,7 +41,7 @@ struct State<'a, 'b> {
 pub(super) fn read<'a>(
     doc: &'a Document<'a>,
     nodes: &[NodePlacement<'a>],
-    materials: &HashMap<&'a str, baozi_core::MaterialId>,
+    materials: &Materials<'a>,
     has_scene: bool,
     scene: &mut Scene,
     budget: &DecodeBudget,
@@ -49,6 +50,7 @@ pub(super) fn read<'a>(
     let mut state = State {
         doc,
         nodes,
+        materials,
         budget,
         meshes: HashMap::new(),
         entries: Vec::new(),
@@ -95,7 +97,7 @@ pub(super) fn read<'a>(
                 "camera" => state.camera(scene, host, source, context)?,
                 "light" => state.light(scene, host, source, context)?,
                 _ => {
-                    let symbols = symbols(element, materials, scene, context)?;
+                    let symbols = symbols(element, &materials.ids, scene, context)?;
                     let mesh_entry = state.mesh(source, symbols, scene, context)?;
                     let projection = &state.entries[mesh_entry];
                     let mesh = projection.mesh;
@@ -324,6 +326,7 @@ impl<'a> State<'a, '_> {
                 primitive.material = Some(self.uv_variants.resolve(
                     symbols[index].1,
                     &primitive,
+                    self.materials,
                     scene,
                     budget,
                     context,
@@ -337,6 +340,7 @@ impl<'a> State<'a, '_> {
             .or_else(|| geometry.attr("id"))
             .map(|name| copy_text(name, context))
             .transpose()?;
+        extra::capture(geometry, &mut logical.metadata, budget, context)?;
         let (skin, morph) = if let Some(deformation) = deformation {
             logical.morph_targets = deformation.morph_targets;
             logical.default_morph_weights = deformation.default_morph_weights;

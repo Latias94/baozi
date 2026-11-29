@@ -7,7 +7,7 @@ use baozi_core::{
 use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportMode};
 
 use crate::xml::{Document, Element};
-use crate::{copy_text, fragment, invalid, push, reserve_map};
+use crate::{copy_text, extra, fragment, invalid, push, reserve_map};
 
 mod images;
 mod textures;
@@ -30,13 +30,43 @@ const COLOR_BINDINGS: [(&str, TextureRole); 4] = [
 ];
 const MAX_BINDINGS: usize = COLOR_BINDINGS.len() + 1;
 
+#[derive(Default)]
+pub(crate) struct Materials<'a> {
+    pub(crate) ids: HashMap<&'a str, MaterialId>,
+    extra_sources: Vec<(MaterialId, Element<'a>)>,
+}
+
+impl<'a> Materials<'a> {
+    fn extra_source(&self, id: MaterialId) -> Option<Element<'a>> {
+        let index = self
+            .extra_sources
+            .binary_search_by_key(&id, |(id, _)| *id)
+            .ok()?;
+        Some(self.extra_sources[index].1)
+    }
+
+    pub(crate) fn capture_extras(
+        &self,
+        scene: &mut Scene,
+        budget: &DecodeBudget,
+        ctx: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        // Base materials serve as effect and UV-variant templates until projection finishes.
+        for &(id, source) in &self.extra_sources {
+            extra::capture(source, &mut scene[id].metadata, budget, ctx)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn read<'a>(
     doc: &'a Document<'_>,
     scene: &mut Scene,
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
-) -> Result<HashMap<&'a str, MaterialId>, ImportError> {
-    let mut ids = HashMap::new();
+) -> Result<Materials<'a>, ImportError> {
+    let mut materials = Materials::default();
+    let capture_extra = extra::selection(ctx).is_some();
     let mut effects = HashMap::new();
     let mut textures = Textures::default();
     for library in doc.root().children_named("library_materials") {
@@ -68,17 +98,20 @@ pub(crate) fn read<'a>(
                 .map(|name| copy_text(name, ctx))
                 .transpose()?;
             let material_id = append_material(scene, material, ctx)?;
+            if capture_extra && element.child("extra").is_some() {
+                push(&mut materials.extra_sources, (material_id, element), ctx)?;
+            }
             if let Some(index) = template {
                 reserve_map(&mut effects, budget, "COLLADA effect material IDs")?;
                 effects.insert(index, material_id);
             }
             if let Some(id) = id {
-                reserve_map(&mut ids, budget, "COLLADA material IDs")?;
-                ids.insert(id, material_id);
+                reserve_map(&mut materials.ids, budget, "COLLADA material IDs")?;
+                materials.ids.insert(id, material_id);
             }
         }
     }
-    Ok(ids)
+    Ok(materials)
 }
 
 fn material_effect<'a>(

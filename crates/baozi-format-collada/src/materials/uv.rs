@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use baozi_core::{AlphaMode, MaterialId, MetadataValue, Primitive, Scene, TextureRole};
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
-use crate::{invalid, reserve_map, xml::Element};
+use crate::{extra, invalid, reserve_map, xml::Element};
 
 use super::{
-    MAX_BINDINGS, TEXCOORD_SEMANTICS, TRANSPARENT_OPAQUE, append_material, copy_material,
-    implicit_uv_set,
+    MAX_BINDINGS, Materials, TEXCOORD_SEMANTICS, TRANSPARENT_OPAQUE, append_material,
+    copy_material, implicit_uv_set,
 };
 
 const DIAGNOSTIC: &str = "collada.texture_coordinates";
@@ -90,6 +90,7 @@ impl UvVariants {
         &mut self,
         bound: BoundMaterial,
         primitive: &Primitive,
+        materials: &Materials<'_>,
         scene: &mut Scene,
         budget: &DecodeBudget,
         ctx: &mut ImportContext<'_>,
@@ -144,6 +145,9 @@ impl UvVariants {
             {
                 material.alpha_mode = AlphaMode::Opaque;
             }
+        }
+        if let Some(source) = materials.extra_source(bound.base) {
+            extra::capture(source, &mut material.metadata, budget, ctx)?;
         }
         let id = append_material(scene, material, ctx)?;
         reserve_map(&mut self.variants, budget, "COLLADA material UV variants")?;

@@ -2,12 +2,13 @@ use std::io::{Error, ErrorKind};
 
 use baozi_core::{
     AlphaMode, Axis, BlendMode, CameraProjection, ImageData, LegacyAttenuation, LightKind,
-    Material, ShadingModel, TextureAddressMode, TextureChannelSwizzle, TextureRole,
+    Material, MetadataValue, ShadingModel, TextureAddressMode, TextureChannelSwizzle, TextureRole,
 };
 use baozi_format_collada::ColladaImporter;
 use baozi_import::{
-    AssetHandle, AssetIo, AssetPath, DependencyKind, ImportErrorKind, ImportLimits, ImportMode,
-    ImportReport, Importer, IoError, MemoryAssetIo, PathError,
+    AssetHandle, AssetIo, AssetPath, CustomPropertiesOptions, DependencyKind, ImportErrorKind,
+    ImportLimits, ImportMode, ImportOptions, ImportReport, Importer, IoError, MemoryAssetIo,
+    PathError,
 };
 
 fn document(version: &str, libraries: &str, nodes: &str) -> String {
@@ -136,6 +137,71 @@ const TRIANGLE: &str = r##"
   </mesh></geometry></library_geometries>"##;
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+#[test]
+fn material_uv_variants_retain_and_charge_authored_extras() {
+    let nodes = format!(
+        "{}{}{}",
+        textured_node(0, &uv_bind(0)),
+        textured_node(1, &uv_bind(3)),
+        textured_node(2, &uv_bind(3))
+    );
+    let (mut io, model, _) = textured_asset(TRIANGLE, &nodes);
+    let source = std::str::from_utf8(io.get(&model).unwrap()).unwrap().replace(
+        "</material>",
+        r#"<extra><technique profile="DCC"><finish>gloss</finish></technique></extra></material>"#,
+    );
+    io.insert(model.clone(), source.into_bytes());
+    let importer = importer(ImportMode::Strict);
+    let options = ImportOptions::new()
+        .with_mode(ImportMode::Strict)
+        .with_option(CustomPropertiesOptions::CaptureAll);
+    let scene = importer
+        .read_asset_with(
+            &io,
+            &model,
+            &options.clone().with_limits(ImportLimits {
+                max_custom_properties: 2,
+                ..ImportLimits::default()
+            }),
+        )
+        .unwrap()
+        .scene;
+    assert_eq!(scene.materials.len(), 2);
+    for material in &scene.materials {
+        let Some(MetadataValue::Map(profiles)) = material.metadata.get("collada.extra") else {
+            panic!("missing extras: {:?}", material.metadata);
+        };
+        let MetadataValue::Map(paths) = &profiles["DCC"] else {
+            panic!("missing DCC paths")
+        };
+        assert_eq!(
+            paths["finish"],
+            MetadataValue::Array(vec![MetadataValue::String("gloss".into())])
+        );
+    }
+    let error = importer
+        .read_asset_with(
+            &io,
+            &model,
+            &options.with_limits(ImportLimits {
+                max_custom_properties: 1,
+                ..ImportLimits::default()
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "custom properties",
+                maximum: 1,
+                actual: 2,
+            }
+        ),
+        "{error}"
+    );
+}
 
 #[test]
 fn surface_sampler_and_instance_uv_bindings_keep_shared_images() {
