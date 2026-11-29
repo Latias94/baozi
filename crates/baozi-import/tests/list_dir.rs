@@ -52,14 +52,13 @@ fn directory_listing_is_optional() {
         Err(IoError::Unsupported)
     ));
 
-    let importer = importer(|ctx| ctx.list_dir(&asset(".")).map(|_| ()));
+    let importer =
+        importer(|ctx| ctx.list_dir(&asset(".")).map(|_| ())).with_format_id("list_test");
     let unsupported = importer
-        .read_asset_as(&PrimaryIo, &asset("model.toy"), "list_test")
+        .read_asset(&PrimaryIo, &asset("model.toy"))
         .unwrap_err();
     assert!(matches!(unsupported.io_error(), Some(IoError::Unsupported)));
-    let absent = importer
-        .read_bytes_as("model.toy", b"primary", "list_test")
-        .unwrap_err();
+    let absent = importer.read_bytes("model.toy", b"primary").unwrap_err();
     assert!(matches!(absent.io_error(), Some(IoError::NoBackend)));
 }
 
@@ -170,12 +169,12 @@ fn import_context_checks_results_from_custom_bounded_backends() {
             max_files: 1,
             ..ImportLimits::default()
         })
-        .read_asset_as(
+        .with_format_id("list_test")
+        .read_asset(
             &CustomIo {
                 cancel_during_listing,
             },
             &asset("model.toy"),
-            "list_test",
         )
         .unwrap_err();
         assert_eq!(cancellation.is_cancelled(), cancel_during_listing);
@@ -313,7 +312,8 @@ fn memory_listing_charges_retained_paths_to_the_import_budget() {
             max_total_bytes: 1 + available,
             ..ImportLimits::default()
         })
-        .read_asset_as(&io, &primary, "list_test")
+        .with_format_id("list_test")
+        .read_asset(&io, &primary)
         .unwrap();
     }
 }
@@ -405,7 +405,8 @@ fn external_importer_lists_and_reads_zip_siblings_through_context() {
         max_files: 2,
         ..Default::default()
     })
-    .read_asset_as(&archive, &asset("bundle/model.toy"), "list_test")
+    .with_format_id("list_test")
+    .read_asset(&archive, &asset("bundle/model.toy"))
     .unwrap();
     assert_eq!(
         report.loaded_assets,
@@ -440,7 +441,8 @@ fn primary_zip_listing_uses_the_imports_remaining_bytes() {
         max_total_bytes: bytes.len() as u64,
         ..ImportLimits::default()
     })
-    .read_bytes_as("package.toy", &bytes, "list_test")
+    .with_format_id("list_test")
+    .read_bytes("package.toy", &bytes)
     .unwrap();
 }
 

@@ -51,12 +51,12 @@ impl FormatImporter for Points {
         ctx: &mut ImportContext<'_>,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         let reference = "preview.png";
-        Ok(vec![AssetDependency {
-            reference: reference.to_owned(),
-            resolved: Some(ctx.resolve_reference(ctx.source_path(), reference)?),
-            kind: DependencyKind::Image,
-            required: false,
-        }])
+        Ok(vec![AssetDependency::new(
+            reference,
+            Some(ctx.resolve_reference(ctx.source_path(), reference)?),
+            DependencyKind::Image,
+            false,
+        )])
     }
 }
 

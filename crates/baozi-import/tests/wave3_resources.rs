@@ -150,7 +150,10 @@ fn truncated_range_fails_and_the_admitted_prefix_remains_readable() {
         ctx.read_primary_exact_at(0, &mut prefix)?;
         assert_eq!(&prefix, b"fixt");
         Ok(())
-    }).read_asset_as(&io, &AssetPath::new("model.toy").unwrap(), "resources").unwrap();
+    })
+    .with_format_id("resources")
+    .read_asset(&io, &AssetPath::new("model.toy").unwrap())
+    .unwrap();
 }
 
 #[test]

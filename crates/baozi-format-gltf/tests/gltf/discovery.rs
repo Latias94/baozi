@@ -25,21 +25,9 @@ fn discovery_reports_authored_scenes_in_declaration_order_without_dependencies()
     let json = serde_json::to_vec(&doc).unwrap();
     let glb = glb(&doc, &[]);
     let expected = [
-        SceneSummary {
-            index: 0,
-            name: Some("repeated".into()),
-            is_default: false,
-        },
-        SceneSummary {
-            index: 1,
-            name: None,
-            is_default: false,
-        },
-        SceneSummary {
-            index: 2,
-            name: Some("repeated".into()),
-            is_default: true,
-        },
+        SceneSummary::new(0, Some("repeated".into()), false),
+        SceneSummary::new(1, None, false),
+        SceneSummary::new(2, Some("repeated".into()), true),
     ];
     let path = AssetPath::new("model.data").unwrap();
     for mode in [ImportMode::Lenient, ImportMode::Strict] {
@@ -75,11 +63,7 @@ fn discovery_does_not_promote_an_implicit_selection_to_default() {
         let expected: Vec<_> = names
             .into_iter()
             .enumerate()
-            .map(|(index, name)| SceneSummary {
-                index,
-                name: Some(name.into()),
-                is_default: false,
-            })
+            .map(|(index, name)| SceneSummary::new(index, Some(name.into()), false))
             .collect();
         let json = serde_json::to_vec(&doc).unwrap();
         let glb = glb(&doc, &[]);
@@ -215,11 +199,7 @@ fn glb_discovery_seeks_past_bin_but_still_validates_framing_and_input_budget() {
         unreadable: unreadable.clone(),
         reported_len: None,
     };
-    let expected = [SceneSummary {
-        index: 0,
-        name: Some("preview".into()),
-        is_default: true,
-    }];
+    let expected = [SceneSummary::new(0, Some("preview".into()), true)];
     let strict = importer().with_mode(ImportMode::Strict);
     assert_eq!(strict.list_scenes_asset(&io, &path).unwrap(), expected);
     let error = strict

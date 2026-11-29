@@ -120,6 +120,9 @@ pub enum ImportErrorKind {
     /// No registered format recognized the asset.
     #[error("no registered format recognized {0}")]
     UnknownFormat(AssetPath),
+    /// The explicitly requested format ID is not registered.
+    #[error("no importer registered for format ID {0:?}")]
+    UnknownFormatId(String),
     /// Multiple registered formats matched with the highest confidence.
     #[error("more than one format matched: {0:?}")]
     AmbiguousFormat(Vec<&'static str>),

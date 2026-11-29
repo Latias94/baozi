@@ -4,6 +4,23 @@ The import host probes at most the first 4 KiB with registered `FormatImporter` 
 validates the resulting `baozi_core::Scene`. Each plugin receives typed options, bounded
 resource reads, diagnostic reporting, and cooperative cancellation through `ImportContext`.
 
+Use `Importer::register` to add a plugin, or `Importer::with_format` to add or replace one.
+Reads and discovery probe automatically unless `ImportOptions::with_format_id` selects a
+case-sensitive plugin ID. An unregistered explicit ID returns `ImportErrorKind::UnknownFormatId`
+without falling back to probing. Use `Importer::with_format_id` to set the default for the host.
+
+The `*_with` methods use the supplied options for one call, including for scene and dependency
+discovery. Clone `importer.options()` to retain the other defaults, or start with
+`ImportOptions::new()` for fresh defaults. Given an importer with a registered `my-format`
+plugin, the same options can inspect and import bytes without relying on their filename.
+
+```rust
+let options = importer.options().clone().with_format_id("my-format");
+let scenes = importer.list_scenes_bytes_with("asset", bytes, &options)?;
+let dependencies = importer.list_dependencies_bytes_with("asset", bytes, &options)?;
+let report = importer.read_bytes_with("asset", bytes, &options)?;
+```
+
 Implement `AssetIo` for application storage. `MemoryAssetIo` shares `Arc<[u8]>` payloads and
 `FsAssetIo` opens seekable files on native targets with the `fs` feature. The default filesystem
 policy resolves sidecars within the configured root. `Deny` disables sidecars and `Unrestricted`

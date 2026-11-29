@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use baozi::import::{FormatImporter, FormatInfo, FormatRegistry, ImportContext};
+use baozi::import::{FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportErrorKind};
 use baozi::{
     AssetDependency, AssetPath, DependencyKind, ImportError, ImportMode, ImportOptions, Importer,
     IoError, MemoryAssetIo, Scene,
@@ -31,12 +31,12 @@ impl FormatImporter for Fixture {
                 .io_error(),
             Some(IoError::NoBackend)
         ));
-        Ok(vec![AssetDependency {
-            reference: reference.into(),
-            resolved: Some(ctx.resolve_reference(&origin, reference)?),
-            kind: DependencyKind::Image,
-            required: false,
-        }])
+        Ok(vec![AssetDependency::new(
+            reference,
+            Some(ctx.resolve_reference(&origin, reference)?),
+            DependencyKind::Image,
+            false,
+        )])
     }
 }
 
@@ -45,11 +45,13 @@ fn explicit_format_imports_use_per_call_options() {
     let bytes = b"asset";
     let importer = Importer::new(FormatRegistry::new())
         .with_format(Fixture(bytes.as_slice().into()))
+        .with_format_id("fixture")
         .with_mode(ImportMode::Strict);
     #[cfg(feature = "postprocess")]
     let importer = importer.with_postprocess(baozi::Pipeline::new());
     let stages = Arc::new(Mutex::new(Vec::new()));
-    let options = ImportOptions::default()
+    let options = ImportOptions::new()
+        .with_format_id("fixture")
         .with_mode(ImportMode::Lenient)
         .with_progress({
             let stages = Arc::clone(&stages);
@@ -59,18 +61,13 @@ fn explicit_format_imports_use_per_call_options() {
     let mut io = MemoryAssetIo::new();
     io.insert(path.clone(), bytes.as_slice());
 
-    assert!(
-        importer
-            .read_bytes_as(path.as_str(), bytes, "fixture")
-            .is_err()
-    );
-    assert!(importer.read_asset_as(&io, &path, "fixture").is_err());
+    assert_eq!(importer.format_id(), Some("fixture"));
+    assert!(importer.read_bytes(path.as_str(), bytes).is_err());
+    assert!(importer.read_asset(&io, &path).is_err());
     let from_bytes = importer
-        .read_bytes_as_with(path.as_str(), bytes, "fixture", &options)
+        .read_bytes_with(path.as_str(), bytes, &options)
         .unwrap();
-    let from_io = importer
-        .read_asset_as_with(&io, &path, "fixture", &options)
-        .unwrap();
+    let from_io = importer.read_asset_with(&io, &path, &options).unwrap();
     assert_eq!(from_bytes, from_io);
     assert_eq!(from_bytes.format.id, "fixture");
     assert_eq!(from_bytes.loaded_assets, [path]);
@@ -93,19 +90,33 @@ fn explicit_format_imports_use_per_call_options() {
 #[test]
 fn shared_dependency_discovery_reuses_the_primary_allocation() {
     let bytes: Arc<[u8]> = b"asset".as_slice().into();
-    let importer = Importer::new(FormatRegistry::new()).with_format(Fixture(Arc::clone(&bytes)));
+    let name = "https://cdn.example.test/models/asset.unknown";
+    let importer = Importer::new(FormatRegistry::new())
+        .with_format(Fixture(Arc::clone(&bytes)))
+        .with_format_id("unregistered");
+    let error = importer
+        .list_dependencies_shared_bytes(name, bytes.clone())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::UnknownFormatId(id) if id == "unregistered"));
+    let options = ImportOptions::new().with_format_id("fixture");
     let dependencies = importer
-        .list_dependencies_shared_bytes("https://cdn.example.test/models/asset.fixture", bytes)
+        .list_dependencies_shared_bytes_with(name, bytes, &options)
         .unwrap();
     assert_eq!(
         dependencies,
-        [AssetDependency {
-            reference: "preview.png".into(),
-            resolved: Some(AssetPath::new("https://cdn.example.test/models/preview.png").unwrap()),
-            kind: DependencyKind::Image,
-            required: false,
-        }]
+        [AssetDependency::new(
+            "preview.png",
+            Some(AssetPath::new("https://cdn.example.test/models/preview.png").unwrap()),
+            DependencyKind::Image,
+            false,
+        )]
     );
+    let scenes = importer
+        .list_scenes_bytes_with(name, b"asset", &options)
+        .unwrap();
+    assert_eq!(scenes.len(), 1);
+    assert!(scenes[0].is_default);
+    assert_eq!(importer.format_id(), Some("unregistered"));
 }
 
 #[cfg(feature = "format-gltf")]

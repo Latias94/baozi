@@ -524,17 +524,10 @@ fn obj_uses_material_order_from_geometry_and_resolves_late_libraries() {
 fn obj_point_probe_and_source_space_override() {
     let importer = ObjImporter;
     assert_eq!(size_of::<ObjImporter>(), 0);
-    let probe = ProbeInput {
-        header: b"v 0 0 0\np 1\n",
-        extension_hint: None,
-        total_len: None,
-    };
+    let probe = ProbeInput::new(b"v 0 0 0\np 1\n", None, None);
     assert_eq!(importer.can_read(&probe), MatchConfidence::High);
     assert_eq!(
-        importer.can_read(&ProbeInput {
-            header: b"o part\ng shared\ns 1\n",
-            ..probe
-        }),
+        importer.can_read(&ProbeInput::new(b"o part\ng shared\ns 1\n", None, None)),
         MatchConfidence::None
     );
     let space = SceneSpace {

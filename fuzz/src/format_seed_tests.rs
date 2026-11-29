@@ -136,20 +136,16 @@ fn textured_fbx_and_collada_seeds_discover_and_load_relative_pngs() {
             let report = outcome.report.unwrap();
             assert_eq!(
                 outcome.scenes.unwrap(),
-                [SceneSummary {
-                    index: 0,
-                    name: Some("Textured Triangle".into()),
-                    is_default: true,
-                }]
+                [SceneSummary::new(0, Some("Textured Triangle".into()), true)]
             );
             assert_eq!(
                 outcome.dependencies.unwrap(),
-                [AssetDependency {
-                    reference: reference.into(),
-                    resolved: Some(AssetPath::new(image_path).unwrap()),
-                    kind: DependencyKind::Image,
-                    required: false,
-                }]
+                [AssetDependency::new(
+                    reference,
+                    Some(AssetPath::new(image_path).unwrap()),
+                    DependencyKind::Image,
+                    false,
+                )]
             );
             assert_loaded_assets(&report, &[primary, image_path]);
             assert!(report.diagnostics.is_empty());
@@ -165,27 +161,23 @@ fn usd_sidecar_seed_resolves_the_layer_and_its_parent_relative_texture() {
         let outcome = read_usd_with_discovery(USD_SIDECARS, mode).unwrap();
         assert_eq!(
             outcome.scenes.unwrap(),
-            [SceneSummary {
-                index: 0,
-                name: Some("Assembly".into()),
-                is_default: true,
-            }]
+            [SceneSummary::new(0, Some("Assembly".into()), true)]
         );
         assert_eq!(
             outcome.dependencies.unwrap(),
             [
-                AssetDependency {
-                    reference: USD_LAYER_REFERENCE.into(),
-                    resolved: Some(AssetPath::new("parts/panel.usda").unwrap()),
-                    kind: DependencyKind::ModelPart,
-                    required: true,
-                },
-                AssetDependency {
-                    reference: "textures/pixel.png".into(),
-                    resolved: Some(AssetPath::new("textures/pixel.png").unwrap()),
-                    kind: DependencyKind::Image,
-                    required: false,
-                },
+                AssetDependency::new(
+                    USD_LAYER_REFERENCE,
+                    Some(AssetPath::new("parts/panel.usda").unwrap()),
+                    DependencyKind::ModelPart,
+                    true,
+                ),
+                AssetDependency::new(
+                    "textures/pixel.png",
+                    Some(AssetPath::new("textures/pixel.png").unwrap()),
+                    DependencyKind::Image,
+                    false,
+                ),
             ]
         );
         let report = outcome.report.unwrap();

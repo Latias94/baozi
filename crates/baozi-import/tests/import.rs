@@ -39,9 +39,9 @@ struct Name(String);
 impl ImportOption for Name {}
 
 fn importer(reader: impl FormatImporter) -> Importer {
-    let mut formats = FormatRegistry::new();
-    formats.register(reader).unwrap();
-    Importer::new(formats)
+    let mut importer = Importer::default();
+    importer.register(reader).unwrap();
+    importer
 }
 
 #[test]
@@ -69,6 +69,7 @@ fn per_call_options_override_defaults_on_a_shared_importer() {
     let events = Arc::new(AtomicUsize::new(0));
     let call_events = events.clone();
     let options = defaults
+        .with_format_id("named")
         .with_mode(ImportMode::Strict)
         .with_option(Name("per call".into()))
         .with_progress(move |_| {
@@ -78,7 +79,7 @@ fn per_call_options_override_defaults_on_a_shared_importer() {
         &options.shared_progress().unwrap(),
         &options.clone().shared_progress().unwrap()
     ));
-    let path = AssetPath::new("model.toy").unwrap();
+    let path = AssetPath::new("model").unwrap();
     let bytes = Arc::<[u8]>::from(&b"asset"[..]);
     let mut io = MemoryAssetIo::new();
     io.insert(path.clone(), bytes.clone());
@@ -86,32 +87,25 @@ fn per_call_options_override_defaults_on_a_shared_importer() {
         .read_bytes_with(path.as_str(), &bytes, &options)
         .unwrap();
     assert_eq!(report.scene.name.as_deref(), Some("per call"));
+    assert_eq!(report.format.id, "named");
     assert_eq!(
         importer
-            .read_shared_bytes_with(path.as_str(), bytes, &options)
+            .read_shared_bytes_with(path.as_str(), bytes.clone(), &options)
             .unwrap(),
         report
     );
     assert_eq!(
         importer.read_asset_with(&io, &path, &options).unwrap(),
-        report.clone()
-    );
-    assert_eq!(
-        importer
-            .read_bytes_as_with(path.as_str(), b"asset", "named", &options)
-            .unwrap(),
         report
     );
-    assert_eq!(
-        importer
-            .read_asset_as_with(&io, &path, "named", &options)
-            .unwrap(),
-        report
-    );
-    let default_report = importer.read_asset(&io, &path).unwrap();
+    let default_report = importer.read_bytes("model.TOY", &bytes).unwrap();
     assert_eq!(default_report.scene.name.as_deref(), Some("default"));
     assert_eq!(importer.mode(), ImportMode::Lenient);
-    assert_eq!(events.load(Ordering::Relaxed), 15);
+    assert_eq!(importer.format_id(), None);
+    assert_eq!(options.format_id(), Some("named"));
+    assert_eq!(events.load(Ordering::Relaxed), 9);
+    let error = importer.read_bytes(path.as_str(), &bytes).unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::UnknownFormat(source) if source == &path));
 
     let token = CancellationToken::new();
     token.cancel();
@@ -126,11 +120,7 @@ fn per_call_options_override_defaults_on_a_shared_importer() {
 fn default_scene_discovery_does_not_import_the_asset() {
     let importer = importer(ReadCase(|_| panic!("scene discovery must not import")));
     let path = AssetPath::new("model.TOY").unwrap();
-    let expected = [SceneSummary {
-        index: 0,
-        name: None,
-        is_default: true,
-    }];
+    let expected = [SceneSummary::new(0, None, true)];
     assert_eq!(
         importer.list_scenes_bytes(path.as_str(), b"asset").unwrap(),
         expected
@@ -144,6 +134,16 @@ fn default_scene_discovery_does_not_import_the_asset() {
     let bytes_read = Arc::new(AtomicUsize::new(0));
     let io = CountingIo(bytes_read.clone());
     assert_eq!(importer.list_scenes_asset(&io, &path).unwrap(), expected);
+    assert_eq!(bytes_read.load(Ordering::Relaxed), 4096);
+
+    let options = ImportOptions::new().with_format_id("named");
+    for scenes in [
+        importer.list_scenes_bytes_with("model", b"asset", &options),
+        importer.list_scenes_shared_bytes_with("model", Arc::from(&b"asset"[..]), &options),
+        importer.list_scenes_asset_with(&io, &AssetPath::new("model").unwrap(), &options),
+    ] {
+        assert_eq!(scenes.unwrap(), expected);
+    }
     assert_eq!(bytes_read.load(Ordering::Relaxed), 4096);
 }
 
@@ -165,12 +165,20 @@ impl FormatImporter for DependencyCatalog {
         let bytes = ctx.read_primary()?;
         let reference = std::str::from_utf8(&bytes)
             .map_err(|error| ImportError::invalid_data(error.to_string()))?;
-        Ok(vec![AssetDependency {
-            reference: reference.to_owned(),
-            resolved: Some(ctx.source_path().resolve_from_file(reference)?),
-            kind: DependencyKind::Image,
-            required: true,
-        }])
+        if reference.is_empty() {
+            ctx.recover(
+                "catalog.empty_reference",
+                "empty dependency reference",
+                None,
+            )?;
+            return Ok(Vec::new());
+        }
+        Ok(vec![AssetDependency::new(
+            reference,
+            Some(ctx.source_path().resolve_from_file(reference)?),
+            DependencyKind::Image,
+            true,
+        )])
     }
 }
 
@@ -181,12 +189,12 @@ fn dependency_discovery_uses_the_catalog_without_importing_or_requiring_sidecars
     let bytes = b"textures/paint.bin";
     let mut io = MemoryAssetIo::new();
     io.insert(path.clone(), &bytes[..]);
-    let expected = [AssetDependency {
-        reference: "textures/paint.bin".into(),
-        resolved: Some(AssetPath::new("bundle/textures/paint.bin").unwrap()),
-        kind: DependencyKind::Image,
-        required: true,
-    }];
+    let expected = [AssetDependency::new(
+        "textures/paint.bin",
+        Some(AssetPath::new("bundle/textures/paint.bin").unwrap()),
+        DependencyKind::Image,
+        true,
+    )];
     assert_eq!(
         importer
             .list_dependencies_bytes(path.as_str(), bytes)
@@ -194,9 +202,50 @@ fn dependency_discovery_uses_the_catalog_without_importing_or_requiring_sidecars
         expected
     );
     assert_eq!(
+        importer
+            .list_dependencies_shared_bytes(path.as_str(), bytes.as_slice().into())
+            .unwrap(),
+        expected
+    );
+    assert_eq!(
         importer.list_dependencies_asset(&io, &path).unwrap(),
         expected
     );
+
+    let path = AssetPath::new("bundle/model").unwrap();
+    let shared = Arc::<[u8]>::from(bytes.as_slice());
+    io.insert(path.clone(), shared.clone());
+    let options = ImportOptions::new().with_format_id("dependency-catalog");
+    for dependencies in [
+        importer.list_dependencies_bytes_with(path.as_str(), bytes, &options),
+        importer.list_dependencies_shared_bytes_with(path.as_str(), shared, &options),
+        importer.list_dependencies_asset_with(&io, &path, &options),
+    ] {
+        assert_eq!(dependencies.unwrap(), expected);
+    }
+}
+
+#[test]
+fn discovery_uses_per_call_recovery_mode() {
+    let importer = importer(DependencyCatalog);
+    let path = "model.toy";
+    assert!(
+        importer
+            .list_dependencies_bytes(path, b"")
+            .unwrap()
+            .is_empty()
+    );
+    let error = importer
+        .list_dependencies_bytes_with(
+            path,
+            b"",
+            &ImportOptions::new().with_mode(ImportMode::Strict),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::InvalidData { message, .. } if message == "empty dependency reference")
+    );
+    assert_eq!(importer.mode(), ImportMode::Lenient);
 }
 
 struct CountingStream {
@@ -264,11 +313,7 @@ impl FormatImporter for Probe {
     }
 
     fn list_scenes(&self, _ctx: &mut ImportContext<'_>) -> Result<Vec<SceneSummary>, ImportError> {
-        Ok(vec![SceneSummary {
-            index: 0,
-            name: Some(self.0.into()),
-            is_default: true,
-        }])
+        Ok(vec![SceneSummary::new(0, Some(self.0.into()), true)])
     }
 }
 
@@ -298,6 +343,13 @@ fn probing_uses_the_seekable_length_and_ranks_or_rejects_ties() {
         .register(Probe("second", MatchConfidence::High))
         .unwrap();
     let mut importer = Importer::new(formats);
+    let duplicate = importer
+        .register(Probe("second", MatchConfidence::None))
+        .unwrap_err();
+    assert!(matches!(
+        duplicate.kind(),
+        ImportErrorKind::DuplicateFormat("second")
+    ));
     for error in [
         importer.read_asset(&io, &path).unwrap_err(),
         importer.list_scenes_asset(&io, &path).unwrap_err(),
@@ -308,12 +360,24 @@ fn probing_uses_the_seekable_length_and_ranks_or_rejects_ties() {
     }
 
     let read_before_forcing = bytes_read.load(Ordering::Relaxed);
-    let report = importer.read_asset_as(&io, &path, "second").unwrap();
+    let importer = importer.with_format_id("first");
+    let scenes = importer.list_scenes_asset(&io, &path).unwrap();
+    assert_eq!(scenes[0].name.as_deref(), Some("first"));
+    let options = ImportOptions::new().with_format_id("second");
+    let report = importer.read_asset_with(&io, &path, &options).unwrap();
     assert_eq!(report.format.id, "second");
-    let error = importer.read_asset_as(&io, &path, "missing").unwrap_err();
-    assert!(error.to_string().contains("missing"));
+    let scenes = importer
+        .list_scenes_asset_with(&io, &path, &options)
+        .unwrap();
+    assert_eq!(scenes[0].name.as_deref(), Some("second"));
+    assert_eq!(importer.format_id(), Some("first"));
     assert_eq!(bytes_read.load(Ordering::Relaxed), read_before_forcing + 2);
+    let error = importer
+        .list_scenes_asset_with(&io, &path, &ImportOptions::new())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::AmbiguousFormat(_)));
 
+    let mut importer = importer.with_options(ImportOptions::new());
     let previous = importer
         .registry_mut()
         .replace(Probe("first", MatchConfidence::Low))
@@ -336,13 +400,15 @@ fn probing_uses_the_seekable_length_and_ranks_or_rejects_ties() {
     assert_eq!(removed.info().id, "first");
     assert!(importer.registry().get("first").is_none());
     assert_eq!(importer.registry().get("named").unwrap().info().id, "named");
+    let importer = importer.with_format_id(String::from("named"));
+    assert_eq!(importer.format_id(), Some("named"));
     assert_eq!(
-        importer
-            .read_bytes_as("model", b"asset", "named")
-            .unwrap()
-            .format
-            .id,
+        importer.read_bytes("model", b"asset").unwrap().format.id,
         "named"
+    );
+    assert_eq!(
+        importer.list_scenes_bytes("model", b"asset").unwrap(),
+        [SceneSummary::new(0, None, true)]
     );
 }
 
@@ -449,10 +515,42 @@ fn cancellation_from_progress_stops_import() {
 }
 
 #[test]
-fn discovery_and_forced_import_enforce_input_limits_and_cancellation() {
+fn memory_and_asset_operations_use_call_options_for_admission_and_selection() {
     let path = AssetPath::new("model.toy").unwrap();
     let bytes_read = Arc::new(AtomicUsize::new(0));
     let io = CountingIo(bytes_read.clone());
+    let importer = importer(Named);
+    let bytes = Arc::<[u8]>::from(&b"asset"[..]);
+    let errors = |options: &ImportOptions| {
+        [
+            importer
+                .read_bytes_with(path.as_str(), &bytes, options)
+                .unwrap_err(),
+            importer
+                .read_shared_bytes_with(path.as_str(), bytes.clone(), options)
+                .unwrap_err(),
+            importer.read_asset_with(&io, &path, options).unwrap_err(),
+            importer
+                .list_scenes_bytes_with(path.as_str(), &bytes, options)
+                .unwrap_err(),
+            importer
+                .list_scenes_shared_bytes_with(path.as_str(), bytes.clone(), options)
+                .unwrap_err(),
+            importer
+                .list_scenes_asset_with(&io, &path, options)
+                .unwrap_err(),
+            importer
+                .list_dependencies_bytes_with(path.as_str(), &bytes, options)
+                .unwrap_err(),
+            importer
+                .list_dependencies_shared_bytes_with(path.as_str(), bytes.clone(), options)
+                .unwrap_err(),
+            importer
+                .list_dependencies_asset_with(&io, &path, options)
+                .unwrap_err(),
+        ]
+    };
+    let explicit = ImportOptions::new().with_format_id("named");
     let limits = [
         (
             ImportLimits {
@@ -477,31 +575,33 @@ fn discovery_and_forced_import_enforce_input_limits_and_cancellation() {
         ),
     ];
     for (limits, expected) in limits {
-        let importer = importer(Named).with_limits(limits);
-        for error in [
-            importer.list_scenes_asset(&io, &path).unwrap_err(),
-            importer
-                .list_scenes_bytes(path.as_str(), b"asset")
-                .unwrap_err(),
-            importer
-                .list_scenes_shared_bytes(path.as_str(), Arc::from(&b"asset"[..]))
-                .unwrap_err(),
-            importer.list_dependencies_asset(&io, &path).unwrap_err(),
-            importer
-                .list_dependencies_bytes(path.as_str(), b"asset")
-                .unwrap_err(),
-            importer.read_asset_as(&io, &path, "named").unwrap_err(),
-            importer
-                .read_bytes_as(path.as_str(), b"asset", "named")
-                .unwrap_err(),
-        ] {
+        for error in errors(&explicit.clone().with_limits(limits)) {
             assert!(
                 matches!(error.kind(), ImportErrorKind::LimitExceeded { resource, .. } if *resource == expected)
             );
         }
     }
-    assert_eq!(bytes_read.load(Ordering::Relaxed), 0);
 
+    let token = CancellationToken::new();
+    token.cancel();
+    for error in errors(&explicit.with_cancellation(token)) {
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    }
+    for error in errors(&ImportOptions::new().with_format_id("NAMED")) {
+        assert!(matches!(error.kind(), ImportErrorKind::UnknownFormatId(id) if id == "NAMED"));
+        assert_eq!(
+            error.to_string(),
+            "no importer registered for format ID \"NAMED\""
+        );
+    }
+    assert_eq!(bytes_read.load(Ordering::Relaxed), 0);
+    assert!(!importer.cancellation().is_cancelled());
+    assert!(importer.list_scenes_asset(&io, &path).is_ok());
+}
+
+#[test]
+fn cancellation_from_discovery_progress_stops_the_operation() {
+    let path = "model.toy";
     let token = CancellationToken::new();
     let discovery = importer(Named)
         .with_cancellation(token.clone())
@@ -510,19 +610,18 @@ fn discovery_and_forced_import_enforce_input_limits_and_cancellation() {
                 token.cancel();
             }
         });
-    let error = discovery
-        .list_scenes_bytes(path.as_str(), b"asset")
-        .unwrap_err();
+    let error = discovery.list_scenes_bytes(path, b"asset").unwrap_err();
     assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
     let token = CancellationToken::new();
-    let error = importer(DependencyCatalog)
+    let options = ImportOptions::new()
         .with_cancellation(token.clone())
         .with_progress(move |event| {
             if event.stage == "complete" {
                 token.cancel();
             }
-        })
-        .list_dependencies_bytes(path.as_str(), b"paint.bin")
+        });
+    let error = importer(DependencyCatalog)
+        .list_dependencies_bytes_with(path, b"paint.bin", &options)
         .unwrap_err();
     assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
 }
@@ -841,7 +940,10 @@ fn filesystem_stream_keeps_io_errors_and_resolves_nested_sidecars() {
     let _cleanup = Cleanup(root.clone());
     let bundle = root.join("bundle");
     std::fs::create_dir_all(bundle.join("material")).unwrap();
-    std::fs::write(bundle.join("model.toy"), b"asset").unwrap();
+    let native = bundle.join("model.toy");
+    let extensionless = bundle.join("model");
+    std::fs::write(&native, b"asset").unwrap();
+    std::fs::write(&extensionless, b"asset").unwrap();
     std::fs::write(bundle.join("material/one.mtl"), b"mtl").unwrap();
     std::fs::write(bundle.join("paint.bin"), b"paint").unwrap();
     std::fs::write(root.join("outside.bin"), b"outside").unwrap();
@@ -861,29 +963,52 @@ fn filesystem_stream_keeps_io_errors_and_resolves_nested_sidecars() {
     assert!(io.resolve(&path, "../outside.bin").is_err());
     let result = importer(Resources).read_asset(&io, &path).unwrap();
     assert_eq!(result.loaded_assets.len(), 3);
+    let named = importer(Named);
     assert_eq!(
-        importer(Named)
-            .list_scenes_file(bundle.join("model.toy"))
-            .unwrap(),
-        [SceneSummary {
-            index: 0,
-            name: None,
-            is_default: true,
-        }]
+        named.list_scenes_file(&native).unwrap(),
+        [SceneSummary::new(0, None, true)]
     );
     assert!(
         importer(ReadCase(|_| panic!("dependency discovery must not import")))
-            .list_dependencies_file(bundle.join("model.toy"))
+            .list_dependencies_file(&native)
             .unwrap()
             .is_empty()
     );
-    let report = importer(Named)
-        .read_file_with(
-            bundle.join("model.toy"),
-            &ImportOptions::default().with_option(Name("from file".into())),
-        )
-        .unwrap();
+    let options = ImportOptions::new()
+        .with_format_id("named")
+        .with_option(Name("from file".into()));
+    let report = named.read_file_with(&extensionless, &options).unwrap();
     assert_eq!(report.scene.name.as_deref(), Some("from file"));
+    assert_eq!(
+        named
+            .list_scenes_file_with(&extensionless, &options)
+            .unwrap(),
+        [SceneSummary::new(0, None, true)]
+    );
+    assert_eq!(
+        importer(DependencyCatalog)
+            .list_dependencies_file_with(
+                &extensionless,
+                &ImportOptions::new().with_format_id("dependency-catalog"),
+            )
+            .unwrap(),
+        [AssetDependency::new(
+            "asset",
+            Some(AssetPath::new("asset").unwrap()),
+            DependencyKind::Image,
+            true,
+        )]
+    );
+    let unknown = options.with_format_id("missing");
+    for error in [
+        named.read_file_with(&native, &unknown).unwrap_err(),
+        named.list_scenes_file_with(&native, &unknown).unwrap_err(),
+        named
+            .list_dependencies_file_with(&native, &unknown)
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error.kind(), ImportErrorKind::UnknownFormatId(id) if id == "missing"));
+    }
     let denied = FsAssetIo::new(&bundle).with_policy(ExternalRefPolicy::Deny);
     assert!(denied.open(&path).is_ok());
     assert!(matches!(

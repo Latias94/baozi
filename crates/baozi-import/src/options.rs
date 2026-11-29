@@ -27,6 +27,7 @@ pub trait ImportOption: Any + Send + Sync + 'static {}
 #[derive(Clone, Default)]
 pub struct ImportOptions {
     mode: ImportMode,
+    format_id: Option<String>,
     limits: ImportLimits,
     cancellation: CancellationToken,
     progress: Option<Arc<ProgressCallback>>,
@@ -38,6 +39,7 @@ impl fmt::Debug for ImportOptions {
         formatter
             .debug_struct("ImportOptions")
             .field("mode", &self.mode)
+            .field("format_id", &self.format_id)
             .field("limits", &self.limits)
             .field("cancellation", &self.cancellation)
             .field("has_progress_callback", &self.progress.is_some())
@@ -47,9 +49,19 @@ impl fmt::Debug for ImportOptions {
 }
 
 impl ImportOptions {
+    /// Creates Lenient options with default limits and automatic format probing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Returns the policy for handling recoverable format problems.
     pub fn mode(&self) -> ImportMode {
         self.mode
+    }
+
+    /// Returns the explicit format ID, or `None` to select by automatic probing.
+    pub fn format_id(&self) -> Option<&str> {
+        self.format_id.as_deref()
     }
 
     /// Returns the configured resource limits.
@@ -80,6 +92,15 @@ impl ImportOptions {
     /// Sets the policy for handling recoverable format problems.
     pub fn with_mode(mut self, mode: ImportMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Selects a registered format by its case-sensitive ID instead of probing.
+    ///
+    /// Applies to both imports and discovery. The source name still identifies
+    /// the asset and is used to resolve relative references.
+    pub fn with_format_id(mut self, id: impl Into<String>) -> Self {
+        self.format_id = Some(id.into());
         self
     }
 

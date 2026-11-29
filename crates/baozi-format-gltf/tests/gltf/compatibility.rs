@@ -288,25 +288,14 @@ fn strict_null_check_skips_extras_and_strings_but_not_nonfinal_duplicate_fields(
 
 #[test]
 fn extension_only_sniffing_is_case_insensitive() {
-    let probe = ProbeInput {
-        header: b"",
-        extension_hint: None,
-        total_len: None,
-    };
     for extension in ["gLTF", "GLB"] {
         assert_eq!(
-            GltfImporter.can_read(&ProbeInput {
-                extension_hint: Some(extension),
-                ..probe
-            }),
+            GltfImporter.can_read(&ProbeInput::new(b"", Some(extension), None)),
             MatchConfidence::ExtensionOnly
         );
     }
     assert_eq!(
-        GltfImporter.can_read(&ProbeInput {
-            extension_hint: Some("OBJ"),
-            ..probe
-        }),
+        GltfImporter.can_read(&ProbeInput::new(b"", Some("OBJ"), None)),
         MatchConfidence::None
     );
 }

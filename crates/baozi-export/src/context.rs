@@ -10,11 +10,22 @@ use crate::{
 
 /// A single representation loss reported in Lenient mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ExportDiagnostic {
     /// Stable identifier for the kind of loss.
     pub code: &'static str,
     /// Description of the loss for this export.
     pub message: String,
+}
+
+impl ExportDiagnostic {
+    /// Creates a representation loss with a stable code and a message for this export.
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
 }
 
 impl fmt::Display for ExportDiagnostic {
@@ -141,10 +152,7 @@ impl<'a> ExportContext<'a> {
             return Err(ExportError::unsupported(code, message));
         }
         if self.diagnostics.len() < self.options.max_diagnostics() {
-            let diagnostic = ExportDiagnostic {
-                code,
-                message: message.into(),
-            };
+            let diagnostic = ExportDiagnostic::new(code, message);
             if !self.seen_diagnostics.contains(&diagnostic) {
                 self.seen_diagnostics.insert(diagnostic.clone());
                 self.diagnostics.push(diagnostic);
@@ -210,11 +218,7 @@ impl<'a> ExportContext<'a> {
         let sidecars = self.sidecars.unwrap_or_default();
         let written_sidecars = sidecars.iter().map(|(name, _)| name.clone()).collect();
         (
-            ExportedAssets {
-                primary_name: self.name.into(),
-                primary,
-                sidecars,
-            },
+            ExportedAssets::new(self.name, primary, sidecars),
             ExportReport {
                 format,
                 diagnostics: self.diagnostics,

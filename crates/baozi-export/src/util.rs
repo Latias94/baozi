@@ -99,7 +99,7 @@ pub fn is_portable_sidecar(name: &str) -> bool {
             && stem
                 .as_bytes()
                 .get(3..)
-                .is_some_and(|suffix| matches!(suffix, [b'1'..=b'9'])))
+                .is_some_and(|suffix| matches!(suffix, [b'0'..=b'9'])))
 }
 
 /// Derives a portable sidecar stem from an output filename, removing its last extension.
@@ -216,4 +216,20 @@ pub fn infer_image_extension(image: &Image) -> Option<&'static str> {
                         .then_some(canonical)
                 })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_portable_sidecar, sanitize_sidecar_stem};
+
+    #[test]
+    fn sidecar_names_reject_windows_devices() {
+        for name in ["COM0", "cOm0.color.bin", "LPT0", "lPt0.bin", "COM1", "LPT9"] {
+            assert!(!is_portable_sidecar(name), "{name}");
+        }
+        for name in ["COM00", "LPT10.bin", "asset_COM0.bin"] {
+            assert!(is_portable_sidecar(name), "{name}");
+        }
+        assert_eq!(sanitize_sidecar_stem("LPT0.gltf"), "asset_LPT0");
+    }
 }

@@ -82,6 +82,7 @@ impl VertexLayout {
 
 /// Interleaved vertex records and their index stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PackedMesh {
     /// Tightly interleaved bytes in vertex order, with each scalar encoded little-endian.
     pub vertices: Vec<u8>,
@@ -93,8 +94,31 @@ pub struct PackedMesh {
     pub vertex_count: usize,
 }
 
-/// Indices stored as typed integers. Use [`Self::to_le_bytes`] for the canonical byte encoding.
+impl PackedMesh {
+    /// Wraps already packed vertex and index buffers without copying or validation.
+    ///
+    /// For a valid mesh, `vertices` must contain `vertex_count` records of `stride` bytes each.
+    pub const fn new(
+        vertices: Vec<u8>,
+        indices: PackedIndices,
+        stride: usize,
+        vertex_count: usize,
+    ) -> Self {
+        Self {
+            vertices,
+            indices,
+            stride,
+            vertex_count,
+        }
+    }
+}
+
+/// Indices stored as typed integers.
+///
+/// Use [`Self::from_primitive`] to choose the index width automatically and
+/// [`Self::to_le_bytes`] for the canonical byte encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PackedIndices {
     /// 16-bit unsigned indices.
     U16(Vec<u16>),
@@ -230,12 +254,7 @@ pub fn pack_primitive(
         }
     }
     debug_assert_eq!(vertices.len(), byte_count);
-    Ok(PackedMesh {
-        vertices,
-        indices,
-        stride,
-        vertex_count,
-    })
+    Ok(PackedMesh::new(vertices, indices, stride, vertex_count))
 }
 
 enum Attribute<'a> {

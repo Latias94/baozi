@@ -10,6 +10,7 @@ pub(crate) fn check_cancelled(token: &CancellationToken) -> Result<(), ImportErr
 
 /// A progress update associated with an import stage and source asset.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ProgressEvent<'a> {
     /// Name of the stage reporting progress.
     pub stage: &'a str,
@@ -17,6 +18,17 @@ pub struct ProgressEvent<'a> {
     pub fraction: Option<f32>,
     /// Primary source asset for the import.
     pub path: &'a AssetPath,
+}
+
+impl<'a> ProgressEvent<'a> {
+    /// Creates a progress update for the given stage and primary asset.
+    pub const fn new(stage: &'a str, fraction: Option<f32>, path: &'a AssetPath) -> Self {
+        Self {
+            stage,
+            fraction,
+            path,
+        }
+    }
 }
 
 /// A thread-safe callback invoked with progress updates during an import.

@@ -25,15 +25,7 @@ pub(crate) fn scenes(
         if selected.is_none() && current.is_some_and(|current| name.as_deref() == Some(current)) {
             selected = Some(index);
         }
-        push(
-            &mut results,
-            SceneSummary {
-                index,
-                name,
-                is_default: false,
-            },
-            context,
-        )?;
+        push(&mut results, SceneSummary::new(index, name, false), context)?;
     }
     if results.is_empty() {
         let name = doc
@@ -43,15 +35,7 @@ pub(crate) fn scenes(
             .filter(|name| !name.is_empty())
             .map(|name| copy_string(name, context))
             .transpose()?;
-        push(
-            &mut results,
-            SceneSummary {
-                index: 0,
-                name,
-                is_default: true,
-            },
-            context,
-        )?;
+        push(&mut results, SceneSummary::new(0, name, true), context)?;
     } else {
         results[selected.unwrap_or(0)].is_default = true;
     }
@@ -131,12 +115,7 @@ pub(crate) fn dependencies(
         let reference = copy_string(reference, context)?;
         push(
             &mut result,
-            AssetDependency {
-                reference,
-                resolved,
-                kind: DependencyKind::Image,
-                required: false,
-            },
+            AssetDependency::new(reference, resolved, DependencyKind::Image, false),
             context,
         )?;
     }

@@ -29,12 +29,12 @@ pub(super) fn list(ctx: &mut ImportContext<'_>) -> Result<Vec<AssetDependency>, 
                 .or_else(|| ctx.resolve_reference(at.origin, reference).ok());
             ctx.check_cancelled()?;
             try_reserve(&mut dependencies, 1, "OBJ dependencies")?;
-            dependencies.push(AssetDependency {
-                reference: reference.to_owned(),
+            dependencies.push(AssetDependency::new(
+                reference,
                 resolved,
-                kind: DependencyKind::MaterialLibrary,
-                required: true,
-            });
+                DependencyKind::MaterialLibrary,
+                true,
+            ));
 
             if let Some((path, bytes)) = library
                 && !scanned.contains(&path)
@@ -43,12 +43,12 @@ pub(super) fn list(ctx: &mut ImportContext<'_>) -> Result<Vec<AssetDependency>, 
                     let resolved = ctx.resolve_reference(&path, &reference).ok();
                     ctx.check_cancelled()?;
                     try_reserve(&mut dependencies, 1, "OBJ dependencies")?;
-                    dependencies.push(AssetDependency {
+                    dependencies.push(AssetDependency::new(
                         reference,
                         resolved,
-                        kind: DependencyKind::Image,
-                        required: true,
-                    });
+                        DependencyKind::Image,
+                        true,
+                    ));
                     Ok(())
                 })?;
                 try_reserve_set(&mut scanned, 1, "OBJ dependency libraries")?;

@@ -45,10 +45,16 @@ impl FormatImporter for UsdImporter {
         let extension = probe.extension_hint;
         if text_header(header)
             || header.starts_with(CRATE_MAGIC)
-            || header.starts_with(ZIP_MAGIC) && extension == Some("usdz")
+            || header.starts_with(ZIP_MAGIC)
+                && extension.is_some_and(|ext| ext.eq_ignore_ascii_case("usdz"))
         {
             MatchConfidence::High
-        } else if matches!(extension, Some("usd" | "usda" | "usdc" | "usdz")) {
+        } else if extension.is_some_and(|ext| {
+            self.info()
+                .extensions
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+        }) {
             MatchConfidence::ExtensionOnly
         } else {
             MatchConfidence::None

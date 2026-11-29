@@ -78,12 +78,7 @@ pub(crate) fn list_dependencies(
                 .ok();
             ctx.check_cancelled()?;
             try_reserve(&mut dependencies, 1, "glTF dependencies")?;
-            dependencies.push(AssetDependency {
-                reference,
-                resolved,
-                kind,
-                required: true,
-            });
+            dependencies.push(AssetDependency::new(reference, resolved, kind, true));
         }
     }
     Ok(dependencies)
@@ -100,11 +95,11 @@ pub(crate) fn list_scenes(ctx: &mut ImportContext<'_>) -> Result<Vec<SceneSummar
     try_reserve(&mut summaries, scenes.len(), "glTF scene summaries")?;
     for (index, scene) in scenes.into_iter().enumerate() {
         ctx.check_cancelled()?;
-        summaries.push(SceneSummary {
+        summaries.push(SceneSummary::new(
             index,
-            name: scene.name,
-            is_default: doc.scene == Some(index),
-        });
+            scene.name,
+            doc.scene == Some(index),
+        ));
     }
     Ok(summaries)
 }

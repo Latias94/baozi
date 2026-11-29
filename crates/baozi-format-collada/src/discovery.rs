@@ -55,11 +55,7 @@ pub(crate) fn scenes(
         let is_default = default.map_or(index == 0, |id| scene.attr("id") == Some(id));
         push(
             &mut summaries,
-            SceneSummary {
-                index,
-                name,
-                is_default,
-            },
+            SceneSummary::new(index, name, is_default),
             context,
         )?;
     }
@@ -113,12 +109,7 @@ pub(crate) fn dependencies(
         let reference = copy_text(reference, context)?;
         push(
             &mut result,
-            AssetDependency {
-                reference,
-                resolved,
-                kind: DependencyKind::Image,
-                required: false,
-            },
+            AssetDependency::new(reference, resolved, DependencyKind::Image, false),
             context,
         )?;
     }

@@ -239,6 +239,15 @@ impl Exporter {
         self.registry.register(exporter)
     }
 
+    /// Adds an encoder or replaces the encoder registered under the same ID.
+    ///
+    /// An extension conflict with a different ID leaves the registry unchanged.
+    /// Use [`ExportRegistry::replace`] through [`Self::registry_mut`] to handle that error.
+    pub fn with_format(mut self, exporter: impl FormatExporter) -> Self {
+        drop(self.registry.replace(exporter));
+        self
+    }
+
     /// Returns the default policies and options for this exporter.
     pub fn options(&self) -> &ExportOptions {
         &self.options
@@ -249,9 +258,19 @@ impl Exporter {
         self.options.mode()
     }
 
+    /// Returns the default explicit encoder ID, or `None` to select by the output extension.
+    pub fn format_id(&self) -> Option<&str> {
+        self.options.format_id()
+    }
+
     /// Returns the default option of type `T`, if configured.
     pub fn option<T: ExportOption>(&self) -> Option<&T> {
         self.options.option()
+    }
+
+    /// Returns the default cancellation token.
+    pub fn cancellation(&self) -> &CancellationToken {
+        self.options.cancellation()
     }
 
     /// Sets the default options for exports that do not supply per-call options.
@@ -263,6 +282,14 @@ impl Exporter {
     /// Sets the default loss policy.
     pub fn with_mode(mut self, mode: ExportMode) -> Self {
         self.options = self.options.with_mode(mode);
+        self
+    }
+
+    /// Selects a default encoder by ID instead of by the output extension.
+    ///
+    /// See [`ExportOptions::with_format_id`] for how the encoder uses the output name.
+    pub fn with_format_id(mut self, format_id: impl Into<String>) -> Self {
+        self.options = self.options.with_format_id(format_id);
         self
     }
 

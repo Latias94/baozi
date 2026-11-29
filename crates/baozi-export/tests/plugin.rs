@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi_core::Scene;
 use baozi_export::{
-    CancellationToken, ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode,
-    ExportOption, ExportOptions, ExportRegistry, Exporter, FormatExporter,
-    util::warn_flattened_scene,
+    CancellationToken, ExportContext, ExportDiagnostic, ExportError, ExportErrorKind,
+    ExportFormatInfo, ExportMode, ExportOption, ExportOptions, ExportRegistry, ExportedAssets,
+    Exporter, FormatExporter, util::warn_flattened_scene,
 };
 
 struct Label(&'static str);
@@ -65,15 +65,31 @@ fn exporter() -> (Exporter, Arc<AtomicUsize>) {
 
 #[test]
 fn resolves_plugin_by_id_and_moves_owned_assets_to_memory_and_maps() {
-    let (exporter, ptr) = exporter();
+    let (exporter, original_ptr) = exporter();
+    assert_eq!(exporter.format_id(), None);
+    let ptr = Arc::new(AtomicUsize::new(0));
+    let exporter = exporter
+        .with_format(Bundle {
+            sidecar_ptr: Arc::clone(&ptr),
+        })
+        .with_format_id("bundle");
+    assert_eq!(exporter.format_id(), Some("bundle"));
     let scene = Scene::default();
-    let options = ExportOptions::new().with_format_id("bundle");
-    let (bundle, report) = exporter
-        .export_to_memory_with("output.data", &scene, &options)
-        .unwrap();
-    assert_eq!(bundle.primary_name, "output.data");
-    assert_eq!(bundle.primary, b"default");
+    let (bundle, report) = exporter.export_to_memory("output.data", &scene).unwrap();
+    assert_eq!(report.format.id, "bundle");
+    assert_eq!(
+        bundle,
+        ExportedAssets::new(
+            "output.data",
+            b"default".to_vec(),
+            vec![
+                ("output.bin".into(), vec![1, 2, 3]),
+                ("OUTPUT_2.bin".into(), vec![4]),
+            ],
+        )
+    );
     assert_eq!(report.written_sidecars, ["output.bin", "OUTPUT_2.bin"]);
+    assert_eq!(original_ptr.load(Ordering::Relaxed), 0);
     assert_eq!(
         bundle.sidecars[0].1.as_ptr() as usize,
         ptr.load(Ordering::Relaxed)
@@ -113,8 +129,13 @@ fn per_call_options_cap_unique_diagnostics_without_altering_defaults() {
         .export_to_memory_with("output.data", &scene, &options)
         .unwrap();
     assert_eq!(assets.primary, b"per call");
-    let codes: Vec<_> = report.diagnostics.iter().map(|event| event.code).collect();
-    assert_eq!(codes, ["bundle.first", "bundle.second"]);
+    assert_eq!(
+        report.diagnostics,
+        [
+            ExportDiagnostic::new("bundle.first", "test loss"),
+            ExportDiagnostic::new("bundle.second", "test loss"),
+        ]
+    );
 
     let mut written = Vec::new();
     exporter
@@ -208,10 +229,9 @@ fn checks_cancellation_before_encoding_and_before_publishing_to_sink() {
     assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
     assert_eq!(ptr.load(Ordering::Relaxed), 0);
 
-    let token = CancellationToken::new();
-    let cancel = token.clone();
+    let exporter = exporter.with_cancellation(CancellationToken::new());
+    let cancel = exporter.cancellation().clone();
     let error = exporter
-        .with_cancellation(token)
         .with_progress(move |event| match event.stage {
             "publish" => cancel.cancel(),
             "complete" => panic!("cancelled export reported completion"),

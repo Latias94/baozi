@@ -59,7 +59,7 @@ impl Importer {
 
     /// Registers a new format plugin with a unique format ID.
     pub fn register(&mut self, format: impl FormatImporter) -> Result<(), ImportError> {
-        self.registry_mut().register(format)
+        self.inner.register(format)
     }
 
     /// Adds a format plugin or replaces an existing plugin with the same ID.
@@ -71,6 +71,17 @@ impl Importer {
     /// Returns the default options used for calls without an explicit override.
     pub fn options(&self) -> &ImportOptions {
         self.inner.options()
+    }
+
+    /// Returns the format ID used by default instead of automatic probing, if any.
+    pub fn format_id(&self) -> Option<&str> {
+        self.inner.format_id()
+    }
+
+    /// Selects a registered format by default for both import and discovery.
+    pub fn with_format_id(mut self, id: impl Into<String>) -> Self {
+        self.inner = self.inner.with_format_id(id);
+        self
     }
 
     /// Replaces the default options while retaining the registry and pipeline.
@@ -163,30 +174,6 @@ impl Importer {
         })
     }
 
-    /// Imports bytes using a registered format ID and the default options.
-    pub fn read_bytes_as(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        id: &str,
-    ) -> Result<ImportReport, ImportError> {
-        self.read_bytes_as_with(name, bytes, id, self.options())
-    }
-
-    /// Imports bytes using a registered format ID and operation-specific options,
-    /// then runs any configured pipeline.
-    pub fn read_bytes_as_with(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        id: &str,
-        options: &ImportOptions,
-    ) -> Result<ImportReport, ImportError> {
-        self.load(options, |options| {
-            self.inner.read_bytes_as_with(name, bytes, id, options)
-        })
-    }
-
     /// Imports shared primary bytes without copying them, then runs any configured pipeline.
     ///
     /// Use [`Self::read_asset`] when the source needs an IO backend for sidecars.
@@ -231,30 +218,6 @@ impl Importer {
         })
     }
 
-    /// Imports an asset through an IO backend using a registered format ID.
-    pub fn read_asset_as(
-        &self,
-        io: &dyn AssetIo,
-        path: &AssetPath,
-        id: &str,
-    ) -> Result<ImportReport, ImportError> {
-        self.read_asset_as_with(io, path, id, self.options())
-    }
-
-    /// Imports an asset through an IO backend using a registered format ID and
-    /// operation-specific options, then runs any configured pipeline.
-    pub fn read_asset_as_with(
-        &self,
-        io: &dyn AssetIo,
-        path: &AssetPath,
-        id: &str,
-        options: &ImportOptions,
-    ) -> Result<ImportReport, ImportError> {
-        self.load(options, |options| {
-            self.inner.read_asset_as_with(io, path, id, options)
-        })
-    }
-
     /// Imports a native file and its relative dependencies.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn read_file(
@@ -281,15 +244,13 @@ impl Importer {
         doc = r##"
 
 ```
-let scenes = baozi::Importer::default().list_scenes_bytes(
-    "preview.gltf",
+let options = baozi::ImportOptions::new().with_format_id("gltf");
+let scenes = baozi::Importer::default().list_scenes_bytes_with(
+    "preview.asset",
     br#"{"asset":{"version":"2.0"},"scenes":[{"name":"Preview"}]}"#,
+    &options,
 )?;
-assert_eq!(scenes, [baozi::SceneSummary {
-    index: 0,
-    name: Some("Preview".into()),
-    is_default: false,
-}]);
+assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)]);
 # Ok::<(), baozi::ImportError>(())
 ```
 "##
@@ -302,6 +263,16 @@ assert_eq!(scenes, [baozi::SceneSummary {
         self.inner.list_scenes_bytes(name, bytes)
     }
 
+    /// Lists scenes in memory using operation-specific options.
+    pub fn list_scenes_bytes_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner.list_scenes_bytes_with(name, bytes, options)
+    }
+
     /// Lists source scenes without copying the shared primary payload.
     pub fn list_scenes_shared_bytes(
         &self,
@@ -309,6 +280,17 @@ assert_eq!(scenes, [baozi::SceneSummary {
         bytes: Arc<[u8]>,
     ) -> Result<Vec<SceneSummary>, ImportError> {
         self.inner.list_scenes_shared_bytes(name, bytes)
+    }
+
+    /// Lists scenes in shared bytes using operation-specific options.
+    pub fn list_scenes_shared_bytes_with(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner
+            .list_scenes_shared_bytes_with(name, bytes, options)
     }
 
     /// Lists scenes through an asset IO backend without importing or
@@ -321,6 +303,16 @@ assert_eq!(scenes, [baozi::SceneSummary {
         self.inner.list_scenes_asset(io, path)
     }
 
+    /// Lists scenes through an asset IO backend using operation-specific options.
+    pub fn list_scenes_asset_with(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner.list_scenes_asset_with(io, path, options)
+    }
+
     /// Lists scenes in a native file without importing or postprocessing them.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn list_scenes_file(
@@ -328,6 +320,16 @@ assert_eq!(scenes, [baozi::SceneSummary {
         path: impl AsRef<std::path::Path>,
     ) -> Result<Vec<SceneSummary>, ImportError> {
         self.inner.list_scenes_file(path)
+    }
+
+    /// Lists scenes in a native file using operation-specific options.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn list_scenes_file_with(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner.list_scenes_file_with(path, options)
     }
 
     /// Lists authored dependencies of an in-memory asset.
@@ -339,6 +341,17 @@ assert_eq!(scenes, [baozi::SceneSummary {
         self.inner.list_dependencies_bytes(name, bytes)
     }
 
+    /// Lists dependencies in memory using operation-specific options.
+    pub fn list_dependencies_bytes_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner
+            .list_dependencies_bytes_with(name, bytes, options)
+    }
+
     /// Lists dependencies without copying the shared primary payload.
     pub fn list_dependencies_shared_bytes(
         &self,
@@ -346,6 +359,17 @@ assert_eq!(scenes, [baozi::SceneSummary {
         bytes: Arc<[u8]>,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         self.inner.list_dependencies_shared_bytes(name, bytes)
+    }
+
+    /// Lists dependencies in shared bytes using operation-specific options.
+    pub fn list_dependencies_shared_bytes_with(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        options: &ImportOptions,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner
+            .list_dependencies_shared_bytes_with(name, bytes, options)
     }
 
     /// Discovers dependencies and can inspect material libraries present in the backend.
@@ -357,6 +381,16 @@ assert_eq!(scenes, [baozi::SceneSummary {
         self.inner.list_dependencies_asset(io, path)
     }
 
+    /// Lists dependencies through an asset IO backend using operation-specific options.
+    pub fn list_dependencies_asset_with(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+        options: &ImportOptions,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner.list_dependencies_asset_with(io, path, options)
+    }
+
     /// Discovers dependencies of a native asset without decoding its geometry.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn list_dependencies_file(
@@ -364,6 +398,16 @@ assert_eq!(scenes, [baozi::SceneSummary {
         path: impl AsRef<std::path::Path>,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         self.inner.list_dependencies_file(path)
+    }
+
+    /// Lists dependencies of a native asset using operation-specific options.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn list_dependencies_file_with(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: &ImportOptions,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner.list_dependencies_file_with(path, options)
     }
 
     fn load(
@@ -375,17 +419,17 @@ assert_eq!(scenes, [baozi::SceneSummary {
         if let Some(pipeline) = &self.pipeline {
             let report = if let Some(callback) = options.shared_progress() {
                 import(&options.clone().with_progress(move |event| {
-                    callback(ProgressEvent {
-                        stage: if event.stage == "complete" {
+                    callback(ProgressEvent::new(
+                        if event.stage == "complete" {
                             "import_complete"
                         } else {
                             event.stage
                         },
-                        fraction: event
+                        event
                             .fraction
                             .map(|fraction| fraction.clamp(0.0, 1.0) * 0.5),
-                        path: event.path,
-                    });
+                        event.path,
+                    ));
                 }))?
             } else {
                 import(options)?
@@ -411,11 +455,7 @@ assert_eq!(scenes, [baozi::SceneSummary {
                 && let Some(callback) = options.progress()
             {
                 let fraction = (0.5 + event.fraction * 0.5).min(1.0 - f32::EPSILON);
-                callback(ProgressEvent {
-                    stage: event.pass,
-                    fraction: Some(fraction),
-                    path,
-                });
+                callback(ProgressEvent::new(event.pass, Some(fraction), path));
             }
         };
         let mut context = crate::postprocess::PassContext::default()
@@ -447,11 +487,7 @@ assert_eq!(scenes, [baozi::SceneSummary {
             return Err(ImportErrorKind::Cancelled.into());
         }
         if let Some(callback) = options.progress() {
-            callback(ProgressEvent {
-                stage: "complete",
-                fraction: Some(1.0),
-                path,
-            });
+            callback(ProgressEvent::new("complete", Some(1.0), path));
         }
         if options.cancellation().is_cancelled() {
             return Err(ImportErrorKind::Cancelled.into());

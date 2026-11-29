@@ -2,8 +2,9 @@ use std::io::Cursor;
 
 use baozi_format_usd::UsdImporter;
 use baozi_import::{
-    AssetDependency, AssetHandle, AssetIo, AssetPath, DependencyKind, ImportErrorKind,
-    ImportLimits, ImportMode, Importer, IoError, MemoryAssetIo, SceneSummary, ZipAssetIo,
+    AssetDependency, AssetHandle, AssetIo, AssetPath, DependencyKind, FormatImporter,
+    ImportErrorKind, ImportLimits, ImportMode, Importer, IoError, MatchConfidence, MemoryAssetIo,
+    ProbeInput, SceneSummary, ZipAssetIo,
 };
 
 const PACKAGE: &[u8] = include_bytes!("fixtures/moving_mesh.usdz");
@@ -21,10 +22,31 @@ fn importer(mode: ImportMode) -> Importer {
 }
 
 #[test]
+fn probe_accepts_mixed_case_usd_extensions_without_a_signature() {
+    for extension in ["USD", "UsDa", "USDC", "UsDz"] {
+        let probe = ProbeInput::new(b"", Some(extension), None);
+        assert_eq!(
+            UsdImporter.can_read(&probe),
+            MatchConfidence::ExtensionOnly,
+            "{extension}"
+        );
+    }
+}
+
+#[test]
+fn probe_recognizes_zip_signature_with_an_uppercase_usdz_extension() {
+    let probe = ProbeInput::new(&PACKAGE[..4], Some("USDZ"), Some(PACKAGE.len() as u64));
+    assert_eq!(UsdImporter.can_read(&probe), MatchConfidence::High);
+}
+
+#[test]
 fn explicit_format_detects_usdz_without_the_package_suffix() {
     let importer = importer(ImportMode::Strict);
     let named = importer.read_bytes("model.usdz", PACKAGE).unwrap();
-    let forced = importer.read_bytes_as("blob.bin", PACKAGE, "usd").unwrap();
+    let options = importer.options().clone().with_format_id("usd");
+    let forced = importer
+        .read_bytes_with("blob.bin", PACKAGE, &options)
+        .unwrap();
 
     assert_eq!(forced.scene, named.scene);
     assert_eq!(forced.diagnostics, named.diagnostics);
@@ -41,9 +63,10 @@ fn explicit_format_detects_a_seekable_usdz_stream() {
     }
 
     let importer = importer(ImportMode::Strict);
+    let options = importer.options().clone().with_format_id("usd");
     let path = AssetPath::new("blob.bin").unwrap();
     let report = importer
-        .read_asset_as(&StreamedPackage, &path, "usd")
+        .read_asset_with(&StreamedPackage, &path, &options)
         .unwrap();
     assert_eq!(report.scene.name.as_deref(), Some("World"));
     assert_eq!(report.loaded_assets, [path]);
@@ -53,9 +76,12 @@ fn explicit_format_detects_a_seekable_usdz_stream() {
 #[test]
 fn concrete_layer_suffixes_still_require_their_layer_encoding() {
     let importer = importer(ImportMode::Strict);
+    let options = importer.options().clone().with_format_id("usd");
 
     for name in ["model.usda", "model.USDC"] {
-        let error = importer.read_bytes_as(name, PACKAGE, "usd").unwrap_err();
+        let error = importer
+            .read_bytes_with(name, PACKAGE, &options)
+            .unwrap_err();
         assert!(
             error.to_string().contains("encoding does not match"),
             "{error}"
@@ -300,11 +326,7 @@ def Xform "Panel" { def Xform "Attached" {} }
     for name in ["model.usdz", "model.usd"] {
         assert_eq!(
             importer.list_scenes_bytes(name, &bytes).unwrap(),
-            [SceneSummary {
-                index: 0,
-                name: Some("World".into()),
-                is_default: true
-            }]
+            [SceneSummary::new(0, Some("World".into()), true)]
         );
         assert!(
             importer
@@ -332,18 +354,18 @@ fn standalone_discovery_reports_resolved_and_deduplicated_dependencies() {
     assert_eq!(
         dependencies,
         [
-            AssetDependency {
-                reference: "parts/panel.usda".into(),
-                resolved: Some(AssetPath::new("models/parts/panel.usda").unwrap()),
-                kind: DependencyKind::ModelPart,
-                required: true,
-            },
-            AssetDependency {
-                reference: "textures/paint.png".into(),
-                resolved: Some(AssetPath::new("models/textures/paint.png").unwrap()),
-                kind: DependencyKind::Image,
-                required: false,
-            },
+            AssetDependency::new(
+                "parts/panel.usda",
+                Some(AssetPath::new("models/parts/panel.usda").unwrap()),
+                DependencyKind::ModelPart,
+                true,
+            ),
+            AssetDependency::new(
+                "textures/paint.png",
+                Some(AssetPath::new("models/textures/paint.png").unwrap()),
+                DependencyKind::Image,
+                false,
+            ),
         ]
     );
 }
@@ -362,10 +384,11 @@ fn forced_package_import_shares_archive_file_and_byte_limits() {
         },
     ] {
         let importer = importer(ImportMode::Strict).with_limits(limits);
+        let options = importer.options().clone().with_format_id("usd");
         for error in [
             importer.read_bytes("model.usdz", &bytes).unwrap_err(),
             importer
-                .read_bytes_as("blob.bin", &bytes, "usd")
+                .read_bytes_with("blob.bin", &bytes, &options)
                 .unwrap_err(),
         ] {
             assert!(
@@ -379,10 +402,11 @@ fn forced_package_import_shares_archive_file_and_byte_limits() {
 fn assert_rejected(bytes: &[u8], message: &str) {
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
         let importer = importer(mode);
+        let options = importer.options().clone().with_format_id("usd");
         for error in [
             importer.read_bytes("model.usdz", bytes).unwrap_err(),
             importer
-                .read_bytes_as("blob.bin", bytes, "usd")
+                .read_bytes_with("blob.bin", bytes, &options)
                 .unwrap_err(),
             importer.list_scenes_bytes("model.usdz", bytes).unwrap_err(),
             importer

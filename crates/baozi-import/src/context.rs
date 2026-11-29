@@ -364,11 +364,7 @@ impl<'a> ImportContext<'a> {
     pub fn report_progress(&self, fraction: Option<f32>, stage: &str) -> Result<(), ImportError> {
         self.check_cancelled()?;
         if let Some(callback) = self.options.progress() {
-            callback(ProgressEvent {
-                stage,
-                fraction,
-                path: &self.path,
-            });
+            callback(ProgressEvent::new(stage, fraction, &self.path));
         }
         self.check_cancelled()
     }

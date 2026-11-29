@@ -4,7 +4,7 @@ use baozi_core::{
 };
 use baozi_eval::{
     EvalError,
-    pack::{PackedIndices, VertexAttributeSpec::*, VertexLayout, pack_primitive},
+    pack::{PackedIndices, PackedMesh, VertexAttributeSpec::*, VertexLayout, pack_primitive},
 };
 
 fn points(count: usize) -> Primitive {
@@ -13,6 +13,15 @@ fn points(count: usize) -> Primitive {
 
 fn float_bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+#[test]
+fn constructs_a_packed_mesh_from_owned_buffers() {
+    let packed = PackedMesh::new(vec![1, 2, 3, 4, 5, 6], PackedIndices::U32(vec![1, 0]), 3, 2);
+    assert_eq!(packed.vertices, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(packed.indices, PackedIndices::U32(vec![1, 0]));
+    assert_eq!(packed.stride, 3);
+    assert_eq!(packed.vertex_count, 2);
 }
 
 #[test]

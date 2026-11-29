@@ -87,11 +87,7 @@ impl FormatRegistry {
         total_len: u64,
     ) -> Result<&dyn FormatImporter, ImportError> {
         let hint = path.extension().map(str::to_ascii_lowercase);
-        let probe = ProbeInput {
-            header,
-            extension_hint: hint.as_deref(),
-            total_len: Some(total_len),
-        };
+        let probe = ProbeInput::new(header, hint.as_deref(), Some(total_len));
         let mut best = MatchConfidence::None;
         let mut winner: Option<&dyn FormatImporter> = None;
         let mut ties = Vec::new();
@@ -157,12 +153,22 @@ impl Importer {
         &mut self.registry
     }
 
+    /// Registers a plugin or returns [`ImportErrorKind::DuplicateFormat`] for an existing ID.
+    pub fn register(&mut self, importer: impl FormatImporter) -> Result<(), ImportError> {
+        self.registry.register(importer)
+    }
+
     /// Returns the options used by operations that do not take explicit options.
     ///
-    /// Clone these options to adjust individual settings for a call to [`Self::read_bytes_with`]
-    /// or [`Self::read_asset_with`].
+    /// Methods ending in `_with` use the supplied options in full. Clone these
+    /// options to adjust individual settings while preserving the other defaults.
     pub fn options(&self) -> &ImportOptions {
         &self.options
+    }
+
+    /// Returns the default explicit format ID, or `None` for automatic probing.
+    pub fn format_id(&self) -> Option<&str> {
+        self.options.format_id()
     }
 
     /// Returns the default limits used to admit inputs and validate scenes.
@@ -194,6 +200,12 @@ impl Importer {
     /// Replaces the host's default options.
     pub fn with_options(mut self, options: ImportOptions) -> Self {
         self.options = options;
+        self
+    }
+
+    /// Selects a registered format by ID for imports and discovery that use the default options.
+    pub fn with_format_id(mut self, id: impl Into<String>) -> Self {
+        self.options = self.options.with_format_id(id);
         self
     }
 
@@ -230,7 +242,7 @@ impl Importer {
         self
     }
 
-    /// Imports primary bytes using the default options and the name as a format hint.
+    /// Imports primary bytes using the default options.
     pub fn read_bytes(&self, name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError> {
         self.read_bytes_with(name, bytes, &self.options)
     }
@@ -242,32 +254,8 @@ impl Importer {
         bytes: &[u8],
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
-        self.run_bytes(name, bytes, options, None)
-    }
-
-    /// Imports primary bytes using the registered format ID and default options.
-    ///
-    /// Skips automatic probing. An unregistered ID returns [`ImportErrorKind::InvalidData`].
-    pub fn read_bytes_as(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        id: &str,
-    ) -> Result<ImportReport, ImportError> {
-        self.read_bytes_as_with(name, bytes, id, &self.options)
-    }
-
-    /// Imports primary bytes using the registered format ID and the supplied options.
-    ///
-    /// Uses the same explicit selection as [`Self::read_bytes_as`].
-    pub fn read_bytes_as_with(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        id: &str,
-        options: &ImportOptions,
-    ) -> Result<ImportReport, ImportError> {
-        self.run_bytes(name, bytes, options, Some(id))
+        let (path, handle) = memory_asset(options, name, bytes)?;
+        self.run(None, &path, handle, options)
     }
 
     /// Imports shared primary bytes without copying the payload.
@@ -288,8 +276,8 @@ impl Importer {
         bytes: Arc<[u8]>,
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
-        let path = check_memory_input(options, name, bytes.len())?;
-        self.run(None, &path, AssetHandle::Bytes(bytes), options, None)
+        let (path, handle) = memory_asset(options, name, bytes)?;
+        self.run(None, &path, handle, options)
     }
 
     /// Imports an asset and resolves its sidecars through the supplied backend.
@@ -308,32 +296,8 @@ impl Importer {
         path: &AssetPath,
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
-        self.run_asset(io, path, options, None)
-    }
-
-    /// Imports an asset through the supplied backend using the registered format ID.
-    ///
-    /// Uses the same explicit selection and default options as [`Self::read_bytes_as`].
-    pub fn read_asset_as(
-        &self,
-        io: &dyn AssetIo,
-        path: &AssetPath,
-        id: &str,
-    ) -> Result<ImportReport, ImportError> {
-        self.read_asset_as_with(io, path, id, &self.options)
-    }
-
-    /// Imports an asset through the backend using the registered format ID and supplied options.
-    ///
-    /// Uses the same explicit selection as [`Self::read_asset_as`].
-    pub fn read_asset_as_with(
-        &self,
-        io: &dyn AssetIo,
-        path: &AssetPath,
-        id: &str,
-        options: &ImportOptions,
-    ) -> Result<ImportReport, ImportError> {
-        self.run_asset(io, path, options, Some(id))
+        let handle = open_asset(options, io, path)?;
+        self.run(Some(io), path, handle, options)
     }
 
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -356,20 +320,24 @@ impl Importer {
         self.read_asset_with(&io, &name, options)
     }
 
-    /// Lists scenes in an in-memory asset without importing it. The name supplies
-    /// a format hint.
+    /// Lists scenes in an in-memory asset without importing it.
     pub fn list_scenes_bytes(
         &self,
         name: &str,
         bytes: &[u8],
     ) -> Result<Vec<SceneSummary>, ImportError> {
-        let path = check_memory_input(&self.options, name, bytes.len())?;
-        self.discover(
-            None,
-            &path,
-            AssetHandle::Bytes(Arc::from(bytes)),
-            FormatImporter::list_scenes,
-        )
+        self.list_scenes_bytes_with(name, bytes, &self.options)
+    }
+
+    /// Lists scenes in primary bytes using the supplied options for this call.
+    pub fn list_scenes_bytes_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let (path, handle) = memory_asset(options, name, bytes)?;
+        self.discover(None, &path, handle, options, FormatImporter::list_scenes)
     }
 
     /// Lists scenes in shared primary bytes without copying the payload or importing it.
@@ -378,13 +346,18 @@ impl Importer {
         name: &str,
         bytes: Arc<[u8]>,
     ) -> Result<Vec<SceneSummary>, ImportError> {
-        let path = check_memory_input(&self.options, name, bytes.len())?;
-        self.discover(
-            None,
-            &path,
-            AssetHandle::Bytes(bytes),
-            FormatImporter::list_scenes,
-        )
+        self.list_scenes_shared_bytes_with(name, bytes, &self.options)
+    }
+
+    /// Lists scenes in shared primary bytes without copying them, using the supplied options.
+    pub fn list_scenes_shared_bytes_with(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let (path, handle) = memory_asset(options, name, bytes)?;
+        self.discover(None, &path, handle, options, FormatImporter::list_scenes)
     }
 
     /// Lists scenes in an asset opened through the given IO backend without
@@ -394,8 +367,18 @@ impl Importer {
         io: &dyn AssetIo,
         path: &AssetPath,
     ) -> Result<Vec<SceneSummary>, ImportError> {
-        let handle = open_asset(&self.options, io, path)?;
-        self.discover(Some(io), path, handle, FormatImporter::list_scenes)
+        self.list_scenes_asset_with(io, path, &self.options)
+    }
+
+    /// Lists scenes through the supplied backend using the options for this call.
+    pub fn list_scenes_asset_with(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let handle = open_asset(options, io, path)?;
+        self.discover(Some(io), path, handle, options, FormatImporter::list_scenes)
     }
 
     /// Lists scenes in a native file without importing it.
@@ -404,17 +387,44 @@ impl Importer {
         &self,
         path: impl AsRef<std::path::Path>,
     ) -> Result<Vec<SceneSummary>, ImportError> {
-        let (io, name) = file_asset(path.as_ref())?;
-        self.list_scenes_asset(&io, &name)
+        self.list_scenes_file_with(path, &self.options)
     }
 
-    /// Lists external references from primary bytes. The name supplies a format hint.
+    /// Lists scenes in a native file using the supplied options for this call.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn list_scenes_file_with(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: &ImportOptions,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let (io, name) = file_asset(path.as_ref())?;
+        self.list_scenes_asset_with(&io, &name, options)
+    }
+
+    /// Lists external references from primary bytes.
     pub fn list_dependencies_bytes(
         &self,
         name: &str,
         bytes: &[u8],
     ) -> Result<Vec<AssetDependency>, ImportError> {
-        self.list_dependencies_memory(name, bytes)
+        self.list_dependencies_bytes_with(name, bytes, &self.options)
+    }
+
+    /// Lists external references from primary bytes using the supplied options for this call.
+    pub fn list_dependencies_bytes_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        let (path, handle) = memory_asset(options, name, bytes)?;
+        self.discover(
+            None,
+            &path,
+            handle,
+            options,
+            FormatImporter::list_dependencies,
+        )
     }
 
     /// Lists external references without copying the shared primary payload.
@@ -423,7 +433,24 @@ impl Importer {
         name: &str,
         bytes: Arc<[u8]>,
     ) -> Result<Vec<AssetDependency>, ImportError> {
-        self.list_dependencies_memory(name, bytes)
+        self.list_dependencies_shared_bytes_with(name, bytes, &self.options)
+    }
+
+    /// Lists external references without copying the shared payload, using the supplied options.
+    pub fn list_dependencies_shared_bytes_with(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        options: &ImportOptions,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        let (path, handle) = memory_asset(options, name, bytes)?;
+        self.discover(
+            None,
+            &path,
+            handle,
+            options,
+            FormatImporter::list_dependencies,
+        )
     }
 
     /// Lists external references without importing the asset.
@@ -434,8 +461,24 @@ impl Importer {
         io: &dyn AssetIo,
         path: &AssetPath,
     ) -> Result<Vec<AssetDependency>, ImportError> {
-        let handle = open_asset(&self.options, io, path)?;
-        self.discover(Some(io), path, handle, FormatImporter::list_dependencies)
+        self.list_dependencies_asset_with(io, path, &self.options)
+    }
+
+    /// Lists external references through the supplied backend using the options for this call.
+    pub fn list_dependencies_asset_with(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+        options: &ImportOptions,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        let handle = open_asset(options, io, path)?;
+        self.discover(
+            Some(io),
+            path,
+            handle,
+            options,
+            FormatImporter::list_dependencies,
+        )
     }
 
     /// Lists external references in a native asset without importing it.
@@ -444,22 +487,18 @@ impl Importer {
         &self,
         path: impl AsRef<std::path::Path>,
     ) -> Result<Vec<AssetDependency>, ImportError> {
-        let (io, name) = file_asset(path.as_ref())?;
-        self.list_dependencies_asset(&io, &name)
+        self.list_dependencies_file_with(path, &self.options)
     }
 
-    fn list_dependencies_memory(
+    /// Lists external references in a native file using the supplied options for this call.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn list_dependencies_file_with(
         &self,
-        name: &str,
-        bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>,
+        path: impl AsRef<std::path::Path>,
+        options: &ImportOptions,
     ) -> Result<Vec<AssetDependency>, ImportError> {
-        let path = check_memory_input(&self.options, name, bytes.as_ref().len())?;
-        self.discover(
-            None,
-            &path,
-            AssetHandle::Bytes(bytes.into()),
-            FormatImporter::list_dependencies,
-        )
+        let (io, name) = file_asset(path.as_ref())?;
+        self.list_dependencies_asset_with(&io, &name, options)
     }
 
     fn prepare<'a>(
@@ -468,14 +507,13 @@ impl Importer {
         path: &AssetPath,
         handle: AssetHandle,
         options: &'a ImportOptions,
-        forced_id: Option<&str>,
     ) -> Result<(&'a dyn FormatImporter, ImportContext<'a>), ImportError> {
         let mut context = ImportContext::new(options, io, path, handle)?;
         context.report_progress(Some(0.0), "probe")?;
-        let importer = if let Some(id) = forced_id {
-            self.registry.get(id).ok_or_else(|| {
-                ImportError::invalid_data(format!("no importer registered for format ID {id:?}"))
-            })
+        let importer = if let Some(id) = options.format_id() {
+            self.registry
+                .get(id)
+                .ok_or_else(|| ImportErrorKind::UnknownFormatId(id.to_owned()).into())
         } else {
             let len = context.primary_len();
             let mut buffer = [0; PROBE_BYTES];
@@ -491,9 +529,10 @@ impl Importer {
         io: Option<&dyn AssetIo>,
         path: &AssetPath,
         handle: AssetHandle,
+        options: &ImportOptions,
         list: impl FnOnce(&dyn FormatImporter, &mut ImportContext<'_>) -> Result<T, ImportError>,
     ) -> Result<T, ImportError> {
-        let (importer, mut context) = self.prepare(io, path, handle, &self.options, None)?;
+        let (importer, mut context) = self.prepare(io, path, handle, options)?;
         context.report_progress(None, "parse")?;
         let result = list(importer, &mut context);
         context.check_cancelled()?;
@@ -502,43 +541,14 @@ impl Importer {
         Ok(items)
     }
 
-    fn run_bytes(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        options: &ImportOptions,
-        forced_id: Option<&str>,
-    ) -> Result<ImportReport, ImportError> {
-        let path = check_memory_input(options, name, bytes.len())?;
-        self.run(
-            None,
-            &path,
-            AssetHandle::Bytes(Arc::from(bytes)),
-            options,
-            forced_id,
-        )
-    }
-
-    fn run_asset(
-        &self,
-        io: &dyn AssetIo,
-        path: &AssetPath,
-        options: &ImportOptions,
-        forced_id: Option<&str>,
-    ) -> Result<ImportReport, ImportError> {
-        let handle = open_asset(options, io, path)?;
-        self.run(Some(io), path, handle, options, forced_id)
-    }
-
     fn run(
         &self,
         io: Option<&dyn AssetIo>,
         path: &AssetPath,
         handle: AssetHandle,
         options: &ImportOptions,
-        forced_id: Option<&str>,
     ) -> Result<ImportReport, ImportError> {
-        let (importer, mut context) = self.prepare(io, path, handle, options, forced_id)?;
+        let (importer, mut context) = self.prepare(io, path, handle, options)?;
         let format = importer.info();
         #[cfg(feature = "tracing")]
         let _span = tracing::debug_span!("import asset", format = format.id).entered();
@@ -558,17 +568,17 @@ impl Importer {
     }
 }
 
-fn check_memory_input(
+fn memory_asset(
     options: &ImportOptions,
     name: &str,
-    len: usize,
-) -> Result<AssetPath, ImportError> {
+    bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>,
+) -> Result<(AssetPath, AssetHandle), ImportError> {
     check_start(options)?;
-    let len = len as u64;
+    let len = bytes.as_ref().len() as u64;
     let limits = options.limits();
     ImportLimits::check_bytes("file bytes", len, limits.max_file_bytes)?;
     ImportLimits::check_bytes("total bytes", len, limits.max_total_bytes)?;
-    Ok(AssetPath::new(name)?)
+    Ok((AssetPath::new(name)?, AssetHandle::Bytes(bytes.into())))
 }
 
 fn check_start(options: &ImportOptions) -> Result<(), ImportError> {
@@ -628,10 +638,26 @@ mod tests {
             assert!(Arc::ptr_eq(&context.read_primary()?, &self.0));
             Ok(Scene::default())
         }
+
+        fn list_scenes(
+            &self,
+            context: &mut ImportContext<'_>,
+        ) -> Result<Vec<SceneSummary>, ImportError> {
+            assert!(Arc::ptr_eq(&context.read_primary()?, &self.0));
+            Ok(vec![SceneSummary::new(0, None, true)])
+        }
+
+        fn list_dependencies(
+            &self,
+            context: &mut ImportContext<'_>,
+        ) -> Result<Vec<AssetDependency>, ImportError> {
+            assert!(Arc::ptr_eq(&context.read_primary()?, &self.0));
+            Ok(Vec::new())
+        }
     }
 
     #[test]
-    fn shared_byte_import_preserves_the_primary_allocation() {
+    fn shared_byte_operations_preserve_the_primary_allocation() {
         let bytes: Arc<[u8]> = Arc::from(&b"asset"[..]);
         let mut registry = FormatRegistry::new();
         registry
@@ -647,8 +673,23 @@ mod tests {
         );
         assert!(ImportOptions::default().option::<TestOption>().is_none());
 
-        let report = importer.read_shared_bytes("model.toy", bytes).unwrap();
+        let report = importer
+            .read_shared_bytes("model.toy", bytes.clone())
+            .unwrap();
         assert_eq!(report.format.id, "shared-bytes");
+        let options = ImportOptions::new().with_format_id("shared-bytes");
+        assert_eq!(
+            importer
+                .list_scenes_shared_bytes_with("model", bytes.clone(), &options)
+                .unwrap(),
+            [SceneSummary::new(0, None, true)]
+        );
+        assert!(
+            importer
+                .list_dependencies_shared_bytes_with("model", bytes, &options)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

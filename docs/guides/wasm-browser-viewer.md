@@ -163,6 +163,8 @@ pub async fn load_glb(page_url: &str, asset_url: &str) -> Result<Vec<u8>, JsValu
 
 Use a module script on the same HTTP(S) origin as the asset. `load_glb` returns a `Uint8Array`.
 Pass those bytes to a GLB loader or provide a temporary object URL when the renderer expects one.
+If the endpoint always serves glTF or GLB under opaque names, add `.with_format_id("gltf")`
+to the importer to use the same explicit format for discovery and import.
 
 ```javascript
 import init, { load_glb } from "./pkg/viewer_assets.js";

@@ -91,6 +91,7 @@ impl fmt::Display for LocationSuffix<'_> {
 
 /// A structured message reported by a format plugin during import.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Diagnostic {
     /// Severity of the message.
     pub severity: Severity,

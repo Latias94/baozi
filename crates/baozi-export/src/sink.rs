@@ -3,6 +3,7 @@ use std::io;
 
 /// A fully encoded primary asset and its companion files, owned by the caller.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExportedAssets {
     /// Filename of the primary asset.
     pub primary_name: String,
@@ -10,6 +11,21 @@ pub struct ExportedAssets {
     pub primary: Vec<u8>,
     /// Companion filenames and bytes, in staging order.
     pub sidecars: Vec<(String, Vec<u8>)>,
+}
+
+impl ExportedAssets {
+    /// Creates a bundle from a named primary asset and ordered companion assets.
+    pub fn new(
+        primary_name: impl Into<String>,
+        primary: Vec<u8>,
+        sidecars: Vec<(String, Vec<u8>)>,
+    ) -> Self {
+        Self {
+            primary_name: primary_name.into(),
+            primary,
+            sidecars,
+        }
+    }
 }
 
 /// Receives the named assets produced by a multi-file export.

@@ -9,7 +9,10 @@ use baozi_core::{
 use crate::{EvalError, SceneEvaluator, ScenePose};
 
 /// Reusable world-space vertex streams for one primitive placement.
+///
+/// Use [`Self::default`] to create an empty buffer that can be reused across evaluations.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct EvaluatedPrimitive {
     /// Deformed positions in the source primitive's vertex order.
     pub positions: Vec<[f32; 3]>,

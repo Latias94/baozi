@@ -306,6 +306,7 @@ impl Renderer {
             let (indices, index_format) = match &packed_indices {
                 PackedIndices::U16(values) => (cast_slice(values), wgpu::IndexFormat::Uint16),
                 PackedIndices::U32(values) => (cast_slice(values), wgpu::IndexFormat::Uint32),
+                _ => return Err(Error::Scene("unsupported packed index format".into())),
             };
             let draw_id = u32::try_from(gpu_draws.len() + 1)
                 .map_err(|_| Error::Scene("too many indexed draws".into()))?;

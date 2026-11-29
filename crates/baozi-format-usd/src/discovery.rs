@@ -18,11 +18,7 @@ pub(crate) fn scenes(
         .map(|name| name.rsplit('/').next().unwrap_or(name))
         .map(|name| copy_text(name, ctx))
         .transpose()?;
-    Ok(vec![SceneSummary {
-        index: 0,
-        name,
-        is_default: true,
-    }])
+    Ok(vec![SceneSummary::new(0, name, true)])
 }
 
 pub(crate) fn dependencies(
@@ -113,12 +109,12 @@ pub(crate) fn dependencies(
             Some("usda" | "usdc" | "usd" | "usdz") => DependencyKind::ModelPart,
             _ => DependencyKind::Other,
         };
-        result.push(AssetDependency {
-            reference: copy_text(reference, ctx)?,
+        result.push(AssetDependency::new(
+            copy_text(reference, ctx)?,
             resolved,
             kind,
-            required: kind == DependencyKind::ModelPart,
-        });
+            kind == DependencyKind::ModelPart,
+        ));
     }
     Ok(result)
 }

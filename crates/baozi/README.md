@@ -15,6 +15,10 @@ assets and sidecars. The `scene` module contains typed scene entities and the `p
 contains configurable geometry passes. Disable default features for a parser-free host, or
 select only the needed format features. For WebAssembly, use memory or application-supplied IO.
 
+When the source name does not identify its format, set `Importer::with_format_id` for all
+operations or use `ImportOptions::new().with_format_id(...)` with a `read_*_with` or
+`list_*_with` method. The same format IDs work for import and dependency or scene discovery.
+
 Enable `export` for GLB, glTF, STL, OBJ/MTL, and PLY encoding through `baozi::export`. Enable
 `format-3mf` alongside it for 3MF output. Writer and byte outputs work on WebAssembly.
 Enable `fs` alongside `export` for native file output.

@@ -97,6 +97,7 @@ let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
 let index_format = match packed.indices {
     PackedIndices::U16(_) => wgpu::IndexFormat::Uint16,
     PackedIndices::U32(_) => wgpu::IndexFormat::Uint32,
+    _ => return Err("unsupported packed index format".into()),
 };
 render_pass.set_vertex_buffer(0, vertices.slice(..));
 render_pass.set_index_buffer(indices.slice(..), index_format);

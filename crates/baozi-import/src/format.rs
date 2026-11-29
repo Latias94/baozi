@@ -56,13 +56,29 @@ pub enum ImportMode {
 
 /// The prefix and source information available to a format probe.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct ProbeInput<'a> {
     /// The first 4 KiB of the primary asset, or all bytes if it is smaller.
     pub header: &'a [u8],
-    /// The lowercase filename extension, when available.
+    /// The filename extension, when available. The registry supplies a lowercase hint.
     pub extension_hint: Option<&'a str>,
     /// The exact byte length of the full primary asset, when known.
     pub total_len: Option<u64>,
+}
+
+impl<'a> ProbeInput<'a> {
+    /// Creates a probe from a header prefix, optional extension, and optional exact length.
+    pub const fn new(
+        header: &'a [u8],
+        extension_hint: Option<&'a str>,
+        total_len: Option<u64>,
+    ) -> Self {
+        Self {
+            header,
+            extension_hint,
+            total_len,
+        }
+    }
 }
 
 /// What an external asset is used for in its source format.
@@ -83,6 +99,7 @@ pub enum DependencyKind {
 
 /// An external asset reference discovered in a source asset.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AssetDependency {
     /// The reference string as authored in the source.
     pub reference: String,
@@ -94,8 +111,26 @@ pub struct AssetDependency {
     pub required: bool,
 }
 
+impl AssetDependency {
+    /// Creates a dependency record with its authored reference and optional resolved path.
+    pub fn new(
+        reference: impl Into<String>,
+        resolved: Option<AssetPath>,
+        kind: DependencyKind,
+        required: bool,
+    ) -> Self {
+        Self {
+            reference: reference.into(),
+            resolved,
+            kind,
+            required,
+        }
+    }
+}
+
 /// Discovery metadata for a scene in a source asset.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SceneSummary {
     /// The zero-based source index of the scene.
     pub index: usize,
@@ -103,6 +138,17 @@ pub struct SceneSummary {
     pub name: Option<String>,
     /// Whether the source or format designates this scene as the default.
     pub is_default: bool,
+}
+
+impl SceneSummary {
+    /// Creates a scene summary with its source index, optional name, and default status.
+    pub const fn new(index: usize, name: Option<String>, is_default: bool) -> Self {
+        Self {
+            index,
+            name,
+            is_default,
+        }
+    }
 }
 
 /// Probes and imports an asset format, with optional discovery hooks.
@@ -135,11 +181,7 @@ pub trait FormatImporter: Send + Sync + 'static {
     /// Formats that do not expose a scene catalog default to a single unnamed
     /// scene at index zero.
     fn list_scenes(&self, _ctx: &mut ImportContext<'_>) -> Result<Vec<SceneSummary>, ImportError> {
-        Ok(vec![SceneSummary {
-            index: 0,
-            name: None,
-            is_default: true,
-        }])
+        Ok(vec![SceneSummary::new(0, None, true)])
     }
 
     /// Lists external references without importing the asset.

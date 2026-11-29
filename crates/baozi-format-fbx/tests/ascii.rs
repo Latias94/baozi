@@ -122,18 +122,11 @@ Objects: {
 
 #[test]
 fn probes_document_headers_and_imports_supported_versions() {
-    let probe = ProbeInput {
-        header: BANNER.as_bytes(),
-        extension_hint: None,
-        total_len: None,
-    };
+    let probe = ProbeInput::new(BANNER.as_bytes(), None, None);
     for version in [7100, 7200, 7300, 7400, 7500, 7600, 7700] {
         let header = format!("; comment\nFBXHeaderExtension: {{ FBXVersion: {version} }}\n");
         assert_ne!(
-            FbxImporter.can_read(&ProbeInput {
-                header: header.as_bytes(),
-                ..probe
-            }),
+            FbxImporter.can_read(&ProbeInput::new(header.as_bytes(), None, None)),
             MatchConfidence::None
         );
         let source = format!("{header}{TRIANGLE}");
@@ -155,10 +148,11 @@ fn probes_document_headers_and_imports_supported_versions() {
         1
     );
     assert_eq!(
-        FbxImporter.can_read(&ProbeInput {
-            header: b"; FBX exporter notes\nNotAnFbxFile: 1",
-            ..probe
-        }),
+        FbxImporter.can_read(&ProbeInput::new(
+            b"; FBX exporter notes\nNotAnFbxFile: 1",
+            None,
+            None,
+        )),
         MatchConfidence::None
     );
 }
