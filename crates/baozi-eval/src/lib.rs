@@ -10,11 +10,13 @@ mod animation;
 mod constraints;
 mod deform;
 mod error;
+pub mod meshlets;
 pub mod pack;
 mod pose;
 pub mod quality;
 mod spatial;
 
+pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};
 #[cfg(feature = "derive")]
 pub use baozi_eval_derive::VertexLayout;
 pub use deform::EvaluatedPrimitive;

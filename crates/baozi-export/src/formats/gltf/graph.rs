@@ -17,6 +17,8 @@ const INSTANCING: &str = "EXT_mesh_gpu_instancing";
 pub(super) struct Graph {
     pub nodes: Vec<Map<String, Value>>,
     pub instance_nodes: Vec<Vec<usize>>,
+    pub camera_ids: Vec<Option<usize>>,
+    pub light_ids: Vec<Option<usize>>,
     roots: Vec<usize>,
 }
 
@@ -30,6 +32,8 @@ impl Graph {
             nodes: Vec::with_capacity(scene.nodes.len()),
             roots: scene.roots.iter().map(|root| root.index()).collect(),
             instance_nodes: vec![Vec::new(); scene.mesh_instances.len()],
+            camera_ids: Vec::with_capacity(scene.cameras.len()),
+            light_ids: Vec::with_capacity(scene.lights.len()),
         };
         for (id, node) in scene.nodes_iter() {
             builder.ctx.check_cancelled()?;
@@ -50,12 +54,11 @@ impl Graph {
         }
 
         let mut cameras = Vec::with_capacity(scene.cameras.len());
-        let mut camera_ids = Vec::with_capacity(scene.cameras.len());
         for camera in &scene.cameras {
             builder.ctx.check_cancelled()?;
             let id = cameras.len();
             let payload = write_camera(builder, id, camera)?;
-            camera_ids.push(payload.as_ref().map(|_| id));
+            graph.camera_ids.push(payload.as_ref().map(|_| id));
             if let Some(payload) = payload {
                 cameras.push(Value::Object(payload));
             } else {
@@ -65,12 +68,11 @@ impl Graph {
         builder.array("cameras", cameras);
 
         let mut lights = Vec::with_capacity(scene.lights.len());
-        let mut light_ids = Vec::with_capacity(scene.lights.len());
         for light in &scene.lights {
             builder.ctx.check_cancelled()?;
             let id = lights.len();
             let payload = write_light(builder, id, light)?;
-            light_ids.push(payload.as_ref().map(|_| id));
+            graph.light_ids.push(payload.as_ref().map(|_| id));
             if let Some(payload) = payload {
                 lights.push(Value::Object(payload));
             } else {
@@ -94,7 +96,7 @@ impl Graph {
                 }
             }
             for &camera in &node.cameras {
-                let Some(camera_id) = camera_ids[camera.index()] else {
+                let Some(camera_id) = graph.camera_ids[camera.index()] else {
                     continue;
                 };
                 let local = camera_axes(&scene[camera]);
@@ -107,7 +109,7 @@ impl Graph {
                 graph.nodes[host].insert("camera".into(), json!(camera_id));
             }
             for &light in &node.lights {
-                let Some(light_id) = light_ids[light.index()] else {
+                let Some(light_id) = graph.light_ids[light.index()] else {
                     continue;
                 };
                 let light = &scene[light];

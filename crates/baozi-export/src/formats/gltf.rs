@@ -126,6 +126,7 @@ fn build_document(
             "meshopt export requires the meshopt feature",
         ));
     }
+    let source_space = scene.space;
     let converted = adapt_scene(scene, ctx)?;
     let scene = converted.as_ref();
     let storage = ctx.option::<GltfBuffer>().copied().unwrap_or_default();
@@ -133,9 +134,9 @@ fn build_document(
     let mut builder = Builder::new(ctx, compression, extensions);
     builder.document_metadata(&scene.metadata)?;
     appearance::write(&mut builder, scene)?;
-    let meshes = geometry::write(&mut builder, scene)?;
+    let (meshes, materials) = geometry::write(&mut builder, scene)?;
     let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
-    animation::write(&mut builder, scene, &graph)?;
+    animation::write(&mut builder, scene, &graph, materials, source_space)?;
     vrm::write(&mut builder, scene, &mut graph)?;
     graph.finish(&mut builder, scene)?;
     let extensions = std::mem::take(&mut builder.extensions);

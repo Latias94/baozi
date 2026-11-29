@@ -1,6 +1,6 @@
 use baozi_core::{
-    AnimationClipId, AuthoredTransform, Mat4, MeshInstanceId, Scene, SkinId, WorldTransformScratch,
-    WorldTransforms,
+    AnimationClipId, AnimationPointerValue, AuthoredTransform, GltfAnimationPointer, Mat4,
+    MeshInstanceId, Scene, SkinId, WorldTransformScratch, WorldTransforms,
 };
 
 use crate::{EvalError, animation};
@@ -256,8 +256,10 @@ impl SceneEvaluator {
 
     /// Samples one clip at a finite time in seconds and fills the supplied pose.
     ///
-    /// Each channel applies its own extrapolation rule. Unsupported targets or invalid
-    /// values return an error. On error the pose may be partially updated.
+    /// Each pose channel applies its own extrapolation rule. Supported glTF pointer paths
+    /// are evaluated independently through [`Self::evaluate_pointers_at`]. Unsupported pose
+    /// targets, opaque pointers, or invalid pose values return an error. On error the pose
+    /// may be partially updated.
     pub fn evaluate_clip(
         &self,
         scene: &Scene,
@@ -274,6 +276,27 @@ impl SceneEvaluator {
         pose.reset_inputs(scene)?;
         animation::sample(clip, time_seconds, &mut pose.locals, &mut pose.weights)?;
         self.finish(scene, pose)
+    }
+
+    /// Samples the supported glTF animation pointers in one clip at a finite time in seconds.
+    ///
+    /// Returns one typed path and value per pointer channel in clip order. `SourceDefault`
+    /// extrapolation uses the addressed scene property's authored value. The scene and its
+    /// pose are read-only. Unrecognized pointers, missing properties and invalid samples
+    /// return an error.
+    pub fn evaluate_pointers_at(
+        &self,
+        scene: &Scene,
+        clip: AnimationClipId,
+        time_seconds: f64,
+    ) -> Result<Vec<(GltfAnimationPointer, AnimationPointerValue)>, EvalError> {
+        if !time_seconds.is_finite() {
+            return Err(EvalError::NonFinite("animation time"));
+        }
+        let clip = scene.animation(clip).ok_or(EvalError::InvalidData(
+            "animation clip index is out of range",
+        ))?;
+        animation::pointers::sample(clip, time_seconds, scene)
     }
 
     fn finish(&self, scene: &Scene, pose: &mut ScenePose) -> Result<(), EvalError> {

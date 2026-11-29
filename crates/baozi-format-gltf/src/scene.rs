@@ -23,7 +23,7 @@ use crate::mesh::read_mesh;
 use crate::resources::Resources;
 use crate::schema::{Document, Extensions, id, item};
 
-pub(crate) use animation::RawAnimation;
+pub(crate) use animation::{RawAnimation, read_animations};
 use attachment::Attachments;
 pub(crate) use attachment::RawCamera;
 
@@ -91,7 +91,6 @@ pub(crate) fn read_scene(
     selection: GltfSceneSelection,
     scene: &mut Scene,
     ctx: &mut ImportContext<'_>,
-    project_animations: bool,
 ) -> Result<SceneProjection, ImportError> {
     let parents = validate_graph(doc, ctx)?;
     let selected = select_scene(doc, selection, ctx)?;
@@ -199,23 +198,13 @@ pub(crate) fn read_scene(
         attachments.read(doc, raw, &mut node, scene)?;
         scene.nodes.push(node);
     }
-    let mut animations = HashMap::new();
-    animation::read_animations(
-        doc,
-        resources,
-        &nodes,
-        scene,
-        budget,
-        ctx,
-        project_animations.then_some(&mut animations),
-    )?;
     Ok(SceneProjection {
         nodes,
         meshes,
         skins,
         cameras: attachments.cameras,
         lights: attachments.lights,
-        animations,
+        animations: HashMap::new(),
     })
 }
 

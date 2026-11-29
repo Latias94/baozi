@@ -9,7 +9,8 @@ use baozi_core::*;
 use super::{
     float_scale::{canonical_f32_bits as f32_bits, canonical_f64_bits as f64_bits},
     scene_references::{
-        VrmProjectionRemap, has_pointer_animation, is_pinned, remap_vrm_projection, vrm_referenced,
+        VrmProjectionRemap, animation_pointers, has_opaque_pointer_animation, is_pinned,
+        remap_vrm_projection, vrm_referenced,
     },
     topology::checkpoint,
     vertex_map::{filled, reserved},
@@ -17,8 +18,9 @@ use super::{
 use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Deduplicates structurally identical materials and optionally compacts unused appearance resources.
-/// Names, metadata, binding order, and independent VRM expression targets are preserved.
-/// Materials and images with `baozi:pin = true` survive pruning. Pinned materials keep distinct IDs.
+/// Names, metadata, binding order, and independent VRM expression and animation targets are preserved.
+/// Animated and pinned materials survive pruning and keep distinct IDs.
+/// Images with `baozi:pin = true` survive pruning.
 #[derive(Debug, Clone, Copy)]
 pub struct RemoveRedundantMaterials {
     /// Whether to remove unused materials and the appearance resources they reference.
@@ -42,7 +44,7 @@ impl PostProcessPass for RemoveRedundantMaterials {
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        if has_pointer_animation(scene) {
+        if has_opaque_pointer_animation(scene, context)? {
             context.warn(
                 self.name(),
                 "preserved appearance IDs targeted by opaque animation pointers",
@@ -52,6 +54,14 @@ impl PostProcessPass for RemoveRedundantMaterials {
         let mut live = filled(scene.materials.len(), !self.prune_unused)?;
         let mut protected = filled(scene.materials.len(), false)?;
         vrm_referenced(&scene.metadata, "materials", &mut protected);
+        for (index, pointer) in animation_pointers(scene).enumerate() {
+            checkpoint(Some(context), index)?;
+            if let Some(GltfPointerHost::Material(id)) =
+                GltfAnimationPointer::parse(pointer).map(GltfAnimationPointer::host)
+            {
+                mark(&mut protected, id.index(), "animated material")?;
+            }
+        }
         for (index, ((used, protected), material)) in live
             .iter_mut()
             .zip(&mut protected)
@@ -117,6 +127,26 @@ impl PostProcessPass for RemoveRedundantMaterials {
             VrmProjectionRemap::Materials(&materials),
         );
         if retained != materials.len() {
+            for channel in scene
+                .animations
+                .iter_mut()
+                .flat_map(|clip| &mut clip.channels)
+            {
+                let AnimationTarget::Pointer(text) = &mut channel.target else {
+                    continue;
+                };
+                let Some(pointer) = GltfAnimationPointer::parse(text) else {
+                    continue;
+                };
+                if let GltfPointerHost::Material(id) = pointer.host() {
+                    let mapped = materials[id.index()].expect("animated material is retained");
+                    if mapped != id
+                        && let Some(pointer) = pointer.with_host(GltfPointerHost::Material(mapped))
+                    {
+                        *text = pointer.to_string();
+                    }
+                }
+            }
             context.record_arena_edit(ArenaEdit::Materials(materials));
         }
         if let Some(resources) = resources {

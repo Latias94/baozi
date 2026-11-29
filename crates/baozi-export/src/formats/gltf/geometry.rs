@@ -1,7 +1,7 @@
 mod deformation;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use baozi_core::{
     AttributeDomain, ColorInterpretation, CustomAttribute, CustomAttributeData, LogicalMesh,
@@ -34,7 +34,7 @@ impl MeshVariants {
 pub(super) fn write<'scene>(
     builder: &mut Builder<'scene, '_>,
     scene: &'scene Scene,
-) -> Result<Vec<MeshVariants>, ExportError> {
+) -> Result<(Vec<MeshVariants>, MaterialUses), ExportError> {
     if !scene.material_variants.is_empty() {
         let variants: Vec<_> = scene
             .material_variants
@@ -80,7 +80,7 @@ pub(super) fn write<'scene>(
         ids.push(mapping);
     }
     builder.array("meshes", meshes);
-    Ok(ids)
+    Ok((ids, materials))
 }
 
 fn write_mesh<'scene>(
@@ -356,9 +356,23 @@ fn topology_mode(
 }
 
 #[derive(Default)]
-struct MaterialUses(HashMap<(usize, usize), usize>);
+pub(super) struct MaterialUses(HashMap<(usize, usize), usize>);
 
 impl MaterialUses {
+    pub(super) fn animation_destinations(
+        self,
+        ctx: &ExportContext<'_>,
+    ) -> Result<BTreeMap<usize, BTreeSet<usize>>, ExportError> {
+        let mut destinations: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for (index, ((source, _), emitted)) in self.0.into_iter().enumerate() {
+            if index % CHECK_ROWS == 0 {
+                ctx.check_cancelled()?;
+            }
+            destinations.entry(source).or_default().insert(emitted);
+        }
+        Ok(destinations)
+    }
+
     fn resolve(
         &mut self,
         builder: &mut Builder<'_, '_>,

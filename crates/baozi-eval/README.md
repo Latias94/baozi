@@ -24,6 +24,14 @@ vertex-domain attributes and chooses 16- or 32-bit indices. Enable the `vrm` fea
 construct a `SceneEvaluator` with `with_vrm_constraints` to apply the imported VRM node
 constraints in their authored coordinate basis.
 
+`SceneEvaluator::evaluate_pointers_at` samples supported glTF material, texture, light, and camera
+properties independently of node poses. It returns typed paths and values without editing the scene.
+
+`meshlets::build_meshlets` partitions triangle primitives into fixed-capacity draw clusters.
+Each cluster has a local index stream, an enclosing sphere, and a conservative backface cone.
+Use `quality::analyze_scene_quality` to measure authored surface defects, watertightness, area,
+and signed volume before animation or deformation.
+
 ## Deriving a vertex layout
 
 Enable `eval-derive` on `baozi` to use the derive from the facade. With a direct dependency on

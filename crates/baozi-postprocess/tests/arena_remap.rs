@@ -1,7 +1,9 @@
 use baozi_core::{
-    AuthoredTransform, Image, ImageData, ImageId, LogicalMesh, Mat4, Material, MaterialId,
-    MaterialVariant, MeshId, MetadataMap, MetadataValue, Node, NodeId, Primitive, Quat, Scene,
-    Texture, TextureBinding, TextureRole, TopologyKind, Vec3,
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AuthoredTransform, GltfAnimationPointer, Image, ImageData, ImageId, LogicalMesh, Mat4,
+    Material, MaterialId, MaterialVariant, MeshId, MetadataMap, MetadataValue, Node, NodeId,
+    PbrMetallicRoughness, Primitive, Quat, Scene, Texture, TextureBinding, TextureRole,
+    TopologyKind, Vec3,
 };
 use baozi_postprocess::{
     CancellationToken, OptimizeGraph, PassContext, Pipeline, PostProcessErrorKind,
@@ -34,6 +36,58 @@ fn image(uri: &str) -> Image {
         uri: uri.into(),
         media_type: None,
     })
+}
+
+#[test]
+fn material_compaction_rewrites_animated_ids_and_preserves_independent_materials() {
+    let mut scene = Scene::new();
+    let material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+    let removed = scene.add_material(material.clone());
+    let unanimated = scene.add_material(material.clone());
+    let animated = scene.add_material(material);
+    let mut primitive = triangle(0.0);
+    primitive.material = Some(unanimated);
+    let node = scene.add_root_node(Node::new());
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    scene.add_mesh_instance(node, mesh).unwrap();
+    let empty = scene.add_root_node(Node::new());
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer("/materials/2/pbrMetallicRoughness/roughnessFactor".into()),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![0.25, 0.75]),
+        )],
+    ));
+
+    let mut context = PassContext::default().with_arena_remap(&scene);
+    RemoveRedundantMaterials::default()
+        .run(&mut scene, &mut context)
+        .unwrap();
+    OptimizeGraph::default()
+        .run(&mut scene, &mut context)
+        .unwrap();
+
+    assert_eq!(scene.materials.len(), 2);
+    assert_eq!(scene[mesh].primitives[0].material, Some(MaterialId(0)));
+    assert_eq!(
+        scene[clip].channels[0].target,
+        AnimationTarget::Pointer("/materials/1/pbrMetallicRoughness/roughnessFactor".into())
+    );
+    let remap = context.arena_remap().unwrap();
+    assert_eq!(remap.material(removed), Some(None));
+    assert_eq!(remap.material(animated), Some(Some(MaterialId(1))));
+    let original =
+        GltfAnimationPointer::parse("/materials/2/pbrMetallicRoughness/roughnessFactor").unwrap();
+    let rewritten = remap.animation_pointer(original).flatten().unwrap();
+    assert_eq!(
+        rewritten.to_string(),
+        "/materials/1/pbrMetallicRoughness/roughnessFactor"
+    );
+    assert_eq!(remap.node(empty), Some(None));
+    assert!(context.diagnostics().is_empty());
+    scene.validate().unwrap();
 }
 
 #[test]

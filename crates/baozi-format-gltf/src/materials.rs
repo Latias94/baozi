@@ -35,6 +35,20 @@ pub(crate) struct RawMaterial {
     extensions: Option<Extensions>,
 }
 
+impl RawMaterial {
+    pub(crate) fn has_pointer_parent(&self, path: &str) -> bool {
+        match path {
+            "/pbrMetallicRoughness" => self.pbr_metallic_roughness.is_some(),
+            "/extensions/KHR_materials_emissive_strength" => {
+                self.extensions.as_ref().is_some_and(|extensions| {
+                    extensions.contains_key("KHR_materials_emissive_strength")
+                })
+            }
+            _ => true,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawSampler {

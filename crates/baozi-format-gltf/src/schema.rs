@@ -12,7 +12,7 @@ pub(crate) use alternate_metadata::texture_alternate_metadata;
 #[cfg(feature = "vrm")]
 pub(crate) use inspection::JsonPath;
 pub(crate) use inspection::{
-    ExtensionInspection, InspectionError, JsonKey, inspect_json, supports_extension,
+    ExtensionInspection, InspectionError, JsonKey, PointerHosts, inspect_json, supports_extension,
 };
 
 use crate::{
@@ -96,6 +96,8 @@ pub(crate) struct Document {
     pub extensions_required: Option<Vec<String>>,
     pub extensions: Option<Extensions>,
     pub extras: Option<Box<RawValue>>,
+    #[serde(skip)]
+    pub pointer_hosts: PointerHosts,
     #[serde(skip)]
     pub registered_extensions: ImportExtensions,
 }

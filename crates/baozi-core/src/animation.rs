@@ -1,5 +1,9 @@
 use crate::{MeshInstanceId, MetadataMap, NodeId, Quat};
 
+mod pointer;
+
+pub use pointer::{AnimationPointerValue, GltfAnimationPointer, GltfPointerHost};
+
 /// An authored animation with a declared duration and its channels.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -94,6 +98,8 @@ pub enum AnimationTarget {
         target_index: u32,
     },
     /// A property identified by a nonempty source or application pointer string.
+    /// Supported glTF pointers use current scene IDs and can be parsed with
+    /// [`GltfAnimationPointer::parse`]. Other strings remain opaque to the core scene model.
     Pointer(String),
 }
 

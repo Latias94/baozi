@@ -6,6 +6,7 @@ use std::{
 
 use baozi_import::{
     CancellationToken, ImportError, ImportErrorKind, ImportMode, SharedByteBudget, try_reserve,
+    try_reserve_set,
 };
 use serde::{
     Deserialize, Deserializer,
@@ -17,11 +18,13 @@ use crate::extensions::{GltfExtensionHost, GltfExtensionSite, ImportExtensions, 
 
 use super::{BASISU, WEBP};
 
+#[derive(Clone, Copy)]
 enum SupportedExtension {
     DeclarationOnly,
     PunctualLights,
     TextureTransform,
     TextureSource,
+    AnimationPointer,
     Meshopt,
     Node,
     Variants,
@@ -81,6 +84,7 @@ impl SupportedExtension {
             "KHR_mesh_quantization" => Self::DeclarationOnly,
             "KHR_lights_punctual" => Self::PunctualLights,
             "KHR_texture_transform" => Self::TextureTransform,
+            "KHR_animation_pointer" => Self::AnimationPointer,
             BASISU | WEBP => Self::TextureSource,
             "EXT_meshopt_compression" => Self::Meshopt,
             "EXT_mesh_gpu_instancing" => Self::Node,
@@ -95,13 +99,14 @@ impl SupportedExtension {
         })
     }
 
-    fn host_problem(self, host: ExtensionHost) -> Option<&'static str> {
+    fn host_problem(&self, host: ExtensionHost) -> Option<&'static str> {
         use ExtensionHost::Entity;
         use GltfExtensionHost::*;
         match (self, host) {
             (Self::PunctualLights, Entity(Document | Node))
             | (Self::TextureTransform, Entity(TextureInfo))
             | (Self::TextureSource, Entity(Texture))
+            | (Self::AnimationPointer, ExtensionHost::AnimationTarget)
             | (Self::Meshopt, ExtensionHost::Buffer | ExtensionHost::BufferView)
             | (Self::Node, Entity(Node))
             | (Self::Variants, Entity(Document | Primitive))
@@ -112,6 +117,7 @@ impl SupportedExtension {
             (Self::PunctualLights, _) => Some("expected the document root or a node"),
             (Self::TextureTransform, _) => Some("expected a textureInfo object"),
             (Self::TextureSource, _) => Some("expected a texture object"),
+            (Self::AnimationPointer, _) => Some("expected an animation channel target"),
             (Self::Meshopt, _) => Some("expected a buffer or bufferView"),
             (Self::Node, _) => Some("expected a node"),
             (Self::Variants, _) => Some("expected the document root or a mesh primitive"),
@@ -133,8 +139,15 @@ pub(crate) struct ExtensionInspection<'a> {
     pub invalid_hosts: Vec<String>,
     pub custom: Vec<PendingExtension<'a>>,
     pub misplaced_custom: HashSet<&'static str>,
+    pub pointer_hosts: PointerHosts,
     failure: Option<InspectionFailure<'a>>,
     visits: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct PointerHosts {
+    pub lights: usize,
+    pub texture_transforms: HashSet<(usize, Option<&'static str>, &'static str)>,
 }
 
 enum InspectionFailure<'a> {
@@ -241,6 +254,7 @@ enum ExtensionHost {
     Entity(GltfExtensionHost),
     Buffer,
     BufferView,
+    AnimationTarget,
     Other,
 }
 
@@ -475,12 +489,22 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
     }
 
     fn visit_seq<S: de::SeqAccess<'de>>(mut self, mut items: S) -> Result<(), S::Error> {
+        use JsonPath::{Field, Root};
         let parent = self.path;
         for index in 0.. {
             if items
                 .next_element_seed(self.child(JsonPath::Index(&parent, index)))?
                 .is_none()
             {
+                if matches!(
+                    parent,
+                    Field(
+                        Field(Field(Root, "extensions"), "KHR_lights_punctual"),
+                        "lights"
+                    )
+                ) {
+                    self.inspection.pointer_hosts.lights = index;
+                }
                 break;
             }
         }
@@ -499,6 +523,19 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                 (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "bufferViews"), _)) => {
                     ExtensionHost::BufferView
                 }
+                (
+                    _,
+                    JsonPath::Field(
+                        JsonPath::Index(
+                            JsonPath::Field(
+                                JsonPath::Index(JsonPath::Field(JsonPath::Root, "animations"), _),
+                                "channels",
+                            ),
+                            _,
+                        ),
+                        "target",
+                    ),
+                ) => ExtensionHost::AnimationTarget,
                 _ => ExtensionHost::Other,
             };
             let mut seen_custom = HashSet::new();
@@ -511,6 +548,35 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                         entries.next_value::<de::IgnoredAny>()?;
                     } else {
                         entries.next_value_seed(self.child(entry_path))?;
+                        if matches!(extension, SupportedExtension::TextureTransform)
+                            && let Some(GltfExtensionSite::TextureInfo {
+                                material,
+                                group,
+                                field,
+                            }) = site
+                        {
+                            let entry = (material, group, field);
+                            let transforms = &mut self.inspection.pointer_hosts.texture_transforms;
+                            if !transforms.contains(&entry) {
+                                let record = (|| {
+                                    let charge = self.budget.reserve(
+                                        "glTF texture transform sites",
+                                        size_of_val(&entry) as u64,
+                                    )?;
+                                    try_reserve_set(transforms, 1, "glTF texture transform sites")?;
+                                    transforms.insert(entry);
+                                    charge.commit();
+                                    Ok(())
+                                })();
+                                if let Err(error) = record {
+                                    self.inspection.failure =
+                                        Some(InspectionFailure::Import(error));
+                                    return Err(de::Error::custom(
+                                        "could not store glTF texture transform site",
+                                    ));
+                                }
+                            }
+                        }
                         let present = &mut self.inspection.present_supported;
                         if self.strict && !present.contains(name.as_ref()) {
                             present.insert(name.into_owned());

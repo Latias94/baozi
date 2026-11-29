@@ -1,23 +1,37 @@
+mod pointer;
+
 use std::borrow::Cow;
 
 use baozi_core::{
     AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
-    AnimationValues, Quat, Scene,
+    AnimationValues, Quat, Scene, SceneSpace,
 };
 use serde_json::{Value, json};
 
 use super::{
     Builder, CHECK_ROWS, GltfExtensionTarget as Target, any_in_chunks, bounds,
+    geometry::MaterialUses,
     graph::{Graph, rotation_array},
     map_in_chunks,
 };
 use crate::{ExportContext, ExportError};
 
+pub(super) const POINTER_EXTENSION: &str = "KHR_animation_pointer";
+
+enum ChannelTarget<'a> {
+    Node(usize, &'static str),
+    Weights(&'a [usize]),
+    Pointers(Vec<pointer::Target>),
+}
+
 pub(super) fn write<'scene>(
     builder: &mut Builder<'scene, '_>,
     scene: &'scene Scene,
     graph: &Graph,
+    materials: MaterialUses,
+    source_space: SceneSpace,
 ) -> Result<(), ExportError> {
+    let mut pointer_projection = pointer::Projection::new(graph, materials, source_space);
     let mut animations = Vec::with_capacity(scene.animations.len());
     for clip in &scene.animations {
         builder.ctx.check_cancelled()?;
@@ -33,20 +47,38 @@ pub(super) fn write<'scene>(
         let mut last_time = 0.0f64;
         for channel in &clip.channels {
             builder.ctx.check_cancelled()?;
-            let (path, nodes) = match &channel.target {
+            let target = match &channel.target {
                 AnimationTarget::NodeTranslation(node) => {
-                    ("translation", Cow::Owned(vec![node.index()]))
+                    ChannelTarget::Node(node.index(), "translation")
                 }
-                AnimationTarget::NodeRotation(node) => ("rotation", Cow::Owned(vec![node.index()])),
-                AnimationTarget::NodeScale(node) => ("scale", Cow::Owned(vec![node.index()])),
-                AnimationTarget::MeshInstanceMorphWeights(instance) => (
-                    "weights",
-                    Cow::Borrowed(graph.instance_nodes[instance.index()].as_slice()),
-                ),
-                AnimationTarget::Pointer(_)
-                | AnimationTarget::NodeEulerRotation { .. }
+                AnimationTarget::NodeRotation(node) => {
+                    ChannelTarget::Node(node.index(), "rotation")
+                }
+                AnimationTarget::NodeScale(node) => ChannelTarget::Node(node.index(), "scale"),
+                AnimationTarget::MeshInstanceMorphWeights(instance) => {
+                    let nodes = &graph.instance_nodes[instance.index()];
+                    if nodes.is_empty() {
+                        builder.ctx.warn_loss(
+                            "gltf.animation_placement",
+                            "omitted an animation channel with no exported mesh placement",
+                        )?;
+                        continue;
+                    }
+                    ChannelTarget::Weights(nodes)
+                }
+                AnimationTarget::Pointer(path) => {
+                    let targets = pointer_projection.prepare(builder, scene, channel, path)?;
+                    if targets.is_empty() {
+                        continue;
+                    }
+                    ChannelTarget::Pointers(targets)
+                }
+                AnimationTarget::NodeEulerRotation { .. }
                 | AnimationTarget::SparseMorphWeight { .. } => {
-                    builder.ctx.warn_loss("gltf.animation_target", "glTF 2.0 cannot store pointer, Euler rotation, or independent sparse morph tracks")?;
+                    builder.ctx.warn_loss(
+                        "gltf.animation_target",
+                        "glTF 2.0 cannot store Euler rotation or independent sparse morph tracks",
+                    )?;
                     continue;
                 }
                 _ => {
@@ -57,21 +89,21 @@ pub(super) fn write<'scene>(
                     continue;
                 }
             };
-            if nodes.is_empty() {
-                builder.ctx.warn_loss(
-                    "gltf.animation_placement",
-                    "omitted an animation channel with no exported mesh placement",
-                )?;
-                continue;
-            }
             if let Some(sampler) = write_sampler(builder, channel)? {
                 let index = samplers.len();
                 samplers.push(sampler);
-                channels.extend(
-                    nodes.iter().map(
-                        |node| json!({"sampler": index, "target": {"node": node, "path": path}}),
-                    ),
-                );
+                match target {
+                    ChannelTarget::Node(node, path) => channels.push(json!({"sampler": index, "target": {"node": node, "path": path}})),
+                    ChannelTarget::Weights(nodes) => channels.extend(nodes.iter().map(|node| {
+                        json!({"sampler": index, "target": {"node": node, "path": "weights"}})
+                    })),
+                    ChannelTarget::Pointers(targets) => {
+                        for target in targets {
+                            builder.ctx.check_cancelled()?;
+                            channels.push(json!({"sampler": index, "target": target.emit(builder)}));
+                        }
+                    }
+                }
                 last_time =
                     last_time.max(*channel.timestamps.last().expect("valid animation channel"));
             }
@@ -165,9 +197,21 @@ fn write_sampler(
     );
     let only_samples = source_cubic && interpolation != "CUBICSPLINE";
     let output = match &channel.values {
+        AnimationValues::Scalar(rows) => {
+            let values = samples(builder.ctx, rows, only_samples)?;
+            builder.rows(&values, 1, "SCALAR", 5126, None, f32::to_le_bytes)?
+        }
+        AnimationValues::Vec2(rows) => {
+            let values = samples(builder.ctx, rows, only_samples)?;
+            builder.vector_rows(&values, "VEC2", None)?
+        }
         AnimationValues::Vec3(rows) => {
             let values = samples(builder.ctx, rows, only_samples)?;
             builder.vector_rows(&values, "VEC3", None)?
+        }
+        AnimationValues::Vec4(rows) => {
+            let values = samples(builder.ctx, rows, only_samples)?;
+            builder.vector_rows(&values, "VEC4", None)?
         }
         AnimationValues::Quat(rows) => {
             let mut values = samples(builder.ctx, rows, only_samples)?;

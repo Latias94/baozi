@@ -1,6 +1,6 @@
 use baozi_core::{
-    AlphaMode, AnimationTarget, ImageId, Material, MaterialId, MetadataMap, MetadataValue, NodeId,
-    Scene, TextureRole, ValidationError,
+    AlphaMode, AnimationTarget, GltfAnimationPointer, ImageId, Material, MaterialId, MetadataMap,
+    MetadataValue, NodeId, Scene, TextureRole, ValidationError,
 };
 
 use super::{topology::checkpoint, vertex_map::filled};
@@ -17,13 +17,40 @@ pub fn is_pinned(metadata: &MetadataMap) -> bool {
     )
 }
 
-/// Detects opaque animation pointers that can prevent safe arena compaction or reordering.
+/// Detects animation pointers that can prevent safe arena compaction or reordering.
 pub fn has_pointer_animation(scene: &Scene) -> bool {
+    animation_pointers(scene).next().is_some()
+}
+
+pub(super) fn animation_pointers(scene: &Scene) -> impl Iterator<Item = &str> {
     scene
         .animations
         .iter()
         .flat_map(|clip| &clip.channels)
-        .any(|channel| matches!(channel.target, AnimationTarget::Pointer(_)))
+        .filter_map(|channel| match &channel.target {
+            AnimationTarget::Pointer(pointer) => Some(pointer.as_str()),
+            _ => None,
+        })
+}
+
+pub(super) fn has_opaque_pointer_animation(
+    scene: &Scene,
+    ctx: &PassContext<'_>,
+) -> Result<bool, PostProcessError> {
+    for (index, channel) in scene
+        .animations
+        .iter()
+        .flat_map(|clip| &clip.channels)
+        .enumerate()
+    {
+        checkpoint(Some(ctx), index)?;
+        if let AnimationTarget::Pointer(pointer) = &channel.target
+            && GltfAnimationPointer::parse(pointer).is_none()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Returns whether a blended or transmissive material may require preserving draw order.

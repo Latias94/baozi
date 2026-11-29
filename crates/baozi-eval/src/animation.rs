@@ -1,8 +1,10 @@
+pub(crate) mod pointers;
+
 use std::array::from_fn;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationTarget, AnimationValues, AuthoredTransform, NodeId, Quat, Vec3,
+    AnimationTarget, AnimationValues, AuthoredTransform, GltfAnimationPointer, NodeId, Quat, Vec3,
 };
 
 use crate::EvalError;
@@ -29,10 +31,14 @@ fn sample_channel(
     locals: &mut [AuthoredTransform],
     weights: &mut [Vec<f32>],
 ) -> Result<(), EvalError> {
-    if matches!(channel.target, AnimationTarget::Pointer(_)) {
-        return Err(EvalError::Unsupported(
-            "animation pointer targets have no generic pose binding",
-        ));
+    if let AnimationTarget::Pointer(text) = &channel.target {
+        return if GltfAnimationPointer::parse(text).is_some() {
+            Ok(())
+        } else {
+            Err(EvalError::Unsupported(
+                "opaque animation pointer targets have no generic pose binding",
+            ))
+        };
     }
     let stride = match channel.interpolation {
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier => 3,

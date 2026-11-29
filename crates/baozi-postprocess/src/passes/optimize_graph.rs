@@ -3,7 +3,7 @@ use baozi_core::{
 };
 
 use super::scene_references::{
-    VrmProjectionRemap, animated_node_subtrees, has_pointer_animation, is_pinned,
+    VrmProjectionRemap, animated_node_subtrees, has_opaque_pointer_animation, is_pinned,
     remap_vrm_projection, transform_target, vrm_ids,
 };
 use super::vertex_map::{filled, reserved};
@@ -25,7 +25,7 @@ impl PostProcessPass for OptimizeGraph {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        if has_pointer_animation(scene) {
+        if has_opaque_pointer_animation(scene, ctx)? {
             ctx.check_cancelled()?;
             ctx.warn(
                 self.name(),

@@ -1,7 +1,9 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use baozi_core::{ImageId, MaterialId, MeshId, NodeId, Scene};
+use baozi_core::{
+    GltfAnimationPointer, GltfPointerHost, ImageId, MaterialId, MeshId, NodeId, Scene,
+};
 
 use crate::{CancellationToken, PostProcessError, PostProcessErrorKind};
 
@@ -74,6 +76,20 @@ impl ArenaRemap {
     /// Looks up an original image ID.
     pub fn image(&self, original: ImageId) -> Option<Option<ImageId>> {
         self.images.get(original)
+    }
+
+    /// Looks up a supported glTF pointer through the captured arena compactions.
+    /// Cameras and lights have no compaction here, so their IDs always return `None`.
+    pub fn animation_pointer(
+        &self,
+        original: GltfAnimationPointer,
+    ) -> Option<Option<GltfAnimationPointer>> {
+        match original.host() {
+            GltfPointerHost::Material(id) => self
+                .material(id)
+                .map(|id| id.and_then(|id| original.with_host(GltfPointerHost::Material(id)))),
+            _ => None,
+        }
     }
 
     fn new(scene: &Scene) -> Self {

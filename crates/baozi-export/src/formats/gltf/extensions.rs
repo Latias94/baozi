@@ -16,6 +16,7 @@ const BUILTIN_EXTENSIONS: &[&str] = &[
     "EXT_mesh_gpu_instancing",
     "EXT_meshopt_compression",
     "EXT_texture_webp",
+    super::animation::POINTER_EXTENSION,
     "KHR_draco_mesh_compression",
     LIGHTS,
     "KHR_materials_anisotropy",

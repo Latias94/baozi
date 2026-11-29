@@ -121,6 +121,7 @@ impl FormatImporter for GltfImporter {
         })?;
         let mut doc: Document =
             serde_json::from_slice(json).map_err(|error| json_error(ctx, error))?;
+        doc.pointer_hosts = std::mem::take(&mut inspection.pointer_hosts);
         doc.registered_extensions = extensions;
         ctx.check_cancelled()?;
         check_version(&doc.asset.version, doc.asset.min_version.as_deref())?;
@@ -159,15 +160,17 @@ impl FormatImporter for GltfImporter {
         let project_animations = events
             .iter()
             .any(|event| matches!(event.site, Animation(_)));
-        let graph = scene::read_scene(
+        let mut graph = scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
+        let mut appearance = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
+        scene::read_animations(
             &doc,
             &resources,
-            selection,
+            &mut graph,
+            &appearance,
             &mut scene,
             ctx,
             project_animations,
         )?;
-        let mut appearance = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
         #[cfg(feature = "vrm")]
         let thumbnail = vrm::read_metadata(
             &doc,
