@@ -6,6 +6,7 @@ Their Crate and package equivalents were generated with Apple USD Tools 0.25.11.
 `inherited_material.usda` encodes inherited, local, and stronger ancestor bindings, including
 a relationship with delete and prepend operations. OpenUSD 25.11 `ComputeBoundMaterial`
 returned the same material for each mesh in both encodings.
+`skinned_morph.usda` supplies the combined skinning and blend shape oracle.
 
 ```sh
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat moving_mesh.usda -o moving_mesh.usdc
