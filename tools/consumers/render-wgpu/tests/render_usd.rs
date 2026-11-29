@@ -47,9 +47,7 @@ fn pixar_crate_skin_and_inherited_materials_match_glb_frames() {
     let pixar = Importer::default()
         .read_bytes(
             "pixar-lbs-0.8.usdc",
-            include_bytes!(
-                "../../../../crates/baozi-format-usd/src/usdc/fixtures/pixar-lbs-0.8.usdc"
-            ),
+            include_bytes!("../../assets/fixtures/openusd/pixar-lbs-0.8.usdc"),
         )
         .unwrap();
     assert_eq!(pixar.diagnostics.len(), 4);

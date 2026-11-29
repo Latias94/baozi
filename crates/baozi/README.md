@@ -27,6 +27,12 @@ Enable `parallel` and supply a Rayon pool through `baozi::postprocess::PassConte
 to run independent post-processing work in parallel. The calling thread still delivers progress.
 
 Enable `eval` for animation sampling, skinning, morphs and GPU buffer packing through
-`baozi::eval`. A single `ScenePose` can be reused across animation frames.
+`baozi::eval`. A single `ScenePose` can be reused across animation frames. `eval-derive` adds
+the `VertexLayout` derive. `image-codec` adds in-memory image transcoding through the pipeline.
+
+`archive` exposes the bounded ZIP asset backend. `mint`, `glam`, and `bytemuck` add math
+interop, `serde` enables scene serialization, and `tracing` adds spans for import and the
+enabled post-processing pipeline. `all-formats` enables all nine `format-*` features listed
+by the default importer, including the VRM extension to glTF.
 
 Licensed under MIT or Apache-2.0.

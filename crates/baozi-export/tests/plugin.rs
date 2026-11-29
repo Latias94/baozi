@@ -129,6 +129,12 @@ fn per_call_options_cap_unique_diagnostics_without_altering_defaults() {
         .export_to_memory_with("output.data", &scene, &options)
         .unwrap();
     assert_eq!(assets.primary, b"per call");
+    let inferred = options.clone().without_format_id();
+    let (assets, inferred_report) = exporter
+        .export_to_memory_with("output.bin", &scene, &inferred)
+        .unwrap();
+    assert_eq!(assets.primary, b"per call");
+    assert_eq!(inferred_report.diagnostics, report.diagnostics);
     assert_eq!(
         report.diagnostics,
         [

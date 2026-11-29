@@ -1,9 +1,10 @@
 # Reference corpora
 
 The OpenUSD `lbs-positions.txt` rows come from Pixar OpenUSD 25.11. Default tests compare
-each imported skeletal point to this oracle. The pinned Crate input and its license and notice
-live with the USD reader; the separate renderer conformance test checks its GLB readback.
-[Generation and time mapping](../../../../../docs/testing/usd-oracle.md) · [OpenUSD notice](../../../../../crates/baozi-format-usd/src/usdc/fixtures/OpenUSD-NOTICE.txt)
+each imported skeletal point to this oracle. The pinned Crate input, license, and notice live
+in the private consumer fixture corpus. A separate renderer test checks the same input through
+GLB readback.
+[Generation and time mapping](../../../../../docs/testing/usd-oracle.md) · [OpenUSD fixture and license](../README.md#pixar-openusd-oracle)
 
 The Assimp fixtures in `assimp/` retain their upstream bytes and accompanying license.
 They come from the `test/models/` directory at commit

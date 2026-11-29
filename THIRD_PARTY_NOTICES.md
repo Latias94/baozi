@@ -3,6 +3,10 @@
 Baozi-owned clean-room code is licensed as `MIT OR Apache-2.0`. The complete terms are in
 `LICENSE-MIT` and `LICENSE-APACHE`.
 
+Each prebuilt CLI archive includes `THIRD_PARTY_LICENSES.txt` with full license and notice
+texts for the locked normal dependencies of its target. It does not include development-only
+tools or optional dependencies that are not part of the CLI build.
+
 Add notices here when Baozi includes:
 
 - translated or copied source from another project
@@ -21,10 +25,12 @@ Source License 1.0 and its copyright notice for the applicable assets.
 
 ## Pixar OpenUSD
 
-The Crate decoder tests include `pixar-lbs-0.8.usdc`, a binary encoding of Pixar's
-`testUsdSkelBakeSkinning/lbs.usda` at commit `363a7c8da8d1937072a5f0989e91faf72eb1fa76`.
-It retains its upstream Tomorrow Open Source Technology License 1.0 and notice.
-[License](crates/baozi-format-usd/src/usdc/fixtures/OpenUSD-LICENSE.txt) · [Notice](crates/baozi-format-usd/src/usdc/fixtures/OpenUSD-NOTICE.txt)
+The development-only OpenUSD oracle uses `pixar-lbs-0.8.usdc`, a binary encoding of Pixar's
+[`testUsdSkelBakeSkinning/lbs.usda`](https://github.com/PixarAnimationStudios/OpenUSD/blob/363a7c8da8d1937072a5f0989e91faf72eb1fa76/pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda)
+at commit `363a7c8da8d1937072a5f0989e91faf72eb1fa76`. The fixture is not part of the published
+`baozi-format-usd` crate. It retains its upstream Tomorrow Open Source Technology License 1.0
+and notice.
+[Fixtures](tools/consumers/assets/fixtures/openusd/) · [License](tools/consumers/assets/fixtures/openusd/OpenUSD-LICENSE.txt) · [Notice](tools/consumers/assets/fixtures/openusd/OpenUSD-NOTICE.txt)
 
 ## ufbx
 
@@ -64,6 +70,24 @@ for MikkTSpace tangent generation. The Rust crate is distributed under
 `Zlib AND (MIT OR Apache-2.0)`. Its packaged source retains the zlib notice for the
 original MikkTSpace implementation by Morten S. Mikkelsen.
 
+## earcut and glam
+
+Baozi uses `earcut` for polygon triangulation and `glam` for math. Both declare
+`MIT OR Apache-2.0`. The `earcut` package also retains the ISC license for Mapbox's
+original Earcut code in `LICENSE-ISC`. The `glam` package records additional
+third-party attributions in `ATTRIBUTION.md`.
+
+## Objective-C runtime crates
+
+The macOS CLI's normal dependencies include `block2` 0.6.2, `dispatch2` 0.3.1, `objc2` 0.6.5,
+and `objc2-encode` 4.1.0. `dispatch2` declares `Zlib OR Apache-2.0 OR MIT` and the others
+declare `MIT`. These locked Cargo packages omit their license texts. The checkout retains
+one copy of the [licensing notice](scripts/licenses/objc2/LICENSE.md), identical at all four
+published source revisions, and the [full MIT text](scripts/licenses/objc2/LICENSE.txt) from
+the project's [license history](https://github.com/madsmtm/objc2/blob/757cd841d0293341dbefd9b99d7548dec244ffde/LICENSE.txt).
+The [bundler](scripts/bundle_cli_licenses.py) verifies both copies against pinned SHA-256
+digests and preserves the upstream source URLs in the CLI bundle without fetching either text.
+
 ## Rayon
 
 The optional `parallel` feature uses Rayon for post-processing work on a host-supplied pool.
@@ -74,8 +98,11 @@ Rayon and rayon-core ship under `MIT OR Apache-2.0` and include both license tex
 
 `baozi-image-codec` uses the Rust `image` and `image-webp` crates for selected image formats,
 `png` for PNG decoding and encoding, and `rusty_dds` for DDS decoding. `image`, `image-webp`
-and `png` are licensed `MIT OR Apache-2.0`. `rusty_dds` is licensed `MIT`. Their published source
-packages carry the applicable notices. The default facade does not enable `image-codec`.
+and `png` are licensed `MIT OR Apache-2.0`. The `image` dependency also brings in `moxcms`
+and `pxfm` (`BSD-3-Clause OR Apache-2.0`) and the JPEG decoder `zune-jpeg` with `zune-core`
+(both `MIT OR Apache-2.0 OR Zlib`). The `rusty_dds` package is licensed `MIT` and includes
+`THIRD-PARTY-NOTICES.md` for incorporated material. The default facade and prebuilt CLI
+do not enable `image-codec`.
 [Supported image profiles](crates/baozi-image-codec/README.md)
 
 ## Khronos glTF Sample Assets

@@ -372,8 +372,9 @@ fn probing_uses_the_seekable_length_and_ranks_or_rejects_ties() {
     assert_eq!(scenes[0].name.as_deref(), Some("second"));
     assert_eq!(importer.format_id(), Some("first"));
     assert_eq!(bytes_read.load(Ordering::Relaxed), read_before_forcing + 2);
+    let inferred = importer.options().clone().without_format_id();
     let error = importer
-        .list_scenes_asset_with(&io, &path, &ImportOptions::new())
+        .list_scenes_asset_with(&io, &path, &inferred)
         .unwrap_err();
     assert!(matches!(error.kind(), ImportErrorKind::AmbiguousFormat(_)));
 

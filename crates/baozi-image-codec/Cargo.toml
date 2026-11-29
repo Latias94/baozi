@@ -12,6 +12,9 @@ readme = "README.md"
 keywords = ["image", "texture", "png", "dds", "gltf"]
 categories = ["multimedia::images", "rendering::data-formats"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 baozi-core.workspace = true
 baozi-postprocess.workspace = true

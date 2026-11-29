@@ -2,6 +2,25 @@
 
 The reference is Pixar OpenUSD `v25.11` at commit `363a7c8da8d1937072a5f0989e91faf72eb1fa76`. Its `testUsdSkelBakeSkinning/lbs.usda` fixture supplies a three-joint rig, inherited skeleton bindings, a relative animation target, vertex influences, and a nonidentity geometry bind transform. The original fixture has SHA-256 `6cd9b7044478d907a41271ff1272a8b7707b065cb94a68492a77ce90a13830dc`. [Pinned Pixar fixture](https://github.com/PixarAnimationStudios/OpenUSD/blob/363a7c8da8d1937072a5f0989e91faf72eb1fa76/pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda)
 
+## Checked-in regression
+
+The private workspace consumers use the unfiltered Crate 0.8 encoding
+`tools/consumers/assets/fixtures/openusd/pixar-lbs-0.8.usdc`. Its SHA-256 is
+`7e0460aa86dbfeee395cceb3fcc6644c4bcb5c854e545601a639e5331929f4bc`. The fixture
+retains Pixar's license and notice and is not shipped in `baozi-format-usd`.
+[Fixture inventory and license](../../tools/consumers/assets/fixtures/README.md#pixar-openusd-oracle)
+
+The workspace tests check Strict rejection of the unfiltered layer, the four Lenient
+diagnostics, and the retained rig, joint channels, topology, and normal domains. They
+compare 384 positions and animated bounds at `rest`, `1`, `7.5`, `14`, `19.25`, and `30`.
+The point rows come from the filtered reference below, which retains the same three
+meshes and rig. OpenUSD and Python are not required to run the tests.
+[CPU oracle tests](../../tools/consumers/assets/tests/usd_oracle.rs) · [Renderer regression](../../tools/consumers/render-wgpu/tests/render_usd.rs)
+
+```sh
+cargo nextest run --locked -p baozi-asset-consumer --test usd_oracle
+```
+
 ## Generate the inputs and reference points
 
 Use the Python bindings from `usd-core==25.11` and `usdzip` from OpenUSD 25.11. Install the
@@ -81,4 +100,4 @@ From the output directory, run `usdzip lbs.usdz lbs.usda`. `points.txt` contains
 2. Use `SceneEvaluator::evaluate_rest` for `rest` and `SceneEvaluator::evaluate_clip` at `(time_code - 1) / 24` seconds for the numeric rows. Read each instance's `ScenePose::skin_palette` and apply each vertex's `InfluenceRows` to its mesh-local position. Use world-space matrices from the palette.
 3. For each Mesh and sample, compare the multisets of points because importer vertex order can differ from authored point order. Match each Baozi point to the nearest unused Pixar point using maximum absolute component distance. Run `compute_animated_bounds` on the original scene for each pose as a separate check.
 
-On Rust 1.88, the three encodings each matched 384 reference positions across six poses. The largest absolute component difference was **`1.21e-7`** in stage length units for each encoding. The two fractional samples exercised interpolation at time codes 7.5 and 19.25. Animated bounds evaluation succeeded for every pose. The repository's smaller skeletal regression exercises all three encodings in `all_encodings_preserve_skeletal_motion_and_geometry_bind`. [USD integration tests](../../crates/baozi-format-usd/tests/usd.rs)
+On Rust 1.88, the three encodings each matched 384 reference positions across six poses. The largest absolute component difference was **`1.21e-7`** in stage length units for each encoding. The two fractional samples exercised interpolation at time codes 7.5 and 19.25. Animated bounds evaluation succeeded for every pose. The publishable USD crate instead uses Baozi-authored fixtures to test typed skinning data and deformation across encodings. [USD integration tests](../../crates/baozi-format-usd/tests/usd.rs) · [Skin projection tests](../../crates/baozi-format-usd/tests/skel.rs)

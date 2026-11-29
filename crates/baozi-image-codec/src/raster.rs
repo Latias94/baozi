@@ -53,9 +53,10 @@ impl Format {
             return Some(Self::WebP);
         }
         let media = media_type.unwrap_or_default().split(';').next()?.trim();
-        if bytes.len() >= 14
-            && bytes.starts_with(b"BM")
-            && (media_type.is_none()
+        let bmp_magic = bytes.len() >= 14 && bytes.starts_with(b"BM");
+        if bmp_magic
+            && (media.is_empty()
+                || media.eq_ignore_ascii_case("application/octet-stream")
                 || BMP_MEDIA_TYPES
                     .iter()
                     .any(|kind| media.eq_ignore_ascii_case(kind)))
@@ -74,7 +75,7 @@ impl Format {
         }
         // TGA 1.0 has no magic number. Only explicit hints may select it without a footer.
         let extension = uri
-            .filter(|uri| !uri.starts_with("data:"))
+            .filter(|uri| !bmp_magic && !uri.starts_with("data:"))
             .and_then(|uri| uri.split(['?', '#']).next())
             .and_then(|path| path.rsplit_once('.').map(|(_, extension)| extension));
         let hint = |types: &[&str], extensions: &[&str]| {
@@ -356,19 +357,49 @@ fn jpeg_header(
                     u16::from_be_bytes([w0, w1]).into(),
                     u16::from_be_bytes([h0, h1]).into(),
                 )?;
+                let components = data[6..].as_chunks::<3>().0;
+                if !components
+                    .iter()
+                    .enumerate()
+                    .all(|(index, &[id, sampling, quantization])| {
+                        matches!(sampling >> 4, 1 | 2 | 4)
+                            && matches!(sampling & 0x0f, 1 | 2 | 4)
+                            && quantization < 4
+                            && components[..index].iter().all(|other| other[0] != id)
+                    })
+                {
+                    return Err(malformed());
+                }
                 frame = Some(components);
             }
             0xda => {
                 let components = frame.ok_or_else(malformed)?;
-                let count = *data.first().ok_or_else(malformed)?;
+                let (&count, scan) = data.split_first().ok_or_else(malformed)?;
+                let count = usize::from(count);
                 if count == 0
-                    || count > components
-                    || length != 6 + 2 * usize::from(count)
+                    || count > components.len()
+                    || length != 6 + 2 * count
                     || !matches!(segments, [0x00..=0xfe, ..] | [0xff, 0x00, ..])
                 {
                     return Err(malformed());
                 }
-                return Ok(components);
+                let (selectors, &[start, end, approximation]) =
+                    scan.split_last_chunk().ok_or_else(malformed)?;
+                let selectors = selectors.as_chunks::<2>().0;
+                if start > end
+                    || end > 63
+                    || approximation >> 4 > 13
+                    || approximation & 0x0f > 13
+                    || !selectors.iter().enumerate().all(|(index, &[id, tables])| {
+                        tables >> 4 < 4
+                            && tables & 0x0f < 4
+                            && components.iter().any(|component| component[0] == id)
+                            && selectors[..index].iter().all(|other| other[0] != id)
+                    })
+                {
+                    return Err(malformed());
+                }
+                return Ok(components.len() as u8);
             }
             // Tables, restart interval, application data, and comments.
             0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}

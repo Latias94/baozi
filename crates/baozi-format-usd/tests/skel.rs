@@ -1,57 +1,7 @@
-use baozi_core::{
-    AnimationClipId, AttributeDomain, Mat4, MeshInstanceId, Primitive, Scene, TopologyKind,
-};
+use baozi_core::{AnimationClipId, AnimationTarget, MeshInstanceId, Primitive, Scene};
 use baozi_eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi_format_usd::UsdImporter;
 use baozi_import::{ImportError, ImportErrorKind, ImportMode, ImportReport, Importer, Severity};
-
-const PIXAR_LBS: &[u8] = include_bytes!("../src/usdc/fixtures/pixar-lbs-0.8.usdc");
-const POINT_SAMPLE: f64 = 19.25;
-
-// OpenUSD 25.11 world-space points at time code 19.25, with duplicate counts.
-// Regenerate via docs/testing/usd-oracle.md using PIXAR_LBS as the input stage.
-const MESH_POINTS: &[([f64; 3], usize)] = &[
-    ([-0.5, -1.0, 0.5], 3),
-    ([0.5, -1.0, 0.5], 3),
-    ([0.3566226, -0.0834250, 0.5766066], 4),
-    ([-0.5701296, -0.1323575, 0.3207001], 4),
-    ([-0.0854003, 0.7299075, 0.9797662], 3),
-    ([-0.9389048, 0.6320425, 0.4679531], 3),
-    ([0.3416138, 1.1614726, 0.1851527], 3),
-    ([-0.5118906, 1.0636076, -0.3266604], 3),
-    ([0.5701296, 0.1323575, -0.3207001], 4),
-    ([-0.3566226, 0.0834250, -0.5766066], 4),
-    ([0.5, -1.0, -0.5], 3),
-    ([-0.5, -1.0, -0.5], 3),
-];
-const CORNER_NORMAL_POINTS: &[([f64; 3], usize)] = &[
-    ([1.05, -1.0, 0.55], 1),
-    ([1.1500001, -1.0, 0.55], 1),
-    ([1.1500001, -1.0, 0.45], 1),
-    ([1.05, -1.0, 0.45], 1),
-    ([0.9483362, -0.0624080, 0.7878113], 1),
-    ([0.8556609, -0.0673013, 0.7622206], 1),
-    ([0.9696870, -0.0408298, 0.6980805], 1),
-    ([0.8770116, -0.0457230, 0.6724899], 1),
-    ([0.4480269, 0.7719415, 1.3521755], 1),
-    ([0.3626764, 0.7621550, 1.3009940], 1),
-    ([0.4907283, 0.8150980, 1.2727141], 1),
-    ([0.4053778, 0.8053115, 1.2215327], 1),
-];
-const VERTEX_NORMAL_POINTS: &[([f64; 3], usize)] = &[
-    ([0.45, -1.0, 0.55], 1),
-    ([0.55, -1.0, 0.55], 1),
-    ([0.55, -1.0, 0.45], 1),
-    ([0.45, -1.0, 0.45], 1),
-    ([0.3922848, -0.0917675, 0.6342673], 1),
-    ([0.2996096, -0.0966608, 0.6086767], 1),
-    ([0.4136356, -0.0701893, 0.5445366], 1),
-    ([0.3209603, -0.0750825, 0.5189459], 1),
-    ([-0.0640758, 0.7132225, 1.0450876], 1),
-    ([-0.1494263, 0.7034360, 0.9939063], 1),
-    ([-0.0213744, 0.7563790, 0.9656262], 1),
-    ([-0.1067248, 0.7465925, 0.9144449], 1),
-];
 
 fn read(name: &str, source: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
     Importer::default()
@@ -67,184 +17,78 @@ fn assert_invalid(error: &ImportError, reason: &str) {
     );
 }
 
-fn near(actual: [f64; 3], expected: [f64; 3]) -> bool {
-    actual
-        .into_iter()
-        .zip(expected)
-        .all(|(a, b)| (a - b).abs() < 1e-6)
-}
-
-fn assert_skinned_points(
-    name: &str,
-    primitive: &Primitive,
-    palette: &[Mat4],
-    expected: &[([f64; 3], usize)],
-) {
-    // Apply the unit-sum CSR rows to the world-space palette, retaining every normal domain.
-    let influences = primitive.influences.as_ref().unwrap();
-    let mut counts = vec![0; expected.len()];
-    for vertex in 0..primitive.positions.len() {
-        let local = primitive.positions.get_f64(vertex);
-        let (joints, weights) = influences.row(vertex).unwrap();
-        let mut world = [0.0; 3];
-        for (&joint, &weight) in joints.iter().zip(weights) {
-            let point = palette[joint as usize].transform_point3_f64(local);
-            for (sum, coordinate) in world.iter_mut().zip(point) {
-                *sum += f64::from(weight) * coordinate;
-            }
-        }
-        let row = expected
-            .iter()
-            .position(|&(point, _)| near(world, point))
-            .unwrap_or_else(|| panic!("{name} vertex {vertex}: unexpected {world:?}"));
-        counts[row] += 1;
-    }
-    for ((point, expected_count), actual_count) in expected.iter().zip(counts) {
-        assert_eq!(actual_count, *expected_count, "{name}: count for {point:?}");
-    }
-}
-
 #[test]
-fn pinned_pixar_lbs_projects_a_shared_rig_and_matches_world_space_skinning() {
-    let name = "pixar-lbs-0.8.usdc";
-    assert_invalid(
-        &read(name, PIXAR_LBS, ImportMode::Strict).unwrap_err(),
-        "unsupported BasisCurves",
-    );
-    let report = read(name, PIXAR_LBS, ImportMode::Lenient).unwrap();
-    let unsupported = [
-        "/Root/Curves",
-        "/Root/Sphere",
-        "/Root/Cube",
-        "/Root/Cylinder",
-    ];
-    assert_eq!(
-        report.diagnostics.len(),
-        unsupported.len(),
-        "{:?}",
-        report.diagnostics
-    );
-    for path in unsupported {
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .any(|entry| entry.code == "usd.prim_type" && entry.message.ends_with(path)),
-            "missing diagnostic for {path}"
-        );
-    }
-    let scene = report.scene;
-    scene.validate().unwrap();
-    let [root] = scene.roots[..] else {
-        panic!("expected one stage root");
-    };
-    assert_eq!(scene[root].name.as_deref(), Some("Root"));
-    assert_eq!((scene.meshes.len(), scene.mesh_instances.len()), (3, 3));
-    assert_eq!(scene.skins.len(), 1);
-    let (skin_id, skin) = scene.skins_iter().next().unwrap();
-    let skeleton = skin.skeleton.unwrap();
-    assert_eq!(scene[skeleton].name.as_deref(), Some("Skeleton"));
-    assert_eq!(scene[skeleton].parent, Some(root));
-    let [first, second, third] = skin.joints[..] else {
-        panic!("expected three joints");
-    };
-    for (node, parent, name) in [
-        (first, skeleton, "joint1"),
-        (second, first, "joint2"),
-        (third, second, "joint3"),
-    ] {
-        assert_eq!(scene[node].parent, Some(parent));
-        assert_eq!(scene[node].name.as_deref(), Some(name));
-    }
-    let [clip] = scene.animations.as_slice() else {
-        panic!("expected one skeletal clip");
-    };
-    assert_eq!(clip.duration, 29.0 / 24.0);
-    assert_eq!(clip.channels.len(), 9);
-
+fn authored_skin_projects_inherited_binding_and_deforms_in_text_and_crate() {
     let evaluator = SceneEvaluator::new();
-    let mut pose = ScenePose::from_rest(&scene).unwrap();
-    for (sample, min, max) in [
-        (None, [0.0, -0.5, -0.5], [2.0, 0.55, 1.1500001]),
-        (Some(1.0), [-0.5, -1.0, -0.5], [1.1500001, 1.0, 0.55]),
+    for (name, bytes) in [
         (
-            Some(7.5),
-            [-0.5, -1.0, -0.5],
-            [1.1500001, 1.0996174, 0.8064645],
+            "animated_skin.usda",
+            &include_bytes!("fixtures/animated_skin.usda")[..],
         ),
         (
-            Some(14.0),
-            [-0.6710491, -1.0, -0.5236256],
-            [1.1500001, 1.1371084, 1.043793],
-        ),
-        (
-            Some(POINT_SAMPLE),
-            [-0.9389048, -1.0, -0.5766066],
-            [1.1500001, 1.1614726, 1.3521755],
-        ),
-        (
-            Some(30.0),
-            [-0.9744246, -1.0, -0.5842552],
-            [1.1500001, 1.1222173, 1.4636234],
+            "animated_skin.usdc",
+            &include_bytes!("fixtures/animated_skin.usdc")[..],
         ),
     ] {
-        if let Some(time_code) = sample {
-            evaluator
-                .evaluate_clip(
-                    &scene,
-                    AnimationClipId(0),
-                    (time_code - 1.0) / 24.0,
-                    &mut pose,
-                )
-                .unwrap();
-        }
-        let bounds = evaluator
-            .compute_animated_bounds(&scene, &pose)
-            .unwrap()
-            .unwrap();
-        assert!(
-            near(bounds.min.to_array().map(f64::from), min)
-                && near(bounds.max.to_array().map(f64::from), max),
-            "{sample:?}: expected bounds {min:?} to {max:?}, got {bounds:?}"
-        );
-    }
-
-    evaluator
-        .evaluate_clip(
-            &scene,
-            AnimationClipId(0),
-            (POINT_SAMPLE - 1.0) / 24.0,
-            &mut pose,
-        )
-        .unwrap();
-    let palette = pose.skin_palette(skin_id).unwrap();
-    for (name, domain, expected) in [
-        ("Mesh", AttributeDomain::Face, MESH_POINTS),
-        (
-            "MeshWithFaceVaryingNormals",
-            AttributeDomain::Corner,
-            CORNER_NORMAL_POINTS,
-        ),
-        (
-            "MeshWithNormals",
-            AttributeDomain::Vertex,
-            VERTEX_NORMAL_POINTS,
-        ),
-    ] {
-        let instance = scene
-            .mesh_instances
-            .iter()
-            .find(|instance| scene[instance.node].name.as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("missing mesh instance {name}"));
-        assert_eq!(instance.skin, Some(skin_id));
-        assert_eq!(scene[instance.node].parent, Some(root));
-        let [primitive] = scene[instance.mesh].primitives.as_slice() else {
-            panic!("{name}: expected one primitive");
+        let report = read(name, bytes, ImportMode::Strict).unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let scene = report.scene;
+        scene.validate().unwrap();
+        let [root] = scene.roots[..] else {
+            panic!("{name}: expected one rig root");
         };
-        assert_eq!(primitive.topology, TopologyKind::Polygons);
-        assert_eq!(primitive.polygon_face_sizes.as_deref(), Some(&[4; 10][..]));
-        assert_eq!(primitive.normals.as_ref().unwrap().domain, domain);
-        assert_skinned_points(name, primitive, palette, expected);
+        let [instance] = scene.mesh_instances.as_slice() else {
+            panic!("{name}: expected one mesh instance");
+        };
+        assert_eq!(scene[root].name.as_deref(), Some("Rig"));
+        assert_eq!(scene.skins.len(), 1);
+        let skin = &scene[instance.skin.expect("inherited skin binding")];
+        let skeleton = skin.skeleton.unwrap();
+        let [parent, child] = skin.joints[..] else {
+            panic!("{name}: expected two joints");
+        };
+        for (node, parent, label) in [
+            (instance.node, root, "Panel"),
+            (skeleton, root, "Skeleton"),
+            (parent, skeleton, "Root"),
+            (child, parent, "Child"),
+        ] {
+            assert_eq!(scene[node].parent, Some(parent));
+            assert_eq!(scene[node].name.as_deref(), Some(label));
+        }
+        let [clip] = scene.animations.as_slice() else {
+            panic!("{name}: expected one skeletal clip");
+        };
+        assert_eq!(clip.duration, 1.0);
+        assert_eq!(clip.channels.len(), 3);
+        let translation = clip
+            .channels
+            .iter()
+            .find(|channel| channel.target == AnimationTarget::NodeTranslation(child))
+            .unwrap();
+        assert_eq!(translation.timestamps, [0.0, 1.0]);
+
+        let mut pose = ScenePose::from_rest(&scene).unwrap();
+        let mut panel = EvaluatedPrimitive::default();
+        for (time, height) in [(None, 0.0), (Some(0.25), 0.1875), (Some(0.75), 0.5625)] {
+            if let Some(time) = time {
+                evaluator
+                    .evaluate_clip(&scene, AnimationClipId(0), time, &mut pose)
+                    .unwrap();
+            }
+            evaluator
+                .deform_positions_at(&scene, &pose, MeshInstanceId(0), 0, 0, &mut panel)
+                .unwrap();
+            assert_eq!(
+                panel.positions,
+                [
+                    [2.0, height, 0.0],
+                    [3.0, height, 0.0],
+                    [2.0, 1.0 + height, 0.0]
+                ],
+                "{name} at {time:?}"
+            );
+        }
     }
 }
 

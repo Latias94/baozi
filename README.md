@@ -65,8 +65,9 @@ preserves the serial output and diagnostic order. [Post-processing usage](crates
 ## Export and convert
 
 Enable the `export` Cargo feature to use `baozi::export::Exporter`. It validates the scene and
-writes GLB, glTF, STL, OBJ/MTL, PLY, or 3MF. Strict export rejects representation losses. Lenient
-export returns diagnostics for losses such as narrowing F64 positions to F32 in GLB and STL.
+writes GLB, glTF, STL, OBJ/MTL, PLY, or 3MF. With `default-features = false`, enable both
+`export` and `format-3mf` for 3MF output. Strict export rejects representation losses.
+Lenient export reports losses such as narrowing F64 positions to F32 in GLB and STL.
 [Exporter options](crates/baozi-export/README.md) · [Format support](docs/formats/support-matrix.md#export)
 
 ```rust

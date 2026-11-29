@@ -5,7 +5,9 @@ Implement `baozi::import::FormatImporter` on a thread-safe type. Use
 The default `can_read` returns `MatchConfidence::ExtensionOnly` for a case-insensitive extension
 match. Override `can_read(&self, probe: &ProbeInput<'_>)` to rank stronger evidence. The probe
 contains up to 4 KiB of the header, an optional extension hint, and the full asset length when
-known. Callers can resolve an ambiguous match with `read_asset_as` or `read_bytes_as`.
+known. To resolve an ambiguous match, pass `ImportOptions::new().with_format_id(id)` to
+`read_asset_with` or `read_bytes_with`. The same option applies to discovery. Clear an explicit
+format with `without_format_id()` to restore automatic probing without losing other settings.
 
 In `import`, read the primary asset with `read_primary`, read a bounded section with
 `read_primary_range`, or take its admitted seekable handle once with `open_primary`. Use

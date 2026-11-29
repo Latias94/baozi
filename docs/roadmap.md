@@ -31,9 +31,10 @@ foundations:
 
 The default importer covers glTF/GLB, VRM 1.0, FBX, COLLADA, OpenUSD runtime assets, 3MF,
 OBJ/MTL, PLY, and STL.
-The optional `export` feature writes GLB/glTF, STL, OBJ/MTL, PLY, and 3MF. The installable `baozi` CLI
-lists scenes and external dependencies before decoding geometry. The `archive` feature exposes
-the bounded ZIP namespace used by the 3MF importer.
+The optional `export` feature writes GLB/glTF, STL, OBJ/MTL, and PLY. With default features
+disabled, enable `export` and `format-3mf` to write 3MF. The installable `baozi` CLI lists
+scenes and external dependencies before decoding geometry. The `archive` feature exposes the
+bounded ZIP namespace used by the 3MF importer.
 
 The consumer tests check Khronos and Assimp assets, pinned ufbx and Pixar reference results,
 Strict GLB round trips, and indexed GPU readback. Optional reference roots extend the corpus.

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
 import tomllib
+
+import check_registry_state
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +36,7 @@ DOC = re.compile(r"\bdoc\s*\(")
 TEST_CFG = re.compile(r"(?m)^[ \t]*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 MODULE = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])")
 LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+LICENSE_FILE = re.compile(r"(?i)(?:^|[._-])(?:licen[cs]e|copying)(?:$|[._-])")
 MAX_MODULE_LINES = 750
 LARGE_MODULES = {
     "tools/consumers/assets/src/comparison.rs": (810, "private cross-importer comparison protocol"),
@@ -156,6 +160,31 @@ def cargo_packages(root: Path):
         yield from data["packages"]
 
 
+def license_errors(directory: Path, root: Path):
+    apache, mit = [
+        " ".join((root / name).read_text(encoding="utf-8").split())
+        for name in ("LICENSE-APACHE", "LICENSE-MIT")
+    ]
+    grant = "Permission is hereby granted"
+    mit_grant = mit[mit.index(grant):]
+    for path in sorted(directory.rglob("*")):
+        in_licenses = any(part.lower() in ("licenses", "licences")
+                          for part in path.relative_to(directory).parts[:-1])
+        if not (LICENSE_FILE.search(path.name) or in_licenses) or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeError:
+            text = ""
+        prefix, grant_start, body = text.partition(grant)
+        is_mit = " ".join((grant_start + body).split()) == mit_grant and all(
+            line == "MIT License" or line.lower().startswith("copyright ")
+            for line in map(str.strip, prefix.splitlines()) if line
+        )
+        if not is_mit and " ".join(text.split()) != apache:
+            yield f"{path.relative_to(root).as_posix()}: only MIT or Apache-2.0 license files are allowed"
+
+
 def check_packages() -> list[str]:
     workspace = manifest(ROOT / "Cargo.toml")["workspace"]
     errors = list(pin_errors("Cargo.toml", workspace))
@@ -176,6 +205,8 @@ def check_packages() -> list[str]:
             for required in ("LICENSE-APACHE", "LICENSE-MIT", "README.md"):
                 if not (directory / required).is_file():
                     errors.append(f"{member}: missing {required}")
+            if directory.is_relative_to(ROOT / "crates"):
+                errors.extend(license_errors(directory, ROOT))
         roots = {}
         for target in metadata["targets"]:
             library = not LIBRARY_KINDS.isdisjoint(target["kind"])
@@ -228,10 +259,17 @@ def check_checksums(directory: str, subtrees: tuple[str, ...]) -> list[str]:
     return errors
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--placeholder-archive", type=Path, help="verify a locally downloaded placeholder")
+    args = parser.parse_args(argv)
     errors = check_packages()
     for directory, subtrees in CHECKSUMS.items():
         errors.extend(check_checksums(directory, subtrees))
+    try:
+        check_registry_state.check(release=False, placeholder_archive=args.placeholder_archive)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        errors.append(f"registry state (draft): {error}")
     for error in errors:
         print(error)
     if not errors:

@@ -16,14 +16,18 @@ fn prepare(scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessE
 ```
 
 The default keeps core glTF PNG and JPEG with compatible MIME declarations byte for byte. This
-path checks static PNG chunk framing and critical CRCs, or JPEG segment framing, frame and
-first-scan headers, and the end-of-image marker. JPEG passthrough borrows the bytes without
-constructing a JPEG decoder. Set `with_native_passthrough(false)` to encode every supported
-embedded input as PNG. WebP, TGA, BMP, DDS and raw pixels always produce RGBA8 PNG.
+path checks static PNG chunk framing and critical CRCs, or JPEG segment framing, frame component
+fields, the first-scan header, and the end-of-image marker. JPEG passthrough borrows the bytes
+without copying metadata or decoding entropy-coded data. Set `with_native_passthrough(false)`
+to encode every supported embedded input as PNG. WebP, TGA, BMP, DDS and raw pixels always produce
+RGBA8 PNG.
 
 Byte signatures take priority over MIME and the original URI suffix, except that BMP signature
-detection requires at least 14 bytes and no conflicting MIME declaration. TGA 1.0 needs a MIME
-or URI hint. TGA 2.0 can be identified by its footer, including up to three zero alignment bytes.
+detection requires at least 14 bytes and no conflicting specific MIME declaration. Empty MIME and
+`application/octet-stream` are treated as unspecified for BMP, ignoring case and parameters.
+A specific MIME that conflicts with BMP magic also takes priority over the URI suffix. TGA 1.0
+needs a MIME or URI hint. TGA 2.0 can be identified by its footer, including up to three zero
+alignment bytes.
 Unknown encodings such as KTX2 and URI-only images stay available to the caller. Failed header
 checks, unsupported variants of a recognized format, exceeded limits and decoder errors fail the
 pass. The crate reads borrowed scene data and performs every write in memory.
@@ -51,9 +55,14 @@ alpha.
 
 `DecodeLimits` defaults to a maximum of 8192 pixels on either axis, 128 MiB for the source and
 converted pixel planes combined, and 128 MiB of encoded input per recognized image. The adapter
-checks dimensions and buffer-size arithmetic before pixel decode. For lossy WebP, the cap includes
-the 16×16-macroblock-padded YUV planes and any temporary alpha planes alongside the decoder output.
-Other codec-internal scratch space is separate from the pixel-plane cap. The PNG writer enforces
+checks dimensions and buffer-size arithmetic before pixel decode. For WebP, the cap includes
+the 16×16-macroblock-padded YUV planes and any temporary RGBA or alpha planes alongside the
+decoder output. The lossless decoder in `image-webp` 0.2.4, also used for compressed `ALPH`, retains
+the predictor and color transform maps and the color-index palette. The cap reserves both maps at
+the smallest permitted tile size (4×4) and the largest palette (256 RGBA entries). It also reserves
+the larger of the transient entropy image (4-byte pixels and 2-byte indices per tile) and the
+extracted alpha plane because those allocations do not overlap. Entropy tables, color caches and
+other codec-internal scratch space are outside this pixel-plane cap. The PNG writer enforces
 the pass's remaining aggregate output budget before growing the output buffer. Cancellation is
 polled at available stage, row and block-row boundaries. Each `image` decoder's pixel decode call
 runs synchronously to completion.

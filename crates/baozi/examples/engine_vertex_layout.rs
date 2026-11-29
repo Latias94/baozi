@@ -5,8 +5,13 @@ use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi::scene::{AttributeDomain, Primitive, TangentAttribute, TypedAttribute};
 use baozi::{Importer, Pipeline, Scene, SceneSpace};
 
+mod engine {
+    pub use baozi::eval::{VertexLayout, pack};
+}
+
 #[repr(C)]
-#[derive(baozi::eval::VertexLayout)]
+#[derive(engine::VertexLayout)]
+#[baozi(crate = crate::engine)]
 struct GpuVertex {
     #[baozi(position)]
     position: [f32; 3],

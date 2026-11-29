@@ -6,6 +6,17 @@ versions under the other thirteen package names. The checksum identifies the pla
 archive, not the mutable API response. An empty owner or publisher list in the draft is
 not approval and does not assert that no owner or configured publisher exists.
 
+Each package records its expected presence, `credential_route`, and a
+`max_token_ttl_hours` between 1 and 24. `expected_owners` contains records such as
+`{ kind = "team", id = 12345 }`. `kind` is `user` or `team` and `id` is the
+registry's unsigned 64-bit ID, not a display name. For an absent name, these
+are the approved owners to verify after its first publication. Set
+`credential_route` to `publish-new` for an absent name and to `publish-update`
+or `trusted-publishing` for an existing name. For Trusted Publishing,
+`trusted_publishers` contains the complete set of `repository_owner`, `repository`,
+`workflow`, and `environment` records. The `[placeholder.yank]` table authorizes
+only a separate `yank` credential scoped to `baozi` and subject to its own TTL.
+
 ## Qualify the release candidate
 
 - [ ] Run the complete [CI matrix](../contributing/ci.md), including native file and GPU
@@ -26,6 +37,19 @@ not approval and does not assert that no owner or configured publisher exists.
   approved Trusted Publisher configuration set where applicable. Do not publish from the
   draft or without the exact-name, owner, publisher and authentication checks required by
   [ADR 0006](../adr/0006-public-api-versioning-and-crate-stability-policy.md#existing-registry-state-and-canonical-release-train).
+
+Run the manifest gate before any publication. Draft checks are read-only and verify the
+immutable placeholder archive, the crate set and the order. The release gate additionally
+requires `status = "ready"`, the exact HEAD and tag, approved owner IDs, and no pending route.
+
+```sh
+python3 scripts/check_registry_state.py --draft
+python3 scripts/check_registry_state.py --release --manifest "$APPROVED_REGISTRY_STATE"
+```
+
+For an offline rehearsal, pass `--placeholder-archive` with a previously downloaded crate to
+either verifier or to `scripts/check_hygiene.py`. These checks do not replace the live
+exact-name, owner, publisher, and credential checks below.
 
 ## Publish and verify before retirement
 

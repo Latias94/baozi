@@ -24,9 +24,10 @@ including the derive crate, enforce `deny(missing_docs)`. Publishable entry poin
 
 Patch compatibility CI compares with the newest unyanked canonical baseline below the candidate
 on the same minor line. Missing baselines or missing members of the baseline's release unit fail
-patch qualification. CI checks feature names and default entries, then uses `cargo-semver-checks`
-for ordinary libraries. Rustdoc comparison does not cover standalone proc-macro behavior. CI
-checks that the published derive crate exists and runs the downstream vertex layout example.
+patch qualification. CI checks feature names and every feature's expansion, then uses
+`cargo-semver-checks` with all features and with default features for ordinary libraries.
+Rustdoc comparison does not cover standalone proc-macro behavior. CI checks that the published
+derive crate exists and builds the baseline's packaged vertex layout example against the candidate.
 Minor releases use changelog and API review for intentional breaks. The `baozi 0.0.1` placeholder
 cannot be a baseline.
 
@@ -71,7 +72,9 @@ packages, not against the source checkout. Native CI and WASM checks remain sepa
 
 Package builds and dry runs do not verify credentials or authorize a registry write. A release
 requires a reviewed registry manifest and the exact-name, owner, publisher and artifact validation
-specified by ADR 0006. Verify the released train from a fresh registry-only consumer before
+specified by ADR 0006. Before any registry write, run the release preflight on the frozen checkout
+with `python3 scripts/check_registry_state.py --release --manifest "$APPROVED_REGISTRY_STATE"`.
+Verify the released train from a fresh registry-only consumer before
 retiring the noncanonical `0.0.1` placeholder.
 [Registry rehearsal and retirement](../release/registry-rehearsal.md) ·
 [Registry authority](../adr/0006-public-api-versioning-and-crate-stability-policy.md#existing-registry-state-and-canonical-release-train)

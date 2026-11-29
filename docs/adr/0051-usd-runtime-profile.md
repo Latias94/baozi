@@ -203,9 +203,9 @@ for mesh and skeletal motion across USDA, USDC, and USDZ.
 The pinned Pixar OpenUSD v25.11 `lbs.usda` comparison ran in Strict mode after removing the four
 out-of-profile prims from the fixture. Each encoding matched 384 world-space positions across
 three meshes and six poses, including the default pose and two between-sample poses. The maximum
-absolute component error was `1.21e-7` in stage units. A checked-in regression uses the original
-Crate fixture to verify the Strict failure and the Lenient diagnostics and retained skinning.
-[Reproduction and results](../testing/usd-oracle.md) · [Pinned Crate regression](../../crates/baozi-format-usd/tests/skel.rs)
+absolute component error was `1.21e-7` in stage units. A private workspace consumer regression
+uses the unfiltered Crate fixture to verify the Strict failure, Lenient diagnostics, and
+retained skinning. [Reproduction and results](../testing/usd-oracle.md) · [Pinned Crate regression](../../tools/consumers/assets/tests/usd_oracle.rs)
 
 The headless renderer checks draw IDs and shaded pixels through Strict GLB readback at three
 times for `moving_mesh.usda` and `animated_skin.usdz`. The test clears materials to isolate

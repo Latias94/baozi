@@ -1,6 +1,6 @@
-# Real glTF Asset Fixtures
+# Real Asset Fixtures
 
-The fixtures come from the official Khronos glTF-Sample-Assets repository, pinned to
+The glTF fixtures come from the official Khronos glTF-Sample-Assets repository, pinned to
 [`8f492390ddc7a2ae221a1369ef560589cf8c70fb`](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb).
 The original ten models use the upstream `glTF/` variant with its external resources.
 SimpleInstancing uses the upstream `glTF-Binary/` variant.
@@ -67,6 +67,16 @@ python3 scripts/generate_asset_workloads.py --output-dir target/asset-workloads-
 ```
 
 The benchmark corpus and endpoints are documented separately. [Baozi and Assimp comparison](../../../../docs/testing/assimp-comparison.md)
+
+## Pixar OpenUSD Oracle
+
+`openusd/pixar-lbs-0.8.usdc` is a Crate 0.8 encoding of Pixar's unfiltered
+`testUsdSkelBakeSkinning/lbs.usda` from OpenUSD v25.11 at commit
+`363a7c8da8d1937072a5f0989e91faf72eb1fa76`. It retains the Tomorrow Open Source
+Technology License 1.0 and the upstream notice. The fixture and its
+[numerical reference](references/openusd/lbs-positions.txt) are private workspace
+test inputs and are not included in the published USD crate.
+[License](openusd/OpenUSD-LICENSE.txt) · [Notice](openusd/OpenUSD-NOTICE.txt) · [Reproduction](../../../../docs/testing/usd-oracle.md)
 
 ## Provenance and Licenses
 

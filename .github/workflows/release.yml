@@ -46,7 +46,7 @@ jobs:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           TARGET: ${{ matrix.target }}
           BINARY: ${{ matrix.binary }}
-        run: python3 scripts/package_cli.py --tag "$TAG" archive dist "$TARGET" "target/$TARGET/release/$BINARY"
+        run: python scripts/package_cli.py --tag "$TAG" archive dist "$TARGET" "target/$TARGET/release/$BINARY"
       - uses: actions/upload-artifact@v7
         with:
           name: cli-${{ matrix.target }}
@@ -54,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   bundle:
-    name: Verify all archive checksums
+    name: Verify native archives and checksums
     runs-on: ubuntu-24.04
     needs: build
     steps:
@@ -72,7 +72,7 @@ jobs:
       - name: Verify the three archives
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: python3 scripts/package_cli.py --tag "$TAG" verify dist
+        run: python scripts/package_cli.py --tag "$TAG" verify dist
       - uses: actions/upload-artifact@v7
         with:
           name: checksummed-native-cli

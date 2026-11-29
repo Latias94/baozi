@@ -596,6 +596,85 @@ fn lenient_images_propagate_paths_and_resource_limits() {
 }
 
 #[test]
+fn empty_textures_are_admitted_and_count_toward_the_file_quota() {
+    use std::sync::Mutex;
+
+    struct RecordedFiles {
+        files: MemoryAssetIo,
+        opened: Mutex<Vec<AssetPath>>,
+    }
+
+    impl AssetIo for RecordedFiles {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            self.opened.lock().unwrap().push(path.clone());
+            self.files.open(path)
+        }
+    }
+
+    let mtl = b"newmtl paint\nmap_Kd first.png\nmap_Ka second.png\n";
+    let files = RecordedFiles {
+        files: bundle(
+            OBJ,
+            mtl,
+            &[
+                ("models/materials/first.png", b""),
+                ("models/materials/second.png", b""),
+            ],
+        ),
+        opened: Mutex::new(Vec::new()),
+    };
+    let path = AssetPath::new(OBJ_PATH).unwrap();
+    let limits = ImportLimits {
+        max_files: 3,
+        max_image_bytes: 0,
+        ..ImportLimits::default()
+    };
+    let error = Importer::default()
+        .with_limits(limits)
+        .read_asset(&files, &path)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "files",
+            actual: 4,
+            maximum: 3,
+        }
+    ));
+    let mut opened = files.opened.lock().unwrap();
+    assert!(
+        opened
+            .iter()
+            .any(|path| path.as_str() == "models/materials/first.png")
+    );
+    assert!(
+        !opened
+            .iter()
+            .any(|path| path.as_str() == "models/materials/second.png")
+    );
+    opened.clear();
+    drop(opened);
+
+    let report = Importer::default()
+        .with_limits(ImportLimits {
+            max_files: 4,
+            ..limits
+        })
+        .read_asset(&files, &path)
+        .unwrap();
+    assert_eq!(report.loaded_assets.len(), 4);
+    assert!(report.scene.images.is_empty());
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|warning| warning.code == "obj.mtl_empty_image")
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn image_quota_checks_unique_sidecar_lengths_before_buffering() {
     use std::io::{Cursor, Read, Seek, SeekFrom};
     use std::sync::{

@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -72,6 +73,37 @@ class DependencyTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn("dependencies.exact", errors[0])
         self.assertIn("dev-dependencies.narrow", errors[1])
+
+
+class PackageLicenseTests(unittest.TestCase):
+    def test_publishable_crate_rejects_nested_non_workspace_license(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("LICENSE-MIT", "LICENSE-APACHE"):
+                (root / name).write_bytes((hygiene.ROOT / name).read_bytes())
+            fixtures = root / "crates/example/tests/fixtures"
+            fixtures.mkdir(parents=True)
+            mit = (root / "LICENSE-MIT").read_text(encoding="utf-8")
+            (fixtures / "LICENSE-MIT.txt").write_text(
+                mit.replace("Mingzhen Zhuang and Baozi contributors", "Fixture authors"),
+                encoding="utf-8",
+            )
+            (fixtures / "OpenUSD-LICENSE.txt").write_text(
+                "Tomorrow Open Source Technology License 1.0\n\n" + mit, encoding="utf-8"
+            )
+            errors = list(hygiene.license_errors(fixtures.parent.parent, root))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("OpenUSD-LICENSE.txt", errors[0])
+
+    def test_hygiene_forwards_a_local_placeholder_archive(self):
+        archive = Path("local-baozi-0.0.1.crate")
+        with (
+            patch.object(hygiene, "check_packages", return_value=[]),
+            patch.object(hygiene, "CHECKSUMS", {}),
+            patch.object(hygiene.check_registry_state, "check") as check,
+        ):
+            self.assertEqual(hygiene.main(["--placeholder-archive", str(archive)]), 0)
+        check.assert_called_once_with(release=False, placeholder_archive=archive)
 
 
 if __name__ == "__main__":

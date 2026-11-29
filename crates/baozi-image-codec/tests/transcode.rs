@@ -175,6 +175,42 @@ fn jpeg_with_large_app2_metadata_passes_through_with_tight_limits() {
 }
 
 #[test]
+fn jpeg_passthrough_rejects_corrupt_frame_and_scan_headers() {
+    let jpeg = fixture_jpeg();
+    let payload_start = |marker| {
+        jpeg.windows(2)
+            .position(|bytes| bytes == [0xff, marker])
+            .unwrap()
+            + 4
+    };
+    let frame_components = payload_start(0xc0) + 6;
+    let scan = payload_start(0xda);
+    let scan_components = scan + 1;
+    let spectral_selection = scan_components + 2 * usize::from(jpeg[scan]);
+    for (offset, value) in [
+        (frame_components + 1, 0x01),
+        (frame_components + 1, 0x10),
+        (frame_components + 1, 0x31),
+        (frame_components + 2, 4),
+        (frame_components + 3, jpeg[frame_components]),
+        (scan_components, 0xff),
+        (scan_components + 1, 0x40),
+        (scan_components + 1, 0x04),
+        (scan_components + 2, jpeg[scan_components]),
+        (spectral_selection + 1, 64),
+        (spectral_selection + 2, 0x0e),
+    ] {
+        let mut corrupt = jpeg.clone();
+        corrupt[offset] = value;
+        assert_invalid(
+            encoded(&corrupt, Some("image/jpeg"), None),
+            PngTranscoder::default(),
+            "JPEG",
+        );
+    }
+}
+
+#[test]
 fn png_and_jpeg_can_be_normalized_to_rgba8() {
     let png = fixture_png(
         png::ColorType::GrayscaleAlpha,
@@ -340,7 +376,8 @@ fn bmp_magic_respects_media_type_and_minimum_header_length() {
     let bmp = fixture_bmp();
     let mut scene = scene([
         encoded(&bmp, Some("image/vnd.other"), None),
-        encoded(b"BMshort", None, None),
+        encoded(&bmp, Some("image/vnd.other"), Some("texture.bmp")),
+        encoded(b"BMshort", Some("application/octet-stream"), None),
     ]);
     let originals = scene.images.clone();
     PngTranscoder::default()
@@ -348,11 +385,34 @@ fn bmp_magic_respects_media_type_and_minimum_header_length() {
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
     assert_eq!(scene.images, originals);
-    assert_invalid(
-        encoded(&bmp, Some("image/png"), None),
-        PngTranscoder::default(),
-        "PNG",
+    for uri in ["texture.bmp", "texture.tga"] {
+        assert_invalid(
+            encoded(&bmp, Some("image/png"), Some(uri)),
+            PngTranscoder::default(),
+            "PNG",
+        );
+    }
+}
+
+#[test]
+fn bmp_magic_accepts_unspecified_media_types() {
+    let bmp = fixture_bmp();
+    let mut scene = scene(
+        [
+            None,
+            Some(""),
+            Some(" ; extension=value"),
+            Some(" ApPlIcAtIoN/OCtEt-StReAm ; extension=value"),
+        ]
+        .map(|mime| encoded(&bmp, mime, None)),
     );
+    PngTranscoder::default()
+        .into_pass()
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+    for image in &scene.images {
+        assert_eq!(rgba(image), (2, 1, vec![6, 12, 24, 255, 35, 25, 15, 255]));
+    }
 }
 
 #[test]

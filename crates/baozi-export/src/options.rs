@@ -131,6 +131,12 @@ impl ExportOptions {
         self
     }
 
+    /// Restores encoder selection by output extension while retaining the other options.
+    pub fn without_format_id(mut self) -> Self {
+        self.format_id = None;
+        self
+    }
+
     /// Sets an option, replacing any existing value of the same type.
     pub fn with_option<T: ExportOption>(mut self, option: T) -> Self {
         self.options.insert(TypeId::of::<T>(), Arc::new(option));

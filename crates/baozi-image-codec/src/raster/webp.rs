@@ -80,6 +80,9 @@ pub(super) fn checked_payload<'a>(
                     if header >> 29 != 0 {
                         return Err(malformed());
                     }
+                    if first {
+                        has_alpha = header & (1 << 28) != 0;
+                    }
                     ((header & 0x3fff) + 1, ((header >> 14) & 0x3fff) + 1)
                 } else {
                     let [flags, _, _, 0x9d, 0x01, 0x2a, w0, w1, h0, h1, ..] = *data else {
@@ -108,7 +111,9 @@ pub(super) fn checked_payload<'a>(
         first = false;
     }
     let (dimensions, lossless) = frame.ok_or_else(malformed)?;
-    if !lossless {
+    if lossless {
+        check_lossless_planes(limits, dimensions, has_alpha)?;
+    } else {
         let alpha = if has_alpha {
             Some(alpha.ok_or_else(malformed)?)
         } else {
@@ -119,24 +124,55 @@ pub(super) fn checked_payload<'a>(
     Ok(&bytes[..end])
 }
 
+fn check_lossless_planes(
+    limits: DecodeLimits,
+    dimensions: Dimensions,
+    has_alpha: bool,
+) -> Result<(), PostProcessError> {
+    let rgba_and_output = limits.pixel_bytes(dimensions, if has_alpha { 4 } else { 4 + 3 })?;
+    let peak = lossless_work_bytes(dimensions, 0)
+        .and_then(|work| work.checked_add(rgba_and_output))
+        .ok_or_else(|| limits.pixel_limit())?;
+    limits.check_pixel_bytes(peak)
+}
+
 fn check_lossy_planes(
     limits: DecodeLimits,
     dimensions: Dimensions,
     alpha: Option<&[u8]>,
 ) -> Result<(), PostProcessError> {
-    let output_and_alpha_bpp = match alpha {
-        None => 3,
-        Some([header, ..]) if header & 3 == 0 => 4 + 1,
-        Some([header, ..]) if header & 3 == 1 => 4 + 4 + 1,
+    let (output_and_alpha_bpp, lossless_work) = match alpha {
+        None => (3, 0),
+        Some([header, ..]) if header & 3 == 0 => (4 + 1, 0),
+        Some([header, ..]) if header & 3 == 1 => (
+            4 + 4,
+            lossless_work_bytes(dimensions, dimensions.pixels)
+                .ok_or_else(|| limits.pixel_limit())?,
+        ),
         _ => return Err(Format::WebP.invalid("invalid ALPH compression header")),
     };
     let bytes = limits.pixel_bytes(dimensions, output_and_alpha_bpp)?;
     let yuv_bytes_per_macroblock = 16 * 16 + 2 * 8 * 8;
-    let peak = (dimensions.width as usize)
-        .div_ceil(16)
-        .checked_mul((dimensions.height as usize).div_ceil(16))
+    let peak = tile_count(dimensions, 16)
         .and_then(|macroblocks| macroblocks.checked_mul(yuv_bytes_per_macroblock))
         .and_then(|yuv_bytes| yuv_bytes.checked_add(bytes))
+        .and_then(|bytes| bytes.checked_add(lossless_work))
         .ok_or_else(|| limits.pixel_limit())?;
     limits.check_pixel_bytes(peak)
+}
+
+fn lossless_work_bytes(dimensions: Dimensions, extracted_alpha_bytes: usize) -> Option<usize> {
+    let tiles = tile_count(dimensions, 4)?;
+    let predictor_and_color_maps = tiles.checked_mul(4 + 4)?;
+    let color_index_palette = 256 * 4;
+    let entropy_image_peak = tiles.checked_mul(4 + 2)?;
+    predictor_and_color_maps
+        .checked_add(color_index_palette)?
+        .checked_add(entropy_image_peak.max(extracted_alpha_bytes))
+}
+
+fn tile_count(dimensions: Dimensions, side: usize) -> Option<usize> {
+    (dimensions.width as usize)
+        .div_ceil(side)
+        .checked_mul((dimensions.height as usize).div_ceil(side))
 }

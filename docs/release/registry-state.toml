@@ -4,7 +4,6 @@ registry = "crates-io"
 version = "0.1.0"
 tag = "v0.1.0"
 source_commit = ""
-max_token_ttl_hours = 24
 
 [placeholder]
 name = "baozi"
@@ -14,11 +13,17 @@ archive_sha256 = "e74b14d1e2410f8a062bb423f7bbc8bc9fdaa9cf4ac64b10efccc562d62bbd
 observed_yanked = false
 observed_on = 2026-11-29
 
+[placeholder.yank]
+credential_route = "yank"
+crate = "baozi"
+max_token_ttl_hours = 24
+
 [[packages]]
 name = "baozi-core"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -26,6 +31,7 @@ name = "baozi-eval-derive"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -33,6 +39,7 @@ name = "baozi-eval"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -40,6 +47,7 @@ name = "baozi-import"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -47,6 +55,7 @@ name = "baozi-postprocess"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -54,6 +63,7 @@ name = "baozi-format-gltf"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -61,6 +71,7 @@ name = "baozi-format-3mf"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -68,6 +79,7 @@ name = "baozi-format-fbx"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -75,6 +87,7 @@ name = "baozi-format-collada"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -82,6 +95,7 @@ name = "baozi-format-usd"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -89,6 +103,7 @@ name = "baozi-export"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -96,6 +111,7 @@ name = "baozi-image-codec"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -103,6 +119,7 @@ name = "baozi"
 expected_presence = "placeholder"
 expected_owners = []
 credential_route = "pending"
+max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
@@ -110,4 +127,5 @@ name = "baozi-cli"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"
+max_token_ttl_hours = 24
 trusted_publishers = []

@@ -104,6 +104,12 @@ impl ImportOptions {
         self
     }
 
+    /// Restores automatic probing while retaining the other options.
+    pub fn without_format_id(mut self) -> Self {
+        self.format_id = None;
+        self
+    }
+
     /// Sets the resource limits.
     pub fn with_limits(mut self, limits: ImportLimits) -> Self {
         self.limits = limits;

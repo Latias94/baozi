@@ -294,12 +294,7 @@ impl TextureCache {
         images: &mut Vec<Image>,
     ) -> Result<Option<ImageId>, ImportError> {
         let identity = |bytes: &[u8]| (bytes.as_ptr(), bytes.len());
-        let mut empty = false;
         let read = ctx.read_relative_checked(source.origin, &map.path, |handle, size| {
-            if size == 0 {
-                empty = true;
-                return Err(ImportError::invalid_data("empty MTL texture image"));
-            }
             if !matches!(handle, AssetHandle::Bytes(bytes) if self.payloads.contains(&identity(bytes))) {
                 self.budget.check_image_bytes(size)?;
             }
@@ -307,8 +302,7 @@ impl TextureCache {
         });
         ctx.check_cancelled()?;
         let (path, bytes) = match read {
-            Ok((path, bytes)) => (path, Some(bytes)),
-            Err(_) if empty => {
+            Ok((_, bytes)) if bytes.is_empty() => {
                 source.issue(
                     ctx,
                     "obj.mtl_empty_image",
@@ -316,6 +310,7 @@ impl TextureCache {
                 )?;
                 return Ok(None);
             }
+            Ok((path, bytes)) => (path, Some(bytes)),
             Err(error) if ctx.mode() == ImportMode::Lenient && not_found(&error) => {
                 let path = match error.kind() {
                     ImportErrorKind::Asset { path, .. } => path.clone(),

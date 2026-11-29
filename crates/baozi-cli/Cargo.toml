@@ -8,7 +8,6 @@ repository.workspace = true
 authors.workspace = true
 description = "Inspect, compare, condition, and convert 3D assets with Baozi"
 readme = "README.md"
-publish = true
 categories = ["command-line-utilities", "graphics"]
 keywords = ["3d", "gltf", "mesh", "asset"]
 

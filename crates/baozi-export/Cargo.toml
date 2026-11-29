@@ -11,7 +11,6 @@ description = "glTF, GLB, STL, OBJ, PLY and 3MF export for Baozi scenes"
 readme = "README.md"
 keywords = ["3d", "mesh", "gltf", "geometry", "export"]
 categories = ["graphics", "rendering::data-formats", "game-development"]
-publish = true
 
 [package.metadata.docs.rs]
 all-features = true

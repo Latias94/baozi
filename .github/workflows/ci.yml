@@ -29,14 +29,11 @@ jobs:
         if: steps.baseline.outputs.version != ''
         with:
           tool: cargo-semver-checks@0.51.0
-      - name: Check the published library baseline
+      - name: Check the published patch baseline and derive consumer
         if: steps.baseline.outputs.version != ''
         env:
           BASELINE: ${{ steps.baseline.outputs.version }}
         run: python3 scripts/check_semver.py --check "$BASELINE"
-      - name: Run the downstream vertex layout example
-        if: steps.baseline.outputs.version != ''
-        run: cargo run --locked -p baozi --example engine_vertex_layout --no-default-features --features eval-derive,format-obj,postprocess
 
   rust:
     name: Rust checks
@@ -75,8 +72,15 @@ jobs:
       - run: cargo test --locked --doc --workspace --all-features
       - run: cargo deny --locked --all-features check
       - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
-      - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval --target wasm32-unknown-unknown
-      - run: cargo package --locked --all-features -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-image-codec -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi -p baozi-cli
+      - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval,eval-derive,image-codec --target wasm32-unknown-unknown
+      - name: Package the lockstep crates
+        run: |
+          rm -f target/package/*.crate
+          cargo package --locked --all-features \
+            -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-import \
+            -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf \
+            -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd \
+            -p baozi-export -p baozi-image-codec -p baozi -p baozi-cli
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.88.0
@@ -115,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-fbx, format-collada, format-usd, format-vrm, archive, fs, postprocess, parallel, export, eval, eval-derive, image-codec]
+        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-fbx, format-collada, format-usd, format-vrm, archive, fs, postprocess, parallel, export, eval, eval-derive, image-codec, tracing, mint, glam, bytemuck, serde]
     env:
       BAOZI_FEATURE: ${{ matrix.feature }}
     steps:

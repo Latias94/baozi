@@ -10,7 +10,7 @@
 | Export | Native writer round trips, Strict GLB re-import, optional Khronos Validator checks |
 | Downstream use | Pinned Khronos and Assimp corpus, deformation evaluation, indexed wgpu draw and pixel comparisons across GLB round trips |
 | CLI | JSON inspection with diagnostic locations, validation modes, conversion presets and output failures |
-| Fuzzing | Seven targets, including 3MF and a glTF edit lifecycle with checked-in seed regressions |
+| Fuzzing | Eleven targets, including an edit lifecycle and an export round trip with checked-in seed regressions |
 
 Run the full workspace gate from the repository root. The independent fuzz workspace has its own
 lockfile and verification commands. The Assimp comparator uses a separate generated geometry corpus.

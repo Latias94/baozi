@@ -11,73 +11,137 @@ import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CARGO = ["cargo", "+1.88.0"]
-EXAMPLES = ("engine_vertex_layout", "retro_archive")
+DEFAULT_TOOLCHAIN = "+1.88.0"
+EXAMPLES = ("engine_vertex_layout", "retro_archive", "wasm_memory_io")
 
 
-def read_manifest(path: Path) -> dict:
+def read_toml(path: Path) -> dict:
     with path.open("rb") as stream:
         return tomllib.load(stream)
 
 
-def check(package_dir: Path, directory: Path) -> None:
-    workspace = read_manifest(ROOT / "Cargo.toml")["workspace"]
+def locked_dependencies(path: Path, local: dict[str, Path]) -> set[tuple[str, str, str]]:
+    return {
+        (package["name"], package["version"], package["source"])
+        for package in read_toml(path).get("package", [])
+        if "source" in package and package["name"] not in local
+    }
+
+
+def check_resolution(metadata: dict, local: dict[str, Path], required: set[str]) -> None:
+    resolved = set()
+    for package in metadata["packages"]:
+        name = package["name"]
+        source = package["source"]
+        if source is not None and name not in local:
+            continue
+        parent = Path(package["manifest_path"]).parent.resolve()
+        if source is not None or parent != local.get(name):
+            raise SystemExit(f"{name}: resolved outside the packaged closure ({parent})")
+        resolved.add(name)
+    if missing := required - resolved:
+        raise SystemExit(f"Missing packaged dependencies: {', '.join(sorted(missing))}")
+
+
+def resolve(cargo: list[str], directory: Path, local: dict[str, Path], required: set[str]) -> None:
+    lock = directory / "Cargo.lock"
+    seeded = locked_dependencies(lock, local)
+    fetch = [*cargo, "fetch"]
+    cached = subprocess.run([*fetch, "--offline"], cwd=directory, capture_output=True)
+    if cached.returncode:
+        subprocess.run(fetch, cwd=directory, check=True)
+    if unpinned := locked_dependencies(lock, local) - seeded:
+        packages = ", ".join(f"{name} {version}" for name, version, _source in sorted(unpinned))
+        raise SystemExit(f"{directory.name}: dependencies not pinned by the packaged Cargo.lock: {packages}")
+    metadata = json.loads(subprocess.check_output(
+        [*cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=directory,
+    ))
+    check_resolution(metadata, local, required)
+
+
+def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
+    workspace = read_toml(ROOT / "Cargo.toml")["workspace"]
     version = workspace["package"]["version"]
-    libraries = {}
+    archives = {}
     for member in workspace["members"]:
-        package = read_manifest(ROOT / member / "Cargo.toml")["package"]
+        package = read_toml(ROOT / member / "Cargo.toml")["package"]
         publish = package.get("publish", True)
         if publish is False or isinstance(publish, list) and "crates-io" not in publish:
             continue
         name = package["name"]
         base = f"{name}-{version}"
-        with tarfile.open(package_dir / f"{base}.crate", "r:gz") as archive:
+        archive_path = package_dir / f"{base}.crate"
+        if not archive_path.is_file():
+            raise SystemExit(f"Missing package archive: {archive_path}")
+        with tarfile.open(archive_path, "r:gz") as archive:
+            if name == "baozi-format-usd":
+                for member in archive.getnames():
+                    folded = member.casefold()
+                    if "pixar" in folded or "openusd" in folded:
+                        raise SystemExit(f"{base}: forbidden archive member {member}")
             archive.extractall(directory / "archives", filter="data")
-        extracted = directory / "archives" / base
+        extracted = (directory / "archives" / base).resolve()
         for required in ("Cargo.toml", "Cargo.lock", "LICENSE-APACHE", "LICENSE-MIT", "README.md"):
             if not (extracted / required).is_file():
                 raise SystemExit(f"{base}: missing archive member {required}")
-        if name != "baozi-cli":
-            libraries[name] = extracted
+        archives[name] = extracted
 
-    facade = libraries["baozi"]
-    features = sorted(read_manifest(facade / "Cargo.toml")["features"].keys() - {"default"})
+    overrides = "\n[patch.crates-io]\n" + "".join(
+        f"{name} = {{ path = {json.dumps(path.as_posix(), ensure_ascii=False)} }}\n"
+        for name, path in sorted(archives.items()) if name != "baozi-cli"
+    )
+    facade = archives["baozi"]
+    features = sorted(read_toml(facade / "Cargo.toml")["features"].keys() - {"default"})
     consumer = directory / "consumer"
     examples = consumer / "examples"
     examples.mkdir(parents=True)
     for example in EXAMPLES:
         name = f"{example}.rs"
         shutil.copyfile(facade / "examples" / name, examples / name)
-    overrides = "\n".join(
-        f"{name} = {{ path = {json.dumps(path.as_posix(), ensure_ascii=False)} }}"
-        for name, path in sorted(libraries.items())
-    )
     (consumer / "Cargo.toml").write_text(
         '[package]\nname = "baozi-package-smoke"\nversion = "0.0.0"\n'
         'edition = "2024"\nrust-version = "1.88"\npublish = false\n\n'
-        f'[dependencies]\nbaozi = {{ version = "{version}", features = {json.dumps(features)} }}\n\n'
-        f"[patch.crates-io]\n{overrides}\n",
+        f'[dependencies]\nbaozi = {{ version = "={version}", features = {json.dumps(features)} }}\n'
+        f"{overrides}",
         encoding="utf-8",
     )
-    subprocess.run([*CARGO, "generate-lockfile", "--offline"], cwd=consumer, check=True)
-    metadata = json.loads(subprocess.check_output(
-        [*CARGO, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=consumer,
-    ))
-    resolved = {item["name"]: Path(item["manifest_path"]).parent for item in metadata["packages"]
-                if item["name"] in libraries}
-    if resolved != libraries:
-        raise SystemExit("the independent consumer did not resolve every Baozi library from the archives")
+    shutil.copyfile(facade / "Cargo.lock", consumer / "Cargo.lock")
+    local = {**archives, "baozi-package-smoke": consumer.resolve()}
+    resolve(cargo, consumer, local, set(local) - {"baozi-cli"})
+
+    cli = archives["baozi-cli"]
+    with (cli / "Cargo.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(overrides)
+    resolve(cargo, cli, archives, {"baozi-cli", "baozi"})
+
+    run = [*cargo, "run", "--locked", "--offline"]
     for example in EXAMPLES:
-        subprocess.run([*CARGO, "run", "--locked", "--offline", "--example", example],
-                       cwd=consumer, check=True)
+        subprocess.run([*run, "--example", example], cwd=consumer, check=True)
+
+    cli_run = [*run, "--bin", "baozi", "--"]
+    help_text = subprocess.check_output([*cli_run, "--help"], cwd=cli)
+    if b"inspect" not in help_text:
+        raise SystemExit("Packaged CLI help did not list the inspect command")
+    fixture = directory / "inspection fixture.obj"
+    fixture.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="ascii")
+    report = json.loads(subprocess.check_output(
+        [*cli_run, "inspect", str(fixture), "--json"], cwd=cli,
+    ))
+    counts = report.get("counts", {})
+    if report.get("format") != "obj" or counts.get("vertices") != 3 or counts.get("triangles") != 1:
+        raise SystemExit(f"Packaged CLI returned an unexpected OBJ inspection: {report}")
+    print("Packaged CLI help and OBJ inspection passed.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package_dir", type=Path)
+    parser.add_argument("--toolchain", default=DEFAULT_TOOLCHAIN,
+                        help="Rustup toolchain for Cargo (default: %(default)s)")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="baozi-packaged-consumer-") as temporary:
-        check(args.package_dir.resolve(), Path(temporary).resolve())
+        cargo = ["cargo", f"+{args.toolchain.removeprefix('+')}"]
+        check(args.package_dir.resolve(), Path(temporary).resolve(), cargo)
 
 
 if __name__ == "__main__":

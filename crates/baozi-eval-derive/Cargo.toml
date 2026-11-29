@@ -12,6 +12,9 @@ readme = "README.md"
 keywords = ["3d", "mesh", "derive", "vertex"]
 categories = ["graphics", "game-development"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lib]
 proc-macro = true
 

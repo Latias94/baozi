@@ -24,11 +24,7 @@ const VARIANTS: &[u8] = include_bytes!("fixtures/variants.usdc");
 // Apple USD Tools 0.25.11: USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0
 // usdcat asset-array.usda -o asset-array.usdc
 const ASSET_ARRAY: &[u8] = include_bytes!("fixtures/asset-array.usdc");
-
-// Exported with usd-core 25.11 (same version setting as above), from the Pixar skinning test inputs:
-// https://github.com/PixarAnimationStudios/OpenUSD/blob/363a7c8da8d1937072a5f0989e91faf72eb1fa76/pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda
-// Crate SHA-256: 7e0460aa86dbfeee395cceb3fcc6644c4bcb5c854e545601a639e5331929f4bc.
-const SKIN: &[u8] = include_bytes!("fixtures/pixar-lbs-0.8.usdc");
+const SKIN_USDC: &[u8] = include_bytes!("../../tests/fixtures/animated_skin.usdc");
 
 struct Probe<F>(F);
 
@@ -330,67 +326,81 @@ fn pixar_static_mesh_preserves_the_namespace_and_typed_values() {
 }
 
 #[test]
-fn pixar_skin_keeps_bind_matrices_joint_array_and_timed_quaternions() {
-    importer(|layer| {
-        let skeleton = layer
-            .prims
-            .iter()
-            .find(|prim| prim.name == "Skeleton")
-            .unwrap();
+fn authored_skin_keeps_typed_bind_matrices_joint_array_and_motion() {
+    let importer = importer(|layer| {
+        let named = |name| layer.prims.iter().find(|prim| prim.name == name).unwrap();
+        let skeleton = named("Skeleton");
         assert_eq!(skeleton.type_name, "Skeleton");
-        let bind = skeleton
-            .value("bindTransforms")
-            .unwrap()
-            .sequence()
-            .unwrap();
-        assert_eq!(bind.len(), 3);
+        let bind = skeleton.property("bindTransforms").unwrap();
+        assert_eq!(bind.type_name, "matrix4d[]");
+        let bind = bind.value.as_ref().unwrap().sequence().unwrap();
+        assert_eq!(bind.len(), 2);
         assert_eq!(numbers(&bind[0].sequence().unwrap()[3]), [0., 0., 0., 1.]);
-        assert_eq!(numbers(&bind[2].sequence().unwrap()[3]), [2., 0., 0., 1.]);
-        assert_eq!(
-            skeleton.value("joints").unwrap().sequence().unwrap()[2].text(),
-            Some("joint1/joint2/joint3")
-        );
-        let animation = layer
-            .prims
-            .iter()
-            .find(|prim| prim.type_name == "SkelAnimation")
-            .unwrap();
-        let Value::Dictionary(samples) = animation.value("rotations.timeSamples").unwrap() else {
-            panic!("missing typed samples");
+        assert_eq!(numbers(&bind[1].sequence().unwrap()[3]), [1., 0., 0., 1.]);
+        assert!(matches!(
+            skeleton.value("joints").and_then(Value::sequence),
+            Some([Value::Text(root), Value::Text(child)]) if root == "Root" && child == "Root/Child"
+        ));
+
+        let motion = named("Motion");
+        assert_eq!(motion.type_name, "SkelAnimation");
+        let Value::Dictionary(samples) = motion.value("translations.timeSamples").unwrap() else {
+            panic!("missing translation samples");
         };
-        assert_eq!(samples.len(), 30);
-        assert_eq!(samples[0].0.number(), Some(1.));
-        assert_eq!(samples[29].0.number(), Some(30.));
-        let Value::Dictionary(scales) = animation.value("scales.timeSamples").unwrap() else {
-            panic!("missing half3 scale samples");
+        let [(start, first), (end, last)] = samples.as_slice() else {
+            panic!("expected two motion samples");
         };
-        assert_eq!(scales.len(), 30);
-        assert_eq!(numbers(&scales[0].1.sequence().unwrap()[0]), [1., 1., 1.]);
-        assert_eq!(
-            numbers(&samples[0].1.sequence().unwrap()[1]),
-            [1., 0., 0., 0.]
-        );
-        assert_eq!(
-            numbers(&samples[0].1.sequence().unwrap()[2]),
-            [0.5, -0.5, -0.5, -0.5]
-        );
-        let root = &layer.prims[0];
-        let skeleton_binding = root.property("skel:skeleton").unwrap();
+        assert_eq!((start.number(), end.number()), (Some(10.), Some(30.)));
+        assert_eq!(numbers(&first.sequence().unwrap()[0]), [1., 0., 0.]);
+        assert_eq!(numbers(&last.sequence().unwrap()[0]), [1., 0.75, 0.]);
+        for (attribute, type_name, expected) in [
+            ("rotations", "quatf[]", &[1., 0., 0., 0.][..]),
+            ("scales", "half3[]", &[1., 1., 1.][..]),
+        ] {
+            let property = motion.property(attribute).unwrap();
+            assert_eq!(property.type_name, type_name);
+            let [value] = property.value.as_ref().unwrap().sequence().unwrap() else {
+                panic!("expected one authored {attribute} value");
+            };
+            assert_eq!(numbers(value), expected);
+        }
+
+        let skeleton_binding = named("Rig").property("skel:skeleton").unwrap();
         assert_eq!(skeleton_binding.type_name, "rel");
-        assert_eq!(
-            skeleton_binding.value.as_ref().unwrap().sequence().unwrap()[0].text(),
-            Some("/Root/Skeleton")
+        let target = skeleton_binding.value.as_ref().unwrap();
+        assert!(
+            matches!(
+                target,
+                Value::Path(path) if path == "/Rig/Skeleton"
+            ) || matches!(
+                target.sequence(),
+                Some([Value::Path(path)]) if path == "/Rig/Skeleton"
+            ),
+            "{target:?}"
         );
-        let mesh = layer.prims.iter().find(|prim| prim.name == "Mesh").unwrap();
-        let indices = numbers(mesh.value("faceVertexIndices").unwrap());
-        assert_eq!(indices.len(), 40);
-        assert_eq!(&indices[36..], &[36., 37., 38., 39.]);
-        let weights = numbers(mesh.value("primvars:skel:jointWeights").unwrap());
-        assert_eq!(weights.len(), 120);
-        assert_eq!(&weights[..9], &[1., 0., 0., 1., 0., 0., 0.5, 0.5, 0.]);
-    })
-    .read_bytes("skin.usdc", SKIN)
-    .unwrap();
+        let mesh = named("Panel");
+        assert_eq!(
+            numbers(mesh.value("faceVertexIndices").unwrap()),
+            [0., 2., 1.]
+        );
+        let weights = mesh.property("primvars:skel:jointWeights").unwrap();
+        assert_eq!(numbers(weights.value.as_ref().unwrap()), [1.]);
+        assert_eq!(
+            field(&weights.fields, "elementSize").and_then(Value::number),
+            Some(1.)
+        );
+        assert_eq!(
+            field(&weights.fields, "interpolation").and_then(Value::text),
+            Some("constant")
+        );
+    });
+    importer
+        .read_bytes(
+            "skin.usda",
+            include_bytes!("../../tests/fixtures/animated_skin.usda"),
+        )
+        .unwrap();
+    importer.read_bytes("skin.usdc", SKIN_USDC).unwrap();
 }
 
 #[test]
@@ -535,9 +545,10 @@ fn rejects_other_versions_and_invalid_indirect_offsets() {
         .unwrap_err();
     assert!(error.to_string().contains("expected 0.8.0"));
 
-    // The rotations timeSamples value in the pinned fixture starts at 0x1b10.
-    let mut archive = SKIN.to_vec();
-    archive[0x1b10..0x1b18].copy_from_slice(&u64::MAX.to_le_bytes());
+    let mut archive = SKIN_USDC.to_vec();
+    let translation_samples_offset = 0x36c;
+    archive[translation_samples_offset..translation_samples_offset + size_of::<u64>()]
+        .copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(matches!(
         importer(|_| panic!("indirect offset accepted"))
             .read_bytes("offset.usdc", &archive)

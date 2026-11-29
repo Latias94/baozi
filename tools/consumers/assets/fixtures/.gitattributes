@@ -1,3 +1,4 @@
 # Keep upstream files byte-for-byte identical, including their original line endings.
 upstream/** -text -whitespace
 references/assimp/** -text -whitespace
+openusd/** -text -whitespace

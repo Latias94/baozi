@@ -1,0 +1,327 @@
+from pathlib import Path
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bundle_cli_licenses
+import package_cli
+
+
+class NativeArchiveTests(unittest.TestCase):
+    version = "0.1.0"
+    licenses = b"Example dependency 1.2.3\nSPDX: MIT\nFull license terms\n"
+
+    def build_archives(self, folder, binary, targets=package_cli.TARGETS):
+        with (
+            patch.object(package_cli.subprocess, "check_output", return_value="baozi 0.1.0\n"),
+            patch.object(
+                package_cli, "cli_license_notices", return_value=self.licenses.decode(),
+            ),
+        ):
+            for target in targets:
+                package_cli.archive(folder, self.version, target, binary)
+
+    def test_archives_contain_wrapped_binary_and_notices_and_reject_changed_bytes(self):
+        write_text = Path.write_text
+
+        def windows_write_text(path, data, encoding=None, errors=None, newline=None):
+            return write_text(
+                path, data, encoding=encoding, errors=errors,
+                newline="\r\n" if newline is None else newline,
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(Path, "write_text", windows_write_text),
+        ):
+            folder = Path(temporary)
+            binary = folder / "input"
+            binary.write_bytes(b"packaged executable bytes")
+            self.build_archives(folder, binary)
+            notices = {
+                "README.md", "LICENSE-APACHE", "LICENSE-MIT",
+                "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt",
+            }
+            checksums = []
+            for target in package_cli.TARGETS:
+                name = package_cli.archive_name(self.version, target)
+                path = folder / name
+                wrapper = f"baozi-{self.version}-{target}"
+                zip_archive = target.endswith("-windows-msvc")
+                binary_name = "baozi.exe" if zip_archive else "baozi"
+                expected = {f"{wrapper}/{member}" for member in notices | {binary_name}}
+                if zip_archive:
+                    with zipfile.ZipFile(path) as packed:
+                        self.assertEqual(set(packed.namelist()), expected | {wrapper + "/"})
+                        self.assertEqual(packed.read(f"{wrapper}/{binary_name}"), binary.read_bytes())
+                        self.assertEqual(
+                            packed.read(f"{wrapper}/THIRD_PARTY_LICENSES.txt"), self.licenses
+                        )
+                else:
+                    with tarfile.open(path) as packed:
+                        self.assertEqual(set(packed.getnames()), expected | {wrapper})
+                        self.assertEqual(
+                            packed.extractfile(f"{wrapper}/{binary_name}").read(), binary.read_bytes()
+                        )
+                        self.assertEqual(
+                            packed.extractfile(f"{wrapper}/THIRD_PARTY_LICENSES.txt").read(),
+                            self.licenses,
+                        )
+                line = f"{package_cli.digest(path)}  {name}\n".encode("ascii")
+                self.assertEqual((folder / f"{name}.sha256").read_bytes(), line)
+                checksums.append(line)
+            pristine = path.read_bytes()
+            path.write_bytes(pristine + b"changed")
+            with self.assertRaisesRegex(SystemExit, "checksum mismatch"):
+                package_cli.verify(folder, self.version)
+            self.assertFalse((folder / "SHA256SUMS").exists())
+            path.write_bytes(pristine)
+            package_cli.verify(folder, self.version)
+            self.assertEqual((folder / "SHA256SUMS").read_bytes(), b"".join(checksums))
+            self.assertEqual(list(folder.glob("*.sha256")), [])
+
+    def test_archives_are_reproducible_with_normalized_headers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            binary = folder / "input"
+            binary.write_bytes(b"baozi")
+            targets = package_cli.TARGETS[1:]
+            os.utime(binary, (1_500_000_001, 1_500_000_001))
+            self.build_archives(folder / "first", binary, targets)
+            os.utime(binary, (1_600_000_001, 1_600_000_001))
+            binary.chmod(0o600)
+            self.build_archives(folder / "second", binary, targets)
+            for target in targets:
+                with self.subTest(target=target):
+                    name = package_cli.archive_name(self.version, target)
+                    path = folder / "first" / name
+                    payload = path.read_bytes()
+                    self.assertEqual(payload, (folder / "second" / name).read_bytes())
+                    if path.suffix == ".zip":
+                        with zipfile.ZipFile(path) as packed:
+                            for member in packed.infolist():
+                                self.assertEqual(member.date_time, (1980, 1, 1, 0, 0, 0))
+                                self.assertEqual(member.create_system, 3)
+                                mode = member.external_attr >> 16
+                                if member.is_dir():
+                                    self.assertEqual(mode, stat.S_IFDIR | 0o755)
+                                elif member.filename.endswith("/baozi.exe"):
+                                    self.assertEqual(mode, stat.S_IFREG | 0o755)
+                                else:
+                                    self.assertEqual(mode, stat.S_IFREG | 0o644)
+                    else:
+                        self.assertEqual(payload[4:8], bytes(4))
+                        self.assertFalse(payload[3] & 0x08)
+                        with tarfile.open(path) as packed:
+                            for member in packed.getmembers():
+                                self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+                                self.assertEqual((member.uname, member.gname), ("", ""))
+                                executable = member.isdir() or member.name.endswith("/baozi")
+                                self.assertEqual(member.mode, 0o755 if executable else 0o644)
+
+    def test_verification_rejects_checksums_for_unreadable_or_incomplete_archives(self):
+        for target, damage in zip(package_cli.TARGETS[1:], ("gzip trailer", "missing notice")):
+            with self.subTest(damage=damage), tempfile.TemporaryDirectory() as temporary:
+                folder = Path(temporary)
+                binary = folder / "input"
+                binary.write_bytes(b"baozi")
+                self.build_archives(folder, binary)
+                name = package_cli.archive_name(self.version, target)
+                path = folder / name
+                if damage == "gzip trailer":
+                    path.write_bytes(path.read_bytes()[:-8])
+                else:
+                    with zipfile.ZipFile(path) as packed:
+                        members = {
+                            member.filename: packed.read(member) for member in packed.infolist()
+                            if not member.filename.endswith("THIRD_PARTY_LICENSES.txt")
+                        }
+                    with zipfile.ZipFile(path, "w") as packed:
+                        for member, content in members.items():
+                            packed.writestr(member, content)
+                (folder / f"{name}.sha256").write_bytes(
+                    f"{package_cli.digest(path)}  {name}\n".encode("ascii")
+                )
+                with self.assertRaisesRegex(SystemExit, "invalid.*archive"):
+                    package_cli.verify(folder, self.version)
+                self.assertFalse((folder / "SHA256SUMS").exists())
+                self.assertEqual(len(list(folder.glob("*.sha256"))), len(package_cli.TARGETS))
+
+
+class LicenseNoticeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.folder = Path(temporary)
+        self.workspace = self.folder / "workspace"
+        self.workspace.mkdir()
+        self.make_crate(
+            self.workspace, "baozi-cli", "0.1.0", extra="""[workspace]
+resolver = "3"
+members = ["unrelated"]
+
+[dependencies]
+previous = { package = "shared", path = "../shared-v1" }
+current = { package = "shared", path = "../shared-v2" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+encoding_rs = { path = "../windows" }
+
+[dev-dependencies]
+dev-only = { path = "../dev" }
+
+[build-dependencies]
+build-only = { path = "../build" }
+""",
+        )
+        self.make_crate(
+            self.workspace / "unrelated", "unrelated", "0.1.0", extra="""[dependencies]
+shared = { path = "../../shared-v1", features = ["other"] }
+""",
+        )
+        first = self.make_crate(
+            self.folder / "shared-v1", "shared", "1.2.3", 'license = "MIT/Apache-2.0"\n',
+            extra="""[dependencies]
+workspace-only = { path = "../workspace-only", optional = true }
+
+[features]
+other = ["dep:workspace-only"]
+""",
+        )
+        (first / "LICENSE-MIT").write_bytes(b"Full first license\r\nSecond line.\r\n")
+        (first / "ATTRIBUTION.md").write_bytes(b"Full attribution, including authors.\n")
+        second = self.make_crate(
+            self.folder / "shared-v2", "shared", "2.3.4", 'license-file = "legal/TERMS"\n',
+        )
+        (second / "legal").mkdir()
+        (second / "legal/TERMS").write_bytes(b"Full second license\nNo SPDX identifier.\n")
+        windows = self.make_crate(
+            self.folder / "windows", "encoding_rs", "1.0.0", 'license = "MIT AND BSD-3-Clause"\n',
+        )
+        (windows / "LICENSE-MIT").write_bytes(b"Full Windows license\n")
+        (windows / "LICENSE-WHATWG").write_bytes(b"Full WHATWG notice\nWith copyright.\n")
+        for name in ("dev", "build", "workspace-only"):
+            crate = name if name == "workspace-only" else f"{name}-only"
+            self.make_crate(self.folder / name, crate, "1.0.0")
+        subprocess.run(
+            ["cargo", "generate-lockfile", "--offline"], cwd=self.workspace,
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def make_crate(self, path, name, version, license_metadata="", extra=""):
+        (path / "src").mkdir(parents=True)
+        (path / "src/lib.rs").touch()
+        (path / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2024"\n'
+            f"{license_metadata}\n{extra}", encoding="utf-8",
+        )
+        return path
+
+    def test_selected_target_normal_closure_and_full_text(self):
+        from bundle_cli_licenses import cli_license_notices
+
+        linux = cli_license_notices("x86_64-unknown-linux-gnu", self.workspace)
+        windows = cli_license_notices("x86_64-pc-windows-msvc", self.workspace)
+        self.assertNotIn("encoding_rs 1.0.0", linux)
+        self.assertIn("encoding_rs 1.0.0\nSPDX: MIT AND BSD-3-Clause", windows)
+        self.assertIn("Full WHATWG notice\nWith copyright.\n", windows)
+        for notice in (linux, windows):
+            self.assertIn("shared 1.2.3\nSPDX: MIT OR Apache-2.0", notice)
+            self.assertIn("Full first license\nSecond line.\n", notice)
+            self.assertIn("Full attribution, including authors.", notice)
+            self.assertIn("shared 2.3.4\nSPDX:", notice)
+            self.assertIn("legal/TERMS", notice)
+            self.assertIn("Full second license\nNo SPDX identifier.\n", notice)
+            for excluded in ("dev-only", "build-only", "workspace-only", "unrelated", "baozi-cli"):
+                self.assertNotIn(excluded, notice)
+        self.assertEqual(linux, cli_license_notices("x86_64-unknown-linux-gnu", self.workspace))
+
+    def test_missing_primary_declared_and_additional_text_are_errors(self):
+        from bundle_cli_licenses import cli_license_notices
+
+        missing_files = {
+            "shared-v1/LICENSE-MIT": r"shared 1\.2\.3.*license",
+            "shared-v2/legal/TERMS": r"shared 2\.3\.4.*legal/TERMS",
+            "windows/LICENSE-MIT": r"encoding_rs 1\.0\.0.*license",
+            "windows/LICENSE-WHATWG": r"encoding_rs 1\.0\.0.*LICENSE-WHATWG",
+        }
+        for relative, message in missing_files.items():
+            with self.subTest(relative=relative):
+                path = self.folder / relative
+                content = path.read_bytes()
+                path.unlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, message):
+                        cli_license_notices("x86_64-pc-windows-msvc", self.workspace)
+                finally:
+                    path.write_bytes(content)
+
+
+class ObjectiveCNoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.package = {
+            "name": "objc2",
+            "version": "0.6.5",
+            "source": "registry+https://github.com/rust-lang/crates.io-index",
+            "manifest_path": str(self.folder / "Cargo.toml"),
+            "license": "MIT",
+            "license_file": None,
+        }
+
+    def test_mac_runtime_crates_bundle_both_full_notices_without_network(self):
+        upstream = "https://raw.githubusercontent.com/madsmtm/objc2"
+        fixtures = Path(__file__).resolve().parents[1] / "licenses" / "objc2"
+        revisions = {
+            ("block2", "0.6.2"): "b4167b582b2f75f9a1be75495c41b765344fd03c",
+            ("dispatch2", "0.3.1"): "8852b424193ca41602281b3d7540d7c8ed51e49a",
+            ("objc2", "0.6.5"): "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+            ("objc2-encode", "4.1.0"): "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+        }
+        with patch(
+            "socket.create_connection", side_effect=AssertionError("unexpected network request"),
+        ):
+            for (name, version), revision in revisions.items():
+                with self.subTest(name=name, version=version):
+                    package = dict(self.package, name=name, version=version)
+                    bundle = bundle_cli_licenses.package_notices(package)
+                    for filename, ref in (
+                        ("LICENSE.md", revision),
+                        ("LICENSE.txt", "757cd841d0293341dbefd9b99d7548dec244ffde"),
+                    ):
+                        text = (fixtures / filename).read_text(encoding="utf-8")
+                        header = f"\n--- {filename} ({upstream}/{ref}/{filename}) ---\n"
+                        self.assertIn(header + text, bundle)
+
+    def test_missing_or_modified_vendored_notices_are_errors(self):
+        for filename in ("LICENSE.md", "LICENSE.txt"):
+            with self.subTest(filename=filename):
+                vendored = self.folder / f"fixture-{filename}"
+                shutil.copytree(bundle_cli_licenses.OBJC_LICENSE_DIR, vendored)
+                path = vendored / filename
+                path.unlink()
+                with patch.object(bundle_cli_licenses, "OBJC_LICENSE_DIR", vendored):
+                    with self.assertRaises(FileNotFoundError) as missing:
+                        bundle_cli_licenses.package_notices(self.package)
+                    self.assertEqual(missing.exception.filename, str(path))
+                    path.write_bytes(b"Modified notice\n")
+                    with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                        bundle_cli_licenses.package_notices(self.package)
+
+    def test_unpinned_version_or_source_does_not_use_vendored_notices(self):
+        for overrides in ({"version": "0.6.6"}, {"source": None}):
+            with self.subTest(overrides=overrides):
+                with self.assertRaisesRegex(ValueError, "no license text found"):
+                    bundle_cli_licenses.package_notices(dict(self.package, **overrides))
+
+
+if __name__ == "__main__":
+    unittest.main()
