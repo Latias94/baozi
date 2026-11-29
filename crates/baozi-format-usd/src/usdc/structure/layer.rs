@@ -389,7 +389,7 @@ impl<'a> Tables<'a> {
         parent: Option<usize>,
         values: &Values<'_, 'a, '_>,
     ) -> Result<Prim<'a>, ImportError> {
-        let mut specifier = None;
+        let mut specifier = Specifier::Over;
         let mut type_name = Cow::Borrowed("");
         let mut fields = Vec::new();
         for (i, field) in self.spec_fields(spec).enumerate() {
@@ -398,12 +398,12 @@ impl<'a> Tables<'a> {
             match key {
                 "specifier" => {
                     let value = field.value.inline_as(Rep::SPECIFIER)?;
-                    specifier = Some(match value {
+                    specifier = match value {
                         0 => Specifier::Def,
                         1 => Specifier::Over,
                         2 => Specifier::Class,
                         _ => return Err(invalid("invalid USDC prim specifier")),
-                    });
+                    };
                 }
                 "typeName" => {
                     type_name = owned_name(
@@ -421,7 +421,7 @@ impl<'a> Tables<'a> {
         }
         Ok(Prim {
             parent,
-            specifier: specifier.ok_or_else(|| invalid("USDC prim is missing its specifier"))?,
+            specifier,
             name: owned_name(self.token(path.token)?, "", values.ctx)?,
             type_name,
             fields,
@@ -438,6 +438,7 @@ impl<'a> Tables<'a> {
     ) -> Result<(), ImportError> {
         let relationship = matches!(spec.kind, SpecKind::Relationship);
         let mut type_name = relationship.then_some(Cow::Borrowed("rel"));
+        let mut is_custom = false;
         let mut default = None;
         let mut fields = Vec::new();
         let mut samples = None;
@@ -447,6 +448,12 @@ impl<'a> Tables<'a> {
             checkpoint(values.ctx, i)?;
             let key = self.token(field.key)?;
             match key {
+                "custom" => {
+                    let Value::Bool(value) = values.decode(field.value, 0)? else {
+                        return Err(invalid("invalid USDC custom field"));
+                    };
+                    is_custom = value;
+                }
                 "typeName" if !relationship => {
                     type_name = Some(owned_name(
                         self.token(field.value.inline_as(Rep::TOKEN)?)?,
@@ -481,6 +488,7 @@ impl<'a> Tables<'a> {
                 Property {
                     name: owned_name(name, "", values.ctx)?,
                     type_name,
+                    is_custom,
                     value: Some(value),
                     fields,
                 },
@@ -493,6 +501,7 @@ impl<'a> Tables<'a> {
                 Property {
                     name: owned_name(name, ".timeSamples", values.ctx)?,
                     type_name: owned_name(&type_name, "", values.ctx)?,
+                    is_custom,
                     value: Some(values.time_samples(rep, &type_name)?),
                     fields: Vec::new(),
                 },
@@ -507,6 +516,7 @@ impl<'a> Tables<'a> {
                 Property {
                     name: owned_name(name, ".connect", values.ctx)?,
                     type_name: owned_name(&type_name, "", values.ctx)?,
+                    is_custom,
                     value: Some(value),
                     fields,
                 },
@@ -521,6 +531,7 @@ impl<'a> Tables<'a> {
             Property {
                 name: owned_name(name, "", values.ctx)?,
                 type_name,
+                is_custom,
                 value,
                 fields,
             },

@@ -1,0 +1,22 @@
+#usda 1.0
+(
+    defaultPrim = "Crowd"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def PointInstancer "Crowd" {
+    rel prototypes = </Crowd/Prototypes/Hidden>
+    int[] protoIndices = [0]
+    point3f[] positions = [(2, 0, 0)]
+
+    over "Prototypes" {
+        def Mesh "Hidden" {
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            custom string studio:material = "paint"
+        }
+    }
+}

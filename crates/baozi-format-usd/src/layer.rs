@@ -34,6 +34,7 @@ pub(crate) struct Prim<'a> {
 pub(crate) struct Property<'a> {
     pub(crate) name: Name<'a>,
     pub(crate) type_name: Name<'a>,
+    pub(crate) is_custom: bool,
     pub(crate) value: Option<Value<'a>>,
     pub(crate) fields: Vec<Field<'a>>,
 }
@@ -67,6 +68,7 @@ pub(crate) enum Value<'a> {
     None,
     Bool(bool),
     Integer(i64),
+    Unsigned(u64),
     Float(f64),
     Text(Name<'a>),
     Path(Name<'a>),
@@ -93,6 +95,7 @@ impl Value<'_> {
     pub(crate) fn number(&self) -> Option<f64> {
         match *self {
             Self::Integer(value) => Some(value as f64),
+            Self::Unsigned(value) => Some(value as f64),
             Self::Float(value) => Some(value),
             _ => None,
         }
@@ -101,6 +104,7 @@ impl Value<'_> {
     pub(crate) fn integer(&self) -> Option<i64> {
         match *self {
             Self::Integer(value) => Some(value),
+            Self::Unsigned(value) => i64::try_from(value).ok(),
             _ => None,
         }
     }

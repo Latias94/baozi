@@ -2,9 +2,9 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 use baozi_core::{
-    ColorInterpretation, Image, ImageData, ImageId, Primitive, Sampler, SamplerId, Scene, Texture,
-    TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel, TextureChannelSwizzle,
-    TextureId, TextureRole,
+    ColorInterpretation, Image, ImageData, ImageId, MipmapFilter, Primitive, Sampler, SamplerId,
+    Scene, TexelFilter, Texture, TextureAddressMode, TextureBinding, TextureBlendOp,
+    TextureChannel, TextureChannelSwizzle, TextureId, TextureRole,
 };
 use baozi_import::{
     AssetPath, DecodeBudget, ImageLoadPolicy, ImportError, ImportErrorKind, ImportMode, IoError,
@@ -23,6 +23,8 @@ use super::{
 pub(super) enum Output {
     Rgb,
     Scalar(usize),
+    MaterialXRgb,
+    RedRgb,
 }
 
 impl Output {
@@ -39,16 +41,25 @@ impl Output {
 
     fn select<T: Copy>(self, lanes: [T; 4]) -> [T; 3] {
         match self {
-            Self::Rgb => [lanes[0], lanes[1], lanes[2]],
+            Self::Rgb | Self::MaterialXRgb => [lanes[0], lanes[1], lanes[2]],
+            Self::RedRgb => [lanes[0]; 3],
             Self::Scalar(lane) => [lanes[lane]; 3],
         }
     }
 
-    fn swizzle(self, gray: bool) -> TextureChannelSwizzle {
-        use TextureChannel::{Alpha, Blue, Green, Red};
+    fn swizzle(self, info: ImageInfo) -> TextureChannelSwizzle {
+        use TextureChannel::{Alpha, Blue, Green, Red, Zero};
+        let gray = info.grayscale.unwrap_or(false);
         match self {
             Self::Rgb if gray => TextureChannelSwizzle::Three([Red; 3]),
-            Self::Rgb => TextureChannelSwizzle::RGB,
+            // MaterialX reads the first N file channels and pads missing ones with zero.
+            Self::MaterialXRgb if gray => TextureChannelSwizzle::Three([
+                Red,
+                if info.grayscale_alpha { Alpha } else { Zero },
+                Zero,
+            ]),
+            Self::Rgb | Self::MaterialXRgb => TextureChannelSwizzle::RGB,
+            Self::RedRgb => TextureChannelSwizzle::Three([Red; 3]),
             Self::Scalar(lane) => {
                 let lane = if gray && lane < 3 { 0 } else { lane };
                 TextureChannelSwizzle::One([[Red, Green, Blue, Alpha][lane]])
@@ -58,23 +69,36 @@ impl Output {
 }
 
 #[derive(Clone, Copy)]
-enum SourceColor {
+pub(super) enum SourceColor {
     Auto,
     Raw,
     Srgb,
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct ImageSource<'a> {
+    pub(super) node: usize,
+    pub(super) reference: &'a str,
+    pub(super) coordinates: Coordinates,
+    pub(super) color: SourceColor,
+    pub(super) wrap: [Option<TextureAddressMode>; 2],
+    pub(super) filter: TexelFilter,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Sample<'a> {
-    node: usize,
-    role: TextureRole,
-    output: Output,
-    reference: &'a str,
-    coordinates: Coordinates,
-    color: SourceColor,
-    wrap: [Option<TextureAddressMode>; 2],
-    strength: f32,
+    pub(super) source: ImageSource<'a>,
+    pub(super) role: TextureRole,
+    pub(super) output: Output,
+    pub(super) strength: f32,
     pub(super) factor: [f32; 3],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct SampleKey {
+    source: usize,
+    uv_set: u32,
+    constant_uv: bool,
 }
 
 impl<'layer> Sample<'layer> {
@@ -185,21 +209,28 @@ impl<'layer> Sample<'layer> {
         Ok((
             fallback,
             Some(Self {
-                node,
+                source: ImageSource {
+                    node,
+                    reference,
+                    coordinates,
+                    color,
+                    wrap,
+                    filter: TexelFilter::Linear,
+                },
                 role,
                 output,
-                reference,
-                coordinates,
-                color,
-                wrap,
                 strength,
                 factor,
             }),
         ))
     }
 
-    pub(super) fn uv_key(self) -> (u32, bool) {
-        (self.coordinates.set, self.coordinates.constant)
+    pub(super) fn key(self) -> SampleKey {
+        SampleKey {
+            source: self.source.node,
+            uv_set: self.source.coordinates.set,
+            constant_uv: self.source.coordinates.constant,
+        }
     }
 }
 
@@ -210,7 +241,7 @@ fn unit(value: f32) -> bool {
 #[derive(Default)]
 pub(super) struct Resources {
     assets: HashMap<AssetPath, Option<Asset>>,
-    samplers: HashMap<[TextureAddressMode; 2], SamplerId>,
+    samplers: HashMap<([TextureAddressMode; 2], TexelFilter), SamplerId>,
     textures: HashMap<(ImageId, SamplerId), TextureId>,
 }
 
@@ -233,15 +264,16 @@ impl Resources {
         scene: &mut Scene,
         budget: &DecodeBudget,
     ) -> Result<Option<TextureBinding>, ImportError> {
-        let access = Access::for_reference(sample.reference, network.ctx);
+        let source = sample.source;
+        let access = Access::for_reference(source.reference, network.ctx);
         let deferred = access == Access::Reference;
-        let Some(asset) = self.asset(sample, access, network, budget)? else {
+        let Some(asset) = self.asset(source, access, network, budget)? else {
             return Ok(None);
         };
         let info = asset.info;
         if !deferred && info.media_type.is_none() {
             network.loss(
-                sample.node,
+                source.node,
                 "usd.texture_asset",
                 "inputs:file",
                 "unsupported texture image format",
@@ -253,10 +285,11 @@ impl Resources {
             TextureRole::BaseColor
                 | TextureRole::Diffuse
                 | TextureRole::SpecularColor
+                | TextureRole::SheenColor
                 | TextureRole::Emissive
         );
         let uses_rgb = !matches!(sample.output, Output::Scalar(3));
-        let color = match (sample.color, uses_rgb) {
+        let color = match (source.color, uses_rgb) {
             (_, false) | (SourceColor::Raw, _) => Some(false),
             (SourceColor::Srgb, _) => Some(true),
             (SourceColor::Auto, _) if deferred => Some(!data),
@@ -268,7 +301,7 @@ impl Resources {
             (false, Some(true)) => ColorInterpretation::SrgbColor,
             (true, Some(true)) => {
                 network.loss(
-                    sample.node,
+                    source.node,
                     "usd.texture_color_space",
                     "inputs:sourceColorSpace",
                     "sRGB transfer on a data channel cannot be represented",
@@ -277,7 +310,7 @@ impl Resources {
             }
             (_, None) => {
                 network.loss(
-                    sample.node,
+                    source.node,
                     "usd.texture_color_space",
                     "inputs:sourceColorSpace",
                     "auto color interpretation cannot be determined for this image",
@@ -287,7 +320,7 @@ impl Resources {
         };
         if !deferred && uses_rgb && info.grayscale.is_none() {
             network.loss(
-                sample.node,
+                source.node,
                 "usd.texture_channels",
                 "inputs:file",
                 "image channel layout is outside this texture profile",
@@ -296,11 +329,11 @@ impl Resources {
         }
         let mut wraps = [TextureAddressMode::ClampToBorder; 2];
         for (axis, name) in ["inputs:wrapS", "inputs:wrapT"].into_iter().enumerate() {
-            if let Some(mode) = sample.wrap[axis].or(info.wrap[axis]) {
+            if let Some(mode) = source.wrap[axis].or(info.wrap[axis]) {
                 wraps[axis] = mode;
             } else if !deferred {
                 network.loss(
-                    sample.node,
+                    source.node,
                     "usd.texture_wrap",
                     name,
                     "image wrap metadata cannot be interpreted",
@@ -311,7 +344,7 @@ impl Resources {
             *image
         } else {
             let id = ImageId::try_from(scene.images.len()).map_err(|_| {
-                network.invalid(sample.node, "inputs:file", "image index exceeds u32")
+                network.invalid(source.node, "inputs:file", "image index exceeds u32")
             })?;
             let media_type = info
                 .media_type
@@ -322,7 +355,7 @@ impl Resources {
                     bytes,
                     media_type,
                     uri: (access == Access::Load)
-                        .then(|| copy_text(sample.reference, network.ctx))
+                        .then(|| copy_text(source.reference, network.ctx))
                         .transpose()?,
                 },
                 AssetImage::Reference(uri) => ImageData::External { uri, media_type },
@@ -331,12 +364,12 @@ impl Resources {
             push(&mut scene.images, Image::new(data), budget)?;
             id
         };
-        let texture = self.texture(image, wraps, scene, budget)?;
+        let texture = self.texture(image, wraps, source.filter, scene, budget)?;
         let mut binding = TextureBinding::new(sample.role, texture);
-        binding.uv_set = sample.coordinates.set;
-        binding.transform = sample.coordinates.transform;
+        binding.uv_set = source.coordinates.set;
+        binding.transform = source.coordinates.transform;
         binding.strength = sample.strength;
-        binding.swizzle = sample.output.swizzle(info.grayscale.unwrap_or(false));
+        binding.swizzle = sample.output.swizzle(info);
         binding.color_interpretation = interpretation;
         if sample.factor != [1.0; 3] {
             binding.blend_op = TextureBlendOp::Multiply;
@@ -346,20 +379,20 @@ impl Resources {
 
     fn asset(
         &mut self,
-        sample: Sample<'_>,
+        source: ImageSource<'_>,
         access: Access,
         network: &mut Network<'_, '_, '_, '_>,
         budget: &DecodeBudget,
     ) -> Result<Option<&mut Asset>, ImportError> {
         let lenient = network.ctx.mode() == ImportMode::Lenient;
-        let path = match access.path(sample.reference, network.files, network.ctx) {
+        let path = match access.path(source.reference, network.files, network.ctx) {
             Ok(path) => path,
             Err(error)
                 if lenient
                     && (unavailable(&error)
                         || matches!(error.kind(), ImportErrorKind::InvalidData { .. })) =>
             {
-                network.loss(sample.node, "usd.texture_asset", "inputs:file", &error)?;
+                network.loss(source.node, "usd.texture_asset", "inputs:file", &error)?;
                 return Ok(None);
             }
             Err(error) => return Err(error.with_location(network.location())),
@@ -370,10 +403,10 @@ impl Resources {
         let value = match self.assets.entry(path) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let value = match read_asset(access, entry.key(), sample, network, budget) {
+                let value = match read_asset(access, entry.key(), source, network, budget) {
                     Ok(asset) => Some(asset),
                     Err(error) if lenient && unavailable(&error) => {
-                        network.loss(sample.node, "usd.texture_asset", "inputs:file", &error)?;
+                        network.loss(source.node, "usd.texture_asset", "inputs:file", &error)?;
                         None
                     }
                     Err(error) => return Err(error.with_location(network.location())),
@@ -389,19 +422,25 @@ impl Resources {
         &mut self,
         image: ImageId,
         wraps: [TextureAddressMode; 2],
+        filter: TexelFilter,
         scene: &mut Scene,
         budget: &DecodeBudget,
     ) -> Result<TextureId, ImportError> {
-        let sampler = if let Some(&sampler) = self.samplers.get(&wraps) {
+        let sampler = if let Some(&sampler) = self.samplers.get(&(wraps, filter)) {
             sampler
         } else {
             let sampler = SamplerId::try_from(scene.samplers.len())
                 .map_err(|_| ImportError::invalid_data("OpenUSD sampler index exceeds u32"))?;
             let mut value = Sampler::default();
             [value.address_u, value.address_v] = wraps;
+            value.minification = filter;
+            value.magnification = filter;
+            if filter == TexelFilter::Nearest {
+                value.mipmap = MipmapFilter::Nearest;
+            }
             reserve_entry(&mut self.samplers, budget, "OpenUSD texture samplers")?;
             push(&mut scene.samplers, value, budget)?;
-            self.samplers.insert(wraps, sampler);
+            self.samplers.insert((wraps, filter), sampler);
             sampler
         };
         if let Some(&id) = self.textures.get(&(image, sampler)) {
@@ -421,7 +460,7 @@ impl Resources {
 fn read_asset(
     access: Access,
     path: &AssetPath,
-    sample: Sample<'_>,
+    source: ImageSource<'_>,
     network: &mut Network<'_, '_, '_, '_>,
     budget: &DecodeBudget,
 ) -> Result<Asset, ImportError> {
@@ -433,8 +472,8 @@ fn read_asset(
                 image: AssetImage::Reference(reference_uri(path, network.files, ctx)?),
             });
         }
-        Access::Inline => read_inline(sample.reference, budget, ctx)?,
-        Access::Load => network.files.read(sample.reference, ctx, |size| {
+        Access::Inline => read_inline(source.reference, budget, ctx)?,
+        Access::Load => network.files.read(source.reference, ctx, |size| {
             if size == 0 {
                 return Err(ImportError::invalid_data("OpenUSD texture image is empty"));
             }

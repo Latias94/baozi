@@ -1,0 +1,43 @@
+#usda 1.0
+(
+    defaultPrim = "Root"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "Root"
+{
+    custom string studio:take = "Idle 04"
+    custom double studio:rate = 29.97
+    custom float2 studio:window = (0.25, 1)
+    custom int64 render:priority = -4
+    custom uint64 render:job = 18446744073709551615
+    string ordinary = "Do not capture"
+    custom string studio:missing
+    custom double3 xformOp:translate = (2, 3, 4)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Material "Paint"
+    {
+        custom string studio:finish = "eggshell"
+        token outputs:surface.connect = </Root/Paint/Surface.outputs:surface>
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            token outputs:surface
+        }
+    }
+
+    def Mesh "Patch" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        uniform token subdivisionScheme = "none"
+        custom point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (interpolation = "vertex")
+        custom token studio:surface = "paint"
+        float3 primvars:studio:direction = (0, 0, 1)
+        bool[] primvars:studio:printed = [true, false, true] (interpolation = "vertex")
+        rel material:binding = </Root/Paint>
+    }
+}

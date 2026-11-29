@@ -32,6 +32,12 @@ order. In-between shapes are outside the runtime profile. Use `baozi-eval` to ev
 the scene and vertex-domain streams. The renderer's preparation pipeline unifies corner attributes
 before evaluating vertex normals. [Pixar deformation oracle](../testing/usd-oracle.md)
 
+Static `PointInstancer` prims collect placements into batches that share prototype meshes.
+Each placement applies the prototype's local transforms, then its authored scale, quaternion
+orientation, and position. `invisibleIds` filters the batch by authored IDs or source row if
+`ids` is absent. Supported batches with TRS placements can round-trip through glTF's
+`EXT_mesh_gpu_instancing`. A placement with shear retains its affine matrix in the scene.
+
 ## Materials and composition
 
 `UsdPreviewSurface` supports metallic-roughness and specular workflows. `UsdUVTexture`,
@@ -39,6 +45,17 @@ before evaluating vertex normals. [Pixar deformation oracle](../testing/usd-orac
 address modes, and transforms. Image bytes use the namespace of the layer that declares the
 asset. `list-deps` reports paths declared by the root layer of a standalone file. USDZ members
 remain in the package namespace.
+
+MaterialX Standard Surface and USD Preview Surface terminals support image, texture coordinate,
+place2d, normal map, multiply, and constant nodes where their results fit Baozi's material model.
+Standard Surface also projects supported clearcoat, sheen, specular, IOR, transmission, and
+emission inputs. Unsupported shading operations follow the import mode's loss policy.
+
+Use `CustomPropertiesOptions::CaptureAll` to retain unconsumed custom attributes and
+scalar or vector primvars under `usd.custom` on nodes, meshes, and materials. Captured values
+use `MetadataValue` scalars, vectors, or arrays. A prefix allowlist matches the authored
+property name, including the `primvars:` namespace. Captured entries and payloads count
+toward the same import-wide limits as the other supported DCC formats.
 
 A prim may select one local default variant with disjoint opinions and use a single reference or
 payload to a prim in the same document or a sibling layer. Unresolved optional projections and

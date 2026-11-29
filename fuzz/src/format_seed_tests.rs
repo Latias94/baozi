@@ -50,6 +50,29 @@ fn usd_seeds_cover_text_crate_and_aligned_package() {
 }
 
 #[test]
+fn usd_sidecar_flags_exercise_bounded_custom_property_capture() {
+    let primary =
+        b"#usda 1.0\ndef Xform \"Root\" { custom uint64 studio:job = 18446744073709551615 }\n";
+    let mut frame = b"\xffBS\x04".to_vec();
+    frame.extend_from_slice(&(primary.len() as u16).to_le_bytes());
+    frame.extend_from_slice(primary);
+    frame.extend_from_slice(&[0, 0]);
+    for mode in [Lenient, ImportMode::Strict] {
+        let scene = read_usd(&frame, mode).unwrap().scene;
+        let Some(MetadataValue::Map(values)) = scene.nodes[0].metadata.get("usd.custom") else {
+            panic!("missing opted-in USD properties");
+        };
+        assert_eq!(values["studio:job"], MetadataValue::Uint(u64::MAX));
+    }
+    frame[3] = 0;
+    assert!(
+        read_usd(&frame, Lenient).unwrap().scene.nodes[0]
+            .metadata
+            .is_empty()
+    );
+}
+
+#[test]
 fn collada_seeds_preserve_geometry_and_deformation_and_reject_node_cycles() {
     for mode in [ImportMode::Lenient, ImportMode::Strict] {
         for (seed, deformed) in [

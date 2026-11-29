@@ -7,13 +7,21 @@ Their Crate and package equivalents were generated with Apple USD Tools 0.25.11.
 a relationship with delete and prepend operations. OpenUSD 25.11 `ComputeBoundMaterial`
 returned the same material for each mesh in both encodings.
 `skinned_morph.usda` supplies the combined skinning and blend shape oracle.
+`custom_properties.usda` and `materialx_standard.usda` exercise authored DCC properties and
+a MaterialX Standard Surface network. Their paired Crate layers use OpenUSD 25.11.
+`point_instancer.usda` targets a mesh beneath a pure `over`. Its Crate counterpart uses
+OpenUSD 25.11 `Sdf.Layer.CreateAnonymous`, `ImportFromString`, and `Export` with the same
+version override, preserving the case where the Crate omits the default `over` specifier.
 
 ```sh
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat moving_mesh.usda -o moving_mesh.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat animated_skin.usda -o animated_skin.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat inherited_material.usda -o inherited_material.usdc
+USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat custom_properties.usda -o custom_properties.usdc
+USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat materialx_standard.usda -o materialx_standard.usdc
 usdzip moving_mesh.usdz moving_mesh.usdc
 usdzip animated_skin.usdz animated_skin.usdc
+usdzip point_instancer.usdz point_instancer.usdc
 usdchecker moving_mesh.usdz
 usdchecker animated_skin.usdz
 ```

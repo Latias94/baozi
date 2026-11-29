@@ -45,6 +45,9 @@ texture slots leave the corresponding file absent. The full encoded input is cap
 | `01` | Deny external resolution and opens with `ExternalDenied`. The primary can still open. |
 | `10` or `11` | Resolve relative paths within the virtual root. References that escape the root or resolve to rooted or URI paths return `OutsideRoot`. |
 
+Bit 2 opts into FBX, COLLADA, and OpenUSD custom property capture. Each import can retain up
+to 128 custom entries within an 8 KiB storage budget shared with the total decoder budget.
+
 FBX and COLLADA also accept their original `ff 42 5a` frame, a little-endian `u16` primary length,
 the primary bytes, and the PNG bytes. That frame uses memory resolution and supplies a PNG slot
 even when the remainder is empty.

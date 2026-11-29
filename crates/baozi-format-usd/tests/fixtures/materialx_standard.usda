@@ -1,0 +1,116 @@
+#usda 1.0
+
+# Original Baozi test fixture, licensed MIT OR Apache-2.0.
+def Material "Paint"
+{
+    token outputs:mtlx:surface.connect = </Paint/Graph.outputs:surface>
+    token outputs:surface.connect = </Paint/Universal.outputs:surface>
+
+    def Shader "Universal"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0, 1, 0)
+        token outputs:surface
+    }
+
+    def NodeGraph "Graph"
+    {
+        float inputs:baseWeight = 0.5
+        token outputs:surface.connect = </Paint/Graph/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            float inputs:base.connect = </Paint/Graph.inputs:baseWeight>
+            color3f inputs:base_color.connect = </Paint/Graph/Tinted.outputs:out>
+            float inputs:metalness = 0.375
+            float inputs:specular = 0.75
+            color3f inputs:specular_color = (0.5, 0.75, 1)
+            float inputs:specular_roughness.connect = </Paint/Graph/Amount.outputs:out>
+            float inputs:specular_IOR = 1.625
+            float inputs:coat = 0.25
+            float inputs:coat_roughness = 0.375
+            float inputs:sheen = 0.5
+            color3f inputs:sheen_color = (0.25, 0.5, 1)
+            float inputs:sheen_roughness = 0.625
+            float inputs:transmission = 0.125
+            color3f inputs:opacity = (0.875, 0.875, 0.875)
+            float inputs:emission = 2
+            color3f inputs:emission_color = (0.5, 0.25, 0.125)
+            vector3f inputs:normal.connect = </Paint/Graph/Normal.outputs:out>
+            token outputs:out
+        }
+
+        def Shader "Tinted"
+        {
+            uniform token info:id = "ND_multiply_color3FA"
+            color3f inputs:in1.connect = </Paint/Graph/Color.outputs:out>
+            float inputs:in2.connect = </Paint/Graph/Amount.outputs:out>
+            color3f outputs:out
+        }
+
+        def Shader "Amount"
+        {
+            uniform token info:id = "ND_constant_float"
+            float inputs:value = 0.5
+            float outputs:out
+        }
+
+        def Shader "Color"
+        {
+            uniform token info:id = "ND_image_color3"
+            asset inputs:file = @materialx_color.png@ (colorSpace = "srgb_texture")
+            color3f inputs:default = (0.25, 0.5, 1)
+            float2 inputs:texcoord.connect = </Paint/Graph/Placement.outputs:out>
+            string inputs:uaddressmode = "mirror"
+            string inputs:vaddressmode = "clamp"
+            string inputs:filtertype = "closest"
+            color3f outputs:out
+        }
+
+        def Shader "Normal"
+        {
+            uniform token info:id = "ND_normalmap_float"
+            vector3f inputs:in.connect = </Paint/Graph/NormalImage.outputs:out>
+            float inputs:scale = 0.375
+            vector3f outputs:out
+        }
+
+        def Shader "NormalImage"
+        {
+            uniform token info:id = "ND_image_vector3"
+            asset inputs:file = @materialx_normal.png@
+            vector3f outputs:out
+        }
+
+        def Shader "Placement"
+        {
+            uniform token info:id = "ND_place2d_vector2"
+            float2 inputs:texcoord.connect = </Paint/Graph/UV.outputs:out>
+            float2 inputs:pivot = (0.5, 0.5)
+            float2 inputs:scale = (2, 4)
+            float inputs:rotate = 90
+            float2 inputs:offset = (0.125, 0.25)
+            int inputs:operationorder = 0
+            float2 outputs:out
+        }
+
+        def Shader "UV"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 1
+            float2 outputs:out
+        }
+    }
+}
+
+def Mesh "Panel" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    uniform token subdivisionScheme = "none"
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (interpolation = "vertex")
+    texCoord2f[] primvars:st1 = [(0, 0), (0.5, 0), (0, 0.5)] (interpolation = "vertex")
+    rel material:binding = </Paint>
+}

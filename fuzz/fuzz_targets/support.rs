@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
 use baozi::{
-    AssetDependency, AssetIo, AssetPath, ImportError, ImportLimits, ImportMode, ImportReport,
-    Importer, MemoryAssetIo, Scene, SceneSummary,
+    AssetDependency, AssetIo, AssetPath, CustomPropertiesOptions, ImportError, ImportLimits,
+    ImportMode, ImportReport, Importer, MemoryAssetIo, Scene, SceneSummary,
     formats::{
         collada::ColladaImporter, fbx::FbxImporter, gltf::GltfImporter, obj::ObjImporter,
         ply::PlyImporter, stl::StlImporter, threemf::ThreeMfImporter, usd::UsdImporter,
@@ -240,6 +240,7 @@ struct FramedInput<'a> {
     texture: Option<&'a [u8]>,
     layer: Option<&'a [u8]>,
     policy: ReferencePolicy,
+    capture_custom: bool,
 }
 
 impl<'a> FramedInput<'a> {
@@ -250,6 +251,7 @@ impl<'a> FramedInput<'a> {
             texture: None,
             layer: None,
             policy: ReferencePolicy::Memory,
+            capture_custom: false,
         };
 
         if let Some(frame) = data.strip_prefix(b"\xffBS") {
@@ -261,6 +263,7 @@ impl<'a> FramedInput<'a> {
                 1 => ReferencePolicy::Deny,
                 _ => ReferencePolicy::SameRoot,
             };
+            input.capture_custom = flags & 4 != 0;
             let (primary, tail) = take_payload(frame, "fuzz sidecar primary")?;
             input.primary = primary;
             let texture = if has_layer_slot {
@@ -351,7 +354,15 @@ fn read_with_discovery(
     let result = ImportWithDiscovery {
         scenes: importer.list_scenes_asset(&io, &path),
         dependencies: importer.list_dependencies_asset(&io, &path),
-        report: importer.read_asset(&io, &path),
+        report: if input.capture_custom {
+            let options = importer
+                .options()
+                .clone()
+                .with_option(CustomPropertiesOptions::CaptureAll);
+            importer.read_asset_with(&io, &path, &options)
+        } else {
+            importer.read_asset(&io, &path)
+        },
     };
     if let Ok(scenes) = &result.scenes {
         assert!(

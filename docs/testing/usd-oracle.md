@@ -104,7 +104,7 @@ On Rust 1.88, the three encodings each matched 384 reference positions across si
 
 ## Verify Baozi-authored layers and packages
 
-Run from the repository root with `usdcat` and `usdchecker` on `PATH`. The first three inputs
+Run from the repository root with `usdcat` and `usdchecker` on `PATH`. The four USDA fixtures
 use Strict export. `BoxTextured` uses Lenient export because it carries glTF asset metadata
 and a non-default texture filter.
 
@@ -114,7 +114,7 @@ out="$(mktemp -d)"
 fixtures=crates/baozi-format-usd/tests/fixtures
 texture=tools/consumers/assets/fixtures/upstream/Models/BoxTextured/glTF/BoxTextured.gltf
 for extension in usda usdc usdz; do
-    for sample in moving_mesh animated_skin inherited_material; do
+    for sample in moving_mesh animated_skin inherited_material skinned_morph; do
         file="$out/$sample.$extension"
         target/debug/baozi convert "$fixtures/$sample.usda" "$file" \
             --strict --loss-policy strict
@@ -131,7 +131,7 @@ for file in "$out"/*.usdz; do
 done
 ```
 
-The native checks accepted all 12 assets and accepted all four packages under the ARKit
+The native checks accepted all 15 assets and accepted all five packages under the ARKit
 rules. For runtime verification, the exporter integration tests also compare strict
 reimport of material subsets, texture bytes, camera extents, and world-space skeletal and
 blend shape motion. The renderer tests compare the actual pixels for animated geometry,
@@ -145,7 +145,15 @@ and seconds 0, 0.25, 0.5, 0.875, and 1. The 18 deformed world-space positions ma
 in each encoding. The CPU oracle test also checks these coordinates against each export encoding.
 [Fixture](../../crates/baozi-format-usd/tests/fixtures/skinned_morph.usda) · [CPU oracle tests](../../tools/consumers/assets/tests/usd_oracle.rs)
 
+The point-instancing comparison uses `UsdGeom.PointInstancer.ComputeInstanceTransformsAtTime`
+with prototype transforms and masking enabled. Apply each descendant mesh's transforms relative
+to its prototype root, then the returned instance transform and the instancer's world transform.
+OpenUSD 25.11 and Baozi matched 81 world-space positions across USDA, USDC, and USDZ. The largest
+absolute component error was `2.42e-8` in the half-precision quaternion case. The tests also
+cover a prototype under a pure `over`, 64-bit visibility masks, and a transform that has shear.
+[Point instancing tests](../../crates/baozi-format-usd/tests/point_instancer.rs)
+
 ```sh
 BAOZI_GPU_BACKEND=metal cargo nextest run --locked -p baozi-render-wgpu \
-  -E 'test(usd_export_preserves_animated_mesh_and_skin_pixels) | test(openusd_textured_surfaces_match_gpu_readback_in_every_encoding)'
+  -E 'test(usd_export_preserves_animated_mesh_and_skin_pixels) | test(openusd_textured_surfaces_match_gpu_readback_in_every_encoding) | test(point_instancer_roundtrips_as_a_glb_gpu_instance_batch)'
 ```

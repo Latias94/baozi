@@ -12,6 +12,7 @@ mod projection;
 mod subsets;
 mod topology;
 
+pub(crate) use primvars::uses_primvar;
 pub(crate) use subsets::{MaterialBinding, material_binding};
 
 #[cfg(test)]

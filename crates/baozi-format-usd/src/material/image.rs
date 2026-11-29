@@ -99,6 +99,7 @@ pub(super) fn read_inline(
 pub(super) struct ImageInfo {
     pub(super) media_type: Option<&'static str>,
     pub(super) grayscale: Option<bool>,
+    pub(super) grayscale_alpha: bool,
     pub(super) srgb: Option<bool>,
     // A known missing wrap opinion resolves to transparent black.
     pub(super) wrap: [Option<TextureAddressMode>; 2],
@@ -136,6 +137,7 @@ impl ImageInfo {
         Self {
             media_type,
             grayscale: None,
+            grayscale_alpha: false,
             srgb: None,
             wrap: [None; 2],
         }
@@ -163,6 +165,7 @@ impl ImageInfo {
             Ok(Self {
                 media_type,
                 grayscale: None,
+                grayscale_alpha: false,
                 srgb: None,
                 wrap: [None; 2],
             })
@@ -254,6 +257,7 @@ fn png(bytes: &[u8], ctx: &ImportContext<'_>) -> Result<ImageInfo, ImportError> 
     Ok(ImageInfo {
         media_type: Some("image/png"),
         grayscale: Some(grayscale),
+        grayscale_alpha: encoding == 4,
         srgb,
         wrap,
     })
@@ -300,6 +304,7 @@ fn jpeg(mut bytes: &[u8], ctx: &ImportContext<'_>) -> Result<ImageInfo, ImportEr
     Ok(ImageInfo {
         media_type: Some("image/jpeg"),
         grayscale,
+        grayscale_alpha: false,
         srgb: if has_profile {
             None
         } else {

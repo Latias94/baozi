@@ -5,7 +5,7 @@ use baozi_import::{ImportContext, ImportError, ImportLimits, SourceLocation};
 use glam::{DAffine2, DVec2};
 
 use crate::Files;
-use crate::layer::{ListOp, Prim, Specifier, Value, field};
+use crate::layer::{ListOp, Prim, Property, Specifier, Value, field};
 use crate::stage::Index;
 use crate::xform;
 
@@ -22,11 +22,17 @@ pub(super) struct Port<'a> {
 }
 
 pub(super) enum Signal<'a, 'data> {
-    Value(&'a Value<'data>),
+    Value(Literal<'a, 'data>),
     Output(Port<'a>),
 }
 
-const MAX_LINKS: usize = 64;
+#[derive(Clone, Copy)]
+pub(super) struct Literal<'a, 'data> {
+    pub(super) value: &'a Value<'data>,
+    pub(super) property: &'a Property<'data>,
+}
+
+pub(super) const MAX_LINKS: usize = 64;
 
 impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
     pub(super) fn prim(&self, node: usize) -> &'layer Prim<'data> {
@@ -93,24 +99,38 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
         node: usize,
         name: &str,
     ) -> Result<Option<Signal<'layer, 'data>>, ImportError> {
+        self.trace(node, name, 0).map(|(signal, _)| signal)
+    }
+
+    pub(super) fn check_depth(&self, depth: usize) -> Result<(), ImportError> {
+        ImportLimits::check_count(
+            "OpenUSD shader connection depth",
+            depth,
+            self.ctx.limits().max_depth.min(MAX_LINKS),
+        )
+    }
+
+    pub(super) fn trace(
+        &mut self,
+        node: usize,
+        name: &str,
+        downstream: usize,
+    ) -> Result<(Option<Signal<'layer, 'data>>, usize), ImportError> {
         let mut current = Port { node, name };
         let mut visited = [None; MAX_LINKS];
         let mut fallback = None;
         for depth in 0..=MAX_LINKS {
             self.ctx.check_cancelled()?;
-            ImportLimits::check_count(
-                "OpenUSD shader connection depth",
-                depth + 1,
-                self.ctx.limits().max_depth.min(MAX_LINKS),
-            )?;
+            let hops = depth + 1;
+            self.check_depth(downstream + hops)?;
             if visited[..depth].contains(&Some(current)) {
                 return Err(self.invalid(current.node, current.name, "cyclic shader connection"));
             }
             visited[depth] = Some(current);
-            let (value, target) = self.authored(current.node, current.name)?;
+            let (value, target) = self.authored_literal(current.node, current.name)?;
             fallback = value.or(fallback);
             let Some(target) = target else {
-                return Ok(fallback.map(Signal::Value));
+                return Ok((fallback.map(Signal::Value), hops));
             };
             let Some((path, name)) = target.rsplit_once('.') else {
                 self.loss(
@@ -119,7 +139,7 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
                     current.name,
                     "expected a shader property path",
                 )?;
-                return Ok(fallback.map(Signal::Value));
+                return Ok((fallback.map(Signal::Value), hops));
             };
             let Some(node) = self.lookup(self.index.path(current.node), path)? else {
                 self.loss(
@@ -128,11 +148,11 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
                     current.name,
                     format_args!("cannot resolve {target}"),
                 )?;
-                return Ok(fallback.map(Signal::Value));
+                return Ok((fallback.map(Signal::Value), hops));
             };
             let source = Port { node, name };
             if name.starts_with("outputs:") && self.prim(node).type_name == "Shader" {
-                return Ok(Some(Signal::Output(source)));
+                return Ok((Some(Signal::Output(source)), hops));
             }
             if name.starts_with("inputs:")
                 || name.starts_with("outputs:")
@@ -146,7 +166,7 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
                     current.name,
                     format_args!("unsupported shader port {target}"),
                 )?;
-                return Ok(fallback.map(Signal::Value));
+                return Ok((fallback.map(Signal::Value), hops));
             }
         }
         unreachable!("shader connection limit checked before visiting each port")
@@ -157,6 +177,29 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
         node: usize,
         name: &str,
     ) -> Result<(Option<&'layer Value<'data>>, Option<&'layer str>), ImportError> {
+        self.authored_literal(node, name)
+            .map(|(literal, target)| (literal.map(|literal| literal.value), target))
+    }
+
+    pub(super) fn property(
+        &self,
+        node: usize,
+        name: &str,
+    ) -> Result<Option<&'layer Property<'data>>, ImportError> {
+        for (index, property) in self.prim(node).properties.iter().enumerate() {
+            xform::checkpoint(index, self.ctx)?;
+            if property.name == name {
+                return Ok(Some(property));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn authored_literal(
+        &mut self,
+        node: usize,
+        name: &str,
+    ) -> Result<(Option<Literal<'layer, 'data>>, Option<&'layer str>), ImportError> {
         let mut value = None;
         let mut connection = None;
         let mut samples = None;
@@ -167,11 +210,12 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
                 value = property
                     .value
                     .as_ref()
-                    .filter(|value| !matches!(value, Value::None));
+                    .filter(|value| !matches!(value, Value::None))
+                    .map(|value| Literal { value, property });
             } else if property_name.strip_suffix(".connect") == Some(name) {
                 connection = Some(property);
             } else if property_name.strip_suffix(".timeSamples") == Some(name) {
-                samples = property.value.as_ref();
+                samples = property.value.as_ref().map(|value| (value, property));
             }
         }
         let target = if let Some(property) = connection {
@@ -206,7 +250,7 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
             None
         };
         if target.is_none()
-            && let Some(Value::Dictionary(samples)) = samples
+            && let Some((Value::Dictionary(samples), property)) = samples
             && !samples.is_empty()
         {
             self.loss(
@@ -227,7 +271,8 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
                 }
                 value = first
                     .map(|(_, sample)| sample)
-                    .filter(|sample| !matches!(sample, Value::None));
+                    .filter(|sample| !matches!(sample, Value::None))
+                    .map(|value| Literal { value, property });
             }
         }
         Ok((value, target))
@@ -239,7 +284,7 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
         name: &str,
     ) -> Result<Option<&'layer Value<'data>>, ImportError> {
         match self.signal(node, name)? {
-            Some(Signal::Value(value)) => Ok(Some(value)),
+            Some(Signal::Value(literal)) => Ok(Some(literal.value)),
             Some(Signal::Output(_)) => {
                 self.loss(
                     node,
@@ -429,7 +474,7 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
                         }
                     }
                 }
-                Some(Signal::Value(value)) => self.vector(node, input, value)?,
+                Some(Signal::Value(literal)) => self.vector(node, input, literal.value)?,
                 None => [0.0; 2],
             };
             let offset = Vec2::from(
@@ -468,7 +513,7 @@ pub(super) struct Coordinates {
     pub(super) constant: bool,
 }
 
-fn to_srt(affine: DAffine2) -> Option<TextureTransform> {
+pub(super) fn to_srt(affine: DAffine2) -> Option<TextureTransform> {
     let x = affine.matrix2.x_axis;
     let y = affine.matrix2.y_axis;
     let sx = x.length();

@@ -12,6 +12,9 @@ use super::{MAX_NESTING, Parser};
 pub(super) enum Literal {
     Generic,
     Boolean,
+    U8,
+    U32,
+    U64,
     Half,
     Float,
     Double,
@@ -21,6 +24,9 @@ impl Literal {
     pub(super) fn for_type(name: &str) -> Self {
         match name.strip_suffix("[]").unwrap_or(name) {
             "bool" => Self::Boolean,
+            "uchar" => Self::U8,
+            "uint" => Self::U32,
+            "uint64" => Self::U64,
             "half" | "half2" | "half3" | "half4" | "quath" | "texCoord2h" | "texCoord3h"
             | "point3h" | "vector3h" | "normal3h" | "color3h" | "color4h" | "Vec2h" | "Vec3h"
             | "Vec4h" | "Quath" => Self::Half,
@@ -111,6 +117,17 @@ impl<'a> Parser<'a, '_, '_> {
         self.advance()?;
         let text = str::from_utf8(self.lex.raw(token))
             .map_err(|_| token.invalid("invalid USDA number"))?;
+        let unsigned = match literal {
+            Literal::U8 => Some(text.parse::<u8>().map(u64::from)),
+            Literal::U32 => Some(text.parse::<u32>().map(u64::from)),
+            Literal::U64 => Some(text.parse::<u64>()),
+            _ => None,
+        };
+        if let Some(unsigned) = unsigned {
+            return unsigned
+                .map(Value::Unsigned)
+                .map_err(|_| token.invalid("USDA integer is outside the declared unsigned range"));
+        }
         let integer = text.parse::<i64>().ok();
         if literal == Literal::Generic {
             if let Some(value) = integer {

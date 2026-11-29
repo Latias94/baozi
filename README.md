@@ -96,6 +96,10 @@ faces. `UnifyAndJoinVertices` produces indexed vertex-domain buffers while prese
 influences and morph deltas. Run `Scene::validate()` after editing the public fields.
 [Scene guide](docs/model/scene-ir.md) · [Reading animation](docs/model/reading-animation.md)
 
+Use `Importer::with_option(CustomPropertiesOptions::CaptureAll)` to retain authored custom
+properties from FBX, OpenUSD, and COLLADA. `PrefixAllowlist` limits capture to the requested
+source prefixes. `ImportLimits` bounds retained property count and bytes across the import.
+
 Optional `eval-derive` and `image-codec` features add derived GPU vertex layouts and PNG
 transcoding for in-memory textures. [Engine integration](docs/guides/engine-integration.md) ·
 [Browser viewer](docs/guides/wasm-browser-viewer.md) · [Game archive plugin](docs/guides/proprietary-game-format.md)

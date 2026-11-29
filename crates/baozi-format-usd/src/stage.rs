@@ -7,7 +7,7 @@ use baozi_core::{
 use baozi_import::{AssetPath, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::{
-    Files, copy_text, invalid,
+    Files, copy_text, custom_properties, invalid,
     layer::{Field, Layer, Prim, Specifier, Value, field, push},
     material::Materials,
     mesh,
@@ -17,6 +17,7 @@ use crate::{
 
 use self::{material_bindings::MaterialAncestors, references::arc};
 
+mod instancer;
 mod material_bindings;
 mod references;
 
@@ -256,6 +257,7 @@ impl Projection<'_> {
             .array(scope.range.len(), "OpenUSD projected nodes")?;
         nodes.resize(scope.range.len(), None);
         let mut attachments = Vec::new();
+        let mut point_instancers = Vec::new();
         let mut row = start;
         while row < scope.range.end {
             ctx.check_cancelled()?;
@@ -286,7 +288,7 @@ impl Projection<'_> {
                     continue;
                 }
                 "" | "Scope" | "Xform" | "SkelRoot" | "Skeleton" | "Mesh" | "Camera"
-                | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" => {
+                | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" | "PointInstancer" => {
                     prim.type_name.as_ref()
                 }
                 kind => {
@@ -298,7 +300,15 @@ impl Projection<'_> {
                     ""
                 }
             };
-            check_prim_fields(prim, index.path(row), ctx)?;
+            let point_instancer = formulation == "PointInstancer";
+            if point_instancer {
+                if !instancer::supported_host(index, row, start, ctx)? {
+                    row = index.ends[row];
+                    continue;
+                }
+            } else {
+                check_prim_fields(prim, index.path(row), ctx)?;
+            }
             let mut transform_steps = if row == start && scope.skip_root_transform {
                 Vec::new()
             } else {
@@ -331,7 +341,16 @@ impl Projection<'_> {
                 }
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
+            if formulation != "Mesh" {
+                custom_properties::capture(prim, &mut self.scene[node].metadata, self.budget, ctx)?;
+            }
             nodes[row - start] = Some(node);
+            if point_instancer {
+                // Prototype descendants are only visited through the relationship targets.
+                push(&mut point_instancers, (row, node), self.budget)?;
+                row = index.ends[row];
+                continue;
+            }
             let arc = arc(prim, index.path(row), ctx)?;
             if arc.is_some()
                 || matches!(
@@ -380,7 +399,7 @@ impl Projection<'_> {
                 }
             }
         }
-        Ok(())
+        self.project_instancers(index, point_instancers, &mut meshes, ctx)
     }
 
     fn mesh<'layer>(
@@ -391,31 +410,14 @@ impl Projection<'_> {
         scope: &mut MeshScope<'_, 'layer>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        ImportLimits::check_count(
-            "meshes",
-            self.scene.meshes.len() + 1,
-            ctx.limits().max_meshes,
-        )?;
-        let prim = index.nth(row);
-        let double_sided = match prim.value("doubleSided") {
-            Some(Value::Bool(value)) => *value,
-            None | Some(Value::None) => false,
-            _ => return Err(invalid("doubleSided must be a boolean")),
-        };
-        let subsets = index
-            .children(row)
-            .map(|child| index.nth(child))
-            .filter(|child| child.type_name == "GeomSubset");
         let shapes = BlendShapes::read(index, row, self.budget, ctx)?;
-        let mut geometry = if shapes.has_normal_offsets() {
-            mesh::read_with_morph_normals(prim, subsets, self.budget, ctx)?
-        } else {
-            mesh::read(prim, subsets, self.budget, ctx)?
-        };
+        let mut geometry = self.mesh_geometry(index, row, shapes.has_normal_offsets(), ctx)?;
         shapes.apply(&mut geometry, self.budget, ctx)?;
+        let nodes = scope.nodes;
+        let start = scope.start;
         let projected_node = |row: usize| {
-            row.checked_sub(scope.start)
-                .and_then(|row| scope.nodes.get(row))
+            row.checked_sub(start)
+                .and_then(|row| nodes.get(row))
                 .copied()
                 .flatten()
         };
@@ -429,9 +431,68 @@ impl Projection<'_> {
             self.budget,
             ctx,
         )?;
-        let inherited = scope
-            .material_ancestors
-            .resolve(index, row, self.budget, ctx)?;
+        let id = self.store_mesh(
+            index,
+            row,
+            scope.files,
+            &mut scope.material_ancestors,
+            geometry,
+            ctx,
+        )?;
+        let instance = add_instance(&mut self.scene, node, id, self.budget)?;
+        self.scene[instance].skin = skeleton_binding.skin;
+        skeleton_binding.animate_morphs(
+            &mut self.scene[id],
+            shapes.tokens(),
+            instance,
+            &mut self.timeline,
+            self.budget,
+            ctx,
+        )?;
+        Ok(())
+    }
+
+    fn mesh_geometry<'layer>(
+        &self,
+        index: &Index<'layer, '_>,
+        row: usize,
+        morph_normals: bool,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<mesh::Geometry<'layer>, ImportError> {
+        ImportLimits::check_count(
+            "meshes",
+            self.scene.meshes.len() + 1,
+            ctx.limits().max_meshes,
+        )?;
+        let prim = index.nth(row);
+        let subsets = index
+            .children(row)
+            .map(|child| index.nth(child))
+            .filter(|child| child.type_name == "GeomSubset");
+        let mut geometry = if morph_normals {
+            mesh::read_with_morph_normals(prim, subsets, self.budget, ctx)?
+        } else {
+            mesh::read(prim, subsets, self.budget, ctx)?
+        };
+        custom_properties::capture(prim, &mut geometry.mesh.metadata, self.budget, ctx)?;
+        Ok(geometry)
+    }
+
+    fn store_mesh<'layer>(
+        &mut self,
+        index: &Index<'layer, '_>,
+        row: usize,
+        files: &Files<'_>,
+        material_ancestors: &mut MaterialAncestors<'layer>,
+        mut geometry: mesh::Geometry<'layer>,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<MeshId, ImportError> {
+        let double_sided = match index.nth(row).value("doubleSided") {
+            Some(Value::Bool(value)) => *value,
+            None | Some(Value::None) => false,
+            _ => return Err(invalid("doubleSided must be a boolean")),
+        };
+        let inherited = material_ancestors.resolve(index, row, self.budget, ctx)?;
         let inherited_target =
             inherited.map(|(owner, binding)| (index.path(owner), binding.target));
         let strong_ancestor = inherited.is_some_and(|(_, binding)| binding.stronger);
@@ -470,7 +531,7 @@ impl Projection<'_> {
                     binding,
                     owner_path,
                     index,
-                    scope.files,
+                    files,
                     primitive,
                     double_sided,
                     &mut self.scene,
@@ -488,17 +549,7 @@ impl Projection<'_> {
         let id = MeshId::try_from(self.scene.meshes.len())
             .map_err(|_| invalid("scene mesh IDs exceed u32"))?;
         push(&mut self.scene.meshes, geometry.mesh, self.budget)?;
-        let instance = add_instance(&mut self.scene, node, id, self.budget)?;
-        self.scene[instance].skin = skeleton_binding.skin;
-        skeleton_binding.animate_morphs(
-            &mut self.scene[id],
-            shapes.tokens(),
-            instance,
-            &mut self.timeline,
-            self.budget,
-            ctx,
-        )?;
-        Ok(())
+        Ok(id)
     }
 }
 

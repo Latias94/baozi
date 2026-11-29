@@ -4,8 +4,9 @@ use std::mem::size_of;
 
 use baozi_core::{
     AlphaMode, BlendMode, ClearcoatFactors, Material, MaterialId, PbrMetallicRoughness,
-    PbrSpecularGlossiness, Primitive, Scene, ShadingModel, TextureBinding, TextureBlendOp,
-    TextureChannel, TextureChannelSwizzle, TextureRole,
+    PbrSpecularGlossiness, Primitive, Scene, ShadingModel, SheenFactors, SpecularFactors,
+    TextureBinding, TextureBlendOp, TextureChannel, TextureChannelSwizzle, TextureRole,
+    TransmissionFactors,
 };
 use baozi_import::{
     AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, try_reserve_map,
@@ -16,6 +17,7 @@ use crate::stage::Index;
 use crate::{Files, copy_text};
 
 mod image;
+mod materialx;
 mod network;
 mod texture;
 
@@ -23,7 +25,7 @@ mod texture;
 mod tests;
 
 use network::{Network, Port, Signal};
-use texture::{Output, Resources, Sample};
+use texture::{Output, Resources, Sample, SampleKey};
 
 #[derive(Default)]
 pub(crate) struct Materials {
@@ -35,7 +37,7 @@ pub(crate) struct Materials {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Variant {
     material: usize,
-    coordinates: [Option<(u32, bool)>; INPUTS.len()],
+    samples: [Option<SampleKey>; INPUTS.len()],
     double_sided: bool,
 }
 
@@ -95,18 +97,12 @@ impl Materials {
             )?;
             return Ok(None);
         }
-        let Some(Prepared {
-            shader,
-            specular,
-            uniform,
-            samples,
-        }) = Prepared::read(target, primitive, &mut network)?
-        else {
+        let Some(prepared) = Prepared::read(target, primitive, &mut network)? else {
             return Ok(None);
         };
         let key = Variant {
             material: target,
-            coordinates: samples.map(|sample| sample.map(Sample::uv_key)),
+            samples: prepared.samples.map(|sample| sample.map(Sample::key)),
             double_sided,
         };
         if let Some(&id) = self
@@ -116,13 +112,32 @@ impl Materials {
         {
             return Ok(Some(id));
         }
-        let cutoff = network.scalar(shader, "inputs:opacityThreshold", 0.0)?;
-        let ior = network.scalar(shader, "inputs:ior", 1.5)?;
+        let Prepared {
+            shader,
+            model,
+            specular,
+            inputs,
+            uniform: mut values,
+            samples,
+            controls,
+        } = prepared;
+        let (cutoff, ior) = if let Some(controls) = controls {
+            (controls.cutoff, controls.ior)
+        } else {
+            (
+                network.scalar(shader, "inputs:opacityThreshold", 0.0)?,
+                network.scalar(shader, "inputs:ior", 1.5)?,
+            )
+        };
         if ior < 0.0 {
             network.loss(
                 shader,
                 "usd.material_value",
-                "inputs:ior",
+                if model == Model::Standard {
+                    "inputs:specular_IOR"
+                } else {
+                    "inputs:ior"
+                },
                 "negative IOR cannot be represented",
             )?;
         }
@@ -132,10 +147,12 @@ impl Materials {
             double_sided,
             ..Material::default()
         };
-        let mut values = uniform;
         let mut bindings = [None; INPUTS.len()];
         for (slot, sample) in samples.into_iter().enumerate() {
-            if slot == COAT_ROUGHNESS && values[COAT][0] == 0.0 && bindings[COAT].is_none() {
+            if matches!(slot, COAT_ROUGHNESS | COAT_NORMAL)
+                && values[COAT][0] == 0.0
+                && bindings[COAT].is_none()
+            {
                 continue;
             }
             if let Some(sample) = sample
@@ -146,7 +163,7 @@ impl Materials {
                 bindings[slot] = Some(binding);
                 values[slot] = sample.factor;
             } else {
-                values[slot] = INPUTS[slot].validate(shader, values[slot], &mut network)?;
+                values[slot] = inputs[slot].validate(shader, model, values[slot], &mut network)?;
             }
         }
 
@@ -155,14 +172,20 @@ impl Materials {
         if cutoff > 0.0 {
             material.alpha_mode = AlphaMode::Mask { cutoff };
         } else if opacity < 1.0 || bindings[OPACITY].is_some() {
-            let mode = network.text(shader, "inputs:opacityMode", "transparent")?;
-            if mode != "presence" {
-                let reason = if mode == "transparent" {
-                    "transparent opacity's specular response cannot be retained by alpha blending"
+            if model != Model::Standard {
+                let mode = if let Some(controls) = controls {
+                    controls.opacity_mode
                 } else {
-                    "unsupported opacity mode"
+                    network.text(shader, "inputs:opacityMode", "transparent")?
                 };
-                network.loss(shader, "usd.material_opacity", "inputs:opacityMode", reason)?;
+                if mode != "presence" {
+                    let reason = if mode == "transparent" {
+                        "transparent opacity's specular response cannot be retained by alpha blending"
+                    } else {
+                        "unsupported opacity mode"
+                    };
+                    network.loss(shader, "usd.material_opacity", "inputs:opacityMode", reason)?;
+                }
             }
             material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
         }
@@ -187,19 +210,40 @@ impl Materials {
                 roughness: values[COAT_ROUGHNESS][0],
             });
         }
-        let coat_normal = bindings[NORMAL]
-            .filter(|_| material.clearcoat.is_some())
-            .map(|mut normal| {
-                normal.role = TextureRole::ClearcoatNormal;
-                normal
+        if model == Model::Standard {
+            material.specular = Some(SpecularFactors {
+                factor: values[SPECULAR_FACTOR][0],
+                color: values[SPECULAR],
             });
+            if values[SHEEN_COLOR] != [0.0; 3] || bindings[SHEEN_COLOR].is_some() {
+                material.sheen = Some(SheenFactors {
+                    color: values[SHEEN_COLOR],
+                    roughness: values[SHEEN_ROUGHNESS][0],
+                });
+            }
+            if values[TRANSMISSION][0] > 0.0 || bindings[TRANSMISSION].is_some() {
+                material.transmission = Some(TransmissionFactors {
+                    factor: values[TRANSMISSION][0],
+                });
+            }
+        } else if material.clearcoat.is_some()
+            && let Some(mut normal) = bindings[NORMAL]
+        {
+            normal.role = TextureRole::ClearcoatNormal;
+            bindings[COAT_NORMAL] = Some(normal);
+        }
         combine_texture_bindings(&mut bindings);
         material.bindings = budget.array(
-            bindings.iter().flatten().count() + usize::from(coat_normal.is_some()),
+            bindings.iter().flatten().count(),
             "OpenUSD material texture slots",
         )?;
         material.bindings.extend(bindings.into_iter().flatten());
-        material.bindings.extend(coat_normal);
+        crate::custom_properties::capture(
+            network.prim(target),
+            &mut material.metadata,
+            budget,
+            network.ctx,
+        )?;
         let id = MaterialId::try_from(scene.materials.len()).map_err(|_| {
             network.invalid(target, "outputs:surface", "material index exceeds u32")
         })?;
@@ -229,6 +273,12 @@ const NORMAL: usize = 6;
 const COAT: usize = 7;
 const COAT_ROUGHNESS: usize = 8;
 const DISPLACEMENT: usize = 10;
+const PREVIEW_INPUT_COUNT: usize = 11;
+const SPECULAR_FACTOR: usize = 11;
+const SHEEN_COLOR: usize = 12;
+const SHEEN_ROUGHNESS: usize = 13;
+const TRANSMISSION: usize = 14;
+const COAT_NORMAL: usize = 15;
 
 fn combine_texture_bindings(bindings: &mut [Option<TextureBinding>; INPUTS.len()]) {
     if let (Some(mut color), Some(opacity)) = (bindings[DIFFUSE], bindings[OPACITY])
@@ -268,7 +318,7 @@ fn same_sampling(left: &TextureBinding, right: &TextureBinding) -> bool {
         && left.transform == right.transform
 }
 
-const INPUTS: [Input; 11] = [
+const INPUTS: [Input; 16] = [
     Input::color("inputs:diffuseColor", TextureRole::BaseColor, [0.18; 3]),
     Input::scalar("inputs:opacity", TextureRole::Opacity, 1.0),
     Input::scalar("inputs:metallic", TextureRole::Metallic, 0.0),
@@ -284,6 +334,15 @@ const INPUTS: [Input; 11] = [
     ),
     Input::scalar("inputs:occlusion", TextureRole::Occlusion, 1.0),
     Input::scalar("inputs:displacement", TextureRole::Displacement, 0.0),
+    Input::scalar("inputs:specular", TextureRole::SpecularFactor, 1.0),
+    Input::color("inputs:sheen_color", TextureRole::SheenColor, [0.0; 3]),
+    Input::scalar("inputs:sheen_roughness", TextureRole::SheenRoughness, 0.3),
+    Input::scalar("inputs:transmission", TextureRole::Transmission, 0.0),
+    Input::color(
+        "inputs:coat_normal",
+        TextureRole::ClearcoatNormal,
+        [0.0, 0.0, 1.0],
+    ),
 ];
 
 #[derive(Clone, Copy)]
@@ -316,7 +375,10 @@ impl Input {
     fn has_constant(self) -> bool {
         !matches!(
             self.role,
-            TextureRole::Normal | TextureRole::Displacement | TextureRole::Occlusion
+            TextureRole::Normal
+                | TextureRole::ClearcoatNormal
+                | TextureRole::Displacement
+                | TextureRole::Occlusion
         )
     }
 
@@ -338,16 +400,11 @@ impl Input {
     fn validate(
         self,
         node: usize,
+        model: Model,
         value: [f32; 3],
         network: &mut Network<'_, '_, '_, '_>,
     ) -> Result<[f32; 3], ImportError> {
-        let projected = if !self.has_constant() {
-            self.fallback
-        } else if self.role == TextureRole::Emissive {
-            value.map(|lane| lane.max(0.0))
-        } else {
-            value.map(|lane| lane.clamp(0.0, 1.0))
-        };
+        let projected = self.project(model, value);
         if value != projected {
             network.loss(
                 node,
@@ -358,43 +415,108 @@ impl Input {
         }
         Ok(projected)
     }
+
+    fn project(self, model: Model, value: [f32; 3]) -> [f32; 3] {
+        if !self.has_constant() {
+            self.fallback
+        } else if self.role == TextureRole::Emissive
+            || (model == Model::Standard && self.role == TextureRole::SpecularColor)
+        {
+            value.map(|lane| lane.max(0.0))
+        } else {
+            value.map(|lane| lane.clamp(0.0, 1.0))
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Preview,
+    MaterialXPreview,
+    Standard,
+}
+
+#[derive(Clone, Copy)]
+struct MaterialXControls {
+    ior: f32,
+    cutoff: f32,
+    opacity_mode: &'static str,
 }
 
 struct Prepared<'layer> {
     shader: usize,
+    model: Model,
     specular: bool,
+    inputs: [Input; INPUTS.len()],
     uniform: [[f32; 3]; INPUTS.len()],
     samples: [Option<Sample<'layer>>; INPUTS.len()],
+    controls: Option<MaterialXControls>,
 }
 
 impl<'layer> Prepared<'layer> {
+    fn new(shader: usize, model: Model) -> Self {
+        Self {
+            shader,
+            model,
+            specular: false,
+            inputs: INPUTS,
+            uniform: INPUTS.map(|input| input.fallback),
+            samples: [None; INPUTS.len()],
+            controls: None,
+        }
+    }
+
     fn read(
         target: usize,
         primitive: &Primitive,
         network: &mut Network<'_, 'layer, '_, '_>,
     ) -> Result<Option<Self>, ImportError> {
-        let Some(Signal::Output(Port {
-            node: shader,
-            name: "outputs:surface",
-        })) = network.signal(target, "outputs:surface")?
-        else {
+        for terminal in ["outputs:mtlx:surface", "outputs:surface"] {
+            let (signal, depth) = network.trace(target, terminal, 0)?;
+            let Some(Signal::Output(port)) = signal else {
+                if terminal == "outputs:surface" || network.authored(target, terminal)?.1.is_some()
+                {
+                    network.loss(
+                        target,
+                        "usd.material_surface",
+                        terminal,
+                        "material has no supported surface output",
+                    )?;
+                }
+                continue;
+            };
+            let model = match (network.shader(port.node)?, port.name) {
+                (Some("UsdPreviewSurface"), "outputs:surface") if terminal == "outputs:surface" => {
+                    return Self::read_preview(target, port.node, primitive, network).map(Some);
+                }
+                (Some("ND_standard_surface_surfaceshader"), "outputs:out") => Some(Model::Standard),
+                (Some("ND_UsdPreviewSurface_surfaceshader"), "outputs:out") => {
+                    Some(Model::MaterialXPreview)
+                }
+                _ => None,
+            };
+            if let Some(model) = model {
+                return materialx::read(
+                    target, terminal, port.node, depth, model, primitive, network,
+                )
+                .map(Some);
+            }
             network.loss(
-                target,
+                port.node,
                 "usd.material_surface",
-                "outputs:surface",
-                "material has no universal Preview Surface output",
+                port.name,
+                "unsupported shader or output for this surface context",
             )?;
-            return Ok(None);
-        };
-        if network.shader(shader)? != Some("UsdPreviewSurface") {
-            network.loss(
-                shader,
-                "usd.material_surface",
-                "info:id",
-                "expected a UsdPreviewSurface shader",
-            )?;
-            return Ok(None);
         }
+        Ok(None)
+    }
+
+    fn read_preview(
+        target: usize,
+        shader: usize,
+        primitive: &Primitive,
+        network: &mut Network<'_, 'layer, '_, '_>,
+    ) -> Result<Self, ImportError> {
         let specular = match network.scalar(shader, "inputs:useSpecularWorkflow", 0.0)? {
             0.0 => false,
             1.0 => true,
@@ -432,27 +554,28 @@ impl<'layer> Prepared<'layer> {
                 "volume shading is outside this profile",
             )?;
         }
-        let mut uniform = INPUTS.map(|input| input.fallback);
-        let mut samples = [None; INPUTS.len()];
+        let mut prepared = Self::new(shader, Model::Preview);
+        prepared.specular = specular;
         let skip_images = network.ctx.image_load_policy() == ImageLoadPolicy::Skip;
-        for (slot, mut input) in INPUTS.into_iter().enumerate() {
+        for (slot, mut input) in INPUTS.into_iter().take(PREVIEW_INPUT_COUNT).enumerate() {
             network.ctx.check_cancelled()?;
             if matches!((slot, specular), (METALLIC, true) | (SPECULAR, false))
                 || slot == DISPLACEMENT && !displacement
-                || slot == COAT_ROUGHNESS && uniform[COAT][0] == 0.0 && samples[COAT].is_none()
+                || slot == COAT_ROUGHNESS && !prepared.active(COAT)
             {
                 continue;
             }
             if slot == DIFFUSE && specular {
                 input.role = TextureRole::Diffuse;
             }
+            prepared.inputs[slot] = input;
             match network.signal(shader, input.name)? {
                 Some(Signal::Output(port)) => {
                     if let Some(output) = Output::from_port(port.name, input.rgb)
                         && network.shader(port.node)? == Some("UsdUVTexture")
                     {
                         if !skip_images || input.has_constant() {
-                            (uniform[slot], samples[slot]) =
+                            (prepared.uniform[slot], prepared.samples[slot]) =
                                 Sample::read(port, input.role, output, primitive, network)?;
                         }
                     } else {
@@ -462,25 +585,24 @@ impl<'layer> Prepared<'layer> {
                             input.name,
                             "expected a matching UsdUVTexture output",
                         )?;
-                        uniform[slot] = input.value(
+                        prepared.uniform[slot] = input.value(
                             shader,
                             network.authored(shader, input.name)?.0,
                             network,
                         )?;
                     }
                 }
-                Some(Signal::Value(value)) => {
-                    uniform[slot] = input.value(shader, Some(value), network)?
+                Some(Signal::Value(literal)) => {
+                    prepared.uniform[slot] = input.value(shader, Some(literal.value), network)?
                 }
                 None => {}
             }
         }
-        Ok(Some(Self {
-            shader,
-            specular,
-            uniform,
-            samples,
-        }))
+        Ok(prepared)
+    }
+
+    fn active(&self, slot: usize) -> bool {
+        self.samples[slot].is_some() || self.uniform[slot] != [0.0; 3]
     }
 }
 

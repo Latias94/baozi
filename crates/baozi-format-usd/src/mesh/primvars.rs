@@ -207,6 +207,11 @@ enum Uv {
     Vec3(Primvar<3>),
 }
 
+pub(crate) fn uses_primvar(name: &str, type_name: &str) -> bool {
+    matches!(name, "normals" | "displayColor" | "displayOpacity")
+        || Uv::width(name, type_name).is_some()
+}
+
 impl Uv {
     fn width(name: &str, type_name: &str) -> Option<usize> {
         let type_name = type_name.strip_suffix("[]").unwrap_or(type_name);

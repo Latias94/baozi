@@ -220,7 +220,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
         let mut reader = Reader::new(&bytes);
         match shape {
             Shape::Scalar(Number::Long) => Ok(Value::Integer(i64::from(bits as i32))),
-            Shape::Scalar(Number::ULong) => Ok(Value::Integer(i64::from(bits))),
+            Shape::Scalar(Number::ULong) => Ok(Value::Unsigned(u64::from(bits))),
             Shape::Scalar(Number::Double) => Ok(Value::Float(f64::from(f32::from_bits(bits)))),
             Shape::Scalar(number) if number.width() >= 4 || bits < 1 << (number.width() * 8) => {
                 number.read(&mut reader)
@@ -338,21 +338,21 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             Number::Int | Number::UInt => {
                 let rows = integers::<u32>(reader, count, self.ctx)?;
                 self.map_array(&rows.rows, |&n| {
-                    Ok(Value::Integer(if number == Number::Int {
-                        i64::from(n as i32)
+                    Ok(if number == Number::Int {
+                        Value::Integer(i64::from(n as i32))
                     } else {
-                        i64::from(n)
-                    }))
+                        Value::Unsigned(u64::from(n))
+                    })
                 })
             }
             Number::Long | Number::ULong => {
                 let rows = integers::<u64>(reader, count, self.ctx)?;
                 self.map_array(&rows.rows, |&n| {
-                    if number == Number::Long {
-                        Ok(Value::Integer(n as i64))
+                    Ok(if number == Number::Long {
+                        Value::Integer(n as i64)
                     } else {
-                        unsigned(n)
-                    }
+                        Value::Unsigned(n)
+                    })
                 })
             }
             Number::Half | Number::Float | Number::Double => match reader.u8()? {
@@ -649,11 +649,11 @@ impl Number {
                 1 => Value::Bool(true),
                 _ => return Err(invalid("USDC boolean is not zero or one")),
             },
-            Self::Byte => Value::Integer(i64::from(reader.u8()?)),
+            Self::Byte => Value::Unsigned(u64::from(reader.u8()?)),
             Self::Int => Value::Integer(i64::from(reader.u32()? as i32)),
-            Self::UInt => Value::Integer(i64::from(reader.u32()?)),
+            Self::UInt => Value::Unsigned(u64::from(reader.u32()?)),
             Self::Long => Value::Integer(reader.u64()? as i64),
-            Self::ULong => return unsigned(reader.u64()?),
+            Self::ULong => Value::Unsigned(reader.u64()?),
             Self::Half => Value::Float(half(reader.u16()?)),
             Self::Float => Value::Float(f64::from(f32::from_bits(reader.u32()?))),
             Self::Double => Value::Float(f64::from_bits(reader.u64()?)),
@@ -671,12 +671,6 @@ impl Number {
             _ => Value::Integer(i64::from(value)),
         }
     }
-}
-
-fn unsigned(value: u64) -> Result<Value<'static>, ImportError> {
-    Ok(Value::Integer(i64::try_from(value).map_err(|_| {
-        invalid("USDC unsigned integer is outside the shared layer's range")
-    })?))
 }
 
 fn half(bits: u16) -> f64 {

@@ -68,6 +68,7 @@ fn property(
     Property {
         name: name.into(),
         type_name: type_name.into(),
+        is_custom: false,
         value: Some(value),
         fields: Vec::new(),
     }

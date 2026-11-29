@@ -210,7 +210,8 @@ impl<'a> Parser<'a, '_, '_> {
         if operation.is_some() {
             first = self.word()?;
         }
-        if self.lex.raw(first) == b"custom" {
+        let is_custom = self.lex.raw(first) == b"custom";
+        if is_custom {
             first = self.word()?;
         }
         if matches!(self.lex.raw(first), b"uniform" | b"varying" | b"config") {
@@ -282,6 +283,7 @@ impl<'a> Parser<'a, '_, '_> {
         Ok(Property {
             name,
             type_name,
+            is_custom,
             value,
             fields,
         })

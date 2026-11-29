@@ -11,6 +11,7 @@ use baozi_import::{
     ZipAssetIo,
 };
 
+mod custom_properties;
 mod discovery;
 mod layer;
 mod material;
