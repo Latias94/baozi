@@ -3,8 +3,8 @@ use std::fmt;
 
 use baozi_postprocess::{ImageTranscodeRequest, PostProcessError};
 use rusty_dds::{
-    AlphaMode, Caps2, D3D10ResourceDimension, D3DFormat, DdsView, DxgiFormat, FourCC, Header10,
-    SubresourceId,
+    AlphaMode, Caps2, D3D10ResourceDimension, D3DFormat, DdsView, DecodeContent, DxgiFormat,
+    FourCC, Header10, SubresourceId,
 };
 
 use crate::{DecodeLimits, Dimensions, Rgba, zeroed};
@@ -35,8 +35,17 @@ pub(crate) fn decode(
 
     let alpha = alpha_mode(&dds)?;
     normalize_legacy_bc45(&mut dds);
+    if dds.get_dxgi_format() == Some(DxgiFormat::R8G8B8A8_UInt) {
+        return Err(invalid("unnormalized integer formats are unsupported"));
+    }
     let layout = match dds.decode_content() {
-        Ok(_) => Layout::Rgba8,
+        Ok(content) => Layout::Rgba8 {
+            signed_channels: match content {
+                DecodeContent::Bc4SNorm => 1,
+                DecodeContent::Bc5SNorm => 2,
+                _ => 0,
+            },
+        },
         Err(error) => uncompressed_layout(&dds).ok_or_else(|| invalid(error))?,
     };
     if dds.header.pitch.is_some() && dds.header.pitch != dds.get_pitch() {
@@ -46,7 +55,9 @@ pub(crate) fn decode(
         .map_err(invalid)?;
     request.check_cancelled()?;
     let pixels = match layout {
-        Layout::Rgba8 => decode_rgba8(request, dimensions, &dds, alpha)?,
+        Layout::Rgba8 { signed_channels } => {
+            decode_rgba8(request, dimensions, &dds, alpha, signed_channels)?
+        }
         Layout::Unorm => decode_unorm(request, limits, dimensions, &dds, alpha)?,
     };
     Ok(Rgba {
@@ -97,7 +108,7 @@ fn normalize_legacy_bc45(dds: &mut DdsView<'_>) {
 }
 
 enum Layout {
-    Rgba8,
+    Rgba8 { signed_channels: usize },
     Unorm,
 }
 
@@ -107,7 +118,7 @@ fn uncompressed_layout(dds: &DdsView<'_>) -> Option<Layout> {
         return match format {
             DxgiFormat::B8G8R8X8_UNorm
             | DxgiFormat::B8G8R8X8_Typeless
-            | DxgiFormat::B8G8R8X8_UNorm_sRGB => Some(Layout::Rgba8),
+            | DxgiFormat::B8G8R8X8_UNorm_sRGB => Some(Layout::Rgba8 { signed_channels: 0 }),
             DxgiFormat::R16G16B16A16_UNorm
             | DxgiFormat::R16G16_UNorm
             | DxgiFormat::R16_UNorm
@@ -122,7 +133,7 @@ fn uncompressed_layout(dds: &DdsView<'_>) -> Option<Layout> {
         };
     }
     match dds.get_d3d_format()? {
-        D3DFormat::X8R8G8B8 | D3DFormat::X8B8G8R8 => Some(Layout::Rgba8),
+        D3DFormat::X8R8G8B8 | D3DFormat::X8B8G8R8 => Some(Layout::Rgba8 { signed_channels: 0 }),
         D3DFormat::R8G8B8
         | D3DFormat::A16B16G16R16
         | D3DFormat::G16R16
@@ -147,6 +158,7 @@ fn decode_rgba8(
     dimensions: Dimensions,
     dds: &DdsView<'_>,
     alpha: AlphaMode,
+    signed_channels: usize,
 ) -> Result<Vec<u8>, PostProcessError> {
     let base = SubresourceId::default();
     let block_rows = dds.block_rows(base).map_err(invalid)?;
@@ -158,8 +170,12 @@ fn decode_rgba8(
         // A one-block-row decode also keeps the upstream BC7 decoder on its serial path.
         dds.decode_block_rows_into(base, row..row + 1, target)
             .map_err(invalid)?;
-        if matches!(alpha, AlphaMode::Opaque | AlphaMode::PreMultiplied) {
+        if signed_channels != 0 || matches!(alpha, AlphaMode::Opaque | AlphaMode::PreMultiplied) {
             for pixel in target.as_chunks_mut::<4>().0 {
+                for channel in &mut pixel[..signed_channels] {
+                    let signed = i32::from(*channel as i8).max(-127);
+                    *channel = (((signed + 127) * 255 + 127) / 254) as u8;
+                }
                 apply_alpha(pixel, alpha);
             }
         }

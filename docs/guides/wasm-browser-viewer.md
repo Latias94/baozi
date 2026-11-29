@@ -120,7 +120,7 @@ async fn stage(
     if io.0.len() >= limits.max_files {
         return Err(js_error("asset file limit exceeded"));
     }
-    let cap = (*remaining).min(limits.max_file_bytes) as u32;
+    let cap = u32::try_from((*remaining).min(limits.max_file_bytes)).unwrap_or(u32::MAX);
     let bytes = fetch_asset(path.as_str(), cap).await?;
     let length = u64::from(bytes.length());
     if length > u64::from(cap) {

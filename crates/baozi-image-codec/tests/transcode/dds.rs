@@ -1,5 +1,6 @@
-use baozi_image_codec::PngTranscoder;
+use baozi_image_codec::{DecodeLimits, PngTranscoder};
 use baozi_postprocess::{PassContext, PostProcessPass};
+use rusty_dds::DxgiFormat;
 
 use super::{assert_invalid, encoded, rgba, scene};
 
@@ -68,6 +69,49 @@ fn decodes_all_advertised_dds_block_families() {
     for (image, (_, pixel)) in scene.images.iter().zip(inputs) {
         assert_eq!(rgba(image), (3, 2, pixel.repeat(6)));
     }
+}
+
+#[test]
+fn signed_bc4_maps_red_for_dx10_and_legacy_headers() {
+    let block = [0x80, 0, 0xc8, 1, 0, 0, 0, 0];
+    let inputs = [
+        dx10(3, 1, DxgiFormat::BC4_SNorm as u32, &block),
+        legacy(3, 1, b"BC4S", &block),
+    ];
+    assert_signed_pixels(&inputs, &[0, 0, 0, 255, 128, 0, 0, 255, 255, 0, 0, 255]);
+}
+
+#[test]
+fn signed_bc5_maps_red_and_green_for_dx10_and_legacy_headers() {
+    let block = [0x80, 0, 0xc8, 1, 0, 0, 0, 0, 0x80, 0, 0x0f, 0, 0, 0, 0, 0];
+    let inputs = [
+        dx10(3, 1, DxgiFormat::BC5_SNorm as u32, &block),
+        legacy(3, 1, b"BC5S", &block),
+    ];
+    assert_signed_pixels(&inputs, &[0, 255, 0, 255, 128, 128, 0, 255, 255, 0, 0, 255]);
+}
+
+fn assert_signed_pixels(inputs: &[Vec<u8>], pixels: &[u8]) {
+    let mut scene = scene(inputs.iter().map(|bytes| encoded(bytes, None, None)));
+    PngTranscoder::default()
+        .with_limits(DecodeLimits {
+            max_pixel_bytes: pixels.len(),
+            ..DecodeLimits::default()
+        })
+        .into_pass()
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+    for image in &scene.images {
+        let (width, height, decoded) = rgba(image);
+        assert_eq!((width, height), (3, 1));
+        assert_eq!(decoded, pixels);
+    }
+}
+
+#[test]
+fn rejects_unnormalized_rgba8_uint() {
+    let bytes = dx10(1, 1, DxgiFormat::R8G8B8A8_UInt as u32, &[6, 12, 24, 255]);
+    assert_invalid(encoded(&bytes, None, None), PngTranscoder::default(), "DDS");
 }
 
 #[test]

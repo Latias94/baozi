@@ -9,6 +9,26 @@ use baozi_eval::{
     pack::{PackedIndices, VertexAttributeSpec, VertexAttributeSpec::*, pack_primitive},
 };
 
+mod engine {
+    pub use baozi_eval::{self as evaluation, VertexLayout};
+}
+
+#[repr(C)]
+#[derive(engine::VertexLayout)]
+#[baozi(crate = crate::engine::evaluation)]
+struct ReexportedVertex {
+    #[baozi(position)]
+    position: [f32; 3],
+}
+
+#[test]
+fn explicit_evaluator_path_uses_a_module_reexport() {
+    let layout = ReexportedVertex::vertex_layout();
+    assert_eq!(ReexportedVertex::VERTEX_ATTRIBUTES, [PositionF32]);
+    assert_eq!(ReexportedVertex::VERTEX_OFFSETS, [0]);
+    assert_eq!(layout.stride().unwrap(), 12);
+}
+
 type Position = [f32; 3];
 type PackedColor = [u8; 4];
 

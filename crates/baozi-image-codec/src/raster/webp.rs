@@ -37,7 +37,9 @@ pub(super) fn checked_payload<'a>(
     }
     let mut chunks = bytes.get(12..end).ok_or_else(malformed)?;
     let mut canvas: Option<Dimensions> = None;
-    let mut has_frame = false;
+    let mut has_alpha = false;
+    let mut alpha = None;
+    let mut frame = None;
     let mut first = true;
     while !chunks.is_empty() {
         request.check_cancelled()?;
@@ -59,13 +61,18 @@ pub(super) fn checked_payload<'a>(
                 if flags & 2 != 0 {
                     return Err(Format::WebP.invalid("animated WebP is unsupported"));
                 }
+                has_alpha = flags & 0x10 != 0;
                 let le24 = |a, b, c| u32::from_le_bytes([a, b, c, 0]);
                 canvas = Some(limits.dimensions(le24(w0, w1, w2) + 1, le24(h0, h1, h2) + 1)?);
             }
+            [b'A', b'L', b'P', b'H'] if has_alpha => {
+                alpha.get_or_insert(data);
+            }
             tag @ ([b'V', b'P', b'8', b' '] | [b'V', b'P', b'8', b'L'])
-                if !has_frame && (first || canvas.is_some()) =>
+                if frame.is_none() && (first || canvas.is_some()) =>
             {
-                let (width, height) = if tag[3] == b'L' {
+                let lossless = tag[3] == b'L';
+                let (width, height) = if lossless {
                     let [0x2f, a, b, c, d, ..] = *data else {
                         return Err(malformed());
                     };
@@ -89,8 +96,7 @@ pub(super) fn checked_payload<'a>(
                 if canvas.is_some_and(|canvas| (canvas.width, canvas.height) != (width, height)) {
                     return Err(Format::WebP.invalid("frame dimensions differ from the canvas"));
                 }
-                limits.dimensions(width, height)?;
-                has_frame = true;
+                frame = Some((limits.dimensions(width, height)?, lossless));
             }
             [b'A', b'N', b'I', b'M' | b'F'] => {
                 return Err(Format::WebP.invalid("animated WebP is unsupported"));
@@ -101,8 +107,36 @@ pub(super) fn checked_payload<'a>(
         }
         first = false;
     }
-    if !has_frame {
-        return Err(malformed());
+    let (dimensions, lossless) = frame.ok_or_else(malformed)?;
+    if !lossless {
+        let alpha = if has_alpha {
+            Some(alpha.ok_or_else(malformed)?)
+        } else {
+            None
+        };
+        check_lossy_planes(limits, dimensions, alpha)?;
     }
     Ok(&bytes[..end])
+}
+
+fn check_lossy_planes(
+    limits: DecodeLimits,
+    dimensions: Dimensions,
+    alpha: Option<&[u8]>,
+) -> Result<(), PostProcessError> {
+    let output_and_alpha_bpp = match alpha {
+        None => 3,
+        Some([header, ..]) if header & 3 == 0 => 4 + 1,
+        Some([header, ..]) if header & 3 == 1 => 4 + 4 + 1,
+        _ => return Err(Format::WebP.invalid("invalid ALPH compression header")),
+    };
+    let bytes = limits.pixel_bytes(dimensions, output_and_alpha_bpp)?;
+    let yuv_bytes_per_macroblock = 16 * 16 + 2 * 8 * 8;
+    let peak = (dimensions.width as usize)
+        .div_ceil(16)
+        .checked_mul((dimensions.height as usize).div_ceil(16))
+        .and_then(|macroblocks| macroblocks.checked_mul(yuv_bytes_per_macroblock))
+        .and_then(|yuv_bytes| yuv_bytes.checked_add(bytes))
+        .ok_or_else(|| limits.pixel_limit())?;
+    limits.check_pixel_bytes(peak)
 }

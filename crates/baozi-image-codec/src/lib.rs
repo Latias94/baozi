@@ -20,7 +20,7 @@ mod raster;
 pub struct DecodeLimits {
     /// Maximum width or height. The default is 8192.
     pub max_dimension: u32,
-    /// Maximum combined bytes of input pixel planes and the RGBA8 conversion buffer.
+    /// Maximum combined bytes of the decoded and converted pixel planes and the WebP work planes.
     /// The default is 128 MiB.
     pub max_pixel_bytes: usize,
     /// Maximum encoded source length accepted by the codec. The default is 128 MiB.
@@ -64,11 +64,19 @@ impl DecodeLimits {
         dimensions: Dimensions,
         bytes_per_pixel: usize,
     ) -> Result<usize, PostProcessError> {
-        dimensions
+        let bytes = dimensions
             .pixels
             .checked_mul(bytes_per_pixel)
-            .filter(|&bytes| bytes <= self.max_pixel_bytes && bytes <= isize::MAX as usize)
-            .ok_or_else(|| self.pixel_limit())
+            .ok_or_else(|| self.pixel_limit())?;
+        self.check_pixel_bytes(bytes)?;
+        Ok(bytes)
+    }
+
+    fn check_pixel_bytes(self, bytes: usize) -> Result<(), PostProcessError> {
+        if bytes > self.max_pixel_bytes || bytes > isize::MAX as usize {
+            return Err(self.pixel_limit());
+        }
+        Ok(())
     }
 
     fn pixel_limit(self) -> PostProcessError {

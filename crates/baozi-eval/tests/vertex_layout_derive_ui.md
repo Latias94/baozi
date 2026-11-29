@@ -88,3 +88,69 @@ Channel indices must fit in `u32`.
 #[derive(baozi_eval::VertexLayout)]
 struct Vertex { #[baozi(uv(4294967296))] uv: [f32; 2] }
 ```
+
+Enums and unions do not describe a named vertex record.
+
+```compile_fail
+#[repr(C)]
+#[derive(baozi_eval::VertexLayout)]
+enum Vertex { Point { xyz: [f32; 3] } }
+```
+
+```compile_fail
+#[repr(C)]
+#[derive(baozi_eval::VertexLayout)]
+union Vertex { xyz: [f32; 3] }
+```
+
+Packed and transparent records are not supported.
+
+```compile_fail
+#[repr(C, packed)]
+#[derive(baozi_eval::VertexLayout)]
+struct Vertex { #[baozi(position)] xyz: [f32; 3] }
+```
+
+```compile_fail
+#[repr(transparent)]
+#[derive(baozi_eval::VertexLayout)]
+struct Vertex { #[baozi(position)] xyz: [f32; 3] }
+```
+
+The only struct-level option is one evaluator crate path.
+
+```compile_fail
+#[repr(C)]
+#[derive(baozi_eval::VertexLayout)]
+#[baozi(position)]
+struct Vertex { #[baozi(position)] xyz: [f32; 3] }
+```
+
+```compile_fail
+#[repr(C)]
+#[derive(baozi_eval::VertexLayout)]
+#[baozi(crate = baozi_eval)]
+#[baozi(crate = baozi_eval)]
+struct Vertex { #[baozi(position)] xyz: [f32; 3] }
+```
+
+An explicit path must resolve even when the evaluator can be auto-detected.
+
+```compile_fail,E0433
+#[repr(C)]
+#[derive(baozi_eval::VertexLayout)]
+#[baozi(crate = missing_evaluator)]
+struct Vertex { #[baozi(position)] xyz: [f32; 3] }
+```
+
+Each field accepts one attribute.
+
+```compile_fail
+#[repr(C)]
+#[derive(baozi_eval::VertexLayout)]
+struct Vertex {
+    #[baozi(position)]
+    #[baozi(normal)]
+    xyz: [f32; 3],
+}
+```

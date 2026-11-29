@@ -12,6 +12,7 @@ mod webp;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const TGA_FOOTER: &[u8] = b"TRUEVISION-XFILE.\0";
 const PNG_IEND: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
+const BMP_MEDIA_TYPES: &[&str] = &["image/bmp", "image/x-bmp", "image/x-ms-bmp"];
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Format {
@@ -45,23 +46,33 @@ impl Format {
         if bytes.starts_with(PNG_SIGNATURE) {
             return Some(Self::Png);
         }
-        if bytes.starts_with(b"\xff\xd8") {
+        if bytes.starts_with(b"\xff\xd8\xff") {
             return Some(Self::Jpeg);
         }
         if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
             return Some(Self::WebP);
         }
-        if bytes.starts_with(b"BM") {
+        let media = media_type.unwrap_or_default().split(';').next()?.trim();
+        if bytes.len() >= 14
+            && bytes.starts_with(b"BM")
+            && (media_type.is_none()
+                || BMP_MEDIA_TYPES
+                    .iter()
+                    .any(|kind| media.eq_ignore_ascii_case(kind)))
+        {
             return Some(Self::Bmp);
         }
         if bytes.starts_with(b"DDS ") {
             return Some(Self::Dds);
         }
-        if bytes.ends_with(TGA_FOOTER) {
+        if (0..=3).any(|padding| {
+            bytes
+                .strip_suffix(&[0; 3][..padding])
+                .is_some_and(|payload| payload.ends_with(TGA_FOOTER))
+        }) {
             return Some(Self::Tga);
         }
         // TGA 1.0 has no magic number. Only explicit hints may select it without a footer.
-        let media = media_type.unwrap_or_default().split(';').next()?.trim();
         let extension = uri
             .filter(|uri| !uri.starts_with("data:"))
             .and_then(|uri| uri.split(['?', '#']).next())
@@ -82,7 +93,7 @@ impl Format {
             Some(Self::Jpeg)
         } else if hint(&["image/webp"], &["webp"]) {
             Some(Self::WebP)
-        } else if hint(&["image/bmp", "image/x-bmp", "image/x-ms-bmp"], &["bmp"]) {
+        } else if hint(BMP_MEDIA_TYPES, &["bmp"]) {
             Some(Self::Bmp)
         } else if hint(&["image/vnd-ms.dds", "image/x-dds", "image/dds"], &["dds"]) {
             Some(Self::Dds)
@@ -123,12 +134,12 @@ pub(crate) fn decode(
         Format::Jpeg => {
             let bytes = without_alignment_padding(bytes);
             let components = jpeg_header(bytes, limits, request)?;
-            let decoder =
-                JpegDecoder::new(Cursor::new(bytes)).map_err(|error| format.invalid(error))?;
             request.check_cancelled()?;
             if allow_passthrough && matches!(components, 1 | 3) {
                 return Ok(None);
             }
+            let decoder =
+                JpegDecoder::new(Cursor::new(bytes)).map_err(|error| format.invalid(error))?;
             decode_image(limits, request, format, decoder, Alpha::Preserve)?
         }
         Format::WebP => {
@@ -266,7 +277,7 @@ fn decode_png(
             }
         }
         // Poll once after the last scanline so the reader finalizes the deflate stream.
-        reader.next_row().map_err(invalid)?;
+        reader.read_row(&mut []).map_err(invalid)?;
     }
     request.check_cancelled()?;
     reader.finish().map_err(invalid)?;

@@ -9,7 +9,7 @@ use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{quote, quote_spanned};
 use syn::{
-    Data, DataStruct, DeriveInput, Error, Field, Fields, Ident, LitInt, Result, Token,
+    Data, DataStruct, DeriveInput, Error, Field, Fields, Ident, LitInt, Path, Result, Token,
     parenthesized,
     parse::{Parse, ParseStream},
     parse_macro_input,
@@ -26,6 +26,9 @@ use syn::{
 ///
 /// The derive provides `vertex_layout()`, `VERTEX_ATTRIBUTES`, `VERTEX_OFFSETS`, and
 /// `VERTEX_STRIDE`. Offsets and stride are measured in bytes.
+///
+/// To override automatic crate discovery, use `#[baozi(crate = path::to::eval)]`
+/// on the struct. The path must expose the evaluator's `pack` module.
 #[proc_macro_derive(VertexLayout, attributes(baozi))]
 pub fn derive_vertex_layout(input: TokenStream) -> TokenStream {
     expand(parse_macro_input!(input as DeriveInput))
@@ -58,7 +61,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         ));
     }
 
-    let pack = eval_pack_path()?;
+    let pack = eval_pack_path(&input)?;
     let mut seen = HashSet::new();
     let mut attributes = Vec::with_capacity(fields.named.len());
     let helper = Ident::new("__BaoziVertexField", Span::mixed_site());
@@ -157,11 +160,6 @@ fn check_repr(input: &DeriveInput) -> Result<()> {
                 has_c = true;
                 Ok(())
             })?;
-        } else if attr.path().is_ident("baozi") {
-            return Err(Error::new_spanned(
-                attr,
-                "place #[baozi(...)] on each vertex field",
-            ));
         }
     }
     if !has_c {
@@ -233,7 +231,27 @@ impl Parse for Selection {
     }
 }
 
-fn eval_pack_path() -> Result<Tokens> {
+fn eval_pack_path(input: &DeriveInput) -> Result<Tokens> {
+    let mut attrs = input
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("baozi"));
+    if let Some(attr) = attrs.next() {
+        if let Some(extra) = attrs.next() {
+            return Err(Error::new_spanned(
+                extra,
+                "expected at most one #[baozi(crate = path)] on the struct",
+            ));
+        }
+        let path = attr.parse_args_with(|args: ParseStream<'_>| {
+            args.parse::<Token![crate]>()?;
+            args.parse::<Token![=]>()?;
+            let path = Path::parse_mod_style(args)?;
+            args.parse::<Option<Token![,]>>()?;
+            Ok(path)
+        })?;
+        return Ok(quote!(#path::pack));
+    }
     if let Ok(found) = crate_name("baozi-eval") {
         let name = crate_ident(found, "baozi_eval");
         return Ok(quote!(::#name::pack));

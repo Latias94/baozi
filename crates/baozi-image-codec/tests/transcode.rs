@@ -1,5 +1,7 @@
 #[path = "transcode/dds.rs"]
 mod dds;
+#[path = "transcode/webp.rs"]
+mod webp;
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -129,6 +131,47 @@ fn native_gltf_images_keep_bytes_and_skip_the_replacement_budget() {
             _ => panic!("expected original encoded images"),
         }
     }
+}
+
+#[test]
+fn jpeg_with_large_app2_metadata_passes_through_with_tight_limits() {
+    const APP2_BYTES: u16 = 60 * 1024;
+    let mut jpeg = fixture_jpeg();
+    assert_eq!(&jpeg[2..4], b"\xff\xe0");
+    let app0_length = u16::from_be_bytes(jpeg[4..6].try_into().unwrap());
+    let remaining = jpeg.split_off(4 + usize::from(app0_length));
+    for _ in 0..4 {
+        jpeg.extend_from_slice(b"\xff\xe2");
+        jpeg.extend_from_slice(&(APP2_BYTES + 2).to_be_bytes());
+        jpeg.extend_from_slice(b"BAOZI\0");
+        jpeg.resize(jpeg.len() + usize::from(APP2_BYTES) - 6, b'.');
+    }
+    jpeg.extend_from_slice(&remaining);
+
+    let source = encoded(&jpeg, Some("image/jpeg"), None);
+    let mut scene = scene([source.clone()]);
+    let codec = PngTranscoder::default().with_limits(DecodeLimits {
+        max_dimension: 2,
+        max_pixel_bytes: 8,
+        max_input_bytes: jpeg.len(),
+    });
+    codec
+        .clone()
+        .into_pass()
+        .with_max_output_bytes(0)
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+    let (ImageData::Encoded { bytes, .. }, ImageData::Encoded { bytes: source, .. }) =
+        (&scene.images[0].data, source)
+    else {
+        panic!("expected the original JPEG");
+    };
+    assert!(Arc::ptr_eq(bytes, &source));
+    assert_invalid(
+        encoded(&jpeg[..jpeg.len() - 2], Some("image/jpeg"), None),
+        codec,
+        "JPEG",
+    );
 }
 
 #[test]
@@ -275,12 +318,66 @@ fn unknown_bytes_and_external_references_are_preserved() {
 }
 
 #[test]
+fn jpeg_magic_requires_the_next_marker_prefix() {
+    let short = b"\xff\xd8";
+    let mut scene = scene([encoded(short, None, None)]);
+    let original = scene.images.clone();
+    PngTranscoder::default()
+        .into_pass()
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(scene.images, original);
+    for data in [
+        encoded(short, Some("image/jpeg"), None),
+        encoded(short, None, Some("image.JPG?revision=1")),
+    ] {
+        assert_invalid(data, PngTranscoder::default(), "JPEG");
+    }
+}
+
+#[test]
+fn bmp_magic_respects_media_type_and_minimum_header_length() {
+    let bmp = fixture_bmp();
+    let mut scene = scene([
+        encoded(&bmp, Some("image/vnd.other"), None),
+        encoded(b"BMshort", None, None),
+    ]);
+    let originals = scene.images.clone();
+    PngTranscoder::default()
+        .into_pass()
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(scene.images, originals);
+    assert_invalid(
+        encoded(&bmp, Some("image/png"), None),
+        PngTranscoder::default(),
+        "PNG",
+    );
+}
+
+#[test]
+fn tga_footer_survives_up_to_three_zero_alignment_bytes() {
+    let mut tga = TGA.to_vec();
+    tga.extend_from_slice(b"\0\0\0\0\0\0\0\0TRUEVISION-XFILE.\0\0\0\0\0");
+    let mut scene = scene((0..=4).map(|trim| encoded(&tga[..tga.len() - trim], None, None)));
+    let unrecognized = scene.images[0].clone();
+    PngTranscoder::default()
+        .into_pass()
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(scene.images[0], unrecognized);
+    for image in &scene.images[1..] {
+        assert_eq!(rgba(image), (2, 1, TGA_PIXELS.to_vec()));
+    }
+}
+
+#[test]
 fn recognized_malformed_headers_fail_and_leave_the_source_untouched() {
     for (data, expected) in [
         (encoded(b"\x89PNG\r\n\x1a\nshort", None, None), "PNG"),
         (encoded(b"\xff\xd8\xff\xd9", None, None), "JPEG"),
         (encoded(b"RIFF\xff\xff\xff\xffWEBP", None, None), "WebP"),
-        (encoded(b"BMshort", None, None), "BMP"),
+        (encoded(b"BMshort", Some("image/bmp"), None), "BMP"),
         (encoded(&[0; 5], Some("image/x-tga"), None), "TGA"),
         (encoded(b"DDS short", None, None), "DDS"),
     ] {
@@ -480,6 +577,14 @@ fn decodes_interlaced_png_and_lossy_webp() {
         82, 73, 70, 70, 38, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 32, 26, 0, 0, 0, 48, 1, 0, 157, 1,
         42, 2, 0, 1, 0, 0, 0, 0, 37, 164, 0, 3, 112, 0, 254, 254, 200, 182, 0, 0, 0,
     ];
+    assert_invalid(
+        encoded(VP8, None, None),
+        PngTranscoder::default().with_limits(DecodeLimits {
+            max_pixel_bytes: 389,
+            ..DecodeLimits::default()
+        }),
+        "pixel memory",
+    );
     let mut scene = scene([ADAM7, VP8].map(|bytes| encoded(bytes, None, None)));
     Pipeline::new()
         .with(
