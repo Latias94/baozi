@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -11,27 +12,31 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKSUMS = {
+    "crates/baozi-cli/tests/fixtures": (".",),
     "crates/baozi-format-usd": ("src/usdc/fixtures", "tests/fixtures"),
     "fuzz/corpus": (".",),
     "tools/consumers/assets/fixtures": (".",),
+    "tools/consumers/collada-conformance/tests/reference": (".",),
+    "tools/consumers/fbx-conformance/tests/reference": (".",),
 }
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
-FORBID_UNSAFE = re.compile(r"^#!\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]", re.M)
-HIDDEN_DOCS = re.compile(r"^\s*#\[\s*doc\s*\(\s*hidden\s*\)\s*\]", re.M)
+RUST_TRIVIA = re.compile(
+    r'//[^\n]*|/\*|(?<!\w)[bc]?r(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)'
+    r'|"(?:[^"\\]|\\[\s\S])*"'
+    r"|'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\n]))'"
+)
+BLOCK_COMMENT = re.compile(r"/\*|\*/")
+ATTRIBUTE = re.compile(r"#\s*(?P<inner>!?)\s*\[")
+SPACE = re.compile(r"\s*")
+LINT = re.compile(r"\s*(forbid|deny)\s*\(([^()]*)\)\s*")
+DOC = re.compile(r"\bdoc\s*\(")
+TEST_CFG = re.compile(r"(?m)^[ \t]*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+MODULE = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])")
+LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 MAX_MODULE_LINES = 750
 LARGE_MODULES = {
-    "crates/baozi-core/src/math.rs": "primitive math types share a small set of numeric kernels",
-    "crates/baozi-core/src/texture.rs": "authoring types and their sampling contracts stay together",
-    "crates/baozi-export/src/formats/threemf/appearance.rs": "one indexed property-table writer",
-    "crates/baozi-format-gltf/src/accessor.rs": "one stride, sparse, and normalized accessor reader",
-    "crates/baozi-format-gltf/src/materials.rs": "typed material projection and its extension tables",
-    "crates/baozi-import/src/archive.rs": "one bounded ZIP index and member admission boundary",
-    "crates/baozi-postprocess/src/passes/space.rs": "one coordinate conversion across the scene IR",
-    "crates/baozi/src/formats/obj/mtl.rs": "one material and map-option grammar",
-    "crates/baozi/src/formats/obj/obj.rs": "one OBJ record and draw-batching state machine",
-    "crates/baozi/src/formats/ply.rs": "one typed header/body projection across three encodings",
-    "tools/consumers/assets/src/comparison.rs": "private cross-importer comparison protocol",
-    "tools/consumers/render-wgpu/src/renderer.rs": "private render pass and indexed readback driver",
+    "tools/consumers/assets/src/comparison.rs": (810, "private cross-importer comparison protocol"),
+    "tools/consumers/render-wgpu/src/renderer.rs": (874, "private render pass and indexed readback"),
 }
 
 
@@ -48,35 +53,141 @@ def pin_errors(path: str, tables: dict):
                 yield f"{path}: {table}.{name} uses an exact version ({version})"
 
 
+def rust_code(text: str) -> str:
+    """Blank Rust comments and literals while preserving offsets and newlines."""
+    parts = []
+    position = 0
+    while match := RUST_TRIVIA.search(text, position):
+        start, end = match.span()
+        if match[0] == "/*":
+            depth = 1
+            for delimiter in BLOCK_COMMENT.finditer(text, end):
+                depth += 1 if delimiter[0] == "/*" else -1
+                if depth == 0:
+                    end = delimiter.end()
+                    break
+            else:
+                end = len(text)
+        parts.append(text[position:start])
+        parts.append(re.sub(r"[^\n]", " ", text[start:end]))
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
+
+
+def group_end(code: str, start: int, opening: str, closing: str) -> int:
+    depth = 0
+    for index in range(start, len(code)):
+        if code[index] == opening:
+            depth += 1
+        elif code[index] == closing:
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return len(code)
+
+
+def crate_lints(code: str) -> set[tuple[str, str]]:
+    code = code.lstrip("\ufeff")
+    if code.startswith("#!") and not ATTRIBUTE.match(code):
+        code = code.partition("\n")[2]
+    lints = set()
+    position = 0
+    for attr in ATTRIBUTE.finditer(code):
+        if attr.start() < position:
+            continue
+        if not attr["inner"] or code[position:attr.start()].strip():
+            break
+        position = group_end(code, attr.end() - 1, "[", "]")
+        if match := LINT.fullmatch(code[attr.end():position - 1]):
+            lints.update((match[1], lint.strip()) for lint in match[2].split(","))
+    return lints
+
+
+def has_hidden_docs(code: str) -> bool:
+    for attr in ATTRIBUTE.finditer(code):
+        end = group_end(code, attr.end() - 1, "[", "]")
+        body = code[attr.end():end - 1]
+        for doc in DOC.finditer(body):
+            doc_end = group_end(body, doc.end() - 1, "(", ")")
+            if re.search(r"\bhidden\b", body[doc.end():doc_end - 1]):
+                return True
+    return False
+
+
+def production_lines(code: str) -> int:
+    end = len(code)
+    for attr in reversed(list(TEST_CFG.finditer(code))):
+        start = attr.end()
+        while decoration := ATTRIBUTE.match(code, SPACE.match(code, start).end()):
+            start = group_end(code, decoration.end() - 1, "[", "]")
+        if module := MODULE.match(code, start):
+            stop = module.end()
+            if module[1] == "{":
+                stop = group_end(code, stop - 1, "{", "}")
+            if stop <= end and not code[stop:end].strip():
+                end = attr.start()
+    return len(code[:end].splitlines())
+
+
+def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: bool):
+    code = rust_code(text)
+    if crate_root:
+        lints = crate_lints(code)
+        if ("forbid", "unsafe_code") not in lints:
+            yield f"{path}: missing #![forbid(unsafe_code)]"
+        if require_docs and ("deny", "missing_docs") not in lints:
+            yield f"{path}: missing #![deny(missing_docs)]"
+    if has_hidden_docs(code):
+        yield f"{path}: hidden public APIs are not allowed"
+    length = production_lines(code)
+    limit, _ = LARGE_MODULES.get(path, (MAX_MODULE_LINES, "default module budget"))
+    if length > limit:
+        yield f"{path}: {length} production lines exceeds the {limit}-line ceiling"
+
+
+def cargo_packages(root: Path):
+    for file in ("Cargo.toml", "fuzz/Cargo.toml"):
+        data = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+             "--manifest-path", file],
+            cwd=root,
+        ))
+        yield from data["packages"]
+
+
 def check_packages() -> list[str]:
     workspace = manifest(ROOT / "Cargo.toml")["workspace"]
     errors = list(pin_errors("Cargo.toml", workspace))
-    for member in (*workspace["members"], "fuzz"):
-        directory = ROOT / member
-        file = directory / "Cargo.toml"
+    for metadata in cargo_packages(ROOT):
+        file = Path(metadata["manifest_path"])
+        directory = file.parent
+        member = directory.relative_to(ROOT).as_posix()
         package = manifest(file)
         name = file.relative_to(ROOT).as_posix()
         errors.extend(pin_errors(name, package))
         for target in package.get("target", {}).values():
             errors.extend(pin_errors(name, target))
-        if package["package"].get("publish") not in (False, []):
+        publish = metadata["publish"]
+        publishable = publish is None or "crates-io" in publish
+        if publishable:
             if package["package"].get("version") != {"workspace": True}:
                 errors.append(f"{name}: publishable package must inherit the workspace version")
             for required in ("LICENSE-APACHE", "LICENSE-MIT", "README.md"):
                 if not (directory / required).is_file():
                     errors.append(f"{member}: missing {required}")
-        for entry in ("lib.rs", "main.rs"):
-            source = directory / "src" / entry
-            if source.is_file() and not FORBID_UNSAFE.search(source.read_text(encoding="utf-8")):
-                errors.append(f"{member}/src/{entry}: missing #![forbid(unsafe_code)]")
-        for source in sorted((directory / "src").rglob("*.rs")):
-            text = source.read_text(encoding="utf-8")
-            path = source.relative_to(ROOT).as_posix()
-            if HIDDEN_DOCS.search(text):
-                errors.append(f"{path}: hidden public APIs are not allowed")
-            length = len(text.splitlines())
-            if length > MAX_MODULE_LINES and path not in LARGE_MODULES:
-                errors.append(f"{path}: {length} lines, split the module or document its boundary")
+        roots = {}
+        for target in metadata["targets"]:
+            library = not LIBRARY_KINDS.isdisjoint(target["kind"])
+            if library or "bin" in target["kind"]:
+                roots[Path(target["src_path"])] = publishable and library
+        for source in sorted(set((directory / "src").rglob("*.rs")) | roots.keys()):
+            errors.extend(rust_source_errors(
+                source.relative_to(ROOT).as_posix(),
+                source.read_text(encoding="utf-8"),
+                source in roots,
+                roots.get(source, False),
+            ))
     return errors
 
 

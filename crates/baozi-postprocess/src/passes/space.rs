@@ -1,15 +1,16 @@
 use baozi_core::{
-    Aabb, AnimationTarget, AnimationValues, AuthoredTransform, Axis, CameraProjection, EulerOrder,
-    FrontFaceWinding, Handedness, LightKind, LocalAxes, Mat4, Material, MorphDelta, Positions,
-    Primitive, Scene, SceneSpace, TangentBasis, TexcoordValues, TextureRole, TopologyKind,
+    Axis, FrontFaceWinding, Handedness, Material, Primitive, Scene, SceneSpace, TextureRole,
     UvOrigin,
 };
 
+mod animation;
+mod geometry;
+mod node;
+
+use geometry::flip_primitive_uvs;
+pub(super) use geometry::{map_positions, reverse_winding};
+
 use super::ordered;
-use super::topology::{
-    CHECK_INTERVAL, checkpoint, fixed_face_corners, replace_faces, validate_topology,
-};
-use super::vertex_map::{Rows, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Converts the scene to a new coordinate, unit, and rendering convention.
@@ -346,50 +347,6 @@ impl Basis {
         let [x, y, z] = self.axial([x, y, z]);
         [x, y, z, w]
     }
-
-    fn euler_order(self, order: EulerOrder) -> Result<EulerOrder, PostProcessError> {
-        use EulerOrder::{Xyz, Xzy, Yxz, Yzx, Zxy, Zyx};
-        let target_lane = |source| {
-            self.lanes
-                .iter()
-                .position(|&lane| lane == source)
-                .expect("axis permutation")
-        };
-        let [x, y, z] = match order {
-            Xyz => [0, 1, 2],
-            Xzy => [0, 2, 1],
-            Yxz => [1, 0, 2],
-            Yzx => [1, 2, 0],
-            Zxy => [2, 0, 1],
-            Zyx => [2, 1, 0],
-            _ => return Err(PostProcessError::invalid("unsupported Euler order")),
-        }
-        .map(target_lane);
-        Ok(match [x, y, z] {
-            [0, 1, 2] => Xyz,
-            [0, 2, 1] => Xzy,
-            [1, 0, 2] => Yxz,
-            [1, 2, 0] => Yzx,
-            [2, 0, 1] => Zxy,
-            [2, 1, 0] => Zyx,
-            _ => unreachable!("axis permutation"),
-        })
-    }
-
-    fn axis(self, axis: Axis) -> Axis {
-        let source = axis.components();
-        signed_axis(std::array::from_fn(|i| {
-            source[self.lanes[i]] * self.signs[i]
-        }))
-    }
-
-    fn local_axes(self, axes: LocalAxes) -> LocalAxes {
-        LocalAxes {
-            right: self.axis(axes.right),
-            up: self.axis(axes.up),
-            forward: self.axis(axes.forward),
-        }
-    }
 }
 
 struct SpaceMap {
@@ -442,194 +399,6 @@ impl SpaceMap {
     fn point32(&self, value: [f32; 3]) -> Result<[f32; 3], PostProcessError> {
         narrow_point(value, self.point(value.map(f64::from)))
     }
-
-    fn transform(
-        &self,
-        transform: AuthoredTransform,
-    ) -> Result<AuthoredTransform, PostProcessError> {
-        Ok(match transform {
-            AuthoredTransform::Trs {
-                translation,
-                rotation,
-                scale,
-            } => AuthoredTransform::Trs {
-                translation: self.point32(translation.into())?.into(),
-                rotation: self.basis.quaternion(rotation.into()).into(),
-                scale: self.basis.scale(scale.into()).into(),
-            },
-            AuthoredTransform::Matrix(matrix) => AuthoredTransform::Matrix(self.matrix(matrix)?),
-            _ => return Err(PostProcessError::invalid("unsupported local transform")),
-        })
-    }
-
-    fn matrix(&self, matrix: Mat4) -> Result<Mat4, PostProcessError> {
-        // Conjugate by diag(units * basis, 1). For affine matrices the unit ratio
-        // cancels in the linear block and only affects translation.
-        let input = matrix.columns;
-        let [x, y, z, w] = input[3];
-        let [tx, ty, tz] = self.point32([x, y, z])?;
-        Ok(Mat4::from_cols_array_2d(std::array::from_fn(|col| {
-            if col == 3 {
-                return [tx, ty, tz, w];
-            }
-            let sign = f32::from(self.basis.signs[col]);
-            let [x, y, z, w] = input[self.basis.lanes[col]];
-            let [x, y, z] = self.basis.direction([x, y, z]).map(|v| v * sign);
-            [x, y, z, (f64::from(w * sign) / self.units) as f32]
-        })))
-    }
-
-    fn primitive(&self, p: &mut Primitive, ctx: &PassContext<'_>) -> Result<(), PostProcessError> {
-        map_positions(&mut p.positions, ctx, |point| self.point(point))?;
-        let direction = |value| self.basis.direction(value);
-        for attribute in [&mut p.normals, &mut p.bitangents].into_iter().flatten() {
-            map_rows(&mut attribute.values, ctx, |value| Ok(direction(value)))?;
-        }
-        if let Some(tangents) = &mut p.tangents {
-            let reverse_sign = self.basis.reflected && tangents.basis != TangentBasis::Unknown;
-            map_rows(&mut tangents.values, ctx, |[x, y, z, w]| {
-                let [x, y, z] = direction([x, y, z]);
-                Ok([x, y, z, if reverse_sign { -w } else { w }])
-            })?;
-        }
-        for morph in &mut p.morph_deltas {
-            if let Some(positions) = &mut morph.positions {
-                map_rows(morph_values(positions)?, ctx, |value| self.point32(value))?;
-            }
-            for delta in [&mut morph.normals, &mut morph.tangents]
-                .into_iter()
-                .flatten()
-            {
-                map_rows(morph_values(delta)?, ctx, |value| Ok(direction(value)))?;
-            }
-        }
-        if let Some(bounds) = p.bounds {
-            let a = self.point(bounds.min.to_array().map(f64::from));
-            let b = self.point(bounds.max.to_array().map(f64::from));
-            p.bounds = Aabb::try_from_f64_extrema(
-                std::array::from_fn(|i| a[i].min(b[i])),
-                std::array::from_fn(|i| a[i].max(b[i])),
-            );
-        }
-        Ok(())
-    }
-
-    fn convert_animations(
-        &self,
-        scene: &mut Scene,
-        ctx: &PassContext<'_>,
-    ) -> Result<bool, PostProcessError> {
-        let mut has_pointer = false;
-        for channel in scene
-            .animations
-            .iter_mut()
-            .flat_map(|clip| &mut clip.channels)
-        {
-            ctx.check_cancelled()?;
-            match (&mut channel.target, &mut channel.values) {
-                (AnimationTarget::NodeTranslation(_), AnimationValues::Vec3(values)) => {
-                    for value in values {
-                        *value = self.point32(*value)?;
-                    }
-                }
-                (AnimationTarget::NodeRotation(_), AnimationValues::Quat(values)) => {
-                    for value in values {
-                        *value = self.basis.quaternion(*value);
-                    }
-                }
-                (AnimationTarget::NodeScale(_), AnimationValues::Vec3(values)) => {
-                    for value in values {
-                        *value = self.basis.scale(*value);
-                    }
-                }
-                (
-                    AnimationTarget::NodeEulerRotation { order, .. },
-                    AnimationValues::Vec3(values),
-                ) => {
-                    *order = self.basis.euler_order(*order)?;
-                    for value in values {
-                        *value = self.basis.axial(*value);
-                    }
-                }
-                (AnimationTarget::Pointer(_), _) => has_pointer = true,
-                _ => {}
-            }
-        }
-        Ok(has_pointer)
-    }
-
-    fn convert_optics(
-        &self,
-        scene: &mut Scene,
-        ctx: &PassContext<'_>,
-    ) -> Result<(), PostProcessError> {
-        let length = |value: f32| (f64::from(value) * self.units) as f32;
-        for camera in &mut scene.cameras {
-            ctx.check_cancelled()?;
-            let source = camera.projection;
-            match &mut camera.projection {
-                CameraProjection::Perspective { znear, zfar, .. } => {
-                    *znear = length(*znear);
-                    *zfar = zfar.map(length);
-                }
-                CameraProjection::Orthographic {
-                    xmag,
-                    ymag,
-                    znear,
-                    zfar,
-                } => {
-                    for extent in [xmag, ymag, znear, zfar] {
-                        *extent = length(*extent);
-                    }
-                }
-                _ => return Err(PostProcessError::invalid("unsupported camera projection")),
-            }
-            if !camera.is_valid() {
-                camera.projection = source;
-                return Err(PostProcessError::invalid(
-                    "invalid camera after unit conversion",
-                ));
-            }
-            camera.local_axes = self.basis.local_axes(camera.local_axes);
-        }
-        for light in &mut scene.lights {
-            ctx.check_cancelled()?;
-            let (kind, attenuation) = (light.kind, light.attenuation);
-            match &mut light.kind {
-                LightKind::Point { range } | LightKind::Spot { range, .. } => {
-                    *range = range.map(length)
-                }
-                LightKind::Area { width, height } => {
-                    *width = length(*width);
-                    *height = length(*height);
-                }
-                LightKind::Directional | LightKind::Ambient => {}
-                _ => return Err(PostProcessError::invalid("unsupported light kind")),
-            }
-            if let Some(coefficients) = &mut light.attenuation {
-                coefficients.linear = (f64::from(coefficients.linear) / self.units) as f32;
-                coefficients.quadratic =
-                    (f64::from(coefficients.quadratic) / self.units / self.units) as f32;
-            }
-            if !light.is_valid() {
-                (light.kind, light.attenuation) = (kind, attenuation);
-                return Err(PostProcessError::invalid(
-                    "invalid light after unit conversion",
-                ));
-            }
-            light.local_axes = self.basis.local_axes(light.local_axes);
-        }
-        Ok(())
-    }
-}
-
-fn morph_values(delta: &mut MorphDelta) -> Result<&mut [[f32; 3]], PostProcessError> {
-    match delta {
-        MorphDelta::Dense(values) | MorphDelta::Sparse { values, .. } => Ok(values),
-        _ => Err(PostProcessError::invalid(
-            "unsupported morph delta encoding",
-        )),
-    }
 }
 
 fn narrow_point(input: [f32; 3], output: [f64; 3]) -> Result<[f32; 3], PostProcessError> {
@@ -640,82 +409,6 @@ fn narrow_point(input: [f32; 3], output: [f64; 3]) -> Result<[f32; 3], PostProce
         ));
     }
     Ok(output)
-}
-
-pub(super) fn map_positions(
-    positions: &mut Positions,
-    ctx: &PassContext<'_>,
-    mut map: impl FnMut([f64; 3]) -> [f64; 3],
-) -> Result<(), PostProcessError> {
-    match positions {
-        Positions::F32(values) => {
-            map_rows(values, ctx, |value| {
-                narrow_point(value, map(value.map(f64::from)))
-            })?;
-        }
-        Positions::F64(values) => {
-            for chunk in values.chunks_mut(CHECK_INTERVAL / 2) {
-                ctx.check_cancelled()?;
-                for value in chunk {
-                    let mapped = map(*value);
-                    if !mapped.into_iter().all(f64::is_finite)
-                        && value.iter().all(|v| v.is_finite())
-                    {
-                        return Err(PostProcessError::invalid(
-                            "converted position exceeds f64 range",
-                        ));
-                    }
-                    *value = mapped;
-                }
-            }
-        }
-        _ => return Err(PostProcessError::invalid("unsupported position encoding")),
-    }
-    Ok(())
-}
-
-fn map_rows<T: Copy>(
-    values: &mut [T],
-    ctx: &PassContext<'_>,
-    mut map: impl FnMut(T) -> Result<T, PostProcessError>,
-) -> Result<(), PostProcessError> {
-    for chunk in values.chunks_mut(CHECK_INTERVAL) {
-        ctx.check_cancelled()?;
-        for value in chunk {
-            *value = map(*value)?;
-        }
-    }
-    Ok(())
-}
-
-fn flip_primitive_uvs(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<(), PostProcessError> {
-    fn flip<const N: usize>(
-        values: &mut [[f32; N]],
-        ctx: &PassContext<'_>,
-    ) -> Result<(), PostProcessError> {
-        map_rows(values, ctx, |mut uv| {
-            uv[1] = 1.0 - uv[1];
-            Ok(uv)
-        })
-    }
-    for channel in &mut p.texcoords {
-        match &mut channel.values {
-            TexcoordValues::Vec2(values) => flip(values, ctx)?,
-            TexcoordValues::Vec3(values) => flip(values, ctx)?,
-            _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
-        }
-    }
-    if let Some(tangents) = &mut p.tangents
-        && tangents.basis != TangentBasis::Unknown
-    {
-        map_rows(&mut tangents.values, ctx, |[x, y, z, w]| Ok([x, y, z, -w]))?;
-    }
-    if let Some(bitangents) = &mut p.bitangents {
-        map_rows(&mut bitangents.values, ctx, |value| {
-            Ok(value.map(|lane| -lane))
-        })?;
-    }
-    Ok(())
 }
 
 fn convert_material(
@@ -758,59 +451,4 @@ fn convert_material(
         }
     }
     Ok(())
-}
-
-pub(super) fn reverse_winding(
-    p: &mut Primitive,
-    ctx: &PassContext<'_>,
-) -> Result<(), PostProcessError> {
-    if !matches!(
-        p.topology,
-        TopologyKind::Triangles
-            | TopologyKind::TriangleStrip
-            | TopologyKind::TriangleFan
-            | TopologyKind::Polygons
-    ) {
-        return Ok(());
-    }
-    let ctx = Some(ctx);
-    validate_topology(p, ctx)?;
-    let count = p.corner_count();
-    if count == 0 {
-        return Ok(());
-    }
-    let face_count = p.face_count();
-    let faces = Rows::range(0..face_count);
-    if let Some(sizes) = &p.polygon_face_sizes {
-        let mut corners = reserved(count)?;
-        let mut start = 0;
-        for (face, &size) in sizes.iter().enumerate() {
-            checkpoint(ctx, face)?;
-            let end = start + size as usize;
-            corners.push(start);
-            corners.extend((start + 1..end).rev());
-            start = end;
-        }
-        let mut output_sizes = reserved(sizes.len())?;
-        output_sizes.extend_from_slice(sizes);
-        replace_faces(
-            p,
-            TopologyKind::Polygons,
-            Some(output_sizes),
-            &corners,
-            faces,
-            ctx,
-        )
-    } else {
-        let count_out = face_count
-            .checked_mul(3)
-            .ok_or_else(|| PostProcessError::invalid("reversed index count overflows"))?;
-        let mut corners = reserved(count_out)?;
-        for face in 0..face_count {
-            checkpoint(ctx, face)?;
-            let [a, b, c] = fixed_face_corners(p, face)?;
-            corners.extend([a, c, b]);
-        }
-        replace_faces(p, TopologyKind::Triangles, None, &corners, faces, ctx)
-    }
 }

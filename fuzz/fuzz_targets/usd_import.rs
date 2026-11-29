@@ -1,4 +1,5 @@
 #![no_main]
+#![forbid(unsafe_code)]
 
 use baozi_fuzz::support::{check_modes, read_usd};
 use libfuzzer_sys::fuzz_target;

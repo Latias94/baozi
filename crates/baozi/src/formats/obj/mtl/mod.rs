@@ -1,0 +1,319 @@
+mod maps;
+mod parse;
+
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    sync::Arc,
+};
+
+use baozi_core::{LegacyMaterial, Material, MaterialId, Scene, ShadingModel};
+use baozi_import::{
+    AssetPath, Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    IoError, PathError, SourceLocation, try_reserve,
+};
+
+use self::{
+    maps::{Map, TextureCache, map_target},
+    parse::{Definition, scan_mtl},
+};
+use super::{
+    GEOMETRY_CHUNK, MAX_NAME_BYTES, check_table, copy_string, not_found, path_operand,
+    scan::Location, set_name,
+};
+
+#[derive(Default)]
+pub(super) struct Materials<'a> {
+    libraries: HashSet<AssetPath>,
+    definitions: Definitions,
+    used: HashMap<String, MaterialId>,
+    order: Vec<(String, Location<'a>)>,
+    pending: Option<Location<'a>>,
+    name: String,
+    active: Option<MaterialId>,
+}
+
+impl<'a> Materials<'a> {
+    pub(super) fn read_libraries(
+        &mut self,
+        args: &str,
+        at: Location<'_>,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        visit_libraries(args, at, ctx, false, |reference, acquired, ctx| {
+            self.accept_library(reference, acquired, at, ctx)
+        })
+    }
+
+    fn accept_library(
+        &mut self,
+        reference: &str,
+        acquired: Result<(AssetPath, Arc<[u8]>), ImportError>,
+        at: Location<'_>,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        ctx.check_cancelled()?;
+        match acquired {
+            Ok((origin, bytes)) => {
+                if !self.libraries.contains(&origin) {
+                    self.libraries
+                        .try_reserve(1)
+                        .map_err(|_| ImportErrorKind::Allocation {
+                            resource: "OBJ material libraries",
+                            additional: 1,
+                        })?;
+                    read_mtl(&bytes, &origin, ctx, &mut self.definitions)?;
+                    self.libraries.insert(origin);
+                }
+            }
+            Err(error) if ctx.mode() == ImportMode::Lenient && library_unavailable(&error) => {
+                at.warn(
+                    ctx,
+                    "obj.mtl_unavailable",
+                    format!("could not read OBJ material library '{reference}': {error}"),
+                );
+            }
+            Err(error) => return Err(error.with_location(at.source())),
+        }
+        Ok(())
+    }
+
+    pub(super) fn select(&mut self, name: &str, at: Location<'a>) -> Result<(), ImportError> {
+        if self.name != name {
+            set_name(&mut self.name, name)?;
+            self.active = None;
+            self.pending = (!name.is_empty()).then_some(at);
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind(&mut self) -> Result<Option<MaterialId>, ImportError> {
+        let Some(location) = self.pending.take() else {
+            return Ok(self.active);
+        };
+        let id = if let Some(&id) = self.used.get(&self.name) {
+            id
+        } else {
+            check_table("OBJ materials", self.order.len(), u32::MAX as usize)?;
+            self.used
+                .try_reserve(1)
+                .map_err(|_| ImportErrorKind::Allocation {
+                    resource: "OBJ material bindings",
+                    additional: 1,
+                })?;
+            try_reserve(&mut self.order, 1, "OBJ referenced materials")?;
+            let id = MaterialId::new(self.order.len() as u32);
+            self.used.insert(copy_string(&self.name)?, id);
+            self.order.push((copy_string(&self.name)?, location));
+            id
+        };
+        self.active = Some(id);
+        Ok(self.active)
+    }
+
+    pub(super) fn finish(
+        mut self,
+        scene: &mut Scene,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        let mut textures = TextureCache::new(ctx);
+        try_reserve(&mut scene.materials, self.order.len(), "OBJ materials")?;
+        for (index, (name, location)) in self.order.into_iter().enumerate() {
+            if index.is_multiple_of(GEOMETRY_CHUNK) {
+                ctx.check_cancelled()?;
+            }
+            let material = if let Some((origin, definition)) = self.definitions.remove(&name) {
+                definition.finish(name, &origin, ctx, scene, &mut textures)?
+            } else {
+                let message = format!("undefined OBJ material '{name}'");
+                if ctx.mode() == ImportMode::Strict {
+                    return Err(location.error(message));
+                }
+                location.warn(ctx, "obj.material_missing", message);
+                Material {
+                    name: Some(name),
+                    shading_model: ShadingModel::LegacyPhong,
+                    legacy: Some(LegacyMaterial::default()),
+                    ..Material::default()
+                }
+            };
+            scene.materials.push(material);
+        }
+        Ok(())
+    }
+}
+
+type Library = Result<(AssetPath, Arc<[u8]>), ImportError>;
+
+pub(super) fn visit_libraries(
+    args: &str,
+    at: Location<'_>,
+    ctx: &mut ImportContext<'_>,
+    discovery: bool,
+    mut visit: impl FnMut(&str, Library, &mut ImportContext<'_>) -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    let reference =
+        path_operand(args).ok_or_else(|| at.error("invalid quoted OBJ material library path"))?;
+    let read = |reference: &str, ctx: &mut ImportContext<'_>| {
+        ImportLimits::check_count("OBJ library path bytes", reference.len(), MAX_NAME_BYTES)?;
+        ctx.read_relative(at.origin, reference)
+    };
+    let acquired = read(reference, ctx);
+    if !args.starts_with('"')
+        && acquired.as_ref().is_err_and(|error| match error.kind() {
+            ImportErrorKind::Reference {
+                source: IoError::Path(PathError::InvalidUri),
+                ..
+            } => at.origin.is_uri(),
+            _ if discovery => library_unavailable(error),
+            _ => not_found(error),
+        })
+        && reference.split_ascii_whitespace().nth(1).is_some()
+    {
+        for reference in reference.split_ascii_whitespace() {
+            let acquired = read(reference, ctx);
+            visit(reference, acquired, ctx)?;
+        }
+        Ok(())
+    } else {
+        visit(reference, acquired, ctx)
+    }
+}
+
+pub(super) fn library_unavailable(error: &ImportError) -> bool {
+    matches!(error.io_error(), Some(IoError::NoBackend)) || not_found(error)
+}
+
+type Definitions = HashMap<String, (Arc<AssetPath>, Definition)>;
+
+fn read_mtl(
+    bytes: &[u8],
+    origin: &AssetPath,
+    ctx: &mut ImportContext<'_>,
+    definitions: &mut Definitions,
+) -> Result<(), ImportError> {
+    let mut parsed = HashMap::new();
+    let mut current: Option<(String, Definition)> = None;
+    scan_mtl(bytes, origin, ctx, |source, keyword, value, ctx| {
+        if keyword != "newmtl" {
+            if let Some((_, definition)) = &mut current {
+                definition.read(keyword, value, source, ctx)?;
+            } else {
+                source.issue(ctx, "obj.mtl_missing_name", "MTL property precedes newmtl")?;
+            }
+            return Ok(());
+        }
+        if let Some((name, definition)) = current.take() {
+            parsed.insert(name, definition);
+        }
+        if value.is_empty() || value.contains('\0') {
+            return source.issue(ctx, "obj.mtl_bad_name", "invalid MTL material name");
+        }
+        if parsed.contains_key(value) {
+            source.issue(
+                ctx,
+                "obj.mtl_duplicate_material",
+                format!("redefined MTL material {value:?}"),
+            )?;
+        } else {
+            reserve_map(&mut parsed, "MTL definitions")?;
+        }
+        current = Some((value.to_owned(), Definition::default()));
+        Ok(())
+    })?;
+    if let Some((name, definition)) = current {
+        parsed.insert(name, definition);
+    }
+
+    let origin = Arc::new(origin.clone());
+    for (name, definition) in parsed {
+        ctx.check_cancelled()?;
+        if !definitions.contains_key(&name) {
+            reserve_map(definitions, "OBJ material definitions")?;
+            definitions.insert(name, (Arc::clone(&origin), definition));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn visit_texture_paths(
+    bytes: &[u8],
+    origin: &AssetPath,
+    ctx: &mut ImportContext<'_>,
+    mut visit: impl FnMut(String, &mut ImportContext<'_>) -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    scan_mtl(bytes, origin, ctx, |source, keyword, value, ctx| {
+        if let Some(target) = map_target(keyword)
+            && let Some(map) = Map::parse(target, value, source, ctx)?
+        {
+            visit(map.path, ctx)?;
+        }
+        Ok(())
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Statement<'a> {
+    origin: &'a AssetPath,
+    line: usize,
+}
+
+impl Statement<'_> {
+    fn issue(
+        self,
+        ctx: &mut ImportContext<'_>,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Result<(), ImportError> {
+        let location = source_location(self.origin, Some(self.line));
+        if ctx.mode() == ImportMode::Strict {
+            Err(ImportError::invalid_at(message, location))
+        } else {
+            ctx.warn(Diagnostic::warning(code, message).at(location));
+            Ok(())
+        }
+    }
+
+    fn bad_map(
+        self,
+        ctx: &mut ImportContext<'_>,
+        message: &'static str,
+    ) -> Result<Option<Map>, ImportError> {
+        self.issue(ctx, "obj.mtl_bad_map", message).map(|()| None)
+    }
+}
+
+fn source_location(origin: &AssetPath, line: Option<usize>) -> SourceLocation {
+    SourceLocation {
+        path: Some(origin.clone()),
+        line,
+        ..SourceLocation::default()
+    }
+}
+
+fn word(text: &str) -> (&str, &str) {
+    text.split_once(|ch: char| ch.is_ascii_whitespace())
+        .map_or((text, ""), |(word, rest)| (word, rest.trim_ascii_start()))
+}
+
+fn finite(value: &str) -> Option<f32> {
+    value.parse::<f32>().ok().filter(|value| value.is_finite())
+}
+
+fn reserve_map<K: Eq + Hash, V>(
+    values: &mut HashMap<K, V>,
+    resource: &'static str,
+) -> Result<(), ImportError> {
+    values.try_reserve(1).map_err(|_| allocation(resource, 1))
+}
+
+fn allocation(resource: &'static str, additional: usize) -> ImportError {
+    ImportErrorKind::Allocation {
+        resource,
+        additional,
+    }
+    .into()
+}

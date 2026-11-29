@@ -1,0 +1,78 @@
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_hygiene as hygiene
+
+
+class RustSourceTests(unittest.TestCase):
+    def errors(self, source, *, root=False, docs=False):
+        return list(hygiene.rust_source_errors("crates/example/src/lib.rs", source, root, docs))
+
+    def test_forbid_must_be_an_unconditional_crate_root_attribute(self):
+        for source in (
+            "/* outer /* nested */\n#![forbid(unsafe_code)]\n*/",
+            "// #![forbid(unsafe_code)]",
+            'const EXAMPLE: &str = r##"\n#![forbid(unsafe_code)]\n"##;',
+            "mod inner {\n#![forbid(unsafe_code)]\n}",
+            "#![cfg_attr(test, forbid(unsafe_code))]",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(any("missing #![forbid(unsafe_code)]" in error
+                                    for error in self.errors(source, root=True)))
+        self.assertEqual(self.errors("#![forbid(/* lint */ unsafe_code,)]", root=True), [])
+
+    def test_hidden_docs_are_rejected_inside_all_attribute_forms(self):
+        for source in (
+            "#[doc(hidden)] pub fn example() {}",
+            "#![doc(hidden)]",
+            '#[cfg_attr(feature = "sample", doc(hidden))]',
+            '#[doc(alias("example"), hidden)]',
+            "#[inline] #[doc(hidden,)]",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(any("hidden public APIs" in error for error in self.errors(source)))
+        self.assertEqual(self.errors(
+            '// #![doc(hidden)]\n#[doc = "#[doc(hidden)]"]\nconst BRACE: char = \']\';'
+        ), [])
+
+    def test_publishable_library_requires_deny_missing_docs(self):
+        source = "#![forbid(unsafe_code)]\n// #![deny(missing_docs)]"
+        self.assertEqual(self.errors(source, root=True), [])
+        self.assertTrue(any("missing #![deny(missing_docs)]" in error
+                            for error in self.errors(source, root=True, docs=True)))
+        self.assertEqual(self.errors(
+            source + "\n#![deny(missing_docs, unused)]", root=True, docs=True
+        ), [])
+
+    def test_only_trailing_test_modules_are_excluded_from_the_line_budget(self):
+        code = "fn production() {}\n" * hygiene.MAX_MODULE_LINES
+        tests = '#[cfg(test)]\nmod tests {\n' + 'const EXAMPLE: &str = "}";\n' * 4 + "}\n"
+        self.assertEqual(self.errors(code + tests), [])
+        for source in (code + "fn extra() {}\n" + tests, tests + code):
+            with self.subTest(length=len(source)):
+                self.assertTrue(any("production lines" in error for error in self.errors(source)))
+
+    def test_module_exceptions_have_numeric_ceilings(self):
+        path = "tools/consumers/example/src/lib.rs"
+        with patch.dict(hygiene.LARGE_MODULES, {path: (752, "private host")}, clear=True):
+            self.assertEqual(list(hygiene.rust_source_errors(path, "\n" * 752, False, False)), [])
+            self.assertTrue(list(hygiene.rust_source_errors(path, "\n" * 753, False, False)))
+
+
+class DependencyTests(unittest.TestCase):
+    def test_exact_pins_are_rejected_in_composite_requirements(self):
+        errors = list(hygiene.pin_errors("Cargo.toml", {
+            "dependencies": {"allowed": "1.2", "exact": "=1.2.3"},
+            "dev-dependencies": {"narrow": {"version": ">=1, =2.0.0"}},
+        }))
+        self.assertEqual(len(errors), 2)
+        self.assertIn("dependencies.exact", errors[0])
+        self.assertIn("dev-dependencies.narrow", errors[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

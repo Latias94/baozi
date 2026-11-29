@@ -1,4 +1,5 @@
 #![no_main]
+#![forbid(unsafe_code)]
 
 use baozi::{
     ImportError, ImportLimits, Importer, Scene,
