@@ -174,6 +174,46 @@ fn gltf_export_preserves_authored_extras_and_reimport_uses_the_new_indices() {
     assert_eq!(node_source_index(&scene, NodeId(1)), Some(1));
 }
 
+#[cfg(feature = "export")]
+#[test]
+fn gltf_export_keeps_authored_animation_extras_but_does_not_leak_source_names() {
+    use baozi::formats::gltf::unique_animation_name;
+
+    let clip = |name| {
+        json!({
+            "name":name,
+            "samplers":[{"input":0,"output":1}],
+            "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]
+        })
+    };
+    let mut source = json!({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}], "nodes":[{}],
+        "accessors":[
+            {"count":1,"type":"SCALAR","componentType":5126,"min":[0],"max":[0]},
+            {"count":1,"type":"VEC3","componentType":5126}
+        ],
+        "animations":[clip("Idle"), clip("Walk")]
+    });
+    let authored = json!({"gltf:source-unique-animation-name":"authored annotation"});
+    source["animations"][1]["extras"] = authored.clone();
+    let scene = baozi::load_bytes("source.gltf", &serde_json::to_vec(&source).unwrap())
+        .unwrap()
+        .scene;
+    assert_eq!(
+        unique_animation_name(&scene, AnimationClipId(0)),
+        Some("Idle")
+    );
+    assert_eq!(
+        unique_animation_name(&scene, AnimationClipId(1)),
+        Some("Walk")
+    );
+
+    let (bytes, _) = baozi::export_bytes("exported.gltf", &scene).unwrap();
+    let exported: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(exported["animations"][0].get("extras").is_none());
+    assert_eq!(exported["animations"][1]["extras"], authored);
+}
+
 #[cfg(all(feature = "export", feature = "format-ply"))]
 #[test]
 fn source_indices_allow_strict_geometry_export() {

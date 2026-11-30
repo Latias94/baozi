@@ -1,3 +1,4 @@
+use baozi::formats::obj::ObjMaterialOptions;
 use baozi::import::{AssetHandle, ImportErrorKind, IoError, PathError};
 use baozi::scene::{
     AlphaMode, BlendMode, ColorInterpretation, ImageData, Material, MetadataValue, ShadingModel,
@@ -456,6 +457,90 @@ fn libraries_share_resolved_resources_and_keep_the_first_definition() {
 }
 
 #[test]
+fn last_definition_wins_before_opening_any_texture() {
+    let first = b"newmtl paint\nKd 0.25\nmap_Kd tile.png\n";
+    let second =
+        b"newmtl paint\nKd 0.5\nmap_Kd overwritten.png\nnewmtl paint\nKd 0.75\nmap_Kd tile.png\n";
+    let importer = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_option(ObjMaterialOptions {
+            last_definition_wins: true,
+            ..Default::default()
+        });
+    for (repeat, diffuse, texture) in [
+        (b"".as_slice(), 0.75, "models/overrides/tile.png"),
+        (
+            b"mtllib materials/./paint.mtl\n".as_slice(),
+            0.25,
+            "models/materials/tile.png",
+        ),
+    ] {
+        let obj = [OBJ, b"mtllib overrides/second.mtl\n", repeat].concat();
+        let io = bundle(
+            &obj,
+            first,
+            &[("models/overrides/second.mtl", second), (texture, TILE)],
+        );
+        let report = importer
+            .read_asset(&io, &AssetPath::new(OBJ_PATH).unwrap())
+            .unwrap();
+        let paint = material(&report, "paint");
+        assert_eq!(paint.legacy.unwrap().diffuse, [diffuse; 3]);
+        assert_eq!(paint.bindings.len(), 1);
+        assert_eq!(paint.bindings[0].role, TextureRole::Diffuse);
+        assert_eq!(
+            report
+                .loaded_assets()
+                .map(AssetPath::as_str)
+                .collect::<Vec<_>>(),
+            [OBJ_PATH, MTL_PATH, "models/overrides/second.mtl", texture],
+        );
+        assert!(report.missing_assets().next().is_none());
+        assert!(report.diagnostics.is_empty());
+    }
+}
+
+#[test]
+fn diffuse_only_skips_other_map_options_and_does_not_request_their_images() {
+    let mtl = b"newmtl paint\nKa 0.25\nmap_Ka ambient.png\nmap_Ks specular.png\nmap_Pm metallic.png\nmap_d -clamp invalid opacity.png\nmap_Kd -o 0.125 0.25 tile.png\n";
+    let io = bundle(OBJ, mtl, &[("models/materials/tile.png", TILE)]);
+    let source = AssetPath::new(OBJ_PATH).unwrap();
+    let importer = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_option(ObjMaterialOptions {
+            diffuse_only_textures: true,
+            ..Default::default()
+        });
+    let report = importer.read_asset(&io, &source).unwrap();
+    let paint = material(&report, "paint");
+    assert_eq!(paint.legacy.unwrap().ambient, [0.25; 3]);
+    assert_eq!(paint.alpha_mode, AlphaMode::Opaque);
+    assert_eq!(paint.shading_model, ShadingModel::LegacyPhong);
+    let [binding] = paint.bindings.as_slice() else {
+        panic!("expected a single diffuse texture");
+    };
+    assert_eq!(binding.role, TextureRole::Diffuse);
+    assert_eq!(binding.transform.offset, Vec2::new(0.125, 0.25));
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.observed_assets.len(), 3);
+    assert_eq!(
+        report
+            .loaded_assets()
+            .map(AssetPath::as_str)
+            .collect::<Vec<_>>(),
+        [OBJ_PATH, MTL_PATH, "models/materials/tile.png"],
+    );
+    let dependencies = importer.list_dependencies_asset(&io, &source).unwrap();
+    assert_eq!(
+        dependencies
+            .iter()
+            .map(|dependency| dependency.reference.as_str())
+            .collect::<Vec<_>>(),
+        ["materials/paint.mtl", "tile.png"],
+    );
+}
+
+#[test]
 fn unused_mtl_maps_do_not_fail_import_or_consume_sidecar_budget() {
     let mtl = b"newmtl unused\nmap_Kd unreachable.png\nnewmtl paint\nKd 0.25\n";
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
@@ -510,6 +595,99 @@ fn missing_images_are_external_only_in_lenient_mode() {
     assert!(
         matches!(error.kind(), ImportErrorKind::Asset { source: IoError::Io(io), .. } if io.kind() == std::io::ErrorKind::NotFound)
     );
+}
+
+#[test]
+fn strict_can_recover_missing_companions_with_or_without_diagnostics() {
+    let obj = [
+        b"mtllib absent.mtl\n".as_slice(),
+        OBJ,
+        b"usemtl trim\nf 1/1 3/1 2/1\n",
+    ]
+    .concat();
+    let mtl = b"newmtl paint\nKd 0.25\nmap_Kd missing.png\n";
+    for max_diagnostics in [0, 3] {
+        let report = import_obj(
+            Importer::default()
+                .with_mode(ImportMode::Strict)
+                .with_limits(ImportLimits {
+                    max_diagnostics,
+                    ..Default::default()
+                })
+                .with_option(ObjMaterialOptions {
+                    allow_missing_companions: true,
+                    ..Default::default()
+                }),
+            &obj,
+            mtl,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            report
+                .missing_assets()
+                .map(AssetPath::as_str)
+                .collect::<Vec<_>>(),
+            ["models/absent.mtl", "models/materials/missing.png"],
+        );
+        assert_eq!(report.diagnostics.len(), max_diagnostics);
+        assert_eq!(material(&report, "trim").legacy.unwrap().diffuse, [1.; 3]);
+        let paint = material(&report, "paint");
+        assert_eq!(paint.legacy.unwrap().diffuse, [0.25; 3]);
+        assert_eq!(paint.bindings[0].role, TextureRole::Diffuse);
+        assert_eq!(
+            report.scene.images[0].data,
+            ImageData::External {
+                uri: "models/materials/missing.png".into(),
+                media_type: Some("image/png".into()),
+            },
+        );
+    }
+}
+
+#[test]
+fn strict_optional_companions_still_reject_malformed_or_disallowed_inputs() {
+    let importer = || {
+        Importer::default()
+            .with_mode(ImportMode::Strict)
+            .with_limits(ImportLimits {
+                max_diagnostics: 0,
+                ..Default::default()
+            })
+            .with_option(ObjMaterialOptions {
+                allow_missing_companions: true,
+                ..Default::default()
+            })
+    };
+    let obj = [b"mtllib absent.mtl\n".as_slice(), OBJ].concat();
+    let error = import_obj(importer(), &obj, b"newmtl paint\nKd invalid\n", &[]).unwrap_err();
+    let location = error.location().unwrap();
+    assert_eq!(location.path.as_ref().unwrap().as_str(), MTL_PATH);
+    assert_eq!(location.line, Some(2));
+    assert!(error.diagnostics().is_empty());
+
+    let error = import_mtl(
+        importer(),
+        b"newmtl paint\nmap_Kd tile.png\n",
+        &[("models/materials/tile.png", b"")],
+    )
+    .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    assert_eq!(
+        error.asset_path().unwrap().as_str(),
+        "models/materials/tile.png"
+    );
+
+    let error =
+        import_mtl(importer(), b"newmtl paint\nmap_Kd ../../../tile.png\n", &[]).unwrap_err();
+    assert!(matches!(error.io_error(), Some(IoError::Path(_))));
+
+    let error = import_mtl(importer(), b"newmtl another\n", &[]).unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    assert_eq!(error.location().unwrap().line, Some(2));
+
+    let error = importer().read_bytes(OBJ_PATH, OBJ).unwrap_err();
+    assert!(matches!(error.io_error(), Some(IoError::NoBackend)));
 }
 
 #[test]

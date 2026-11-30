@@ -17,6 +17,26 @@ Lenient mode reports absent optional libraries and textures, text recoding and i
 channels. Strict mode rejects those deviations. Explicit external reference denial, paths outside
 the configured root, invalid indices, non-finite positions and structural limit violations are errors.
 
+## Material import options
+
+Pass `baozi::formats::obj::ObjMaterialOptions` to `Importer::with_option` to enable any of these
+switches independently. Each defaults to `false`.
+
+- `diffuse_only_textures` keeps `map_Kd` and the authored material factors. Import and dependency
+  discovery skip other recognized maps before parsing their options or resolving their paths.
+- `last_definition_wins` selects the last `newmtl` for each name in authored library order, including
+  repeated definitions within one library. A repeated library takes its latest declared position.
+  Import reads textures from the selected definitions. Dependency discovery still lists the authored
+  texture references.
+- `tokenize_mtllib` treats each `mtllib` argument as a separate path. Use double quotes around a path
+  containing whitespace or `#`, as in `mtllib base.mtl "Paint #2.mtl"`. This applies to import and
+  discovery, which open the declared paths directly.
+- `allow_missing_companions` lets Strict mode recover from `NotFound` on a material library or
+  texture. An unavailable library can leave a material unresolved, in which case the importer uses
+  a default Phong material. A missing texture retains its external image reference. A backend's
+  missing file observations remain available when the diagnostic limit is zero. Malformed data,
+  access errors, and imports requiring an absent I/O backend still fail in Strict mode.
+
 ## Export
 
 The OBJ writer flattens mesh placements while preserving polygon sizes, shared position indices,

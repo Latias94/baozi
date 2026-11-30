@@ -10,6 +10,12 @@ The importer also reads GPU instance transforms and material variants. Use `Gltf
 to select a source scene or supply a `DracoDecoder` implementation. The optional `vrm`
 feature adds VRM 1.0 `.vrm` assets, MToon surfaces, and typed avatar and SpringBone metadata.
 
+Use `GltfOptions::tangents_without_normals` with `GltfTangentsWithoutNormals::Ignore` to drop
+authored tangents and their morph deltas from primitives without `NORMAL` while keeping Strict
+mode. Consumers can then generate flat normals. `unique_animation_name` returns the original
+name of a retained clip only if it is nonempty and unique in the complete source animation array.
+Otherwise, use `animation_source_index` to address the clip by its original ordinal.
+
 The optional `parallel` feature uses a caller-owned Rayon pool supplied through
 `ImportOptions::with_thread_pool`. It decodes resident primitives within a mesh in bounded
 batches, including meshopt views and Draco payloads. The importer appends results and

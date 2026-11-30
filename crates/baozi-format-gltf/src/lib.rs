@@ -31,10 +31,11 @@ pub use draco::{
 pub use extensions::{
     GltfExtensionContext, GltfExtensionHost, GltfExtensionSite, GltfImportExtension,
 };
-pub use options::{GltfOptions, GltfSceneSelection};
+pub use options::{GltfOptions, GltfSceneSelection, GltfTangentsWithoutNormals};
 pub use provenance::{
     animation_source_index, camera_source_index, image_source_index, light_source_index,
     material_source_index, mesh_source_index, node_source_index, skin_source_index,
+    unique_animation_name,
 };
 #[cfg(feature = "vrm")]
 pub use vrm::VrmMetadata;

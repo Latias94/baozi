@@ -8,13 +8,26 @@ mod scene;
 use baozi_core::{AttributeDomain, Scene, TexcoordChannel, TexcoordValues};
 use baozi_import::util::text::UTF8_BOM;
 use baozi_import::{
-    FormatImporter, FormatInfo, ImportContext, ImportError, MatchConfidence, ProbeInput,
-    try_reserve,
+    FormatImporter, FormatInfo, ImportContext, ImportError, ImportOption, MatchConfidence,
+    ProbeInput, try_reserve,
 };
 
 use header::Header;
 
 const ITEMS_PER_CHECK: usize = 256;
+
+/// Controls which PLY extensions may be validated and skipped in Strict mode.
+///
+/// Pass this to [`crate::Importer::with_option`]. Both options default to `false`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PlyOptions {
+    /// Accepts unsupported elements such as `edge` with a `ply.element_ignored` warning.
+    pub allow_unknown_elements: bool,
+    /// Accepts unsupported list properties on geometry with a `ply.list_ignored` warning.
+    pub allow_unknown_list_properties: bool,
+}
+
+impl ImportOption for PlyOptions {}
 
 /// Reads ASCII and binary PLY geometry and attributes.
 #[derive(Default, Debug, Clone, Copy)]

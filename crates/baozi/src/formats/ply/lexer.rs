@@ -59,7 +59,17 @@ impl Mark {
         code: &'static str,
         message: impl Into<String>,
     ) -> Result<(), ImportError> {
-        recover(ctx, code, message, self.location(ctx))
+        self.unsupported_with_opt_in(ctx, code, message, false)
+    }
+
+    pub(super) fn unsupported_with_opt_in(
+        self,
+        ctx: &mut ImportContext<'_>,
+        code: &'static str,
+        message: impl Into<String>,
+        allow_in_strict: bool,
+    ) -> Result<(), ImportError> {
+        recover(ctx, code, message, self.location(ctx), allow_in_strict)
     }
 }
 
@@ -68,8 +78,9 @@ fn recover(
     code: &'static str,
     message: impl Into<String>,
     location: SourceLocation,
+    allow_in_strict: bool,
 ) -> Result<(), ImportError> {
-    if ctx.mode() == ImportMode::Strict {
+    if ctx.mode() == ImportMode::Strict && !allow_in_strict {
         return Err(ImportError::invalid_at(message, location));
     }
     ctx.warn(Diagnostic::warning(code, message).at(location));
@@ -127,6 +138,7 @@ impl<'a> Text<'a> {
                                 "ply.bare_cr",
                                 "bare CR line ending in PLY text",
                                 self.mark(0).location_at(ctx, end, 1),
+                                false,
                             )?;
                             self.warned_bare_cr = true;
                         }

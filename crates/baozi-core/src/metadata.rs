@@ -4,22 +4,31 @@ use std::collections::BTreeMap;
 pub type MetadataMap = BTreeMap<String, MetadataValue>;
 
 /// Reserved top-level key used by the glTF importer for direct object provenance.
-#[doc(hidden)]
+/// An unsigned value in `u32` range records the zero-based ordinal in the source array.
+/// Use the glTF format's typed accessors to read provenance from imported entities.
 pub const GLTF_SOURCE_INDEX_KEY: &str = "gltf:source-index";
 
-/// Iterates object metadata other than the glTF importer's source index.
-#[doc(hidden)]
+/// Reserved top-level key for an authored animation name unique across the source glTF document.
+/// The importer records the original nonempty name as a string.
+pub const GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY: &str = "gltf:source-unique-animation-name";
+
+/// Iterates authored object metadata, excluding the glTF importer's source provenance.
+/// Use this view for format export, capability reporting, and authored-value comparison.
 pub fn authored_metadata(
     metadata: &MetadataMap,
 ) -> impl Iterator<Item = (&String, &MetadataValue)> {
-    metadata.iter().filter(|(key, value)| {
-        key.as_str() != GLTF_SOURCE_INDEX_KEY
-            || !matches!(value, MetadataValue::Uint(index) if u32::try_from(*index).is_ok())
-    })
+    metadata
+        .iter()
+        .filter(|(key, value)| !match (key.as_str(), value) {
+            (GLTF_SOURCE_INDEX_KEY, MetadataValue::Uint(index)) => u32::try_from(*index).is_ok(),
+            (GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY, MetadataValue::String(name)) => {
+                !name.is_empty()
+            }
+            _ => false,
+        })
 }
 
-/// Checks whether an object carries metadata apart from its glTF source index.
-#[doc(hidden)]
+/// Checks whether an object carries authored metadata apart from source provenance.
 pub fn has_authored_metadata(metadata: &MetadataMap) -> bool {
     authored_metadata(metadata).next().is_some()
 }

@@ -1,7 +1,10 @@
 use baozi_core::{
-    AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationValues,
-    AuthoredTransform, Axis, CameraId, CameraProjection, LightId, LightKind, Mat4, MeshInstanceId,
-    MetadataValue, NodeId,
+    AnimationClipId, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AuthoredTransform, Axis, CameraId, CameraProjection, GLTF_SOURCE_INDEX_KEY,
+    LightId, LightKind, Mat4, MeshInstanceId, MetadataValue, NodeId,
+};
+use baozi_format_gltf::{
+    GltfOptions, GltfSceneSelection, animation_source_index, unique_animation_name,
 };
 use baozi_import::{ImportErrorKind, ImportLimits, ImportMode};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -219,6 +222,83 @@ fn mixed_animation_keeps_declared_duration_without_reading_omitted_payload() {
     let report = read(&strict, &doc).unwrap();
     assert!(report.scene.animations.is_empty());
     assert!(report.diagnostics.is_empty());
+}
+
+#[test]
+fn animation_name_uniqueness_counts_clips_outside_the_selected_scene() {
+    let clip = |node, name: Option<&str>| {
+        let mut animation = json!({
+            "samplers":[{"input":0,"output":1}],
+            "channels":[{"sampler":0,"target":{"node":node,"path":"translation"}}]
+        });
+        if let Some(name) = name {
+            animation["name"] = json!(name);
+        }
+        animation
+    };
+    let doc = json!({
+        "asset":{"version":"2.0"}, "scene":0,
+        "scenes":[{"nodes":[0]}, {"nodes":[1]}], "nodes":[{}, {}],
+        "accessors":[
+            {"count":1,"type":"SCALAR","componentType":5126,"min":[0],"max":[0]},
+            {"count":1,"type":"VEC3","componentType":5126}
+        ],
+        "animations":[
+            clip(1, Some("Duplicate")), clip(0, Some("Unique")), clip(0, Some("Duplicate")),
+            clip(0, Some("")), clip(0, None)
+        ]
+    });
+    let importer = importer().with_mode(ImportMode::Strict);
+    let mut scene = read(&importer, &doc).unwrap().scene;
+    let clips: Vec<_> = scene
+        .animations_iter()
+        .map(|(id, clip)| {
+            (
+                animation_source_index(&scene, id),
+                clip.name.as_deref(),
+                unique_animation_name(&scene, id),
+            )
+        })
+        .collect();
+    assert_eq!(
+        clips,
+        [
+            (Some(1), Some("Unique"), Some("Unique")),
+            (Some(2), Some("Duplicate"), None),
+            (Some(3), Some(""), None),
+            (Some(4), None, None),
+        ]
+    );
+    scene.animations[0].name = Some("Edited display name".into());
+    assert_eq!(
+        unique_animation_name(&scene, AnimationClipId(0)),
+        Some("Unique")
+    );
+    scene.animations[0].metadata.remove(GLTF_SOURCE_INDEX_KEY);
+    assert_eq!(unique_animation_name(&scene, AnimationClipId(0)), None);
+    assert_eq!(
+        unique_animation_name(&scene, AnimationClipId(u32::MAX)),
+        None
+    );
+
+    let other_scene = read(
+        &importer.with_option(GltfOptions {
+            scene_selection: GltfSceneSelection::Index(1),
+            ..Default::default()
+        }),
+        &doc,
+    )
+    .unwrap()
+    .scene;
+    assert_eq!(other_scene.animations.len(), 1);
+    assert_eq!(
+        animation_source_index(&other_scene, AnimationClipId(0)),
+        Some(0)
+    );
+    assert_eq!(
+        unique_animation_name(&other_scene, AnimationClipId(0)),
+        None
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use baozi::formats::obj::{ObjImporter, ObjOptions};
+use baozi::formats::obj::{ObjImporter, ObjMaterialOptions, ObjOptions};
 use baozi::import::{
     AssetHandle, FormatImporter, ImportErrorKind, IoError, MatchConfidence, ProbeInput,
 };
@@ -313,6 +313,100 @@ fn obj_material_library_prefers_the_full_unquoted_path() {
         report.scene.materials[0].legacy.unwrap().diffuse,
         [0., 1., 0.]
     );
+}
+
+#[test]
+fn obj_tokenized_libraries_open_each_kit_directly() {
+    use std::sync::Mutex;
+
+    struct RecordedIo {
+        files: MemoryAssetIo,
+        opened: Mutex<Vec<AssetPath>>,
+    }
+
+    impl AssetIo for RecordedIo {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            self.opened.lock().unwrap().push(path.clone());
+            self.files.open(path)
+        }
+    }
+
+    let source = AssetPath::new("models/model.obj").unwrap();
+    let red = AssetPath::new("models/KitA/red.mtl").unwrap();
+    let importer = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_option(ObjMaterialOptions {
+            tokenize_mtllib: true,
+            ..Default::default()
+        });
+    for (args, blue_reference, blue_first) in [
+        ("KitA/red.mtl KitB/blue.mtl", "KitB/blue.mtl", false),
+        (
+            "\"KitB/Blue #2 \\\n Coat.mtl\" KitA/red.mtl # comment",
+            "KitB/Blue #2 Coat.mtl",
+            true,
+        ),
+    ] {
+        let blue = source.resolve_from_file(blue_reference).unwrap();
+        let input =
+            format!("mtllib {args}\n{POSITIONS}usemtl red\nf 1 2 3\nusemtl blue\nf 1 3 2\n");
+        let mut files = MemoryAssetIo::new();
+        files.insert(source.clone(), input.as_bytes());
+        files.insert(red.clone(), &b"newmtl red\nKd 1 0 0\n"[..]);
+        files.insert(blue.clone(), &b"newmtl blue\nKd 0 0 1\n"[..]);
+        let io = RecordedIo {
+            files,
+            opened: Mutex::default(),
+        };
+        let expected = if blue_first {
+            [&source, &blue, &red]
+        } else {
+            [&source, &red, &blue]
+        };
+
+        let report = importer.read_asset(&io, &source).unwrap();
+        assert!(report.missing_assets().next().is_none());
+        assert_eq!(
+            report
+                .scene
+                .materials
+                .iter()
+                .map(|material| material.legacy.unwrap().diffuse)
+                .collect::<Vec<_>>(),
+            [[1., 0., 0.], [0., 0., 1.]],
+        );
+        let opened = std::mem::take(&mut *io.opened.lock().unwrap());
+        assert_eq!(opened.iter().collect::<Vec<_>>(), expected);
+
+        let dependencies = importer.list_dependencies_asset(&io, &source).unwrap();
+        assert_eq!(
+            dependencies
+                .iter()
+                .map(|dependency| dependency.resolved.as_ref().unwrap())
+                .collect::<Vec<_>>(),
+            expected[1..],
+        );
+        let opened = io.opened.into_inner().unwrap();
+        assert_eq!(opened.iter().collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn obj_tokenized_libraries_require_complete_quoted_operands() {
+    let importer = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_option(ObjMaterialOptions {
+            tokenize_mtllib: true,
+            ..Default::default()
+        });
+    for args in ["\"\"", "\"unclosed.mtl", "\"a.mtl\"b.mtl", "a\"b.mtl"] {
+        let input = format!("mtllib {args}\n{POSITIONS}f 1 2 3\n");
+        let error = importer
+            .read_bytes("model.obj", input.as_bytes())
+            .unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+        assert_eq!(error.location().unwrap().line, Some(1));
+    }
 }
 
 #[test]

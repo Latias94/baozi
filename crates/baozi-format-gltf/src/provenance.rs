@@ -1,6 +1,6 @@
 use baozi_core::{
-    AnimationClipId, CameraId, GLTF_SOURCE_INDEX_KEY, ImageId, LightId, MaterialId, MeshId,
-    MetadataMap, MetadataValue, NodeId, Scene, SkinId,
+    AnimationClipId, CameraId, GLTF_SOURCE_INDEX_KEY, GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY,
+    ImageId, LightId, MaterialId, MeshId, MetadataMap, MetadataValue, NodeId, Scene, SkinId,
 };
 use baozi_import::ImportError;
 
@@ -37,6 +37,17 @@ pub fn image_source_index(scene: &Scene, id: ImageId) -> Option<u32> {
 /// Returns `None` if the ID is out of range or the clip has no glTF source index.
 pub fn animation_source_index(scene: &Scene, id: AnimationClipId) -> Option<u32> {
     source_index(&scene.animation(id)?.metadata)
+}
+
+/// Returns the clip's original nonempty name if it appears exactly once in the source glTF
+/// `animations` array. The count includes clips omitted by scene selection.
+pub fn unique_animation_name(scene: &Scene, id: AnimationClipId) -> Option<&str> {
+    let metadata = &scene.animation(id)?.metadata;
+    source_index(metadata)?;
+    match metadata.get(GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY)? {
+        MetadataValue::String(name) if !name.is_empty() => Some(name.as_str()),
+        _ => None,
+    }
 }
 
 /// Returns the camera's zero-based index in the source glTF `cameras` array.

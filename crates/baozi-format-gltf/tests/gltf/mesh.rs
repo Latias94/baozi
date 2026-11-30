@@ -1,4 +1,5 @@
 use baozi_core::TexcoordValues;
+use baozi_format_gltf::{GltfOptions, GltfTangentsWithoutNormals};
 use baozi_import::{
     ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
 };
@@ -89,6 +90,76 @@ fn signed_bytes(component: u32, lanes: &[i16]) -> Vec<u8> {
     } else {
         lanes.iter().flat_map(|lane| lane.to_le_bytes()).collect()
     }
+}
+
+#[test]
+fn strict_import_can_discard_tangents_and_tangent_morphs_without_normals() {
+    let mut mesh = Geometry::new();
+    mesh.doc["meshes"][0]["primitives"][0]["mode"] = json!(4);
+    let bytes = |values: &[f32]| {
+        values
+            .iter()
+            .copied()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    mesh.attribute(
+        "POSITION",
+        json!({"type":"VEC3","count":3,"componentType":5126,"min":[0,0,0],"max":[1,1,0]}),
+        &bytes(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+    );
+    mesh.attribute(
+        "TANGENT",
+        json!({"type":"VEC4","count":3,"componentType":5126}),
+        &bytes(&[1.0, 0.0, 0.0, 1.0].repeat(3)),
+    );
+    let tangent_delta = mesh.accessor(
+        json!({"type":"VEC3","count":3,"componentType":5126}),
+        &bytes(&[0.0, 0.125, 0.0].repeat(3)),
+    );
+    mesh.doc["meshes"][0]["primitives"][0]["targets"] = json!([{"TANGENT":tangent_delta}]);
+
+    let strict = importer().with_mode(ImportMode::Strict);
+    let error = mesh.read(&strict).unwrap_err();
+    assert!(
+        error.to_string().contains("TANGENT has no matching NORMAL"),
+        "{error}"
+    );
+
+    let compatible = strict.with_option(GltfOptions {
+        tangents_without_normals: GltfTangentsWithoutNormals::Ignore,
+        ..Default::default()
+    });
+    let report = mesh.read(&compatible).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let primitive = &report.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.positions.get_f32(2), [0.0, 1.0, 0.0]);
+    assert!(primitive.normals.is_none());
+    assert!(primitive.tangents.is_none());
+    assert!(primitive.morph_deltas[0].tangents.is_none());
+
+    mesh.attribute(
+        "NORMAL",
+        json!({"type":"VEC3","count":3,"componentType":5126}),
+        &bytes(&[0.0, 0.0, 1.0].repeat(3)),
+    );
+    let report = mesh.read(&compatible).unwrap();
+    let primitive = &report.scene.meshes[0].primitives[0];
+    assert_eq!(
+        primitive.tangents.as_ref().unwrap().values,
+        [[1.0, 0.0, 0.0, 1.0]; 3]
+    );
+    assert!(primitive.morph_deltas[0].tangents.is_some());
+
+    let normal = mesh.doc["meshes"][0]["primitives"][0]["attributes"]["NORMAL"]
+        .as_u64()
+        .unwrap() as usize;
+    mesh.doc["accessors"][normal]["count"] = json!(2);
+    let error = mesh.read(&compatible).unwrap_err();
+    assert!(
+        error.to_string().contains("wrong count or encoding"),
+        "{error}"
+    );
 }
 
 #[test]
