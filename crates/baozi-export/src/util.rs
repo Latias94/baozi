@@ -1,8 +1,17 @@
 //! Shared scene traversal, loss reporting, and filenames for format plugins.
 
+#[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
+use baozi_core::{FrontFaceWinding, Handedness, SceneSpace};
 use baozi_core::{Image, ImageData, LogicalMesh, MetadataValue, Scene, WorldTransforms};
 
 use crate::{ExportContext, ExportError};
+
+#[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
+pub(crate) fn reverse_winding_for_ccw_cross(space: SceneSpace, reflected: bool) -> bool {
+    (space.handedness == Some(Handedness::LeftHanded))
+        ^ (space.front_face_winding == Some(FrontFaceWinding::Clockwise))
+        ^ reflected
+}
 
 /// A mesh placement resolved into world space for a flattening exporter.
 pub use baozi_core::ScenePlacement as Placement;

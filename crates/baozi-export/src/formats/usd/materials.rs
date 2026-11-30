@@ -1,10 +1,14 @@
 use std::sync::Arc;
 
-use baozi_core::{Primitive, Scene, TopologyKind, UvOrigin};
+use baozi_core::{LogicalMesh, Scene, UvOrigin};
 
 use crate::{ExportContext, ExportError};
 
-use super::{layer::Layer, project::numbered_name};
+use super::{
+    geometry::{self, UvWidth},
+    layer::Layer,
+    project::numbered_name,
+};
 
 mod image;
 mod preview;
@@ -22,10 +26,11 @@ pub(super) struct Materials {
     pub(super) images: Vec<(String, Arc<[u8]>)>,
 }
 
-pub(super) fn write(
+pub(super) fn write<'scene>(
     layer: &mut Layer,
     root: usize,
-    scene: &Scene,
+    scene: &'scene Scene,
+    meshes: impl IntoIterator<Item = &'scene LogicalMesh>,
     package: bool,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Materials, ExportError> {
@@ -36,7 +41,7 @@ pub(super) fn write(
             images: Vec::new(),
         });
     }
-    let uses = textured_primitives(scene, ctx)?;
+    let uv_sets = texture_uv_sets(scene, meshes, ctx)?;
     let looks = layer.add_prim(Some(root), "Looks", "Scope");
     let mut material_paths = Vec::with_capacity(scene.materials.len());
     let mut images = Images::new(package);
@@ -70,7 +75,7 @@ pub(super) fn write(
         let mut textures = Textures::default();
         let sources = Sources {
             scene,
-            primitives: &uses[index],
+            uv_sets: uv_sets[index].as_deref(),
             material: index,
         };
         for binding in &material.bindings {
@@ -85,29 +90,49 @@ pub(super) fn write(
     })
 }
 
-fn textured_primitives<'scene>(
+fn texture_uv_sets<'scene>(
     scene: &'scene Scene,
+    meshes: impl IntoIterator<Item = &'scene LogicalMesh>,
     ctx: &ExportContext<'_>,
-) -> Result<Vec<Vec<&'scene Primitive>>, ExportError> {
-    let mut uses = vec![Vec::new(); scene.materials.len()];
-    if scene
+) -> Result<Vec<Option<Vec<bool>>>, ExportError> {
+    let mut sets: Vec<Option<Vec<bool>>> = vec![None; scene.materials.len()];
+    if !scene
         .materials
         .iter()
         .any(|material| !material.bindings.is_empty())
     {
-        for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+        return Ok(sets);
+    }
+    for mesh in meshes {
+        ctx.check_cancelled()?;
+        let mut widths = None;
+        for primitive in &mesh.primitives {
             ctx.check_cancelled()?;
             if let Some(id) = primitive.material
                 && !scene[id].bindings.is_empty()
                 && primitive.face_count() != 0
-                && matches!(
-                    primitive.topology,
-                    TopologyKind::Triangles | TopologyKind::Polygons
-                )
+                && geometry::supports(primitive)
             {
-                uses[id.index()].push(primitive);
+                let widths = match &mut widths {
+                    Some(widths) => widths,
+                    slot => slot.insert(geometry::uv_widths(&mesh.primitives, ctx)?),
+                };
+                let count = primitive.texcoords.len();
+                let projected_2d = widths
+                    .iter()
+                    .take(count)
+                    .map(|width| *width == UvWidth::Two);
+                match &mut sets[id.index()] {
+                    Some(common) => {
+                        common.truncate(count);
+                        for (valid, projected_2d) in common.iter_mut().zip(projected_2d) {
+                            *valid &= projected_2d;
+                        }
+                    }
+                    slot => *slot = Some(projected_2d.collect()),
+                }
             }
         }
     }
-    Ok(uses)
+    Ok(sets)
 }

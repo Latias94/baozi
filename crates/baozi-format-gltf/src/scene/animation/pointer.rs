@@ -32,6 +32,12 @@ pub(super) struct Projection<'a> {
     required: bool,
 }
 
+pub(super) enum Resolution {
+    Retained(GltfAnimationPointer),
+    OutsideScene,
+    SkippedTexture,
+}
+
 impl<'a> Projection<'a> {
     pub(super) fn new(doc: &'a Document, appearance: &'a Appearance) -> Self {
         let required = doc
@@ -50,7 +56,7 @@ impl<'a> Projection<'a> {
         target: &RawTarget,
         graph: &SceneProjection,
         scene: &Scene,
-    ) -> Result<Option<GltfAnimationPointer>, ImportError> {
+    ) -> Result<Resolution, ImportError> {
         if target.path != "pointer" || target.node.is_some() {
             return Err(ImportError::invalid_data(
                 "requires path 'pointer' and no target node",
@@ -71,15 +77,23 @@ impl<'a> Projection<'a> {
             GltfPointerHost::Material(source) => {
                 let Some(id) = *item(&self.appearance.material_ids, source.index(), "material")?
                 else {
-                    return Ok(None);
+                    return Ok(Resolution::OutsideScene);
                 };
                 let parent = pointer.parent_path();
+                let texture_transform = parent.strip_suffix("/extensions/KHR_texture_transform");
                 if !self.doc.materials[source.index()].has_pointer_parent(parent)
-                    || !self.texture_transform_defined(source.index(), parent)
+                    || texture_transform
+                        .is_some_and(|slot| !self.texture_transform_defined(source.index(), slot))
                 {
                     return Err(ImportError::invalid_data(format!(
                         "{pointer} has no authored parent object"
                     )));
+                }
+                if self
+                    .appearance
+                    .skips_texture_pointer(id, parent, texture_transform.is_some())
+                {
+                    return Ok(Resolution::SkippedTexture);
                 }
                 Some(GltfPointerHost::Material(id))
             }
@@ -107,20 +121,17 @@ impl<'a> Projection<'a> {
             _ => return Err(ImportError::invalid_data("has an unsupported arena")),
         };
         let Some(projected) = host.and_then(|host| pointer.with_host(host)) else {
-            return Ok(None);
+            return Ok(Resolution::OutsideScene);
         };
         if projected.base_value(scene).is_none() {
             return Err(ImportError::invalid_data(format!(
                 "{pointer} has no supported authored or default value"
             )));
         }
-        Ok(Some(projected))
+        Ok(Resolution::Retained(projected))
     }
 
-    fn texture_transform_defined(&self, material: usize, parent: &'static str) -> bool {
-        let Some(slot) = parent.strip_suffix("/extensions/KHR_texture_transform") else {
-            return true;
-        };
+    fn texture_transform_defined(&self, material: usize, slot: &'static str) -> bool {
         let Some((group, slot)) = slot.rsplit_once('/') else {
             return false;
         };

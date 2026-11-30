@@ -1,4 +1,3 @@
-use baozi_core::NodeId;
 use baozi_import::{ImportContext, ImportError, ImportLimits, ImportMode};
 
 use crate::{
@@ -6,7 +5,7 @@ use crate::{
     layer::{ListOp, Prim, Reference, Value, push},
 };
 
-use super::{Index, Projection, Scope, has_items, time_code_rate};
+use super::{Index, Projection, Scope, ScopeHost, has_items, time_code_rate};
 
 impl Projection<'_> {
     pub(super) fn project_reference(
@@ -14,7 +13,7 @@ impl Projection<'_> {
         arc: &ArcTarget<'_>,
         index: &Index<'_, '_>,
         row: usize,
-        node: NodeId,
+        host: ScopeHost,
         files: &Files<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
@@ -52,13 +51,13 @@ impl Projection<'_> {
             self.project_target(
                 arc.target,
                 &nested,
-                node,
+                host,
                 &files.layer(&path),
                 local_order,
                 ctx,
             )
         } else {
-            self.project_target(arc.target, index, node, files, local_order, ctx)
+            self.project_target(arc.target, index, host, files, local_order, ctx)
         }
     }
 
@@ -66,7 +65,7 @@ impl Projection<'_> {
         &mut self,
         target: Option<&str>,
         index: &Index<'_, '_>,
-        node: NodeId,
+        host: ScopeHost,
         files: &Files<'_>,
         skip_root_transform: bool,
         ctx: &mut ImportContext<'_>,
@@ -99,7 +98,7 @@ impl Projection<'_> {
             (origin, copy_text(path, ctx)?),
             self.budget,
         )?;
-        let mut scope = Scope::new(files, root..index.ends[root], Some(node));
+        let mut scope = Scope::new(files, root..index.ends[root], Some(host));
         scope.skip_root_transform = skip_root_transform;
         let result = self.project_scope(index, scope, ctx);
         self.active.pop();

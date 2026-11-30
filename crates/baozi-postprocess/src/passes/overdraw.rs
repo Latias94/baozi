@@ -1,17 +1,17 @@
 use std::ops::Range;
 
-use baozi_core::{Material, MaterialId, Primitive, Scene, TopologyKind};
+use baozi_core::{Primitive, Scene, TopologyKind};
 
 use super::{
     cache_opt::{CACHE_SIZE, cache_misses},
     normals::{PositionFrame, dot, max_abs, sub},
+    scene_references::DrawOrder,
     space::invert_cross_sign,
     vertex_map::{filled, reserved},
 };
 use crate::{
     PassContext, PostProcessError, PostProcessPass,
     util::{
-        references::needs_draw_sorting,
         remap::Rows,
         topology::{checkpoint, replace_faces, validate_topology},
     },
@@ -21,8 +21,8 @@ const SORT_KEY_RADIUS: usize = 1023;
 
 /// Reorders opaque triangle clusters to favor early depth rejection.
 ///
-/// Run this after vertex cache optimization. Blended and transmissive material assignments,
-/// including variants, retain their original draw order.
+/// Run this after vertex cache optimization. Blended and transmissive materials retain their
+/// original draw order, including variant assignments and materials with animated transmission.
 #[derive(Debug, Clone, Copy)]
 pub struct OptimizeOverdraw {
     /// Maximum permitted ACMR as a multiple of the original draw's 16-entry LRU ACMR.
@@ -58,6 +58,7 @@ impl PostProcessPass for OptimizeOverdraw {
         context.check_cancelled()?;
         self.validate(scene)?;
         let invert_cross = invert_cross_sign(scene.space);
+        let draw_order = DrawOrder::for_scene(scene, context)?;
         for draw in scene
             .meshes
             .iter_mut()
@@ -65,53 +66,13 @@ impl PostProcessPass for OptimizeOverdraw {
         {
             context.check_cancelled()?;
             if draw.topology == TopologyKind::Triangles
-                && !requires_draw_order(
-                    draw,
-                    &scene.materials,
-                    scene.material_variants.len(),
-                    context,
-                )?
+                && !draw_order.requires_draw_order(draw, context)?
             {
                 optimize(draw, invert_cross, f64::from(self.threshold), context)?;
             }
         }
         context.check_cancelled()
     }
-}
-
-fn requires_draw_order(
-    draw: &Primitive,
-    materials: &[Material],
-    variant_count: usize,
-    context: &PassContext<'_>,
-) -> Result<bool, PostProcessError> {
-    let material_needs_order = |id: MaterialId| {
-        materials
-            .get(id.index())
-            .map(needs_draw_sorting)
-            .ok_or_else(|| {
-                PostProcessError::invalid(format!(
-                    "primitive references out-of-bounds material {}",
-                    id.0
-                ))
-            })
-    };
-    let mut ordered = draw
-        .material
-        .map(material_needs_order)
-        .transpose()?
-        .unwrap_or(false);
-    for (index, &(variant, material)) in draw.material_variants.iter().enumerate() {
-        checkpoint(Some(context), index)?;
-        if variant.index() >= variant_count {
-            return Err(PostProcessError::invalid(format!(
-                "primitive references out-of-bounds material variant {}",
-                variant.0
-            )));
-        }
-        ordered |= material_needs_order(material)?;
-    }
-    Ok(ordered)
 }
 
 fn optimize(

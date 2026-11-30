@@ -21,9 +21,15 @@ in their original domains.
 
 Ordered transform stacks retain translations, axis and Euler rotations, quaternion orientation,
 scales, affine matrices, inverse pivot ops, and reset semantics. Transform time samples are rebased
-from time codes to seconds. Camera projections and supported distant, point, and rectangular
-emitters are retained. OpenUSD sphere and disk shapes lack a matching Baozi emitter. Strict rejects
-that loss and Lenient can approximate them with point lights.
+from time codes to seconds. An invisible prim hides descendant renderables even across transform
+resets. The transform and skeleton hierarchy remains available. Animated visibility is rejected
+in Strict mode. Lenient emits `usd.visibility_animation` and uses the default-time visibility.
+
+Camera projections and supported distant, point, and rectangular emitters are retained. An
+omitted `DistantLight` intensity and angular diameter use the schema defaults (`50000` and
+`0.53` degrees). Baozi cannot retain a nonzero angular diameter or a finite sphere or disk
+shape. Strict reports the loss. Lenient approximates these shapes with a directional or point
+light, respectively. An explicitly authored angle of zero represents a hard directional light.
 
 UsdSkel import supports inherited skeleton bindings, rest and bind transforms, remapped joint
 lists, geometry bind transforms, linear skinning, and sampled joint TRS. Sparse and dense
@@ -35,7 +41,8 @@ before evaluating vertex normals. [Pixar deformation oracle](../testing/usd-orac
 Static `PointInstancer` prims collect placements into batches that share prototype meshes.
 Each placement applies the prototype's local transforms, then its authored scale, quaternion
 orientation, and position. `invisibleIds` filters the batch by authored IDs or source row if
-`ids` is absent. Supported batches with TRS placements can round-trip through glTF's
+`ids` is absent or empty. Nonempty `inactiveIds` list opinions are outside the static profile.
+Supported batches with TRS placements can round-trip through glTF's
 `EXT_mesh_gpu_instancing`. A placement with shear retains its affine matrix in the scene.
 
 ## Materials and composition
@@ -50,10 +57,14 @@ MaterialX Standard Surface and USD Preview Surface terminals support image, text
 place2d, normal map, multiply, and constant nodes where their results fit Baozi's material model.
 Standard Surface also projects supported clearcoat, sheen, specular, IOR, transmission, and
 emission inputs. Unsupported shading operations follow the import mode's loss policy.
+The MaterialX 1.39.3 defaults distinguish unconnected image coordinates (UV0) from
+unconnected `ND_place2d_vector2` coordinates (the constant `(0, 0)`). An authored normal
+map space other than `"tangent"` is unsupported.
 
 Use `CustomPropertiesOptions::CaptureAll` to retain unconsumed custom attributes and
-scalar or vector primvars under `usd.custom` on nodes, meshes, and materials. Captured values
-use `MetadataValue` scalars, vectors, or arrays. A prefix allowlist matches the authored
+constant primvars under `usd.custom` on nodes, meshes, and materials. A non-constant primvar
+is not captured unless it is explicitly `custom`. Captured values use `MetadataValue` scalars,
+vectors, or arrays. A prefix allowlist matches the authored
 property name, including the `primvars:` namespace. Captured entries and payloads count
 toward the same import-wide limits as the other supported DCC formats.
 

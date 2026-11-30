@@ -113,6 +113,16 @@ impl Target {
             );
         };
         let parent = pointer.parent_path();
+        if parent == "/extensions/KHR_materials_emissive_strength"
+            && object.pointer("/extensions/KHR_materials_unlit").is_some()
+        {
+            return omit(
+                builder.ctx,
+                format!(
+                    "{pointer} cannot animate emissive strength on a KHR_materials_unlit material"
+                ),
+            );
+        }
         let create_extension =
             if let Some(parent) = object.pointer(parent).and_then(Value::as_object) {
                 if parent
@@ -174,17 +184,11 @@ fn requires_space_conversion(
     source: SceneSpace,
     target: SceneSpace,
 ) -> bool {
-    let units = source
-        .unit_scale_to_meters
-        .zip(target.unit_scale_to_meters)
-        .is_some_and(|(before, after)| before != after);
-    let uv = source
-        .uv_origin
-        .zip(target.uv_origin)
-        .is_some_and(|(before, after)| before != after);
-    let axes = source.handedness != target.handedness
-        || source.up_axis != target.up_axis
-        || source.front_axis != target.front_axis;
+    let units = differs(source.unit_scale_to_meters, target.unit_scale_to_meters);
+    let uv = differs(source.uv_origin, target.uv_origin);
+    let axes = differs(source.handedness, target.handedness)
+        || differs(source.up_axis, target.up_axis)
+        || differs(source.front_axis, target.front_axis);
     let name = pointer.property_name();
     let parent = pointer.parent_path();
     match pointer.host() {
@@ -199,6 +203,12 @@ fn requires_space_conversion(
         GltfPointerHost::Light(_) => units && name == "range",
         _ => false,
     }
+}
+
+fn differs<T: PartialEq>(source: Option<T>, target: Option<T>) -> bool {
+    source
+        .zip(target)
+        .is_some_and(|(before, after)| before != after)
 }
 
 fn omit<T: Default>(

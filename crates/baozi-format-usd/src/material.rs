@@ -9,10 +9,11 @@ use baozi_core::{
     TransmissionFactors,
 };
 use baozi_import::{
-    AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, try_reserve_map,
+    AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind,
+    try_reserve_map,
 };
 
-use crate::layer::push;
+use crate::layer::{Value, push};
 use crate::stage::Index;
 use crate::{Files, copy_text};
 
@@ -26,6 +27,31 @@ mod tests;
 
 use network::{Network, Port, Signal};
 use texture::{Output, Resources, Sample, SampleKey};
+
+pub(crate) fn connected_image_filename<'layer>(
+    node: usize,
+    index: &Index<'layer, '_>,
+    files: &Files<'_>,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Option<&'layer str>, ImportError> {
+    let mut network = Network {
+        index,
+        files,
+        ctx,
+        report_losses: false,
+    };
+    match network.signal(node, "inputs:file") {
+        Ok(Some(Signal::Value(literal))) => match literal.value {
+            Value::Text(reference) if literal.property.type_name == "string" => {
+                Ok(Some(reference.as_ref()))
+            }
+            _ => Ok(None),
+        },
+        Ok(_) => Ok(None),
+        Err(error) if matches!(error.kind(), ImportErrorKind::InvalidData { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Materials {
@@ -78,7 +104,12 @@ impl Materials {
         ctx: &mut ImportContext<'_>,
     ) -> Result<Option<MaterialId>, ImportError> {
         ctx.check_cancelled()?;
-        let mut network = Network { index, files, ctx };
+        let mut network = Network {
+            index,
+            files,
+            ctx,
+            report_losses: true,
+        };
         let Some(target) = network.lookup(owner_path, binding)? else {
             let location = network.location();
             network.ctx.recover(
@@ -149,9 +180,12 @@ impl Materials {
         };
         let mut bindings = [None; INPUTS.len()];
         for (slot, sample) in samples.into_iter().enumerate() {
-            if matches!(slot, COAT_ROUGHNESS | COAT_NORMAL)
+            if (matches!(slot, COAT_ROUGHNESS | COAT_NORMAL)
                 && values[COAT][0] == 0.0
-                && bindings[COAT].is_none()
+                && bindings[COAT].is_none())
+                || (slot == SHEEN_ROUGHNESS
+                    && values[SHEEN_COLOR] == [0.0; 3]
+                    && bindings[SHEEN_COLOR].is_none())
             {
                 continue;
             }

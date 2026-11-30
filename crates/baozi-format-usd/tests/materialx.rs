@@ -4,8 +4,8 @@ use baozi_core::{
 };
 use baozi_format_usd::UsdImporter;
 use baozi_import::{
-    AssetHandle, AssetIo, AssetPath, ImageLoadPolicy, ImportErrorKind, ImportLimits, ImportMode,
-    Importer, IoError, MemoryAssetIo,
+    AssetDependency, AssetHandle, AssetIo, AssetPath, DependencyKind, ImageLoadPolicy,
+    ImportErrorKind, ImportLimits, ImportMode, Importer, IoError, MemoryAssetIo,
 };
 
 // Both layers are original Baozi fixtures under MIT OR Apache-2.0. The binary layer is an
@@ -455,6 +455,223 @@ fn unrepresentable_materialx_inputs_and_sampling_are_diagnosed() {
             .unwrap_err();
         assert!(error.to_string().contains(property), "{error}");
     }
+}
+
+#[test]
+fn object_space_normalmaps_cannot_bind_as_tangent_space() {
+    let tangent = STANDARD.replace(
+        "float inputs:scale = 0.375",
+        "float inputs:scale = 0.375\n            string inputs:space = \"tangent\"",
+    );
+    let strict = importer(ImportMode::Strict);
+    let reference = strict
+        .read_bytes("normal.usda", STANDARD.as_bytes())
+        .unwrap();
+    let explicit = strict
+        .read_bytes("normal.usda", tangent.as_bytes())
+        .unwrap();
+    assert_eq!(explicit.scene, reference.scene);
+    assert!(explicit.diagnostics.is_empty());
+
+    let object = tangent.replace("\"tangent\"", "\"object\"");
+    for source in [
+        object.clone(),
+        object
+            .replace("ND_normalmap_float", "ND_normalmap_vector2")
+            .replace(
+                "float inputs:scale = 0.375",
+                "float2 inputs:scale = (0.375, 0.375)",
+            ),
+    ] {
+        let error = strict
+            .read_bytes("normal.usda", source.as_bytes())
+            .unwrap_err();
+        assert!(error.to_string().contains("inputs:space"), "{error}");
+        let report = importer(ImportMode::Lenient)
+            .read_bytes("normal.usda", source.as_bytes())
+            .unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.materialx_normal");
+        assert!(report.diagnostics[0].message.contains("inputs:space"));
+        let material = &report.scene.materials[0];
+        assert!(material.binding(TextureRole::Normal).is_none());
+        assert!(material.binding(TextureRole::BaseColor).is_some());
+        assert_eq!(report.scene.images.len(), 1);
+    }
+}
+
+#[test]
+fn place2d_omission_matches_the_materialx_1_39_3_constant_not_uv0() {
+    let connected = "float2 inputs:texcoord.connect = </Paint/Graph/UV.outputs:out>";
+    let constant = STANDARD.replace(connected, "float2 inputs:texcoord = (0, 0)");
+    let importer = importer(ImportMode::Strict);
+    let explicit = importer
+        .read_bytes("place2d.usda", constant.as_bytes())
+        .unwrap();
+    let omitted = importer
+        .read_bytes(
+            "place2d.usda",
+            constant
+                .replace("float2 inputs:texcoord = (0, 0)", "")
+                .as_bytes(),
+        )
+        .unwrap();
+    assert!(omitted.diagnostics.is_empty());
+    assert_eq!(omitted.scene, explicit.scene);
+    let material = &omitted.scene.materials[0];
+    let binding = material.binding(TextureRole::BaseColor).unwrap();
+    assert_eq!(binding.transform.scale, Vec2::ZERO);
+}
+
+#[test]
+fn materialx_string_image_dependencies_resolve_like_asset_paths() {
+    let source = STANDARD
+        .replace(
+            "asset inputs:file = @materialx_color.png@",
+            "string inputs:file = \"textures/materialx_color.png\"",
+        )
+        .replace(
+            "float inputs:baseWeight = 0.5",
+            "float inputs:baseWeight = 0.5\n        string inputs:ignore = \"not_an_asset.png\"",
+        );
+    let name = "layers/materialx.usda";
+    let importer = importer(ImportMode::Strict);
+    let dependencies = importer
+        .list_dependencies_bytes(name, source.as_bytes())
+        .unwrap();
+    assert!(dependencies.contains(&AssetDependency::new(
+        "textures/materialx_color.png",
+        Some(AssetPath::new("layers/textures/materialx_color.png").unwrap()),
+        DependencyKind::Image,
+        false,
+    )));
+    assert_eq!(dependencies.len(), 2);
+    let report = importer.read_bytes(name, source.as_bytes()).unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.scene.images.len(), 2);
+}
+
+#[test]
+fn materialx_string_image_dependencies_follow_node_graph_ports() {
+    let source = STANDARD
+        .replace(
+            "asset inputs:file = @materialx_color.png@",
+            "string inputs:file.connect = </Paint/Graph.outputs:texture>",
+        )
+        .replace(
+            "float inputs:baseWeight = 0.5",
+            r#"float inputs:baseWeight = 0.5
+        string inputs:texture = "textures/connected.png"
+        string outputs:texture.connect = </Paint/Graph.inputs:texture>
+        string inputs:file = "unused_graph_file.png"
+        string inputs:label = "notes.png"
+        def Shader "NotAnImage" {
+            uniform token info:id = "ND_image_custom"
+            string inputs:file.connect = </Paint/Graph.inputs:label>
+        }"#,
+        );
+    let name = "layers/materialx.usda";
+    let importer = importer(ImportMode::Strict);
+    let dependencies = importer
+        .list_dependencies_bytes(name, source.as_bytes())
+        .unwrap();
+    assert!(dependencies.contains(&AssetDependency::new(
+        "textures/connected.png",
+        Some(AssetPath::new("layers/textures/connected.png").unwrap()),
+        DependencyKind::Image,
+        false,
+    )));
+    assert_eq!(dependencies.len(), 2, "{dependencies:?}");
+
+    let report = importer.read_bytes(name, source.as_bytes()).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let scene = report.scene;
+    let color = scene.materials[0].binding(TextureRole::BaseColor).unwrap();
+    assert!(
+        matches!(&scene[scene[color.texture].image].data, ImageData::External { uri, .. }
+            if uri == "layers/textures/connected.png")
+    );
+}
+
+#[test]
+fn materialx_image_color_space_belongs_to_the_consumed_file_opinion() {
+    let source = STANDARD
+        .replace(
+            "float inputs:baseWeight = 0.5",
+            "float inputs:baseWeight = 0.5\n        asset inputs:colorFile = @source.png@ (colorSpace = \"srgb_texture\")",
+        )
+        .replace(
+            "asset inputs:file = @materialx_color.png@ (colorSpace = \"srgb_texture\")",
+            "asset inputs:file = @unused.png@ (colorSpace = \"unrecognized\")\n            asset inputs:file.connect = </Paint/Graph.inputs:colorFile>",
+        );
+    let importer = importer(ImportMode::Strict);
+    for source in [
+        source.clone(),
+        source.replace(" (colorSpace = \"srgb_texture\")", ""),
+    ] {
+        let report = importer
+            .read_bytes("color.usda", source.as_bytes())
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        let scene = report.scene;
+        let binding = scene.materials[0].binding(TextureRole::BaseColor).unwrap();
+        assert_eq!(binding.color_interpretation, ColorInterpretation::SrgbColor);
+        let ImageData::External { uri, .. } =
+            &scene.images[scene[binding.texture].image.index()].data
+        else {
+            panic!("expected the connected image path");
+        };
+        assert_eq!(uri, "source.png");
+    }
+}
+
+#[test]
+fn lost_black_sheen_does_not_load_an_orphan_roughness_texture() {
+    let source = STANDARD
+        .replace(
+            "color3f inputs:sheen_color = (0.25, 0.5, 1)",
+            "color3f inputs:sheen_color.connect = </Paint/Graph/Sheen.outputs:out>",
+        )
+        .replace(
+            "float inputs:sheen_roughness = 0.625",
+            "float inputs:sheen_roughness.connect = </Paint/Graph/Fuzz.outputs:out>",
+        )
+        .replace(
+            "        def Shader \"Amount\"",
+            r#"        def Shader "Sheen"
+        {
+            uniform token info:id = "ND_image_color3"
+            asset inputs:file = @missing.png@
+            color3f outputs:out
+        }
+        def Shader "Fuzz"
+        {
+            uniform token info:id = "ND_image_float"
+            asset inputs:file = @sheen_roughness.png@
+            float outputs:out
+        }
+        def Shader "Amount""#,
+        );
+    let mut assets = MemoryAssetIo::new();
+    for name in [
+        "materialx_color.png",
+        "materialx_normal.png",
+        "sheen_roughness.png",
+    ] {
+        assets.insert(AssetPath::new(name).unwrap(), PNG.to_vec());
+    }
+    let root = AssetPath::new("sheen.usda").unwrap();
+    assets.insert(root.clone(), source.into_bytes());
+    let report = importer(ImportMode::Lenient)
+        .with_image_load_policy(ImageLoadPolicy::Load)
+        .read_asset(&assets, &root)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    let material = &report.scene.materials[0];
+    assert!(material.sheen.is_none());
+    assert!(material.binding(TextureRole::SheenRoughness).is_none());
+    assert_eq!(report.scene.images.len(), 2);
+    report.scene.validate().unwrap();
 }
 
 #[test]

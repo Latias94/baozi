@@ -1,0 +1,315 @@
+use baozi_core::{LightKind, NodeId};
+use baozi_format_usd::UsdImporter;
+use baozi_import::{AssetPath, ImportMode, Importer, MemoryAssetIo};
+
+fn importer(mode: ImportMode) -> Importer {
+    Importer::default().with_format(UsdImporter).with_mode(mode)
+}
+
+#[test]
+fn inherited_visibility_suppresses_attachments_without_destroying_hierarchy() {
+    let importer = importer(ImportMode::Strict);
+    let mut scenes = Vec::new();
+    for (name, bytes) in [
+        (
+            "inherited_visibility.usda",
+            include_bytes!("fixtures/inherited_visibility.usda").as_slice(),
+        ),
+        (
+            "inherited_visibility.usdc",
+            include_bytes!("fixtures/inherited_visibility.usdc").as_slice(),
+        ),
+    ] {
+        let report = importer.read_bytes(name, bytes).unwrap();
+        assert!(report.diagnostics.is_empty());
+        let scene = report.scene;
+        scene.validate().unwrap();
+        assert_eq!(scene.meshes.len(), 1);
+        assert_eq!(scene.meshes[0].name.as_deref(), Some("VisibleMesh"));
+        assert_eq!(scene.mesh_instances.len(), 1);
+        assert!(scene.lights.is_empty());
+        assert!(scene.cameras.is_empty());
+        let names = scene.canonical_node_paths();
+        assert!(
+            names
+                .iter()
+                .any(|path| path.ends_with("/Hidden/Rig/Skeleton"))
+        );
+        assert!(
+            names
+                .iter()
+                .any(|path| path.ends_with("/Hidden/HiddenCamera"))
+        );
+        assert!(names.iter().any(|path| path == "/HiddenMesh"));
+        scenes.push(scene);
+    }
+    assert_eq!(scenes[0], scenes[1]);
+}
+
+#[test]
+fn animated_visibility_reports_loss_and_uses_default_in_lenient_mode() {
+    let input = br#"#usda 1.0
+def Xform "Hidden" {
+    token visibility = "invisible"
+    token visibility.timeSamples = { 1: "inherited", 2: "invisible" }
+    def Mesh "NoGeometryNeeded" {
+        token visibility = "inherited"
+        token visibility.timeSamples = { 1: "invisible", 2: "inherited" }
+    }
+}
+def Camera "Visible" {
+    token visibility.timeSamples = { 1: "invisible", 2: "inherited" }
+}
+"#;
+    let strict = importer(ImportMode::Strict)
+        .read_bytes("animated.usda", input)
+        .unwrap_err();
+    assert!(
+        strict.to_string().contains("animated visibility"),
+        "{strict}"
+    );
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("animated.usda", input)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 3);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code == "usd.visibility_animation")
+    );
+    assert!(report.scene.meshes.is_empty());
+    assert_eq!(report.scene.cameras.len(), 1);
+    assert_eq!(report.scene.nodes.len(), 3);
+
+    let invalid = br#"#usda 1.0
+def Xform "Hidden" {
+    token visibility = "invisible"
+    def Camera "Invalid" { token visibility = "visible" }
+}
+"#;
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let error = importer(mode)
+            .read_bytes("invalid.usda", invalid)
+            .unwrap_err();
+        assert!(error.to_string().contains("visibility"), "{error}");
+    }
+}
+
+#[test]
+fn inherited_visibility_crosses_references_and_keeps_visible_skins_bound() {
+    let mut assets = MemoryAssetIo::new();
+    let layer = br#"#usda 1.0
+def Xform "Model" {
+    def Camera "Camera" {}
+}
+def Xform "Off" {
+    token visibility = "invisible"
+    def Camera "Camera" {}
+}
+"#;
+    assets.insert(AssetPath::new("library.usda").unwrap(), layer.to_vec());
+    let root = br#"#usda 1.0
+def Xform "Hidden" {
+    token visibility = "invisible"
+    def Xform "Mount" (references = @library.usda@</Model>) {}
+}
+def Xform "Overridden" (references = @library.usda@</Off>) {
+    token visibility = "inherited"
+}
+"#;
+    let root_path = AssetPath::new("reference.usda").unwrap();
+    assets.insert(root_path.clone(), root.as_slice());
+    let importer = importer(ImportMode::Strict);
+    let report = importer.read_asset(&assets, &root_path).unwrap();
+    assert_eq!(report.scene.cameras.len(), 1);
+    assert_eq!(
+        report
+            .scene
+            .nodes
+            .iter()
+            .filter(|node| node.name.as_deref() == Some("Camera"))
+            .count(),
+        2
+    );
+
+    let skin = include_str!("fixtures/animated_skin.usda")
+        .replace("/Rig/Skeleton", "/Rig/Hidden/Skeleton")
+        .replace(
+            "    def Skeleton",
+            "    def Xform \"Hidden\" {\n        token visibility = \"invisible\"\n    def Skeleton",
+        )
+        .replacen("\n}\n", "\n    }\n}\n", 1);
+    let report = importer.read_bytes("skin.usda", skin.as_bytes()).unwrap();
+    let scene = report.scene;
+    scene.validate().unwrap();
+    let paths = scene.canonical_node_paths();
+    assert_eq!(scene.skins.len(), 1);
+    assert_eq!(scene.skins[0].joints.len(), 2);
+    assert!(
+        scene.skins[0]
+            .joints
+            .iter()
+            .all(|joint| paths[joint.index()].starts_with("/Rig/Hidden/Skeleton/"))
+    );
+    assert!(scene.mesh_instances[0].skin.is_some());
+}
+
+#[test]
+fn untyped_reference_hosts_preserve_authored_visibility() {
+    let mut assets = MemoryAssetIo::new();
+    let layer = br#"#usda 1.0
+def Xform "VisibleModel" {
+    def Camera "ReferencedHiddenCamera" {}
+}
+def Xform "InvisibleModel" {
+    token visibility = "invisible"
+    def Camera "ReferencedVisibleCamera" {}
+}
+"#;
+    assets.insert(AssetPath::new("library.usda").unwrap(), layer.as_slice());
+    let root = br#"#usda 1.0
+def "HiddenMount" (references = @library.usda@</VisibleModel>) {
+    token visibility = "invisible"
+    def Camera "LocalHiddenCamera" {}
+}
+def "VisibleMount" (references = @library.usda@</InvisibleModel>) {
+    token visibility = "inherited"
+}
+"#;
+    let path = AssetPath::new("reference.usda").unwrap();
+    assets.insert(path.clone(), root.as_slice());
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let report = importer(mode).read_asset(&assets, &path).unwrap();
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.scene.cameras.len(), 1);
+        assert_eq!(
+            report.scene.cameras[0].name.as_deref(),
+            Some("ReferencedVisibleCamera")
+        );
+        for name in ["LocalHiddenCamera", "ReferencedHiddenCamera"] {
+            assert!(
+                report
+                    .scene
+                    .nodes
+                    .iter()
+                    .any(|node| node.name.as_deref() == Some(name))
+            );
+        }
+    }
+}
+
+#[test]
+fn untyped_reference_host_animated_visibility_uses_the_local_default() {
+    let mut assets = MemoryAssetIo::new();
+    assets.insert(
+        AssetPath::new("camera.usda").unwrap(),
+        b"#usda 1.0\ndef Camera \"Lens\" {}\n".as_slice(),
+    );
+    let root = br#"#usda 1.0
+def "Mount" (references = @camera.usda@</Lens>) {
+    token visibility = "invisible"
+    token visibility.timeSamples = { 1: "inherited", 2: "invisible" }
+}
+"#;
+    let path = AssetPath::new("reference.usda").unwrap();
+    assets.insert(path.clone(), root.as_slice());
+    let error = importer(ImportMode::Strict)
+        .read_asset(&assets, &path)
+        .expect_err("animated visibility on a reference host must be diagnosed");
+    assert!(error.to_string().contains("animated visibility at /Mount"));
+    let report = importer(ImportMode::Lenient)
+        .read_asset(&assets, &path)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "usd.visibility_animation");
+    assert!(report.scene.cameras.is_empty());
+    assert!(
+        report
+            .scene
+            .nodes
+            .iter()
+            .any(|node| node.name.as_deref() == Some("Lens"))
+    );
+}
+
+#[test]
+fn authored_and_schema_visual_defaults_match_in_text_and_crate() {
+    let text = include_bytes!("fixtures/visual_defaults.usda");
+    let crate_ = include_bytes!("fixtures/visual_defaults.usdc");
+    let mut scenes = Vec::new();
+    for (name, bytes) in [
+        ("visual_defaults.usda", text.as_slice()),
+        ("visual_defaults.usdc", crate_.as_slice()),
+    ] {
+        let report = importer(ImportMode::Lenient)
+            .read_bytes(name, bytes)
+            .unwrap();
+        assert_eq!(report.scene.cameras.len(), 2);
+        assert_eq!(report.scene.cameras[0], report.scene.cameras[1]);
+        let (omitted, explicit) = report.scene.lights.split_at(4);
+        assert_eq!(omitted, explicit);
+        assert_eq!(
+            omitted
+                .iter()
+                .map(|light| light.intensity)
+                .collect::<Vec<_>>(),
+            [1.0, 1.0, 1.0, 50_000.0]
+        );
+        assert_eq!(omitted[3].kind, LightKind::Directional);
+        assert_eq!(report.diagnostics.len(), 6);
+        let (omitted_loss, explicit_loss) = report.diagnostics.split_at(3);
+        assert_eq!(omitted_loss, explicit_loss);
+        assert!(
+            omitted_loss
+                .iter()
+                .all(|diagnostic| diagnostic.code == "usd.light_shape")
+        );
+        scenes.push(report.scene);
+
+        let mut assets = MemoryAssetIo::new();
+        assets.insert(AssetPath::new(name).unwrap(), bytes.to_vec());
+        let root_path = AssetPath::new("reference.usda").unwrap();
+        for case in ["Omitted", "Explicit"] {
+            for (target, expected_loss) in [
+                ("Camera", None),
+                ("Rect", None),
+                ("Sphere", Some("SphereLight")),
+                ("Disk", Some("DiskLight")),
+                ("Distant", Some("angular diameter")),
+            ] {
+                let root = format!(
+                    "#usda 1.0\ndef Xform \"Mount\" (references = @{name}@</{case}/{target}>) {{}}\n"
+                );
+                assets.insert(root_path.clone(), root.into_bytes());
+                let result = importer(ImportMode::Strict).read_asset(&assets, &root_path);
+                if let Some(expected) = expected_loss {
+                    let error = result.unwrap_err();
+                    assert!(error.to_string().contains(expected), "{error}");
+                } else {
+                    assert!(result.unwrap().diagnostics.is_empty());
+                }
+            }
+        }
+    }
+    assert_eq!(scenes[0], scenes[1]);
+}
+
+#[test]
+fn explicit_zero_angle_is_hard_light_and_exposure_uses_schema_intensity() {
+    let report = importer(ImportMode::Strict)
+        .read_bytes(
+            "hard.usda",
+            br#"#usda 1.0
+def DistantLight "Sun" {
+    float inputs:angle = 0
+    float inputs:exposure = -1
+}
+"#,
+        )
+        .unwrap();
+    let scene = report.scene;
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(scene[NodeId(0)].lights.len(), 1);
+    assert_eq!(scene.lights[0].intensity, 25_000.0);
+}

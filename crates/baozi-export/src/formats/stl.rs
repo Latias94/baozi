@@ -2,11 +2,11 @@ use std::borrow::Cow;
 use std::io::Write;
 
 use baozi_core::{
-    AttributeDomain, FrontFaceWinding, Handedness, LogicalMesh, Mat4, NormalTransform, Positions,
-    Primitive, Scene, TopologyKind,
+    AttributeDomain, LogicalMesh, Mat4, NormalTransform, Positions, Primitive, Scene, SceneSpace,
+    TopologyKind,
 };
 
-use crate::util::{placements, warn_flattened_scene};
+use crate::util::{placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
 const BINARY_HEADER: &[u8] = b"Baozi STL";
@@ -42,8 +42,6 @@ impl FormatExporter for StlExporter {
     ) -> Result<(), ExportError> {
         warn_flattened_scene(scene, ctx, |_, _, _| false)?;
         let encoding = ctx.option::<StlEncoding>().copied().unwrap_or_default();
-        let reverse_winding = (scene.space.handedness == Some(Handedness::LeftHanded))
-            ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
         let mut solids = Vec::new();
         let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut emitted_meshes = vec![false; scene.meshes.len()];
@@ -79,7 +77,7 @@ impl FormatExporter for StlExporter {
             solids.push(Solid {
                 mesh,
                 name: solid_name(name.unwrap_or_default(), encoding, &mut losses.names),
-                transform: FacetTransform::new(placement.transform, reverse_winding)?,
+                transform: FacetTransform::new(placement.transform, scene.space)?,
             });
         }
         losses.hierarchy =
@@ -361,7 +359,7 @@ struct FacetTransform {
 }
 
 impl FacetTransform {
-    fn new(matrix: Mat4, reverse_winding: bool) -> Result<Self, ExportError> {
+    fn new(matrix: Mat4, space: SceneSpace) -> Result<Self, ExportError> {
         let normal_transform = matrix
             .normal_transform()
             .filter(|_| matrix.is_finite() && matrix.is_affine())
@@ -370,7 +368,7 @@ impl FacetTransform {
             matrix,
             normal_transform,
             linear_is_identity: matrix.columns[..3] == Mat4::IDENTITY.columns[..3],
-            reverse_winding: reverse_winding ^ normal_transform.is_reflected(),
+            reverse_winding: reverse_winding_for_ccw_cross(space, normal_transform.is_reflected()),
         })
     }
 

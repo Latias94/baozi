@@ -10,13 +10,15 @@ use crate::{
 };
 
 use super::{
-    LAYER_OFFSETS, Number, PAYLOAD, Rep, STRING, STRING_VECTOR, VARIANT_SELECTION, Values, names,
+    LAYER_OFFSETS, Number, PAYLOAD, Rep, STRING, STRING_VECTOR, Shape, VARIANT_SELECTION, Values,
+    names,
 };
 
 const TOKEN_LIST: u8 = 32;
 const STRING_LIST: u8 = 33;
 const PATH_LIST: u8 = 34;
 const REFERENCE_LIST: u8 = 35;
+const INT64_LIST: u8 = 37;
 const PAYLOAD_LIST: u8 = 55;
 
 impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
@@ -184,6 +186,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             TOKEN_LIST => self.indexed_array(reader, Self::TOKEN),
             STRING_LIST => self.indexed_array(reader, STRING),
             PATH_LIST => self.indexed_array(reader, names::PATH),
+            INT64_LIST => self.raw_array(reader, Shape::Scalar(Number::Long)),
             REFERENCE_LIST | PAYLOAD_LIST => {
                 let count = reader.count()?;
                 let reference = kind == REFERENCE_LIST;
@@ -238,6 +241,7 @@ fn require_field_type(key: &str, rep: Rep) -> Result<(), ImportError> {
         | "endTimeCode" => kind == Number::DOUBLE_KIND,
         "defaultPrim" | "upAxis" | "kind" | "interpolation" => kind == Rep::TOKEN,
         "references" => kind == REFERENCE_LIST,
+        "inactiveIds" => kind == INT64_LIST,
         "payload" => matches!(kind, PAYLOAD | PAYLOAD_LIST),
         "inheritPaths" | "specializes" => kind == PATH_LIST,
         "variantSelection" => kind == VARIANT_SELECTION,
@@ -253,7 +257,7 @@ fn require_field_type(key: &str, rep: Rep) -> Result<(), ImportError> {
 fn list_type(kind: u8) -> bool {
     matches!(
         kind,
-        TOKEN_LIST | STRING_LIST | PATH_LIST | REFERENCE_LIST | PAYLOAD_LIST
+        TOKEN_LIST | STRING_LIST | PATH_LIST | REFERENCE_LIST | INT64_LIST | PAYLOAD_LIST
     )
 }
 

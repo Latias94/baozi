@@ -4,6 +4,7 @@ use baozi_core::{Primitive, Scene, TopologyKind};
 
 use super::{
     ordered,
+    scene_references::DrawOrder,
     topology::{checkpoint, lower_strips_with_context, validate_topology},
     vertex_map::{Rows, VertexMap, VertexOrder, filled, reserved},
 };
@@ -12,6 +13,9 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 pub(super) const CACHE_SIZE: usize = 16;
 
 /// Improves triangle cache locality and lays out vertices in first-use order.
+///
+/// Blended and transmissive materials retain triangle draw order, including variant assignments
+/// and materials with animated transmission.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OptimizeVertexCache;
 
@@ -38,6 +42,7 @@ impl PostProcessPass for OptimizeVertexCache {
                     _ => 0,
                 }
             });
+        let draw_order = DrawOrder::for_scene(scene, context)?;
         ordered::for_each(
             ordered::primitives(&mut scene.meshes),
             context,
@@ -45,11 +50,11 @@ impl PostProcessPass for OptimizeVertexCache {
             |_, primitive, context, edit| {
                 context.check_cancelled()?;
                 *edit = match primitive.topology {
-                    TopologyKind::Triangles => optimize(primitive, context)?,
+                    TopologyKind::Triangles => optimize(primitive, &draw_order, context)?,
                     TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
                         let mut lowered = primitive.clone();
                         lower_strips_with_context(&mut lowered, Some(context))?;
-                        Some(optimize(&lowered, context)?.unwrap_or(lowered))
+                        Some(optimize(&lowered, &draw_order, context)?.unwrap_or(lowered))
                     }
                     _ => None,
                 };
@@ -62,6 +67,7 @@ impl PostProcessPass for OptimizeVertexCache {
 
 fn optimize(
     primitive: &Primitive,
+    draw_order: &DrawOrder,
     context: &PassContext<'_>,
 ) -> Result<Option<Primitive>, PostProcessError> {
     validate_topology(primitive, Some(context))?;
@@ -77,15 +83,19 @@ fn optimize(
     let mut remapped = reserved(indices.len())?;
     let corners = Rows::range(0..indices.len());
     remap_fetch(indices, corners, &mut order, &mut remapped, context)?;
-    let before = cache_misses(indices.iter().copied(), context)?;
-    let candidate = if before > order.vertices().len() {
-        let faces = tipsify(indices, vertex_count, context)?;
-        let corners = Rows::TriangleCorners(&faces);
-        let after = cache_misses(corners.iter().map(|corner| indices[corner]), context)?;
-        // The face count is fixed, so miss counts compare ACMR without rounding.
-        (after < before).then_some(faces)
-    } else {
+    let candidate = if draw_order.requires_draw_order(primitive, context)? {
         None
+    } else {
+        let before = cache_misses(indices.iter().copied(), context)?;
+        if before > order.vertices().len() {
+            let faces = tipsify(indices, vertex_count, context)?;
+            let corners = Rows::TriangleCorners(&faces);
+            let after = cache_misses(corners.iter().map(|corner| indices[corner]), context)?;
+            // The face count is fixed, so miss counts compare ACMR without rounding.
+            (after < before).then_some(faces)
+        } else {
+            None
+        }
     };
 
     let (corners, faces) = if let Some(faces) = &candidate {

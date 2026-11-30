@@ -23,6 +23,7 @@ pub(super) fn build(
     package: bool,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Stage, ExportError> {
+    let placed = warn_source_losses(scene, ctx)?;
     let adapted = adapt(scene, ctx)?;
     let scene = adapted.as_ref();
     if !scene.metadata.is_empty() {
@@ -39,7 +40,10 @@ pub(super) fn build(
     }
     let mut layer = Layer::default();
     let name = identifier(scene.name.as_deref().unwrap_or("Scene"));
-    let has_deformation = !scene.skins.is_empty()
+    let has_deformation = scene
+        .mesh_instances
+        .iter()
+        .any(|instance| instance.skin.is_some())
         || scene
             .meshes
             .iter()
@@ -69,7 +73,12 @@ pub(super) fn build(
         ),
     ];
     let motion = Motion::new(scene, &mut layer, ctx)?;
-    let materials = materials::write(&mut layer, root, scene, package, ctx)?;
+    let meshes = scene
+        .meshes
+        .iter()
+        .zip(placed)
+        .filter_map(|(mesh, placed)| placed.then_some(mesh));
+    let materials = materials::write(&mut layer, root, scene, meshes, package, ctx)?;
     let mut project = Projection {
         scene,
         root,
@@ -103,7 +112,6 @@ impl Projection<'_> {
             .rev()
             .map(|&id| (id, self.root))
             .collect::<Vec<_>>();
-        let mut referenced = vec![false; scene.meshes.len()];
         while let Some((id, parent)) = nodes.pop() {
             ctx.check_cancelled()?;
             let node = &scene[id];
@@ -123,8 +131,6 @@ impl Projection<'_> {
                 .node(id, node.transform, &mut self.layer.prims[prim], ctx)?;
             for &instance in &node.mesh_instances {
                 let value = &scene[instance];
-                let mesh_index = value.mesh.0 as usize;
-                referenced[mesh_index] = true;
                 if !value.metadata.is_empty() {
                     ctx.warn_loss(
                         "usd.instance_metadata",
@@ -158,13 +164,7 @@ impl Projection<'_> {
             }
             nodes.extend(node.children.iter().rev().map(|&child| (child, prim)));
         }
-        if referenced.contains(&false) {
-            ctx.warn_loss(
-                "usd.unplaced_mesh",
-                "unreferenced meshes are omitted; OpenUSD Mesh prims are placements",
-            )?;
-        }
-        Ok(())
+        self.skeletons.warn_unplaced(scene.skins.len(), ctx)
     }
 
     fn mesh(
@@ -248,6 +248,58 @@ pub(super) fn xform_order<const COUNT: usize>(prim: &mut Prim, order: [&str; COU
     );
 }
 
+fn warn_source_losses(
+    scene: &Scene,
+    ctx: &mut ExportContext<'_>,
+) -> Result<Vec<bool>, ExportError> {
+    let mut meshes = vec![false; scene.meshes.len()];
+    for instance in &scene.mesh_instances {
+        ctx.check_cancelled()?;
+        meshes[instance.mesh.index()] = true;
+    }
+    let mut cameras = vec![false; scene.cameras.len()];
+    let mut lights = vec![false; scene.lights.len()];
+    for node in &scene.nodes {
+        ctx.check_cancelled()?;
+        for &camera in &node.cameras {
+            cameras[camera.index()] = true;
+        }
+        for &light in &node.lights {
+            lights[light.index()] = true;
+        }
+    }
+    for (referenced, code, entity) in [
+        (&meshes, "usd.unplaced_mesh", "mesh"),
+        (&cameras, "usd.unplaced_camera", "camera"),
+        (&lights, "usd.unplaced_light", "light"),
+    ] {
+        if let Some(index) = referenced.iter().position(|placed| !placed) {
+            ctx.warn_loss(
+                code,
+                format!("OpenUSD export omits unreferenced {entity} definitions (starting at ID {index})"),
+            )?;
+        }
+    }
+    for (mesh, &placed) in scene.meshes.iter().zip(&meshes) {
+        if !placed {
+            continue;
+        }
+        for primitive in &mesh.primitives {
+            ctx.check_cancelled()?;
+            if !geometry::supports(primitive) {
+                ctx.warn_loss(
+                    "usd.topology",
+                    format!(
+                        "the OpenUSD mesh profile omits {:?} topology",
+                        primitive.topology
+                    ),
+                )?;
+            }
+        }
+    }
+    Ok(meshes)
+}
+
 fn adapt<'a>(scene: &'a Scene, ctx: &mut ExportContext<'_>) -> Result<Cow<'a, Scene>, ExportError> {
     let source = scene.space;
     let target = SceneSpace {
@@ -285,6 +337,10 @@ fn adapt<'a>(scene: &'a Scene, ctx: &mut ExportContext<'_>) -> Result<Cow<'a, Sc
         return Ok(Cow::Borrowed(scene));
     }
     let mut adapted = scene.clone();
+    for mesh in &mut adapted.meshes {
+        ctx.check_cancelled()?;
+        mesh.primitives.retain(geometry::supports);
+    }
     let mut passes = PassContext::new(Some(ctx.cancellation().as_atomic()));
     ConvertSpace::new(target)
         .run(&mut adapted, &mut passes)

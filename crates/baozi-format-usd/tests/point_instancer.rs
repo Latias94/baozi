@@ -222,6 +222,141 @@ def PointInstancer "Crowd" {
 }
 
 #[test]
+fn empty_ids_use_row_ordinals_for_invisible_ids() {
+    let scene = strict(
+        r#"#usda 1.0
+def PointInstancer "Crowd" {
+    rel prototypes = </Crowd/Triangle>
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(1, 0, 0), (2, 0, 0)]
+    int64[] ids = []
+    int64[] invisibleIds = [0]
+    def Mesh "Triangle" { TRIANGLE }
+}
+"#,
+    );
+    assert_eq!(placement_origins(&scene), [[2.0, 0.0, 0.0]]);
+}
+
+#[test]
+fn no_inactive_id_edit_is_hidden_by_an_earlier_empty_opinion() {
+    for edit in [
+        "add inactiveIds = [4294967298]",
+        "append inactiveIds = [4294967298]",
+        "delete inactiveIds = [4294967298]",
+        "reorder inactiveIds = [4294967298]",
+    ] {
+        let source = format!(
+            r#"#usda 1.0
+def PointInstancer "Crowd" (
+    prepend inactiveIds = None
+    {edit}
+) {{
+    rel prototypes = </Crowd/Triangle>
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+    int64[] ids = [4294967298]
+    def Mesh "Triangle" {{ TRIANGLE }}
+}}
+"#
+        );
+        let error = read(&source, ImportMode::Strict).unwrap_err();
+        assert!(
+            error.to_string().contains("inactiveIds list editing"),
+            "{error}"
+        );
+        let report = read(&source, ImportMode::Lenient).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.point_instancer");
+        assert!(
+            report.diagnostics[0]
+                .message
+                .contains("inactiveIds list editing")
+        );
+        assert!(report.scene.meshes.is_empty());
+        assert!(report.scene.mesh_instances.is_empty());
+    }
+}
+
+#[test]
+fn crate_and_text_apply_the_same_point_instancer_mask_policy() {
+    let [lenient, strict] = [ImportMode::Lenient, ImportMode::Strict]
+        .map(|mode| Importer::default().with_format(UsdImporter).with_mode(mode));
+    let fixtures = [
+        (
+            "point_instancer_masks.usda",
+            include_bytes!("fixtures/point_instancer_masks.usda").as_slice(),
+        ),
+        (
+            "point_instancer_masks.usdc",
+            include_bytes!("fixtures/point_instancer_masks.usdc").as_slice(),
+        ),
+    ];
+    let reports = fixtures.map(|(name, bytes)| lenient.read_bytes(name, bytes).unwrap());
+    for (name, bytes) in fixtures {
+        let error = strict.read_bytes(name, bytes).unwrap_err();
+        assert!(
+            error.to_string().contains("inactiveIds list editing"),
+            "{error}"
+        );
+    }
+    let [text, crate_] = reports;
+    assert_eq!(text.scene, crate_.scene);
+    assert_eq!(text.diagnostics, crate_.diagnostics);
+    assert_eq!(text.diagnostics.len(), 1);
+    assert_eq!(text.diagnostics[0].code, "usd.point_instancer");
+    text.scene.validate().unwrap();
+    assert_eq!(placement_origins(&text.scene), [[2.0, 0.0, 0.0]]);
+}
+
+#[test]
+fn point_instancer_cannot_make_an_invisible_prototype_root_visible() {
+    let scene = strict(
+        r#"#usda 1.0
+def PointInstancer "Crowd" {
+    rel prototypes = </Crowd/HiddenRoot>
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+    def Xform "HiddenRoot" {
+        token visibility = "invisible"
+        def Mesh "NoGeometryNeeded" { token visibility = "inherited" }
+    }
+}
+"#,
+    );
+    assert!(scene.mesh_instances.is_empty());
+    assert!(scene.meshes.is_empty());
+}
+
+#[test]
+fn invisible_point_instancers_preserve_their_transform_without_reading_the_batch() {
+    let scene = strict(
+        r#"#usda 1.0
+def Xform "Hidden" {
+    token visibility = "invisible"
+    def PointInstancer "Crowd" {
+        token visibility = "inherited"
+        double3 xformOp:translate = (2, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel prototypes = </Hidden/Crowd/Missing>
+    }
+}
+"#,
+    );
+    scene.validate().unwrap();
+    assert_eq!(scene.nodes.len(), 2);
+    assert_eq!(scene.nodes[1].name.as_deref(), Some("Crowd"));
+    assert_eq!(
+        scene.nodes[1]
+            .transform
+            .to_matrix()
+            .transform_point3_f64([0.0; 3]),
+        [2.0, 0.0, 0.0]
+    );
+    assert!(scene.mesh_instances.is_empty());
+}
+
+#[test]
 fn prototype_cycles_are_diagnosed_without_partial_batches() {
     let source = r#"#usda 1.0
 def PointInstancer "A" {

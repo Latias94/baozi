@@ -7,7 +7,7 @@ use baozi_import::{
 
 use crate::{
     invalid,
-    layer::{Prim, Property, Value},
+    layer::{Prim, Property, Value, field},
     mesh,
     xform::checkpoint,
 };
@@ -31,7 +31,10 @@ pub(crate) fn capture(
     for (row, property) in prim.properties.iter().enumerate() {
         checkpoint(row, ctx)?;
         let name = property.name.as_ref();
-        if !(property.is_custom || name.starts_with("primvars:"))
+        if !(property.is_custom
+            || name.starts_with("primvars:")
+                && field(&property.fields, "interpolation")
+                    .is_none_or(|value| matches!(value, Value::Text(token) if token == "constant")))
             || name.contains('.')
             || !selection.captures(name)
             || consumed(prim, property)

@@ -85,13 +85,17 @@ pub(crate) fn read_animations(
             let target = &channel.target;
             let keep = if pointer::is_pointer(target) {
                 match pointers.resolve(target, graph, scene) {
-                    Ok(Some(pointer)) => {
+                    Ok(pointer::Resolution::Retained(pointer)) => {
                         budget.charge_arrays(&[(1, size_of::<(usize, GltfAnimationPointer)>())])?;
                         try_reserve_map(&mut projected, 1, "glTF pointer projection")?;
                         projected.insert(channel_index, pointer);
                         true
                     }
-                    Ok(None) => false,
+                    Ok(pointer::Resolution::OutsideScene) => false,
+                    Ok(pointer::Resolution::SkippedTexture) => {
+                        duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
+                        continue;
+                    }
                     Err(reason) => {
                         pointers.report_loss(ctx, index, channel_index, &reason)?;
                         duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));

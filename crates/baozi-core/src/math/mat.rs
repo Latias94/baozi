@@ -93,6 +93,32 @@ impl Mat4 {
         self.columns.map(|column| column[3]) == [0.0, 0.0, 0.0, 1.0]
     }
 
+    /// Checks whether a finite affine matrix can be represented as `T * R * S` within
+    /// floating-point tolerance. The linear columns must be orthogonal where nonzero.
+    /// Signed scales and zero scales are allowed.
+    pub fn is_trs_decomposable(self) -> bool {
+        const MAX_COSINE: f64 = 1e-6;
+        const MAX_CROSS_AXIS_OFFSET: f64 = 2.5e-5;
+        if !self.is_finite() || !self.is_affine() {
+            return false;
+        }
+        let columns = self.linear_columns_f64();
+        let lengths = columns.map(|column| dot3_f64(column, column).sqrt());
+        let directions = std::array::from_fn::<_, 3, _>(|index| {
+            let inverse = lengths[index].recip();
+            if inverse.is_finite() {
+                columns[index].map(|component| component * inverse)
+            } else {
+                [0.0; 3]
+            }
+        });
+        [(0, 1), (0, 2), (1, 2)].into_iter().all(|(left, right)| {
+            let cosine = dot3_f64(directions[left], directions[right]).abs();
+            cosine <= MAX_COSINE
+                && cosine * lengths[left].max(lengths[right]) <= MAX_CROSS_AXIS_OFFSET
+        })
+    }
+
     /// Applies the linear transform and translation to an affine point.
     pub fn transform_point3(self, point: Vec3) -> Vec3 {
         self.transform_point3_f64(point.to_array().map(f64::from))

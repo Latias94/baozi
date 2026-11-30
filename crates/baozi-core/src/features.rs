@@ -51,6 +51,8 @@ pub enum SceneFeature {
     PbrSpecularGlossiness,
     /// Legacy Phong shading, factor groups, or dedicated ambient and shininess maps.
     LegacyMaterial,
+    /// Unlit shading that uses no scene lighting.
+    Unlit,
     /// Nonzero emission, nondefault emissive strength, or an emissive map.
     Emissive,
     /// A surface index of refraction or legacy optical density.
@@ -255,7 +257,7 @@ impl SceneCapabilities {
     ///
     /// Allows only emission, encoded images, and raw images among audited
     /// features. External images, non-vertex domains, additional UV sets, advanced
-    /// material lobes, and scene attachments need explicit opt-in.
+    /// material lobes, unlit shading, and scene attachments need explicit opt-in.
     pub fn basic_pbr_static() -> Self {
         use SceneFeature::{Emissive, EncodedImages, RawImages};
         Self::new().with_all([Emissive, EncodedImages, RawImages])
@@ -455,6 +457,7 @@ fn inspect_material(material: &Material, entity: FeatureEntity, report: &mut Sce
         [
             (PbrSpecularGlossiness, specular_glossiness),
             (LegacyMaterial, legacy),
+            (Unlit, material.shading_model == ShadingModel::Unlit),
             (Emissive, emissive),
             (Ior, ior.is_some()),
             (Specular, material.specular.is_some()),

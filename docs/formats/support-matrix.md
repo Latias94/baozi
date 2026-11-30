@@ -8,7 +8,7 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 
 | Format | Feature | Profile | Details |
 | --- | --- | --- | --- |
-| glTF 2.0 / GLB | `format-gltf` | Sparse and quantized geometry, skin/morph and pointer animation, PBR, variants, instancing, meshopt, WebP and Basis KTX2. Optional `draco` adds Draco 2.2 mesh decoding. | [glTF](gltf.md) |
+| glTF 2.0 / GLB | `format-gltf` | Sparse and quantized geometry, skin/morph and pointer animation, PBR, variants, instancing, meshopt, WebP and Basis KTX2. Optional `draco` adds budgeted Draco 2.2 mesh decoding. | [glTF](gltf.md) |
 | VRM 1.0 | `format-vrm` | GLB avatar, MToon, humanoid, expressions, SpringBone | [VRM](gltf.md#vrm-10) |
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII, polygon layers, transform pivots, skin clusters, blend shapes, animation, materials and textures, cameras and lights | [FBX](fbx.md) |
 | COLLADA 1.4 / 1.5 | `format-collada` | Indexed corner attributes, node instances, common shaders, skin and position morph controllers, scoped animation, cameras and lights | [COLLADA](collada.md) |

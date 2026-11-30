@@ -1,6 +1,8 @@
 use baozi_core::{AnimationPointerValue, AnimationTarget, AnimationValues, GltfAnimationPointer};
 use baozi_format_gltf::GltfImporter;
-use baozi_import::{FormatRegistry, ImportError, ImportMode, ImportReport, Importer};
+use baozi_import::{
+    FormatRegistry, ImageLoadPolicy, ImportError, ImportMode, ImportReport, Importer,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -8,14 +10,27 @@ const POINTER: &str = "KHR_animation_pointer";
 const COLOR: &str = "/materials/1/pbrMetallicRoughness/baseColorFactor";
 const OFFSET: &str =
     "/materials/1/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset";
+const NORMAL_SCALE: &str = "/materials/1/normalTexture/scale";
+const OCCLUSION_STRENGTH: &str = "/materials/1/occlusionTexture/strength";
+const CLEARCOAT_NORMAL_SCALE: &str =
+    "/materials/1/extensions/KHR_materials_clearcoat/clearcoatNormalTexture/scale";
 const LIGHT: &str = "/extensions/KHR_lights_punctual/lights/2/intensity";
 const CAMERA: &str = "/cameras/2/perspective/znear";
 
 fn read(doc: &Value, mode: ImportMode) -> Result<ImportReport, ImportError> {
+    read_with_policy(doc, mode, ImageLoadPolicy::Load)
+}
+
+fn read_with_policy(
+    doc: &Value,
+    mode: ImportMode,
+    policy: ImageLoadPolicy,
+) -> Result<ImportReport, ImportError> {
     let mut formats = FormatRegistry::new();
     formats.register(GltfImporter).unwrap();
     Importer::new(formats)
         .with_mode(mode)
+        .with_image_load_policy(policy)
         .read_bytes("pointers.gltf", &serde_json::to_vec(doc).unwrap())
 }
 
@@ -124,6 +139,110 @@ fn strict_projects_all_four_hosts_and_decodes_float_pointer_accessors() {
 }
 
 #[test]
+fn skip_images_omits_only_texture_pointer_channels_without_reading_their_sidecars() {
+    let mut doc = document();
+    doc["extensionsUsed"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("KHR_materials_clearcoat"));
+    doc["materials"][1]["normalTexture"] = json!({"index": 0});
+    doc["materials"][1]["occlusionTexture"] = json!({"index": 0});
+    doc["materials"][1]["extensions"] =
+        json!({"KHR_materials_clearcoat": {"clearcoatNormalTexture": {"index": 0}}});
+    let channels = doc["animations"][0]["channels"].as_array_mut().unwrap();
+    channels.extend([
+        channel(NORMAL_SCALE, 0),
+        channel(OCCLUSION_STRENGTH, 0),
+        channel(CLEARCOAT_NORMAL_SCALE, 0),
+    ]);
+    let loaded = read(&doc, ImportMode::Strict).unwrap();
+    assert!(loaded.diagnostics.is_empty());
+    assert_eq!(loaded.scene.animations[0].channels.len(), 7);
+    assert_eq!(loaded.scene.materials[0].bindings.len(), 4);
+
+    doc["images"][0]["uri"] = json!("unopened.png");
+    doc["buffers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"byteLength": 8, "uri": "unopened.bin"}));
+    doc["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"buffer": 1, "byteLength": 8}));
+    doc["accessors"].as_array_mut().unwrap().push(json!({
+        "type": "SCALAR", "componentType": 5126, "count": 2, "bufferView": 4, "min": [0], "max": [4]
+    }));
+    doc["animations"][0]["samplers"][2]["input"] = json!(6);
+    let texture_only = json!({
+        "samplers": [doc["animations"][0]["samplers"][2].clone()],
+        "channels": [channel(OFFSET, 0)]
+    });
+    doc["animations"].as_array_mut().unwrap().push(texture_only);
+
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let report = read_with_policy(&doc, mode, ImageLoadPolicy::Skip).unwrap();
+        assert!(report.diagnostics.is_empty());
+        let scene = report.scene;
+        assert!(scene.images.is_empty());
+        assert!(scene.textures.is_empty());
+        assert!(scene.materials[0].bindings.is_empty());
+        assert_eq!(scene.animations.len(), 1);
+        let clip = &scene.animations[0];
+        assert_eq!(clip.duration, 4.0);
+        let expected = [
+            COLOR.replacen("/1/", "/0/", 1),
+            LIGHT.replacen("/2/", "/0/", 1),
+            CAMERA.replacen("/2/", "/0/", 1),
+        ];
+        assert_eq!(
+            clip.channels
+                .iter()
+                .map(|channel| channel.target.clone())
+                .collect::<Vec<_>>(),
+            expected.map(AnimationTarget::Pointer)
+        );
+        scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn skip_images_still_validates_missing_texture_parents_and_surviving_targets() {
+    for (path, sampler, message) in [
+        (NORMAL_SCALE, 0, "no supported authored or default value"),
+        (
+            OCCLUSION_STRENGTH,
+            0,
+            "no supported authored or default value",
+        ),
+        (
+            CLEARCOAT_NORMAL_SCALE,
+            0,
+            "no supported authored or default value",
+        ),
+        (
+            "/cameras/2/perspective/zfar",
+            0,
+            "no supported authored or default value",
+        ),
+        (COLOR, 0, "incompatible format"),
+    ] {
+        let mut doc = document();
+        doc["animations"][0]["channels"] = json!([channel(OFFSET, 2), channel(path, sampler)]);
+        let error = read_with_policy(&doc, ImportMode::Strict, ImageLoadPolicy::Skip).unwrap_err();
+        let expected_path = if path == COLOR {
+            COLOR.replacen("/1/", "/0/", 1)
+        } else {
+            path.to_owned()
+        };
+        assert!(
+            error.to_string().contains(&expected_path),
+            "{path}: {error}"
+        );
+        assert!(error.to_string().contains(message), "{path}: {error}");
+    }
+}
+
+#[test]
 fn pointer_must_be_a_defined_whole_property_and_use_a_canonical_index() {
     for (path, sampler) in [
         ("/materials/01/emissiveFactor", 1),
@@ -157,12 +276,14 @@ fn pointer_must_be_a_defined_whole_property_and_use_a_canonical_index() {
 
     let mut doc = document();
     doc["materials"][1]["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": 0});
-    assert!(
-        read(&doc, ImportMode::Strict)
-            .unwrap_err()
-            .to_string()
-            .contains("no authored parent")
-    );
+    for policy in [ImageLoadPolicy::Load, ImageLoadPolicy::Skip] {
+        assert!(
+            read_with_policy(&doc, ImportMode::Strict, policy)
+                .unwrap_err()
+                .to_string()
+                .contains("no authored parent")
+        );
+    }
 
     let mut doc = document();
     doc["animations"][0]["channels"][0] = channel(COLOR, 0);

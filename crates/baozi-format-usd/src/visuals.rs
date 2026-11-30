@@ -22,8 +22,8 @@ pub(crate) fn camera(
         .transpose()?
         .unwrap_or([1.0, 1_000_000.0])
         .map(|value| value as f32);
-    let horizontal = number(prim, "horizontalAperture", 20.955)?;
-    let vertical = number(prim, "verticalAperture", 15.2908)?;
+    let horizontal = number(prim, "horizontalAperture", f64::from(20.955_f32))?;
+    let vertical = number(prim, "verticalAperture", f64::from(15.2908_f32))?;
     let focal = number(prim, "focalLength", 50.0)?;
     if horizontal <= 0.0 || vertical <= 0.0 || focal <= 0.0 {
         return Err(invalid(
@@ -99,7 +99,12 @@ pub(crate) fn light(
         .transpose()?
         .unwrap_or([1.0; 3]);
     let exposure = number(prim, "inputs:exposure", 0.0)?;
-    let intensity = (number(prim, "inputs:intensity", 1.0)? * exposure.exp2()) as f32;
+    let default_intensity = if prim.type_name == "DistantLight" {
+        50_000.0
+    } else {
+        1.0
+    };
+    let intensity = (number(prim, "inputs:intensity", default_intensity)? * exposure.exp2()) as f32;
     if enabled(prim, "inputs:enableColorTemperature")
         || enabled(prim, "inputs:normalize")
         || prim
@@ -111,10 +116,10 @@ pub(crate) fn light(
     }
     let kind = match prim.type_name.as_ref() {
         "DistantLight" => {
-            if prim.value("inputs:angle").is_some() && number(prim, "inputs:angle", 0.0)? != 0.0 {
+            if number(prim, "inputs:angle", f64::from(0.53_f32))? != 0.0 {
                 ctx.recover(
                     "usd.light_shape",
-                    "directional lights cannot carry an authored angular diameter",
+                    "directional lights cannot retain a nonzero angular diameter",
                     None,
                 )?;
             }

@@ -1,8 +1,7 @@
 use std::ops::Range;
 
 use baozi_core::{
-    AnimationChannel, AnimationClip, AuthoredTransform, Axis, MeshId, MeshInstanceId, Node, NodeId,
-    Scene, SceneSpace, UvOrigin,
+    AuthoredTransform, Axis, MeshId, MeshInstanceId, Node, NodeId, Scene, SceneSpace, UvOrigin,
 };
 use baozi_import::{AssetPath, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
@@ -15,11 +14,13 @@ use crate::{
     visuals, xform,
 };
 
-use self::{material_bindings::MaterialAncestors, references::arc};
+pub(crate) use self::timeline::Timeline;
+use self::{material_bindings::MaterialAncestors, references::arc, timeline::time_code_rate};
 
 mod instancer;
 mod material_bindings;
 mod references;
+mod timeline;
 
 pub(crate) struct Index<'a, 'data> {
     layer: &'a Layer<'data>,
@@ -29,7 +30,7 @@ pub(crate) struct Index<'a, 'data> {
 }
 
 impl<'a, 'data> Index<'a, 'data> {
-    fn new(
+    pub(crate) fn new(
         layer: &'a Layer<'data>,
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
@@ -206,12 +207,12 @@ fn space(layer: &Layer<'_>) -> Result<SceneSpace, ImportError> {
 struct Scope<'a> {
     files: &'a Files<'a>,
     range: Range<usize>,
-    host: Option<NodeId>,
+    host: Option<ScopeHost>,
     skip_root_transform: bool,
 }
 
 impl<'a> Scope<'a> {
-    fn new(files: &'a Files<'a>, range: Range<usize>, host: Option<NodeId>) -> Self {
+    fn new(files: &'a Files<'a>, range: Range<usize>, host: Option<ScopeHost>) -> Self {
         Self {
             files,
             range,
@@ -219,6 +220,13 @@ impl<'a> Scope<'a> {
             skip_root_transform: false,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct ScopeHost {
+    node: NodeId,
+    visible: bool,
+    authored_visibility: Option<bool>,
 }
 
 struct Projection<'a> {
@@ -258,14 +266,19 @@ impl Projection<'_> {
         nodes.resize(scope.range.len(), None);
         let mut attachments = Vec::new();
         let mut point_instancers = Vec::new();
+        let mut invisible_until = if scope.host.is_some_and(|host| !host.visible) {
+            scope.range.end
+        } else {
+            start
+        };
         let mut row = start;
         while row < scope.range.end {
             ctx.check_cancelled()?;
             let prim = index.nth(row);
-            let mut parent = prim
-                .parent
-                .filter(|&parent| parent >= start)
-                .map_or(scope.host, |parent| nodes[parent - start]);
+            let mut parent = prim.parent.filter(|&parent| parent >= start).map_or_else(
+                || scope.host.map(|host| host.node),
+                |parent| nodes[parent - start],
+            );
             if prim.specifier == Specifier::Class
                 || metadata_bool(&prim.fields, "active") == Some(false)
             {
@@ -300,9 +313,24 @@ impl Projection<'_> {
                     ""
                 }
             };
+            let mut visibility = if !formulation.is_empty() || prim.type_name.is_empty() {
+                authored_visibility(prim, index.path(row), ctx)?
+            } else {
+                None
+            };
+            if row == start {
+                visibility = scope
+                    .host
+                    .and_then(|host| host.authored_visibility)
+                    .or(visibility);
+            }
+            if visibility == Some(false) {
+                invisible_until = invisible_until.max(index.ends[row]);
+            }
+            let visible = row >= invisible_until;
             let point_instancer = formulation == "PointInstancer";
             if point_instancer {
-                if !instancer::supported_host(index, row, start, ctx)? {
+                if visible && !instancer::supported_host(index, row, start, ctx)? {
                     row = index.ends[row];
                     continue;
                 }
@@ -347,18 +375,31 @@ impl Projection<'_> {
             nodes[row - start] = Some(node);
             if point_instancer {
                 // Prototype descendants are only visited through the relationship targets.
-                push(&mut point_instancers, (row, node), self.budget)?;
+                if visible {
+                    push(&mut point_instancers, (row, node), self.budget)?;
+                }
                 row = index.ends[row];
                 continue;
             }
             let arc = arc(prim, index.path(row), ctx)?;
             if arc.is_some()
-                || matches!(
-                    formulation,
-                    "Mesh" | "Camera" | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight"
-                )
+                || visible
+                    && matches!(
+                        formulation,
+                        "Mesh"
+                            | "Camera"
+                            | "DistantLight"
+                            | "SphereLight"
+                            | "RectLight"
+                            | "DiskLight"
+                    )
             {
-                push(&mut attachments, (row, node, formulation, arc), self.budget)?;
+                let host = ScopeHost {
+                    node,
+                    visible,
+                    authored_visibility: visibility,
+                };
+                push(&mut attachments, (row, host, formulation, arc), self.budget)?;
             }
             row += 1;
         }
@@ -369,16 +410,20 @@ impl Projection<'_> {
             skeletons: Skeletons::default(),
             material_ancestors: MaterialAncestors::default(),
         };
-        for (row, node, formulation, arc) in attachments {
+        for (row, host, formulation, arc) in attachments {
             ctx.check_cancelled()?;
             let prim = index.nth(row);
-            match formulation {
-                "Mesh" => self.mesh(index, row, node, &mut meshes, ctx)?,
-                "Camera" => visuals::camera(prim, node, &mut self.scene, self.budget, ctx)?,
-                "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" => {
-                    visuals::light(prim, node, &mut self.scene, self.budget, ctx)?
+            if host.visible {
+                match formulation {
+                    "Mesh" => self.mesh(index, row, host.node, &mut meshes, ctx)?,
+                    "Camera" => {
+                        visuals::camera(prim, host.node, &mut self.scene, self.budget, ctx)?
+                    }
+                    "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" => {
+                        visuals::light(prim, host.node, &mut self.scene, self.budget, ctx)?
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
             if let Some(arc) = arc {
                 if formulation == "Mesh"
@@ -395,7 +440,7 @@ impl Projection<'_> {
                         None,
                     )?;
                 } else {
-                    self.project_reference(&arc, index, row, node, scope.files, ctx)?;
+                    self.project_reference(&arc, index, row, host, scope.files, ctx)?;
                 }
             }
         }
@@ -557,6 +602,36 @@ fn has_items(value: &Value<'_>) -> bool {
     !matches!(value, Value::None) && value.sequence().is_none_or(|items| !items.is_empty())
 }
 
+fn authored_samples(value: &Value<'_>) -> bool {
+    has_items(value) && !matches!(value, Value::Dictionary(samples) if samples.is_empty())
+}
+
+fn authored_visibility(
+    prim: &Prim<'_>,
+    path: &str,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Option<bool>, ImportError> {
+    if prim
+        .value("visibility.timeSamples")
+        .is_some_and(authored_samples)
+    {
+        ctx.recover(
+            "usd.visibility_animation",
+            format!("animated visibility at {path} cannot be represented; using the default"),
+            None,
+        )?;
+    }
+    match prim.value("visibility") {
+        None => Ok(None),
+        Some(Value::None) => Ok(Some(true)),
+        Some(Value::Text(value)) if value == "inherited" => Ok(Some(true)),
+        Some(Value::Text(value)) if value == "invisible" => Ok(Some(false)),
+        _ => Err(invalid(format_args!(
+            "visibility at {path} must be inherited or invisible"
+        ))),
+    }
+}
+
 fn metadata_bool(fields: &[Field<'_>], name: &str) -> Option<bool> {
     match field(fields, name)? {
         Value::Bool(value) => Some(*value),
@@ -586,7 +661,7 @@ fn check_prim_fields(
         if prim.type_name != "Mesh"
             && let Some(name) = property.name.strip_suffix(".timeSamples")
             && !name.starts_with("xformOp:")
-            && !matches!(name, "extentsHint" | "extent")
+            && !matches!(name, "extentsHint" | "extent" | "visibility")
         {
             ctx.recover(
                 "usd.animation_property",
@@ -637,111 +712,4 @@ fn add_instance(
     )?;
     push(&mut scene[node].mesh_instances, instance, budget)?;
     Ok(instance)
-}
-
-pub(crate) struct Timeline {
-    start: Option<f64>,
-    end: Option<f64>,
-    rate: f64,
-    motions: Vec<(NodeId, xform::Motion)>,
-    raw_channels: Vec<AnimationChannel>,
-}
-
-fn time_code_rate(fields: &[Field<'_>]) -> Result<f64, ImportError> {
-    let read = |name| field(fields, name).map(xform::scalar).transpose();
-    let rate = read("timeCodesPerSecond")?
-        .or(read("framesPerSecond")?)
-        .unwrap_or(24.0);
-    if rate <= 0.0 {
-        return Err(invalid("invalid stage animation rate"));
-    }
-    Ok(rate)
-}
-
-impl Timeline {
-    fn new(layer: &Layer<'_>) -> Result<Self, ImportError> {
-        let value = |name| field(&layer.fields, name).map(xform::scalar).transpose();
-        let start = value("startTimeCode")?;
-        let end = value("endTimeCode")?;
-        let rate = time_code_rate(&layer.fields)?;
-        if start.zip(end).is_some_and(|(start, end)| start > end) {
-            return Err(invalid("invalid stage animation time range"));
-        }
-        Ok(Self {
-            start,
-            end,
-            rate,
-            motions: Vec::new(),
-            raw_channels: Vec::new(),
-        })
-    }
-
-    fn add_motion(
-        &mut self,
-        node: NodeId,
-        motion: xform::Motion,
-        budget: &DecodeBudget,
-    ) -> Result<(), ImportError> {
-        push(&mut self.motions, (node, motion), budget)
-    }
-
-    pub(crate) fn add_channel(
-        &mut self,
-        channel: AnimationChannel,
-        budget: &DecodeBudget,
-    ) -> Result<(), ImportError> {
-        push(&mut self.raw_channels, channel, budget)
-    }
-
-    fn finish(self, scene: &mut Scene, budget: &DecodeBudget) -> Result<(), ImportError> {
-        if self.motions.is_empty() && self.raw_channels.is_empty() {
-            return Ok(());
-        }
-        let times = self
-            .motions
-            .iter()
-            .map(|(_, motion)| motion.times.as_slice())
-            .chain(
-                self.raw_channels
-                    .iter()
-                    .map(|channel| channel.timestamps.as_slice()),
-            );
-        let mut first = self.start.unwrap_or(f64::INFINITY);
-        let mut last = self.end.unwrap_or(f64::NEG_INFINITY);
-        for timeline in times {
-            if let (Some(&start), Some(&end)) = (timeline.first(), timeline.last()) {
-                first = first.min(start);
-                last = last.max(end);
-            }
-        }
-        let mut channels = self.raw_channels;
-        for channel in &mut channels {
-            for time in &mut channel.timestamps {
-                *time = (*time - first) / self.rate;
-            }
-            if channel.timestamps.iter().any(|time| !time.is_finite())
-                || channel.timestamps.windows(2).any(|pair| pair[0] >= pair[1])
-            {
-                return Err(invalid(
-                    "time codes lose ordering when converted to seconds",
-                ));
-            }
-        }
-        for (node, motion) in self.motions {
-            push(
-                &mut channels,
-                motion.channel(node, first, self.rate)?,
-                budget,
-            )?;
-        }
-        let duration = (last - first) / self.rate;
-        if !duration.is_finite() {
-            return Err(invalid("time-code range exceeds finite clip duration"));
-        }
-        push(
-            &mut scene.animations,
-            AnimationClip::new(duration, channels),
-            budget,
-        )
-    }
 }

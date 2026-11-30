@@ -19,6 +19,16 @@ use crate::integer;
 use crate::schema::{Document, Extensions, extension, id, item};
 use texture_extensions::{ImageFormat, TextureSources};
 
+const POINTER_TEXTURE_STRENGTHS: [(&str, TextureRole); 3] = [
+    ("/normalTexture", TextureRole::Normal),
+    ("/occlusionTexture", TextureRole::Occlusion),
+    (
+        "/extensions/KHR_materials_clearcoat/clearcoatNormalTexture",
+        TextureRole::ClearcoatNormal,
+    ),
+];
+type TextureStrengthSlots = [bool; POINTER_TEXTURE_STRENGTHS.len()];
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawMaterial {
@@ -140,9 +150,27 @@ pub(crate) struct Appearance {
     pub(crate) material_ids: Vec<Option<MaterialId>>,
     pub(crate) texture_ids: Vec<Option<u32>>,
     image_checks: Vec<(usize, ImageFormat)>,
+    skipped_texture_strengths: Vec<TextureStrengthSlots>,
 }
 
 impl Appearance {
+    pub(crate) fn skips_texture_pointer(
+        &self,
+        material: MaterialId,
+        parent: &str,
+        authored_transform: bool,
+    ) -> bool {
+        self.skipped_texture_strengths
+            .get(material.index())
+            .is_some_and(|strengths| {
+                authored_transform
+                    || POINTER_TEXTURE_STRENGTHS
+                        .iter()
+                        .zip(strengths)
+                        .any(|((path, _), &present)| present && *path == parent)
+            })
+    }
+
     pub(crate) fn validate_images(
         &mut self,
         scene: &mut Scene,
@@ -161,7 +189,7 @@ impl Appearance {
 pub(crate) fn read_appearance(
     doc: &Document,
     scene: &mut Scene,
-    _budget: &DecodeBudget,
+    budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Appearance, ImportError> {
     let materials = selected(
@@ -192,7 +220,7 @@ pub(crate) fn read_appearance(
     let texture_table = TextureTable {
         doc,
         #[cfg(feature = "vrm")]
-        budget: _budget,
+        budget,
     };
     let mut material_ids = Vec::new();
     try_reserve(&mut material_ids, materials.len(), "glTF material IDs")?;
@@ -263,9 +291,22 @@ pub(crate) fn read_appearance(
         }
         scene.textures.push(texture);
     }
+    let mut skipped_texture_strengths = Vec::new();
     if !keep_images {
         textures.fill(false);
+        let project_pointers = !doc.animations.is_empty();
+        if project_pointers {
+            skipped_texture_strengths =
+                budget.array(scene.materials.len(), "glTF skipped texture pointer slots")?;
+        }
         for material in &mut scene.materials {
+            ctx.check_cancelled()?;
+            if project_pointers {
+                skipped_texture_strengths.push(
+                    POINTER_TEXTURE_STRENGTHS
+                        .map(|(_, role)| material.bindings_for(role).count() == 1),
+                );
+            }
             material.bindings.clear();
         }
     }
@@ -295,6 +336,7 @@ pub(crate) fn read_appearance(
         material_ids,
         texture_ids,
         image_checks,
+        skipped_texture_strengths,
     })
 }
 

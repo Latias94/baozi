@@ -386,6 +386,7 @@ fn material_texture_roles_and_shading_models_can_author_a_feature_without_factor
             Feature::PbrSpecularGlossiness,
         ),
         (ShadingModel::LegacyPhong, Feature::LegacyMaterial),
+        (ShadingModel::Unlit, Feature::Unlit),
         (ShadingModel::Toon, Feature::Toon),
     ];
     let model_materials = models.map(|(shading_model, expected)| {
@@ -466,6 +467,7 @@ fn presets_allow_only_their_documented_feature_sets() {
         Lights,
         Clearcoat,
         Transmission,
+        Unlit,
         ExternalImages,
         Metadata,
     ] {

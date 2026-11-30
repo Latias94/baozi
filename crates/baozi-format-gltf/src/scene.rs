@@ -133,6 +133,10 @@ pub(crate) fn read_scene(
     let variant_count = scene.material_variants.len();
     for (index, raw) in doc.nodes.iter().enumerate() {
         let Some(node_id) = nodes[index] else {
+            if ctx.mode() == ImportMode::Strict && raw.matrix.is_some() {
+                ctx.check_cancelled()?;
+                transform(raw, index, ctx)?;
+            }
             continue;
         };
         ctx.check_cancelled()?;
@@ -325,10 +329,18 @@ fn transform(
                 "node {index} has both matrix and TRS"
             )));
         }
-        if !matrix.is_finite() || !matrix.is_affine() {
-            return Err(ImportError::invalid_data(format!(
-                "node {index} matrix must be finite and affine"
-            )));
+        if !matrix.is_trs_decomposable() {
+            if !matrix.is_finite() || !matrix.is_affine() {
+                return Err(ImportError::invalid_data(format!(
+                    "node {index} matrix must be finite and affine"
+                )));
+            }
+            let message =
+                format!("node {index} matrix is not decomposable to TRS (contains shear)");
+            if ctx.mode() == ImportMode::Strict {
+                return Err(ImportError::invalid_data(message));
+            }
+            ctx.warn(Diagnostic::warning("gltf-node-matrix-non-trs", message));
         }
         return Ok(AuthoredTransform::Matrix(matrix));
     }

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use baozi_core::{LogicalMesh, Positions, Primitive, TopologyKind};
+use baozi_core::{LogicalMesh, Positions, Primitive, TexcoordValues, TopologyKind};
 
 use crate::{ExportContext, ExportError};
 
@@ -43,17 +43,7 @@ pub(super) fn write(
     let mut sources = Vec::new();
     for (part_index, primitive) in mesh.primitives.iter().enumerate() {
         ctx.check_cancelled()?;
-        if !matches!(
-            primitive.topology,
-            TopologyKind::Triangles | TopologyKind::Polygons
-        ) {
-            ctx.warn_loss(
-                "usd.topology",
-                format!(
-                    "the OpenUSD mesh profile omits {:?} topology",
-                    primitive.topology
-                ),
-            )?;
+        if !supports(primitive) {
             continue;
         }
 
@@ -86,6 +76,52 @@ pub(super) fn write(
         topology.write(output);
     }
     Ok(GeometryMap { sources })
+}
+
+pub(super) fn supports(primitive: &Primitive) -> bool {
+    matches!(
+        primitive.topology,
+        TopologyKind::Triangles | TopologyKind::Polygons
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UvWidth {
+    Two,
+    Three,
+    Mixed,
+    Unsupported,
+}
+
+pub(super) fn uv_widths<'a>(
+    primitives: impl IntoIterator<Item = &'a Primitive>,
+    ctx: &ExportContext<'_>,
+) -> Result<Vec<UvWidth>, ExportError> {
+    let mut widths = Vec::new();
+    for primitive in primitives {
+        ctx.check_cancelled()?;
+        if !supports(primitive) {
+            continue;
+        }
+        for (set, channel) in primitive.texcoords.iter().enumerate() {
+            checkpoint(set, ctx)?;
+            let width = match channel.values {
+                TexcoordValues::Vec2(_) => UvWidth::Two,
+                TexcoordValues::Vec3(_) => UvWidth::Three,
+                _ => UvWidth::Unsupported,
+            };
+            if let Some(previous) = widths.get_mut(set) {
+                if *previous == UvWidth::Unsupported || width == UvWidth::Unsupported {
+                    *previous = UvWidth::Unsupported;
+                } else if *previous != width {
+                    *previous = UvWidth::Mixed;
+                }
+            } else {
+                widths.push(width);
+            }
+        }
+    }
+    Ok(widths)
 }
 
 pub(super) fn uv_primvar_name(set: usize) -> String {

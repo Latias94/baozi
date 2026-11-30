@@ -6,6 +6,8 @@ use baozi_import::{
 use crate::{
     Files, copy_text,
     layer::{Layer, Value, field, push},
+    material::connected_image_filename,
+    stage::Index,
     xform::checkpoint,
 };
 
@@ -25,7 +27,7 @@ pub(crate) fn dependencies(
     layer: &Layer<'_>,
     files: &Files<'_>,
     budget: &DecodeBudget,
-    ctx: &ImportContext<'_>,
+    ctx: &mut ImportContext<'_>,
 ) -> Result<Vec<AssetDependency>, ImportError> {
     if files.in_package() {
         return Ok(Vec::new());
@@ -38,13 +40,13 @@ pub(crate) fn dependencies(
                 .iter()
                 .chain(prim.properties.iter().flat_map(|property| &property.fields))
         }));
-    let values = fields
-        .map(|field| &field.value)
-        .chain(layer.prims.iter().flat_map(|prim| {
-            prim.properties
-                .iter()
-                .filter_map(|property| property.value.as_ref())
-        }));
+    let values = fields.map(|field| &field.value).chain(
+        layer
+            .prims
+            .iter()
+            .flat_map(|prim| &prim.properties)
+            .filter_map(|property| property.value.as_ref()),
+    );
     let mut pending = Vec::new();
     let mut found = Vec::new();
     for (index, value) in values.enumerate() {
@@ -72,6 +74,44 @@ pub(crate) fn dependencies(
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+    let mut prim_index = None;
+    for (row, prim) in layer.prims.iter().enumerate() {
+        checkpoint(row, ctx)?;
+        if prim.type_name != "Shader"
+            || !matches!(
+                prim.value("info:id").and_then(Value::text),
+                Some(
+                    "ND_image_float"
+                        | "ND_image_color3"
+                        | "ND_image_color4"
+                        | "ND_image_vector2"
+                        | "ND_image_vector3"
+                        | "ND_image_vector4"
+                )
+            )
+            || prim
+                .value("info:implementationSource")
+                .and_then(Value::text)
+                .is_some_and(|source| source != "id")
+        {
+            continue;
+        }
+        if let Some(file) = prim.property("inputs:file")
+            && file.type_name == "string"
+            && let Some(Value::Text(reference)) = &file.value
+        {
+            push(&mut found, reference.as_ref(), budget)?;
+        }
+        if prim.property("inputs:file.connect").is_some() {
+            let index = match &mut prim_index {
+                Some(index) => index,
+                slot @ None => slot.insert(Index::new(layer, budget, ctx)?),
+            };
+            if let Some(reference) = connected_image_filename(row, index, files, ctx)? {
+                push(&mut found, reference, budget)?;
             }
         }
     }

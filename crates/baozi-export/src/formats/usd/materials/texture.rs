@@ -1,6 +1,6 @@
 use baozi_core::{
-    ColorInterpretation, Primitive, Sampler, Scene, TexcoordValues, TextureAddressMode,
-    TextureBinding, TextureBlendOp, TextureChannel, TextureId, TextureRole, TextureTransform,
+    ColorInterpretation, Sampler, Scene, TextureAddressMode, TextureBinding, TextureBlendOp,
+    TextureChannel, TextureId, TextureRole, TextureTransform,
 };
 
 use crate::{ExportContext, ExportError};
@@ -12,7 +12,7 @@ mod network;
 
 pub(super) struct Sources<'scene, 'uses> {
     pub(super) scene: &'scene Scene,
-    pub(super) primitives: &'uses [&'scene Primitive],
+    pub(super) uv_sets: Option<&'uses [bool]>,
     pub(super) material: usize,
 }
 
@@ -254,11 +254,14 @@ impl Textures {
                     continue;
                 }
             };
-            if !has_coordinates(sources.primitives, binding.uv_set, ctx)? {
+            if sources
+                .uv_sets
+                .is_some_and(|sets| sets.get(binding.uv_set as usize) != Some(&true))
+            {
                 ctx.warn_loss(
                     "usd.texture_coordinates",
                     format!(
-                        "{location} needs a two-component UV set {} on every bound primitive",
+                        "{location} needs a two-component projected UV set {} on every bound primitive",
                         binding.uv_set
                     ),
                 )?;
@@ -343,23 +346,6 @@ impl Textures {
         *claimed = true;
         Ok(true)
     }
-}
-
-fn has_coordinates(
-    primitives: &[&Primitive],
-    set: u32,
-    ctx: &ExportContext<'_>,
-) -> Result<bool, ExportError> {
-    for primitive in primitives {
-        ctx.check_cancelled()?;
-        if !primitive
-            .texcoord(set)
-            .is_some_and(|channel| matches!(channel.values, TexcoordValues::Vec2(_)))
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 fn factor(

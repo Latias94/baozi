@@ -13,6 +13,7 @@ pub(super) struct Network<'a, 'layer, 'data, 'options> {
     pub(super) index: &'a Index<'layer, 'data>,
     pub(super) files: &'a Files<'a>,
     pub(super) ctx: &'a mut ImportContext<'options>,
+    pub(super) report_losses: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,20 +180,6 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
     ) -> Result<(Option<&'layer Value<'data>>, Option<&'layer str>), ImportError> {
         self.authored_literal(node, name)
             .map(|(literal, target)| (literal.map(|literal| literal.value), target))
-    }
-
-    pub(super) fn property(
-        &self,
-        node: usize,
-        name: &str,
-    ) -> Result<Option<&'layer Property<'data>>, ImportError> {
-        for (index, property) in self.prim(node).properties.iter().enumerate() {
-            xform::checkpoint(index, self.ctx)?;
-            if property.name == name {
-                return Ok(Some(property));
-            }
-        }
-        Ok(None)
     }
 
     pub(super) fn authored_literal(
@@ -370,6 +357,9 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
         name: &str,
         reason: impl Display,
     ) -> Result<(), ImportError> {
+        if !self.report_losses {
+            return Ok(());
+        }
         self.ctx.recover(
             code,
             format!("OpenUSD {}.{name}: {reason}", self.index.path(node)),

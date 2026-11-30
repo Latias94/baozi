@@ -12,6 +12,13 @@ a MaterialX Standard Surface network. Their paired Crate layers use OpenUSD 25.1
 `point_instancer.usda` targets a mesh beneath a pure `over`. Its Crate counterpart uses
 OpenUSD 25.11 `Sdf.Layer.CreateAnonymous`, `ImportFromString`, and `Export` with the same
 version override, preserving the case where the Crate omits the default `over` specifier.
+`point_instancer_masks.usda` covers empty IDs and authored signed 64-bit `inactiveIds` opinions.
+`inherited_visibility.usda` covers suppression across a transform reset and preservation of
+hidden hierarchy. Pixar OpenUSD 25.11 `ComputeVisibility()` reports the hidden scope and
+all its descendants as `invisible` and the sibling mesh as `inherited`.
+`visual_defaults.usda` compares the supported camera and light schemas with omitted and
+explicit defaults. OpenUSD 25.11 returns equal attribute values for every prim pair,
+including `DistantLight` intensity `50000` and angle `0.53` degrees.
 
 ```sh
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat moving_mesh.usda -o moving_mesh.usdc
@@ -19,6 +26,9 @@ USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat animated_skin.usda -o animated_
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat inherited_material.usda -o inherited_material.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat custom_properties.usda -o custom_properties.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat materialx_standard.usda -o materialx_standard.usdc
+USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat point_instancer_masks.usda -o point_instancer_masks.usdc
+USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat inherited_visibility.usda -o inherited_visibility.usdc
+USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat visual_defaults.usda -o visual_defaults.usdc
 usdzip moving_mesh.usdz moving_mesh.usdc
 usdzip animated_skin.usdz animated_skin.usdc
 usdzip point_instancer.usdz point_instancer.usdc

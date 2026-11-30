@@ -31,7 +31,7 @@ pub(super) fn decode(
     let indices = required("protoIndices")?;
     let positions = required("positions")?;
     let scales = array(prim, "scales")?.filter(|array| !array.is_empty());
-    let ids = array(prim, "ids")?;
+    let ids = array(prim, "ids")?.filter(|array| !array.is_empty());
     let float_orientations = array(prim, "orientationsf")?.filter(|array| !array.is_empty());
     let (orientations, orientation_name) = if let Some(values) = float_orientations {
         (Some(values), "orientationsf")

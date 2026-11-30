@@ -6,13 +6,13 @@ use std::{
 
 use baozi_core::Scene;
 
+#[cfg(test)]
+use crate::ExportErrorKind;
 use crate::options::check_cancelled;
 use crate::util::is_output_filename;
-use crate::{
-    CancellationToken, ExportError, ExportErrorKind, ExportOptions, ExportReport, SidecarPolicy,
-};
+use crate::{CancellationToken, ExportError, ExportOptions, ExportReport, SidecarPolicy};
 
-use super::{Exporter, asset_error};
+use super::{Exporter, StagedWriteError, asset_error};
 
 impl Exporter {
     /// Writes the primary asset and any sibling resources to a native directory.
@@ -115,16 +115,29 @@ impl StagedPrimary<'_> {
         tempfile::NamedTempFile::new_in(directory).map(BufWriter::new)
     }
 
+    fn writer(&mut self) -> io::Result<&mut BufWriter<tempfile::NamedTempFile>> {
+        self.file
+            .get_or_insert_with(|| Self::open(self.path, self.directory))
+            .as_mut()
+            .map_err(|error| StagedWriteError::mark(error.kind().into()))
+    }
+
     fn finish(
         self,
         name: &str,
         encoded: Result<(), ExportError>,
     ) -> Result<tempfile::NamedTempFile, ExportError> {
         let writer = match (encoded, self.file) {
-            (Err(error), Some(Err(source))) if matches!(error.kind(), ExportErrorKind::Io(_)) => {
-                return Err(asset_error(name, source));
+            (Err(error), file) => {
+                return Err(
+                    error.map_io(|source| match source.downcast::<StagedWriteError>() {
+                        Ok(source) => {
+                            asset_error(name, file.and_then(Result::err).unwrap_or(source.0))
+                        }
+                        Err(source) => source.into(),
+                    }),
+                );
             }
-            (Err(error), _) => return Err(error),
             (Ok(()), Some(file)) => file,
             (Ok(()), None) => Self::open(self.path, self.directory),
         }
@@ -140,20 +153,23 @@ impl Write for StagedPrimary<'_> {
         if bytes.is_empty() {
             return Ok(0);
         }
-        let file = match &mut self.file {
-            Some(file @ Ok(_)) => file,
-            slot => slot.insert(Self::open(self.path, self.directory)),
-        };
-        match file {
-            Ok(writer) => writer.write(bytes),
-            Err(error) => Err(error.kind().into()),
+        self.writer()?.write(bytes).map_err(StagedWriteError::mark)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
         }
+        self.writer()?
+            .write_all(bytes)
+            .map_err(StagedWriteError::mark)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match &mut self.file {
-            Some(Ok(writer)) => writer.flush(),
-            _ => Ok(()),
+            Some(Ok(writer)) => writer.flush().map_err(StagedWriteError::mark),
+            Some(Err(error)) => Err(StagedWriteError::mark(error.kind().into())),
+            None => Ok(()),
         }
     }
 }
@@ -444,3 +460,50 @@ fn backup_sidecar(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod staged_primary_tests {
+    use super::*;
+
+    #[test]
+    fn midstream_write_and_flush_preserve_the_primary_name_and_source() {
+        assert_primary_asset_error(|primary| primary.write_all(b"larger than the buffer"));
+        assert_primary_asset_error(|primary| {
+            primary.write_all(b"buffer").unwrap();
+            primary.flush()
+        });
+    }
+
+    #[test]
+    fn finish_preserves_the_primary_name_and_source_on_buffered_write_failure() {
+        assert_primary_asset_error(|primary| {
+            primary.write_all(b"buffer").unwrap();
+            Ok(())
+        });
+    }
+
+    fn assert_primary_asset_error(encode: impl FnOnce(&mut StagedPrimary<'_>) -> io::Result<()>) {
+        let folder = tempfile::tempdir().unwrap();
+        let name = "model.bundle";
+        let path = folder.path().join(name);
+        let staged = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
+        let read_only = fs::File::open(staged.path()).unwrap();
+        let mut file = tempfile::NamedTempFile::from_parts(read_only, staged.into_temp_path());
+        let expected = file.write(b"cannot write").unwrap_err();
+        let mut primary = StagedPrimary {
+            path: &path,
+            directory: folder.path(),
+            file: Some(Ok(BufWriter::with_capacity(8, file))),
+        };
+        let encoded = encode(&mut primary).map_err(ExportError::from);
+        let error = primary.finish(name, encoded).unwrap_err();
+        assert!(
+            matches!(error.kind(), ExportErrorKind::Asset { name: asset, source }
+                if asset == name && source.kind() == expected.kind()
+                    && source.raw_os_error() == expected.raw_os_error()
+                    && source.to_string() == expected.to_string()),
+            "{error:?}"
+        );
+        assert_eq!(folder.path().read_dir().unwrap().count(), 0);
+    }
+}

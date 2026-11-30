@@ -38,6 +38,11 @@ def Xform "Root"
         custom token studio:surface = "paint"
         float3 primvars:studio:direction = (0, 0, 1)
         bool[] primvars:studio:printed = [true, false, true] (interpolation = "vertex")
+        bool[] primvars:studio:flags = [true, false, true] (interpolation = "constant")
+        float[] primvars:studio:sides = [1, 2, 3] (interpolation = "faceVarying")
+        float[] primvars:studio:uniform = [1] (interpolation = "uniform")
+        float[] primvars:studio:varying = [1, 2, 3] (interpolation = "varying")
+        custom float[] primvars:studio:custom = [1, 2, 3] (interpolation = "vertex")
         rel material:binding = </Root/Paint>
     }
 }

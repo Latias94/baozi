@@ -21,19 +21,19 @@ pub(crate) fn sample(
         let base = pointer.base_value(scene).ok_or(EvalError::InvalidData(
             "animation pointer property is undefined",
         ))?;
-        let value = sample_channel(channel, time, base)?;
-        if !pointer.accepts_value(value.as_slice()) {
-            return Err(EvalError::InvalidData(
-                "animation pointer value is outside its property range",
-            ));
-        }
+        let value = sample_channel(channel, time, pointer, base)?;
         output.try_reserve(1)?;
         output.push((pointer, value));
     }
     Ok(output)
 }
 
-fn sample_channel(channel: &AnimationChannel, time: f64, base: Value) -> Result<Value, EvalError> {
+fn sample_channel(
+    channel: &AnimationChannel,
+    time: f64,
+    pointer: GltfAnimationPointer,
+    base: Value,
+) -> Result<Value, EvalError> {
     let stride = match channel.interpolation {
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier => 3,
         AnimationInterpolation::Step | AnimationInterpolation::Linear => 1,
@@ -47,21 +47,24 @@ fn sample_channel(channel: &AnimationChannel, time: f64, base: Value) -> Result<
     let sample = Sample::at(channel, time, stride)?;
     match (&channel.values, base) {
         (AnimationValues::Scalar(rows), Value::Scalar(base)) => {
-            check_sample_count(rows.len(), count)?;
-            let value = match sample {
-                Some(sample) => narrow(sample.component(|index| rows[index]))?,
-                None => base,
-            };
+            let [value] = components(
+                rows.as_chunks::<1>().0,
+                count,
+                sample,
+                stride,
+                pointer,
+                [base],
+            )?;
             Ok(Value::Scalar(value))
         }
         (AnimationValues::Vec2(rows), Value::Vec2(base)) => {
-            components(rows, count, sample, base).map(Value::Vec2)
+            components(rows, count, sample, stride, pointer, base).map(Value::Vec2)
         }
         (AnimationValues::Vec3(rows), Value::Vec3(base)) => {
-            components(rows, count, sample, base).map(Value::Vec3)
+            components(rows, count, sample, stride, pointer, base).map(Value::Vec3)
         }
         (AnimationValues::Vec4(rows), Value::Vec4(base)) => {
-            components(rows, count, sample, base).map(Value::Vec4)
+            components(rows, count, sample, stride, pointer, base).map(Value::Vec4)
         }
         _ => Err(EvalError::InvalidData(
             "animation pointer target and values disagree",
@@ -73,15 +76,38 @@ fn components<const N: usize>(
     rows: &[[f32; N]],
     count: usize,
     sample: Option<Sample>,
+    stride: usize,
+    pointer: GltfAnimationPointer,
     base: [f32; N],
 ) -> Result<[f32; N], EvalError> {
     check_sample_count(rows.len(), count)?;
     let Some(sample) = sample else {
+        check_value(pointer, &base)?;
         return Ok(base);
     };
+    let source_keys = match sample {
+        Sample::Key(index) | Sample::Tangent { value: index, .. } => [Some(index), None],
+        Sample::Line { from, to, .. } => [Some(from), (stride == 1).then_some(to)],
+        Sample::Cubic { first_sample, .. } => [Some(first_sample), Some(first_sample + stride)],
+    };
+    for index in source_keys.into_iter().flatten() {
+        check_value(pointer, &rows[index])?;
+    }
     let mut value = [0.0; N];
     for (part, sampled) in value.iter_mut().zip(sample.components(rows)) {
         *part = narrow(sampled)?;
     }
     Ok(value)
+}
+
+fn check_value(pointer: GltfAnimationPointer, value: &[f32]) -> Result<(), EvalError> {
+    if value.iter().any(|component| !component.is_finite()) {
+        return Err(EvalError::NonFinite("animation sample"));
+    }
+    if !pointer.accepts_value(value) {
+        return Err(EvalError::InvalidData(
+            "animation pointer value is outside its property range",
+        ));
+    }
+    Ok(())
 }

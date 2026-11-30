@@ -72,6 +72,48 @@ fn cube_quality_matches_across_welded_polygon_and_unindexed_triangle_inputs() {
 }
 
 #[test]
+fn padded_polygons_keep_their_non_degenerate_boundary_cycles() {
+    let mut part = Primitive::new(TopologyKind::Polygons, CUBE.to_vec().into());
+    part.indices = Some(vec![0, 1, 2, 2, 0]);
+    part.polygon_face_sizes = Some(vec![5]);
+    let report = analyze_mesh_quality(&LogicalMesh::new(vec![part])).unwrap();
+    assert_eq!(report.triangle_count, 1);
+    assert_eq!(report.surface_area, 0.5);
+    assert_eq!(report.boundary_edges, 3);
+    assert_eq!(report.degenerate_triangles, 0);
+
+    let mut padded = cube(true, false, 0.0);
+    let original = analyze_mesh_quality(&padded).unwrap();
+    let first = &mut padded.primitives[0];
+    first.indices.as_mut().unwrap().insert(2, SIDES[0][1]);
+    first.polygon_face_sizes.as_mut().unwrap()[0] = 5;
+    assert_eq!(analyze_mesh_quality(&padded).unwrap(), original);
+    assert!(original.is_watertight);
+}
+
+#[test]
+fn repeated_nonadjacent_vertices_preserve_distinct_cycles_and_their_shared_vertex_defect() {
+    let mut part = Primitive::new(
+        TopologyKind::Polygons,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ]
+        .into(),
+    );
+    part.indices = Some(vec![0, 1, 2, 0, 4, 3]);
+    part.polygon_face_sizes = Some(vec![6]);
+    let report = analyze_mesh_quality(&LogicalMesh::new(vec![part])).unwrap();
+    assert_eq!(report.triangle_count, 2);
+    assert_eq!(report.surface_area, 1.0);
+    assert_eq!(report.boundary_edges, 6);
+    assert_eq!(report.non_manifold_vertices, 1);
+}
+
+#[test]
 fn distant_shells_keep_their_local_precision_independent_of_order() {
     let near = cube(true, false, 0.0).primitives.pop().unwrap();
     let mut distant = near.clone();

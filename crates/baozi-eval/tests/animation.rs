@@ -1,7 +1,8 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationTarget, AnimationValues, AuthoredTransform, EulerOrder, LogicalMesh, Mat4,
-    MorphTargetInfo, Node, NodeId, Quat, Scene, Vec3,
+    AnimationPointerValue, AnimationTarget, AnimationValues, AuthoredTransform, EulerOrder,
+    LogicalMesh, Mat4, Material, MorphTargetInfo, Node, NodeId, PbrMetallicRoughness, Quat, Scene,
+    Vec3,
 };
 use baozi_eval::{EvalError, SceneEvaluator, ScenePose};
 
@@ -415,6 +416,41 @@ fn malformed_channel_slices_and_indices_return_errors() {
             Err(EvalError::InvalidData(_))
         ));
     }
+}
+
+#[test]
+fn pointer_interpolation_preserves_finite_overshoot_and_linear_extrapolation() {
+    let mut scene = Scene::new();
+    scene.add_material(Material::pbr_metallic_roughness(
+        PbrMetallicRoughness::default(),
+    ));
+    let mut channel = AnimationChannel::new(
+        AnimationTarget::Pointer("/materials/0/pbrMetallicRoughness/roughnessFactor".into()),
+        AnimationInterpolation::CubicSpline,
+        vec![0.0, 1.0],
+        AnimationValues::Scalar(vec![0.0, 0.5, 4.0, -4.0, 0.5, 4.0]),
+    );
+    channel.extrapolation = AnimationExtrapolation::Linear;
+    let clip = scene.add_animation(AnimationClip::new(1.0, vec![channel]));
+    let evaluator = SceneEvaluator::new();
+    for (time, expected) in [(0.0, 0.5), (0.5, 1.5), (1.0, 0.5), (1.5, -1.5)] {
+        let samples = evaluator.evaluate_pointers_at(&scene, clip, time).unwrap();
+        assert_eq!(samples[0].1, AnimationPointerValue::Scalar(expected));
+    }
+    assert!(matches!(
+        evaluator.evaluate_pointers_at(&scene, clip, f64::MAX),
+        Err(EvalError::NonFinite("animation sample")),
+    ));
+    let AnimationValues::Scalar(rows) = &mut scene.animations[0].channels[0].values else {
+        unreachable!();
+    };
+    rows[1] = 1.25;
+    assert!(matches!(
+        evaluator.evaluate_pointers_at(&scene, clip, 0.0),
+        Err(EvalError::InvalidData(
+            "animation pointer value is outside its property range"
+        )),
+    ));
 }
 
 #[test]

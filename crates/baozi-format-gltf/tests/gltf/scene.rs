@@ -10,6 +10,53 @@ use serde_json::{Value, json};
 use super::{importer, point_document, read};
 
 #[test]
+fn strict_rejects_sheared_node_matrices_and_lenient_preserves_them() {
+    let matrix = [
+        1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 7.0, 8.0, 9.0, 1.0,
+    ];
+    let doc = json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"matrix":matrix}]
+    });
+    let error = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    assert!(error.to_string().contains("not decomposable to TRS"));
+
+    let report = read(&importer().with_mode(ImportMode::Lenient), &doc).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "gltf-node-matrix-non-trs");
+    assert_eq!(
+        report.scene.nodes[0].transform,
+        AuthoredTransform::Matrix(Mat4::from(matrix))
+    );
+    report.scene.validate().unwrap();
+
+    let mut doc = doc;
+    doc["nodes"] = json!([{}, {"matrix": matrix}]);
+    let error = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("node 1 matrix is not decomposable to TRS")
+    );
+}
+
+#[test]
+fn strict_keeps_zero_scale_affine_node_matrices() {
+    let matrix = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 7.0, 8.0, 9.0, 1.0,
+    ];
+    let doc = json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"matrix":matrix}]
+    });
+    let report = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(
+        report.scene.nodes[0].transform,
+        AuthoredTransform::Matrix(Mat4::from(matrix))
+    );
+}
+
+#[test]
 fn skin_references_stay_inside_the_declared_scene() {
     let mut doc = point_document();
     doc["scene"] = json!(1);

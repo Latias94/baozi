@@ -3,9 +3,11 @@ use std::fmt::Display;
 use std::io::{self, Write};
 
 use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
-use baozi::scene::{AnimationClip, AnimationValues, Material, ScenePlacement};
-use baozi::{Aabb, CancellationToken, Scene};
+use baozi::scene::{AnimationClip, AnimationValues, Material, Positions, ScenePlacement};
+use baozi::{Aabb, CancellationToken, Mat4, Scene};
 use serde_json::{Value, json};
+
+mod connectivity;
 
 const MAX_DIFFERENCES: usize = 64;
 const MAX_VALUE_CHARS: usize = 120;
@@ -42,7 +44,7 @@ pub(crate) fn write_diff(
         diff.compare_pose(left, right, seconds)?;
     }
     diff.check_cancelled()?;
-    Ok(diff.write(json, out)?)
+    Ok(diff.write(json, pose_at.is_some(), out)?)
 }
 
 struct Diff<'a> {
@@ -120,6 +122,12 @@ impl Diff<'_> {
                     left.face_count(),
                     right.face_count(),
                 );
+                self.compare_face_corners(
+                    &path,
+                    (left, false, |corner| left.vertex_index(corner)),
+                    (right, false, |corner| right.vertex_index(corner)),
+                    |left, right, _| left == right,
+                )?;
                 compare_fields!(self, path, left, right, material);
             }
         }
@@ -361,17 +369,32 @@ impl Diff<'_> {
         self.bounds("pose.bounds", left_bounds, right_bounds);
 
         if left.mesh_instances.is_empty() && right.mesh_instances.is_empty() {
+            let left_reverse = connectivity::reversed(left.space, false);
+            let right_reverse = connectivity::reversed(right.space, false);
             for (mesh, (left, right)) in left.meshes.iter().zip(&right.meshes).enumerate() {
                 self.check_cancelled()?;
                 for (primitive, (left, right)) in
                     left.primitives.iter().zip(&right.primitives).enumerate()
                 {
+                    let path = format!("pose.meshes[{mesh}].primitives[{primitive}]");
                     self.samples(
-                        &format!("pose.meshes[{mesh}].primitives[{primitive}].positions"),
+                        &format!("{path}.positions"),
                         (0..left.positions.len()).map(|index| left.positions.get_f64(index)),
                         (0..right.positions.len()).map(|index| right.positions.get_f64(index)),
                         components_close,
                     )?;
+                    if connectivity::surface(left.topology) {
+                        self.compare_face_corners(
+                            &path,
+                            (left, left_reverse, |corner| {
+                                left.positions.get_f64(left.vertex_index(corner))
+                            }),
+                            (right, right_reverse, |corner| {
+                                right.positions.get_f64(right.vertex_index(corner))
+                            }),
+                            components_close,
+                        )?;
+                    }
                 }
             }
         }
@@ -406,7 +429,15 @@ impl Diff<'_> {
                 );
                 for primitive in 0..left_count.min(right_count) {
                     self.check_cancelled()?;
-                    let path = format!("{path}.primitives[{primitive}].positions");
+                    let path = format!("{path}.primitives[{primitive}]");
+                    let left_part = &left[left_placement.mesh].primitives[primitive];
+                    let right_part = &right[right_placement.mesh].primitives[primitive];
+                    compare_fields!(self, path, left_part, right_part, topology);
+                    self.count(
+                        format_args!("{path}.face_count"),
+                        left_part.face_count(),
+                        right_part.face_count(),
+                    );
                     let left_positions = world_positions(
                         &left_eval,
                         left,
@@ -416,7 +447,7 @@ impl Diff<'_> {
                         primitive,
                         &mut left_scratch,
                     )
-                    .map_err(|error| format!("evaluate left {path}: {error}"))?;
+                    .map_err(|error| format!("evaluate left {path}.positions: {error}"))?;
                     self.check_cancelled()?;
                     let right_positions = world_positions(
                         &right_eval,
@@ -427,18 +458,45 @@ impl Diff<'_> {
                         primitive,
                         &mut right_scratch,
                     )
-                    .map_err(|error| format!("evaluate right {path}: {error}"))?;
-                    self.samples(&path, left_positions, right_positions, components_close)?;
+                    .map_err(|error| format!("evaluate right {path}.positions: {error}"))?;
+                    self.samples(
+                        &format!("{path}.positions"),
+                        left_positions.iter(),
+                        right_positions.iter(),
+                        components_close,
+                    )?;
+                    if connectivity::surface(left_part.topology) {
+                        self.compare_face_corners(
+                            &path,
+                            (
+                                left_part,
+                                connectivity::reversed(left.space, left_positions.reflected()),
+                                |corner| left_positions.get(left_part.vertex_index(corner)),
+                            ),
+                            (
+                                right_part,
+                                connectivity::reversed(right.space, right_positions.reflected()),
+                                |corner| right_positions.get(right_part.vertex_index(corner)),
+                            ),
+                            components_close,
+                        )?;
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    fn write(self, json: bool, out: &mut impl Write) -> io::Result<bool> {
+    fn write(self, json: bool, posed: bool, out: &mut impl Write) -> io::Result<bool> {
         let equal = self.differences.is_empty();
         if json {
-            let mut report = json!({"equal": equal, "differences": self.differences});
+            let scope = if posed {
+                &["summary", "connectivity", "pose_at"][..]
+            } else {
+                &["summary", "connectivity"][..]
+            };
+            let mut report =
+                json!({"equal": equal, "scope": scope, "differences": self.differences});
             if self.omitted != 0 {
                 report["omitted_differences"] = self.omitted.into();
             }
@@ -541,12 +599,15 @@ fn world_positions<'a>(
     placement_index: usize,
     primitive_index: usize,
     scratch: &'a mut EvaluatedPrimitive,
-) -> Result<impl ExactSizeIterator<Item = [f64; 3]> + 'a, EvalError> {
+) -> Result<WorldPositions<'a>, EvalError> {
     let primitive = &scene[placement.mesh].primitives[primitive_index];
     let positions = &primitive.positions;
     let mut deformed = None;
+    let skinned = primitive.influences.is_some()
+        && placement
+            .instance
+            .is_some_and(|instance| scene[instance].skin.is_some());
     if let Some(instance) = placement.instance {
-        let skinned = scene[instance].skin.is_some() && primitive.influences.is_some();
         let morphed = primitive
             .morph_deltas
             .iter()
@@ -563,15 +624,41 @@ fn world_positions<'a>(
             deformed = Some(scratch.positions.as_slice());
         }
     }
-    // The rigid path preserves f64 positions and also handles corner-domain normal streams.
-    Ok((0..positions.len()).map(move |index| {
-        deformed.map_or_else(
+    Ok(WorldPositions {
+        positions,
+        deformed,
+        transform: placement.transform,
+        skinned,
+    })
+}
+
+struct WorldPositions<'a> {
+    positions: &'a Positions,
+    deformed: Option<&'a [[f32; 3]]>,
+    transform: Mat4,
+    skinned: bool,
+}
+
+impl WorldPositions<'_> {
+    fn reflected(&self) -> bool {
+        !self.skinned
+            && self
+                .transform
+                .normal_transform()
+                .is_some_and(|normal| normal.is_reflected())
+    }
+
+    fn get(&self, index: usize) -> [f64; 3] {
+        self.deformed.map_or_else(
             || {
-                placement
-                    .transform
-                    .transform_point3_f64(positions.get_f64(index))
+                self.transform
+                    .transform_point3_f64(self.positions.get_f64(index))
             },
             |values| values[index].map(f64::from),
         )
-    }))
+    }
+
+    fn iter(&self) -> impl ExactSizeIterator<Item = [f64; 3]> + '_ {
+        (0..self.positions.len()).map(|index| self.get(index))
+    }
 }

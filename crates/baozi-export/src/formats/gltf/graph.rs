@@ -597,21 +597,16 @@ fn transform(
             }
         }
         AuthoredTransform::Matrix(matrix) => {
-            let [x, y, z, translation] = matrix.columns;
-            let columns = [x, y, z].map(|[x, y, z, _]| DVec3::new(x.into(), y.into(), z.into()));
-            let lengths = columns.map(DVec3::length);
-            let direction = columns.map(DVec3::normalize_or_zero);
-            let shear = [(0, 1), (0, 2), (1, 2)].into_iter().any(|(left, right)| {
-                let cosine = direction[left].dot(direction[right]).abs();
-                cosine > 1e-6 || cosine * lengths[left].max(lengths[right]) > 2.5e-5
-            });
+            let shear = !matrix.is_trs_decomposable();
             if shear {
                 builder.ctx.warn_loss(
                     "gltf.node_shear",
                     "glTF node transforms cannot represent shear; removed shear",
                 )?;
             }
-            if shear || lengths.contains(&0.0) {
+            let [x, y, z, translation] = matrix.columns;
+            let columns = [x, y, z].map(|[x, y, z, _]| DVec3::new(x.into(), y.into(), z.into()));
+            if shear || columns.contains(&DVec3::ZERO) {
                 let [x, y, z, _] = translation;
                 return transform(builder, node, decompose(columns, [x, y, z].into())?);
             }

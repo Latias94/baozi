@@ -8,7 +8,7 @@ use super::super::{
     network::{Coordinates, to_srt},
     texture::{ImageSource, Output, SourceColor},
 };
-use super::graph::{Datum, Graph, Kind, Number, Source, color_space};
+use super::graph::{Datum, Graph, Kind, Number, Source};
 
 impl<'layer> Graph<'_, '_, 'layer, '_, '_> {
     pub(super) fn image(&mut self, node: usize, kind: Kind) -> Result<Number<'layer>, ImportError> {
@@ -45,14 +45,7 @@ impl<'layer> Graph<'_, '_, 'layer, '_, '_> {
             return Ok(constant);
         }
 
-        let space = self
-            .network
-            .property(node, "inputs:file")?
-            .map(|property| color_space(property, node, "inputs:file", self.network))
-            .transpose()?
-            .flatten()
-            .or(inherited_space);
-        let color = match (kind, space) {
+        let color = match (kind, inherited_space) {
             (Kind::Color3, None | Some("auto")) => SourceColor::Auto,
             (Kind::Color3, Some("sRGB" | "srgb_texture")) => SourceColor::Srgb,
             (_, None | Some("auto" | "raw" | "linear" | "lin_rec709")) => SourceColor::Raw,
@@ -292,6 +285,16 @@ impl<'layer> Graph<'_, '_, 'layer, '_, '_> {
         node: usize,
         vector_scale: bool,
     ) -> Result<Number<'layer>, ImportError> {
+        let space = self.text(node, "inputs:space", "tangent")?;
+        if space != "tangent" {
+            self.network.loss(
+                node,
+                "usd.materialx_normal",
+                "inputs:space",
+                format_args!("normal map space {space:?} cannot be represented in tangent space"),
+            )?;
+            return Ok(Number::geometric_normal());
+        }
         let kind = if vector_scale {
             Kind::Vector2
         } else {

@@ -1,6 +1,6 @@
 use baozi_core::{
-    AlphaMode, BlendMode, Material, ShadingModel, SpecularFactors, TextureBinding, TextureChannel,
-    TextureRole,
+    AlphaMode, BlendMode, LegacyMaterial, Material, PbrMetallicRoughness, PbrSpecularGlossiness,
+    ShadingModel, SpecularFactors, TextureBinding, TextureChannel, TextureRole, ToonFactors,
 };
 
 use crate::{ExportContext, ExportError};
@@ -314,6 +314,33 @@ fn warn_omitted(
         )?;
     }
     for (active, name) in [
+        (
+            material.shading_model != ShadingModel::PbrMetallicRoughness
+                && material
+                    .pbr_metallic_roughness
+                    .is_some_and(|factors| factors != PbrMetallicRoughness::default()),
+            "non-primary metallic-roughness",
+        ),
+        (
+            material.shading_model != ShadingModel::PbrSpecularGlossiness
+                && material
+                    .pbr_specular_glossiness
+                    .is_some_and(|factors| factors != PbrSpecularGlossiness::default()),
+            "non-primary specular-glossiness",
+        ),
+        (
+            material.shading_model != ShadingModel::LegacyPhong
+                && material
+                    .legacy
+                    .is_some_and(|factors| factors != LegacyMaterial::default()),
+            "non-primary Phong",
+        ),
+        (
+            material
+                .toon
+                .is_some_and(|factors| factors != ToonFactors::default()),
+            "toon",
+        ),
         (
             material
                 .specular

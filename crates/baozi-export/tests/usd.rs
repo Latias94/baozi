@@ -1,9 +1,10 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
     AnimationValues, AttributeDomain, AuthoredTransform, Camera, CameraProjection, ColorChannel,
-    ColorInterpretation, Image, ImageData, InfluenceRows, LogicalMesh, Material, MeshInstanceId,
-    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, PbrMetallicRoughness, Primitive, Quat,
-    Scene, SceneSpace, Skin, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole,
+    ColorInterpretation, Image, ImageData, InfluenceRows, LegacyMaterial, Light, LogicalMesh, Mat4,
+    Material, MeshInstanceId, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node,
+    PbrMetallicRoughness, PbrSpecularGlossiness, Primitive, Quat, Scene, SceneSpace, ShadingModel,
+    Skin, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, ToonFactors,
     TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
@@ -394,6 +395,351 @@ fn strict_rejects_unrepresentable_topology_before_writing_and_lenient_reports_it
                 .any(|warning| warning.code == "usd.topology")
         );
         assert!(readback(assets).meshes.is_empty());
+    }
+}
+
+#[test]
+fn strip_and_fan_loss_is_independent_of_source_winding() {
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+    for space in [SceneSpace::DIRECTX, SceneSpace::GLTF] {
+        for topology in [TopologyKind::TriangleStrip, TopologyKind::TriangleFan] {
+            let mut scene = triangle_scene();
+            scene.space = space;
+            scene.meshes[0].primitives.push(Primitive::new(
+                topology,
+                vec![
+                    [4.0_f32, 0.0, 0.0],
+                    [5.0, 0.0, 0.0],
+                    [4.0, 1.0, 0.0],
+                    [5.0, 1.0, 0.0],
+                ]
+                .into(),
+            ));
+            let mut output = Vec::new();
+            let error = strict
+                .export_to_writer(OUTPUTS[0], &scene, &mut output)
+                .unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "usd.topology",
+                    ..
+                }
+            ));
+            assert!(output.is_empty());
+
+            for name in OUTPUTS {
+                let (assets, report) = lenient.export_to_memory(name, &scene).unwrap();
+                assert_eq!(report.diagnostics.len(), 1);
+                assert_eq!(report.diagnostics[0].code, "usd.topology");
+                let restored = readback(assets);
+                let primitive = &restored.meshes[0].primitives[0];
+                assert_eq!(primitive.face_count(), 1);
+                assert_eq!(primitive.positions.len(), 3);
+            }
+        }
+    }
+}
+
+#[test]
+fn checks_every_attachment_id_even_when_others_are_placed() {
+    let mut placed = triangle_scene();
+    let joint = placed.add_root_node(Node::new());
+    let camera = placed.add_camera(Camera::new(CameraProjection::Orthographic {
+        xmag: 2.0,
+        ymag: 1.0,
+        znear: 0.25,
+        zfar: 100.0,
+    }));
+    let light = placed.add_light(Light::default());
+    let skin = placed.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    placed.nodes[0].cameras.push(camera);
+    placed.nodes[0].lights.push(light);
+    placed.mesh_instances[0].skin = Some(skin);
+    placed.meshes[0].primitives[0].influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+    let (_, report) = strict.export_to_memory(OUTPUTS[0], &placed).unwrap();
+    assert!(report.diagnostics.is_empty());
+    for code in [
+        "usd.unplaced_camera",
+        "usd.unplaced_light",
+        "usd.unplaced_skin",
+    ] {
+        let mut scene = placed.clone();
+        match code {
+            "usd.unplaced_camera" => {
+                scene.add_camera(Camera::default());
+            }
+            "usd.unplaced_light" => {
+                scene.add_light(Light::default());
+            }
+            "usd.unplaced_skin" => {
+                let unused = scene[skin].clone();
+                scene.add_skin(unused);
+            }
+            _ => unreachable!(),
+        }
+        let error = strict.export_to_memory(OUTPUTS[0], &scene).unwrap_err();
+        assert!(
+            matches!(error.kind(), ExportErrorKind::UnsupportedFeature { code: actual, .. }
+            if *actual == code),
+            "{error}"
+        );
+        for name in OUTPUTS {
+            let (assets, report) = lenient.export_to_memory(name, &scene).unwrap();
+            assert_eq!(report.diagnostics.len(), 1);
+            assert_eq!(report.diagnostics[0].code, code);
+            let restored = readback(assets);
+            assert_eq!(restored.cameras.len(), 1);
+            assert_eq!(restored.lights.len(), 1);
+            assert_eq!(restored.skins.len(), 1);
+        }
+    }
+}
+
+fn empty_skinned_meshes() -> Scene {
+    let mut scene = triangle_scene();
+    scene.meshes[0].primitives[0].positions = Default::default();
+    let joint = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    scene.mesh_instances[0].skin = Some(skin);
+
+    let mesh = scene.add_mesh(LogicalMesh::new(Vec::new()));
+    let node = scene.roots[0];
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    scene[instance].skin = Some(skin);
+    scene
+}
+
+fn assert_unplaced_skin(error: &ExportErrorKind) {
+    assert!(
+        matches!(
+            error,
+            ExportErrorKind::UnsupportedFeature {
+                code: "usd.unplaced_skin",
+                ..
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn empty_skinned_meshes_fail_strict_before_writing() {
+    let scene = empty_skinned_meshes();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    for name in OUTPUTS {
+        let mut bytes = Vec::new();
+        let error = exporter
+            .export_to_writer(name, &scene, &mut bytes)
+            .unwrap_err();
+        assert_unplaced_skin(error.kind());
+        assert!(bytes.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn empty_skinned_meshes_report_loss_in_lenient_mode() {
+    let scene = empty_skinned_meshes();
+    let exporter = Exporter::default().with_mode(ExportMode::Lenient);
+    for name in OUTPUTS {
+        let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), 1, "{name}");
+        assert_eq!(report.diagnostics[0].code, "usd.unplaced_skin");
+        let restored = readback(assets);
+        assert!(restored.meshes.is_empty(), "{name}");
+        assert!(restored.skins.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn empty_skinned_meshes_do_not_hide_a_real_skin_binding() {
+    let mut scene = empty_skinned_meshes();
+    let mut triangle = triangle_scene().meshes.pop().unwrap();
+    triangle.primitives[0].influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+    let mesh = scene.add_mesh(triangle);
+    let node = scene.roots[0];
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    scene[instance].skin = scene.mesh_instances[0].skin;
+
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let (assets, report) = exporter.export_to_memory(OUTPUTS[0], &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let restored = readback(assets);
+    assert_eq!(restored.skins.len(), 1);
+    assert_eq!(restored.mesh_instances.len(), 1);
+    assert!(restored.mesh_instances[0].skin.is_some());
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn empty_skinned_meshes_preserve_existing_atomic_outputs() {
+    let scene = empty_skinned_meshes();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let folder = tempfile::tempdir().unwrap();
+    for name in OUTPUTS {
+        let path = folder.path().join(name);
+        std::fs::write(&path, b"current USD output").unwrap();
+        let error = exporter.export_to_file(&path, &scene).unwrap_err();
+        assert_unplaced_skin(error.kind());
+        assert_eq!(std::fs::read(&path).unwrap(), b"current USD output");
+    }
+    assert_eq!(folder.path().read_dir().unwrap().count(), OUTPUTS.len());
+}
+
+#[test]
+fn inactive_material_groups_only_lose_nondefault_factors() {
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+    for model in [
+        ShadingModel::PbrMetallicRoughness,
+        ShadingModel::PbrSpecularGlossiness,
+    ] {
+        let mut scene = triangle_scene();
+        let material = Material {
+            shading_model: model.clone(),
+            pbr_metallic_roughness: Some(PbrMetallicRoughness::default()),
+            pbr_specular_glossiness: Some(PbrSpecularGlossiness::default()),
+            legacy: Some(LegacyMaterial::default()),
+            toon: Some(ToonFactors::default()),
+            ..Material::default()
+        };
+        let id = scene.add_material(material);
+        scene.meshes[0].primitives[0].material = Some(id);
+        let (_, report) = strict.export_to_memory(OUTPUTS[0], &scene).unwrap();
+        assert!(report.diagnostics.is_empty());
+
+        for group in ["pbr", "legacy", "toon"] {
+            let mut authored = scene.clone();
+            let material = &mut authored[id];
+            match group {
+                "pbr" if model == ShadingModel::PbrMetallicRoughness => {
+                    material
+                        .pbr_specular_glossiness
+                        .as_mut()
+                        .unwrap()
+                        .glossiness = 0.25;
+                }
+                "pbr" => material.pbr_metallic_roughness.as_mut().unwrap().metallic = 0.25,
+                "legacy" => material.legacy.as_mut().unwrap().shininess = 4.0,
+                "toon" => material.toon.as_mut().unwrap().outline_width = 0.125,
+                _ => unreachable!(),
+            }
+            let error = strict.export_to_memory(OUTPUTS[0], &authored).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "usd.material_factors",
+                    ..
+                }
+            ));
+            let (assets, report) = lenient.export_to_memory(OUTPUTS[0], &authored).unwrap();
+            assert_eq!(report.diagnostics.len(), 1);
+            assert_eq!(report.diagnostics[0].code, "usd.material_factors");
+            assert_eq!(readback(assets).materials[0].shading_model, model);
+        }
+    }
+}
+
+#[test]
+fn max_near_with_infinite_far_exports_a_valid_clipping_range() {
+    let mut scene = triangle_scene();
+    let camera = scene.add_camera(Camera::new(CameraProjection::Perspective {
+        yfov: 0.75,
+        aspect_ratio: Some(1.5),
+        znear: f32::MAX,
+        zfar: None,
+    }));
+    scene.nodes[0].cameras.push(camera);
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+    for name in OUTPUTS {
+        let error = strict.export_to_memory(name, &scene).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "usd.camera_projection",
+                ..
+            }
+        ));
+        let (assets, report) = lenient.export_to_memory(name, &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.camera_projection");
+        let restored = readback(assets);
+        let CameraProjection::Perspective { znear, zfar, .. } = restored.cameras[0].projection
+        else {
+            panic!("expected the preserved perspective camera");
+        };
+        assert_eq!(znear, f32::MAX.next_down());
+        assert_eq!(zfar, Some(f32::MAX));
+    }
+}
+
+#[test]
+fn mixed_uv_widths_do_not_connect_float2_readers_to_promoted_primvars() {
+    let mut scene = triangle_scene();
+    let image = scene.add_image(Image::new(ImageData::Encoded {
+        bytes: PNG.into(),
+        media_type: Some("image/png".into()),
+        uri: None,
+    }));
+    let texture = scene.add_texture(Texture::new(image));
+    let mut material = Material::default();
+    material
+        .bindings
+        .push(TextureBinding::new(TextureRole::BaseColor, texture));
+    let textured = scene.add_material(material);
+    let other = scene.add_material(Material::default());
+    let parts = &mut scene.meshes[0].primitives;
+    parts[0].material = Some(textured);
+    parts[0].texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0.25, 0.75]; 3]),
+    ));
+    let mut sibling = parts[0].clone();
+    sibling.material = Some(other);
+    sibling.texcoords[0].values = TexcoordValues::Vec3(vec![[0.5, 0.75, 0.625]; 3]);
+    let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+    let unplaced = LogicalMesh::new(vec![parts[0].clone(), sibling.clone()]);
+    scene.add_mesh(unplaced);
+    let (assets, report) = lenient.export_to_memory(OUTPUTS[0], &scene).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "usd.unplaced_mesh");
+    assert_eq!(readback(assets).textures.len(), 1);
+    scene.meshes.pop().unwrap();
+
+    scene.meshes[0].primitives.push(sibling);
+    for name in OUTPUTS {
+        let (assets, report) = lenient.export_to_memory(name, &scene).unwrap();
+        let codes = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>();
+        assert!(codes.contains(&"usd.texcoord_width"));
+        assert!(codes.contains(&"usd.texture_coordinates"));
+        assert!(assets.sidecars.is_empty());
+        let restored = readback(assets);
+        assert!(restored.textures.is_empty());
+        let parts = &restored.meshes[0].primitives;
+        assert_eq!(parts.len(), 2);
+        for expected in [[0.25, 0.25, 0.0], [0.5, 0.25, 0.625]] {
+            assert!(parts.iter().any(|part| {
+                matches!(&part.texcoords[0].values, TexcoordValues::Vec3(values)
+                    if values.contains(&expected))
+            }));
+        }
     }
 }
 

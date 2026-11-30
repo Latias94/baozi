@@ -282,8 +282,9 @@ impl SceneEvaluator {
     ///
     /// Returns one typed path and value per pointer channel in clip order. `SourceDefault`
     /// extrapolation uses the addressed scene property's authored value. The scene and its
-    /// pose are read-only. Unrecognized pointers, missing properties and invalid samples
-    /// return an error.
+    /// pose are read-only. The authored values used for the sample must be in the property's
+    /// range, but finite spline and extrapolated results are returned without clamping.
+    /// Unrecognized pointers, missing properties and invalid samples return an error.
     pub fn evaluate_pointers_at(
         &self,
         scene: &Scene,

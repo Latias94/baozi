@@ -1,0 +1,35 @@
+#usda 1.0
+
+def PointInstancer "EmptyIds"
+{
+    int64[] ids = []
+    int64[] invisibleIds = [0]
+    rel prototypes = </Shared/Triangle>
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(1, 0, 0), (2, 0, 0)]
+}
+
+def PointInstancer "InactiveEdit" (
+    prepend inactiveIds = None
+    append inactiveIds = [4294967298]
+    reorder inactiveIds = [-4294967298, 4294967298]
+)
+{
+    int64[] ids = [4294967298]
+    rel prototypes = </Shared/Triangle>
+    int[] protoIndices = [0]
+    point3f[] positions = [(10, 0, 0)]
+}
+
+def Scope "Shared"
+{
+    token visibility = "invisible"
+
+    def Mesh "Triangle"
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+}

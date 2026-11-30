@@ -534,7 +534,9 @@ fn sampler_magnification_changes_subtexel_interpolation() {
     center(&nearest, [1.0, 0.0, 0.0, 1.0], 0.0001);
     scene.samplers[0].magnification = TexelFilter::Linear;
     let linear = renderer.render(&scene, None, 0.0, settings).unwrap();
-    center(&linear, [0.75, 0.0, 0.25, 1.0], 0.001);
+    // Vulkan linear filtering uses subTexelPrecisionBits for fractional weights (8 on llvmpipe).
+    let linear_tolerance = 0.002;
+    center(&linear, [0.75, 0.0, 0.25, 1.0], linear_tolerance);
     assert_eq!(nearest.draw_ids, linear.draw_ids);
 
     // Raw R and RG input follows texture channel semantics, including constant alpha.
@@ -553,7 +555,7 @@ fn sampler_magnification_changes_subtexel_interpolation() {
             bytes: Arc::from(raw),
         };
         let frame = renderer.render(&scene, None, 0.0, settings).unwrap();
-        center(&frame, expected, 0.001);
+        center(&frame, expected, linear_tolerance);
     }
 }
 

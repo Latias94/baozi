@@ -3,10 +3,10 @@ mod common;
 mod textures;
 
 use baozi::scene::{
-    AlphaMode, AttributeDomain, AuthoredTransform, BlendMode, Light, LightId, LocalAxes,
-    LogicalMesh, Material, MaterialId, MeshId, MeshInstance, MeshInstanceId, Node, NodeId,
-    PbrMetallicRoughness, Positions, Primitive, Scene, SceneSpace, ShadingModel, TopologyKind,
-    TypedAttribute,
+    AlphaMode, AttributeDomain, AuthoredTransform, BlendMode, ColorChannel, ColorInterpretation,
+    Light, LightId, LocalAxes, LogicalMesh, Material, MaterialId, MeshId, MeshInstance,
+    MeshInstanceId, Node, NodeId, PbrMetallicRoughness, Positions, Primitive, Scene, SceneSpace,
+    ShadingModel, TopologyKind, TypedAttribute,
 };
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
@@ -128,6 +128,78 @@ fn transparent_indexed_layers_are_composited_back_to_front() {
         .unwrap();
     center(&frame, [0.5, 0.0, 0.25, 0.75], 0.0001);
     assert_eq!(frame.draw_ids[(16 * frame.width + 16) as usize], 1);
+}
+
+#[test]
+fn geometry_optimization_preserves_transparent_face_blending() {
+    use baozi::Pipeline;
+    use baozi::postprocess::PostProcessFlags as Flags;
+
+    let mut scene = quad();
+    factors(&mut scene.materials[0], [1.0; 4]);
+    scene.materials[0].alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    scene.meshes[0].primitives[0] = interleaved_transparent_faces();
+    let expected = [0.5, 0.0, 0.25, 0.75];
+    let renderer = common::renderer();
+    for (label, pipeline) in [
+        ("unoptimized", Pipeline::new()),
+        (
+            "--optimize",
+            Pipeline::from_flags(
+                Flags::TRIANGULATE
+                    | Flags::REMOVE_REDUNDANT_MATERIALS
+                    | Flags::OPTIMIZE_GRAPH
+                    | Flags::OPTIMIZE_MESHES
+                    | Flags::OPTIMIZE_VERTEX_CACHE
+                    | Flags::OPTIMIZE_OVERDRAW
+                    | Flags::OPTIMIZE_VERTEX_FETCH,
+            ),
+        ),
+        ("--preset max", Pipeline::max_quality()),
+    ] {
+        let mut scene = scene.clone();
+        pipeline.run(&mut scene).unwrap();
+        let settings = camera(&mut scene);
+        let frame = renderer.render(&scene, None, 0.0, settings).unwrap();
+        assert_eq!(frame.draws.len(), 1, "{label}: expected one shared draw");
+        assert_eq!(frame.pixel(16, 16), Some(expected), "{label}");
+    }
+}
+
+fn interleaved_transparent_faces() -> Primitive {
+    let mut positions = vec![
+        [-0.75, -0.75, 0.25],
+        [-2.5, -1.5, 0.25],
+        [-0.75, -1.5, 0.25],
+        [-0.75, -0.75, -0.25],
+        [0.75, -0.75, -0.25],
+        [0.0, 0.75, -0.25],
+    ];
+    for offset in 0..6 {
+        let x = 2.0 + offset as f32 * 2.0;
+        positions.extend([[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]]);
+    }
+    let first_near = positions.len() as u32;
+    positions.extend([[0.75, -0.75, 0.25], [0.0, 0.75, 0.25]]);
+    let mut colors = vec![[1.0, 0.0, 0.0, 0.5]; positions.len()];
+    colors[3..6].fill([0.0, 0.0, 1.0, 0.5]);
+    let mut draw = Primitive::new(TopologyKind::Triangles, Positions::F32(positions));
+    draw.material = Some(MaterialId(0));
+    draw.colors.push(ColorChannel::new(
+        AttributeDomain::Vertex,
+        ColorInterpretation::LinearColor,
+        colors,
+    ));
+    draw.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; draw.positions.len()],
+    ));
+    draw.indices = Some(
+        (0..first_near)
+            .chain([0, first_near, first_near + 1])
+            .collect(),
+    );
+    draw
 }
 
 #[test]

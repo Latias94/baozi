@@ -514,7 +514,7 @@ fn multiply_kinds(id: &str) -> Option<(Kind, Kind)> {
     }
 }
 
-pub(super) fn color_space<'layer>(
+fn color_space<'layer>(
     property: &'layer Property<'_>,
     node: usize,
     name: &str,

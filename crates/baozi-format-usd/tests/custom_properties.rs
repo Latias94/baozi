@@ -25,7 +25,11 @@ fn custom_properties_and_unconsumed_primvars_use_their_authored_types() {
     let options = importer
         .options()
         .clone()
-        .with_option(CustomPropertiesOptions::CaptureAll);
+        .with_option(CustomPropertiesOptions::CaptureAll)
+        .with_limits(ImportLimits {
+            max_custom_properties: 10,
+            ..ImportLimits::default()
+        });
     let report = importer
         .read_bytes_with("properties.usda", USDA, &options)
         .unwrap();
@@ -45,7 +49,10 @@ fn custom_properties_and_unconsumed_primvars_use_their_authored_types() {
     assert_eq!(node["render:priority"], MetadataValue::Int(-4));
     assert_eq!(node["render:job"], MetadataValue::Uint(u64::MAX));
     let mesh = read_properties(&scene.meshes[0].metadata);
-    assert_eq!(mesh.len(), 3);
+    assert_eq!(mesh.len(), 4);
+    for skipped in ["printed", "sides", "uniform", "varying"] {
+        assert!(!mesh.contains_key(format!("primvars:studio:{skipped}").as_str()));
+    }
     assert_eq!(
         mesh["studio:surface"],
         MetadataValue::String("paint".into())
@@ -55,13 +62,14 @@ fn custom_properties_and_unconsumed_primvars_use_their_authored_types() {
         MetadataValue::Vec3([0.0, 0.0, 1.0])
     );
     assert_eq!(
-        mesh["primvars:studio:printed"],
+        mesh["primvars:studio:flags"],
         MetadataValue::Array(vec![
             MetadataValue::Bool(true),
             MetadataValue::Bool(false),
             MetadataValue::Bool(true),
         ])
     );
+    assert!(mesh.contains_key("primvars:studio:custom"));
     assert_eq!(
         scene.meshes[0].primitives[0].texcoords,
         plain.meshes[0].primitives[0].texcoords

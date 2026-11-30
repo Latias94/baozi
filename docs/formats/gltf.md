@@ -46,10 +46,16 @@ uncompressed fallback for optional meshopt assets and rejects the required exten
 Enable `baozi/draco` to decode `KHR_draco_mesh_compression` for Draco 2.2 meshes. Set
 `GltfOptions::with_draco_decoder` to use a custom decoder with the facade or the standalone
 importer. Baozi passes the compressed bytes and exact output layout, counts, and byte limit,
-then validates the returned accessors. The decoder is responsible for limiting its own
-working memory. Lenient mode reports stale Draco accessor extrema and uses the decoded
-geometry. Without a decoder, optional Draco assets need readable uncompressed accessors
-to fall back. An implicit all-zero accessor needs explicit zero `min` and `max` values.
+then validates the returned accessors. The built-in decoder temporarily charges its working
+storage to the same import byte budget as the packed outputs. Its working and cumulative
+work limits derive from `ImportLimits::max_total_bytes`, and parallel admission falls back
+to serial when the next batch cannot fit. A custom decoder can participate through
+`DracoDecoder::decode_with_budget`. A decoder that declares no working allowance remains
+responsible for limiting its own allocations.
+
+Lenient mode reports stale Draco accessor extrema and uses the decoded geometry. Without
+a decoder, optional Draco assets need readable uncompressed accessors to fall back. An
+implicit all-zero accessor needs explicit zero `min` and `max` values.
 
 ## VRM 1.0
 

@@ -3,10 +3,100 @@ mod animated_roundtrip;
 #[allow(dead_code)]
 mod common;
 
-use baozi::scene::AuthoredTransform;
+use baozi::scene::{AuthoredTransform, Material, Scene};
 use baozi::{ExportMode, Exporter, ImportMode, Importer, Quat, Vec3};
 use baozi_asset_consumer::prepare_for_render;
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
+
+#[test]
+fn usd_invisible_parent_leaves_no_visible_pixels_after_glb_roundtrip() {
+    let hidden = r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def Xform "Parent" {
+    token visibility = "invisible"
+    def Mesh "Triangle" {
+        token visibility = "inherited"
+        uniform bool doubleSided = true
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (0, 1, 0)]
+    }
+}
+def Mesh "Offscreen" {
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(8, -1, 0), (10, -1, 0), (9, 1, 0)]
+}
+"#;
+    let visible = hidden.replacen("\"invisible\"", "\"inherited\"", 1);
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let renderer = common::renderer();
+    let settings = RenderSettings {
+        width: 48,
+        height: 48,
+        camera: CameraInput::Eye([0.0, 0.0, 2.0]),
+    };
+    let import = |name: &str, source: &[u8]| {
+        let imported = importer.read_bytes(name, source).unwrap();
+        assert!(imported.diagnostics.is_empty());
+        imported.scene
+    };
+    let render_roundtrip = |scene: &Scene| {
+        let (bytes, exported) = exporter.export_to_bytes("triangle.glb", scene).unwrap();
+        assert!(exported.diagnostics.is_empty());
+        let mut restored = importer.read_bytes("triangle.glb", &bytes).unwrap().scene;
+        prepare_for_render(&mut restored).unwrap();
+        renderer.render(&restored, None, 0.0, settings).unwrap()
+    };
+
+    let visible_frame = render_roundtrip(&import("visible.usda", visible.as_bytes()));
+    assert!(visible_frame.draw_ids.iter().any(|&id| id != 0));
+    let hidden = import("hidden.usda", hidden.as_bytes());
+    let mut crate_ = import(
+        "inherited_visibility.usdc",
+        include_bytes!(
+            "../../../../crates/baozi-format-usd/tests/fixtures/inherited_visibility.usdc"
+        ),
+    );
+    crate_.space.unit_scale_to_meters = Some(1.0);
+    let two_sided = crate_.add_material(Material {
+        double_sided: true,
+        ..Material::default()
+    });
+    for primitive in crate_
+        .meshes
+        .iter_mut()
+        .flat_map(|mesh| &mut mesh.primitives)
+    {
+        primitive.material = Some(two_sided);
+    }
+    assert!(render_roundtrip(&crate_).draw_ids.iter().any(|&id| id != 0));
+    let visible_mesh = crate_
+        .nodes
+        .iter_mut()
+        .find(|node| node.name.as_deref() == Some("VisibleMesh"))
+        .unwrap();
+    visible_mesh.transform = AuthoredTransform::Trs {
+        translation: Vec3::new(8.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    for (label, scene) in [("USDA", hidden), ("USDC", crate_)] {
+        let frame = render_roundtrip(&scene);
+        assert!(frame.draw_ids.iter().all(|&id| id == 0), "{label}");
+        assert!(
+            frame.linear_rgba.iter().all(|&rgba| rgba == [0.0; 4]),
+            "{label}"
+        );
+        assert_eq!(frame.draws.len(), 1, "{label}: only the offscreen draw");
+    }
+}
 
 #[test]
 fn usd_time_samples_and_skinning_match_strict_glb_frames() {

@@ -24,11 +24,14 @@ fn canonical_paths_follow_authored_siblings_and_do_not_collide_with_literal_name
     let literal_node = scene
         .add_child_node(root_first, named_node("node"))
         .unwrap();
+    let literal_node_again = scene
+        .add_child_node(root_first, named_node("node"))
+        .unwrap();
     let literal_duplicate = scene
         .add_child_node(root_first, named_node("Bone#1"))
         .unwrap();
     let literal_anonymous = scene
-        .add_child_node(root_first, named_node("node#0"))
+        .add_child_node(root_first, named_node("#node-0"))
         .unwrap();
     let separators = scene
         .add_child_node(root_first, named_node("骨/hand#%"))
@@ -44,16 +47,21 @@ fn canonical_paths_follow_authored_siblings_and_do_not_collide_with_literal_name
     scene.validate().unwrap();
 
     let paths = scene.canonical_node_paths();
+    assert_eq!(
+        paths.iter().collect::<HashSet<_>>().len(),
+        scene.nodes.len()
+    );
     for (node, path) in [
         (root_later, "/Root#2"),
         (root_first, "/Root#1"),
         (bone_later, "/Root#1/Bone#2"),
-        (anonymous_later, "/Root#1/node#1"),
+        (anonymous_later, "/Root#1/#node-1"),
         (bone_first, "/Root#1/Bone#1"),
-        (anonymous_first, "/Root#1/node#0"),
-        (literal_node, "/Root#1/node"),
+        (anonymous_first, "/Root#1/#node-0"),
+        (literal_node, "/Root#1/node#1"),
+        (literal_node_again, "/Root#1/node#2"),
         (literal_duplicate, "/Root#1/Bone%231"),
-        (literal_anonymous, "/Root#1/node%230"),
+        (literal_anonymous, "/Root#1/%23node-0"),
         (separators, "/Root#1/骨%2Fhand%23%25"),
         (literal_escape, "/Root#1/骨%252Fhand%23%25"),
         (leaf, "/Root#1/Bone#1/Leaf"),
@@ -61,10 +69,6 @@ fn canonical_paths_follow_authored_siblings_and_do_not_collide_with_literal_name
         assert_eq!(paths[node.index()], path);
     }
     assert_eq!(paths, scene.clone().canonical_node_paths());
-    assert_eq!(
-        paths.iter().collect::<HashSet<_>>().len(),
-        scene.nodes.len()
-    );
 }
 
 #[test]

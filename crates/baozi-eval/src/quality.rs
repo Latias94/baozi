@@ -17,7 +17,7 @@ use measure::{Measurements, Point};
 pub struct MeshQualityReport {
     /// Number of authored position rows in surface primitives, including unused rows.
     pub vertex_count: usize,
-    /// Face count in triangles. A polygon with `n` corners contributes `n - 2`.
+    /// Face count in triangles. A normalized polygon loop with `n` corners contributes `n - 2`.
     pub triangle_count: usize,
     /// Number of undirected surface edges incident to one nondegenerate face.
     pub boundary_edges: usize,
@@ -47,9 +47,10 @@ pub struct MeshQualityReport {
 /// Analyzes a logical mesh in local coordinates, joining exactly coincident surface positions.
 ///
 /// The position weld spans all primitives, including those divided by material or attribute seams.
-/// Lines and points do not contribute. Polygon boundary edges retain their authored connectivity.
-/// Polygon area uses its signed planar area when the face is planar, and a first-corner fan for
-/// nonplanar faces. The signed volume uses the same fan integration and is meaningful for closed
+/// Lines and points do not contribute. Polygon loops drop adjacent coincident corners, including
+/// repeated closing corners. A nonadjacent repeat splits the boundary into separate cycles at
+/// the welded vertex. Area uses signed planar area for each planar cycle and a first-corner fan
+/// for nonplanar faces. Volume uses the same fan integration and is meaningful for closed,
 /// consistently oriented surfaces.
 pub fn analyze_mesh_quality(mesh: &LogicalMesh) -> Result<MeshQualityReport, EvalError> {
     analyze(mesh, Mat4::IDENTITY)
@@ -109,6 +110,7 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
     let mut analysis = Surface::default();
     let mut vertex_ids = Vec::new();
     let mut face = Vec::new();
+    let mut cycles = PolygonCycles::default();
     for primitive in &mesh.primitives {
         let corners = primitive.corner_count();
         let polygon_sizes = match (primitive.topology, &primitive.polygon_face_sizes) {
@@ -148,7 +150,7 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
                 for corner in base..end {
                     face.push(analysis.vertex(primitive, corner, &mut vertex_ids)?);
                 }
-                analysis.face(&face, transform)?;
+                cycles.measure(&mut face, transform, &mut analysis)?;
                 base = end;
             }
             if base != corners {
@@ -180,10 +182,61 @@ struct Surface {
     edges: HashMap<[usize; 2], [usize; 2]>,
     triangles: HashSet<[usize; 3]>,
     polygons: HashSet<Vec<usize>>,
-    polygon_vertices: HashSet<usize>,
     links: Vec<[usize; 3]>,
     measures: Measurements,
     report: MeshQualityReport,
+}
+
+#[derive(Default)]
+struct PolygonCycles {
+    path: Vec<usize>,
+    indices: HashMap<usize, usize>,
+}
+
+impl PolygonCycles {
+    fn measure(
+        &mut self,
+        vertices: &mut Vec<usize>,
+        transform: Mat4,
+        surface: &mut Surface,
+    ) -> Result<(), EvalError> {
+        let authored_triangles = vertices.len() - 2;
+        vertices.dedup();
+        if vertices.first() == vertices.last() {
+            vertices.pop();
+        }
+        if vertices.len() < 3 {
+            return surface.degenerate(authored_triangles);
+        }
+
+        self.path.clear();
+        self.indices.clear();
+        self.path.try_reserve(vertices.len())?;
+        self.indices.try_reserve(vertices.len())?;
+        let mut polygons = 0;
+        let mut collapsed = 0;
+        for vertex in vertices.iter().copied().chain([vertices[0]]) {
+            if let Some(&start) = self.indices.get(&vertex) {
+                if self.path.len() - start >= 3 {
+                    surface.face(&self.path[start..], transform)?;
+                    polygons += 1;
+                } else {
+                    collapsed += 1;
+                }
+                for removed in self.path.drain(start + 1..) {
+                    self.indices.remove(&removed);
+                }
+            } else {
+                self.indices.insert(vertex, self.path.len());
+                self.path.push(vertex);
+            }
+        }
+        if polygons == 0 {
+            surface.degenerate(authored_triangles)
+        } else {
+            surface.degenerate(collapsed)
+        }
+    }
 }
 
 impl Surface {
@@ -247,8 +300,8 @@ impl Surface {
             if !self.triangles.insert(key) {
                 add(&mut self.report.duplicate_triangles, 1)?;
             }
-        } else if !self.record_polygon(vertices)? {
-            return Ok(());
+        } else {
+            self.record_polygon(vertices)?;
         }
         self.links.try_reserve(vertices.len())?;
         let cycle = vertices.iter().copied().cycle();
@@ -267,15 +320,7 @@ impl Surface {
         Ok(())
     }
 
-    fn record_polygon(&mut self, vertices: &[usize]) -> Result<bool, EvalError> {
-        self.polygon_vertices.clear();
-        self.polygon_vertices.try_reserve(vertices.len())?;
-        self.polygon_vertices.extend(vertices.iter().copied());
-        let collapsed = vertices.len() - self.polygon_vertices.len();
-        if collapsed != 0 {
-            add(&mut self.report.degenerate_triangles, collapsed)?;
-            return Ok(false);
-        }
+    fn record_polygon(&mut self, vertices: &[usize]) -> Result<(), EvalError> {
         let len = vertices.len();
         let start = (0..len).min_by_key(|&i| vertices[i]).expect("polygon");
         let reverse = vertices[(start + len - 1) % len] < vertices[(start + 1) % len];
@@ -289,7 +334,12 @@ impl Surface {
         if !self.polygons.insert(key) {
             add(&mut self.report.duplicate_triangles, len - 2)?;
         }
-        Ok(true)
+        Ok(())
+    }
+
+    fn degenerate(&mut self, count: usize) -> Result<(), EvalError> {
+        add(&mut self.report.triangle_count, count)?;
+        add(&mut self.report.degenerate_triangles, count)
     }
 
     fn finish(mut self, transform: Mat4) -> Result<MeshQualityReport, EvalError> {

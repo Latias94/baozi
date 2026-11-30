@@ -23,7 +23,7 @@ impl Scene {
     /// Roots and children are numbered in authored sibling order, not arena order.
     /// A unique nonempty name contributes its escaped name. Within each sibling group,
     /// repeated names gain `#1`, `#2`, and so on. Missing or empty names contribute
-    /// `node#0`, `node#1`, and so on, counting only anonymous siblings. `/`, `#`, and `%`
+    /// `#node-0`, `#node-1`, and so on, counting only anonymous siblings. `/`, `#`, and `%`
     /// in names are escaped as `%2F`, `%23`, and `%25`.
     ///
     /// Paths are stable across reimports with the same named hierarchy and sibling
@@ -81,7 +81,7 @@ impl Scene {
                     }
                 }
             } else {
-                write!(segment, "node#{anonymous}").expect("writing to String cannot fail");
+                write!(segment, "#node-{anonymous}").expect("writing to String cannot fail");
                 anonymous += 1;
             }
             let prefix = parent.map_or("", |parent| paths[parent.index()].as_str());

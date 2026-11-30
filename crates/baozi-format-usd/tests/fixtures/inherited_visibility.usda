@@ -1,0 +1,42 @@
+#usda 1.0
+
+def Xform "World"
+{
+    def Xform "Hidden"
+    {
+        token visibility = "invisible"
+
+        def SkelRoot "Rig"
+        {
+            def Skeleton "Skeleton" {}
+
+            def Mesh "HiddenMesh"
+            {
+                token visibility = "inherited"
+                uniform token[] xformOpOrder = ["!resetXformStack!"]
+                uniform token subdivisionScheme = "none"
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+                int[] faceVertexCounts = [3]
+                int[] faceVertexIndices = [0, 1, 2]
+            }
+        }
+
+        def Camera "HiddenCamera"
+        {
+            float focalLength = -1
+        }
+
+        def DistantLight "HiddenLight"
+        {
+            float inputs:angle = 1
+        }
+    }
+
+    def Mesh "VisibleMesh"
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+}

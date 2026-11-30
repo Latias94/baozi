@@ -1,9 +1,12 @@
 use baozi_core::{
-    AlphaMode, AnimationTarget, GltfAnimationPointer, ImageId, Material, MaterialId, MetadataMap,
-    MetadataValue, NodeId, Scene, TextureRole, ValidationError,
+    AlphaMode, AnimationTarget, GltfAnimationPointer, GltfPointerHost, ImageId, Material,
+    MaterialId, MetadataMap, MetadataValue, NodeId, Primitive, Scene, TextureRole, ValidationError,
 };
 
-use super::{topology::checkpoint, vertex_map::filled};
+use super::{
+    topology::checkpoint,
+    vertex_map::{filled, reserved},
+};
 use crate::{PassContext, PostProcessError};
 
 /// Metadata key for keeping a node, material, or image during built-in post-processing.
@@ -53,7 +56,7 @@ pub(super) fn has_opaque_pointer_animation(
     Ok(false)
 }
 
-/// Returns whether a blended or transmissive material may require preserving draw order.
+/// Returns whether a material's static properties may require preserving draw order.
 pub fn needs_draw_sorting(material: &Material) -> bool {
     matches!(material.alpha_mode, AlphaMode::Blend(_))
         || material
@@ -63,6 +66,76 @@ pub fn needs_draw_sorting(material: &Material) -> bool {
             .bindings
             .iter()
             .any(|binding| binding.role == TextureRole::Transmission)
+}
+
+pub(super) struct DrawOrder {
+    materials: Vec<bool>,
+    variant_count: usize,
+}
+
+impl DrawOrder {
+    pub(super) fn for_scene(
+        scene: &Scene,
+        context: &PassContext<'_>,
+    ) -> Result<Self, PostProcessError> {
+        let mut materials = reserved(scene.materials.len())?;
+        for (index, material) in scene.materials.iter().enumerate() {
+            checkpoint(Some(context), index)?;
+            materials.push(needs_draw_sorting(material));
+        }
+        for (index, channel) in scene
+            .animations
+            .iter()
+            .flat_map(|clip| &clip.channels)
+            .enumerate()
+        {
+            checkpoint(Some(context), index)?;
+            if let AnimationTarget::Pointer(text) = &channel.target
+                && let Some(pointer) = GltfAnimationPointer::parse(text)
+                && let GltfPointerHost::Material(material) = pointer.host()
+                && pointer.parent_path() == "/extensions/KHR_materials_transmission"
+                && pointer.property_name() == "transmissionFactor"
+                && let Some(ordered) = materials.get_mut(material.index())
+            {
+                *ordered = true;
+            }
+        }
+        Ok(Self {
+            materials,
+            variant_count: scene.material_variants.len(),
+        })
+    }
+
+    pub(super) fn requires_draw_order(
+        &self,
+        draw: &Primitive,
+        context: &PassContext<'_>,
+    ) -> Result<bool, PostProcessError> {
+        let material_needs_order = |id: MaterialId| {
+            self.materials.get(id.index()).copied().ok_or_else(|| {
+                PostProcessError::invalid(format!(
+                    "primitive references out-of-bounds material {}",
+                    id.0
+                ))
+            })
+        };
+        let mut ordered = draw
+            .material
+            .map(material_needs_order)
+            .transpose()?
+            .unwrap_or(false);
+        for (index, &(variant, material)) in draw.material_variants.iter().enumerate() {
+            checkpoint(Some(context), index)?;
+            if variant.index() >= self.variant_count {
+                return Err(PostProcessError::invalid(format!(
+                    "primitive references out-of-bounds material variant {}",
+                    variant.0
+                )));
+            }
+            ordered |= material_needs_order(material)?;
+        }
+        Ok(ordered)
+    }
 }
 
 pub(super) fn transform_target(target: &AnimationTarget) -> Option<NodeId> {

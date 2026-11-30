@@ -2,10 +2,10 @@
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationPointerValue, AnimationTarget, AnimationValues, Camera, CameraProjection, Image,
-    ImageData, Light, LightId, LightKind, LogicalMesh, Material, MaterialId, Node,
-    PbrMetallicRoughness, Primitive, Scene, SceneSpace, Texture, TextureBinding, TextureRole,
-    TopologyKind, UvOrigin,
+    AnimationPointerValue, AnimationTarget, AnimationValues, Camera, CameraId, CameraProjection,
+    Image, ImageData, Light, LightId, LightKind, LogicalMesh, Material, MaterialId, Node,
+    PbrMetallicRoughness, Primitive, Scene, SceneSpace, ShadingModel, Texture, TextureBinding,
+    TextureRole, TopologyKind, UvOrigin,
 };
 use baozi_eval::{SceneEvaluator, ScenePose};
 use baozi_export::{ExportErrorKind, ExportMode, ExportOptions, Exporter};
@@ -133,6 +133,114 @@ fn strict_rejects_invalid_targets_lenient_reports_and_omits_them() {
             .filter(|item| item.code == "gltf.animation_pointer")
             .count(),
         3
+    );
+}
+
+#[test]
+fn emissive_strength_animation_cannot_add_the_extension_to_unlit_materials() {
+    let mut scene = scene();
+    scene.materials[0].shading_model = ShadingModel::Unlit;
+    scene.add_material(Material::pbr_metallic_roughness(
+        PbrMetallicRoughness::default(),
+    ));
+    let path = "/materials/0/extensions/KHR_materials_emissive_strength/emissiveStrength";
+    let pbr_path = "/materials/1/extensions/KHR_materials_emissive_strength/emissiveStrength";
+    scene.add_animation(AnimationClip::new(
+        2.0,
+        vec![scalar(path), scalar(pbr_path)],
+    ));
+    let exporter = Exporter::default();
+    let error = exporter
+        .export_to_bytes_with(
+            "unlit.gltf",
+            &scene,
+            &ExportOptions::new().with_mode(ExportMode::Strict),
+        )
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::UnsupportedFeature {
+        code: "gltf.animation_pointer", message
+    } if message.contains("KHR_materials_unlit")));
+
+    let (bytes, report) = exporter
+        .export_to_bytes_with(
+            "unlit.gltf",
+            &scene,
+            &ExportOptions::new().with_mode(ExportMode::Lenient),
+        )
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "gltf.animation_pointer");
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        doc.pointer("/materials/0/extensions/KHR_materials_unlit")
+            .is_some()
+    );
+    assert!(
+        doc.pointer("/materials/0/extensions/KHR_materials_emissive_strength")
+            .is_none()
+    );
+    assert_eq!(doc.pointer(pbr_path), Some(&json!(1.0)));
+    let channels = doc["animations"][0]["channels"].as_array().unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(
+        channels[0]["target"]["extensions"][EXTENSION]["pointer"],
+        pbr_path
+    );
+}
+
+#[test]
+fn assumed_gltf_axes_preserve_orthographic_magnification_animation() {
+    let mut scene = scene();
+    scene.space = SceneSpace::UNKNOWN;
+    scene.cameras[0].projection = CameraProjection::Orthographic {
+        xmag: 2.0,
+        ymag: 3.0,
+        znear: 0.1,
+        zfar: 100.0,
+    };
+    let mut node = Node::new();
+    node.cameras.push(CameraId(0));
+    scene.add_root_node(node);
+    let paths = [
+        "/cameras/0/orthographic/xmag",
+        "/cameras/0/orthographic/ymag",
+    ];
+    scene.add_animation(AnimationClip::new(2.0, paths.map(scalar).into()));
+    let exporter = Exporter::default();
+    let (bytes, report) = exporter
+        .export_to_bytes_with(
+            "orthographic.gltf",
+            &scene,
+            &ExportOptions::new().with_mode(ExportMode::Lenient),
+        )
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+    assert_eq!(report.diagnostics[0].code, "gltf.unknown_space");
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    let channels = doc["animations"][0]["channels"].as_array().unwrap();
+    assert_eq!(channels.len(), paths.len());
+    for ((channel, path), base) in channels.iter().zip(paths).zip([2.0, 3.0]) {
+        assert_eq!(channel["target"]["extensions"][EXTENSION]["pointer"], path);
+        assert_eq!(doc.pointer(path), Some(&json!(base)));
+    }
+
+    scene.space = SceneSpace::DIRECTX;
+    let (_, report) = exporter
+        .export_to_bytes_with(
+            "orthographic.gltf",
+            &scene,
+            &ExportOptions::new().with_mode(ExportMode::Lenient),
+        )
+        .unwrap();
+    assert!(
+        report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "gltf.animation_pointer"
+                && diagnostic
+                    .message
+                    .contains("requires animation value conversion")
+        }),
+        "{:?}",
+        report.diagnostics
     );
 }
 

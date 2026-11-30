@@ -1,7 +1,9 @@
 use baozi_core::{
-    AlphaMode, AttributeDomain, BlendMode, CustomAttribute, CustomAttributeData, Image, ImageData,
-    LogicalMesh, Material, MaterialVariant, Primitive, Scene, SceneSpace, TexcoordChannel,
-    TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind, TransmissionFactors,
+    AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AttributeDomain, BlendMode, CustomAttribute, CustomAttributeData, Image,
+    ImageData, LogicalMesh, Material, MaterialVariant, Primitive, Scene, SceneSpace,
+    TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind,
+    TransmissionFactors,
 };
 use baozi_postprocess::{
     CancellationToken, OptimizeOverdraw, PassContext, Pipeline, PostProcessErrorKind,
@@ -136,6 +138,65 @@ fn an_order_sensitive_base_or_variant_preserves_the_entire_draw() {
     let (control, skipped) = scene.meshes[0].primitives.split_last().unwrap();
     assert_eq!(skipped, &input[..input.len() - 1]);
     assert_eq!(shaded_samples(control), 25);
+}
+
+#[test]
+fn overdraw_optimizer_preserves_base_and_variant_order_for_animated_transmission() {
+    let mut scene = scene_with(Vec::new());
+    let zero_transmission = Material {
+        transmission: Some(TransmissionFactors { factor: 0.0 }),
+        ..Material::default()
+    };
+    let opaque = scene.add_material(zero_transmission.clone());
+    let animated = scene.add_material(zero_transmission);
+    let variant = scene.add_material_variant(MaterialVariant::new("Animated transmission"));
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![
+            AnimationChannel::new(
+                AnimationTarget::Pointer(format!(
+                    "/materials/{}/extensions/KHR_materials_transmission/transmissionFactor",
+                    animated.0
+                )),
+                AnimationInterpolation::Linear,
+                vec![0.0, 1.0],
+                AnimationValues::Scalar(vec![0.0, 0.8]),
+            ),
+            AnimationChannel::new(
+                AnimationTarget::Pointer(format!(
+                    "/materials/{}/extensions/KHR_materials_emissive_strength/emissiveStrength",
+                    opaque.0
+                )),
+                AnimationInterpolation::Linear,
+                vec![0.0, 1.0],
+                AnimationValues::Scalar(vec![1.0, 2.0]),
+            ),
+        ],
+    ));
+    let input: Vec<_> = [
+        (Some(animated), vec![]),
+        (None, vec![(variant, animated)]),
+        (Some(opaque), vec![(variant, opaque)]),
+    ]
+    .into_iter()
+    .map(|(material, variants)| {
+        let mut draw = nested_shells();
+        draw.material = material;
+        draw.material_variants = variants;
+        draw
+    })
+    .collect();
+    scene.meshes[0].primitives.clone_from(&input);
+
+    Pipeline::new()
+        .with(OptimizeOverdraw::default())
+        .run(&mut scene)
+        .unwrap();
+
+    let output = &scene.meshes[0].primitives;
+    let samples: Vec<_> = output.iter().map(shaded_samples).collect();
+    assert_eq!(samples, [75, 75, 25], "base, variant, control");
+    assert_eq!(output[..2], input[..2]);
 }
 
 #[test]

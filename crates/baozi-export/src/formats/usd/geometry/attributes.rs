@@ -5,7 +5,7 @@ use baozi_core::{AttributeDomain, ColorInterpretation, Primitive, TexcoordValues
 use crate::{ExportContext, ExportError};
 
 use super::super::layer::{Field, Prim, Value};
-use super::{Part, checkpoint, face_sizes, uv_primvar_name};
+use super::{Part, UvWidth, checkpoint, face_sizes, uv_primvar_name, uv_widths};
 
 mod normals;
 
@@ -28,12 +28,8 @@ fn write_uvs<'a>(
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let project_v = |value| if flip_v { 1.0 - value } else { value };
-    let sets = parts
-        .iter()
-        .map(|part| part.primitive.texcoords.len())
-        .max()
-        .unwrap_or(0);
-    'sets: for set in 0..sets {
+    let widths = uv_widths(parts.iter().map(|part| part.primitive), ctx)?;
+    for (set, width) in widths.into_iter().enumerate() {
         let name = format!("primvars:{}", uv_primvar_name(set));
         let get = |primitive: &'a Primitive| primitive.texcoords.get(set);
         let Some(domain) = layout(
@@ -46,24 +42,14 @@ fn write_uvs<'a>(
         else {
             continue;
         };
-        let mut has_vec2 = false;
-        let mut has_vec3 = false;
-        for (row, part) in parts.iter().enumerate() {
-            checkpoint(row, ctx)?;
-            match get(part.primitive).map(|uv| &uv.values) {
-                Some(TexcoordValues::Vec2(_)) => has_vec2 = true,
-                Some(TexcoordValues::Vec3(_)) => has_vec3 = true,
-                Some(_) => {
-                    ctx.warn_loss(
-                        "usd.texcoord_width",
-                        format!("{name} uses an unsupported texture coordinate encoding"),
-                    )?;
-                    continue 'sets;
-                }
-                None => {}
-            }
+        if width == UvWidth::Unsupported {
+            ctx.warn_loss(
+                "usd.texcoord_width",
+                format!("{name} uses an unsupported texture coordinate encoding"),
+            )?;
+            continue;
         }
-        if has_vec2 && has_vec3 {
+        if width == UvWidth::Mixed {
             ctx.warn_loss(
                 "usd.texcoord_width",
                 format!("{name} mixes two- and three-component coordinates; extending 2D values with zero"),
@@ -77,7 +63,7 @@ fn write_uvs<'a>(
             ctx,
         )?;
         let channel = |primitive| get(primitive).map(|uv| (uv.domain, &uv.values));
-        let (type_name, value) = if has_vec3 {
+        let (type_name, value) = if matches!(width, UvWidth::Three | UvWidth::Mixed) {
             let mut values = attribute_vec(parts, domain);
             project(
                 parts,

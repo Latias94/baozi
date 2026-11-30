@@ -8,12 +8,12 @@ use std::{
 };
 
 use baozi_core::{
-    AttributeDomain, ColorChannel, ColorInterpretation, CustomAttributeData, FrontFaceWinding,
-    Mat4, MetadataValue, NormalTransform, Positions, Primitive, Scene, TexcoordChannel,
-    TexcoordValues, TopologyKind, TypedAttribute, UvOrigin, Vec3,
+    AttributeDomain, ColorChannel, ColorInterpretation, CustomAttributeData, Mat4, MetadataValue,
+    NormalTransform, Positions, Primitive, Scene, SceneSpace, TexcoordChannel, TexcoordValues,
+    TopologyKind, TypedAttribute, UvOrigin, Vec3,
 };
 
-use crate::util::{placements, warn_flattened_scene};
+use crate::util::{placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
 
 /// Exports Wavefront geometry and, when the destination supports them, material and image sidecars.
@@ -59,7 +59,6 @@ impl FormatExporter for ObjExporter {
         }
 
         let flip_v = space.uv_origin == Some(UvOrigin::TopLeft);
-        let clockwise = space.front_face_winding == Some(FrontFaceWinding::Clockwise);
         let mut objects = Vec::new();
         let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut totals = Indices::default();
@@ -68,7 +67,7 @@ impl FormatExporter for ObjExporter {
         for placement in placements(scene, &worlds) {
             ctx.check_cancelled()?;
             let mesh = &scene[placement.mesh];
-            let frame = Frame::new(placement.transform, clockwise)?;
+            let frame = Frame::new(placement.transform, space)?;
             let mut geometry = Vec::new();
             for primitive in &mesh.primitives {
                 ctx.check_cancelled()?;
@@ -228,7 +227,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(world: Mat4, clockwise: bool) -> Result<Self, ExportError> {
+    fn new(world: Mat4, space: SceneSpace) -> Result<Self, ExportError> {
         let normal_transform = world
             .normal_transform()
             .filter(|_| world.is_finite() && world.is_affine())
@@ -239,7 +238,7 @@ impl Frame {
             world,
             normal_transform,
             preserve_normals: world.columns[..3] == Mat4::IDENTITY.columns[..3],
-            reverse_winding: normal_transform.is_reflected() ^ clockwise,
+            reverse_winding: reverse_winding_for_ccw_cross(space, normal_transform.is_reflected()),
         })
     }
 

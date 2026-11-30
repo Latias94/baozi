@@ -6,7 +6,7 @@ use glam::DMat4;
 use crate::{
     invalid,
     layer::{ListOp, Prim, Specifier, Value, field, paths, push},
-    stage::{Index, has_items, metadata_bool},
+    stage::{Index, authored_samples, authored_visibility, has_items, metadata_bool},
     xform,
 };
 
@@ -46,8 +46,11 @@ pub(in crate::stage) fn supported_host(
             return unsupported(index, row, "per-instance primvars", ctx);
         }
     }
-    if field(&prim.fields, "inactiveIds").is_some_and(has_items) {
-        return unsupported(index, row, "inactiveIds list editing", ctx);
+    for (field_row, field) in prim.fields.iter().enumerate() {
+        xform::checkpoint(field_row, ctx)?;
+        if field.name == "inactiveIds" && has_items(&field.value) {
+            return unsupported(index, row, "inactiveIds list editing", ctx);
+        }
     }
     if prim.property("prototypes").is_some_and(|property| {
         property.fields.iter().any(|field| {
@@ -62,19 +65,6 @@ pub(in crate::stage) fn supported_host(
         if !composition(index, ancestor, ctx)? {
             return Ok(false);
         }
-        if index
-            .nth(ancestor)
-            .value("visibility.timeSamples")
-            .is_some_and(authored_samples)
-        {
-            return unsupported(index, ancestor, "time-sampled visibility", ctx);
-        }
-    }
-    for ancestor in ancestors(index, Some(row), start) {
-        ctx.check_cancelled()?;
-        if !visible(index.nth(ancestor))? {
-            return Ok(false);
-        }
     }
     Ok(true)
 }
@@ -85,17 +75,6 @@ fn ancestors<'a>(
     lower: usize,
 ) -> impl Iterator<Item = usize> + 'a {
     std::iter::successors(start, |&row| index.parent(row)).take_while(move |&row| row >= lower)
-}
-
-fn visible(prim: &Prim<'_>) -> Result<bool, ImportError> {
-    match prim.value("visibility") {
-        None | Some(Value::None) => Ok(true),
-        Some(value) => match value.text() {
-            Some("inherited") => Ok(true),
-            Some("invisible") => Ok(false),
-            _ => Err(invalid("visibility must be inherited or invisible")),
-        },
-    }
 }
 
 fn composition(
@@ -140,7 +119,7 @@ fn static_opinions(
             continue;
         }
         if let Some(name) = property.name.strip_suffix(".timeSamples") {
-            if !matches!(name, "extent" | "extentsHint")
+            if !matches!(name, "extent" | "extentsHint" | "visibility")
                 && property.value.as_ref().is_some_and(authored_samples)
             {
                 return unsupported(index, row, &format!("time-sampled {name}"), ctx);
@@ -150,10 +129,6 @@ fn static_opinions(
         }
     }
     Ok(true)
-}
-
-fn authored_samples(value: &Value<'_>) -> bool {
-    has_items(value) && !matches!(value, Value::Dictionary(samples) if samples.is_empty())
 }
 
 fn supported_xform(
@@ -282,12 +257,14 @@ pub(super) fn mesh_leaves(
             row = end;
             continue;
         }
-        if !static_opinions(index, row, ctx)? {
-            return Ok(None);
-        }
-        if row != root && !visible(prim)? {
+        if matches!(prim.type_name.as_ref(), "Mesh" | "Xform" | "Scope")
+            && authored_visibility(prim, index.path(row), ctx)? == Some(false)
+        {
             row = end;
             continue;
+        }
+        if !static_opinions(index, row, ctx)? {
+            return Ok(None);
         }
         if prim.specifier != Specifier::Def {
             unsupported(index, row, "uncomposed prototype override", ctx)?;

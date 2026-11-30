@@ -4,7 +4,7 @@ use baozi_core::{
     Mat4, NormalTransform, Positions, Primitive, Scene, SceneSpace, TopologyKind, Vec3,
 };
 
-use crate::util::{placements, warn_flattened_scene};
+use crate::util::{placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
 mod properties;
@@ -124,7 +124,7 @@ impl<'a> Geometry<'a> {
         let worlds = scene.compute_world_transforms();
         for placement in placements(scene, &worlds) {
             ctx.check_cancelled()?;
-            let transform = Transform::new(placement.transform)?;
+            let transform = Transform::new(placement.transform, scene.space)?;
             for primitive in &scene[placement.mesh].primitives {
                 ctx.check_cancelled()?;
                 let points = match primitive.topology {
@@ -331,7 +331,7 @@ impl Source<'_> {
         corner_at: impl Fn(usize) -> usize,
     ) -> std::io::Result<()> {
         let corners = (0..count as usize).map(|offset| {
-            let offset = if self.transform.reflected && offset != 0 {
+            let offset = if self.transform.reverse_winding && offset != 0 {
                 count as usize - offset
             } else {
                 offset
@@ -407,11 +407,11 @@ impl<'a> FaceLayout<'a> {
 struct Transform {
     matrix: Mat4,
     normal_transform: NormalTransform,
-    reflected: bool,
+    reverse_winding: bool,
 }
 
 impl Transform {
-    fn new(matrix: Mat4) -> Result<Self, ExportError> {
+    fn new(matrix: Mat4, space: SceneSpace) -> Result<Self, ExportError> {
         let normal_transform = matrix
             .normal_transform()
             .filter(|_| matrix.is_finite() && matrix.is_affine())
@@ -419,7 +419,7 @@ impl Transform {
         Ok(Self {
             matrix,
             normal_transform,
-            reflected: normal_transform.is_reflected(),
+            reverse_winding: reverse_winding_for_ccw_cross(space, normal_transform.is_reflected()),
         })
     }
 

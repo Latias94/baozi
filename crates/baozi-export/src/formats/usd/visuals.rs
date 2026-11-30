@@ -29,12 +29,22 @@ pub(super) fn camera(
             znear,
             zfar,
         } => {
+            let needs_near_fallback = znear == f32::MAX && zfar.is_none();
             if aspect_ratio.is_none() || zfar.is_none() {
                 ctx.warn_loss(
                     "usd.camera_projection",
-                    "OpenUSD requires an explicit perspective aspect ratio and finite far plane",
+                    if needs_near_fallback {
+                        "OpenUSD requires finite clipping planes; lowering the near plane to leave room for a finite far plane"
+                    } else {
+                        "OpenUSD requires an explicit perspective aspect ratio and finite far plane"
+                    },
                 )?;
             }
+            let znear = if needs_near_fallback {
+                znear.next_down()
+            } else {
+                znear
+            };
             let aspect = f64::from(aspect_ratio.unwrap_or(1.5));
             let aperture_to_focal = 2.0 * (f64::from(yfov) / 2.0).tan();
             let optics = camera.physical_optics.map(|optics| {

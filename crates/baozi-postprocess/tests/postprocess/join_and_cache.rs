@@ -1,6 +1,8 @@
 use baozi_core::{
-    Aabb, AttributeDomain, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Positions, Primitive,
-    TangentAttribute, TangentBasis, TopologyKind, TypedAttribute,
+    Aabb, AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AttributeDomain, BlendMode, Material, MaterialVariant, MorphDelta,
+    MorphTargetDeltas, MorphTargetInfo, Positions, Primitive, TangentAttribute, TangentBasis,
+    TopologyKind, TransmissionFactors, TypedAttribute,
 };
 use baozi_postprocess::{
     OptimizeVertexCache, PassContext, PostProcessErrorKind, PostProcessPass, UnifyAndJoinVertices,
@@ -221,6 +223,138 @@ fn sparse_delta(indices: &[u32], values: &[[f32; 3]]) -> MorphDelta {
 
 #[test]
 fn cache_optimizer_resumes_the_high_valence_fan_before_disconnected_faces() {
+    let input = interleaved_fan();
+    let mut scene = scene_with(input.clone());
+
+    OptimizeVertexCache
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    let result = &scene.meshes[0].primitives[0];
+    let faces = result.smoothing_groups.as_deref().unwrap();
+    assert_eq!(&faces[..9], &[0, 7, 14, 21, 28, 35, 42, 49, 56]);
+    let mut sorted_faces = faces.to_vec();
+    sorted_faces.sort_unstable();
+    assert!(sorted_faces.into_iter().eq(0..input.face_count() as u32));
+    for (face, &source) in faces.iter().enumerate() {
+        for corner in 0..3 {
+            assert_eq!(
+                result
+                    .positions
+                    .get_f32(result.vertex_index(face * 3 + corner)),
+                input
+                    .positions
+                    .get_f32(input.vertex_index(source as usize * 3 + corner))
+            );
+        }
+    }
+    scene.validate().unwrap();
+}
+
+#[test]
+fn cache_optimizer_remaps_fetch_without_reordering_order_sensitive_faces() {
+    let input = interleaved_fan();
+    let mut scene = scene_with(input.clone());
+    let opaque = scene.add_material(Material::default());
+    let blended = scene.add_material(Material {
+        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
+        ..Material::default()
+    });
+    let transmissive = scene.add_material(Material {
+        transmission: Some(TransmissionFactors { factor: 0.5 }),
+        ..Material::default()
+    });
+    let variant = scene.add_material_variant(MaterialVariant::new("Blended"));
+
+    for (label, material, variants) in [
+        ("blended", blended, vec![]),
+        ("transmissive", transmissive, vec![]),
+        ("blended variant", opaque, vec![(variant, blended)]),
+    ] {
+        let draw = &mut scene.meshes[0].primitives[0];
+        *draw = input.clone();
+        draw.material = Some(material);
+        draw.material_variants = variants;
+
+        OptimizeVertexCache
+            .run(&mut scene, &mut PassContext::default())
+            .unwrap();
+
+        let result = &scene.meshes[0].primitives[0];
+        assert_eq!(result.smoothing_groups, input.smoothing_groups, "{label}");
+        let indices = result.indices.as_deref().unwrap();
+        assert_eq!(indices.len(), input.corner_count(), "{label}");
+        assert_eq!(&indices[..3], &[0, 1, 2], "{label} fetch order");
+        for (corner, &vertex) in indices.iter().enumerate() {
+            assert_eq!(
+                result.positions.get_f32(vertex as usize),
+                input.positions.get_f32(input.vertex_index(corner)),
+                "{label} corner {corner}"
+            );
+        }
+        scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn cache_optimizer_preserves_base_and_variant_order_for_animated_transmission() {
+    let input = interleaved_fan();
+    let mut scene = scene_with(input.clone());
+    let zero_transmission = Material {
+        transmission: Some(TransmissionFactors { factor: 0.0 }),
+        ..Material::default()
+    };
+    let opaque = scene.add_material(zero_transmission.clone());
+    let animated = scene.add_material(zero_transmission);
+    let variant = scene.add_material_variant(MaterialVariant::new("Animated transmission"));
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer(format!(
+                "/materials/{}/extensions/KHR_materials_transmission/transmissionFactor",
+                animated.0
+            )),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![0.0, 0.8]),
+        )],
+    ));
+    scene.meshes[0].primitives = [
+        (animated, vec![]),
+        (opaque, vec![(variant, animated)]),
+        (opaque, vec![(variant, opaque)]),
+    ]
+    .into_iter()
+    .map(|(material, variants)| {
+        let mut draw = input.clone();
+        draw.material = Some(material);
+        draw.material_variants = variants;
+        draw
+    })
+    .collect();
+    scene.validate().unwrap();
+
+    OptimizeVertexCache
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    let order_preserved: Vec<_> = scene.meshes[0]
+        .primitives
+        .iter()
+        .map(|draw| draw.smoothing_groups == input.smoothing_groups)
+        .collect();
+    assert_eq!(
+        order_preserved,
+        [true, true, false],
+        "base, variant, control"
+    );
+    for draw in &scene.meshes[0].primitives[..2] {
+        assert_eq!(&draw.indices.as_deref().unwrap()[..3], &[0, 1, 2]);
+    }
+    scene.validate().unwrap();
+}
+
+fn interleaved_fan() -> Primitive {
     let hub = 162;
     let mut triangles = vec![[0, hub, 1]];
     for first in (2..hub).step_by(20) {
@@ -232,33 +366,8 @@ fn cache_optimizer_resumes_the_high_valence_fan_before_disconnected_faces() {
     let positions: Vec<_> = (0..=hub)
         .map(|vertex| [vertex as f32, (vertex * vertex) as f32, 0.])
         .collect();
-    let mut scene = scene_with({
-        let mut primitive =
-            Primitive::new(TopologyKind::Triangles, Positions::F32(positions.clone()));
-        primitive.indices = Some(triangles.iter().flatten().copied().collect());
-        primitive.smoothing_groups = Some((0..triangles.len() as u32).collect());
-        primitive
-    });
-
-    OptimizeVertexCache
-        .run(&mut scene, &mut PassContext::default())
-        .unwrap();
-
-    let result = &scene.meshes[0].primitives[0];
-    let faces = result.smoothing_groups.as_deref().unwrap();
-    assert_eq!(&faces[..9], &[0, 7, 14, 21, 28, 35, 42, 49, 56]);
-    let mut sorted_faces = faces.to_vec();
-    sorted_faces.sort_unstable();
-    assert!(sorted_faces.into_iter().eq(0..triangles.len() as u32));
-    for (face, &source) in faces.iter().enumerate() {
-        for (corner, &vertex) in triangles[source as usize].iter().enumerate() {
-            assert_eq!(
-                result
-                    .positions
-                    .get_f32(result.vertex_index(face * 3 + corner)),
-                positions[vertex as usize]
-            );
-        }
-    }
-    scene.validate().unwrap();
+    let mut primitive = Primitive::new(TopologyKind::Triangles, Positions::F32(positions));
+    primitive.indices = Some(triangles.iter().flatten().copied().collect());
+    primitive.smoothing_groups = Some((0..triangles.len() as u32).collect());
+    primitive
 }

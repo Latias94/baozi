@@ -116,6 +116,27 @@ impl Skeletons {
         }
         Ok(())
     }
+
+    pub(super) fn warn_unplaced(
+        &self,
+        skin_count: usize,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let mut placed = vec![false; skin_count];
+        for (&(skin, _), rig) in &self.rigs {
+            ctx.check_cancelled()?;
+            if rig.is_some() {
+                placed[skin.index()] = true;
+            }
+        }
+        if let Some(index) = placed.iter().position(|&placed| !placed) {
+            ctx.warn_loss(
+                "usd.unplaced_skin",
+                format!("OpenUSD export omits skins without a projected mesh binding (starting at ID {index})"),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl Rig {
