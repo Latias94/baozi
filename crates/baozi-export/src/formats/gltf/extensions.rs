@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use baozi_core::{MeshId, MetadataValue, NodeId, Scene, TextureRole};
+use baozi_core::{MeshId, MetadataValue, NodeId, Scene, TextureRole, authored_metadata};
 use serde_json::{Map, Value, map::Entry};
 
 use super::{
@@ -312,7 +312,7 @@ fn restore_namespaced_extras(
             continue;
         }
         let consumed = consumed.get(&target);
-        let remaining = metadata.iter().filter(|(key, _)| {
+        let remaining = authored_metadata(metadata).filter(|(key, _)| {
             is_namespaced_metadata_key(key) && !consumed.is_some_and(|keys| keys.contains(*key))
         });
         let object = target
@@ -531,7 +531,8 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
     /// Attaches a payload representing an existing metadata key on the target.
     ///
     /// Use this handler's exact extension name for imported metadata on any supported host.
-    /// The document and source nodes also accept namespaced keys such as `example:physics`.
+    /// The document and source nodes also accept authored namespaced keys such as
+    /// `example:physics`, excluding importer provenance.
     /// A successful attachment consumes the key at that target. Explicitly authored
     /// `extras`, including a same-named entry, retain their values.
     pub fn attach_from_metadata(
@@ -544,13 +545,16 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
         let valid = if key == self.name {
             self.builder.deferred_metadata.get(target, key).is_some()
         } else if is_namespaced_metadata_key(key) {
-            match target {
-                GltfExtensionTarget::Document => self.scene.metadata.contains_key(key),
-                GltfExtensionTarget::Node(node) => self.scene.nodes[self.node_index(node)?]
-                    .metadata
-                    .contains_key(key),
-                _ => false,
-            }
+            let metadata = match target {
+                GltfExtensionTarget::Document => Some(&self.scene.metadata),
+                GltfExtensionTarget::Node(node) => {
+                    Some(&self.scene.nodes[self.node_index(node)?].metadata)
+                }
+                _ => None,
+            };
+            metadata.is_some_and(|metadata| {
+                authored_metadata(metadata).any(|(candidate, _)| candidate == key)
+            })
         } else {
             false
         };

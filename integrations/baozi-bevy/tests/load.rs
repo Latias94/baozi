@@ -76,6 +76,63 @@ fn bevy_tangents_match_the_top_left_uv_quad() {
 }
 
 #[test]
+fn fbx_authored_tangent_signs_match_bevy_after_uv_conversion() {
+    let input = br#"; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+Objects: {
+    Geometry: 1, "Geometry::Triangle", "Mesh" {
+        Vertices: *9 { a: 0,0,0,100,0,0,0,100,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+        LayerElementNormal: 0 {
+            MappingInformationType: "ByVertice"
+            ReferenceInformationType: "Direct"
+            Normals: *9 { a: 0,0,1,0,0,1,0,0,1 }
+        }
+        LayerElementTangent: 0 {
+            MappingInformationType: "ByVertice"
+            ReferenceInformationType: "Direct"
+            Tangents: *9 { a: 1,0,0,1,0,0,1,0,0 }
+            TangentsW: *3 { a: 1,-1,1 }
+        }
+        LayerElementUV: 0 {
+            MappingInformationType: "ByVertice"
+            ReferenceInformationType: "Direct"
+            UV: *6 { a: 0,0,1,0,0,1 }
+        }
+    }
+    Model: 2, "Model::Triangle", "Mesh" {}
+}
+Connections: {
+    C: "OO",1,2
+    C: "OO",2,0
+}
+"#;
+    let mut app = headless(&[("authored.fbx", input)]);
+    let mesh: Handle<Mesh> = load(&mut app, "test://authored.fbx#Mesh0/Primitive0");
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let mesh = meshes.get(&mesh).unwrap();
+    let Some(VertexAttributeValues::Float32x4(tangents)) = mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+    else {
+        panic!("expected the authored tangent stream");
+    };
+    let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+        panic!("expected converted UVs");
+    };
+    assert_eq!(uvs, &[[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
+    assert_eq!(
+        tangents,
+        &[
+            [-1.0, 0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0, -1.0],
+            [-1.0, 0.0, 0.0, 1.0],
+        ]
+    );
+}
+
+#[test]
 fn bevy_mesh_linearizes_ply_rgb_but_not_alpha() {
     let mut app = headless(&[(
         "color.ply",

@@ -9,9 +9,13 @@ use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::quote;
 use syn::{
-    Data, DataStruct, DeriveInput, Error, Expr, Field, Fields, GenericArgument, Generics, Ident,
-    LitByteStr, LitStr, Path, PathArguments, Result, Type, WherePredicate, meta::ParseNestedMeta,
-    parse::Parse, parse_macro_input, parse_quote_spanned, spanned::Spanned,
+    Data, DataStruct, DeriveInput, Error, Expr, Field, Fields, GenericArgument, Ident, Lifetime,
+    LitByteStr, LitStr, Path, PathArguments, Result, Type, WherePredicate,
+    meta::ParseNestedMeta,
+    parse::Parse,
+    parse_macro_input, parse_quote_spanned,
+    spanned::Spanned,
+    visit::{self, Visit},
 };
 
 /// Derives sequential, byte-order-aware binary reads for a named struct.
@@ -166,7 +170,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         }
         let ty = &field.ty;
         let read = field_read(&options, ty, &reader, &start, &import)?;
-        if let Some(bound) = field_bound(&options, ty, &input.generics, &import) {
+        if let Some(bound) = field_bound(&options, ty, &input, &import) {
             bounds.push(bound);
         }
         let assertion = options.assertion.map(|expr| {
@@ -219,21 +223,22 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
 fn field_bound(
     options: &FieldOptions,
     ty: &Type,
-    generics: &Generics,
+    record: &DeriveInput,
     import: &Tokens,
 ) -> Option<WherePredicate> {
-    if generics.params.is_empty() || options.fixed_str.is_some() {
+    if record.generics.params.is_empty() || options.fixed_str.is_some() {
         return None;
     }
     if options.skip.is_some() {
-        return Some(parse_quote_spanned!(ty.span()=> #ty: ::core::default::Default));
+        return uses_generic_parameter(ty, record, true)
+            .then(|| parse_quote_spanned!(ty.span()=> #ty: ::core::default::Default));
     }
     let payload = if options.count.is_some() {
         vec_element(ty)?
     } else {
         ty
     };
-    uses_type_parameter(payload, generics)
+    uses_generic_parameter(payload, record, false)
         .then(|| parse_quote_spanned!(payload.span()=> #payload: #import::util::BinaryRead))
 }
 
@@ -251,24 +256,63 @@ fn vec_element(ty: &Type) -> Option<&Type> {
     }
 }
 
-fn uses_type_parameter(ty: &Type, generics: &Generics) -> bool {
-    match ty {
-        Type::Path(path) => {
-            if let Some(qualified) = &path.qself {
-                return uses_type_parameter(&qualified.ty, generics);
-            }
-            path.path.leading_colon.is_none()
-                && path.path.segments.first().is_some_and(|segment| {
-                    generics
-                        .type_params()
-                        .any(|parameter| parameter.ident == segment.ident)
-                })
-        }
-        Type::Array(array) => uses_type_parameter(&array.elem, generics),
-        Type::Paren(paren) => uses_type_parameter(&paren.elem, generics),
-        Type::Group(group) => uses_type_parameter(&group.elem, generics),
-        _ => false,
+fn uses_generic_parameter(ty: &Type, record: &DeriveInput, count_self: bool) -> bool {
+    struct GenericUse<'a> {
+        record: &'a DeriveInput,
+        count_self: bool,
+        found: bool,
     }
+
+    impl<'ast> Visit<'ast> for GenericUse<'_> {
+        fn visit_path(&mut self, path: &'ast Path) {
+            if self.found {
+                return;
+            }
+            if path.leading_colon.is_none()
+                && let Some(segment) = path.segments.first()
+            {
+                if segment.ident == "Self" {
+                    self.found = self.count_self;
+                    return;
+                }
+                let generics = &self.record.generics;
+                self.found = generics
+                    .type_params()
+                    .map(|parameter| &parameter.ident)
+                    .chain(generics.const_params().map(|parameter| &parameter.ident))
+                    .any(|parameter| *parameter == segment.ident);
+                if !self.count_self
+                    && (path.segments.len() == 1
+                        || (path.segments.len() == 2 && segment.ident == "self"))
+                    && path
+                        .segments
+                        .last()
+                        .is_some_and(|last| last.ident == self.record.ident)
+                {
+                    return;
+                }
+            }
+            if !self.found {
+                visit::visit_path(self, path);
+            }
+        }
+
+        fn visit_lifetime(&mut self, lifetime: &'ast Lifetime) {
+            self.found |= self
+                .record
+                .generics
+                .lifetimes()
+                .any(|parameter| parameter.lifetime.ident == lifetime.ident);
+        }
+    }
+
+    let mut visitor = GenericUse {
+        record,
+        count_self,
+        found: false,
+    };
+    visitor.visit_type(ty);
+    visitor.found
 }
 
 fn field_read(
@@ -370,4 +414,29 @@ fn import_path(explicit: Option<Path>) -> Result<Tokens> {
         Span::call_site(),
         "BinaryRead requires `baozi-import` or `baozi` with the `binary-derive` feature",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipped_concrete_types_do_not_enter_the_public_impl_bounds() {
+        let record = syn::parse_quote! {
+            #[baozi(crate = baozi_import)]
+            pub struct Record<Value> {
+                #[baozi(skip = 1)]
+                padding: PrivatePadding,
+                value: Value,
+            }
+        };
+        let implementation: syn::ItemImpl = syn::parse2(expand(record).unwrap()).unwrap();
+        let predicates = &implementation.generics.where_clause.unwrap().predicates;
+        assert_eq!(predicates.len(), 1);
+        assert!(matches!(
+            predicates.first(),
+            Some(WherePredicate::Type(predicate))
+                if matches!(&predicate.bounded_ty, Type::Path(path) if path.path.is_ident("Value"))
+        ));
+    }
 }

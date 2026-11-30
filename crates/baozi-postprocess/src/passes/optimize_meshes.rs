@@ -1,8 +1,9 @@
 use std::{collections::HashSet, mem::discriminant, ops::Range};
 
 use baozi_core::{
-    AnimationTarget, CustomAttributeData, LogicalMesh, MeshId, MeshInstanceId, MetadataMap,
-    MetadataValue, MorphDelta, Positions, Primitive, Scene, TexcoordValues, TopologyKind,
+    AnimationTarget, CustomAttributeData, GLTF_SOURCE_INDEX_KEY, LogicalMesh, MeshId,
+    MeshInstanceId, MetadataMap, MetadataValue, MorphDelta, Positions, Primitive, Scene,
+    TexcoordValues, TopologyKind, authored_metadata,
 };
 
 use super::{
@@ -17,6 +18,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// Consecutive instances with matching placements can also join across singly referenced
 /// static meshes attached to the same node. Blended and transmissive draws keep their boundaries.
 /// Opaque animation pointers prevent rewriting mesh and primitive indices.
+/// A direct glTF source index survives only when all merged meshes carry the same one.
 /// Arena remapping points each absorbed mesh ID to the resulting merged mesh.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OptimizeMeshes {
@@ -147,6 +149,15 @@ fn same_metadata(a: &MetadataMap, b: &MetadataMap) -> bool {
         && a.iter()
             .zip(b)
             .all(|((ak, av), (bk, bv))| ak == bk && same_metadata_value(av, bv))
+}
+
+fn same_authored_metadata(a: &MetadataMap, b: &MetadataMap) -> bool {
+    let mut other = authored_metadata(b);
+    authored_metadata(a).all(|(key, value)| {
+        other.next().is_some_and(|(other_key, other_value)| {
+            key == other_key && same_metadata_value(value, other_value)
+        })
+    }) && other.next().is_none()
 }
 
 fn same_metadata_value(a: &MetadataValue, b: &MetadataValue) -> bool {
@@ -439,7 +450,7 @@ fn merge_placements(
                 let left = active.as_ref().map_or(last, |merge| &merge.draw);
                 if keep.instance_transforms != next.instance_transforms
                     || mesh.name != other.name
-                    || !same_metadata(&mesh.metadata, &other.metadata)
+                    || !same_authored_metadata(&mesh.metadata, &other.metadata)
                     || !same_metadata(&keep.metadata, &next.metadata)
                     || !rules.can_join(left, &other.primitives[0])
                 {
@@ -505,6 +516,14 @@ fn merge_placements(
         output,
     } in &mut merges
     {
+        let source_index = scene[*keep].metadata.get(GLTF_SOURCE_INDEX_KEY);
+        if matches!(source_index, Some(MetadataValue::Uint(index)) if u32::try_from(*index).is_ok())
+            && absorbed
+                .iter()
+                .any(|&id| scene[id].metadata.get(GLTF_SOURCE_INDEX_KEY) != source_index)
+        {
+            scene[*keep].metadata.remove(GLTF_SOURCE_INDEX_KEY);
+        }
         let mut retain = apply_draw_merges(std::mem::take(draws));
         for id in std::iter::once(*keep).chain(absorbed.iter().copied()) {
             output.extend(

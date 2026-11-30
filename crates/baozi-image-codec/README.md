@@ -55,6 +55,8 @@ default. It checks static PNG chunk framing and critical CRCs, or JPEG segment f
 component fields, the first-scan header, and the end-of-image marker. Set
 `with_native_passthrough(false)` to encode every supported embedded input as PNG. JPEG passthrough
 does not decode entropy-coded data. JPEG decoding reads the encoded bytes from a borrowed slice.
+JPEG inputs with a declared APP0 segment length of six are rejected even in passthrough mode
+because the JPEG decoder does not preserve that segment boundary. Standard JFIF is unaffected.
 Sequential multi-scan JPEG layouts that change tables between scans may be kept as JPEG but
 return an error when decoded to pixels instead of producing partial pixels.
 

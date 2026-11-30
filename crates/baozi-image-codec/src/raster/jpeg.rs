@@ -1,4 +1,5 @@
 use baozi_postprocess::PostProcessError;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
 
 use crate::{DecodeLimits, Dimensions};
 
@@ -16,6 +17,27 @@ pub(super) enum ScanLayout {
 }
 
 impl Frame<'_> {
+    pub(super) fn check_decoder_layout(
+        &self,
+        dimensions: Option<(usize, usize)>,
+        frame_info: Option<(usize, bool)>,
+        input_colorspace: Option<ColorSpace>,
+    ) -> Result<(), PostProcessError> {
+        let expected_dimensions = (
+            self.dimensions.width as usize,
+            self.dimensions.height as usize,
+        );
+        let components = self.components.len();
+        let progressive = self.layout == ScanLayout::Progressive;
+        if dimensions != Some(expected_dimensions)
+            || frame_info != Some((components, progressive))
+            || input_colorspace.as_ref().map(ColorSpace::num_components) != Some(components)
+        {
+            return Err(super::Format::Jpeg.invalid("decoder header disagrees with JPEG preflight"));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_decode_budget(
         &self,
         limits: DecodeLimits,
@@ -90,6 +112,33 @@ impl Frame<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_must_agree_with_preflight_before_progressive_pixel_decode() {
+        let frame = Frame {
+            dimensions: DecodeLimits::default().dimensions(4, 8).unwrap(),
+            components: &[[1, 0x11, 0]],
+            layout: ScanLayout::Progressive,
+        };
+        let dimensions = Some((4, 8));
+        let grayscale_progressive = Some((1, true));
+        let luma = Some(ColorSpace::Luma);
+        frame
+            .check_decoder_layout(dimensions, grayscale_progressive, luma)
+            .unwrap();
+        for (dimensions, info, color) in [
+            (Some((8, 4)), grayscale_progressive, luma),
+            (dimensions, Some((4, true)), luma),
+            (dimensions, Some((1, false)), luma),
+            (dimensions, grayscale_progressive, Some(ColorSpace::YCCK)),
+            (dimensions, grayscale_progressive, Some(ColorSpace::YCbCr)),
+        ] {
+            let error = frame
+                .check_decoder_layout(dimensions, info, color)
+                .unwrap_err();
+            assert!(error.to_string().contains("decoder header disagrees"));
+        }
+    }
 
     #[test]
     fn progressive_subsampling_checks_backend_alignment_width() {

@@ -6,6 +6,17 @@ use baozi_postprocess::{PassContext, PostProcessPass};
 use super::{assert_invalid, encoded, rgba, scene};
 
 #[test]
+fn rejects_unsupported_app0_length_before_native_passthrough() {
+    let mut bytes = GRAYSCALE.to_vec();
+    bytes.splice(2..2, *b"\xff\xe0\x00\x06test");
+    assert_invalid(
+        encoded(&bytes, Some("image/jpeg"), None),
+        TextureTranscoder::png(),
+        "unsupported APP0 segment length",
+    );
+}
+
+#[test]
 fn jpeg_preflights_multiscan_planes_and_padded_mcu_scratch() {
     for (marker, width, height, sampling, first_scan, cap) in [
         (0xc2, 32, 32, &[0x11, 0x11, 0x11, 0x11][..], 4, 8192),

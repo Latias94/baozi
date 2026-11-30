@@ -344,6 +344,13 @@ fn decode_jpeg(
     let invalid = |error| Format::Jpeg.invalid(error);
     let mut decoder = JpegDecoder::new_with_options(bytes, options);
     decoder.decode_headers().map_err(invalid)?;
+    frame.check_decoder_layout(
+        decoder.dimensions(),
+        decoder
+            .info()
+            .map(|info| (usize::from(info.components), info.sof.is_progressive())),
+        decoder.get_input_colorspace(),
+    )?;
     if decoder.get_output_colorspace() != Some(colorspace)
         || decoder.output_buffer_size() != Some(len)
     {
@@ -491,6 +498,9 @@ fn jpeg_header<'a>(
                 if length != 4 {
                     return Err(malformed());
                 }
+            }
+            0xe0 if length == 6 => {
+                return Err(Format::Jpeg.invalid("unsupported APP0 segment length"));
             }
             // Application data and comments.
             0xe0..=0xef | 0xfe => {}

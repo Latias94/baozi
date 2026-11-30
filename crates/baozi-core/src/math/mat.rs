@@ -98,7 +98,6 @@ impl Mat4 {
     /// Signed scales and zero scales are allowed.
     pub fn is_trs_decomposable(self) -> bool {
         const MAX_COSINE: f64 = 1e-6;
-        const MAX_CROSS_AXIS_OFFSET: f64 = 2.5e-5;
         if !self.is_finite() || !self.is_affine() {
             return false;
         }
@@ -112,11 +111,9 @@ impl Mat4 {
                 [0.0; 3]
             }
         });
-        [(0, 1), (0, 2), (1, 2)].into_iter().all(|(left, right)| {
-            let cosine = dot3_f64(directions[left], directions[right]).abs();
-            cosine <= MAX_COSINE
-                && cosine * lengths[left].max(lengths[right]) <= MAX_CROSS_AXIS_OFFSET
-        })
+        [(0, 1), (0, 2), (1, 2)]
+            .into_iter()
+            .all(|(left, right)| dot3_f64(directions[left], directions[right]).abs() <= MAX_COSINE)
     }
 
     /// Applies the linear transform and translation to an affine point.

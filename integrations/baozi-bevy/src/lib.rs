@@ -9,8 +9,11 @@ mod projection;
 mod source;
 
 use baozi::{
-    ImportError, ImportLimits, Importer, Pipeline, SceneSpace, eval::EvalError,
+    Diagnostic, ImportError, ImportErrorKind, ImportLimits, Importer, Pipeline, SceneSpace,
+    eval::EvalError,
     image_codec::DecodeImagesToRaw,
+    postprocess::{PassContext, PostProcessErrorKind},
+    scene::UvOrigin,
 };
 use bevy::{
     animation::{AnimatedBy, AnimationTargetId, graph::AnimationGraphHandle},
@@ -85,14 +88,14 @@ fn init_asset<A: Asset>(app: &mut App) {
 #[derive(TypePath)]
 pub struct BaoziAssetLoader {
     importer: Importer,
+    pipeline: Pipeline,
 }
 
 impl Default for BaoziAssetLoader {
     fn default() -> Self {
         Self {
-            importer: Importer::default().with_postprocess(
-                Pipeline::for_gpu(SceneSpace::WGPU).with(DecodeImagesToRaw::new()),
-            ),
+            importer: Importer::default(),
+            pipeline: Pipeline::for_gpu(SceneSpace::WGPU).with(DecodeImagesToRaw::new()),
         }
     }
 }
@@ -150,7 +153,41 @@ impl AssetLoader for BaoziAssetLoader {
         ImportLimits::check_bytes("primary file bytes", bytes.len() as u64, maximum)?;
         let path = source::primary_path(context)?;
         let io = source::preload(&self.importer, &path, bytes, context).await?;
-        let report = self.importer.read_asset(&io, &path)?;
+        let mut report = self.importer.read_asset(&io, &path)?;
+        let restore_authored_uv_signs = report.scene.space.uv_origin == Some(UvOrigin::BottomLeft);
+        let mut passes = PassContext::default()
+            .with_cancellation(self.importer.options().cancellation().clone())
+            .with_max_diagnostics(
+                limits
+                    .max_diagnostics
+                    .saturating_sub(report.diagnostics.len()),
+            );
+        let result = self
+            .pipeline
+            .run_with(&mut report.scene, &mut passes)
+            .map_err(|error| {
+                ImportError::from(if matches!(error.kind(), PostProcessErrorKind::Cancelled) {
+                    ImportErrorKind::Cancelled
+                } else {
+                    ImportErrorKind::Processing(Box::new(error))
+                })
+            });
+        report.diagnostics.extend(
+            passes
+                .into_diagnostics()
+                .into_iter()
+                .map(|warning| Diagnostic::warning(warning.code, warning.message)),
+        );
+        if let Err(error) = result.and_then(|()| limits.validate_scene(&report.scene)) {
+            return Err(error
+                .with_import_context(
+                    Some(report.format),
+                    Some(path),
+                    report.observed_assets,
+                    report.diagnostics,
+                )
+                .into());
+        }
         for diagnostic in report.diagnostics.iter() {
             bevy::log::warn!(
                 "{}: {}: {}",
@@ -159,7 +196,7 @@ impl AssetLoader for BaoziAssetLoader {
                 diagnostic.message
             );
         }
-        projection::scene(report.scene, context, limits)
+        projection::scene(report.scene, context, limits, restore_authored_uv_signs)
     }
 
     fn extensions(&self) -> &[&str] {

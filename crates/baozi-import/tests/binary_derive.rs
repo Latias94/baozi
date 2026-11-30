@@ -303,6 +303,99 @@ fn derive_infers_only_the_bounds_required_by_each_field() {
 }
 
 #[test]
+fn derive_infers_binary_read_for_nested_generic_fields() {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, BinaryRead)]
+    struct Inner<Value> {
+        value: Value,
+    }
+
+    #[derive(BinaryRead)]
+    struct Table<First, Entry, Value, const WIDTH: usize> {
+        first: Inner<First>,
+        count: u8,
+        #[baozi(count = count, max = 2)]
+        entries: Vec<Inner<Entry>>,
+        values: [Inner<Value>; WIDTH],
+        #[baozi(skip = WIDTH)]
+        padding: [u8; WIDTH],
+    }
+
+    let mut reader = BinaryReader::new(b"\x06\x01\x07\x08\x09!!");
+    let table = Table::<u8, u8, u8, 2>::read_from(&mut reader).unwrap();
+    assert_eq!(table.first.value, 6);
+    assert_eq!(table.count, 1);
+    assert_eq!(table.entries, [Inner { value: 7 }]);
+    assert_eq!(table.values.map(|entry| entry.value), [8, 9]);
+    assert_eq!(table.padding, [0, 0]);
+    assert!(reader.is_empty());
+}
+
+#[test]
+fn derived_public_record_can_skip_a_private_concrete_field() {
+    mod consumer {
+        #![deny(private_bounds)]
+
+        use super::BinaryRead;
+
+        #[derive(Default)]
+        struct Padding(u8);
+
+        #[derive(BinaryRead)]
+        pub struct Record<Value> {
+            #[baozi(skip = 1)]
+            padding: Padding,
+            pub value: Value,
+        }
+
+        impl<Value> Record<Value> {
+            pub fn padding(&self) -> u8 {
+                self.padding.0
+            }
+        }
+    }
+
+    let mut reader = BinaryReader::new(b"!\x07");
+    let record = consumer::Record::<u8>::read_from(&mut reader).unwrap();
+    assert_eq!((record.padding(), record.value), (0, 7));
+    assert!(reader.is_empty());
+}
+
+#[test]
+fn skipped_associated_fields_keep_the_default_bound() {
+    trait Layout {
+        type Padding;
+    }
+
+    #[derive(BinaryRead)]
+    struct Record<Value> {
+        #[baozi(skip = 1)]
+        padding: <Self as Layout>::Padding,
+        value: Value,
+    }
+
+    impl<Value> Layout for Record<Value> {
+        type Padding = Value;
+    }
+
+    let mut reader = BinaryReader::new(b"!\x07");
+    let record = Record::<u8>::read_from(&mut reader).unwrap();
+    assert_eq!((record.padding, record.value), (0, 7));
+    assert!(reader.is_empty());
+}
+
+mod qualified_recursion {
+    use super::BinaryRead;
+
+    #[derive(BinaryRead)]
+    pub(super) struct Branch<Value> {
+        pub(super) value: Value,
+        pub(super) count: u8,
+        #[baozi(count = count, max = 1)]
+        pub(super) children: Vec<self::Branch<Value>>,
+    }
+}
+
+#[test]
 fn recursive_records_stop_at_the_configured_depth_without_consuming_input() {
     #[derive(Debug, BinaryRead)]
     struct Branch<Value> {
@@ -333,6 +426,12 @@ fn recursive_records_stop_at_the_configured_depth_without_consuming_input() {
     assert_eq!((branch.value, branch.count), (b'a', 1));
     assert_eq!(branch.children[0].value, b'b');
     assert!(branch.children[0].children.is_empty());
+    assert!(reader.is_empty());
+
+    let mut reader = BinaryReader::new(b"a\x01b\0").with_max_depth(3);
+    let branch = qualified_recursion::Branch::<u8>::read_from(&mut reader).unwrap();
+    assert_eq!(usize::from(branch.count), branch.children.len());
+    assert_eq!((branch.value, branch.children[0].value), (b'a', b'b'));
     assert!(reader.is_empty());
 }
 

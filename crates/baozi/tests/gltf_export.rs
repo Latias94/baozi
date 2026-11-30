@@ -7,8 +7,8 @@ use std::sync::Arc;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, AuthoredTransform, Camera, ColorChannel, ColorInterpretation, CustomAttribute,
-    CustomAttributeData, FrontFaceWinding, GLTF_SOURCE_INDEX_KEY, Image, ImageData, ImageId,
-    InfluenceRows, Light, LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId,
+    CustomAttributeData, EulerOrder, FrontFaceWinding, GLTF_SOURCE_INDEX_KEY, Image, ImageData,
+    ImageId, InfluenceRows, Light, LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId,
     MaterialVariant, MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap,
     MetadataValue, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat,
     Scene, SceneSpace, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
@@ -16,10 +16,13 @@ use baozi_core::{
 };
 #[cfg(feature = "format-vrm")]
 use baozi_core::{ShadingModel, ToonFactors, UvOrigin};
-use baozi_export::formats::{GltfBuffer, GltfImageStorage};
+use baozi_export::formats::{
+    GltfBuffer, GltfExportExtension, GltfExportExtensionContext, GltfExportExtensions,
+    GltfExtensionTarget, GltfImageStorage,
+};
 use baozi_export::{
     ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportOption,
-    ExportRegistry, Exporter, FormatExporter,
+    ExportOptions, ExportRegistry, Exporter, FormatExporter,
 };
 use baozi_format_gltf::GltfImporter;
 #[cfg(feature = "format-vrm")]
@@ -84,6 +87,101 @@ fn triangle_scene(primitive: Primitive) -> Scene {
         mesh_instances: vec![MeshInstance::new(MeshId(0), NodeId(0))],
         ..Scene::default()
     }
+}
+
+#[test]
+fn strict_roundtrip_preserves_large_rotated_node_matrices() {
+    for magnitude in [1_000.0, 10_000.0] {
+        let matrix = Mat4::from_trs(
+            Vec3::new(7.0, 8.0, 9.0),
+            EulerOrder::Xyz.to_quat([0.25, -0.5, 1.0]),
+            [magnitude; 3].into(),
+        );
+        let source = json!({
+            "asset": {"version": "2.0"},
+            "nodes": [{"matrix": <[f32; 16]>::from(matrix)}],
+            "scenes": [{"nodes": [0]}],
+            "scene": 0,
+        });
+        let import = importer()
+            .read_bytes("large.gltf", &serde_json::to_vec(&source).unwrap())
+            .unwrap();
+        assert!(import.diagnostics.is_empty());
+        let (bytes, export) = exporter()
+            .export_to_bytes("large.gltf", &import.scene)
+            .unwrap();
+        assert!(export.diagnostics.is_empty());
+        let reimport = importer().read_bytes("large.gltf", &bytes).unwrap();
+        assert!(reimport.diagnostics.is_empty());
+        assert_eq!(
+            reimport.scene.nodes[0].transform,
+            AuthoredTransform::Matrix(matrix)
+        );
+    }
+}
+
+#[test]
+fn gltf_export_hooks_neither_restore_nor_claim_source_provenance() {
+    struct VerifyExtras {
+        claim_provenance: bool,
+    }
+
+    impl GltfExportExtension for VerifyExtras {
+        fn name(&self) -> &str {
+            "VENDOR_provenance_test"
+        }
+
+        fn export(
+            &self,
+            _scene: &Scene,
+            context: &mut GltfExportExtensionContext<'_, '_>,
+        ) -> Result<(), ExportError> {
+            if self.claim_provenance {
+                return context.attach_from_metadata(
+                    GltfExtensionTarget::Node(NodeId(0)),
+                    GLTF_SOURCE_INDEX_KEY,
+                    json!({}),
+                );
+            }
+            context.attach(GltfExtensionTarget::Document, json!({"active": true}))
+        }
+    }
+
+    let source = br#"{
+      "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2,3]}],
+      "nodes":[{},{"extras":5},{"extras":[1,"paint"]},{"extras":{"gltf:source-index":99}}]
+    }"#;
+    let scene = importer().read_bytes("extras.gltf", source).unwrap().scene;
+    assert_eq!(
+        scene.nodes[0].metadata[GLTF_SOURCE_INDEX_KEY],
+        MetadataValue::Uint(0)
+    );
+    let options = |claim_provenance| {
+        ExportOptions::new()
+            .with_mode(ExportMode::Strict)
+            .with_option(
+                GltfExportExtensions::default()
+                    .with_extension(Arc::new(VerifyExtras { claim_provenance })),
+            )
+    };
+    let (bytes, report) = exporter()
+        .export_to_bytes_with("extras.gltf", &scene, &options(false))
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        doc["extensions"]["VENDOR_provenance_test"],
+        json!({"active": true})
+    );
+    assert_eq!(
+        doc["nodes"],
+        json!([{}, {"extras": 5}, {"extras": [1, "paint"]}, {"extras": {(GLTF_SOURCE_INDEX_KEY): 99}}])
+    );
+    let error = exporter()
+        .export_to_bytes_with("extras.gltf", &scene, &options(true))
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::InvalidData(message)
+        if message.contains(GLTF_SOURCE_INDEX_KEY)));
 }
 
 #[test]
@@ -631,7 +729,7 @@ fn gltf_emits_zero_scale_as_trs_and_diagnoses_shear() {
 
     scene.nodes[0].transform = AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
         [1.0e8, 0.0, 0.0, 0.0],
-        [32.0, 1.0e8, 0.0, 0.0],
+        [256.0, 1.0e8, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ]));

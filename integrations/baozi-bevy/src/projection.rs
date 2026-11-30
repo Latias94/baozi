@@ -24,11 +24,13 @@ pub(crate) fn scene(
     source: BaoziScene,
     context: &mut LoadContext<'_>,
     limits: &ImportLimits,
+    restore_authored_uv_signs: bool,
 ) -> Result<Scene, BaoziLoadError> {
     let mut world = World::new();
     let graph = Graph::spawn(&source, &mut world)?;
     let materials = material::project(&source, context, limits)?;
-    add_instances(&source, &graph, &materials, &mut world, context, limits)?;
+    let meshes = mesh::MeshAssets::new(limits, restore_authored_uv_signs);
+    add_instances(&source, &graph, &materials, &mut world, context, meshes)?;
     if let Some(handle) =
         animation::project(&source, &graph.targets, &graph.morph_targets, context)?
     {
@@ -104,9 +106,8 @@ fn add_instances(
     materials: &material::MaterialAssets,
     world: &mut World,
     context: &mut LoadContext<'_>,
-    limits: &ImportLimits,
+    mut meshes: mesh::MeshAssets,
 ) -> Result<(), BaoziLoadError> {
-    let mut meshes = mesh::MeshAssets::new(limits);
     let mut skins = SkinAssets::default();
     for (index, instance) in source.mesh_instances.iter().enumerate() {
         let Some(logical) = source.mesh(instance.mesh) else {

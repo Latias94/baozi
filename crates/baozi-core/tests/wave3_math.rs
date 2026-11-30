@@ -25,13 +25,15 @@ fn transpose_swaps_rows_and_columns() {
 }
 
 #[test]
-fn trs_decomposability_checks_affinity_and_both_shear_tolerances() {
+fn trs_decomposability_checks_affinity_and_scale_invariant_orthogonality() {
     let rotation = EulerOrder::Xyz.to_quat([0.25, -0.5, 1.0]);
     for scale in [
         [-2.0, 3.0, 4.0],
         [-2.0, 0.0, 4.0],
         [0.0, 0.0, 4.0],
         [0.0; 3],
+        [1_000.0; 3],
+        [10_000.0; 3],
     ] {
         assert!(Mat4::from_trs(Vec3::ONE, rotation, scale.into()).is_trs_decomposable());
     }
@@ -39,8 +41,7 @@ fn trs_decomposability_checks_affinity_and_both_shear_tolerances() {
     matrix.columns[1][0] = 0.5e-6;
     assert!(matrix.is_trs_decomposable());
     matrix.columns[0][0] = 100.0;
-    assert!(!matrix.is_trs_decomposable());
-    matrix.columns[0][0] = 1.0;
+    assert!(matrix.is_trs_decomposable());
     matrix.columns[1][0] = 2.0e-6;
     assert!(!matrix.is_trs_decomposable());
     matrix.columns[2] = [0.0; 4];

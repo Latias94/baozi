@@ -28,14 +28,16 @@ pub(crate) struct MeshAssets {
     assets: HashMap<(MeshId, bool), Vec<PrimitiveAsset>>,
     morph_bytes: u64,
     morph_limit: u64,
+    restore_authored_uv_signs: bool,
 }
 
 impl MeshAssets {
-    pub(crate) fn new(limits: &ImportLimits) -> Self {
+    pub(crate) fn new(limits: &ImportLimits, restore_authored_uv_signs: bool) -> Self {
         Self {
             assets: HashMap::new(),
             morph_bytes: 0,
             morph_limit: limits.max_image_bytes,
+            restore_authored_uv_signs,
         }
     }
 
@@ -64,7 +66,7 @@ impl MeshAssets {
             };
             let label = format!("Mesh{}/Primitive{index}{suffix}", id.index());
             let use_skin = skinned && primitive.influences.is_some();
-            let mut mesh = project(primitive, use_skin)
+            let mut mesh = project(primitive, use_skin, self.restore_authored_uv_signs)
                 .map_err(|reason| BaoziLoadError::Projection(format!("{label}: {reason}")))?;
             let morphed = !primitive.positions.is_empty()
                 && primitive.morph_deltas.iter().any(|delta| {
@@ -106,7 +108,11 @@ impl MeshAssets {
     }
 }
 
-fn project(primitive: &Primitive, skinned: bool) -> Result<Mesh, &'static str> {
+fn project(
+    primitive: &Primitive,
+    skinned: bool,
+    restore_authored_uv_signs: bool,
+) -> Result<Mesh, &'static str> {
     if !primitive.is_vertex_domain() {
         return Err("GPU preparation did not produce vertex-domain attributes");
     }
@@ -142,18 +148,18 @@ fn project(primitive: &Primitive, skinned: bool) -> Result<Mesh, &'static str> {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.values.clone());
     }
     if let Some(tangents) = &primitive.tangents {
-        let values = match tangents.basis {
-            TangentBasis::SignInW => Some(tangents.values.clone()),
-            TangentBasis::MikkTSpace | TangentBasis::MikkTSpaceUv(_) => Some(
-                tangents
-                    .values
-                    .iter()
-                    .map(|&[x, y, z, sign]| [x, y, z, -sign])
-                    .collect::<Vec<_>>(),
-            ),
+        let negate = match tangents.basis {
+            TangentBasis::SignInW => Some(restore_authored_uv_signs),
+            TangentBasis::MikkTSpace | TangentBasis::MikkTSpaceUv(_) => Some(true),
             _ => None,
         };
-        if let Some(values) = values {
+        if let Some(negate) = negate {
+            let mut values = tangents.values.clone();
+            if negate {
+                for row in &mut values {
+                    row[3] = -row[3];
+                }
+            }
             mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, values);
         }
     }
@@ -288,7 +294,7 @@ mod tests {
             vec![value],
             TangentBasis::SignInW,
         ));
-        let mesh = project(&primitive, false).unwrap();
+        let mesh = project(&primitive, false, false).unwrap();
         let Some(VertexAttributeValues::Float32x4(tangents)) =
             mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
         else {
@@ -300,7 +306,7 @@ mod tests {
         tangents.values[0][3] = 0.0;
         tangents.basis = TangentBasis::Unknown;
         assert!(
-            project(&primitive, false)
+            project(&primitive, false, false)
                 .unwrap()
                 .attribute(Mesh::ATTRIBUTE_TANGENT)
                 .is_none()
