@@ -21,6 +21,7 @@ permissions:
 env:
   RUST_FUZZ_NIGHTLY: nightly-2026-10-28
   CARGO_FUZZ_VERSION: 0.13.2
+  FUZZ_BUILD_TARGET: x86_64-unknown-linux-gnu
 
 jobs:
   fuzz:
@@ -116,7 +117,7 @@ jobs:
       - name: Check fuzz target
         run: |
           cargo metadata --locked --all-features --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
-          cargo fuzz check --features fuzzing "${{ matrix.target }}"
+          cargo fuzz check --target "$FUZZ_BUILD_TARGET" --features fuzzing "${{ matrix.target }}"
 
       - name: Verify checked-in corpus checksums
         if: matrix.target == 'edit_lifecycle'
@@ -145,7 +146,7 @@ jobs:
         if: matrix.target == 'edit_lifecycle'
         run: |
           set -o pipefail
-          cargo fuzz run --features fuzzing --sanitizer address edit_lifecycle -- -runs=256 -max_len=8196 2>&1 | tee fuzz/artifacts/edit_lifecycle/smoke.log
+          cargo fuzz run --target "$FUZZ_BUILD_TARGET" --features fuzzing --sanitizer address edit_lifecycle -- -runs=256 -max_len=8196 2>&1 | tee fuzz/artifacts/edit_lifecycle/smoke.log
 
       - name: Run scheduled fuzz
         env:
@@ -155,9 +156,9 @@ jobs:
         run: |
           mkdir -p "fuzz/artifacts/$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET"
           fuzzer_args=("-max_total_time=$FUZZ_SECONDS" "-max_len=$FUZZ_MAX_LEN")
-          printf 'cargo fuzz run --features fuzzing --sanitizer address %s -- %s\n' "$FUZZ_TARGET" "${fuzzer_args[*]}" >> "fuzz/artifacts/$FUZZ_TARGET/environment.log"
+          printf 'cargo fuzz run --target %s --features fuzzing --sanitizer address %s -- %s\n' "$FUZZ_BUILD_TARGET" "$FUZZ_TARGET" "${fuzzer_args[*]}" >> "fuzz/artifacts/$FUZZ_TARGET/environment.log"
           set -o pipefail
-          cargo fuzz run --features fuzzing --sanitizer address "$FUZZ_TARGET" -- "${fuzzer_args[@]}" 2>&1 | tee "fuzz/artifacts/$FUZZ_TARGET/fuzz.log"
+          cargo fuzz run --target "$FUZZ_BUILD_TARGET" --features fuzzing --sanitizer address "$FUZZ_TARGET" -- "${fuzzer_args[@]}" 2>&1 | tee "fuzz/artifacts/$FUZZ_TARGET/fuzz.log"
           git diff --exit-code -- fuzz/Cargo.lock
 
       - name: Retain fuzz corpus and logs
