@@ -1,0 +1,50 @@
+name: Wild Asset Corpus
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.88.0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Test the corpus runner
+        run: python -B -m unittest discover -s scripts/tests -p test_wild_corpus.py
+      - name: Build Baozi
+        run: cargo build --locked --release -p baozi-cli
+      - name: Scan pinned fixtures
+        run: >-
+          python scripts/run_wild_corpus.py --baozi target/release/baozi
+          --report-dir target/wild-corpus --timeout 10 --max-assets 36 --
+          tools/consumers/assets/fixtures/upstream/Models
+          tools/consumers/assets/fixtures/references/assimp/test/models
+          tools/consumers/assets/fixtures/openusd
+          crates/baozi-cli/tests/fixtures
+
+      - name: Upload corpus reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: wild-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/wild-corpus/report.json
+            target/wild-corpus/report.md
+          if-no-files-found: warn
+          retention-days: 14
