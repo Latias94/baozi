@@ -1,0 +1,112 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Properties70: {
+        P: "UpAxis", "int", "Integer", "", 1
+        P: "UpAxisSign", "int", "Integer", "", 1
+        P: "FrontAxis", "int", "Integer", "", 2
+        P: "FrontAxisSign", "int", "Integer", "", 1
+        P: "CoordAxis", "int", "Integer", "", 0
+        P: "CoordAxisSign", "int", "Integer", "", 1
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }
+}
+Objects: {
+    Geometry: 10, "Geometry::Surface", "Mesh" {
+        Vertices: *18 { a: 0,0,0, 4,0,0, 0,4,0, 0,0,4, 1.25,1,0.5, 0.75,1.25,1.5 }
+        PolygonVertexIndex: *18 { a: 0,2,-5, 0,4,-2, 1,4,-4, 2,3,-6, 2,5,-5, 3,4,-6 }
+    }
+    Model: 11, "Model::Surface", "Mesh" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 3,-2,1
+            P: "GeometricTranslation", "Vector3D", "Vector", "", 0.5,0.25,0.5
+        }
+    }
+    Model: 12, "Model::Base", "LimbNode" {
+        Properties70: { P: "Lcl Translation", "Lcl Translation", "", "A", 5,-2,1 }
+    }
+    Model: 13, "Model::Tip", "LimbNode" {
+        Properties70: { P: "Lcl Translation", "Lcl Translation", "", "A", 2,0,0 }
+    }
+    Deformer: 20, "Deformer::Skin", "Skin" {
+        SkinningType: "Linear"
+    }
+    Deformer: 21, "SubDeformer::Base", "Cluster" {
+        Mode: "Normalize"
+        Indexes: *5 { a: 0,1,2,3,4 }
+        Weights: *5 { a: 1,1,1,1,0.25 }
+        Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, -2,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 5,-2,1,1 }
+    }
+    Deformer: 22, "SubDeformer::Tip", "Cluster" {
+        Mode: "Normalize"
+        Indexes: *2 { a: 4,5 }
+        Weights: *2 { a: 0.75,1 }
+        Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, -4,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 7,-2,1,1 }
+    }
+    AnimationStack: 30, "AnimStack::Bend", "" {
+        Properties70: {
+            P: "LocalStart", "KTime", "Time", "", 23093079000
+            P: "LocalStop", "KTime", "Time", "", 115465395000
+        }
+    }
+    AnimationLayer: 31, "AnimLayer::BaseLayer", "" {}
+    AnimationCurveNode: 32, "AnimCurveNode::T", "" {
+        Properties70: {
+            P: "d|X", "Number", "", "A", 2
+            P: "d|Y", "Number", "", "A", 0
+            P: "d|Z", "Number", "", "A", 0
+        }
+    }
+    AnimationCurveNode: 33, "AnimCurveNode::R", "" {
+        Properties70: {
+            P: "d|X", "Number", "", "A", 0
+            P: "d|Y", "Number", "", "A", 0
+            P: "d|Z", "Number", "", "A", 0
+        }
+    }
+    AnimationCurve: 34, "AnimCurve::TY", "" {
+        Default: 0
+        KeyVer: 4009
+        KeyTime: *2 { a: 23093079000,115465395000 }
+        KeyValueFloat: *2 { a: -0.5,1.5 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+    AnimationCurve: 35, "AnimCurve::RX", "" {
+        Default: 0
+        KeyVer: 4009
+        KeyTime: *2 { a: 23093079000,115465395000 }
+        KeyValueFloat: *2 { a: 0,30 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+}
+Connections: {
+    C: "OO", 11,0
+    C: "OO", 12,0
+    C: "OO", 13,12
+    C: "OO", 10,11
+    C: "OO", 20,10
+    C: "OO", 21,20
+    C: "OO", 22,20
+    C: "OO", 12,21
+    C: "OO", 13,22
+    C: "OO", 31,30
+    C: "OO", 32,31
+    C: "OO", 33,31
+    C: "OP", 32,13,"Lcl Translation"
+    C: "OP", 33,13,"Lcl Rotation"
+    C: "OP", 34,32,"d|Y"
+    C: "OP", 35,33,"d|X"
+}
+Takes: {
+    Current: "Bend"
+    Take: "Bend" { LocalTime: 23093079000,115465395000 }
+}

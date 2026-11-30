@@ -1,0 +1,89 @@
+# FBX world-space polygon oracle
+
+The reference positions come from unmodified ufbx at commit
+`5955c5c0b042ac2dc6f32955ab206aaec0620cfc`. The default workspace test compares 268
+drawn polygons and their 1,020 corner positions across 11 poses in five fixtures. It requires
+only the checked-in FBX inputs and JSON.
+[Pinned ufbx source](https://github.com/ufbx/ufbx/tree/5955c5c0b042ac2dc6f32955ab206aaec0620cfc)
+
+| Fixture | Coverage | Provenance |
+| --- | --- | --- |
+| `box.fbx` | Static transformed geometry | Assimp |
+| `boxWithCompressedCTypeArray.FBX` | Static compressed arrays and centimeter units | Assimp |
+| `cubes_with_mirroring_and_pivot.fbx` | Four placements with pivots and reflections | Assimp |
+| `animation_linear.fbx` | Translation and rotation around an authored pivot | Baozi FBX importer fixture |
+| `animated_skin.fbx` | Two joints, nonidentity bind and geometry transforms, mixed weights, and animated joint translation and rotation | Authored for this oracle |
+
+The three Assimp binaries retain their original bytes and accompanying license from
+`6bf4b3a4f0d1750c4a4cdc5a3dd0fef4ec0a666d`. The skin fixture is local, not a redistribution
+of the upstream Maya assets. Its input and all five JSON outputs are in the consumer's
+`tests/reference/SHA256SUMS` inventory. The reused Baozi pivot input has SHA-256
+`4da13d7a98348544909df439447758d97080a8347368b34660d874bf737d87a0`.
+[Assimp provenance and license](../../tools/consumers/assets/fixtures/references/README.md) ·
+[Pivot input](../../crates/baozi-format-fbx/tests/fixtures/animation_linear.fbx) ·
+[Skin input](../../tools/consumers/fbx-conformance/tests/reference/fixtures/animated_skin.fbx)
+
+## What the comparison checks
+
+ufbx evaluates skinning in the authored rest scene and at fractions `0`, `0.37`, and `0.73`
+of the first animation stack. It samples
+`time_begin + fraction * (time_end - time_begin)` while Baozi uses clip-relative seconds.
+The skin stack starts at source time `0.5 s` and differs from rest even at clip fraction `0`.
+Its outer corners hold the same bounds at every sample while eight corner occurrences move.
+The three static inputs contribute only their authored poses.
+
+The oracle records each drawn polygon in its source corner order. It reads ufbx's skinned
+positions and applies the geometry-to-world matrix only if those positions are still local.
+Baozi's `SceneEvaluator::deform_positions_at` supplies world-space positions, which the test
+groups using each primitive's own face boundaries and corner order. Neither side requests
+axis or unit conversion.
+
+The test matches the polygons one-to-one, including duplicates. It ignores polygon traversal
+order, control-point numbering, and attribute splits. Within each polygon, the starting corner
+may rotate, but all corners must follow in the same direction. Each coordinate must match
+within `1e-5 * max(1, abs(reference_component))`. Swapping corners between polygons or
+reversing winding can no longer pass by preserving the same unordered set of positions.
+The test still checks bounds, units, mesh placements, polygon counts, and clip durations.
+Two separate tests preserve the Strict GLB readback coverage.
+[Rust conformance tests](../../tools/consumers/fbx-conformance/tests/conformance.rs)
+
+## Regenerate the references
+
+From the workspace root, use the pinned ufbx checkout in `repo-ref/ufbx`, or set
+`BAOZI_UFBX_DIR`. `CC` defaults to `clang`. Without `--vertices`, the C oracle still emits
+the original bounds-only data used by the scale profiler. With `--vertices`, arrays under
+`rest_polygons` and each frame's `polygons` contain one ordered list of positions per face.
+
+```sh
+set -eu
+export LC_ALL=C
+ref=${BAOZI_UFBX_DIR:-repo-ref/ufbx}
+scratch=${AGENT_SCRATCH:-${TMPDIR:-/tmp}}/ephemeral/baozi
+mkdir -p "$scratch"
+out=$(mktemp -d "$scratch/fbx-oracle-$(date +%Y%m%d)-XXXXXX")
+trap 'rm -f "$out/ufbx-oracle"; rmdir "$out"' EXIT
+consumer=tools/consumers/fbx-conformance
+assets=tools/consumers/assets/fixtures/references/assimp/test/models/FBX
+references="$consumer/tests/reference"
+test "$(git -C "$ref" rev-parse HEAD)" = 5955c5c0b042ac2dc6f32955ab206aaec0620cfc
+test -z "$(git -C "$ref" status --porcelain --untracked-files=no)"
+TMPDIR="$out" "${CC:-clang}" -std=c11 -O2 -I "$ref" "$consumer/tests/oracle.c" "$ref/ufbx.c" -lm \
+    -o "$out/ufbx-oracle"
+for fixture in box.fbx boxWithCompressedCTypeArray.FBX cubes_with_mirroring_and_pivot.fbx
+do
+    "$out/ufbx-oracle" --vertices "$assets/$fixture" > "$references/$fixture.json"
+done
+"$out/ufbx-oracle" --vertices crates/baozi-format-fbx/tests/fixtures/animation_linear.fbx \
+    0 0.37 0.73 > "$references/animation_linear.fbx.json"
+"$out/ufbx-oracle" --vertices "$references/fixtures/animated_skin.fbx" \
+    0 0.37 0.73 > "$references/animated_skin.fbx.json"
+(
+    cd "$references"
+    shasum -a 256 *.json fixtures/*.fbx > SHA256SUMS
+    shasum -a 256 -c SHA256SUMS
+)
+cargo +1.88.0 nextest run --locked -p baozi-fbx-conformance-consumer
+```
+
+The workspace hygiene check verifies the tracked reference inventory against `SHA256SUMS`.
+[Hygiene check](../../scripts/check_hygiene.py)
