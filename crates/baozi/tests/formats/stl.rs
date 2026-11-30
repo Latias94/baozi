@@ -50,7 +50,8 @@ fn binary(count: u32) -> Vec<u8> {
 fn binary_with_attributes(header_suffix: &[u8], attributes: &[u16]) -> Vec<u8> {
     let mut bytes = binary(attributes.len().try_into().unwrap());
     bytes[80 - header_suffix.len()..80].copy_from_slice(header_suffix);
-    for (record, attribute) in bytes[84..].chunks_exact_mut(50).zip(attributes) {
+    let (facets, _) = bytes[84..].as_chunks_mut::<50>();
+    for (record, attribute) in facets.iter_mut().zip(attributes) {
         record[48..].copy_from_slice(&attribute.to_le_bytes());
     }
     bytes
