@@ -137,6 +137,118 @@ staged file sink peaked at 362.5 MiB, a 58% reduction for this workload. An opt-
 can use the same path for standalone USDA and USDC layers. USDZ buffers the root Crate
 layer to assemble the package. [Staged sink contract](../../crates/baozi-export/README.md)
 
+## November 30 follow-up
+
+The comparison baseline is `5637f921`. The native runs use the same M4 Pro host, Rust 1.88.0,
+and three repetitions per input. The scale profile supplies an eight-thread host pool to both
+the importer and the conditioning pipeline. All 63 serial/parallel pairs emitted identical GLBs,
+and all 21 output hashes matched the baseline. The baseline comparison found no alerts across
+168 timing and RSS metrics. This is the scale policy's threshold, not a claim that every sample
+uses exactly the same memory.
+
+### Import and conditioning at one million triangles
+
+| Format | Import ms, baseline serial / updated serial / pooled | Updated max-quality ms, serial / pooled | Conditioning speedup | Updated meshopt export ms, serial | Full RSS MiB, serial / pooled |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| glTF (GLB) | 17.2 / 16.4 / 16.8 | 561.5 / 251.6 | 2.23× | 26.8 | 99.7 / 125.8 |
+| FBX | 138.4 / 127.4 / 119.3 | 554.7 / 246.4 | 2.25× | 27.6 | 126.6 / 147.5 |
+| COLLADA | 48.8 / 44.3 / 45.0 | 556.9 / 246.6 | 2.26× | 27.7 | 124.3 / 144.0 |
+| USDA | 232.0 / 219.6 / 225.0 | 458.5 / 236.3 | 1.94× | 35.2 | 496.1 / 506.2 |
+| OBJ | 154.0 / 145.9 / 148.0 | 570.0 / 248.7 | 2.29× | 27.2 | 159.7 / 171.0 |
+| PLY | 34.2 / 34.7 / 34.6 | 694.6 / 630.7 | 1.10× | 26.5 | 579.4 / 633.3 |
+| STL | 47.7 / 46.4 / 46.4 | 520.0 / 441.9 | 1.18× | 33.8 | 455.1 / 500.2 |
+
+These files include one uncompressed primitive per glTF mesh, ASCII FBX, and USDA without
+authored primvars. They do not isolate the new parallel decoders. Separate fresh-process
+probes use the same grid with multiple primitives in one GLB mesh, zlib-compressed arrays
+in binary FBX, or indexed face-varying primvars in USDA:
+
+| Input | Triangles | Import ms, serial / pooled | Import peak RSS MiB, serial / pooled |
+| --- | ---: | ---: | ---: |
+| One GLB mesh, 200 primitives | 1,000,000 | 15.5 / 6.7 | 46.5 / 47.0 |
+| Same mesh with meshopt | 1,000,000 | 34.1 / 8.8 | 43.2 / 43.7 |
+| Binary FBX with compressed vertices and indices | 1,000,000 | 65.1 / 40.6 | 68.1 / 69.9 |
+| One USDA mesh, four UV streams and display color | 100,000 | 68.7 / 66.5 | 175.1 / 175.6 |
+
+The ASCII tokenizer's bit-exact parsing shortcut reduced median short fixed-point `f64`
+conversion from 6.39 to 4.27 ns/token on this host under Rust 1.88 `-O`. Wide mantissas with
+a negative exponent were about 4% slower than the standard parser in the same microbenchmark.
+Neither result measures scanning, projection, or validation.
+
+### Weld, QEM, and direct export
+
+The standalone probes alternate baseline and updated binaries. Their timers start after
+import, and their RSS is the peak for the whole process.
+
+The weld now keeps compact fingerprints in its hash table and consults representative rows for
+exact equality, including hash collisions. Growing the table no longer hashes each stored
+vertex's full attribute streams. QEM updates an existing edge with a single table lookup.
+Sampled QEM stacks include edge insertion, feature classification, and quadric construction, so
+the edge change only affects one part of simplification. The meshopt exporter projects non-vertex
+domains directly from the input primitive instead of cloning it into a temporary scene.
+
+| Triangles | STL weld ms, before / after | STL weld RSS MiB, before / after | PLY QEM ms, before / after | STL to meshopt GLB ms, before / after | GLB RSS MiB, before / after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 26.0 / 21.2 | 24.1 / 23.0 | 331.3 / 329.9 | 35.7 / 26.6 | 32.8 / 23.0 |
+| 500,000 | 243.1 / 121.1 | 142.7 / 101.2 | 2,143.8 / 2,141.8 | 241.8 / 136.8 | 180.6 / 110.1 |
+| 1,000,000 | 492.9 / 250.3 | 280.3 / 193.1 | 4,275.1 / 4,179.4 | 506.1 / 273.9 | 350.7 / 215.1 |
+
+QEM kept half the triangles with `SimplifyMesh::default()`. At one million triangles its peak
+RSS was 645.3 / 644.8 MiB. Direct GLB export uses the STL's authored facet normals, an assigned
+glTF space, and the staged file sink, with no conditioning pass beforehand. The million-triangle
+GLB was byte-identical before and after, and identical through `export_to_bytes` and the file sink.
+Owned bytes peaked at 215.0 MiB after the change, effectively tied with the file sink on this
+compressed case. The much larger binary STL case above shows what streaming saves when the
+owned output would otherwise dominate the high-water mark.
+
+| Triangles | USDZ export ms | USDZ peak RSS MiB | USDZ bytes |
+| ---: | ---: | ---: | ---: |
+| 100,000 | 34.8 | 21.3 | 5,829,185 |
+| 500,000 | 95.6 | 87.3 | 29,141,857 |
+| 1,000,000 | 256.5 | 167.0 | 58,282,804 |
+
+USDZ starts with the imported tiled GLB and writes through the staged file sink. The
+million-triangle USDZ is byte-identical to the baseline. This measures the existing encoder
+and packaging cost, not a new USDZ speedup.
+
+### Parallel image working sets
+
+Twelve 1024×1024 JPEG images use the pinned `CesiumMan` texture. The median is from seven
+fresh processes per setting. The timer covers the pass, and RSS includes the whole process.
+Both passes produced identical bytes at every pool size. An eight-thread pool still admits
+at most four concurrent images.
+
+| Pass | Serial ms / MiB | Two threads ms / MiB | Eight threads ms / MiB |
+| --- | ---: | ---: | ---: |
+| Decode to RGBA8 | 72.8 / 69.2 | 39.6 / 81.5 | 22.2 / 98.2 |
+| Transcode to lossless WebP | 118.1 / 31.0 | 59.1 / 40.5 | 30.9 / 76.1 |
+
+Reusing the RGB allocation during RGBA expansion and freeing the RGBA plane before opaque
+WebP encoding saved 12.0 MiB and 10.0 MiB of pooled RSS in paired runs. Overlapping codec
+working sets still increase peak RSS compared with serial. Two workers offer a smaller
+increase here. Omit the pool for image passes when the serial peak is the memory ceiling.
+
+### Texture sizes
+
+The pinned Khronos `BoxTextured` and `CesiumMan` fixtures have one 256×256 and one 1024×1024
+texture, respectively. Baozi uses `convert --texture-format webp` or
+`convert --texture-format ktx2 --mipmaps`. The texture-enabled gltfpack 1.3 build uses the
+meshoptimizer revision above, Basis Universal `88e813c46b3ff42e56ef947b3fa11eeee7a504b0`,
+and libwebp 1.6.0 (`991170bbab3e6afc74666d124f3f1dc7be942cd0`). The comparison uses
+`-noq -si 1 -kn -km -ke -tq 8 -tj 1` with `-tw` or `-tu`.
+
+| Input | Texture | Image bytes, Baozi / gltfpack | GLB bytes, Baozi / gltfpack |
+| --- | --- | ---: | ---: |
+| BoxTextured | WebP | 13,218 / 4,624 | 15,492 / 6,900 |
+| BoxTextured | UASTC KTX2 | 87,760 / 16,481 | 90,040 / 18,772 |
+| CesiumMan | WebP | 362,444 / 62,586 | 649,836 / 216,592 |
+| CesiumMan | UASTC KTX2 | 1,398,528 / 264,630 | 1,686,052 / 418,644 |
+
+Baozi's WebP is lossless (`VP8L`) and gltfpack's is lossy (`VP8`). Both KTX2 files have
+full mip chains. The tested gltfpack adds Zstandard supercompression and Baozi does not.
+These are size observations, not quality-matched comparisons. The GLB sizes also include
+each tool's own geometry and metadata representation.
+
 ## Reproduce
 
 Run from the workspace root. Use a new artifact directory for each run.
@@ -148,6 +260,10 @@ Run from the workspace root. Use a new artifact directory for each run.
   --ufbx-oracle /tmp/baozi-wave5-ufbx-oracle \
   --gltfpack /tmp/baozi-wave5-gltfpack-build/gltfpack
 ```
+
+For the November 30 cohort, use `--threads 8 --repeats 3 --triangles 100000 500000 1000000`
+and pass the baseline run's `report.json` with `--baseline` on the updated run. Do not
+compare reports from different thread counts or input digests.
 
 To build the pinned oracle elsewhere, set `UFBX` to the checkout at the revision above
 and compile the existing conformance oracle. For `gltfpack`, use the named meshoptimizer

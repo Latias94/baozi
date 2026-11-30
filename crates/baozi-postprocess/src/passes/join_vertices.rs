@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
-    hash::{Hash, Hasher},
+    hash::{BuildHasher, Hash, Hasher},
     ops::Range,
 };
 
@@ -128,22 +128,22 @@ fn join(
             None
         };
         let layout = KeyLayout::new(primitive, columns, context)?;
-        let mut keys = indexed_keys(primitive, max_vertices)?;
+        let mut keys = IndexedKeys::new(primitive, max_vertices)?;
         let mut vertices = Vec::new();
         let mut old_to_new = filled(count, 0)?;
         let mut removed_unused = false;
+        let vertex_source = |vertex| VertexSource {
+            vertex,
+            corner: 0,
+            face: 0,
+        };
         for (vertex, mapped) in old_to_new.iter_mut().enumerate() {
             checkpoint(Some(context), vertex)?;
             if referenced.as_ref().is_some_and(|used| !used[vertex]) {
                 removed_unused = true;
                 continue;
             }
-            let source = VertexSource {
-                vertex,
-                corner: 0,
-                face: 0,
-            };
-            *mapped = intern(&mut keys, &layout, source, max_vertices)?;
+            *mapped = keys.intern(&layout, vertex_source(vertex), &vertices, vertex_source)?;
             if *mapped as usize == vertices.len() {
                 vertices.try_reserve(1)?;
                 vertices.push(vertex);
@@ -192,7 +192,7 @@ fn join(
     };
     let faces = face_sizes(source, context)?;
     let layout = KeyLayout::new(source, columns, context)?;
-    let mut keys = indexed_keys(source, max_vertices)?;
+    let mut keys = IndexedKeys::new(source, max_vertices)?;
     let mut vertices = Vec::new();
     let mut indices = reserved(index_count)?;
     let mut corner = 0usize;
@@ -205,7 +205,7 @@ fn join(
                 corner,
                 face,
             };
-            let index = intern(&mut keys, &layout, origin, max_vertices)?;
+            let index = keys.intern(&layout, origin, &vertices, std::convert::identity)?;
             if index as usize == vertices.len() {
                 vertices.try_reserve(1)?;
                 vertices.push(origin);
@@ -226,47 +226,97 @@ fn join(
     Ok(())
 }
 
-fn indexed_keys(
-    source: &Primitive,
+struct IndexedKeys {
+    first: HashMap<u64, u32>,
+    collisions: HashMap<u64, Vec<u32>>,
     max_vertices: usize,
-) -> Result<HashMap<VertexKey<'_>, u32>, PostProcessError> {
-    let mut keys = HashMap::new();
-    if let Some(indices) = &source.indices {
-        let seed = source
-            .positions
-            .len()
-            .min(indices.len())
-            .min(max_vertices)
-            .min(INITIAL_INDEXED_KEYS);
-        keys.try_reserve(seed)?;
-    }
-    Ok(keys)
 }
 
-fn intern<'a>(
-    keys: &mut HashMap<VertexKey<'a>, u32>,
-    layout: &'a KeyLayout<'a>,
-    source: VertexSource,
-    max_vertices: usize,
-) -> Result<u32, PostProcessError> {
-    let next = keys.len();
-    let key = VertexKey { layout, source };
-    if next == max_vertices {
-        return keys.get(&key).copied().ok_or_else(|| {
+impl IndexedKeys {
+    fn new(source: &Primitive, max_vertices: usize) -> Result<Self, PostProcessError> {
+        let mut first = HashMap::new();
+        if let Some(indices) = &source.indices {
+            let seed = source
+                .positions
+                .len()
+                .min(indices.len())
+                .min(max_vertices)
+                .min(INITIAL_INDEXED_KEYS);
+            first.try_reserve(seed)?;
+        }
+        Ok(Self {
+            first,
+            collisions: HashMap::new(),
+            max_vertices,
+        })
+    }
+
+    fn intern<T: Copy>(
+        &mut self,
+        layout: &KeyLayout<'_>,
+        source: VertexSource,
+        vertices: &[T],
+        representative: impl Fn(T) -> VertexSource,
+    ) -> Result<u32, PostProcessError> {
+        let key = VertexKey { layout, source };
+        self.intern_fingerprint(
+            self.first.hasher().hash_one(&key),
+            vertices.len(),
+            |index| {
+                key == VertexKey {
+                    layout,
+                    source: representative(vertices[index as usize]),
+                }
+            },
+        )
+    }
+
+    fn intern_fingerprint(
+        &mut self,
+        fingerprint: u64,
+        next: usize,
+        equal: impl Fn(u32) -> bool,
+    ) -> Result<u32, PostProcessError> {
+        let max_vertices = self.max_vertices;
+        let full = || {
             PostProcessError::invalid(format!(
                 "output vertex limit exceeded (more than {max_vertices} unique vertices)"
             ))
-        });
-    }
-    if keys.capacity() == next {
-        if let Some(&index) = keys.get(&key) {
+        };
+        if next == max_vertices {
+            return self
+                .first
+                .get(&fingerprint)
+                .and_then(|&first| self.matching(fingerprint, first, equal))
+                .ok_or_else(full);
+        }
+        if self.first.capacity() == self.first.len() && !self.first.contains_key(&fingerprint) {
+            self.first.try_reserve(1)?;
+        }
+        let first = match self.first.entry(fingerprint) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => return Ok(*entry.insert(index32(next)?)),
+        };
+        if let Some(index) = self.matching(fingerprint, first, equal) {
             return Ok(index);
         }
-        keys.try_reserve(1)?;
+        let index = index32(next)?;
+        self.collisions.try_reserve(1)?;
+        let others = self.collisions.entry(fingerprint).or_default();
+        others.try_reserve(1)?;
+        others.push(index);
+        Ok(index)
     }
-    match keys.entry(key) {
-        Entry::Occupied(entry) => Ok(*entry.get()),
-        Entry::Vacant(entry) => Ok(*entry.insert(index32(next)?)),
+
+    fn matching(&self, fingerprint: u64, first: u32, equal: impl Fn(u32) -> bool) -> Option<u32> {
+        if equal(first) {
+            return Some(first);
+        }
+        self.collisions
+            .get(&fingerprint)?
+            .iter()
+            .copied()
+            .find(|&index| equal(index))
     }
 }
 
@@ -535,7 +585,6 @@ impl<'a> MorphRows<'a> {
     }
 }
 
-/// The hash table borrows the primitive and stores only the representative's coordinates.
 struct VertexKey<'a> {
     layout: &'a KeyLayout<'a>,
     source: VertexSource,
@@ -579,5 +628,24 @@ impl Hash for VertexKey<'_> {
         for morph in self.morph_rows() {
             morph.hash(hasher);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baozi_core::TopologyKind;
+
+    #[test]
+    fn welding_distinguishes_colliding_fingerprints_at_the_output_limit() {
+        let primitive = Primitive::new(TopologyKind::Points, Vec::<[f32; 3]>::new().into());
+        let mut keys = IndexedKeys::new(&primitive, 2).unwrap();
+        assert_eq!(keys.intern_fingerprint(42, 0, |_| false).unwrap(), 0);
+        assert_eq!(keys.intern_fingerprint(42, 1, |_| false).unwrap(), 1);
+        assert_eq!(
+            keys.intern_fingerprint(42, 2, |index| index == 1).unwrap(),
+            1
+        );
+        assert!(keys.intern_fingerprint(42, 2, |_| false).is_err());
     }
 }

@@ -7,7 +7,7 @@ use baozi_core::{
     AttributeDomain, ColorInterpretation, CustomAttribute, CustomAttributeData, LogicalMesh,
     Positions, Primitive, Scene, TangentBasis, TexcoordValues, TopologyKind,
 };
-use baozi_postprocess::{PassContext, PostProcessPass, UnifyAndJoinVertices};
+use baozi_postprocess::{PassContext, UnifyAndJoinVertices};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -180,17 +180,10 @@ fn vertex_domains<'a>(
         )?;
         return Ok(None);
     }
-    let mut scratch = Scene {
-        meshes: vec![LogicalMesh::new(vec![primitive.clone()])],
-        ..Default::default()
-    };
-    let mut passes = PassContext::new(Some(builder.ctx.cancellation().as_atomic()));
-    UnifyAndJoinVertices
-        .run(&mut scratch, &mut passes)
-        .map_err(adaptation_error)?;
-    Ok(Some(Cow::Owned(
-        scratch.meshes.remove(0).primitives.remove(0),
-    )))
+    let passes = PassContext::new(Some(builder.ctx.cancellation().as_atomic()));
+    UnifyAndJoinVertices::unify_primitive(primitive, usize::MAX, usize::MAX, &passes)
+        .map(|projected| Some(Cow::Owned(projected)))
+        .map_err(adaptation_error)
 }
 
 fn write_primitive(

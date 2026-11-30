@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use super::{Face, Mesh};
 use crate::util::topology::checkpoint;
 use crate::{PassContext, PostProcessError};
@@ -79,17 +81,31 @@ impl Mesh<'_> {
         vertices: [usize; 3],
     ) -> Result<bool, PostProcessError> {
         for (edge, direction) in face_edges(vertices) {
-            if let Some(sides) = self.edges.get(&edge) {
-                let opposite = sides.faces[1 - direction];
-                if sides.faces[direction] != NO_FACE
-                    || (opposite != NO_FACE
-                        && vertices.contains(&self.face(opposite).opposite(edge)))
-                {
-                    return Ok(false);
+            if self.edges.len() == self.edges.capacity() && !self.edges.contains_key(&edge) {
+                self.edges.try_reserve(1)?;
+            }
+            match self.edges.entry(edge) {
+                Entry::Occupied(mut entry) => {
+                    let sides = entry.get_mut();
+                    let opposite = sides.faces[1 - direction];
+                    if sides.faces[direction] != NO_FACE
+                        || (opposite != NO_FACE
+                            && vertices.contains(
+                                &self.faces[opposite]
+                                    .expect("face in adjacency")
+                                    .opposite(edge),
+                            ))
+                    {
+                        return Ok(false);
+                    }
+                    sides.faces[direction] = face;
+                }
+                Entry::Vacant(entry) => {
+                    let mut sides = Sides::default();
+                    sides.faces[direction] = face;
+                    entry.insert(sides);
                 }
             }
-            self.edges.try_reserve(1)?;
-            self.edges.entry(edge).or_default().faces[direction] = face;
         }
         Ok(true)
     }
