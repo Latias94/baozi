@@ -87,6 +87,7 @@ jobs:
       - name: Package the lockstep crates
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/baozi-package-target
+          CARGO_BUILD_BUILD_DIR: ${{ runner.temp }}/baozi-package-target
         run: |
           rm -rf "$CARGO_TARGET_DIR"
           cargo package --locked --all-features \
@@ -148,6 +149,12 @@ jobs:
           - postprocess
           - parallel
           - export
+          - export-gltf
+          - export-stl
+          - export-obj
+          - export-ply
+          - export-3mf
+          - export-usd
           - eval
           - eval-derive
           - binary-derive

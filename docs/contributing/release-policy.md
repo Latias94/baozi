@@ -49,8 +49,8 @@ cargo +1.88.0 check --locked -p baozi --no-default-features \
   --features parallel --target wasm32-unknown-unknown
 ```
 
-Use CI's stable toolchain to package the closed set from a clean checkout. Start with a fresh
-`CARGO_TARGET_DIR` so Cargo's temporary registry contains only the new archives.
+Use CI's stable toolchain to package the closed set from a clean checkout. Set both Cargo build
+directories to the same fresh path so the temporary registry contains only the new archives.
 
 ```bash
 packages=(
@@ -60,6 +60,7 @@ packages=(
   -p baozi-export -p baozi-image-codec -p baozi -p baozi-cli
 )
 export CARGO_TARGET_DIR="$(mktemp -d)"
+export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
 cargo package --locked --all-features "${packages[@]}"
 cargo publish --dry-run --locked --all-features "${packages[@]}"
 python3 scripts/check_packaged_consumer.py "$CARGO_TARGET_DIR/package"
