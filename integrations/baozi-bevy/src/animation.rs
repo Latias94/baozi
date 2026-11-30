@@ -10,7 +10,7 @@ use baozi::{
 use bevy::{
     animation::{
         AnimationTargetId, VariableCurve, animated_field,
-        animation_curves::{AnimatableCurve, AnimatedField},
+        animation_curves::{AnimatableCurve, AnimatedField, WeightsCurve},
         gltf_curves::{
             CubicKeyframeCurve, CubicRotationCurve, SteppedKeyframeCurve, WideLinearKeyframeCurve,
             WideSteppedKeyframeCurve,
@@ -26,10 +26,6 @@ use bevy::{
 };
 
 use crate::{BaoziLoadError, labeled};
-
-mod weight_curve;
-
-use weight_curve::WeightsCurve;
 
 pub(crate) fn project(
     source: &Scene,
@@ -310,7 +306,7 @@ fn weights(
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Reflect)]
 struct CubicWeightCurve(ChunkedUnevenCore<f32>);
 
 impl IterableCurve<f32> for CubicWeightCurve {
