@@ -32,14 +32,15 @@ pub(crate) fn symbols(
     rows: usize,
     components: usize,
     max_symbol: Option<u32>,
+    unrequested: bool,
     budget: &mut Budget,
 ) -> Result<(), ImportError> {
     if rows == 0 {
         return Ok(());
     }
     match stream.byte()? {
-        0 => tagged(stream, rows, components, max_symbol, budget),
-        1 => raw(stream, max_symbol, budget),
+        0 => tagged(stream, rows, components, max_symbol, unrequested, budget),
+        1 => raw(stream, max_symbol, unrequested, budget),
         _ => Err(invalid("unknown rANS symbol scheme")),
     }
 }
@@ -47,6 +48,7 @@ pub(crate) fn symbols(
 fn raw(
     stream: &mut Stream<'_>,
     max_symbol: Option<u32>,
+    unrequested: bool,
     budget: &mut Budget,
 ) -> Result<(), ImportError> {
     let bits = u32::from(stream.byte()?);
@@ -55,7 +57,7 @@ fn raw(
     }
     let precision = 1 << ((bits * 3 / 2).clamp(12, 20));
     let count = alphabet(stream, RAW_SYMBOLS)?;
-    account(count, precision, budget)?;
+    account(count, precision, unrequested, budget)?;
     let mut last_symbol = 0;
     let mut previous = 0;
     probabilities(stream, count, precision, |i, end| {
@@ -79,10 +81,11 @@ fn tagged(
     rows: usize,
     components: usize,
     max_symbol: Option<u32>,
+    unrequested: bool,
     budget: &mut Budget,
 ) -> Result<(), ImportError> {
     let count = alphabet(stream, TAGS)?;
-    account(count, TAG_PRECISION, budget)?;
+    account(count, TAG_PRECISION, unrequested, budget)?;
     budget.work(rows as u64 * 8)?;
     let mut ends = [0; TAGS];
     probabilities(stream, count, TAG_PRECISION, |i, end| ends[i] = end)?;
@@ -143,11 +146,20 @@ fn alphabet(stream: &mut Stream<'_>, max: usize) -> Result<usize, ImportError> {
     Ok(count)
 }
 
-fn account(count: usize, precision: u32, budget: &mut Budget) -> Result<(), ImportError> {
+fn account(
+    count: usize,
+    precision: u32,
+    unrequested: bool,
+    budget: &mut Budget,
+) -> Result<(), ImportError> {
     // draco-core 2.5.1 uses an 8-byte probability entry, rounded up to a
     // power of two, plus slot / step lookups and an optional 4096 u64 bucket
     // array. Count both the old and the grown probability allocation.
-    budget.scratch(count as u64 * 24 + u64::from(precision) * 8 + 4096 * 8)?;
+    let bytes = count as u64 * 24 + u64::from(precision) * 8 + 4096 * 8;
+    if unrequested {
+        budget.unrequested(bytes)?;
+    }
+    budget.scratch(bytes)?;
     budget.work(count as u64 * 4 + u64::from(precision) * 3)
 }
 

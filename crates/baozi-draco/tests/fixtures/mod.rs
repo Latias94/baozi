@@ -70,6 +70,70 @@ pub(super) fn valence() -> Vec<u8> {
 pub(super) fn single_connectivity() -> [Vec<u8>; 3] {
     SINGLE_CONNECTIVITY.map(|stream| STANDARD.decode(stream).unwrap())
 }
+
+pub(super) fn integer_position_shared_group(raw: bool) -> Vec<u8> {
+    let mut stream = STANDARD.decode(SINGLE_CONNECTIVITY[0]).unwrap();
+    stream[30] = 3;
+    stream[49] = u8::from(!raw);
+    stream.drain(207..224);
+    if raw {
+        let traversal: [[i16; 3]; 9] = [
+            [255, 0, 0],
+            [191, 64, 0],
+            [191, 0, 0],
+            [64, 64, 0],
+            [128, 0, 0],
+            [128, 64, 0],
+            [64, 0, 0],
+            [0, 64, 0],
+            [0, 0, 0],
+        ];
+        stream.splice(
+            53..97,
+            traversal.into_iter().flatten().flat_map(i16::to_le_bytes),
+        );
+    }
+    stream
+}
+
+pub(super) fn boolean_triangle(integer: bool) -> Vec<u8> {
+    let mut stream = b"DRACO\x02\x02\x01\x00\x00\x00".to_vec();
+    stream.extend([
+        1,
+        3,
+        1,
+        0,
+        1,
+        2,
+        1,
+        2,
+        0,
+        9,
+        3,
+        0,
+        17,
+        4,
+        11,
+        1,
+        0,
+        66,
+        0,
+        u8::from(integer),
+    ]);
+    stream.extend(
+        [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes),
+    );
+    if integer {
+        stream.extend([0xff, 0, 1, 2, 0, 2]);
+    } else {
+        stream.extend([1, 0, 1]);
+    }
+    stream
+}
+
 pub(super) fn octahedral_2() -> Vec<u8> {
     STANDARD.decode(OCTAHEDRAL_2).unwrap()
 }

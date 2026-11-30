@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use baozi_core::TopologyKind;
-use baozi_import::ImportError;
+use baozi_import::{ByteReservation, ImportError};
 use serde::Deserialize;
 
 use crate::accessor::{Accessor, Component, Shape};
@@ -24,12 +24,28 @@ pub trait DracoDecoder: Send + Sync {
         false
     }
 
+    /// Upper bound on temporary bytes charged by one call to [`Self::decode_with_budget`].
+    ///
+    /// Parallel admission uses this bound in addition to the returned accessor payload.
+    /// The default keeps existing decoders responsible for their own temporary allocations.
+    fn working_memory_limit(&self) -> u64 {
+        0
+    }
+
+    /// Number of calls that can start together at their full per-call work allowance.
+    ///
+    /// A decoder with an operation-wide work quota can return zero when the next call
+    /// must use only the remaining work serially. Decoders without a shared quota need
+    /// not override this method.
+    fn parallel_work_capacity(&self) -> usize {
+        usize::MAX
+    }
+
     /// Decodes one primitive and writes only the requested attributes and indices.
     ///
     /// The bitstream is untrusted. Before allocating output, the decoder must check
     /// its sizes against the requested counts and [`DracoDecodeRequest::max_output_bytes`].
-    /// It must also bound its own working memory. Baozi's limit covers the returned
-    /// accessor payload, not any decoder-internal allocations.
+    /// It must also bound its own working memory.
     ///
     /// The decoder must preserve the primitive's vertex and index order so that
     /// uncompressed attributes and morph targets still refer to the same vertices.
@@ -39,6 +55,23 @@ pub trait DracoDecoder: Send + Sync {
     /// [`Self::supports_parallel_decode`], requests for independent primitives can overlap.
     fn decode(&self, request: DracoDecodeRequest<'_>)
     -> Result<DracoDecodedPrimitive, ImportError>;
+
+    /// Decodes with an initially empty temporary reservation on the import's byte ledger.
+    ///
+    /// The accessor payload is already charged. Temporary bytes must not be committed
+    /// or exceed [`Self::working_memory_limit`]. The default reserves the whole declared
+    /// working allowance for the duration of [`Self::decode`].
+    fn decode_with_budget(
+        &self,
+        request: DracoDecodeRequest<'_>,
+        mut temporary: ByteReservation,
+    ) -> Result<DracoDecodedPrimitive, ImportError> {
+        let working = self.working_memory_limit();
+        if working != 0 {
+            temporary.reserve_more("Draco working bytes", working)?;
+        }
+        self.decode(request)
+    }
 }
 
 /// A glTF accessor's scalar encoding.

@@ -1,11 +1,16 @@
+use std::mem::size_of;
+
 use baozi_format_gltf::DracoAttributeRequest;
 use baozi_import::ImportError;
-use draco_core::{draco_types::DataType, geometry_attribute::GeometryAttributeType};
+use draco_core::{
+    draco_types::DataType, geometry_attribute::GeometryAttributeType,
+    geometry_indices::AttributeValueIndex,
+};
 
 use crate::{
     budget::{Budget, check},
     codec_error,
-    connectivity::Connectivity,
+    connectivity::{Connectivity, SEAM_BYTES_PER_CORNER},
     invalid, reserved,
 };
 
@@ -18,6 +23,8 @@ use super::{
 // The codec's attribute lookup and portable-parent lists are linear in this
 // count. It also keeps a point-to-value map for each Edgebreaker attribute.
 pub(crate) const MAX_ATTRIBUTES: usize = 256;
+const GROUP_BYTES: u64 = 256;
+const ATTRIBUTE_BYTES: u64 = 1024;
 
 #[derive(Clone, Copy)]
 enum Encoding {
@@ -33,11 +40,28 @@ struct Descriptor {
     data: DataType,
     components: usize,
     encoding: Encoding,
+    requested: bool,
+}
+
+impl Descriptor {
+    fn stride(self) -> usize {
+        self.components * self.data.byte_length()
+    }
+
+    fn can_parent_prediction(self) -> bool {
+        self.components == 3
+            && match self.encoding {
+                Encoding::Raw => self.data.is_integral() && self.data.byte_length() <= 4,
+                Encoding::Integer | Encoding::Quantized => true,
+                Encoding::Normal => false,
+            }
+    }
 }
 
 #[derive(Default)]
 struct Group {
     rows: usize,
+    has_seam_storage: bool,
     end: usize,
     header_at: usize,
     descriptors_at: usize,
@@ -53,17 +77,24 @@ pub(crate) fn preflight(
     let mut stream = connectivity.attributes;
     let edge = connectivity.edge.as_ref();
     let corners = edge.map_or(0, |_| connectivity.faces * 3);
+    let portable_mapping_points = if edge.is_some_and(|edge| edge.seam_count() != 0) {
+        corners
+    } else {
+        connectivity.max_points
+    };
+    let portable_mapping_bytes =
+        portable_mapping_points as u64 * size_of::<AttributeValueIndex>() as u64;
     let group_count_at = backend.offset(stream);
     let num_groups = usize::from(stream.byte()?);
     if num_groups == 0 {
         return Err(invalid("mesh has no attribute decoders"));
     }
-    budget.retain(num_groups as u64 * 256)?;
+    budget.retain(num_groups as u64 * GROUP_BYTES)?;
     let mut groups = reserved(num_groups, "Draco attribute decoders")?;
     let mut seen_seams = 0u64;
     let mut seen_base = false;
     for _ in 0..num_groups {
-        let rows = if let Some(edge) = edge {
+        let (rows, has_seam_storage) = if let Some(edge) = edge {
             let id = stream.byte()?;
             let element = stream.byte()?;
             let traversal = stream.byte()?;
@@ -88,15 +119,16 @@ pub(crate) fn preflight(
             // decoder. Their largest transient arrays are corner-sized.
             budget.check_temporary(corners as u64 * 76)?;
             budget.work(corners as u64 * 28)?;
-            edge.rows(seam)?
+            (edge.rows(seam)?, id != u8::MAX)
         } else {
-            connectivity.max_points
+            (connectivity.max_points, false)
         };
         if rows == 0 || rows > connectivity.max_points {
             return Err(invalid("attribute rows outside the accessor point count"));
         }
         groups.push(Group {
             rows,
+            has_seam_storage,
             ..Group::default()
         });
     }
@@ -113,7 +145,7 @@ pub(crate) fn preflight(
         }
         let total = descriptors.len() + count;
         check("Draco attributes", total as u64, MAX_ATTRIBUTES as u64)?;
-        budget.retain(count as u64 * 1024)?;
+        budget.retain(count as u64 * ATTRIBUTE_BYTES)?;
         budget.work(count as u64 * MAX_ATTRIBUTES as u64)?;
         let start = descriptors.len();
         descriptors
@@ -122,6 +154,9 @@ pub(crate) fn preflight(
         for _ in 0..count {
             let kind = GeometryAttributeType::try_from(stream.byte()?).map_err(codec_error)?;
             let data = DataType::try_from(stream.byte()?).map_err(codec_error)?;
+            if data == DataType::Bool {
+                return Err(invalid("boolean attribute storage is not supported"));
+            }
             let components = usize::from(stream.byte()?);
             if components == 0 || components > 16 || stream.byte()? > 1 {
                 return Err(invalid(
@@ -137,10 +172,10 @@ pub(crate) fn preflight(
                 data,
                 components,
                 encoding: Encoding::Raw,
+                requested: false,
             };
             descriptors.push(descriptor);
-            decoded_bytes +=
-                (connectivity.max_points as u64) * (components * data.byte_length()) as u64;
+            decoded_bytes += connectivity.max_points as u64 * descriptor.stride() as u64;
         }
         group.end = total;
         group.encodings_at = backend.offset(stream);
@@ -173,7 +208,7 @@ pub(crate) fn preflight(
     }
     for request in requests {
         let descriptor = descriptors
-            .iter()
+            .iter_mut()
             .find(|desc| desc.id == request.id)
             .ok_or_else(|| {
                 invalid(format!(
@@ -189,6 +224,7 @@ pub(crate) fn preflight(
                 request.semantic
             )));
         }
+        descriptor.requested = true;
     }
 
     budget.retain(decoded_bytes)?;
@@ -200,22 +236,45 @@ pub(crate) fn preflight(
     let mut start = 0;
     for (group_index, group) in groups.into_iter().enumerate() {
         let parent = position.filter(|&(index, _)| {
-            (start..group.end).contains(&index)
-                && matches!(descriptors[index].encoding, Encoding::Quantized)
-                && descriptors[index].components == 3
+            (start..group.end).contains(&index) && descriptors[index].can_parent_prediction()
         });
         let descriptors = &descriptors[start..group.end];
+        if descriptors.iter().all(|desc| !desc.requested) {
+            let seam_bytes = if group.has_seam_storage {
+                corners as u64 * SEAM_BYTES_PER_CORNER
+            } else {
+                0
+            };
+            budget.unrequested(GROUP_BYTES + seam_bytes)?;
+        }
         let mut portable = 0;
         let mut corrections = 0;
         let mut value_cut = None;
         let mut needs_split = false;
         for (local_index, &desc) in descriptors.iter().enumerate() {
             let rows = group.rows;
+            let unrequested = !desc.requested;
+            let has_portable = matches!(desc.encoding, Encoding::Quantized | Encoding::Normal);
+            let mapping_bytes = if has_portable {
+                budget.retain(portable_mapping_bytes)?;
+                budget.work(portable_mapping_bytes)?;
+                portable_mapping_bytes
+            } else {
+                0
+            };
+            if unrequested {
+                budget.unrequested(
+                    ATTRIBUTE_BYTES
+                        + connectivity.max_points as u64 * desc.stride() as u64 * 2
+                        + corners as u64 * 4
+                        + mapping_bytes,
+                )?;
+            }
+            let mut portable_bytes = 0;
             let (current, needs_position) = match desc.encoding {
                 Encoding::Raw => {
-                    let stride = desc.components * desc.data.byte_length();
                     let size = rows
-                        .checked_mul(stride)
+                        .checked_mul(desc.stride())
                         .ok_or_else(|| invalid("raw attribute size overflow"))?;
                     stream.take(size)?;
                     budget.work(size as u64)?;
@@ -228,13 +287,25 @@ pub(crate) fn preflight(
                         desc.components
                     };
                     let values = rows as u64 * components as u64;
-                    if !matches!(desc.encoding, Encoding::Integer) {
-                        portable += values * 4;
-                        budget.work(values * 4)?;
+                    if has_portable {
+                        portable_bytes = values * 4;
+                        portable += portable_bytes;
+                        budget.work(portable_bytes)?;
                     }
-                    prediction::integers(&mut stream, rows, components, corners, backend, budget)?
+                    prediction::integers(
+                        &mut stream,
+                        rows,
+                        components,
+                        corners,
+                        unrequested,
+                        backend,
+                        budget,
+                    )?
                 }
             };
+            if unrequested {
+                budget.unrequested(portable_bytes + current)?;
+            }
             needs_split |= needs_position && value_cut.is_some();
             if parent.is_some_and(|(index, _)| index == start + local_index) {
                 value_cut = Some(backend.offset(stream));

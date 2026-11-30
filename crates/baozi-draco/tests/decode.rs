@@ -298,6 +298,75 @@ fn unindexed_triangles_expand_without_losing_signed_matrix_values() {
 }
 
 #[test]
+fn integer_position_in_a_shared_group_predicts_in_point_order() {
+    let decoder = DracoMeshDecoder::default();
+    let mut attributes = [
+        attr(
+            "NORMAL",
+            33,
+            accessor(Shape::Vec3, Component::F32, false, 9, 12),
+        ),
+        position(9),
+        attr(
+            "TEXCOORD_0",
+            42,
+            accessor(Shape::Vec2, Component::F32, false, 9, 8),
+        ),
+    ];
+    let indices = Some(accessor(Shape::Scalar, Component::U8, false, 15, 1));
+    let [quantized, ..] = fixtures::single_connectivity();
+    let reference = decoder
+        .decode(request(&quantized, &attributes, 9, indices))
+        .unwrap();
+    attributes[1].accessor = accessor(Shape::Vec3, Component::I16, false, 9, 6);
+    let expected_positions = EDGE_POINTS
+        .into_iter()
+        .flat_map(|point| POSITIONS[point].map(|value| (value * (255. / 4.)).round() as i16))
+        .flat_map(i16::to_le_bytes)
+        .collect::<Vec<_>>();
+
+    for raw in [false, true] {
+        let stream = fixtures::integer_position_shared_group(raw);
+        let actual = decoder
+            .decode(request(&stream, &attributes, 9, indices))
+            .unwrap();
+        assert_eq!(actual.indices.unwrap().bytes, EDGE_FACES, "raw={raw}");
+        assert_eq!(
+            actual.attributes["POSITION"].bytes, expected_positions,
+            "raw={raw}"
+        );
+        for semantic in ["NORMAL", "TEXCOORD_0"] {
+            assert_eq!(
+                actual.attributes[semantic].bytes, reference.attributes[semantic].bytes,
+                "{semantic}, raw={raw}"
+            );
+        }
+    }
+}
+
+#[test]
+fn boolean_attributes_are_rejected_in_raw_and_integer_streams() {
+    let attributes = [
+        position(3),
+        attr(
+            "_BOOL",
+            66,
+            accessor(Shape::Scalar, Component::U8, false, 3, 1),
+        ),
+    ];
+    for integer in [false, true] {
+        let stream = fixtures::boolean_triangle(integer);
+        for requested in [&attributes[..], &attributes[..1]] {
+            let error = DracoMeshDecoder::default()
+                .decode(request(&stream, requested, 3, None))
+                .expect_err("a Boolean descriptor is not supported");
+            assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+            assert!(error.to_string().contains("boolean"), "{error}");
+        }
+    }
+}
+
+#[test]
 fn output_work_storage_and_work_units_have_independent_limits() {
     let compressed = fixtures::valence();
     let attributes = [position(9)];

@@ -450,7 +450,9 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
                 let gltf = gltf
                     .cloned()
                     .unwrap_or_default()
-                    .with_draco_decoder(Arc::new(baozi_draco::DracoMeshDecoder::default()));
+                    .with_draco_decoder(Arc::new(baozi_draco::DracoMeshDecoder::for_import(
+                        *options.limits(),
+                    )));
                 options.clone().with_option(gltf)
             })
         };

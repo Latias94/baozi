@@ -110,7 +110,7 @@ impl MeshReader<'_, '_> {
             indices,
             max_output_bytes,
         };
-        let output = decoder.decode(request)?;
+        let output = decoder.decode_with_budget(request, ctx.reserve_decoded(0)?)?;
         ctx.check_cancelled()?;
         output.validate(request)?;
         decoded.commit();

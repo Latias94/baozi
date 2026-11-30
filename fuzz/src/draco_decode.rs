@@ -2,6 +2,7 @@ use baozi::formats::gltf::{
     DracoAccessorFormat, DracoAccessorRequest, DracoAccessorShape, DracoAttributeRequest,
     DracoComponentType, DracoDecodeRequest, DracoDecoder,
 };
+use baozi::import::SharedByteBudget;
 use baozi::scene::TopologyKind;
 use baozi_draco::DracoMeshDecoder;
 
@@ -90,12 +91,19 @@ pub fn check(data: &[u8]) -> bool {
         indices,
         max_output_bytes: total.saturating_sub(usize::from(bit(5))),
     };
-    let decoder = if bit(6) {
-        DracoMeshDecoder::with_work_limits(1024, 8192)
+    let (scratch_bytes, work_units) = if bit(6) {
+        (1024, 8192)
     } else {
-        DracoMeshDecoder::with_work_limits(4 << 20, 1 << 22)
+        (4 << 20, 1 << 22)
     };
-    let Ok(data) = decoder.decode(request) else {
+    let decoder = DracoMeshDecoder::with_work_limits(4 << 20, work_units);
+    let output_bytes = request.max_output_bytes as u64;
+    let budget = SharedByteBudget::new(output_bytes + scratch_bytes);
+    let _output = budget.reserve("fuzz Draco output", output_bytes).unwrap();
+    let temporary = budget.reserve("fuzz Draco scratch", 0).unwrap();
+    let result = decoder.decode_with_budget(request, temporary);
+    assert_eq!(budget.used(), output_bytes);
+    let Ok(data) = result else {
         return false;
     };
     assert!(total <= request.max_output_bytes);
@@ -133,7 +141,7 @@ pub fn check(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn google_mesh_seeds_reach_the_decoder_and_honor_their_output_budgets() {
+    fn existing_mesh_seeds_honor_output_and_scratch_budgets() {
         let seeds: &[&[u8]] = &[
             include_bytes!("../corpus/draco_decode/khronos_box.bin"),
             include_bytes!("../corpus/draco_decode/sequential_raw.bin"),
@@ -145,6 +153,8 @@ mod tests {
             assert!(super::check(seed));
             let mut too_small = seed.to_vec();
             too_small[0] |= 1 << 5;
+            assert!(!super::check(&too_small));
+            too_small[0] = seed[0] | (1 << 6);
             assert!(!super::check(&too_small));
         }
     }

@@ -11,6 +11,7 @@ pub(super) fn integers(
     rows: usize,
     components: usize,
     corners: usize,
+    unrequested: bool,
     backend: &mut BackendInput<'_>,
     budget: &mut Budget,
 ) -> Result<(u64, bool), ImportError> {
@@ -58,6 +59,7 @@ pub(super) fn integers(
             rows,
             components,
             octahedral.then_some(MAX_OCTAHEDRAL_CORRECTION),
+            unrequested,
             budget,
         )?,
         _ => return Err(invalid("unknown attribute integer encoding")),

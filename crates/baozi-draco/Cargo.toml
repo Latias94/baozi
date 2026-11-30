@@ -10,6 +10,7 @@ description = "Budgeted pure Rust Draco mesh decoding for Baozi's glTF importer"
 readme = "README.md"
 keywords = ["3d", "draco", "gltf", "mesh", "wasm"]
 categories = ["compression", "rendering::data-formats"]
+documentation = "https://docs.rs/baozi-draco"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -19,6 +20,9 @@ baozi-core.workspace = true
 baozi-format-gltf.workspace = true
 baozi-import.workspace = true
 # Recheck the preflight's codec allocation and work accounting on lockfile updates.
+# draco-core 2.5.1 consumes an i32 `center_value` for transform 2 even though Draco 2.2
+# omits it. On upgrades, recheck the synthetic `max / 2` insertion in `attributes::compat`
+# and rerun `non_canonical_octahedral_prediction_in_a_version_22_stream`.
 draco-core = { version = "~2.5.1", default-features = false, features = ["decoder", "edgebreaker_valence_decode", "legacy_bitstream_decode"] }
 
 [dev-dependencies]

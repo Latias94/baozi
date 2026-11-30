@@ -14,7 +14,7 @@ use crate::{
     codec_error, invalid, rans, reserved,
 };
 
-use super::{Connectivity, corners};
+use super::{Connectivity, SEAM_BYTES_PER_CORNER, corners};
 
 pub(crate) struct EdgeLayout {
     base: CornerTable,
@@ -99,7 +99,8 @@ pub(super) fn read<'a>(
     let corners = corners as u64;
     // Faces, the base and seam corner tables, topology event stacks and point
     // assignment maps. Each seam table can have one vertex per corner.
-    budget.retain(corners * (72 + 48 * seams as u64) + temporary_vertices * 24)?;
+    budget
+        .retain(corners * (72 + SEAM_BYTES_PER_CORNER * seams as u64) + temporary_vertices * 24)?;
     // Count both connectivity passes. A split can relabel a whole fan of
     // existing corners, so charge even the worst case of nested merges.
     budget.work(corners * (28 + 24 * seams as u64 + 2 * splits as u64))?;
@@ -118,7 +119,7 @@ pub(super) fn read<'a>(
             remaining = remaining
                 .checked_sub(count)
                 .ok_or_else(|| invalid("too many valence context symbols"))?;
-            rans::symbols(&mut stream, count, 1, Some(4), budget)?;
+            rans::symbols(&mut stream, count, 1, Some(4), false, budget)?;
         }
     }
 

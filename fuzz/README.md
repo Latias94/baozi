@@ -18,7 +18,7 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
 | `export_roundtrip` | A legacy one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
-| `draco_decode` | Nine bytes describing glTF accessors followed by up to 16 KiB of Draco mesh bytes. Checks decoder output and work limits directly. |
+| `draco_decode` | Nine bytes describing glTF accessors followed by up to 16 KiB of Draco mesh bytes. Checks decoder output, bounded work, and release of shared working storage. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
@@ -117,7 +117,10 @@ an empty scene with the corresponding diagnostic.
 The prefix contains a flag byte, little-endian `u16` position and index counts, and one-byte
 Draco IDs for `NORMAL`, `POSITION`, `TEXCOORD_0`, and `_EXTRA`, in that order. Bits 0–7 select
 triangle strips, unindexed output, normals, UVs, `u32` rather than `u16` indices, a one-byte-short
-output budget, a smaller work budget, and a normalized `u8` color-shaped attribute.
+output budget, tighter scratch and work limits, and a normalized `u8` color-shaped attribute.
+The harness reserves the packed output first and checks that the shared byte budget has only
+that charge left after every decode, whether it succeeds or fails. The deterministic seed
+test applies both smaller limits without changing the Draco payloads.
 The Box seed prepends this frame to the Draco buffer view from the pinned Khronos model.
 The generated mesh seeds use Google Draco 1.5.7 to cover raw and rANS sequential streams,
 valence Edgebreaker traversal, and dependent attributes in a shared connectivity group.

@@ -1,7 +1,8 @@
 //! Private input adaptation for draco-core 2.5.1. The original stream is
 //! validated before any bytes are rewritten. Splitting a group makes its
-//! portable POSITION available before its consumers. Transform 2 needs a
-//! synthesized center because the backend expects its pre-2.2 layout.
+//! POSITION values and point mapping available before their prediction consumers.
+//! Transform 2 needs a synthesized center because the backend expects its
+//! pre-2.2 layout.
 
 use std::{borrow::Cow, mem::size_of, ops::Range};
 

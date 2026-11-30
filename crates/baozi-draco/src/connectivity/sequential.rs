@@ -28,7 +28,7 @@ pub(super) fn read<'a>(
             // The pinned backend holds the entropy symbols and the converted
             // indices together. Sum them with its table budget conservatively.
             budget.retain(corners as u64 * 12)?;
-            rans::symbols(&mut stream, corners, 1, None, budget)?;
+            rans::symbols(&mut stream, corners, 1, None, false, budget)?;
         }
         1 => raw_indices(&mut stream, corners, points)?,
         _ => return Err(invalid("unknown sequential index encoding")),

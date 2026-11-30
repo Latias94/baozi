@@ -14,10 +14,12 @@ The optional `parallel` feature uses a caller-owned Rayon pool supplied through
 `ImportOptions::with_thread_pool`. It decodes resident primitives within a mesh in bounded
 batches, including meshopt views and Draco payloads. The importer appends results and
 diagnostics in source order. A third-party `DracoDecoder` stays serial unless it opts in
-through `supports_parallel_decode`. Cancellation cannot interrupt a synchronous Draco
-call already in progress. First access to a buffer URI is serial, as is work that cannot
-be safely admitted as a batch under the decoded byte limit. Imports without a pool and
-imports on WebAssembly are serial.
+through `supports_parallel_decode`. A decoder can declare its scratch bound with
+`working_memory_limit`, charge the shared byte budget through `decode_with_budget`, and
+report its remaining batch capacity with `parallel_work_capacity`. The built-in decoder
+uses all three. A batch is admitted in source order against its byte and work bounds.
+Cancellation cannot interrupt a synchronous Draco call already in progress. First access
+to a buffer URI, imports without a pool, and WebAssembly imports are serial.
 
 Register custom names and host types with `GltfOptions::with_extension`. A `GltfImportExtension`
 can interpret its JSON payload, read budgeted binary data and resolve source IDs in the selected

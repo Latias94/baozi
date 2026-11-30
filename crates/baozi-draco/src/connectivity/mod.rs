@@ -10,6 +10,8 @@ use crate::{bitstream::Stream, budget::Budget, header::Method, invalid};
 
 pub(crate) use edgebreaker::EdgeLayout;
 
+pub(crate) const SEAM_BYTES_PER_CORNER: u64 = 48;
+
 pub(crate) struct Connectivity<'a> {
     pub(crate) attributes: Stream<'a>,
     pub(crate) faces: usize,

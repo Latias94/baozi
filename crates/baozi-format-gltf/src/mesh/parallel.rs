@@ -38,14 +38,24 @@ pub(super) fn read(
     while let Some((first, rest)) = primitives.split_first() {
         ctx.check_cancelled()?;
         let mut remaining = limits.max_total_bytes - bytes.used();
+        let mut draco_slots = mesh
+            .draco
+            .as_ref()
+            .map_or(0, |decoder| decoder.parallel_work_capacity());
         let mut width = 0;
         for raw in primitives.iter().take(maximum) {
-            let Some(bound) = allocation_bound(mesh, raw, &cancellation) else {
+            let Some((bound, uses_draco)) = allocation_bound(mesh, raw, &cancellation) else {
                 break;
             };
             let Some(next) = remaining.checked_sub(bound) else {
                 break;
             };
+            if uses_draco {
+                let Some(slots) = draco_slots.checked_sub(1) else {
+                    break;
+                };
+                draco_slots = slots;
+            }
             remaining = next;
             width += 1;
         }
@@ -129,25 +139,28 @@ fn allocation_bound(
     mesh: &MeshDecode<'_>,
     raw: &RawPrimitive,
     cancellation: &CancellationToken,
-) -> Option<u64> {
+) -> Option<(u64, bool)> {
     let accessors = &mesh.document.accessors;
     let vertices = accessors.get(position(raw).ok()?)?.count();
     let has_draco = raw
         .extensions
         .as_ref()
         .is_some_and(|extensions| extensions.contains_key(draco::EXTENSION));
-    let compression = if let Some(decoder) = &mesh.draco
+    let (compression, working_bytes) = if let Some(decoder) = &mesh.draco
         && has_draco
     {
         if !decoder.supports_parallel_decode() {
             return None;
         }
-        extension::<Compression>(raw.extensions.as_ref(), draco::EXTENSION).ok()?
+        (
+            extension::<Compression>(raw.extensions.as_ref(), draco::EXTENSION).ok()?,
+            decoder.working_memory_limit(),
+        )
     } else {
-        None
+        (None, 0)
     };
     let mut bound = Bound {
-        bytes: 0,
+        bytes: working_bytes,
         buffers: mesh.buffers,
     };
     if let Some(compression) = &compression {
@@ -215,7 +228,7 @@ fn allocation_bound(
     {
         bound.array::<(MaterialVariantId, MaterialId)>(variants.get().len())?;
     }
-    Some(bound.bytes)
+    Some((bound.bytes, compression.is_some()))
 }
 
 struct Bound<'a> {
@@ -245,5 +258,105 @@ impl Bound<'_> {
     fn add(&mut self, bytes: u64) -> Option<()> {
         self.bytes = self.bytes.checked_add(bytes)?;
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_import::{FormatRegistry, ImportLimits, ImportOptions, Importer};
+    use rayon::ThreadPoolBuilder;
+
+    use super::*;
+    use crate::{
+        DracoDecodeRequest, DracoDecodedPrimitive, DracoDecoder, GltfImporter, GltfOptions,
+    };
+
+    struct Decoder {
+        working_bytes: u64,
+        work_slots: usize,
+        pool: Arc<ThreadPool>,
+    }
+
+    impl DracoDecoder for Decoder {
+        fn supports_parallel_decode(&self) -> bool {
+            true
+        }
+
+        fn working_memory_limit(&self) -> u64 {
+            self.working_bytes
+        }
+
+        fn parallel_work_capacity(&self) -> usize {
+            self.work_slots
+        }
+
+        fn decode(
+            &self,
+            request: DracoDecodeRequest<'_>,
+        ) -> Result<DracoDecodedPrimitive, ImportError> {
+            assert!(self.pool.current_thread_index().is_none());
+            Err(ImportError::invalid_data(format!(
+                "decoder rejected marker {}",
+                request.compressed[0]
+            )))
+        }
+    }
+
+    fn resident_pair() -> Vec<u8> {
+        let mut json = br#"{
+            "asset":{"version":"2.0"},
+            "extensionsUsed":["KHR_draco_mesh_compression"],
+            "extensionsRequired":["KHR_draco_mesh_compression"],
+            "buffers":[{"byteLength":8}],
+            "bufferViews":[{"buffer":0,"byteLength":1},{"buffer":0,"byteOffset":4,"byteLength":1}],
+            "accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+            "meshes":[{"primitives":[
+                {"attributes":{"POSITION":0},"extensions":{"KHR_draco_mesh_compression":{"bufferView":0,"attributes":{"POSITION":0}}}},
+                {"attributes":{"POSITION":0},"extensions":{"KHR_draco_mesh_compression":{"bufferView":1,"attributes":{"POSITION":0}}}}
+            ]}],
+            "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}]
+        }"#
+        .to_vec();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut glb = b"glTF\x02\0\0\0".to_vec();
+        glb.extend((36 + json.len() as u32).to_le_bytes());
+        glb.extend((json.len() as u32).to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(json);
+        glb.extend(8u32.to_le_bytes());
+        glb.extend(b"BIN\0");
+        glb.extend([2, 0, 0, 0, 5, 0, 0, 0]);
+        glb
+    }
+
+    #[test]
+    fn either_draco_quota_can_defer_a_batch_without_changing_the_first_error() {
+        let pool = Arc::new(ThreadPoolBuilder::new().num_threads(2).build().unwrap());
+        let bytes = resident_pair();
+        let mut registry = FormatRegistry::new();
+        registry.register(GltfImporter).unwrap();
+        let importer = Importer::new(registry);
+        for (working_bytes, work_slots) in [(0, 1), (4096, usize::MAX)] {
+            let decoder = Arc::new(Decoder {
+                working_bytes,
+                work_slots,
+                pool: pool.clone(),
+            });
+            let options = ImportOptions::new()
+                .with_limits(ImportLimits {
+                    max_total_bytes: 7168,
+                    ..Default::default()
+                })
+                .with_option(GltfOptions::default().with_draco_decoder(decoder));
+            let serial = importer
+                .read_bytes_with("test.glb", &bytes, &options)
+                .unwrap_err();
+            let parallel = importer
+                .read_bytes_with("test.glb", &bytes, &options.with_thread_pool(pool.clone()))
+                .unwrap_err();
+            assert!(serial.to_string().contains("decoder rejected marker 2"));
+            assert_eq!(serial.to_string(), parallel.to_string());
+            assert_eq!(serial.diagnostics(), parallel.diagnostics());
+        }
     }
 }

@@ -62,7 +62,7 @@ pub(crate) fn admit(
         total += accessor_size(indices)?;
     }
     check(OUTPUT_BYTES, total, request.max_output_bytes as u64)?;
-    budget.retain(total)?;
+    budget.output(total)?;
     budget.work(total + request.attributes.len() as u64 * MAX_ATTRIBUTES as u64)?;
     Ok(())
 }

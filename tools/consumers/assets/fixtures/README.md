@@ -6,6 +6,8 @@ The original ten models use the upstream `glTF/` variant with its external resou
 SimpleInstancing uses the upstream `glTF-Binary/` variant.
 Box and CesiumMan also include the upstream `glTF-Draco/` variants. Their CPU tests compare
 decoded geometry against `glTF/`, and the headless wgpu test compares Box draw IDs and colors.
+The CesiumMan CPU test also compares world-space positions and normals paired with UVs
+at three animation samples without assuming matching vertex IDs.
 The upstream Draco accessors declare extrema that disagree with the decoded arrays. The
 tests verify Strict rejection and use the decoded data from Lenient import for comparison.
 
