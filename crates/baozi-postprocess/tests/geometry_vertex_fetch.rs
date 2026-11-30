@@ -134,14 +134,15 @@ fn preserves_vertex_payloads_and_unused_rows_in_first_use_order() {
         vec![8, 2, 5, 1, 6, 4, 7],
         vec![1.0, 0.25, 0.75, 1.0, 0.75, 0.25, 1.0],
     ));
-    original.morph_deltas = vec![MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(deltas.to_vec())),
-        normals: Some(MorphDelta::Sparse {
-            indices: vec![0, 2, 3, 4],
-            values: vec![[10.0; 3], [20.0; 3], [30.0; 3], [50.0; 3]],
-        }),
-        tangents: None,
-    }];
+    original.morph_deltas = vec![
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(deltas.to_vec())))
+            .with_normals(Some(MorphDelta::Sparse {
+                indices: vec![0, 2, 3, 4],
+                values: vec![[10.0; 3], [20.0; 3], [30.0; 3], [50.0; 3]],
+            }))
+            .with_tangents(None),
+    ];
     let mut scene = scene_with(vec![original.clone()]);
     scene.meshes[0]
         .morph_targets

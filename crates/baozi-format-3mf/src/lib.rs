@@ -5,9 +5,10 @@
 use std::{collections::HashMap, hash::Hash};
 
 use baozi_core::Scene;
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
     FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind, MatchConfidence,
-    ProbeInput, try_reserve,
+    ProbeInput,
 };
 
 mod assemble;

@@ -270,13 +270,11 @@ fn points_do_not_consume_the_explicit_index_budget() {
         "{header}element face 1\nproperty list uchar uchar vertex_indices\n{vertices}3 0 1 2\n"
     );
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
-        let importer = Importer::default()
-            .with_mode(mode)
-            .with_limits(ImportLimits {
-                max_vertices: 100,
-                max_indices: 0,
-                ..Default::default()
-            });
+        let importer = Importer::default().with_mode(mode).with_limits(
+            ImportLimits::default()
+                .with_max_vertices(100)
+                .with_max_indices(0),
+        );
         let report = importer
             .read_bytes("points.ply", points.as_bytes())
             .unwrap();
@@ -306,10 +304,7 @@ fn lenient_drops_two_vertex_faces_without_spending_the_kept_face_index_budget() 
     let uv_list = "property list uchar float texcoord\n";
     let vertices = "end_header\n0 0 0\n1 0 0\n0 1 0\n";
     let strict = Importer::default().with_mode(ImportMode::Strict);
-    let lenient = Importer::default().with_limits(ImportLimits {
-        max_indices: 3,
-        ..Default::default()
-    });
+    let lenient = Importer::default().with_limits(ImportLimits::default().with_max_indices(3));
     for (first, second, dropped, retained) in [
         (
             index_list,
@@ -606,10 +601,7 @@ fn strict_can_skip_declared_extra_elements_and_list_properties() {
     let path = "edge.ply";
     let strict = Importer::default()
         .with_mode(ImportMode::Strict)
-        .with_option(PlyOptions {
-            allow_unknown_elements: true,
-            ..Default::default()
-        });
+        .with_option(PlyOptions::default().with_allow_unknown_elements(true));
     let error = strict.read_bytes(path, input.as_bytes()).unwrap_err();
     assert!(
         error
@@ -617,10 +609,11 @@ fn strict_can_skip_declared_extra_elements_and_list_properties() {
             .contains("unsupported PLY list vertex.samples")
     );
 
-    let strict = strict.with_option(PlyOptions {
-        allow_unknown_elements: true,
-        allow_unknown_list_properties: true,
-    });
+    let strict = strict.with_option(
+        PlyOptions::default()
+            .with_allow_unknown_elements(true)
+            .with_allow_unknown_list_properties(true),
+    );
     let report = strict.read_bytes(path, input.as_bytes()).unwrap();
     let primitive = &report.scene.meshes[0].primitives[0];
     assert_eq!(
@@ -677,10 +670,7 @@ fn skipped_binary_lists_check_count_width_and_item_width() {
                    property uchar y\nproperty uchar z\nend_header\n";
     let strict = Importer::default()
         .with_mode(ImportMode::Strict)
-        .with_option(PlyOptions {
-            allow_unknown_elements: true,
-            ..Default::default()
-        });
+        .with_option(PlyOptions::default().with_allow_unknown_elements(true));
     for importer in [Importer::default(), strict] {
         let mut bytes = [header.as_slice(), &[1, 0xff, 0x00, 1, 2, 3]].concat();
         let report = importer.read_bytes("binary.ply", &bytes).unwrap();
@@ -733,10 +723,7 @@ fn strip_restarts_preserve_winding_and_repeat_source_face_data() {
     );
 
     let error = Importer::default()
-        .with_limits(ImportLimits {
-            max_indices: 11,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_indices(11))
         .read_bytes("strips.ply", STRIPS)
         .unwrap_err();
     assert!(matches!(

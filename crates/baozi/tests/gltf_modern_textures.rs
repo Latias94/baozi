@@ -32,7 +32,7 @@ const CORE_FALLBACK: &str = "gltf.texture.core_fallback";
 
 fn strict_importer() -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats).with_mode(ImportMode::Strict)
 }
 

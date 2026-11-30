@@ -2,11 +2,11 @@
 
 mod observing;
 
+use baozi_core::SharedBytes;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{Cursor, Error, ErrorKind, Read, Seek};
 use std::mem::size_of;
-use std::sync::Arc;
 
 use crate::{AssetPath, CancellationToken, IoError, SharedByteBudget};
 
@@ -32,7 +32,7 @@ impl<T: AsRef<[u8]> + Send> AssetStream for Cursor<T> {
 /// An opened asset, backed by shared immutable bytes or a seekable stream.
 pub enum AssetHandle {
     /// Immutable bytes that can be shared without copying.
-    Bytes(Arc<[u8]>),
+    Bytes(SharedBytes),
     /// An owned, readable, seekable handle.
     Stream(Box<dyn AssetStream>),
 }
@@ -132,7 +132,7 @@ pub trait AssetIo: Send + Sync {
 /// ```
 #[derive(Clone, Debug, Default)]
 pub struct MemoryAssetIo {
-    assets: HashMap<AssetPath, Arc<[u8]>>,
+    assets: HashMap<AssetPath, SharedBytes>,
 }
 
 impl MemoryAssetIo {
@@ -141,18 +141,18 @@ impl MemoryAssetIo {
         Self::default()
     }
 
-    /// Inserts or replaces the bytes at `path`, reusing an existing `Arc<[u8]>` as-is.
-    pub fn insert(&mut self, path: AssetPath, bytes: impl Into<Arc<[u8]>>) {
+    /// Inserts or replaces the bytes at `path`, reusing an existing `SharedBytes` as-is.
+    pub fn insert(&mut self, path: AssetPath, bytes: impl Into<SharedBytes>) {
         self.assets.insert(path, bytes.into());
     }
 
     /// Borrows the shared bytes stored at `path`.
-    pub fn get(&self, path: &AssetPath) -> Option<&Arc<[u8]>> {
+    pub fn get(&self, path: &AssetPath) -> Option<&SharedBytes> {
         self.assets.get(path)
     }
 
     /// Removes an asset and returns its shared bytes if it was present.
-    pub fn remove(&mut self, path: &AssetPath) -> Option<Arc<[u8]>> {
+    pub fn remove(&mut self, path: &AssetPath) -> Option<SharedBytes> {
         self.assets.remove(path)
     }
 
@@ -172,7 +172,7 @@ impl AssetIo for MemoryAssetIo {
         let bytes = self
             .get(path)
             .ok_or_else(|| Error::from(ErrorKind::NotFound))?;
-        Ok(AssetHandle::Bytes(Arc::clone(bytes)))
+        Ok(AssetHandle::Bytes(bytes.clone()))
     }
 
     fn exists(&self, path: &AssetPath) -> bool {
@@ -312,19 +312,19 @@ mod tests {
     #[test]
     fn memory_io_clones_share_payloads_but_keep_independent_entries() {
         let path = AssetPath::new("model.bin").unwrap();
-        let shared: Arc<[u8]> = Arc::from(&b"original"[..]);
+        let shared: SharedBytes = SharedBytes::from(&b"original"[..]);
         let mut original = MemoryAssetIo::new();
         assert!(original.is_empty());
-        original.insert(path.clone(), Arc::clone(&shared));
+        original.insert(path.clone(), shared.clone());
 
         let mut cloned = original.clone();
-        assert!(Arc::ptr_eq(cloned.get(&path).unwrap(), &shared));
+        assert!(SharedBytes::ptr_eq(cloned.get(&path).unwrap(), &shared));
         cloned.insert(path.clone(), b"replacement".to_vec());
         assert_eq!(cloned.len(), 1);
         assert_eq!(cloned.remove(&path).unwrap().as_ref(), b"replacement");
         assert!(cloned.is_empty());
         assert!(cloned.remove(&path).is_none());
-        assert!(Arc::ptr_eq(original.get(&path).unwrap(), &shared));
+        assert!(SharedBytes::ptr_eq(original.get(&path).unwrap(), &shared));
     }
 
     #[test]

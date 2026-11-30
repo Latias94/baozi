@@ -1,18 +1,18 @@
 mod stream;
 
+use baozi_core::SharedBytes;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::SeekFrom;
-use std::sync::Arc;
 
 #[cfg(feature = "archive")]
 use crate::ZipAssetIo;
 use crate::budget::{ByteReservation, SharedByteBudget};
 use crate::control::check_cancelled;
 use crate::io::check_directory_count;
-use crate::limits::{try_reserve_exact, try_reserve_map};
 use crate::observation::ObservationLedger;
 use crate::options::{ImportOption, ImportOptions};
+use crate::util::alloc::{try_reserve_exact, try_reserve_map};
 use crate::{
     AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, FormatInfo,
     ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode, IoError,
@@ -40,7 +40,7 @@ pub struct ImportContext<'a> {
 
 enum RelativeAsset {
     Streamed(u64),
-    Buffered(Arc<[u8]>),
+    Buffered(SharedBytes),
     Failed(ImportError),
 }
 
@@ -133,9 +133,9 @@ impl<'a> ImportContext<'a> {
     }
 
     /// Clones the admitted primary bytes' shared handle, if the asset is in memory.
-    pub fn primary_shared_bytes(&self) -> Option<Arc<[u8]>> {
+    pub fn primary_shared_bytes(&self) -> Option<SharedBytes> {
         match &self.primary {
-            Some(AssetHandle::Bytes(bytes)) => Some(Arc::clone(bytes)),
+            Some(AssetHandle::Bytes(bytes)) => Some(bytes.clone()),
             _ => None,
         }
     }
@@ -155,7 +155,7 @@ impl<'a> ImportContext<'a> {
     }
 
     /// Loads the entire primary asset and caches it as shared immutable bytes.
-    pub fn read_primary(&mut self) -> Result<Arc<[u8]>, ImportError> {
+    pub fn read_primary(&mut self) -> Result<SharedBytes, ImportError> {
         let handle = self.open_primary()?;
         let bytes = self
             .buffer(&self.path, handle, self.primary_len)
@@ -286,7 +286,7 @@ impl<'a> ImportContext<'a> {
         &mut self,
         origin: &AssetPath,
         reference: &str,
-    ) -> Result<(AssetPath, Arc<[u8]>), ImportError> {
+    ) -> Result<(AssetPath, SharedBytes), ImportError> {
         self.read_relative_checked(origin, reference, |_, _| Ok(()))
     }
 
@@ -297,7 +297,7 @@ impl<'a> ImportContext<'a> {
         origin: &AssetPath,
         reference: &str,
         check: impl FnOnce(&AssetHandle, u64) -> Result<(), ImportError>,
-    ) -> Result<(AssetPath, Arc<[u8]>), ImportError> {
+    ) -> Result<(AssetPath, SharedBytes), ImportError> {
         let (path, handle) = self.relative(origin, reference, RelativeAccess::Read, check)?;
         let AssetHandle::Bytes(bytes) = handle else {
             unreachable!("buffered access returns bytes");
@@ -412,7 +412,7 @@ impl<'a> ImportContext<'a> {
     }
 
     /// Reports a stage update and checks cancellation before and after the callback.
-    pub fn report_progress(&self, fraction: Option<f32>, stage: &str) -> Result<(), ImportError> {
+    pub fn report_progress(&self, stage: &str, fraction: Option<f32>) -> Result<(), ImportError> {
         self.check_cancelled()?;
         if let Some(callback) = self.options.progress() {
             callback(ProgressEvent::new(stage, fraction, &self.path));
@@ -657,7 +657,7 @@ impl<'a> ImportContext<'a> {
         path: &AssetPath,
         handle: AssetHandle,
         length: u64,
-    ) -> Result<Arc<[u8]>, ImportError> {
+    ) -> Result<SharedBytes, ImportError> {
         let mut stream = match handle {
             AssetHandle::Bytes(bytes) => return Ok(bytes),
             AssetHandle::Stream(stream) => stream,

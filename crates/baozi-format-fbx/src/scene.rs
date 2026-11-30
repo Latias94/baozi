@@ -4,7 +4,8 @@ use baozi_core::{
     AuthoredTransform, CameraId, LightId, LogicalMesh, Mat4, MaterialId, MeshId, MeshInstanceId,
     Node, NodeId, Scene,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_map};
+use baozi_import::util::alloc::try_reserve_map;
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::document::{Document, Object};
 use crate::properties::PropertySet;

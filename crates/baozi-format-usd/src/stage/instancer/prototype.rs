@@ -257,9 +257,8 @@ pub(super) fn mesh_leaves(
             row = end;
             continue;
         }
-        if matches!(prim.type_name.as_ref(), "Mesh" | "Xform" | "Scope")
-            && authored_visibility(prim, index.path(row), ctx)? == Some(false)
-        {
+        let supported_type = matches!(prim.type_name.as_ref(), "Mesh" | "Xform" | "Scope" | "");
+        if supported_type && authored_visibility(prim, index.path(row), ctx)? == Some(false) {
             row = end;
             continue;
         }
@@ -279,7 +278,7 @@ pub(super) fn mesh_leaves(
             row = end;
             continue;
         }
-        if !matches!(prim.type_name.as_ref(), "Mesh" | "Xform" | "Scope" | "") {
+        if !supported_type {
             unsupported(
                 index,
                 row,

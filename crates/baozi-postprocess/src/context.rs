@@ -1,5 +1,4 @@
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use baozi_core::{
     GltfAnimationPointer, GltfPointerHost, ImageId, MaterialId, MeshId, NodeId, Scene,
@@ -9,6 +8,7 @@ use crate::{CancellationToken, PostProcessError, PostProcessErrorKind};
 
 /// A recoverable condition reported by a post-process pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PostProcessDiagnostic {
     /// Name of the pass that reported the condition.
     pub pass: &'static str,
@@ -16,6 +16,22 @@ pub struct PostProcessDiagnostic {
     pub code: &'static str,
     /// Human-readable description of the condition.
     pub message: String,
+}
+
+impl PostProcessDiagnostic {
+    /// Creates a warning with an explicit diagnostic code.
+    pub fn new(pass: &'static str, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            pass,
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Creates a warning whose diagnostic code is the pass name.
+    pub fn warning(pass: &'static str, message: impl Into<String>) -> Self {
+        Self::new(pass, pass, message)
+    }
 }
 
 impl fmt::Display for PostProcessDiagnostic {
@@ -141,6 +157,7 @@ impl<Id: Copy + Into<u32>> ArenaMap<Id> {
 /// Include one slot for each pre-edit ID. Use `None` for a removal and the same target ID for
 /// entries merged together. IDs appended by the edit do not need their own slots.
 #[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArenaEdit {
     /// New IDs for entries in `Scene::nodes`.
     Nodes(Vec<Option<NodeId>>),
@@ -154,7 +171,6 @@ pub enum ArenaEdit {
 
 /// Per-run cancellation, progress, diagnostics, and optional arena remapping for post-processing.
 pub struct PassContext<'a> {
-    cancel: Option<&'a AtomicBool>,
     cancellation: Option<CancellationToken>,
     progress: Option<&'a PostProcessProgressCallback<'a>>,
     diagnostics: Vec<PostProcessDiagnostic>,
@@ -164,11 +180,22 @@ pub struct PassContext<'a> {
     thread_pool: Option<&'a rayon::ThreadPool>,
 }
 
+impl fmt::Debug for PassContext<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PassContext")
+            .field("cancellation", &self.cancellation)
+            .field("diagnostic_count", &self.diagnostics.len())
+            .field("max_diagnostics", &self.max_diagnostics)
+            .field("captures_arena_remap", &self.arena_remap.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> PassContext<'a> {
-    /// Creates a context with an optional borrowed cancellation flag.
-    pub fn new(cancel: Option<&'a AtomicBool>) -> Self {
+    /// Creates a context with default diagnostics and no cancellation token.
+    pub fn new() -> Self {
         Self {
-            cancel,
             cancellation: None,
             progress: None,
             diagnostics: Vec::new(),
@@ -179,7 +206,7 @@ impl<'a> PassContext<'a> {
         }
     }
 
-    /// Installs a shared token. Either this token or the flag supplied to [`Self::new`] can cancel.
+    /// Installs a shared cancellation token.
     pub fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = Some(cancellation);
         self
@@ -256,13 +283,12 @@ impl<'a> PassContext<'a> {
         })
     }
 
-    /// Returns a cancellation error when either cancellation source has been signalled.
+    /// Returns an error when the cancellation token has been signalled.
     pub fn check_cancelled(&self) -> Result<(), PostProcessError> {
-        if self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
-            || self
-                .cancellation
-                .as_ref()
-                .is_some_and(CancellationToken::is_cancelled)
+        if self
+            .cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
         {
             Err(PostProcessErrorKind::Cancelled.into())
         } else {
@@ -283,11 +309,8 @@ impl<'a> PassContext<'a> {
         message: impl Into<String>,
     ) {
         if self.diagnostics.len() < self.max_diagnostics {
-            self.diagnostics.push(PostProcessDiagnostic {
-                pass,
-                code,
-                message: message.into(),
-            });
+            self.diagnostics
+                .push(PostProcessDiagnostic::new(pass, code, message));
         }
     }
 
@@ -304,7 +327,6 @@ impl<'a> PassContext<'a> {
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     pub(crate) fn fork(&self) -> Self {
         Self {
-            cancel: self.cancel,
             cancellation: self.cancellation.clone(),
             progress: None,
             diagnostics: Vec::new(),
@@ -335,6 +357,6 @@ impl<'a> PassContext<'a> {
 
 impl Default for PassContext<'_> {
     fn default() -> Self {
-        Self::new(None)
+        Self::new()
     }
 }

@@ -1,26 +1,26 @@
 #[cfg(feature = "meshopt")]
 mod meshopt;
 
+use baozi_core::SharedBytes;
 use std::borrow::Cow;
 #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::Arc;
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use std::sync::OnceLock as OnceCell;
 
 use baozi_core::{Image, ImageData, Scene};
+use baozi_import::util::alloc::{try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set};
 use baozi_import::{
     AssetHandle, AssetPath, ByteReservation, DecodeBudget, Diagnostic, ImageLoadPolicy,
-    ImportContext, ImportError, ImportLimits, ImportMode, try_reserve, try_reserve_exact,
-    try_reserve_map, try_reserve_set, util::uri,
+    ImportContext, ImportError, ImportLimits, ImportMode, util::uri,
 };
 
 use crate::budget::DECODED_BYTES;
 use crate::schema::{Document, item};
 
-type Bytes = Arc<[u8]>;
+type Bytes = SharedBytes;
 type UriData = (Bytes, Option<String>);
 
 pub(crate) trait DecodeContext {
@@ -244,8 +244,8 @@ impl<'a> Resources<'a> {
             };
             let mut decoded = Image::new(data);
             decoded.name = image.name.clone();
-            decoded.metadata =
-                doc.object_metadata(index, image.extras.as_deref(), image.extensions.as_ref())?;
+            decoded.source_index = crate::provenance::index(index)?;
+            decoded.metadata = doc.metadata(image.extras.as_deref(), image.extensions.as_ref())?;
             scene.images.push(decoded);
             external_paths.push(path);
         }

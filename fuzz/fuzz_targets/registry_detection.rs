@@ -40,21 +40,22 @@ fuzz_target!(|data: &[u8]| {
     ];
     let expected = expected_route(&plans, probe, extension);
     for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
-        let mut importer = Importer::new(FormatRegistry::new()).with_limits(ImportLimits {
-            max_file_bytes: MAX_PRIMARY_BYTES as u64,
-            max_total_bytes: MAX_PRIMARY_BYTES as u64,
-            max_files: 1,
-            max_asset_observation_bytes: 4096,
-            max_vertices: 0,
-            max_indices: 0,
-            max_meshes: 0,
-            max_nodes: 0,
-            max_depth: 0,
-            max_image_bytes: 0,
-            max_custom_properties: 0,
-            max_custom_property_bytes: 0,
-            max_diagnostics: 0,
-        });
+        let mut importer = Importer::new(FormatRegistry::new()).with_limits(
+            ImportLimits::new()
+                .with_max_file_bytes(MAX_PRIMARY_BYTES as u64)
+                .with_max_total_bytes(MAX_PRIMARY_BYTES as u64)
+                .with_max_files(1)
+                .with_max_asset_observation_bytes(4096)
+                .with_max_vertices(0)
+                .with_max_indices(0)
+                .with_max_meshes(0)
+                .with_max_nodes(0)
+                .with_max_depth(0)
+                .with_max_image_bytes(0)
+                .with_max_custom_properties(0)
+                .with_max_custom_property_bytes(0)
+                .with_max_diagnostics(0),
+        );
         for index in order {
             let (id, extensions) = DETECTORS[index];
             importer

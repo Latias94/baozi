@@ -103,10 +103,7 @@ fn read(
     Importer::default()
         .with_format(UsdImporter)
         .with_mode(mode)
-        .with_limits(ImportLimits {
-            max_image_bytes: limit,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_image_bytes(limit))
         .read_asset(&io, &entry)
 }
 

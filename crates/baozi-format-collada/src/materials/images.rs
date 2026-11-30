@@ -1,9 +1,11 @@
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use baozi_core::SharedBytes;
+use std::{borrow::Cow, collections::HashMap};
 
 use baozi_core::{Image, ImageData, ImageId, Scene};
+use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{
     AssetHandle, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, IoError, try_reserve_exact, util::uri::normalize_relative_uri,
+    ImportLimits, ImportMode, IoError, util::uri::normalize_relative_uri,
 };
 
 use crate::xml::Element;
@@ -150,7 +152,7 @@ fn decode_hex(
     text: &str,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
-) -> Result<Arc<[u8]>, ImportError> {
+) -> Result<SharedBytes, ImportError> {
     let mut digits = 0;
     for chunk in text.as_bytes().chunks(64 * 1024) {
         ctx.check_cancelled()?;
@@ -173,7 +175,6 @@ fn decode_hex(
     ImportLimits::check_bytes("embedded bytes", length as u64, ctx.limits().max_file_bytes)?;
     budget.check_image_bytes(length as u64)?;
     let reservation = ctx.reserve_bytes("COLLADA encoded image bytes", length as u64)?;
-    let _scratch = ctx.reserve_bytes("COLLADA image decoding", length as u64)?;
     let mut bytes = Vec::new();
     try_reserve_exact(&mut bytes, length, "COLLADA image hex payload")?;
     let mut high = None;
@@ -187,7 +188,7 @@ fn decode_hex(
             }
         }
     }
-    let bytes = Arc::from(bytes);
+    let bytes = SharedBytes::from(bytes);
     budget.count_image_bytes(length as u64)?;
     reservation.commit();
     Ok(bytes)

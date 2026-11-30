@@ -8,7 +8,7 @@ const TRIANGLES: &str = "4fAAdodWZ3iphmWJaJgBaQAA";
 
 fn importer() -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats).with_mode(ImportMode::Strict)
 }
 
@@ -185,10 +185,7 @@ fn compression_and_output_share_one_budget_and_each_view_is_charged_once() {
     let total = input_bytes + 115 + 18 + decoded;
     let run = |doc: &Value, maximum| {
         importer()
-            .with_limits(ImportLimits {
-                max_total_bytes: maximum,
-                ..Default::default()
-            })
+            .with_limits(ImportLimits::default().with_max_total_bytes(maximum))
             .read_bytes("mesh.gltf", &serde_json::to_vec(doc).unwrap())
     };
     run(&document, total).unwrap();

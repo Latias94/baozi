@@ -231,10 +231,7 @@ fn bounds_depth_even_when_the_configured_limit_is_raised() {
     let source = format!("{HEADER}{}{}", "Nested: {".repeat(512), "}".repeat(512));
     for (configured, expected) in [(4, 4), (usize::MAX, 256)] {
         let error = importer()
-            .with_limits(ImportLimits {
-                max_depth: configured,
-                ..ImportLimits::default()
-            })
+            .with_limits(ImportLimits::default().with_max_depth(configured))
             .read_bytes("nested.fbx", source.as_bytes())
             .unwrap_err();
         assert!(
@@ -252,10 +249,7 @@ fn bounds_depth_even_when_the_configured_limit_is_raised() {
 fn charges_syntax_storage_against_the_total_byte_budget() {
     let source = format!("{HEADER}{TRIANGLE}");
     let error = importer()
-        .with_limits(ImportLimits {
-            max_total_bytes: source.len() as u64 + 8,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_total_bytes(source.len() as u64 + 8))
         .read_bytes("budget.fbx", source.as_bytes())
         .unwrap_err();
     assert!(

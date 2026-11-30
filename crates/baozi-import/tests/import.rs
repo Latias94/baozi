@@ -1,3 +1,4 @@
+use baozi_core::SharedBytes;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -80,7 +81,7 @@ fn per_call_options_override_defaults_on_a_shared_importer() {
         &options.clone().shared_progress().unwrap()
     ));
     let path = AssetPath::new("model").unwrap();
-    let bytes = Arc::<[u8]>::from(&b"asset"[..]);
+    let bytes = SharedBytes::from(&b"asset"[..]);
     let mut io = MemoryAssetIo::new();
     io.insert(path.clone(), bytes.clone());
     let report = importer
@@ -127,7 +128,7 @@ fn default_scene_discovery_does_not_import_the_asset() {
     );
     assert_eq!(
         importer
-            .list_scenes_shared_bytes(path.as_str(), Arc::from(&b"asset"[..]))
+            .list_scenes_shared_bytes(path.as_str(), SharedBytes::from(&b"asset"[..]))
             .unwrap(),
         expected
     );
@@ -139,7 +140,7 @@ fn default_scene_discovery_does_not_import_the_asset() {
     let options = ImportOptions::new().with_format_id("named");
     for scenes in [
         importer.list_scenes_bytes_with("model", b"asset", &options),
-        importer.list_scenes_shared_bytes_with("model", Arc::from(&b"asset"[..]), &options),
+        importer.list_scenes_shared_bytes_with("model", SharedBytes::from(&b"asset"[..]), &options),
         importer.list_scenes_asset_with(&io, &AssetPath::new("model").unwrap(), &options),
     ] {
         assert_eq!(scenes.unwrap(), expected);
@@ -213,7 +214,7 @@ fn dependency_discovery_uses_the_catalog_without_importing_or_requiring_sidecars
     );
 
     let path = AssetPath::new("bundle/model").unwrap();
-    let shared = Arc::<[u8]>::from(bytes.as_slice());
+    let shared = SharedBytes::from(bytes.as_slice());
     io.insert(path.clone(), shared.clone());
     let options = ImportOptions::new().with_format_id("dependency-catalog");
     for dependencies in [
@@ -421,10 +422,10 @@ impl FormatImporter for Resources {
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let origin = ctx.source_path().clone();
         let primary = ctx.read_primary()?;
-        assert!(Arc::ptr_eq(&primary, &ctx.read_primary()?));
+        assert!(SharedBytes::ptr_eq(&primary, &ctx.read_primary()?));
         let (meta, first) = ctx.read_relative(&origin, "material/one.mtl")?;
         let (_, second) = ctx.read_relative(&origin, "material//./one.mtl")?;
-        assert!(Arc::ptr_eq(&first, &second));
+        assert!(SharedBytes::ptr_eq(&first, &second));
         assert_eq!(&*ctx.read_relative(&meta, "../paint.bin")?.1, b"paint");
         ctx.warn(Diagnostic::warning("test", "first warning"));
         ctx.warn(Diagnostic::warning("test", "second warning"));
@@ -439,28 +440,26 @@ impl FormatImporter for Resources {
 #[test]
 fn resources_share_memory_and_charge_each_opened_path_once() {
     let primary = AssetPath::new("bundle/model.toy").unwrap();
-    let shared: Arc<[u8]> = Arc::from(&b"asset"[..]);
+    let shared: SharedBytes = SharedBytes::from(&b"asset"[..]);
     let mut io = MemoryAssetIo::new();
     io.insert(primary.clone(), shared.clone());
     io.insert(
         AssetPath::new("bundle/material/one.mtl").unwrap(),
-        Arc::<[u8]>::from(&b"mtl"[..]),
+        SharedBytes::from(&b"mtl"[..]),
     );
     io.insert(
         AssetPath::new("bundle/paint.bin").unwrap(),
-        Arc::<[u8]>::from(&b"paint"[..]),
+        SharedBytes::from(&b"paint"[..]),
     );
     let AssetHandle::Bytes(opened) = io.open(&primary).unwrap() else {
         panic!("expected memory bytes")
     };
-    assert!(Arc::ptr_eq(&opened, &shared));
-    let limits = ImportLimits {
-        max_file_bytes: 5,
-        max_total_bytes: 13,
-        max_files: 3,
-        max_diagnostics: 1,
-        ..Default::default()
-    };
+    assert!(SharedBytes::ptr_eq(&opened, &shared));
+    let limits = ImportLimits::default()
+        .with_max_file_bytes(5)
+        .with_max_total_bytes(13)
+        .with_max_files(3)
+        .with_max_diagnostics(1);
     let report = importer(Resources)
         .with_limits(limits)
         .read_asset(&io, &primary)
@@ -468,22 +467,10 @@ fn resources_share_memory_and_charge_each_opened_path_once() {
     assert_eq!(report.loaded_assets().count(), 3);
     assert_eq!(report.diagnostics.len(), 1);
     for limits in [
-        ImportLimits {
-            max_file_bytes: 4,
-            ..limits
-        },
-        ImportLimits {
-            max_total_bytes: 12,
-            ..limits
-        },
-        ImportLimits {
-            max_files: 2,
-            ..limits
-        },
-        ImportLimits {
-            max_nodes: 0,
-            ..limits
-        },
+        limits.with_max_file_bytes(4),
+        limits.with_max_total_bytes(12),
+        limits.with_max_files(2),
+        limits.with_max_nodes(0),
     ] {
         assert!(matches!(
             importer(Resources)
@@ -521,7 +508,7 @@ fn memory_and_asset_operations_use_call_options_for_admission_and_selection() {
     let bytes_read = Arc::new(AtomicUsize::new(0));
     let io = CountingIo(bytes_read.clone());
     let importer = importer(Named);
-    let bytes = Arc::<[u8]>::from(&b"asset"[..]);
+    let bytes = SharedBytes::from(&b"asset"[..]);
     let errors = |options: &ImportOptions| {
         [
             importer
@@ -553,25 +540,10 @@ fn memory_and_asset_operations_use_call_options_for_admission_and_selection() {
     };
     let explicit = ImportOptions::new().with_format_id("named");
     let limits = [
+        (ImportLimits::default().with_max_files(0), "files"),
+        (ImportLimits::default().with_max_file_bytes(0), "file bytes"),
         (
-            ImportLimits {
-                max_files: 0,
-                ..ImportLimits::default()
-            },
-            "files",
-        ),
-        (
-            ImportLimits {
-                max_file_bytes: 0,
-                ..ImportLimits::default()
-            },
-            "file bytes",
-        ),
-        (
-            ImportLimits {
-                max_total_bytes: 0,
-                ..ImportLimits::default()
-            },
+            ImportLimits::default().with_max_total_bytes(0),
             "total bytes",
         ),
     ];
@@ -646,7 +618,7 @@ fn relative_errors_distinguish_missing_backends_from_explicit_policy_denials() {
     struct DenyingIo;
     impl AssetIo for DenyingIo {
         fn open(&self, _: &AssetPath) -> Result<AssetHandle, IoError> {
-            Ok(AssetHandle::Bytes(Arc::from(&b"primary"[..])))
+            Ok(AssetHandle::Bytes(SharedBytes::from(&b"primary"[..])))
         }
 
         fn resolve(&self, _: &AssetPath, _: &str) -> Result<AssetPath, IoError> {
@@ -739,12 +711,10 @@ fn rejected_admissions_do_not_count_against_the_file_limit() {
     });
     let path = AssetPath::new("model.toy").unwrap();
     for (max_file_bytes, max_total_bytes) in [(2, 8), (8, 2)] {
-        let limits = ImportLimits {
-            max_file_bytes,
-            max_total_bytes,
-            max_files: 2,
-            ..Default::default()
-        };
+        let limits = ImportLimits::default()
+            .with_max_file_bytes(max_file_bytes)
+            .with_max_total_bytes(max_total_bytes)
+            .with_max_files(2);
         let report = importer(import)
             .with_limits(limits)
             .read_asset(&io, &path)
@@ -765,7 +735,7 @@ fn backend_limit_failures_do_not_cache_or_consume_the_file_budget() {
                 actual: 3,
             });
         }
-        Ok(AssetHandle::Bytes(Arc::from(&b"x"[..])))
+        Ok(AssetHandle::Bytes(SharedBytes::from(&b"x"[..])))
     });
     let import = ReadCase(|ctx| {
         let origin = ctx.source_path().clone();
@@ -784,10 +754,7 @@ fn backend_limit_failures_do_not_cache_or_consume_the_file_budget() {
         Ok(())
     });
     let report = importer(import)
-        .with_limits(ImportLimits {
-            max_files: 2,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_files(2))
         .read_asset(&io, &AssetPath::new("model.toy").unwrap())
         .unwrap();
     assert_eq!(refused.load(Ordering::Relaxed), 2);
@@ -800,7 +767,7 @@ fn bounded_reads_retry_interruptions_cap_growth_and_refund_truncated_sidecars() 
         let (bytes, reported_length): (&[u8], u64) = match name {
             "truncated.bin" => (b"short", 8),
             "growing.bin" => (b"prefix++ignored", 8),
-            _ => return Ok(AssetHandle::Bytes(Arc::from(&b"x"[..]))),
+            _ => return Ok(AssetHandle::Bytes(SharedBytes::from(&b"x"[..]))),
         };
         Ok(AssetHandle::Stream(Box::new(StreamCase::new(
             bytes,
@@ -820,10 +787,7 @@ fn bounded_reads_retry_interruptions_cap_growth_and_refund_truncated_sidecars() 
         Ok(())
     });
     let report = importer(import)
-        .with_limits(ImportLimits {
-            max_total_bytes: 9,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_total_bytes(9))
         .read_asset(&io, &AssetPath::new("model.toy").unwrap())
         .unwrap();
     assert_eq!(report.loaded_assets().count(), 2);
@@ -841,16 +805,16 @@ fn primary_can_be_reopened_as_a_relative_reference_without_double_charging() {
         assert!(matches!(ctx.open_primary()?, AssetHandle::Stream(_)));
         let (_, bytes) = ctx.read_relative(&origin, "model.toy")?;
         assert_eq!(bytes.as_ref(), b"data");
-        assert!(Arc::ptr_eq(&bytes, &ctx.read_primary()?));
+        assert!(SharedBytes::ptr_eq(&bytes, &ctx.read_primary()?));
         Ok(())
     });
     let path = AssetPath::new("folder/model.toy").unwrap();
     let report = importer(import)
-        .with_limits(ImportLimits {
-            max_files: 1,
-            max_total_bytes: 4,
-            ..Default::default()
-        })
+        .with_limits(
+            ImportLimits::default()
+                .with_max_files(1)
+                .with_max_total_bytes(4),
+        )
         .read_asset(&io, &path)
         .unwrap();
     assert_eq!(opens.load(Ordering::Relaxed), 2);
@@ -866,7 +830,7 @@ fn cancellation_during_a_bounded_sidecar_read_is_reported_as_cancelled() {
             stream.cancel = Some(cancel.clone());
             return Ok(AssetHandle::Stream(Box::new(stream)));
         }
-        Ok(AssetHandle::Bytes(Arc::from(&b"primary"[..])))
+        Ok(AssetHandle::Bytes(SharedBytes::from(&b"primary"[..])))
     });
     let import = ReadCase(|ctx| {
         let origin = ctx.source_path().clone();
@@ -881,7 +845,7 @@ fn cancellation_during_a_bounded_sidecar_read_is_reported_as_cancelled() {
 
 #[test]
 fn scene_limits_count_distinct_images_and_only_explicit_indices() {
-    let shared: Arc<[u8]> = Arc::from([13, 29]);
+    let shared: SharedBytes = SharedBytes::from([13, 29]);
     let make_image = |bytes| {
         Image::new(ImageData::Encoded {
             bytes,
@@ -893,13 +857,11 @@ fn scene_limits_count_distinct_images_and_only_explicit_indices() {
         images: vec![make_image(shared.clone()), make_image(shared)],
         ..Default::default()
     };
-    let limits = ImportLimits {
-        max_image_bytes: 2,
-        max_indices: 0,
-        ..Default::default()
-    };
+    let limits = ImportLimits::default()
+        .with_max_image_bytes(2)
+        .with_max_indices(0);
     limits.validate_scene(&scene).unwrap();
-    scene.images.push(make_image(Arc::from([13, 29])));
+    scene.images.push(make_image(SharedBytes::from([13, 29])));
     let error = limits.validate_scene(&scene).unwrap_err();
     assert!(matches!(
         error.kind(),
@@ -930,7 +892,7 @@ fn scene_limits_count_distinct_images_and_only_explicit_indices() {
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 #[test]
 fn filesystem_stream_keeps_io_errors_and_resolves_nested_sidecars() {
-    let root = std::env::temp_dir().join(format!("baozi-v2-io-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("baozi-fs-io-{}", std::process::id()));
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {

@@ -68,6 +68,20 @@ impl ExportError {
         &self.0
     }
 
+    /// Returns a stable machine-readable code for the error kind or format limitation.
+    pub fn code(&self) -> &'static str {
+        match self.kind() {
+            ExportErrorKind::Validation(_) => "export.validation",
+            ExportErrorKind::UnsupportedFeature { code, .. } => code,
+            ExportErrorKind::InvalidData(_) => "export.invalid_data",
+            ExportErrorKind::UnknownFormat(_) => "export.unknown_format",
+            ExportErrorKind::DuplicateFormat(_) => "export.duplicate_format",
+            ExportErrorKind::Cancelled => "export.cancelled",
+            ExportErrorKind::Io(_) => "export.io",
+            ExportErrorKind::Asset { .. } => "export.asset",
+        }
+    }
+
     pub(crate) fn map_io(self, map: impl FnOnce(std::io::Error) -> Self) -> Self {
         match *self.0 {
             ExportErrorKind::Io(source) => map(source),
@@ -79,6 +93,12 @@ impl ExportError {
 impl From<ExportErrorKind> for ExportError {
     fn from(value: ExportErrorKind) -> Self {
         Self(Box::new(value))
+    }
+}
+
+impl From<ValidationError> for ExportError {
+    fn from(value: ValidationError) -> Self {
+        ExportErrorKind::Validation(value).into()
     }
 }
 

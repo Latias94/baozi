@@ -21,37 +21,37 @@ const FOUR_FACES: &str = "RFJBQ08CAgEAAAAEBgEAAQIAAQMBAAQBAAUBAQAJAwARAAAAAAAAAA
 
 fn decode_strip(source: &str, points: usize, draw_count: usize) -> Result<Vec<u8>, ImportError> {
     let compressed = STANDARD.decode(source).unwrap();
-    let attributes = [DracoAttributeRequest {
-        semantic: "POSITION",
-        id: 17,
-        accessor: DracoAccessorRequest {
-            format: DracoAccessorFormat {
+    let attributes = [DracoAttributeRequest::new(
+        "POSITION",
+        17,
+        DracoAccessorRequest::new(
+            DracoAccessorFormat {
                 shape: DracoAccessorShape::Vec3,
                 component_type: DracoComponentType::F32,
                 normalized: false,
             },
-            count: points,
-            byte_len: points * 12,
-        },
-    }];
-    let indices = DracoAccessorRequest {
-        format: DracoAccessorFormat {
+            points,
+            points * 12,
+        ),
+    )];
+    let indices = DracoAccessorRequest::new(
+        DracoAccessorFormat {
             shape: DracoAccessorShape::Scalar,
             component_type: DracoComponentType::U8,
             normalized: false,
         },
-        count: draw_count,
-        byte_len: draw_count,
-    };
+        draw_count,
+        draw_count,
+    );
     DracoMeshDecoder::default()
-        .decode(DracoDecodeRequest {
-            compressed: &compressed,
-            attributes: &attributes,
-            topology: TopologyKind::TriangleStrip,
-            vertex_count: points,
-            indices: Some(indices),
-            max_output_bytes: points * 12 + draw_count,
-        })
+        .decode(DracoDecodeRequest::new(
+            &compressed,
+            TopologyKind::TriangleStrip,
+            points,
+            &attributes,
+            Some(indices),
+            points * 12 + draw_count,
+        ))
         .map(|result| result.indices.unwrap().bytes)
 }
 

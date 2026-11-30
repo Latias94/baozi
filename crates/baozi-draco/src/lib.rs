@@ -5,6 +5,7 @@
 //! sections against independent working-memory and work allowances before
 //! using the pinned Draco codec. Decoded vertices follow Draco point order
 //! for indexed meshes and expand to draw order for unindexed meshes.
+//! The prediction transform `PREDICTION_TRANSFORM_DELTA` (0) is outside this profile.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -35,7 +36,7 @@ const WORK_UNITS_PER_IMPORT_BYTE: u64 = 32;
 ///
 /// Only the mesh bitstream profile is accepted. Point clouds and earlier
 /// bitstream versions require a caller-supplied [`DracoDecoder`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DracoMeshDecoder {
     max_working_bytes: u64,
     max_work_units: u64,

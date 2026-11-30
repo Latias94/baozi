@@ -6,6 +6,7 @@ use crate::extensions::GltfImportExtension;
 
 /// glTF import options.
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct GltfOptions {
     /// Selects which glTF scene to import.
     pub scene_selection: GltfSceneSelection,
@@ -20,18 +21,32 @@ pub struct GltfOptions {
 impl baozi_import::ImportOption for GltfOptions {}
 
 impl GltfOptions {
+    /// Sets the source scene selection.
+    #[must_use]
+    pub fn with_scene_selection(mut self, selection: GltfSceneSelection) -> Self {
+        self.scene_selection = selection;
+        self
+    }
+
+    /// Sets the import policy for tangent attributes without normals.
+    #[must_use]
+    pub fn with_tangents_without_normals(mut self, policy: GltfTangentsWithoutNormals) -> Self {
+        self.tangents_without_normals = policy;
+        self
+    }
+
     /// Registers an additional extension handler. Invalid names, duplicate handlers, and
     /// attempts to replace built-in extensions are rejected when importing.
     #[must_use]
-    pub fn with_extension(mut self, extension: Arc<dyn GltfImportExtension>) -> Self {
-        self.extensions.push(extension);
+    pub fn with_extension(mut self, extension: impl GltfImportExtension + 'static) -> Self {
+        self.extensions.push(Arc::new(extension));
         self
     }
 
     /// Configures a decoder for `KHR_draco_mesh_compression`.
     #[must_use]
-    pub fn with_draco_decoder(mut self, decoder: Arc<dyn DracoDecoder>) -> Self {
-        self.draco_decoder = Some(decoder);
+    pub fn with_draco_decoder(mut self, decoder: impl DracoDecoder + 'static) -> Self {
+        self.draco_decoder = Some(Arc::new(decoder));
         self
     }
 
@@ -55,6 +70,7 @@ impl fmt::Debug for GltfOptions {
 
 /// Source scene selection for glTF import.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GltfSceneSelection {
     /// Selects the document's default scene, or the first scene when permitted by the import mode.
     #[default]
@@ -65,6 +81,7 @@ pub enum GltfSceneSelection {
 
 /// Import policy for tangents on a primitive without normals.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GltfTangentsWithoutNormals {
     /// Reject the primitive in Strict mode. Lenient mode warns and retains the tangents.
     #[default]

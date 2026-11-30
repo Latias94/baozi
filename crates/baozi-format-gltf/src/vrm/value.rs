@@ -1,7 +1,8 @@
 use std::{fmt, mem::size_of, ops::RangeInclusive};
 
 use baozi_core::{MetadataMap, MetadataValue};
-use baozi_import::{ImportContext, ImportError, try_reserve};
+use baozi_import::util::alloc::try_reserve;
+use baozi_import::{ImportContext, ImportError};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed},

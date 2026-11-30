@@ -228,10 +228,7 @@ fn split_base64_video_is_shared_and_file_textures_keep_their_uv_placement() {
         "#,
     );
     let report = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_image_bytes: 8,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_image_bytes(8))
         .read_bytes("embedded.fbx", input.as_bytes())
         .unwrap();
     report.scene.validate().unwrap();
@@ -280,11 +277,11 @@ fn relative_sidecars_share_the_image_quota_across_path_aliases() {
     io.insert(path.clone(), input.into_bytes());
     io.insert(image.clone(), b"\x89PNG\r\n\x1a\n".as_slice());
     let report = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_image_bytes: 8,
-            max_files: 2,
-            ..ImportLimits::default()
-        })
+        .with_limits(
+            ImportLimits::default()
+                .with_max_image_bytes(8)
+                .with_max_files(2),
+        )
         .read_asset(&io, &path)
         .unwrap();
     assert!(report.loaded_assets().eq([&path, &image]));
@@ -292,10 +289,7 @@ fn relative_sidecars_share_the_image_quota_across_path_aliases() {
     assert_eq!(report.scene.materials[0].bindings.len(), 2);
 
     let error = importer(ImportMode::Lenient)
-        .with_limits(ImportLimits {
-            max_image_bytes: 7,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_image_bytes(7))
         .read_asset(&io, &path)
         .unwrap_err();
     assert!(matches!(
@@ -760,11 +754,11 @@ fn embedded_decoding_shares_the_total_byte_budget_with_the_document() {
         r#"C: "OP",2,1,"DiffuseColor""#,
     );
     let error = importer(ImportMode::Lenient)
-        .with_limits(ImportLimits {
-            max_image_bytes: image_len as u64,
-            max_total_bytes: (input.len() + image_len / 2) as u64,
-            ..ImportLimits::default()
-        })
+        .with_limits(
+            ImportLimits::default()
+                .with_max_image_bytes(image_len as u64)
+                .with_max_total_bytes((input.len() + image_len / 2) as u64),
+        )
         .read_bytes("budget.fbx", input.as_bytes())
         .unwrap_err();
     assert!(matches!(

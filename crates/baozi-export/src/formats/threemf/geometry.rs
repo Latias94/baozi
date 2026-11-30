@@ -40,7 +40,7 @@ impl<'a> Mesh<'a> {
                 format!("mesh {id}: 3MF exports the base geometry without morph targets"),
             )?;
         }
-        if baozi_core::has_authored_metadata(&mesh.metadata) {
+        if !mesh.metadata.is_empty() {
             ctx.warn_loss(
                 "3mf.metadata",
                 format!("mesh {id}: 3MF omits mesh metadata"),

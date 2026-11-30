@@ -64,9 +64,7 @@ fn preflight_rejects_custom_and_explicit_builtin_passes_before_any_edits_or_prog
             "custom pass rejected the input polygon",
         ),
         (
-            pipeline().with(OptimizeMeshes {
-                max_vertices: Some(0),
-            }),
+            pipeline().with(OptimizeMeshes::default().with_max_vertices(Some(0))),
             "mesh optimization vertex limit",
         ),
         (

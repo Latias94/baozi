@@ -87,10 +87,7 @@ fn rejects_model_cycles_and_limits_synthetic_geometric_nodes() {
     assert!(error.to_string().contains("cycle"), "{error}");
 
     let error = importer()
-        .with_limits(ImportLimits {
-            max_nodes: 2,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_nodes(2))
         .read_bytes("limited.fbx", TRIANGLE.as_bytes())
         .unwrap_err();
     assert!(matches!(

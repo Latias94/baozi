@@ -7,7 +7,7 @@ const VARIANTS: &str = "KHR_materials_variants";
 
 fn read(document: &Value) -> Result<ImportReport, ImportError> {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats)
         .with_mode(ImportMode::Strict)
         .read_bytes("variants.gltf", &serde_json::to_vec(document).unwrap())

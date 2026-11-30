@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::HashSet, mem::size_of, ops::Range};
 
-use baozi_import::{ImportContext, ImportError, ImportLimits, try_reserve_set};
+use baozi_import::util::alloc::try_reserve_set;
+use baozi_import::{ImportContext, ImportError, ImportLimits};
 
 use crate::layer::{Field, Layer, ListOp, Value};
 

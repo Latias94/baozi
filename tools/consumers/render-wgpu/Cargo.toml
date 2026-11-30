@@ -14,7 +14,7 @@ wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"
 image = { version = "0.25.8", default-features = false, features = ["png"] }
 bytemuck.workspace = true
 glam.workspace = true
-pollster = "0.4"
+pollster = "1.0"
 half = "2"
 serde_json.workspace = true
 thiserror.workspace = true

@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 use std::mem::size_of;
 
-use baozi_import::{DecodeBudget, ImportError, try_reserve_exact};
+use baozi_import::util::alloc::try_reserve_exact;
+use baozi_import::{DecodeBudget, ImportError};
 
 pub(crate) mod paths;
 

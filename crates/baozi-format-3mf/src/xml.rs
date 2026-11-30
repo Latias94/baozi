@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use baozi_import::{
     AssetPath, ImportContext, ImportError, ImportErrorKind, ImportLimits, SourceLocation,
-    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader},
+    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader, normalize_xml10_line_endings},
 };
 
 use crate::{invalid, reserve};
@@ -31,11 +31,9 @@ impl<'data, 'import> Xml<'data, 'import> {
             .map_err(|_| ImportError::invalid_at("3MF XML must be UTF-8", location(path, 0)))?;
         let reader = XmlReader::new(
             source,
-            XmlOptions {
-                max_depth: context.limits().max_depth.max(8),
-                expand_empty_elements: true,
-                ..XmlOptions::default()
-            },
+            XmlOptions::default()
+                .with_max_depth(context.limits().max_depth.max(8))
+                .with_expand_empty_elements(true),
         );
         let mut xml = Self { reader, context };
         xml.document(root, parse_root).map_err(|error| {
@@ -145,13 +143,9 @@ impl<'data, 'import> Xml<'data, 'import> {
             let mut character = [0; 4];
             let content = match self.read(&mut attributes)? {
                 Event::End(_) => return Ok(result),
-                Event::Text(text) => {
+                Event::Text(text) | Event::CData(text) => {
                     check_encoded_text_bytes(text.len())?;
-                    text.xml10_content()
-                }
-                Event::CData(text) => {
-                    check_encoded_text_bytes(text.len())?;
-                    text.xml10_content()
+                    normalize_xml10_line_endings(text)
                 }
                 Event::Reference(reference) => Cow::Borrowed(reference.encode_utf8(&mut character)),
                 Event::Comment(_) | Event::ProcessingInstruction(_) => continue,
@@ -226,9 +220,7 @@ fn check_encoded_text_bytes(length: usize) -> Result<(), ImportError> {
 }
 
 fn location(path: &AssetPath, offset: usize) -> SourceLocation {
-    SourceLocation {
-        path: Some(path.clone()),
-        byte_span: Some(offset..offset),
-        ..Default::default()
-    }
+    SourceLocation::default()
+        .with_path(Some(path.clone()))
+        .with_byte_span(Some(offset..offset))
 }

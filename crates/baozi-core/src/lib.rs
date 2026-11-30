@@ -10,6 +10,7 @@
 
 mod animation;
 mod attribute;
+mod bytes;
 mod camera;
 mod control;
 mod deform;
@@ -28,6 +29,7 @@ mod validate;
 
 pub use animation::*;
 pub use attribute::*;
+pub use bytes::SharedBytes;
 pub use camera::*;
 pub use control::CancellationToken;
 pub use deform::*;

@@ -38,7 +38,8 @@ type ReductionStart<'a> = Result<Option<Mesh<'a>>, Skipped>;
 ///
 /// Non-manifold, inconsistently wound, degenerate, and morphed triangle lists are skipped with a
 /// diagnostic. Topology and feature constraints can stop simplification above the target.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SimplifyMesh {
     /// Fraction of each primitive's triangles to keep, rounded up. Must be in `(0, 1]`.
     pub target_ratio: f32,
@@ -58,13 +59,7 @@ pub struct SimplifyMesh {
 
 impl Default for SimplifyMesh {
     fn default() -> Self {
-        Self {
-            target_ratio: 0.5,
-            target_triangles: None,
-            max_error: None,
-            lock_borders: true,
-            preserve_seams: true,
-        }
+        Self::new(0.5)
     }
 }
 
@@ -166,6 +161,52 @@ impl PostProcessPass for SimplifyMesh {
 }
 
 impl SimplifyMesh {
+    /// Creates a pass with the given target ratio and locked borders and seams.
+    pub const fn new(target_ratio: f32) -> Self {
+        Self {
+            target_ratio,
+            target_triangles: None,
+            max_error: None,
+            lock_borders: true,
+            preserve_seams: true,
+        }
+    }
+
+    /// Sets the `target_ratio` setting.
+    #[must_use]
+    pub const fn with_target_ratio(mut self, value: f32) -> Self {
+        self.target_ratio = value;
+        self
+    }
+
+    /// Sets the `target_triangles` setting.
+    #[must_use]
+    pub const fn with_target_triangles(mut self, value: Option<usize>) -> Self {
+        self.target_triangles = value;
+        self
+    }
+
+    /// Sets the `max_error` setting.
+    #[must_use]
+    pub const fn with_max_error(mut self, value: Option<f32>) -> Self {
+        self.max_error = value;
+        self
+    }
+
+    /// Sets `lock_borders`.
+    #[must_use]
+    pub const fn with_lock_borders(mut self, value: bool) -> Self {
+        self.lock_borders = value;
+        self
+    }
+
+    /// Sets `preserve_seams`.
+    #[must_use]
+    pub const fn with_preserve_seams(mut self, value: bool) -> Self {
+        self.preserve_seams = value;
+        self
+    }
+
     pub(super) fn needs_reduction(&self, primitive: &Primitive) -> bool {
         primitive.topology == TopologyKind::Triangles
             && primitive.indices.is_some()

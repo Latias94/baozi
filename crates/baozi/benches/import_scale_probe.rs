@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if scale == "idle" {
         std::hint::black_box(&importer);
         println!(
-            "schema=baozi-scale-probe/v2\ncase_id=idle_default_registry\nscale=0\nscale_label=idle"
+            "schema=baozi-scale-probe/v1\ncase_id=idle_default_registry\nscale=0\nscale_label=idle"
         );
         return Ok(());
     }
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("unexpected output geometry".into());
     }
     println!(
-        "schema=baozi-scale-probe/v2\ncase_id=obj_repeated_triangle_faces\nscale={scale}\nscale_label={scale}x"
+        "schema=baozi-scale-probe/v1\ncase_id=obj_repeated_triangle_faces\nscale={scale}\nscale_label={scale}x"
     );
     println!(
         "logical_units={faces}\ninput_bytes={}\nscene_meshes=1\nscene_indices={}",

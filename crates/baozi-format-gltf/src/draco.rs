@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use baozi_core::TopologyKind;
 use baozi_import::{ByteReservation, ImportError};
@@ -74,8 +75,38 @@ pub trait DracoDecoder: Send + Sync {
     }
 }
 
+impl<T: DracoDecoder + ?Sized> DracoDecoder for Arc<T> {
+    fn supports_parallel_decode(&self) -> bool {
+        (**self).supports_parallel_decode()
+    }
+
+    fn working_memory_limit(&self) -> u64 {
+        (**self).working_memory_limit()
+    }
+
+    fn parallel_work_capacity(&self) -> usize {
+        (**self).parallel_work_capacity()
+    }
+
+    fn decode(
+        &self,
+        request: DracoDecodeRequest<'_>,
+    ) -> Result<DracoDecodedPrimitive, ImportError> {
+        (**self).decode(request)
+    }
+
+    fn decode_with_budget(
+        &self,
+        request: DracoDecodeRequest<'_>,
+        temporary: ByteReservation,
+    ) -> Result<DracoDecodedPrimitive, ImportError> {
+        (**self).decode_with_budget(request, temporary)
+    }
+}
+
 /// A glTF accessor's scalar encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DracoComponentType {
     /// Signed 8-bit integer (`BYTE`, component type `5120`).
     I8,
@@ -93,6 +124,7 @@ pub enum DracoComponentType {
 
 /// A glTF accessor's element shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DracoAccessorShape {
     /// One component (`SCALAR`).
     Scalar,
@@ -123,6 +155,7 @@ pub struct DracoAccessorFormat {
 
 /// The encoding and size expected for a decoded accessor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DracoAccessorRequest {
     /// The glTF accessor encoding the decoder must emit.
     pub format: DracoAccessorFormat,
@@ -134,6 +167,7 @@ pub struct DracoAccessorRequest {
 
 /// A vertex attribute to retrieve from the decoded Draco geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DracoAttributeRequest<'a> {
     /// The primitive's glTF attribute semantic, such as `POSITION` or `TEXCOORD_0`.
     pub semantic: &'a str,
@@ -143,8 +177,41 @@ pub struct DracoAttributeRequest<'a> {
     pub accessor: DracoAccessorRequest,
 }
 
+impl<'a> DracoAttributeRequest<'a> {
+    /// Requests one named semantic by its Draco bitstream attribute ID.
+    pub const fn new(semantic: &'a str, id: u32, accessor: DracoAccessorRequest) -> Self {
+        Self {
+            semantic,
+            id,
+            accessor,
+        }
+    }
+
+    /// Changes the requested glTF semantic.
+    #[must_use]
+    pub const fn with_semantic(mut self, semantic: &'a str) -> Self {
+        self.semantic = semantic;
+        self
+    }
+
+    /// Changes the Draco bitstream attribute ID.
+    #[must_use]
+    pub const fn with_id(mut self, id: u32) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Changes the expected layout of the decoded attribute.
+    #[must_use]
+    pub const fn with_accessor(mut self, accessor: DracoAccessorRequest) -> Self {
+        self.accessor = accessor;
+        self
+    }
+}
+
 /// Borrowed input and output requirements for decoding one glTF primitive.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct DracoDecodeRequest<'a> {
     /// The bytes of the Draco extension's `bufferView`.
     pub compressed: &'a [u8],
@@ -161,8 +228,51 @@ pub struct DracoDecodeRequest<'a> {
     pub max_output_bytes: usize,
 }
 
+impl<'a> DracoDecodeRequest<'a> {
+    /// Creates a decode request with the supplied input, output layouts, and byte allowance.
+    pub const fn new(
+        compressed: &'a [u8],
+        topology: TopologyKind,
+        vertex_count: usize,
+        attributes: &'a [DracoAttributeRequest<'a>],
+        indices: Option<DracoAccessorRequest>,
+        max_output_bytes: usize,
+    ) -> Self {
+        Self {
+            compressed,
+            topology,
+            vertex_count,
+            attributes,
+            indices,
+            max_output_bytes,
+        }
+    }
+
+    /// Changes the requested draw topology.
+    #[must_use]
+    pub const fn with_topology(mut self, topology: TopologyKind) -> Self {
+        self.topology = topology;
+        self
+    }
+
+    /// Changes the index layout or requests vertices in draw order when set to `None`.
+    #[must_use]
+    pub const fn with_indices(mut self, indices: Option<DracoAccessorRequest>) -> Self {
+        self.indices = indices;
+        self
+    }
+
+    /// Changes the maximum returned accessor bytes.
+    #[must_use]
+    pub const fn with_max_output_bytes(mut self, maximum: usize) -> Self {
+        self.max_output_bytes = maximum;
+        self
+    }
+}
+
 /// The decoded data for one requested accessor.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct DracoDecodedAccessor {
     /// The actual format of the returned bytes, which must match the request.
     pub format: DracoAccessorFormat,
@@ -175,6 +285,7 @@ pub struct DracoDecodedAccessor {
 
 /// The complete result of decoding the requested portion of a glTF primitive.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct DracoDecodedPrimitive {
     /// Exactly one decoded accessor per requested glTF semantic.
     pub attributes: BTreeMap<String, DracoDecodedAccessor>,
@@ -198,6 +309,36 @@ pub(crate) fn missing_decoder() -> ImportError {
 }
 
 impl DracoAccessorRequest {
+    /// Describes an accessor's format, element count, and exact packed byte length.
+    pub const fn new(format: DracoAccessorFormat, count: usize, byte_len: usize) -> Self {
+        Self {
+            format,
+            count,
+            byte_len,
+        }
+    }
+
+    /// Changes the expected scalar type, shape, and normalization.
+    #[must_use]
+    pub const fn with_format(mut self, format: DracoAccessorFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// Changes the expected element count.
+    #[must_use]
+    pub const fn with_count(mut self, count: usize) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// Changes the exact packed length, including any matrix padding.
+    #[must_use]
+    pub const fn with_byte_len(mut self, byte_len: usize) -> Self {
+        self.byte_len = byte_len;
+        self
+    }
+
     pub(crate) fn from_accessor(accessor: &Accessor, index: usize) -> Result<Self, ImportError> {
         let (shape, component, normalized) = accessor.encoding();
         Ok(Self {
@@ -241,6 +382,17 @@ pub(crate) fn output_byte_len(
 }
 
 impl DracoDecodedPrimitive {
+    /// Returns the decoded attributes and optional index accessor for one primitive.
+    pub fn new(
+        attributes: BTreeMap<String, DracoDecodedAccessor>,
+        indices: Option<DracoDecodedAccessor>,
+    ) -> Self {
+        Self {
+            attributes,
+            indices,
+        }
+    }
+
     pub(crate) fn validate(&self, request: DracoDecodeRequest<'_>) -> Result<(), ImportError> {
         if self.attributes.len() != request.attributes.len() {
             return Err(ImportError::invalid_data(
@@ -267,6 +419,11 @@ impl DracoDecodedPrimitive {
 }
 
 impl DracoDecodedAccessor {
+    /// Creates an accessor containing packed little-endian rows in the specified format.
+    pub const fn new(format: DracoAccessorFormat, bytes: Vec<u8>) -> Self {
+        Self { format, bytes }
+    }
+
     fn validate(&self, request: DracoAccessorRequest, name: &str) -> Result<(), ImportError> {
         if self.format != request.format {
             return Err(ImportError::invalid_data(format!(

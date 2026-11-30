@@ -12,7 +12,6 @@ use baozi_import::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 const DRACO: &str = "KHR_draco_mesh_compression";
@@ -85,7 +84,7 @@ fn add_fallback(document: &mut Value) {
 
 fn importer() -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats).with_mode(ImportMode::Strict)
 }
 
@@ -113,12 +112,12 @@ fn with_decoder(
     + Sync
     + 'static,
 ) -> Importer {
-    importer().with_option(GltfOptions::default().with_draco_decoder(Arc::new(Decoder(decode))))
+    importer().with_option(GltfOptions::default().with_draco_decoder(Decoder(decode)))
 }
 
 fn decoded(request: DracoDecodeRequest<'_>) -> DracoDecodedPrimitive {
-    DracoDecodedPrimitive {
-        attributes: request
+    DracoDecodedPrimitive::new(
+        request
             .attributes
             .iter()
             .map(|attribute| {
@@ -130,18 +129,14 @@ fn decoded(request: DracoDecodeRequest<'_>) -> DracoDecodedPrimitive {
                 };
                 (
                     attribute.semantic.to_owned(),
-                    DracoDecodedAccessor {
-                        format: attribute.accessor.format,
-                        bytes,
-                    },
+                    DracoDecodedAccessor::new(attribute.accessor.format, bytes),
                 )
             })
             .collect(),
-        indices: request.indices.map(|accessor| DracoDecodedAccessor {
-            format: accessor.format,
-            bytes: vec![0, 1, 2],
-        }),
-    }
+        request
+            .indices
+            .map(|accessor| DracoDecodedAccessor::new(accessor.format, vec![0, 1, 2])),
+    )
 }
 
 #[test]
@@ -157,7 +152,7 @@ fn extension_accessors_distinguish_draco_data_from_plain_accessors() {
         fn read(
             &self,
             _: GltfExtensionSite,
-            _: &RawValue,
+            _: &str,
             ctx: &mut GltfExtensionContext<'_, '_>,
         ) -> Result<Option<baozi_core::MetadataValue>, ImportError> {
             assert_eq!(
@@ -194,15 +189,13 @@ fn extension_accessors_distinguish_draco_data_from_plain_accessors() {
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
         for (scene, accessor) in [(0, 0), (1, 0), (1, 1)] {
             let importer = importer().with_mode(mode).with_option(
-                GltfOptions {
-                    scene_selection: GltfSceneSelection::Index(scene),
-                    ..GltfOptions::default()
-                }
-                .with_draco_decoder(Arc::new(Decoder(move |request: DracoDecodeRequest<'_>| {
-                    assert_eq!(scene, 0, "the unselected mesh must never be decoded");
-                    Ok(decoded(request))
-                })))
-                .with_extension(Arc::new(Extension(accessor))),
+                GltfOptions::default()
+                    .with_scene_selection(GltfSceneSelection::Index(scene))
+                    .with_draco_decoder(Decoder(move |request: DracoDecodeRequest<'_>| {
+                        assert_eq!(scene, 0, "the unselected mesh must never be decoded");
+                        Ok(decoded(request))
+                    }))
+                    .with_extension(Extension(accessor)),
             );
             let error = read(&importer, &source).unwrap_err();
             assert!(
@@ -425,10 +418,7 @@ fn full_draco_payload_is_charged_before_reading_or_calling_the_decoder() {
             Ok(decoded(request))
         }
     })
-    .with_limits(ImportLimits {
-        max_total_bytes: 2048,
-        ..Default::default()
-    });
+    .with_limits(ImportLimits::default().with_max_total_bytes(2048));
     let error = read(&importer, &document).unwrap_err();
     assert!(
         matches!(

@@ -373,48 +373,48 @@ class ObjectiveCNoticeTests(unittest.TestCase):
 
 
 class CodecNoticeTests(unittest.TestCase):
-    def test_locked_codec_notices_include_full_text_from_pinned_revisions(self):
+    def test_bcdec_notice_uses_the_pinned_upstream_text(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        apache = (bundle_cli_licenses.ROOT / "LICENSE-APACHE").read_text(encoding="utf-8")
-        github = "https://raw.githubusercontent.com"
-        zune_sha256 = "7f3a1f49123d3cdc27e9484ea62d1e64f685ee2b141e1fb2e2627189e7e5466b"
-        cases = [
-            (
-                "bcdec_rs", "0.2.1", "MIT", "LICENSE",
-                f"{github}/ScanMountGoat/image_dds/5e1ef829f8c44980e21bdcda2e1ffb574b81b57b",
-                "0194fa871df6d82a26d58f3b6e035bed033afdc413e2a6ac0ae2f15b7becbb20",
-            ),
-            (
-                "zune-core", "0.4.12", "MIT OR Apache-2.0 OR Zlib", "LICENSE.md",
-                f"{github}/etemesi254/zune-image/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f",
-                zune_sha256,
-            ),
-            (
-                "zune-jpeg", "0.4.21", "MIT OR Apache-2.0 OR Zlib", "LICENSE.md",
-                f"{github}/etemesi254/zune-image/fa2c767a01d7d9373911d0bf63e0588553d67e0e",
-                zune_sha256,
-            ),
-        ]
-        for name, version, license, filename, upstream, digest in cases:
+        package = {
+            "name": "bcdec_rs",
+            "version": "0.2.1",
+            "source": bundle_cli_licenses.CRATES_IO,
+            "manifest_path": str(root / "Cargo.toml"),
+            "license": "MIT",
+            "license_file": None,
+        }
+        bundle = bundle_cli_licenses.package_notices(package)
+        upstream = (
+            "https://raw.githubusercontent.com/ScanMountGoat/image_dds/"
+            "5e1ef829f8c44980e21bdcda2e1ffb574b81b57b/LICENSE"
+        )
+        marker = f"\n--- LICENSE ({upstream}) ---\n"
+        self.assertIn(marker, bundle)
+        text = bundle.partition(marker)[2]
+        self.assertEqual(hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                         "0194fa871df6d82a26d58f3b6e035bed033afdc413e2a6ac0ae2f15b7becbb20")
+        for overrides in ({"version": "0.0.0"}, {"source": None}):
+            with self.assertRaisesRegex(ValueError, "no license text found"):
+                bundle_cli_licenses.package_notices(dict(package, **overrides))
+
+    def test_zune_notices_use_all_three_packaged_license_files(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        notices = ["LICENSE-APACHE", "LICENSE-MIT", "LICENSE-ZLIB"]
+        for filename in notices:
+            (root / filename).write_text(f"Packaged {filename} terms\n", encoding="utf-8")
+        for name, version in [("zune-core", "0.5.4"), ("zune-jpeg", "0.5.15")]:
             package = {
                 "name": name,
                 "version": version,
-                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "source": bundle_cli_licenses.CRATES_IO,
                 "manifest_path": str(root / "Cargo.toml"),
-                "license": license,
+                "license": "MIT OR Apache-2.0 OR Zlib",
                 "license_file": None,
             }
             with self.subTest(name=name):
                 bundle = bundle_cli_licenses.package_notices(package)
-                marker = f"\n--- {filename} ({upstream}/{filename}) ---\n"
-                self.assertIn(marker, bundle)
-                text = bundle.partition(marker)[2].partition("\n--- ")[0]
-                self.assertEqual(hashlib.sha256(text.encode("utf-8")).hexdigest(), digest)
-                if name.startswith("zune-"):
-                    self.assertIn(apache, bundle)
-                for overrides in ({"version": "0.0.0"}, {"source": None}):
-                    with self.assertRaisesRegex(ValueError, "no license text found"):
-                        bundle_cli_licenses.package_notices(dict(package, **overrides))
+                for filename in notices:
+                    self.assertIn(f"\n--- {filename} ---\nPackaged {filename} terms\n", bundle)
 
 
 if __name__ == "__main__":

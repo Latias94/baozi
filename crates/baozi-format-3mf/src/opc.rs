@@ -1,8 +1,8 @@
+use baozi_core::SharedBytes;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     io::ErrorKind,
-    sync::Arc,
 };
 
 use baozi_import::{
@@ -256,7 +256,7 @@ impl Package {
         Ok(decoded_part.map_or(Cow::Owned(unresolved), Cow::Borrowed))
     }
 
-    pub(crate) fn bytes(&self, path: &AssetPath) -> Result<Arc<[u8]>, ImportError> {
+    pub(crate) fn bytes(&self, path: &AssetPath) -> Result<SharedBytes, ImportError> {
         read_part(&self.io, path).map_err(|source| ImportError::asset(path, source))
     }
 
@@ -293,7 +293,7 @@ pub(crate) fn require_relationship(
     Ok(())
 }
 
-fn read_part(io: &ZipAssetIo, path: &AssetPath) -> Result<Arc<[u8]>, IoError> {
+fn read_part(io: &ZipAssetIo, path: &AssetPath) -> Result<SharedBytes, IoError> {
     match io.open(path)? {
         AssetHandle::Bytes(bytes) => Ok(bytes),
         AssetHandle::Stream(_) => Err(std::io::Error::other("ZIP part is not buffered").into()),

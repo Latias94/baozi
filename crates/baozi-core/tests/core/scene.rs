@@ -354,18 +354,17 @@ fn populated_scene_round_trips_with_all_image_representations_and_nested_metadat
 
 #[cfg(feature = "serde")]
 #[test]
-fn tangent_basis_keeps_legacy_and_explicit_uv_encodings() {
+fn tangent_basis_serializes_the_uv_set() {
     use baozi_core::TangentBasis;
 
     for (encoded, basis) in [
-        (serde_json::json!("MikkTSpace"), TangentBasis::MikkTSpace),
         (
-            serde_json::json!({"MikkTSpaceUv": 0}),
-            TangentBasis::MikkTSpaceUv(0),
+            serde_json::json!({"MikkTSpace": 0}),
+            TangentBasis::MikkTSpace(0),
         ),
         (
-            serde_json::json!({"MikkTSpaceUv": 3}),
-            TangentBasis::MikkTSpaceUv(3),
+            serde_json::json!({"MikkTSpace": 3}),
+            TangentBasis::MikkTSpace(3),
         ),
     ] {
         assert_eq!(
@@ -471,30 +470,21 @@ fn invalid_or_unrepresentable_later_placements_prevent_bounds() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn scene_serde_distinguishes_missing_and_empty_instance_transforms() {
-    let scene = populated_scene();
-    let mut legacy = serde_json::to_value(&scene).unwrap();
-    legacy.as_object_mut().unwrap().remove("material_variants");
-    legacy["meshes"][0]["primitives"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("material_variants");
-    legacy["mesh_instances"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("instance_transforms");
-    let decoded: Scene = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(decoded, scene);
-    assert!(decoded.compute_bounds().is_some());
-
-    legacy["mesh_instances"][0]["instance_transforms"] = serde_json::json!([]);
-    let decoded: Scene = serde_json::from_value(legacy).unwrap();
-    decoded.validate().unwrap();
-    assert_eq!(decoded.compute_bounds(), None);
-    assert_eq!(
-        serde_json::to_value(decoded).unwrap()["mesh_instances"][0]["instance_transforms"],
-        serde_json::json!([])
-    );
+fn scene_serde_preserves_material_variants_and_empty_placements() {
+    let mut scene = populated_scene();
+    scene
+        .material_variants
+        .push(MaterialVariant::new("alternate"));
+    scene.meshes[0].primitives[0].material_variants = vec![(MaterialVariantId(0), MaterialId(0))];
+    for transforms in [None, Some(Vec::new())] {
+        let expected_bounds = transforms.is_none();
+        scene.mesh_instances[0].instance_transforms = transforms;
+        let encoded = serde_json::to_value(&scene).unwrap();
+        let decoded: Scene = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, scene);
+        decoded.validate().unwrap();
+        assert_eq!(decoded.compute_bounds().is_some(), expected_bounds);
+    }
 }
 
 #[test]

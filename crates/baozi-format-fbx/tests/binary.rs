@@ -436,10 +436,7 @@ fn verifies_complete_zlib_streams_and_exact_output_lengths() {
 
 #[test]
 fn checks_depth_and_inflate_budget_and_keeps_discovery_lazy() {
-    let shallow = importer().with_limits(ImportLimits {
-        max_depth: 1,
-        ..Default::default()
-    });
+    let shallow = importer().with_limits(ImportLimits::default().with_max_depth(1));
     let layout = Layout::little(7500);
     let tree = layout.file(|bytes| {
         layout.node(bytes, "Definitions", &[], |bytes| {
@@ -456,10 +453,7 @@ fn checks_depth_and_inflate_budget_and_keeps_discovery_lazy() {
         }
     ));
 
-    let importer = importer().with_limits(ImportLimits {
-        max_total_bytes: 8192,
-        ..Default::default()
-    });
+    let importer = importer().with_limits(ImportLimits::default().with_max_total_bytes(8192));
     let compressed = zlib(&[], Compression::fast());
     let oversized = layout.property_file(layout.array(b'd', u32::MAX, 1, &compressed));
     let error = importer.read_bytes("test.fbx", &oversized).unwrap_err();

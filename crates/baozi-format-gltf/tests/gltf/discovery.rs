@@ -1,5 +1,5 @@
+use baozi_core::SharedBytes;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::sync::Arc;
 
 use baozi_import::{
     AssetHandle, AssetIo, AssetPath, AssetStream, ImportErrorKind, ImportLimits, ImportMode,
@@ -31,13 +31,12 @@ fn discovery_reports_authored_scenes_in_declaration_order_without_dependencies()
     ];
     let path = AssetPath::new("model.data").unwrap();
     for mode in [ImportMode::Lenient, ImportMode::Strict] {
-        let importer = importer().with_mode(mode).with_option(GltfOptions {
-            scene_selection: GltfSceneSelection::Index(0),
-            ..Default::default()
-        });
+        let importer = importer()
+            .with_mode(mode)
+            .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(0)));
         for bytes in [json.as_slice(), glb.as_slice()] {
             let io = PrimaryOnlyIo {
-                bytes: Arc::from(bytes),
+                bytes: SharedBytes::from(bytes),
                 unreadable: 0..0,
                 reported_len: None,
             };
@@ -100,7 +99,7 @@ fn discovery_rejects_an_out_of_range_default() {
 }
 
 struct RestrictedStream {
-    cursor: Cursor<Arc<[u8]>>,
+    cursor: Cursor<SharedBytes>,
     unreadable: std::ops::Range<u64>,
     reported_len: Option<u64>,
 }
@@ -131,7 +130,7 @@ impl Seek for RestrictedStream {
 impl AssetStream for RestrictedStream {}
 
 struct PrimaryOnlyIo {
-    bytes: Arc<[u8]>,
+    bytes: SharedBytes,
     unreadable: std::ops::Range<u64>,
     reported_len: Option<u64>,
 }
@@ -163,11 +162,11 @@ fn discovery_reports_early_eof_for_false_stream_lengths() {
     binary[8..12].copy_from_slice(&binary_len.to_le_bytes());
     binary[12..16].copy_from_slice(&(binary_len - 20).to_le_bytes());
 
-    let importer = importer().with_limits(ImportLimits {
-        max_file_bytes: u64::MAX,
-        max_total_bytes: u64::MAX,
-        ..Default::default()
-    });
+    let importer = importer().with_limits(
+        ImportLimits::default()
+            .with_max_file_bytes(u64::MAX)
+            .with_max_total_bytes(u64::MAX),
+    );
     let path = AssetPath::new("model.data").unwrap();
     // The text length is larger than a Vec can reserve in one operation.
     for (bytes, length) in [(text, usize::MAX as u64), (binary, u64::from(binary_len))] {
@@ -195,7 +194,7 @@ fn glb_discovery_seeks_past_bin_but_still_validates_framing_and_input_budget() {
     let unreadable = bin_start.max(4096)..bin_end;
     let path = AssetPath::new("model.data").unwrap();
     let io = PrimaryOnlyIo {
-        bytes: Arc::from(bytes.as_slice()),
+        bytes: SharedBytes::from(bytes.as_slice()),
         unreadable: unreadable.clone(),
         reported_len: None,
     };
@@ -203,10 +202,7 @@ fn glb_discovery_seeks_past_bin_but_still_validates_framing_and_input_budget() {
     let strict = importer().with_mode(ImportMode::Strict);
     assert_eq!(strict.list_scenes_asset(&io, &path).unwrap(), expected);
     let error = strict
-        .with_limits(ImportLimits {
-            max_file_bytes: bytes.len() as u64 - 1,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_file_bytes(bytes.len() as u64 - 1))
         .list_scenes_asset(&io, &path)
         .unwrap_err();
     assert!(matches!(

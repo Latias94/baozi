@@ -1,6 +1,7 @@
 use baozi_core::{CustomAttributeData, Positions, Primitive, TexcoordChannel, TexcoordValues};
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::util::number::{parse_f32, parse_f64};
-use baozi_import::{ImportContext, ImportError, ImportMode, try_reserve};
+use baozi_import::{ImportContext, ImportError, ImportMode};
 
 use super::super::header::{Field, Property, Scalar, Shape};
 use super::super::lexer::token;

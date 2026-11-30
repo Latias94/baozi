@@ -4,6 +4,7 @@ mod dequantize;
 mod prediction;
 
 use baozi_format_gltf::{DracoAccessorFormat, DracoAccessorShape, DracoComponentType};
+use baozi_import::ImportError;
 use draco_core::draco_types::DataType;
 
 pub(crate) struct Layout {
@@ -14,7 +15,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn new(format: DracoAccessorFormat) -> Self {
+    pub(crate) fn new(format: DracoAccessorFormat) -> Result<Self, ImportError> {
         use DracoAccessorShape::*;
         use DracoComponentType::*;
         let (rows, columns) = match format.shape {
@@ -25,11 +26,21 @@ impl Layout {
             Mat2 => (2, 2),
             Mat3 => (3, 3),
             Mat4 => (4, 4),
+            _ => {
+                return Err(ImportError::invalid_data(
+                    "unsupported Draco accessor shape",
+                ));
+            }
         };
         let component_bytes = match format.component_type {
             I8 | U8 => 1,
             I16 | U16 => 2,
             U32 | F32 => 4,
+            _ => {
+                return Err(ImportError::invalid_data(
+                    "unsupported Draco component type",
+                ));
+            }
         };
         let column_bytes = rows * component_bytes;
         let column_bytes = if columns > 1 {
@@ -37,12 +48,12 @@ impl Layout {
         } else {
             column_bytes
         };
-        Self {
+        Ok(Self {
             component_bytes,
             column_bytes,
             rows,
             columns,
-        }
+        })
     }
 
     pub(crate) fn stride(&self) -> usize {
@@ -57,6 +68,11 @@ impl Layout {
 pub(crate) fn supports(data: DataType, format: DracoAccessorFormat) -> bool {
     match format.component_type {
         DracoComponentType::F32 => data == DataType::Float32,
-        _ => data.is_integral(),
+        DracoComponentType::I8
+        | DracoComponentType::U8
+        | DracoComponentType::I16
+        | DracoComponentType::U16
+        | DracoComponentType::U32 => data.is_integral(),
+        _ => false,
     }
 }

@@ -1,6 +1,6 @@
 use baozi_core::{
-    AlphaMode, BlendMode, LegacyMaterial, Material, PbrMetallicRoughness, PbrSpecularGlossiness,
-    ShadingModel, SpecularFactors, TextureBinding, TextureChannel, TextureRole, ToonFactors,
+    AlphaMode, BlendMode, Material, PbrMetallicRoughness, ShadingModel, SpecularFactors,
+    TextureBinding, TextureChannel, TextureRole,
 };
 
 use crate::{ExportContext, ExportError};
@@ -299,7 +299,7 @@ fn warn_omitted(
     location: &str,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
-    if baozi_core::has_authored_metadata(&material.metadata) {
+    if !material.metadata.is_empty() {
         ctx.warn_loss(
             "usd.material_metadata",
             format!("{location} has unsupported metadata"),
@@ -323,24 +323,14 @@ fn warn_omitted(
         ),
         (
             material.shading_model != ShadingModel::PbrSpecularGlossiness
-                && material
-                    .pbr_specular_glossiness
-                    .is_some_and(|factors| factors != PbrSpecularGlossiness::default()),
+                && material.pbr_specular_glossiness.is_some(),
             "non-primary specular-glossiness",
         ),
         (
-            material.shading_model != ShadingModel::LegacyPhong
-                && material
-                    .legacy
-                    .is_some_and(|factors| factors != LegacyMaterial::default()),
+            material.shading_model != ShadingModel::LegacyPhong && material.legacy.is_some(),
             "non-primary Phong",
         ),
-        (
-            material
-                .toon
-                .is_some_and(|factors| factors != ToonFactors::default()),
-            "toon",
-        ),
+        (material.toon.is_some(), "toon"),
         (
             material
                 .specular

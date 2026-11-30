@@ -8,20 +8,20 @@ mod importer;
 
 pub use baozi_core as scene;
 pub use baozi_core::{
-    Aabb, CancellationToken, Mat4, Quat, Scene, SceneSpace, Validated, Vec2, Vec3, Vec4,
+    Aabb, CancellationToken, Mat4, Quat, Scene, SceneSpace, SharedBytes, Validated, Vec2, Vec3,
+    Vec4,
 };
+#[cfg(feature = "draco")]
+pub use baozi_draco as draco;
 #[cfg(feature = "eval")]
 pub use baozi_eval as eval;
-#[cfg(feature = "export")]
-pub use baozi_export as export;
-#[cfg(feature = "export")]
-pub use baozi_export::{
-    ExportError, ExportErrorKind, ExportMode, ExportOption, ExportOptions, ExportReport,
-    ExportSink, ExportedAssets, Exporter,
-};
+#[cfg(feature = "eval")]
+pub use baozi_eval::EvalError;
 #[cfg(feature = "image-codec")]
 pub use baozi_image_codec as image_codec;
 pub use baozi_import as import;
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+pub use baozi_import::ThreadPool;
 #[cfg(feature = "archive")]
 pub use baozi_import::ZipAssetIo;
 pub use baozi_import::io;
@@ -36,7 +36,9 @@ pub use baozi_import::{ExternalRefPolicy, FsAssetIo};
 #[cfg(feature = "postprocess")]
 pub use baozi_postprocess as postprocess;
 #[cfg(feature = "postprocess")]
-pub use baozi_postprocess::{Pipeline, PostProcessFlags};
+pub use baozi_postprocess::{
+    PassContext, Pipeline, PostProcessError, PostProcessErrorKind, PostProcessFlags,
+};
 
 pub use import_report::{DiagnosticView, ImportReport};
 pub use importer::Importer;
@@ -72,17 +74,44 @@ pub fn load_bytes(name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError>
     Importer::default().read_bytes(name, bytes)
 }
 
-/// Exports a scene as one self-contained asset with the format implied by `name`.
-#[cfg(feature = "export")]
-pub fn export_bytes(name: &str, scene: &Scene) -> Result<(Vec<u8>, ExportReport), ExportError> {
-    Exporter::default().export_to_bytes(name, scene)
-}
+#[cfg(any(
+    feature = "export-gltf",
+    feature = "export-stl",
+    feature = "export-obj",
+    feature = "export-ply",
+    feature = "export-3mf",
+    feature = "export-usd",
+))]
+pub use export_api::*;
 
-/// Exports a scene to a native file and any sidecars required by its format.
-#[cfg(all(feature = "export", feature = "fs", not(target_family = "wasm")))]
-pub fn export_file(
-    path: impl AsRef<std::path::Path>,
-    scene: &Scene,
-) -> Result<ExportReport, ExportError> {
-    Exporter::default().export_to_file(path, scene)
+#[cfg(any(
+    feature = "export-gltf",
+    feature = "export-stl",
+    feature = "export-obj",
+    feature = "export-ply",
+    feature = "export-3mf",
+    feature = "export-usd",
+))]
+mod export_api {
+    use super::Scene;
+
+    pub use baozi_export as export;
+    pub use baozi_export::{
+        ExportError, ExportErrorKind, ExportMode, ExportOption, ExportOptions, ExportReport,
+        ExportSink, ExportedAssets, Exporter,
+    };
+
+    /// Exports a scene as one self-contained asset with the format implied by `name`.
+    pub fn export_bytes(name: &str, scene: &Scene) -> Result<(Vec<u8>, ExportReport), ExportError> {
+        Exporter::default().export_to_bytes(name, scene)
+    }
+
+    /// Exports a scene to a native file and any sidecars required by its format.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn export_file(
+        path: impl AsRef<std::path::Path>,
+        scene: &Scene,
+    ) -> Result<ExportReport, ExportError> {
+        Exporter::default().export_to_file(path, scene)
+    }
 }

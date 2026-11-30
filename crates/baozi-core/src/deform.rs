@@ -16,6 +16,8 @@ pub struct Skin {
     pub skeleton: Option<NodeId>,
     /// Application or source metadata attached to the skin.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
 }
 
 impl Skin {
@@ -118,9 +120,28 @@ pub enum MorphDelta {
     },
 }
 
+impl MorphDelta {
+    /// Moves the dense rows out or returns the original delta on mismatch.
+    pub fn into_dense(self) -> Result<Vec<[f32; 3]>, Self> {
+        match self {
+            Self::Dense(values) => Ok(values),
+            _ => Err(self),
+        }
+    }
+
+    /// Moves the sparse indices and rows out or returns the original delta on mismatch.
+    pub fn into_sparse(self) -> Result<(Vec<u32>, Vec<[f32; 3]>), Self> {
+        match self {
+            Self::Sparse { indices, values } => Ok((indices, values)),
+            _ => Err(self),
+        }
+    }
+}
+
 /// A single morph target's payload on one primitive, interpreted according to its [`MorphMode`].
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct MorphTargetDeltas {
     /// Optional position values in mesh-local coordinates and scene length units.
     pub positions: Option<MorphDelta>,
@@ -131,9 +152,33 @@ pub struct MorphTargetDeltas {
     pub tangents: Option<MorphDelta>,
 }
 
+impl MorphTargetDeltas {
+    /// Sets the `positions` setting.
+    #[must_use]
+    pub fn with_positions(mut self, value: Option<MorphDelta>) -> Self {
+        self.positions = value;
+        self
+    }
+
+    /// Sets the `normals` setting.
+    #[must_use]
+    pub fn with_normals(mut self, value: Option<MorphDelta>) -> Self {
+        self.normals = value;
+        self
+    }
+
+    /// Sets the `tangents` setting.
+    #[must_use]
+    pub fn with_tangents(mut self, value: Option<MorphDelta>) -> Self {
+        self.tangents = value;
+        self
+    }
+}
+
 /// Definition of a morph target shared by the primitives of one logical mesh.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct MorphTargetInfo {
     /// Optional display name of the target.
     pub name: Option<String>,
@@ -141,4 +186,27 @@ pub struct MorphTargetInfo {
     pub mode: MorphMode,
     /// Application or source metadata attached to the target.
     pub metadata: MetadataMap,
+}
+
+impl MorphTargetInfo {
+    /// Sets the `name` setting.
+    #[must_use]
+    pub fn with_name(mut self, value: Option<String>) -> Self {
+        self.name = value;
+        self
+    }
+
+    /// Sets the `mode` setting.
+    #[must_use]
+    pub fn with_mode(mut self, value: MorphMode) -> Self {
+        self.mode = value;
+        self
+    }
+
+    /// Sets the `metadata` setting.
+    #[must_use]
+    pub fn with_metadata(mut self, value: MetadataMap) -> Self {
+        self.metadata = value;
+        self
+    }
 }

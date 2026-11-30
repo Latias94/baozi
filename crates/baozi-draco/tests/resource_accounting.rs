@@ -1,8 +1,6 @@
 #[allow(dead_code)]
 mod fixtures;
 
-use std::sync::Arc;
-
 use baozi_draco::DracoMeshDecoder;
 use baozi_format_gltf::{GltfImporter, GltfOptions};
 use baozi_import::{FormatRegistry, ImportErrorKind, ImportLimits, ImportMode, Importer};
@@ -36,22 +34,17 @@ fn draco_scratch_counts_against_the_import_byte_limit() {
     }))
     .unwrap();
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     let importer = Importer::new(formats)
         .with_mode(ImportMode::Strict)
-        .with_option(
-            GltfOptions::default().with_draco_decoder(Arc::new(DracoMeshDecoder::default())),
-        );
+        .with_option(GltfOptions::default().with_draco_decoder(DracoMeshDecoder::default()));
     let report = importer
         .read_bytes("triangle-grid.gltf", &document)
         .unwrap();
     assert_eq!(report.scene.meshes[0].primitives[0].positions.len(), 9);
 
     let error = importer
-        .with_limits(ImportLimits {
-            max_total_bytes: 4096,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_total_bytes(4096))
         .read_bytes("triangle-grid.gltf", &document)
         .unwrap_err();
     assert!(matches!(

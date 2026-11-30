@@ -246,7 +246,7 @@ fn quality_preset_prepares_skinned_gltf_and_limits_joint_weights() {
     let primitive = &scene.meshes[0].primitives[0];
     assert_eq!(
         primitive.tangents.as_ref().unwrap().basis,
-        TangentBasis::MikkTSpaceUv(0)
+        TangentBasis::MikkTSpace(0)
     );
     assert_eq!(
         primitive.influences.as_ref().unwrap().row(0),

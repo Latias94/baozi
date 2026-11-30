@@ -1,4 +1,5 @@
-use std::{borrow::Cow, sync::Arc};
+use baozi_core::SharedBytes;
+use std::borrow::Cow;
 
 use baozi_core::{AuthoredTransform, Axis, Mat4, MeshInstanceId, Scene, SceneSpace, UvOrigin};
 use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostProcessPass as _};
@@ -15,7 +16,7 @@ use super::{
 
 pub(super) struct Stage {
     pub(super) layer: Layer,
-    pub(super) images: Vec<(String, Arc<[u8]>)>,
+    pub(super) images: Vec<(String, SharedBytes)>,
 }
 
 pub(super) fn build(
@@ -115,7 +116,7 @@ impl Projection<'_> {
         while let Some((id, parent)) = nodes.pop() {
             ctx.check_cancelled()?;
             let node = &scene[id];
-            if baozi_core::has_authored_metadata(&node.metadata) {
+            if !node.metadata.is_empty() {
                 ctx.warn_loss(
                     "usd.node_metadata",
                     "node metadata has no mapping in the OpenUSD export profile",
@@ -177,7 +178,7 @@ impl Projection<'_> {
         ctx.check_cancelled()?;
         let value = &self.scene[instance];
         let mesh = &self.scene[value.mesh];
-        if baozi_core::has_authored_metadata(&mesh.metadata) {
+        if !mesh.metadata.is_empty() {
             ctx.warn_loss(
                 "usd.mesh_metadata",
                 "mesh metadata has no mapping in the OpenUSD export profile",
@@ -332,7 +333,10 @@ fn adapt<'a>(scene: &'a Scene, ctx: &mut ExportContext<'_>) -> Result<Cow<'a, Sc
         uv_origin: source.uv_origin,
         ..target
     };
-    if source == target_with_source_uvs {
+    if ConvertSpace::new(target_with_source_uvs)
+        .is_identity(source)
+        .map_err(|error| ExportError::invalid_data(error.to_string()))?
+    {
         // Geometry and texture bindings project explicitly top-left UVs into USD space.
         return Ok(Cow::Borrowed(scene));
     }
@@ -341,7 +345,7 @@ fn adapt<'a>(scene: &'a Scene, ctx: &mut ExportContext<'_>) -> Result<Cow<'a, Sc
         ctx.check_cancelled()?;
         mesh.primitives.retain(geometry::supports);
     }
-    let mut passes = PassContext::new(Some(ctx.cancellation().as_atomic()));
+    let mut passes = PassContext::new().with_cancellation(ctx.cancellation().clone());
     ConvertSpace::new(target)
         .run(&mut adapted, &mut passes)
         .map_err(|error| {

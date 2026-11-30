@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use baozi_core::{AttributeDomain, LogicalMesh, Primitive, Scene, TopologyKind, TypedAttribute};
-use baozi_postprocess::{GenerateNormals, PassContext, PostProcessPass as _};
+use baozi_core::{AttributeDomain, SceneSpace, TopologyKind, TypedAttribute};
+use baozi_postprocess::{GenerateNormals, PassContext};
 
 use crate::{ExportContext, ExportError};
 
@@ -71,10 +71,8 @@ fn smooth_normals(
     ctx: &ExportContext<'_>,
 ) -> Result<Option<TypedAttribute<[f32; 3]>>, ExportError> {
     let primitive = part.primitive;
-    let Some(indices) = &primitive.indices else {
-        return Ok(None);
-    };
-    if primitive.topology != TopologyKind::Triangles
+    if primitive.indices.is_none()
+        || primitive.topology != TopologyKind::Triangles
         || part.faces.len() < 2
         || primitive.smoothing_groups.is_some()
         || primitive
@@ -85,16 +83,11 @@ fn smooth_normals(
         return Ok(None);
     }
 
-    // Run the render preparation normal pass on the geometry it needs, in USD winding.
-    let mut source = Primitive::new(TopologyKind::Triangles, primitive.positions.clone());
-    source.indices = Some(indices.clone());
-    let mut scratch = Scene::new();
-    let mesh = scratch.add_mesh(LogicalMesh::new(vec![source]));
-    let mut passes = PassContext::new(Some(ctx.cancellation().as_atomic()));
-    let result = GenerateNormals::default().run(&mut scratch, &mut passes);
+    let mut passes = PassContext::new().with_cancellation(ctx.cancellation().clone());
+    let result =
+        GenerateNormals::default().generate_for_primitive(primitive, SceneSpace::GLTF, &mut passes);
     ctx.check_cancelled()?;
-    result.map_err(|error| ExportError::invalid_data(error.to_string()))?;
-    let Some(normal) = scratch[mesh].primitives[0].normals.take() else {
+    let Some(normal) = result.map_err(|error| ExportError::invalid_data(error.to_string()))? else {
         return Ok(None);
     };
 

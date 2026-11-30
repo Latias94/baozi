@@ -33,11 +33,12 @@ fn webp_riff(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
 
 fn assert_plane_budget(bytes: &[u8], bytes_needed: usize, pixel: [u8; 4]) {
     let transcoder = |max_pixel_bytes| {
-        TextureTranscoder::png().with_limits(DecodeLimits {
-            max_dimension: 17,
-            max_pixel_bytes,
-            max_input_bytes: bytes.len(),
-        })
+        TextureTranscoder::png().with_limits(
+            DecodeLimits::default()
+                .with_max_dimension(17)
+                .with_max_pixel_bytes(max_pixel_bytes)
+                .with_max_input_bytes(bytes.len()),
+        )
     };
     assert_invalid(
         encoded(bytes, Some("image/webp"), None),

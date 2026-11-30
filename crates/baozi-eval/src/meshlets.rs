@@ -14,6 +14,7 @@ const MAX_LOCAL_VERTICES: usize = u8::MAX as usize + 1;
 ///
 /// Defaults to 64 vertices, 124 triangles, and a cone weight of 0.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct MeshletConfig {
     /// Maximum number of distinct vertices in one meshlet, from 3 through 256.
     pub max_vertices: usize,
@@ -21,6 +22,29 @@ pub struct MeshletConfig {
     pub max_triangles: usize,
     /// Weight of normal alignment relative to spatial proximity, from 0 through 1.
     pub cone_weight: f32,
+}
+
+impl MeshletConfig {
+    /// Sets the `max_vertices` setting.
+    #[must_use]
+    pub const fn with_max_vertices(mut self, value: usize) -> Self {
+        self.max_vertices = value;
+        self
+    }
+
+    /// Sets the `max_triangles` setting.
+    #[must_use]
+    pub const fn with_max_triangles(mut self, value: usize) -> Self {
+        self.max_triangles = value;
+        self
+    }
+
+    /// Sets the `cone_weight` setting.
+    #[must_use]
+    pub const fn with_cone_weight(mut self, value: f32) -> Self {
+        self.cone_weight = value;
+        self
+    }
 }
 
 impl Default for MeshletConfig {
@@ -36,7 +60,6 @@ impl Default for MeshletConfig {
 /// The vertex and triangle ranges of one meshlet in a [`MeshletMesh`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Meshlet {
     /// Offset in [`MeshletMesh::vertices`], in vertex rows.
     pub vertex_offset: u32,
@@ -57,7 +80,6 @@ pub struct Meshlet {
 /// Use the same positions and winding for culling and drawing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
 pub struct MeshletBounds {
     /// Center of the sphere enclosing every referenced vertex in mesh-local coordinates.
     pub center: [f32; 3],

@@ -7,13 +7,10 @@ use std::{
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
-    AuthoredTransform, GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY, GltfAnimationPointer, MetadataValue,
-    NodeId, Quat, Scene,
+    AuthoredTransform, GltfAnimationPointer, NodeId, Quat, Scene,
 };
-use baozi_import::{
-    Diagnostic, ImportContext, ImportError, ImportMode, try_reserve, try_reserve_map,
-    try_reserve_set,
-};
+use baozi_import::util::alloc::{try_reserve, try_reserve_map, try_reserve_set};
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -144,22 +141,15 @@ pub(crate) fn read_animations(
 
         let mut clip = AnimationClip::new(duration, Vec::new());
         clip.name = raw.name.clone();
-        clip.metadata =
-            doc.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
-        let name_key = GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY;
-        clip.metadata.remove(name_key);
+        clip.source_index = crate::provenance::index(index)?;
+        clip.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         if let Some(name) = raw
             .name
             .as_deref()
             .filter(|name| name_uniqueness.get(name) == Some(&true))
         {
-            budget.charge_arrays(&[
-                (1, size_of::<(String, MetadataValue)>()),
-                (name_key.len(), 1),
-                (name.len(), 1),
-            ])?;
-            clip.metadata
-                .insert(name_key.into(), MetadataValue::String(name.to_owned()));
+            budget.charge_arrays(&[(name.len(), 1)])?;
+            clip.unique_source_name = Some(name.into());
         }
         try_reserve(&mut clip.channels, retained, "glTF animation channels")?;
         let mut targets = HashSet::new();

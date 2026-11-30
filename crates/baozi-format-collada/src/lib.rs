@@ -5,9 +5,10 @@
 use std::{collections::HashMap, hash::Hash, mem::size_of};
 
 use baozi_core::Scene;
+use baozi_import::util::alloc::{try_reserve_exact, try_reserve_map};
 use baozi_import::{
     AssetDependency, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
-    MatchConfidence, ProbeInput, SceneSummary, try_reserve_exact, try_reserve_map,
+    MatchConfidence, ProbeInput, SceneSummary,
 };
 
 mod animation;

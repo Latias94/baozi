@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 
+use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{
     ByteReservation, CancellationToken, ImportContext, ImportError, SharedByteBudget,
-    try_reserve_exact,
 };
 use flate2::{Decompress, FlushDecompress, Status};
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]

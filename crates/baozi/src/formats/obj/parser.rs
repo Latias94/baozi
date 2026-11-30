@@ -4,10 +4,11 @@ use baozi_core::{
     LogicalMesh, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId, Scene,
     SceneSpace, TopologyKind,
 };
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::util::number::{parse_f32, parse_i64};
 use baozi_import::{
     AssetPath, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    MatchConfidence, try_reserve, util::text::TextScanner,
+    MatchConfidence, util::text::TextScanner,
 };
 
 use super::{

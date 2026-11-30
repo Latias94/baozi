@@ -6,10 +6,23 @@ use baozi::import::SharedByteBudget;
 use baozi::scene::TopologyKind;
 use baozi_draco::DracoMeshDecoder;
 
-/// Exercises the direct decoder contract with a nine-byte request header and a Draco payload.
+/// Exercises the direct decoder contract with a ten-byte request header and a Draco payload.
 pub fn check(data: &[u8]) -> bool {
-    let Some((&[flags, va, vb, ia, ib, normal, position, texcoord, extra], compressed)) =
-        data.split_first_chunk::<9>()
+    let Some((
+        &[
+            flags,
+            va,
+            vb,
+            ia,
+            ib,
+            normal,
+            position,
+            texcoord,
+            extra,
+            layout,
+        ],
+        compressed,
+    )) = data.split_first_chunk::<10>()
     else {
         return false;
     };
@@ -19,27 +32,50 @@ pub fn check(data: &[u8]) -> bool {
         return false;
     }
     let bit = |index: u8| flags & (1u8 << index) != 0u8;
-    let wire = |component_type, shape, count, stride, normalized| DracoAccessorRequest {
-        format: DracoAccessorFormat {
-            component_type,
-            shape,
-            normalized,
-        },
-        byte_len: count * stride,
-        count,
+    let wire = |component_type, shape, count, stride, normalized| {
+        DracoAccessorRequest::new(
+            DracoAccessorFormat {
+                component_type,
+                shape,
+                normalized,
+            },
+            count,
+            count * stride,
+        )
     };
     let floats = |shape, stride| wire(DracoComponentType::F32, shape, vertex_count, stride, false);
-    let attribute = |semantic, id, accessor| DracoAttributeRequest {
-        semantic,
-        id: u32::from(id),
-        accessor,
-    };
+    let attribute =
+        |semantic, id, accessor| DracoAttributeRequest::new(semantic, u32::from(id), accessor);
     let vec3 = floats(DracoAccessorShape::Vec3, 12);
     let mut attributes = Vec::with_capacity(4);
     if bit(2) {
         attributes.push(attribute("NORMAL", normal, vec3));
     }
-    attributes.push(attribute("POSITION", position, vec3));
+    let positions = match layout & 3 {
+        0 => vec3,
+        1 => wire(
+            DracoComponentType::I16,
+            DracoAccessorShape::Vec3,
+            vertex_count,
+            6,
+            false,
+        ),
+        2 => wire(
+            DracoComponentType::U16,
+            DracoAccessorShape::Vec3,
+            vertex_count,
+            6,
+            true,
+        ),
+        _ => wire(
+            DracoComponentType::I8,
+            DracoAccessorShape::Vec3,
+            vertex_count,
+            3,
+            true,
+        ),
+    };
+    attributes.push(attribute("POSITION", position, positions));
     if bit(3) {
         attributes.push(attribute(
             "TEXCOORD_0",
@@ -48,19 +84,21 @@ pub fn check(data: &[u8]) -> bool {
         ));
     }
     if bit(7) {
+        let (shape, stride) = match (layout >> 3) & 3 {
+            0 => (DracoAccessorShape::Vec4, 4),
+            1 => (DracoAccessorShape::Mat2, 8),
+            2 => (DracoAccessorShape::Mat3, 12),
+            _ => (DracoAccessorShape::Mat4, 16),
+        };
         attributes.push(attribute(
             "_EXTRA",
             extra,
-            wire(
-                DracoComponentType::U8,
-                DracoAccessorShape::Vec4,
-                vertex_count,
-                4,
-                true,
-            ),
+            wire(DracoComponentType::U8, shape, vertex_count, stride, true),
         ));
     }
-    let (index_type, index_width) = if bit(4) {
+    let (index_type, index_width) = if layout & 4 != 0 {
+        (DracoComponentType::U8, 1)
+    } else if bit(4) {
         (DracoComponentType::U32, 4)
     } else {
         (DracoComponentType::U16, 2)
@@ -79,18 +117,18 @@ pub fn check(data: &[u8]) -> bool {
         .map(|request| request.accessor.byte_len)
         .sum::<usize>()
         + indices.map_or(0, |layout| layout.byte_len);
-    let request = DracoDecodeRequest {
+    let request = DracoDecodeRequest::new(
         compressed,
-        topology: if bit(0) {
+        if bit(0) {
             TopologyKind::TriangleStrip
         } else {
             TopologyKind::Triangles
         },
         vertex_count,
-        attributes: &attributes,
+        &attributes,
         indices,
-        max_output_bytes: total.saturating_sub(usize::from(bit(5))),
-    };
+        total.saturating_sub(usize::from(bit(5))),
+    );
     let (scratch_bytes, work_units) = if bit(6) {
         (1024, 8192)
     } else {
@@ -157,5 +195,13 @@ mod tests {
             too_small[0] = seed[0] | (1 << 6);
             assert!(!super::check(&too_small));
         }
+    }
+
+    #[test]
+    fn existing_box_can_be_decoded_with_byte_indices() {
+        let mut seed = include_bytes!("../corpus/draco_decode/khronos_box.bin").to_vec();
+        assert_eq!(seed[0] & 2, 0);
+        seed[9] |= 4;
+        assert!(super::check(&seed));
     }
 }

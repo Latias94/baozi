@@ -20,11 +20,9 @@ fn custom_property_selection_is_opt_in_and_matches_source_prefixes() {
 
 #[test]
 fn custom_property_caps_share_the_import_ledger_and_failed_charges_keep_capacity() {
-    let limits = ImportLimits {
-        max_custom_properties: 2,
-        max_custom_property_bytes: 512,
-        ..ImportLimits::default()
-    };
+    let limits = ImportLimits::default()
+        .with_max_custom_properties(2)
+        .with_max_custom_property_bytes(512);
     let bytes = SharedByteBudget::new(512);
     let budget = DecodeBudget::new(limits, bytes.clone());
     let other = bytes.reserve("decoded geometry", 384).unwrap();

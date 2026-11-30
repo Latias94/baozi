@@ -56,24 +56,28 @@ fn assert_close<const N: usize>(actual: [f32; N], expected: [f32; N]) {
 fn blends_dense_and_sparse_relative_and_absolute_morphs_against_the_base() {
     let mut primitive = framed_points(vec![[2.0, 0.0, 0.0], [4.0, 1.0, 0.0]]);
     primitive.morph_deltas = vec![
-        MorphTargetDeltas {
-            positions: Some(MorphDelta::Dense(vec![[2.0, 0.0, 0.0], [0.0, 4.0, 0.0]])),
-            normals: Some(sparse(1, [0.0, 2.0, 0.0])),
-            tangents: Some(MorphDelta::Dense(vec![[0.0, 2.0, 0.0], [0.0, 0.0, 2.0]])),
-        },
-        MorphTargetDeltas {
-            positions: Some(sparse(0, [10.0, 0.0, 0.0])),
-            normals: Some(MorphDelta::Dense(vec![[0.0, 1.0, 1.0], [0.0, 0.0, 3.0]])),
-            tangents: Some(sparse(0, [3.0, 0.0, 0.0])),
-        },
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![
+                [2.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0],
+            ])))
+            .with_normals(Some(sparse(1, [0.0, 2.0, 0.0])))
+            .with_tangents(Some(MorphDelta::Dense(vec![
+                [0.0, 2.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ]))),
+        MorphTargetDeltas::default()
+            .with_positions(Some(sparse(0, [10.0, 0.0, 0.0])))
+            .with_normals(Some(MorphDelta::Dense(vec![
+                [0.0, 1.0, 1.0],
+                [0.0, 0.0, 3.0],
+            ])))
+            .with_tangents(Some(sparse(0, [3.0, 0.0, 0.0]))),
     ];
     let mut mesh = LogicalMesh::new(vec![primitive]);
     mesh.morph_targets = vec![
         MorphTargetInfo::default(),
-        MorphTargetInfo {
-            mode: MorphMode::Absolute,
-            ..MorphTargetInfo::default()
-        },
+        MorphTargetInfo::default().with_mode(MorphMode::Absolute),
     ];
     mesh.default_morph_weights = vec![0.5, 0.0];
     let mut scene = Scene::new();
@@ -101,16 +105,16 @@ fn blends_dense_and_sparse_relative_and_absolute_morphs_against_the_base() {
     assert_eq!(out.positions, [[3.0, 0.0, 0.0], [4.0, 3.0, 0.0]]);
     let buffers = (
         out.positions.as_ptr(),
-        out.normals.as_ref().unwrap().as_ptr(),
-        out.tangents.as_ref().unwrap().as_ptr(),
+        out.normals().unwrap().as_ptr(),
+        out.tangents().unwrap().as_ptr(),
     );
 
     eval.evaluate_clip(&scene, clip, 0.5, &mut pose).unwrap();
     eval.deform_primitive(&scene, &pose, instance, 0, &mut out)
         .unwrap();
     assert_eq!(out.positions, [[7.0, 0.0, 0.0], [4.0, 3.0, 0.0]]);
-    let normals = out.normals.as_deref().unwrap();
-    let tangents = out.tangents.as_deref().unwrap();
+    let normals = out.normals().unwrap();
+    let tangents = out.tangents().unwrap();
     assert_eq!(
         (out.positions.as_ptr(), normals.as_ptr(), tangents.as_ptr()),
         buffers
@@ -122,6 +126,37 @@ fn blends_dense_and_sparse_relative_and_absolute_morphs_against_the_base() {
     let len = 30.0_f32.sqrt();
     assert_close(tangents[0], [5.0 / len, 2.0 / len, -1.0 / len, -1.0]);
     assert_close(tangents[1], [5.0 / len, -2.0 / len, 1.0 / len, -1.0]);
+}
+
+#[test]
+fn mixed_primitives_reuse_direction_buffers_after_unframed_draws() {
+    let framed = framed_points(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    let unframed = Primitive::new(TopologyKind::Points, framed.positions.clone());
+    let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![framed, unframed]));
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    let evaluator = SceneEvaluator::new();
+    let pose = ScenePose::from_rest(&scene).unwrap();
+    let mut output = EvaluatedPrimitive::default();
+
+    evaluator
+        .deform_primitive(&scene, &pose, instance, 0, &mut output)
+        .unwrap();
+    let normals = output.normals().unwrap().as_ptr();
+    let tangents = output.tangents().unwrap().as_ptr();
+    evaluator
+        .deform_primitive(&scene, &pose, instance, 1, &mut output)
+        .unwrap();
+    assert!(output.take_normals().is_none());
+    assert!(output.take_tangents().is_none());
+    evaluator
+        .deform_primitive(&scene, &pose, instance, 0, &mut output)
+        .unwrap();
+    let moved_normals = output.take_normals().unwrap();
+    let moved_tangents = output.take_tangents().unwrap();
+    assert_eq!(moved_normals.as_ptr(), normals);
+    assert_eq!(moved_tangents.as_ptr(), tangents);
 }
 
 #[test]
@@ -186,8 +221,8 @@ fn conjugates_each_skinned_placement_with_raw_weights_and_rigid_fallback_rows() 
         [[14.0, 0.125, 0.0], [14.0, 4.0, 0.0], [14.0, 6.0, 0.0]]
     );
     assert!(!out.reflected_placement);
-    assert_eq!(out.normals.as_deref().unwrap(), &[[0.0, 0.0, 1.0]; 3]);
-    assert_eq!(out.tangents.as_deref().unwrap(), &[[0.0, 1.0, 0.0, 1.0]; 3]);
+    assert_eq!(out.normals().unwrap(), &[[0.0, 0.0, 1.0]; 3]);
+    assert_eq!(out.tangents().unwrap(), &[[0.0, 1.0, 0.0, 1.0]; 3]);
     eval.deform_primitive_at(&scene, &pose, instance, 1, 1, &mut out)
         .unwrap();
     assert!(out.reflected_placement);
@@ -234,8 +269,8 @@ fn keeps_surviving_frame_directions_under_a_singular_transform() {
         .deform_primitive(&scene, &pose, instance, 0, &mut out)
         .unwrap();
     assert_eq!(out.positions, [[tiny, tiny, 0.0], [0.0; 3]]);
-    assert_eq!(out.normals.unwrap(), [[0.0, 0.0, 1.0]; 2]);
-    assert_eq!(out.tangents.unwrap(), [[1.0, 0.0, 0.0, -1.0], [0.0; 4]]);
+    assert_eq!(out.normals().unwrap(), [[0.0, 0.0, 1.0]; 2]);
+    assert_eq!(out.tangents().unwrap(), [[1.0, 0.0, 0.0, -1.0], [0.0; 4]]);
 }
 
 #[test]
@@ -244,10 +279,9 @@ fn bounds_cover_all_instances_and_placements_at_the_sampled_pose() {
     let node = scene.add_root_node(translated_node([2.0, 0.0, 0.0]));
     let other_node = scene.add_root_node(translated_node([-3.0, 0.0, 0.0]));
     let mut primitive = points(vec![[0.0; 3], [1.0, 1.0, 0.0]]);
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(sparse(1, [2.0, 2.0, 0.0])),
-        ..MorphTargetDeltas::default()
-    });
+    primitive
+        .morph_deltas
+        .push(MorphTargetDeltas::default().with_positions(Some(sparse(1, [2.0, 2.0, 0.0]))));
     let mut mesh = LogicalMesh::new(vec![primitive]);
     mesh.morph_targets.push(MorphTargetInfo::default());
     mesh.default_morph_weights.push(0.0);
@@ -308,10 +342,9 @@ fn accumulates_f32_morphs_before_applying_the_world_transform() {
     let large = 16_777_216.0_f32;
     let node = scene.add_root_node(translated_node([-large, 0.0, 0.0]));
     let mut primitive = points(vec![[large, 0.0, 0.0]]);
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(sparse(0, [1.0, 0.0, 0.0])),
-        ..MorphTargetDeltas::default()
-    });
+    primitive
+        .morph_deltas
+        .push(MorphTargetDeltas::default().with_positions(Some(sparse(0, [1.0, 0.0, 0.0]))));
     let mut mesh = LogicalMesh::new(vec![primitive]);
     mesh.morph_targets.push(MorphTargetInfo::default());
     mesh.default_morph_weights.push(1.0);
@@ -344,15 +377,12 @@ fn transforms_wide_morphed_positions_before_narrowing() {
         TopologyKind::Points,
         vec![[wide, 0.0, 0.0], [wide, 2.0, 0.0]].into(),
     );
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(sparse(1, [0.0; 3])),
-        ..MorphTargetDeltas::default()
-    });
+    primitive
+        .morph_deltas
+        .push(MorphTargetDeltas::default().with_positions(Some(sparse(1, [0.0; 3]))));
     let mut mesh = LogicalMesh::new(vec![primitive]);
-    mesh.morph_targets.push(MorphTargetInfo {
-        mode: MorphMode::Absolute,
-        ..MorphTargetInfo::default()
-    });
+    mesh.morph_targets
+        .push(MorphTargetInfo::default().with_mode(MorphMode::Absolute));
     mesh.default_morph_weights.push(0.0);
     let mesh = scene.add_mesh(mesh);
     let instance = scene.add_mesh_instance(node, mesh).unwrap();
@@ -458,8 +488,8 @@ fn unsupported_frames_are_omitted_or_rejected_without_affecting_bounds() {
     for index in 0..2 {
         eval.deform_primitive(&scene, &pose, instance, index, &mut out)
             .unwrap();
-        assert!(out.normals.is_some());
-        assert!(out.tangents.is_none());
+        assert!(out.normals().is_some());
+        assert!(out.tangents().is_none());
     }
     assert!(matches!(
         eval.deform_primitive(&scene, &pose, instance, 2, &mut out),
@@ -468,8 +498,8 @@ fn unsupported_frames_are_omitted_or_rejected_without_affecting_bounds() {
     eval.deform_positions_at(&scene, &pose, instance, 0, 2, &mut out)
         .unwrap();
     assert_eq!(out.positions, [[2.0; 3]]);
-    assert!(out.normals.is_none());
-    assert!(out.tangents.is_none());
+    assert!(out.normals().is_none());
+    assert!(out.tangents().is_none());
     assert!(matches!(
         eval.deform_primitive_at(&scene, &pose, instance, 1, 0, &mut out),
         Err(EvalError::InvalidData(_))
@@ -485,10 +515,9 @@ fn rejects_out_of_range_sparse_vertices_and_joints() {
     let mut scene = Scene::new();
     let node = scene.add_root_node(Node::new());
     let mut primitive = points(vec![[0.0; 3]]);
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(sparse(1, [1.0; 3])),
-        ..MorphTargetDeltas::default()
-    });
+    primitive
+        .morph_deltas
+        .push(MorphTargetDeltas::default().with_positions(Some(sparse(1, [1.0; 3]))));
     let mut mesh = LogicalMesh::new(vec![primitive]);
     mesh.morph_targets.push(MorphTargetInfo::default());
     mesh.default_morph_weights.push(1.0);

@@ -1,9 +1,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use baozi_import::{
-    ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_map,
-};
+use baozi_import::util::alloc::try_reserve_map;
+use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::{
     layer::{Field, Layer, ListOp, Prim, Property, Specifier, Value, push},

@@ -5,7 +5,10 @@ use baozi::eval::{world_camera_frame, world_light_frame};
 use baozi::scene::{Axis, CameraProjection, LightKind, NodeId};
 use baozi_asset_consumer::EvaluatedScene;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{
+    Mat4, Vec3,
+    camera::rh::{proj::directx, view::look_to_mat4},
+};
 
 use crate::{Error, Result};
 
@@ -38,7 +41,7 @@ impl CameraFrame {
             CameraInput::Eye(eye) => {
                 let eye = Vec3::from_array(eye);
                 Self {
-                    view_projection: Mat4::perspective_infinite_rh(FRAC_PI_2, aspect, 0.01)
+                    view_projection: directx::perspective_infinite(FRAC_PI_2, aspect, 0.01)
                         * Mat4::from_translation(-eye),
                     eye,
                     forward: Vec3::NEG_Z,
@@ -59,7 +62,7 @@ impl CameraFrame {
         let front = axis(scene.space.front_axis.unwrap_or(Axis::PosZ));
         let right = up.cross(front);
         let forward = -(front + 0.42 * right + 0.28 * up).normalize();
-        let rotation = Mat4::look_to_rh(Vec3::ZERO, forward, up);
+        let rotation = look_to_mat4(Vec3::ZERO, forward, up);
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
         for &position in evaluated.draws.iter().flat_map(|draw| &draw.positions) {
@@ -81,8 +84,8 @@ impl CameraFrame {
             rotation
                 .transpose()
                 .transform_point3(Vec3::new(center.x, center.y, max.z + padding));
-        let view = Mat4::look_to_rh(eye, forward, up);
-        let projection = Mat4::orthographic_rh(
+        let view = look_to_mat4(eye, forward, up);
+        let projection = directx::orthographic(
             -half_width,
             half_width,
             -half_height,
@@ -124,8 +127,8 @@ impl CameraFrame {
             } => {
                 let aspect = aspect_ratio.unwrap_or(aspect);
                 let projection = match zfar {
-                    Some(zfar) => Mat4::perspective_rh(yfov, aspect, znear, zfar),
-                    None => Mat4::perspective_infinite_rh(yfov, aspect, znear),
+                    Some(zfar) => directx::perspective(yfov, aspect, znear, zfar),
+                    None => directx::perspective_infinite(yfov, aspect, znear),
                 };
                 (projection, false)
             }
@@ -135,7 +138,7 @@ impl CameraFrame {
                 znear,
                 zfar,
             } => (
-                Mat4::orthographic_rh(-xmag, xmag, -ymag, ymag, znear, zfar),
+                directx::orthographic(-xmag, xmag, -ymag, ymag, znear, zfar),
                 true,
             ),
             _ => return Err(Error::Scene("unsupported camera projection".into())),
@@ -144,7 +147,7 @@ impl CameraFrame {
         Ok(Self {
             view_projection: projection
                 * Mat4::from_scale(Vec3::new(flip_x, 1.0, 1.0))
-                * Mat4::look_to_rh(eye, forward, up),
+                * look_to_mat4(eye, forward, up),
             eye,
             forward,
             orthographic,

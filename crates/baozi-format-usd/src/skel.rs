@@ -1,10 +1,8 @@
 use std::{collections::HashMap, hash::Hash, mem::size_of};
 
 use baozi_core::{AuthoredTransform, LogicalMesh, MeshInstanceId, NodeId, Scene, Skin, SkinId};
-use baozi_import::{
-    ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_exact,
-    try_reserve_map,
-};
+use baozi_import::util::alloc::{try_reserve_exact, try_reserve_map};
+use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits};
 use glam::{DAffine3, DMat4, DVec4};
 
 use crate::{

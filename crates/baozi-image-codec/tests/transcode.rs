@@ -10,8 +10,8 @@ mod parallel;
 #[path = "transcode/webp.rs"]
 mod webp;
 
+use baozi_core::SharedBytes;
 use std::io::Cursor;
-use std::sync::Arc;
 
 use baozi_core::{Image, ImageData, ImageId, MetadataValue, PixelFormat, Scene, Texture};
 use baozi_image_codec::{DecodeLimits, TextureTranscoder};
@@ -27,7 +27,7 @@ const TGA_PIXELS: &[u8] = &[6, 12, 24, 128, 35, 25, 15, 70];
 
 fn encoded(bytes: &[u8], mime: Option<&str>, uri: Option<&str>) -> ImageData {
     ImageData::Encoded {
-        bytes: Arc::from(bytes),
+        bytes: SharedBytes::from(bytes),
         media_type: mime.map(str::to_owned),
         uri: uri.map(str::to_owned),
     }
@@ -133,7 +133,7 @@ fn native_gltf_images_keep_bytes_and_skip_the_replacement_budget() {
     for (image, original) in scene.images.iter().zip(originals) {
         match (&image.data, original.data) {
             (ImageData::Encoded { bytes, .. }, ImageData::Encoded { bytes: source, .. }) => {
-                assert!(Arc::ptr_eq(bytes, &source));
+                assert!(SharedBytes::ptr_eq(bytes, &source));
             }
             _ => panic!("expected original encoded images"),
         }
@@ -157,11 +157,12 @@ fn jpeg_with_large_app2_metadata_passes_through_with_tight_limits() {
 
     let source = encoded(&jpeg, Some("image/jpeg"), None);
     let mut scene = scene([source.clone()]);
-    let codec = TextureTranscoder::png().with_limits(DecodeLimits {
-        max_dimension: 2,
-        max_pixel_bytes: 8,
-        max_input_bytes: jpeg.len(),
-    });
+    let codec = TextureTranscoder::png().with_limits(
+        DecodeLimits::default()
+            .with_max_dimension(2)
+            .with_max_pixel_bytes(8)
+            .with_max_input_bytes(jpeg.len()),
+    );
     codec
         .clone()
         .into_pass()
@@ -173,7 +174,7 @@ fn jpeg_with_large_app2_metadata_passes_through_with_tight_limits() {
     else {
         panic!("expected the original JPEG");
     };
-    assert!(Arc::ptr_eq(bytes, &source));
+    assert!(SharedBytes::ptr_eq(bytes, &source));
     assert_invalid(
         encoded(&jpeg[..jpeg.len() - 2], Some("image/jpeg"), None),
         codec,
@@ -327,7 +328,7 @@ fn raw_pixels_use_channel_order_and_little_endian_components() {
         width: 1,
         height: 1,
         format: *format,
-        bytes: Arc::from(*bytes),
+        bytes: SharedBytes::from(*bytes),
     }));
     Pipeline::new()
         .with(TextureTranscoder::png().into_pass())
@@ -507,26 +508,17 @@ fn checks_dimensions_and_pixel_memory_before_decoding() {
     let tga = || encoded(TGA, Some("image/x-tga"), None);
     assert_invalid(
         tga(),
-        codec(DecodeLimits {
-            max_dimension: 1,
-            ..DecodeLimits::default()
-        }),
+        codec(DecodeLimits::default().with_max_dimension(1)),
         "dimension",
     );
     assert_invalid(
         tga(),
-        codec(DecodeLimits {
-            max_pixel_bytes: 7,
-            ..DecodeLimits::default()
-        }),
+        codec(DecodeLimits::default().with_max_pixel_bytes(7)),
         "pixel memory",
     );
     assert_invalid(
         tga(),
-        codec(DecodeLimits {
-            max_input_bytes: TGA.len() - 1,
-            ..DecodeLimits::default()
-        }),
+        codec(DecodeLimits::default().with_max_input_bytes(TGA.len() - 1)),
         "input byte",
     );
     let short_huge = [
@@ -541,10 +533,8 @@ fn checks_dimensions_and_pixel_memory_before_decoding() {
     let bmp = fixture_bmp();
     assert_invalid(
         encoded(&bmp, None, None),
-        codec(DecodeLimits {
-            max_pixel_bytes: 8, // The RGBA8 plane fits, but the decoded RGB plane also needs space.
-            ..DecodeLimits::default()
-        }),
+        // The RGBA8 plane fits, but the decoded RGB plane also needs space.
+        codec(DecodeLimits::default().with_max_pixel_bytes(8)),
         "pixel memory",
     );
 }
@@ -556,10 +546,7 @@ fn checks_png_and_jpeg_dimensions_even_when_passing_through() {
     for bytes in [png, jpeg] {
         assert_invalid(
             encoded(&bytes, None, None),
-            TextureTranscoder::png().with_limits(DecodeLimits {
-                max_dimension: 1,
-                ..DecodeLimits::default()
-            }),
+            TextureTranscoder::png().with_limits(DecodeLimits::default().with_max_dimension(1)),
             "dimension",
         );
     }
@@ -572,7 +559,7 @@ fn rejects_invalid_raw_length_and_non_normalized_floats() {
             width: 1,
             height: 1,
             format: PixelFormat::Bgra8,
-            bytes: Arc::from([0; 3]),
+            bytes: SharedBytes::from([0; 3]),
         },
         TextureTranscoder::png(),
         "pixel byte count",
@@ -583,7 +570,7 @@ fn rejects_invalid_raw_length_and_non_normalized_floats() {
                 width: 1,
                 height: 1,
                 format: PixelFormat::R32Float,
-                bytes: Arc::from(value.to_le_bytes()),
+                bytes: SharedBytes::from(value.to_le_bytes()),
             },
             TextureTranscoder::png(),
             "finite in [0, 1]",
@@ -688,10 +675,7 @@ fn decodes_interlaced_png_and_lossy_webp() {
     ];
     assert_invalid(
         encoded(VP8, None, None),
-        TextureTranscoder::png().with_limits(DecodeLimits {
-            max_pixel_bytes: 389,
-            ..DecodeLimits::default()
-        }),
+        TextureTranscoder::png().with_limits(DecodeLimits::default().with_max_pixel_bytes(389)),
         "pixel memory",
     );
     let mut scene = scene([ADAM7, VP8].map(|bytes| encoded(bytes, None, None)));

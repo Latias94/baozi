@@ -26,14 +26,15 @@ fn bakes_the_first_clip_and_keeps_sampled_camera_and_light_placements() {
     scene.space = SceneSpace::GLTF;
 
     let mut triangle = triangle();
-    triangle.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(vec![
-            [0.0, 0.0, 2.0],
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 2.0],
-        ])),
-        ..MorphTargetDeltas::default()
-    });
+    triangle
+        .morph_deltas
+        .push(
+            MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(vec![
+                [0.0, 0.0, 2.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ]))),
+        );
     let mut mesh = LogicalMesh::new(vec![triangle]);
     mesh.morph_targets.push(MorphTargetInfo::default());
     mesh.default_morph_weights.push(0.0);
@@ -165,10 +166,10 @@ fn rest_morph_shares_geometry_and_keeps_reflected_and_empty_placements() {
         AttributeDomain::Corner,
         vec![[0.0, 0.0, 1.0]; 3],
     ));
-    triangle.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(vec![[0.0, 0.0, 2.0]; 3])),
-        ..MorphTargetDeltas::default()
-    });
+    triangle.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![[0.0, 0.0, 2.0]; 3]))),
+    );
     let mut mesh = LogicalMesh::new(vec![triangle]);
     mesh.morph_targets.push(MorphTargetInfo::default());
     mesh.default_morph_weights.push(0.5);
@@ -409,13 +410,14 @@ fn skins_authored_face_and_corner_normals_with_morphs_and_split_vertices() {
             vec![0, 1, 0],
             vec![1.0; 3],
         ));
-        primitive.morph_deltas.push(MorphTargetDeltas {
-            positions: Some(MorphDelta::Sparse {
-                indices: vec![1],
-                values: vec![[0.0, 0.0, 2.0]],
-            }),
-            ..MorphTargetDeltas::default()
-        });
+        primitive
+            .morph_deltas
+            .push(
+                MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+                    indices: vec![1],
+                    values: vec![[0.0, 0.0, 2.0]],
+                })),
+            );
         let mut mesh = LogicalMesh::new(vec![primitive]);
         mesh.morph_targets.push(MorphTargetInfo::default());
         mesh.default_morph_weights.push(0.0);
@@ -440,17 +442,11 @@ fn skins_authored_face_and_corner_normals_with_morphs_and_split_vertices() {
         let original = scene.clone();
         for (limits, resource) in [
             (
-                ImportLimits {
-                    max_vertices: 5,
-                    ..ImportLimits::default()
-                },
+                ImportLimits::default().with_max_vertices(5),
                 "output vertex limit",
             ),
             (
-                ImportLimits {
-                    max_indices: 5,
-                    ..ImportLimits::default()
-                },
+                ImportLimits::default().with_max_indices(5),
                 "output index limit",
             ),
         ] {
@@ -466,12 +462,10 @@ fn skins_authored_face_and_corner_normals_with_morphs_and_split_vertices() {
         bake::bake(
             &mut scene,
             0.5,
-            ImportLimits {
-                max_vertices: 6,
-                max_indices: 6,
-                max_meshes: 1,
-                ..ImportLimits::default()
-            },
+            ImportLimits::default()
+                .with_max_vertices(6)
+                .with_max_indices(6)
+                .with_max_meshes(1),
             &token,
         )
         .unwrap();
@@ -540,12 +534,10 @@ fn budgets_welded_vertices_and_does_not_charge_repeated_placements_twice() {
     scene[instance].skin = Some(skin);
     scene[instance].instance_transforms = Some(vec![AuthoredTransform::IDENTITY; 2]);
 
-    let limits = ImportLimits {
-        max_vertices: 4,
-        max_indices: 6,
-        max_meshes: 1,
-        ..ImportLimits::default()
-    };
+    let limits = ImportLimits::default()
+        .with_max_vertices(4)
+        .with_max_indices(6)
+        .with_max_meshes(1);
     bake::bake(&mut scene, 0.0, limits, &CancellationToken::new()).unwrap();
     scene.validate().unwrap();
     assert_static(&scene);
@@ -573,10 +565,10 @@ fn bakes_vertex_tangent_morphs_with_authored_face_normals() {
         vec![[1.0, 0.0, 0.0, 1.0]; 3],
         TangentBasis::SignInW,
     ));
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        tangents: Some(MorphDelta::Dense(vec![[-1.0, 1.0, 0.0]; 3])),
-        ..MorphTargetDeltas::default()
-    });
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_tangents(Some(MorphDelta::Dense(vec![[-1.0, 1.0, 0.0]; 3]))),
+    );
     let mut mesh = LogicalMesh::new(vec![primitive]);
     mesh.morph_targets.push(MorphTargetInfo::default());
     mesh.default_morph_weights.push(1.0);
@@ -586,19 +578,13 @@ fn bakes_vertex_tangent_morphs_with_authored_face_normals() {
 
     let token = CancellationToken::new();
     let original = scene.clone();
-    let limits = ImportLimits {
-        max_indices: 2,
-        ..ImportLimits::default()
-    };
+    let limits = ImportLimits::default().with_max_indices(2);
     let error = bake::bake(&mut scene, 0.0, limits, &token)
         .unwrap_err()
         .to_string();
     assert!(error.contains("output index limit"), "{error}");
     assert_eq!(scene, original);
-    let limits = ImportLimits {
-        max_indices: 3,
-        ..limits
-    };
+    let limits = limits.with_max_indices(3);
     bake::bake(&mut scene, 0.0, limits, &token).unwrap();
     scene.validate().unwrap();
     assert_static(&scene);

@@ -29,9 +29,19 @@ impl<T> TypedAttribute<T> {
     pub fn new(domain: AttributeDomain, values: Vec<T>) -> Self {
         Self { domain, values }
     }
+
+    /// Moves out the values without copying the stream.
+    pub fn into_values(self) -> Vec<T> {
+        self.values
+    }
 }
 
 /// How tangent directions encode the bitangent and, when known, their UV provenance.
+///
+/// For signed frames, `B = w * cross(N, T)` points toward the top of the sampled image:
+/// opposite increasing V in a top-left UV origin, and along increasing V in a bottom-left
+/// origin. Spatial reflections and actual UV mirrors reverse `w`. Re-parameterizing the
+/// UV origin and conjugating texture transforms leaves the frame unchanged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -39,12 +49,10 @@ pub enum TangentBasis {
     /// The construction and bitangent encoding are unspecified.
     #[default]
     Unknown,
-    /// The bitangent is `w * cross(normal, xyz)`.
+    /// An image-up bitangent with its sign in `w` and no recorded UV set.
     SignInW,
-    /// MikkTSpace tangents with the handedness sign in `w` and unspecified UV provenance.
-    MikkTSpace,
-    /// MikkTSpace tangents for an explicitly selected UV set with the handedness sign in `w`.
-    MikkTSpaceUv(u32),
+    /// An image-up MikkTSpace frame for the given UV set, with the bitangent sign in `w`.
+    MikkTSpace(u32),
 }
 
 /// Mesh-local tangent directions with a declared bitangent convention.
@@ -70,12 +78,16 @@ impl TangentAttribute {
     }
 
     /// Returns the UV set explicitly recorded by the tangent basis.
-    /// Legacy MikkTSpace and other bases without UV provenance return `None`.
     pub fn uv_set(&self) -> Option<u32> {
         match self.basis {
-            TangentBasis::MikkTSpaceUv(set) => Some(set),
+            TangentBasis::MikkTSpace(set) => Some(set),
             _ => None,
         }
+    }
+
+    /// Moves out the tangent rows without copying the stream.
+    pub fn into_values(self) -> Vec<[f32; 4]> {
+        self.values
     }
 }
 
@@ -146,6 +158,22 @@ impl TexcoordChannel {
             values,
         }
     }
+
+    /// Moves out two-component coordinates or returns the original channel on mismatch.
+    pub fn into_vec2(self) -> Result<Vec<[f32; 2]>, Self> {
+        match self.values {
+            TexcoordValues::Vec2(values) => Ok(values),
+            _ => Err(self),
+        }
+    }
+
+    /// Moves out three-component coordinates or returns the original channel on mismatch.
+    pub fn into_vec3(self) -> Result<Vec<[f32; 3]>, Self> {
+        match self.values {
+            TexcoordValues::Vec3(values) => Ok(values),
+            _ => Err(self),
+        }
+    }
 }
 
 /// One channel of RGBA color values on a primitive.
@@ -199,6 +227,38 @@ pub enum CustomAttributeData {
 }
 
 impl CustomAttributeData {
+    /// Moves out `f32` scalars or returns the original stream on mismatch.
+    pub fn into_f32(self) -> Result<Vec<f32>, Self> {
+        match self {
+            Self::F32(values) => Ok(values),
+            _ => Err(self),
+        }
+    }
+
+    /// Moves out `f64` scalars or returns the original stream on mismatch.
+    pub fn into_f64(self) -> Result<Vec<f64>, Self> {
+        match self {
+            Self::F64(values) => Ok(values),
+            _ => Err(self),
+        }
+    }
+
+    /// Moves out signed integer scalars or returns the original stream on mismatch.
+    pub fn into_i32(self) -> Result<Vec<i32>, Self> {
+        match self {
+            Self::I32(values) => Ok(values),
+            _ => Err(self),
+        }
+    }
+
+    /// Moves out unsigned integer scalars or returns the original stream on mismatch.
+    pub fn into_u32(self) -> Result<Vec<u32>, Self> {
+        match self {
+            Self::U32(values) => Ok(values),
+            _ => Err(self),
+        }
+    }
+
     /// Returns the scalar count in the flat payload.
     pub fn len(&self) -> usize {
         match self {

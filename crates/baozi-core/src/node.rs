@@ -45,6 +45,8 @@ pub struct Node {
     pub lights: Vec<LightId>,
     /// Application or source metadata attached to the node.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
 }
 
 impl Node {

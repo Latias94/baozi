@@ -20,15 +20,26 @@ const GEOMETRY_CHUNK: usize = 4096;
 
 /// Optional declarations for the conventions of an OBJ source.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ObjOptions {
     /// Unspecified conventions remain unknown, except UV origin, which defaults to bottom-left.
     pub source_space: SceneSpace,
+}
+
+impl ObjOptions {
+    /// Sets the `source_space` setting.
+    #[must_use]
+    pub const fn with_source_space(mut self, value: SceneSpace) -> Self {
+        self.source_space = value;
+        self
+    }
 }
 
 impl baozi_import::ImportOption for ObjOptions {}
 
 /// Optional policies for OBJ material imports. Each switch defaults to `false`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ObjMaterialOptions {
     /// Retain only `map_Kd` among recognized texture statements, including in discovery.
     /// Other maps are skipped before parsing their options or accessing their paths.
@@ -51,6 +62,41 @@ pub struct ObjMaterialOptions {
 impl baozi_import::ImportOption for ObjMaterialOptions {}
 
 impl ObjMaterialOptions {
+    /// Sets `diffuse_only_textures`.
+    #[must_use]
+    pub const fn with_diffuse_only_textures(mut self, value: bool) -> Self {
+        self.diffuse_only_textures = value;
+        self
+    }
+
+    /// Sets `last_definition_wins`.
+    #[must_use]
+    pub const fn with_last_definition_wins(mut self, value: bool) -> Self {
+        self.last_definition_wins = value;
+        self
+    }
+
+    /// Sets `tokenize_mtllib`.
+    #[must_use]
+    pub const fn with_tokenize_mtllib(mut self, value: bool) -> Self {
+        self.tokenize_mtllib = value;
+        self
+    }
+
+    /// Sets `allow_missing_companions`.
+    #[must_use]
+    pub const fn with_allow_missing_companions(mut self, value: bool) -> Self {
+        self.allow_missing_companions = value;
+        self
+    }
+
+    /// Sets `allow_undefined_materials`.
+    #[must_use]
+    pub const fn with_allow_undefined_materials(mut self, value: bool) -> Self {
+        self.allow_undefined_materials = value;
+        self
+    }
+
     fn get(ctx: &ImportContext<'_>) -> Self {
         ctx.option::<Self>().copied().unwrap_or_default()
     }

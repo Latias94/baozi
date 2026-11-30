@@ -22,6 +22,7 @@ pub trait ExportOption: Any + Send + Sync + 'static {}
 ///
 /// Supply this option with [`ExportOptions::with_option`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SidecarPolicy {
     /// Reuse byte-identical sidecars and report conflicts for other existing paths.
     #[default]

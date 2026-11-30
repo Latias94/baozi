@@ -8,8 +8,8 @@ use std::sync::{
 use baozi_core::{AttributeDomain, Primitive, Scene, TexcoordValues, TopologyKind};
 use baozi_format_usd::UsdImporter;
 use baozi_import::{
-    FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind, ImportLimits,
-    ImportMode, ImportOptions, Importer,
+    FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind, ImportMode,
+    ImportOptions, Importer,
 };
 
 const FACE_PAIRS: usize = 2048;
@@ -220,10 +220,7 @@ fn parallel_projection_keeps_the_serial_byte_budget_boundary() {
     let serial = ImportOptions::new().with_mode(ImportMode::Strict);
     let baseline = read(&serial).unwrap();
     let exact = used.load(Ordering::Relaxed);
-    let limits = |max_total_bytes| ImportLimits {
-        max_total_bytes,
-        ..*serial.limits()
-    };
+    let limits = |max_total_bytes| (*serial.limits()).with_max_total_bytes(max_total_bytes);
     let parallel = with_pool(&serial, 4);
     assert_eq!(
         read(&parallel.clone().with_limits(limits(exact))).unwrap(),

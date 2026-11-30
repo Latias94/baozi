@@ -16,14 +16,35 @@ use crate::{EvalError, SceneEvaluator, ScenePose};
 pub struct EvaluatedPrimitive {
     /// Deformed positions in the source primitive's vertex order.
     pub positions: Vec<[f32; 3]>,
-    /// Unit normals, with zero rows where the transformed direction vanishes.
-    pub normals: Option<Vec<[f32; 3]>>,
-    /// Orthogonal unit tangent directions and handedness signs for supported vertex bases.
-    /// A zero row denotes a degenerate tangent frame.
-    pub tangents: Option<Vec<[f32; 4]>>,
     /// Whether the placement reverses front-face winding for a primitive with no skin binding.
     pub reflected_placement: bool,
+    normals: Vec<[f32; 3]>,
+    tangents: Vec<[f32; 4]>,
+    has_normals: bool,
+    has_tangents: bool,
     wide_positions: Vec<[f64; 3]>,
+}
+
+impl EvaluatedPrimitive {
+    /// Returns unit normals, with zero rows for degenerate directions.
+    pub fn normals(&self) -> Option<&[[f32; 3]]> {
+        self.has_normals.then_some(self.normals.as_slice())
+    }
+
+    /// Returns signed unit tangents, with zero rows for degenerate frames.
+    pub fn tangents(&self) -> Option<&[[f32; 4]]> {
+        self.has_tangents.then_some(self.tangents.as_slice())
+    }
+
+    /// Moves the evaluated normals out without copying.
+    pub fn take_normals(&mut self) -> Option<Vec<[f32; 3]>> {
+        std::mem::take(&mut self.has_normals).then(|| std::mem::take(&mut self.normals))
+    }
+
+    /// Moves the evaluated tangents out without copying.
+    pub fn take_tangents(&mut self) -> Option<Vec<[f32; 4]>> {
+        std::mem::take(&mut self.has_tangents).then(|| std::mem::take(&mut self.tangents))
+    }
 }
 
 impl SceneEvaluator {
@@ -185,8 +206,10 @@ fn deform(
                 .ok_or(EvalError::NonFinite("placement normal transform"))?,
         )
     } else {
-        out.normals = None;
-        out.tangents = None;
+        out.has_normals = false;
+        out.has_tangents = false;
+        out.normals.clear();
+        out.tangents.clear();
         None
     };
     out.reflected_placement =
@@ -214,8 +237,8 @@ fn deform(
         if !position.iter().all(|value| value.is_finite()) {
             return Err(EvalError::NonFinite("position"));
         }
-        if let (Some(normals), Some(rigid_normals)) = (&mut out.normals, rigid_normals) {
-            let normal = &mut normals[vertex];
+        if let Some(rigid_normals) = rigid_normals.filter(|_| out.has_normals) {
+            let normal = &mut out.normals[vertex];
             if !normal.iter().all(|value| value.is_finite()) {
                 return Err(EvalError::NonFinite("normal"));
             }
@@ -226,8 +249,8 @@ fn deform(
                 .transform_f64(normal.map(f64::from))
                 .unwrap_or([0.0; 3]);
             *normal = direction.map(|value| value as f32);
-            if let Some(tangents) = &mut out.tangents {
-                let tangent = &mut tangents[vertex];
+            if out.has_tangents {
+                let tangent = &mut out.tangents[vertex];
                 if !tangent.iter().all(|value| value.is_finite()) {
                     return Err(EvalError::NonFinite("tangent"));
                 }
@@ -566,6 +589,7 @@ fn prepare_frames(
             "morph delta is missing its base vertex attribute",
         ));
     }
+    out.has_normals = normals.is_some();
     if let Some(base) = normals {
         let values = copy_stream(&mut out.normals, &base.values, vertex_count)?;
         morphs.apply(
@@ -574,15 +598,16 @@ fn prepare_frames(
             |vertex| base.values[vertex],
         )?;
     } else {
-        out.normals = None;
+        out.normals.clear();
     }
     let tangents = vertex_tangents.filter(|tangents| {
         normals.is_some()
             && matches!(
                 tangents.basis,
-                TangentBasis::SignInW | TangentBasis::MikkTSpace | TangentBasis::MikkTSpaceUv(_)
+                TangentBasis::SignInW | TangentBasis::MikkTSpace(_)
             )
     });
+    out.has_tangents = tangents.is_some();
     if let Some(base) = tangents {
         let values = copy_stream(&mut out.tangents, &base.values, vertex_count)?;
         if values.iter().any(|value| !matches!(value[3], -1.0 | 1.0)) {
@@ -597,13 +622,13 @@ fn prepare_frames(
             },
         )?;
     } else {
-        out.tangents = None;
+        out.tangents.clear();
     }
     Ok(())
 }
 
 fn copy_stream<'a, T: Copy>(
-    out: &'a mut Option<Vec<T>>,
+    out: &'a mut Vec<T>,
     source: &[T],
     vertex_count: usize,
 ) -> Result<&'a mut [T], EvalError> {
@@ -612,7 +637,6 @@ fn copy_stream<'a, T: Copy>(
             "vertex attribute count does not match positions",
         ));
     }
-    let out = out.get_or_insert_with(Vec::new);
     out.clear();
     out.try_reserve(source.len())?;
     out.extend_from_slice(source);

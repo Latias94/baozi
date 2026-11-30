@@ -1,9 +1,11 @@
-use std::{collections::HashMap, sync::Arc};
+use baozi_core::SharedBytes;
+use std::collections::HashMap;
 
 use baozi_core::{Image, ImageData, ImageId, Scene};
+use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{
     AssetHandle, AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
-    ImportErrorKind, ImportLimits, ImportMode, IoError, try_reserve_exact,
+    ImportErrorKind, ImportLimits, ImportMode, IoError,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -164,7 +166,7 @@ fn add_image(
 }
 
 fn encoded_data(
-    bytes: Arc<[u8]>,
+    bytes: SharedBytes,
     filename: Option<&str>,
     uri: Option<&str>,
     context: &ImportContext<'_>,
@@ -217,7 +219,7 @@ fn decode_embedded(
     content: &FbxNode<'_>,
     budget: &DecodeBudget,
     context: &ImportContext<'_>,
-) -> Result<Arc<[u8]>, ImportError> {
+) -> Result<SharedBytes, ImportError> {
     const CHUNK: usize = 64 * 1024;
     let decoded_len = |encoded: &[u8]| {
         if !encoded.len().is_multiple_of(4) {
@@ -291,7 +293,7 @@ fn decode_embedded(
             }
         }
     }
-    let bytes: Arc<[u8]> = bytes.into();
+    let bytes: SharedBytes = bytes.into();
     drop(temporary);
     context.check_cancelled()?;
     budget.count_image_bytes(length as u64)?;

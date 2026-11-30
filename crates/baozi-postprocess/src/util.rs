@@ -18,7 +18,7 @@ pub mod topology {
 /// Reference checks and metadata updates for edits that change scene arena IDs.
 pub mod references {
     pub use crate::passes::scene_references::{
-        PIN_METADATA_KEY, VrmProjectionRemap, animated_node_subtrees, has_pointer_animation,
-        is_pinned, needs_draw_sorting, remap_vrm_projection, vrm_referenced,
+        PIN_METADATA_KEY, animated_node_subtrees, has_pointer_animation, is_pinned,
+        needs_draw_sorting,
     };
 }

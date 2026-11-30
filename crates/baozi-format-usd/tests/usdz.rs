@@ -374,14 +374,8 @@ fn standalone_discovery_reports_resolved_and_deduplicated_dependencies() {
 fn forced_package_import_shares_archive_file_and_byte_limits() {
     let bytes = zip(&[ROOT, Member::stored("preview.png", b"image bytes")]);
     for limits in [
-        ImportLimits {
-            max_files: 1,
-            ..ImportLimits::default()
-        },
-        ImportLimits {
-            max_total_bytes: bytes.len() as u64,
-            ..ImportLimits::default()
-        },
+        ImportLimits::default().with_max_files(1),
+        ImportLimits::default().with_max_total_bytes(bytes.len() as u64),
     ] {
         let importer = importer(ImportMode::Strict).with_limits(limits);
         let options = importer.options().clone().with_format_id("usd");

@@ -170,7 +170,7 @@ fn normal_seams_keep_unused_points_with_their_skin_and_morph_rows() {
             .deform_primitive_at(&scene, &pose, MeshInstanceId(0), 0, 0, &mut evaluated)
             .unwrap();
         assert_eq!(evaluated.positions[vertex], [9.0, 10.0, 8.0]);
-        assert_eq!(evaluated.normals.unwrap()[vertex], [0.0, 1.0, 0.0]);
+        assert_eq!(evaluated.normals().unwrap()[vertex], [0.0, 1.0, 0.0]);
         let bounds = evaluator
             .compute_animated_bounds(&scene, &pose)
             .unwrap()
@@ -185,11 +185,11 @@ fn subset_points_and_seam_duplicates_share_the_vertex_quota() {
         let source = layer(MATERIAL_SUBSETS, normal_offsets);
         let read = |max_vertices| {
             importer()
-                .with_limits(ImportLimits {
-                    max_vertices,
-                    max_indices: 9,
-                    ..ImportLimits::default()
-                })
+                .with_limits(
+                    ImportLimits::default()
+                        .with_max_vertices(max_vertices)
+                        .with_max_indices(9),
+                )
                 .read_bytes("subset_points.usda", source.as_bytes())
         };
         let Err(error) = read(projected_vertices - 1) else {

@@ -33,6 +33,16 @@ impl PostProcessError {
     pub fn kind(&self) -> &PostProcessErrorKind {
         &self.0
     }
+
+    /// Returns a stable machine-readable code for the error kind.
+    pub fn code(&self) -> &'static str {
+        match self.kind() {
+            PostProcessErrorKind::Cancelled => "postprocess.cancelled",
+            PostProcessErrorKind::Invalid(_) => "postprocess.invalid_data",
+            PostProcessErrorKind::Validation(_) => "postprocess.validation",
+            PostProcessErrorKind::Allocation(_) => "postprocess.allocation",
+        }
+    }
 }
 
 impl From<PostProcessErrorKind> for PostProcessError {

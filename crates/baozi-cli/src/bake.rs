@@ -537,8 +537,7 @@ fn directions_from(
         return Err("cannot bake explicit bitangents; use a signed vertex tangent basis".into());
     }
     let normals = evaluated
-        .normals
-        .take()
+        .take_normals()
         .map(|values| TypedAttribute::new(AttributeDomain::Vertex, values));
     if let Some(normals) = &normals {
         for chunk in normals.values.chunks(4096) {
@@ -549,7 +548,7 @@ fn directions_from(
         }
     }
     let tangents = if let Some(source) = &source.tangents {
-        let values = evaluated.tangents.take().ok_or(
+        let values = evaluated.take_tangents().ok_or(
             "cannot bake tangents without vertex normals and a signed vertex tangent basis",
         )?;
         for chunk in values.chunks(4096) {

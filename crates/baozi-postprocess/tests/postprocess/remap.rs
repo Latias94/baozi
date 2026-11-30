@@ -1,6 +1,5 @@
 use baozi_core::*;
 use baozi_postprocess::util::{
-    references::{VrmProjectionRemap, remap_vrm_projection},
     remap::{Rows, VertexMap, VertexOrder, replace_corner_face_attributes},
     topology::replace_faces,
 };
@@ -98,14 +97,15 @@ fn vertex_remap_with_context_preserves_deformation_rows_and_honors_cancellation(
         vec![0, 1, 2],
         vec![1.0, 0.25, 0.75],
     ));
-    source.morph_deltas = vec![MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(vec![[1.0; 3], [2.0; 3], [3.0; 3]])),
-        normals: Some(MorphDelta::Sparse {
-            indices: vec![1, 2],
-            values: vec![[5.0; 3], [6.0; 3]],
-        }),
-        tangents: None,
-    }];
+    source.morph_deltas = vec![
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![[1.0; 3], [2.0; 3], [3.0; 3]])))
+            .with_normals(Some(MorphDelta::Sparse {
+                indices: vec![1, 2],
+                values: vec![[5.0; 3], [6.0; 3]],
+            }))
+            .with_tangents(None),
+    ];
     let vertices = [2, 0, 2, 1];
     let rows = Rows::Mapped(&vertices);
     let map = VertexMap::Separate {
@@ -129,16 +129,15 @@ fn vertex_remap_with_context_preserves_deformation_rows_and_honors_cancellation(
     );
     assert_eq!(
         output.morph_deltas,
-        [MorphTargetDeltas {
-            positions: Some(MorphDelta::Dense(vec![
+        [MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![
                 [3.0; 3], [1.0; 3], [3.0; 3], [2.0; 3]
-            ])),
-            normals: Some(MorphDelta::Sparse {
+            ])))
+            .with_normals(Some(MorphDelta::Sparse {
                 indices: vec![0, 2, 3],
                 values: vec![[6.0; 3], [6.0; 3], [5.0; 3]],
-            }),
-            tangents: None,
-        }]
+            }))
+            .with_tangents(None)]
     );
 
     token.cancel();
@@ -146,52 +145,6 @@ fn vertex_remap_with_context_preserves_deformation_rows_and_honors_cancellation(
         .remap_with_context(&source, rows, None, Some(&context))
         .unwrap_err();
     assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
-}
-
-#[test]
-fn vrm_projection_remaps_only_the_selected_arena() {
-    let initial = MetadataValue::Map(MetadataMap::from([
-        ("moved".into(), MetadataValue::Uint(1)),
-        ("removed".into(), MetadataValue::Uint(0)),
-        ("out_of_range".into(), MetadataValue::Uint(u64::MAX)),
-        ("raw".into(), MetadataValue::String("opaque".into())),
-    ]));
-    let projection: MetadataMap = ["nodes", "materials", "images", "other"]
-        .into_iter()
-        .map(|arena| (arena.into(), initial.clone()))
-        .collect();
-    let metadata_with = |projection| {
-        MetadataMap::from([(
-            "vrm".into(),
-            MetadataValue::Map(MetadataMap::from([(
-                "projection".into(),
-                MetadataValue::Map(projection),
-            )])),
-        )])
-    };
-    for (arena, remap) in [
-        ("nodes", VrmProjectionRemap::Nodes(&[None, Some(NodeId(2))])),
-        (
-            "materials",
-            VrmProjectionRemap::Materials(&[None, Some(MaterialId(2))]),
-        ),
-        (
-            "images",
-            VrmProjectionRemap::Images(&[None, Some(ImageId(2))]),
-        ),
-    ] {
-        let mut metadata = metadata_with(projection.clone());
-        remap_vrm_projection(&mut metadata, remap);
-        let mut expected = projection.clone();
-        expected.insert(
-            arena.into(),
-            MetadataValue::Map(MetadataMap::from([
-                ("moved".into(), MetadataValue::Uint(2)),
-                ("raw".into(), MetadataValue::String("opaque".into())),
-            ])),
-        );
-        assert_eq!(metadata, metadata_with(expected));
-    }
 }
 
 #[test]
@@ -437,10 +390,11 @@ fn normal_overwrite_preserves_the_vertex_basis_for_morph_deltas() {
         scene.validate().unwrap();
 
         let diagnostics = Pipeline::new()
-            .with(GenerateNormals {
-                mode,
-                overwrite: true,
-            })
+            .with(
+                GenerateNormals::default()
+                    .with_mode(mode)
+                    .with_overwrite(true),
+            )
             .run(&mut scene)
             .unwrap();
         scene.validate().unwrap();

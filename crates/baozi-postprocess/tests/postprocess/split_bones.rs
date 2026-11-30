@@ -139,17 +139,11 @@ fn partitions_indexed_draws_and_preserves_geometry_and_bindings() {
         new_primitive.material = Some(MaterialId(0));
         new_primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
         new_primitive.morph_deltas = vec![
-            MorphTargetDeltas {
-                positions: Some(MorphDelta::Dense(relative.clone())),
-                ..Default::default()
-            },
-            MorphTargetDeltas {
-                positions: Some(MorphDelta::Sparse {
-                    indices: vec![0, 2, 4, 5],
-                    values: vec![[10., 0., 0.], [12., 0., 0.], [14., 0., 0.], [15., 0., 0.]],
-                }),
-                ..Default::default()
-            },
+            MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(relative.clone()))),
+            MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+                indices: vec![0, 2, 4, 5],
+                values: vec![[10., 0., 0.], [12., 0., 0.], [14., 0., 0.], [15., 0., 0.]],
+            })),
         ];
         new_primitive.metadata = metadata("primitive");
         new_primitive
@@ -159,11 +153,10 @@ fn partitions_indexed_draws_and_preserves_geometry_and_bindings() {
         new_mesh.name = Some("body".into());
         new_mesh.morph_targets = vec![
             MorphTargetInfo::default(),
-            MorphTargetInfo {
-                name: Some("pose".into()),
-                mode: MorphMode::Absolute,
-                metadata: metadata("morph"),
-            },
+            MorphTargetInfo::default()
+                .with_name(Some("pose".into()))
+                .with_mode(MorphMode::Absolute)
+                .with_metadata(metadata("morph")),
         ];
         new_mesh.default_morph_weights = vec![0.25, 0.5];
         new_mesh.metadata = metadata("mesh");
@@ -177,7 +170,7 @@ fn partitions_indexed_draws_and_preserves_geometry_and_bindings() {
     scene.validate().unwrap();
 
     Pipeline::new()
-        .with(SplitByBoneCount { max_bones: 2 })
+        .with(SplitByBoneCount::default().with_max_bones(2))
         .run(&mut scene)
         .unwrap();
 
@@ -280,7 +273,7 @@ fn compacts_a_mostly_unused_palette_without_adding_draws() {
         scene.validate().unwrap();
 
         Pipeline::new()
-            .with(SplitByBoneCount { max_bones: 1 })
+            .with(SplitByBoneCount::default().with_max_bones(1))
             .run(&mut scene)
             .unwrap();
 
@@ -400,7 +393,7 @@ fn shares_split_geometry_across_skins_and_fans_out_morph_channels() {
     scene.validate().unwrap();
     let before = scene.clone();
 
-    let pipeline = Pipeline::new().with(SplitByBoneCount { max_bones: 1 });
+    let pipeline = Pipeline::new().with(SplitByBoneCount::default().with_max_bones(1));
     pipeline.run(&mut scene).unwrap();
 
     let remapped_rigid = MeshInstanceId(6);
@@ -627,10 +620,10 @@ fn max_quality_limits_the_default_palette_and_fans_out_morph_targets() {
     let count = positions.len();
     let mut primitive = Primitive::new(TopologyKind::Triangles, positions.into());
     primitive.influences = Some(rows);
-    primitive.morph_deltas = vec![MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(vec![[0.0, 0.0, 1.0]; count])),
-        ..Default::default()
-    }];
+    primitive.morph_deltas = vec![
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![[0.0, 0.0, 1.0]; count]))),
+    ];
     let mut mesh = LogicalMesh::new(vec![primitive]);
     mesh.morph_targets = vec![MorphTargetInfo::default()];
     mesh.default_morph_weights = vec![0.0];
@@ -698,7 +691,7 @@ fn rejects_invalid_options_and_a_triangle_that_cannot_fit() {
     let before = scene.clone();
     for (pipeline, message) in [
         (
-            Pipeline::new().with(SplitByBoneCount { max_bones: 0 }),
+            Pipeline::new().with(SplitByBoneCount::default().with_max_bones(0)),
             "bone palette limit must be positive",
         ),
         (
@@ -706,7 +699,7 @@ fn rejects_invalid_options_and_a_triangle_that_cannot_fit() {
             "bone palette limit must be positive",
         ),
         (
-            Pipeline::new().with(SplitByBoneCount { max_bones: 2 }),
+            Pipeline::new().with(SplitByBoneCount::default().with_max_bones(2)),
             "triangle 1 requires 3 joints",
         ),
     ] {
@@ -728,7 +721,7 @@ fn rejects_invalid_instance_links_before_committing_splits() {
     primitive.morph_deltas.push(MorphTargetDeltas::default());
     primitive.influences.as_mut().unwrap().joints[3..].fill(1);
     original.validate().unwrap();
-    let pipeline = Pipeline::new().with(SplitByBoneCount { max_bones: 1 });
+    let pipeline = Pipeline::new().with(SplitByBoneCount::default().with_max_bones(1));
 
     for id in [MeshInstanceId(1), MeshInstanceId(u32::MAX)] {
         for animation in [
@@ -790,7 +783,7 @@ fn rejects_malformed_influences_in_a_whole_unindexed_draw() {
     let before = scene.clone();
 
     let error = Pipeline::new()
-        .with(SplitByBoneCount { max_bones: 1 })
+        .with(SplitByBoneCount::default().with_max_bones(1))
         .run(&mut scene)
         .unwrap_err();
 
@@ -821,7 +814,7 @@ fn skips_required_splits_when_an_opaque_target_may_reference_the_arenas() {
     scene.validate().unwrap();
     let before = scene.clone();
     let diagnostics = Pipeline::new()
-        .with(SplitByBoneCount { max_bones: 2 })
+        .with(SplitByBoneCount::default().with_max_bones(2))
         .run(&mut scene)
         .unwrap();
     assert_eq!(scene, before);

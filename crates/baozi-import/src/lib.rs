@@ -35,8 +35,10 @@ pub use format::{
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use fs::{ExternalRefPolicy, FsAssetIo};
 pub use io::{AssetHandle, AssetIo, AssetStream, MemoryAssetIo};
-pub use limits::{ImportLimits, try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set};
+pub use limits::ImportLimits;
 pub use observation::{AssetObservation, ObservedAsset};
 pub use options::{CustomPropertiesOptions, ImageLoadPolicy, ImportOption, ImportOptions};
 pub use path::{AssetPath, PathError};
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+pub use rayon::ThreadPool;
 pub use registry::{FormatRegistry, ImportReport, Importer};

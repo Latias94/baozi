@@ -27,7 +27,7 @@ fn read_with_policy(
     policy: ImageLoadPolicy,
 ) -> Result<ImportReport, ImportError> {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats)
         .with_mode(mode)
         .with_image_load_policy(policy)

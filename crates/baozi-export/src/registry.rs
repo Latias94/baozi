@@ -90,7 +90,7 @@ impl ExportRegistry {
 
     /// Registers an encoder. IDs and case-insensitive extensions must be unique.
     ///
-    /// Each extension must be nonempty and must not start with a dot.
+    /// Each extension must be nonempty and contain no dots.
     pub fn register(&mut self, exporter: impl FormatExporter) -> Result<(), ExportError> {
         let new = exporter.info();
         self.check_conflicts(new, false)?;
@@ -151,6 +151,11 @@ impl ExportRegistry {
             )));
         }
         if (!allow_same_id && self.position(new.id).is_some())
+            || new.extensions.iter().enumerate().any(|(index, extension)| {
+                new.extensions[..index]
+                    .iter()
+                    .any(|earlier| earlier.eq_ignore_ascii_case(extension))
+            })
             || new.extensions.iter().any(|ext| {
                 self.extension_owner(ext)
                     .is_some_and(|owner| owner != new.id)
@@ -198,12 +203,18 @@ impl ExportRegistry {
 fn advertised_routes(info: ExportFormatInfo) -> impl Iterator<Item = (&'static str, &'static str)> {
     info.extensions
         .iter()
-        .filter(|extension| valid_extension(extension))
-        .map(move |ext| (*ext, info.id))
+        .enumerate()
+        .filter(move |(index, extension)| {
+            valid_extension(extension)
+                && !info.extensions[..*index]
+                    .iter()
+                    .any(|earlier| earlier.eq_ignore_ascii_case(extension))
+        })
+        .map(move |(_, extension)| (*extension, info.id))
 }
 
 fn valid_extension(extension: &str) -> bool {
-    !extension.is_empty() && !extension.starts_with('.')
+    !extension.is_empty() && !extension.contains('.')
 }
 
 /// Validates scenes and exports them with registered format plugins.
@@ -300,6 +311,11 @@ impl Exporter {
         self.options.mode()
     }
 
+    /// Returns the default maximum number of retained diagnostics per export.
+    pub fn max_diagnostics(&self) -> usize {
+        self.options.max_diagnostics()
+    }
+
     /// Returns the default explicit encoder ID, or `None` to select by the output extension.
     pub fn format_id(&self) -> Option<&str> {
         self.options.format_id()
@@ -324,6 +340,12 @@ impl Exporter {
     /// Sets the default loss policy.
     pub fn with_mode(mut self, mode: ExportMode) -> Self {
         self.options = self.options.with_mode(mode);
+        self
+    }
+
+    /// Limits the number of diagnostics retained by each export with default options.
+    pub fn with_max_diagnostics(mut self, max_diagnostics: usize) -> Self {
+        self.options = self.options.with_max_diagnostics(max_diagnostics);
         self
     }
 
@@ -381,7 +403,7 @@ impl Exporter {
         options: &ExportOptions,
     ) -> Result<ExportReport, ExportError> {
         let (format, context) = self.run(name, scene, false, options, &mut writer)?;
-        context.report_progress("complete", Some(1.0));
+        options.report_progress(name, "complete", Some(1.0));
         Ok(context.into_report(format))
     }
 
@@ -402,7 +424,7 @@ impl Exporter {
         options: &ExportOptions,
     ) -> Result<(Vec<u8>, ExportReport), ExportError> {
         let (format, context, bytes) = self.run_owned(name, scene, false, options)?;
-        context.report_progress("complete", Some(1.0));
+        options.report_progress(name, "complete", Some(1.0));
         Ok((bytes, context.into_report(format)))
     }
 
@@ -481,7 +503,12 @@ impl Exporter {
         options.report_progress(name, "publish", None);
         check_cancelled(options.cancellation())?;
         for (sidecar, bytes) in sidecars {
-            send(&mut sink, &sidecar, bytes)?;
+            match bytes {
+                crate::context::SidecarBytes::Owned(bytes) => send(&mut sink, &sidecar, bytes)?,
+                crate::context::SidecarBytes::Shared(bytes) => sink
+                    .write_shared_asset(sidecar.clone(), bytes)
+                    .map_err(|error| asset_error(&sidecar, error))?,
+            }
             if matches!(primary, SinkPrimary::Staged(_)) {
                 check_cancelled(options.cancellation())?;
             }
@@ -553,7 +580,7 @@ impl Exporter {
             None => self.registry.select(name)?,
         };
         let context = ExportContext::new(name, options, sidecars);
-        context.report_progress("encode", None);
+        context.report_progress("encode", None)?;
         context.check_cancelled()?;
         Ok((exporter, context))
     }

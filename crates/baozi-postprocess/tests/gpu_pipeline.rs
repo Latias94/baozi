@@ -62,8 +62,8 @@ fn gpu_preset_orders_triangulation_space_and_attribute_preparation() {
         assert_eq!(normals.values, [[0.0, 0.0, 1.0]; 4]);
         let tangents = primitive.tangents.as_ref().unwrap();
         assert_eq!(tangents.domain, AttributeDomain::Vertex);
-        assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(1));
-        assert_eq!(tangents.values, [[1.0, 0.0, 0.0, 1.0]; 4]);
+        assert_eq!(tangents.basis, TangentBasis::MikkTSpace(1));
+        assert_eq!(tangents.values, [[1.0, 0.0, 0.0, -1.0]; 4]);
         for triangle in primitive.indices.as_ref().unwrap().as_chunks::<3>().0 {
             let [[ax, ay, _], [bx, by, _], [cx, cy, _]] =
                 [triangle[0], triangle[1], triangle[2]].map(|index| positions[index as usize]);

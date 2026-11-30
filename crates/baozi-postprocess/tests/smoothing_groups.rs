@@ -30,12 +30,13 @@ fn material_split(extent: f64, groups: [Option<u32>; 2]) -> Scene {
 
 fn generate(scene: &mut Scene, angle_degrees: f32, overwrite: bool) {
     Pipeline::new()
-        .with(GenerateNormals {
-            mode: NormalMode::Smooth {
-                max_angle_radians: angle_degrees.to_radians(),
-            },
-            overwrite,
-        })
+        .with(
+            GenerateNormals::default()
+                .with_mode(NormalMode::Smooth {
+                    max_angle_radians: angle_degrees.to_radians(),
+                })
+                .with_overwrite(overwrite),
+        )
         .run(scene)
         .unwrap();
 }

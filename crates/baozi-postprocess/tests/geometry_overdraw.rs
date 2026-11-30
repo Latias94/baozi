@@ -73,7 +73,8 @@ fn measured_cache_budget_can_reject_a_geometrically_better_order() {
     let before = cache_misses(&indices);
 
     let mut strict = scene_with(vec![input.clone()]);
-    OptimizeOverdraw { threshold: 1.0 }
+    OptimizeOverdraw::default()
+        .with_threshold(1.0)
         .run(&mut strict, &mut PassContext::default())
         .unwrap();
     assert_eq!(strict.meshes[0].primitives[0], input);
@@ -203,12 +204,14 @@ fn overdraw_optimizer_preserves_base_and_variant_order_for_animated_transmission
 fn invalid_thresholds_fail_preflight_and_a_cancelled_pass_leaves_the_draw_untouched() {
     let initial = scene_with(vec![nested_shells()]);
     for threshold in [0.99, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let err = OptimizeOverdraw { threshold }
+        let err = OptimizeOverdraw::default()
+            .with_threshold(threshold)
             .validate(&initial)
             .unwrap_err();
         assert!(matches!(err.kind(), PostProcessErrorKind::Invalid(_)));
     }
-    OptimizeOverdraw { threshold: 1.0 }
+    OptimizeOverdraw::default()
+        .with_threshold(1.0)
         .validate(&initial)
         .unwrap();
 

@@ -2,7 +2,8 @@
 #![deny(missing_docs)]
 //! Bounded OpenUSD layer and package import for Baozi scenes.
 
-use std::{num::NonZeroU64, sync::Arc};
+use baozi_core::SharedBytes;
+use std::num::NonZeroU64;
 
 use baozi_core::Scene;
 use baozi_import::{
@@ -228,7 +229,7 @@ impl Files<'_> {
         reference: &str,
         context: &mut ImportContext<'_>,
         check: impl FnOnce(u64) -> Result<(), ImportError>,
-    ) -> Result<Arc<[u8]>, ImportError> {
+    ) -> Result<SharedBytes, ImportError> {
         self.read_path(reference, context, check)
             .map(|(_, bytes)| bytes)
     }
@@ -238,7 +239,7 @@ impl Files<'_> {
         reference: &str,
         context: &mut ImportContext<'_>,
         check: impl FnOnce(u64) -> Result<(), ImportError>,
-    ) -> Result<(AssetPath, Arc<[u8]>), ImportError> {
+    ) -> Result<(AssetPath, SharedBytes), ImportError> {
         if let Some(zip) = self.zip {
             let path = self.resolve(reference, context)?;
             if let Some(size) = zip.entry_size(&path) {
@@ -273,7 +274,7 @@ fn validate_reference(reference: &str) -> Result<(), ImportError> {
     Ok(())
 }
 
-fn zip_bytes(zip: &ZipAssetIo, path: &AssetPath) -> Result<Arc<[u8]>, ImportError> {
+fn zip_bytes(zip: &ZipAssetIo, path: &AssetPath) -> Result<SharedBytes, ImportError> {
     match zip
         .open(path)
         .map_err(|error| ImportError::asset(path, error))?

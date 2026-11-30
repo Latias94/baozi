@@ -13,7 +13,6 @@ use baozi::{
     eval::EvalError,
     image_codec::DecodeImagesToRaw,
     postprocess::{PassContext, PostProcessErrorKind},
-    scene::UvOrigin,
 };
 use bevy::{
     animation::{AnimatedBy, AnimationTargetId, graph::AnimationGraphHandle},
@@ -25,23 +24,21 @@ use bevy::{
     },
     prelude::*,
     reflect::TypePath,
-    scene::ScenePlugin,
     transform::components::TransformTreeChanged,
+    world_serialization::WorldSerializationPlugin,
 };
 
 /// Installs [`BaoziAssetLoader`] after Bevy's `AssetPlugin`.
 ///
 /// Use `DefaultPlugins` for rendering. Headless apps can use `MinimalPlugins`,
-/// `AssetPlugin`, and `TransformPlugin`. Add Bevy's
-/// [`MorphPlugin`](bevy::render::mesh::MorphPlugin) to synchronize animated
-/// morph weights with the projected meshes when running without `RenderPlugin`.
+/// `AssetPlugin`, and `TransformPlugin`.
 #[derive(Default)]
 pub struct BaoziPlugin;
 
 impl Plugin for BaoziPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<ScenePlugin>() {
-            app.add_plugins(ScenePlugin);
+        if !app.is_plugin_added::<WorldSerializationPlugin>() {
+            app.add_plugins(WorldSerializationPlugin);
         }
         if !app.is_plugin_added::<AnimationPlugin>() {
             app.add_plugins(AnimationPlugin);
@@ -81,7 +78,7 @@ fn init_asset<A: Asset>(app: &mut App) {
 
 /// Imports a model and its relative sidecars from a Bevy asset source.
 ///
-/// The primary asset is a Bevy [`Scene`]. The loader also produces labeled meshes,
+/// The primary asset is a Bevy [`WorldAsset`]. The loader also produces labeled meshes,
 /// materials, images, inverse bind poses, and animation clips. The GPU pipeline
 /// includes [`baozi::postprocess::ConvertMaterialsToMetallicRoughness`] before the
 /// raw image pass.
@@ -133,7 +130,7 @@ pub enum BaoziLoadError {
 }
 
 impl AssetLoader for BaoziAssetLoader {
-    type Asset = Scene;
+    type Asset = WorldAsset;
     type Settings = ();
     type Error = BaoziLoadError;
 
@@ -142,7 +139,7 @@ impl AssetLoader for BaoziAssetLoader {
         reader: &mut dyn Reader,
         _settings: &(),
         context: &mut LoadContext<'_>,
-    ) -> Result<Scene, Self::Error> {
+    ) -> Result<WorldAsset, Self::Error> {
         let limits = self.importer.limits();
         let maximum = limits.max_file_bytes.min(limits.max_total_bytes);
         let mut bytes = Vec::new();
@@ -154,7 +151,6 @@ impl AssetLoader for BaoziAssetLoader {
         let path = source::primary_path(context)?;
         let io = source::preload(&self.importer, &path, bytes, context).await?;
         let mut report = self.importer.read_asset(&io, &path)?;
-        let restore_authored_uv_signs = report.scene.space.uv_origin == Some(UvOrigin::BottomLeft);
         let mut passes = PassContext::default()
             .with_cancellation(self.importer.options().cancellation().clone())
             .with_max_diagnostics(
@@ -196,7 +192,7 @@ impl AssetLoader for BaoziAssetLoader {
                 diagnostic.message
             );
         }
-        projection::scene(report.scene, context, limits, restore_authored_uv_signs)
+        projection::scene(report.scene, context, limits)
     }
 
     fn extensions(&self) -> &[&str] {

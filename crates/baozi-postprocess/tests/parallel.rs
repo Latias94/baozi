@@ -95,10 +95,7 @@ fn parallel_conditioning_matches_serial_after_each_pass() {
     for mesh_count in [1, 3] {
         let mut expected = panel_scene(mesh_count);
         let mut actual = expected.clone();
-        let simplify = SimplifyMesh {
-            target_ratio: 0.8,
-            ..SimplifyMesh::default()
-        };
+        let simplify = SimplifyMesh::default().with_target_ratio(0.8);
         let convert = ConvertSpace::unity();
         let normals = GenerateNormals::default();
         let mut passes: Vec<&dyn PostProcessPass> =
@@ -141,7 +138,7 @@ fn parallel_conditioning_matches_serial_after_each_pass() {
         actual.validate().unwrap();
         let tangents = actual.meshes[0].primitives[1].tangents.as_ref().unwrap();
         let expected_uv = u32::from(mesh_count > 1);
-        assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(expected_uv));
+        assert_eq!(tangents.basis, TangentBasis::MikkTSpace(expected_uv));
     }
 }
 

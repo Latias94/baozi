@@ -352,10 +352,7 @@ fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrect
         ],
         true,
     );
-    let limits = ImportLimits {
-        max_image_bytes: image.len() as u64,
-        ..Default::default()
-    };
+    let limits = ImportLimits::default().with_max_image_bytes(image.len() as u64);
     let scene = importer(ImportMode::Strict)
         .with_limits(limits)
         .read_bytes("materials.3mf", &bytes)
@@ -397,10 +394,7 @@ fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrect
     assert_eq!(scene.samplers[1].address_u, TextureAddressMode::ClampToEdge);
     assert_eq!(scene.samplers[1].address_v, TextureAddressMode::ClampToEdge);
     let error = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_vertices: 3,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_vertices(3))
         .read_bytes("partitioned.3mf", &bytes)
         .unwrap_err();
     assert!(matches!(
@@ -412,10 +406,7 @@ fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrect
         }
     ));
     let error = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_image_bytes: image.len() as u64 - 1,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_image_bytes(image.len() as u64 - 1))
         .read_bytes("materials.3mf", &bytes)
         .unwrap_err();
     assert!(matches!(
@@ -574,10 +565,7 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
         + CONTENT_TYPES_RETAINED_BYTES) as u64;
     let exact_total = parsed_parts_total + 4 * name.len() as u64;
     let scene = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_total_bytes: exact_total,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_total_bytes(exact_total))
         .read_bytes("names.3mf", &bytes)
         .unwrap()
         .scene;
@@ -594,10 +582,7 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
         (exact_total, "total bytes"),
     ] {
         let error = importer(ImportMode::Strict)
-            .with_limits(ImportLimits {
-                max_total_bytes: total - 1,
-                ..Default::default()
-            })
+            .with_limits(ImportLimits::default().with_max_total_bytes(total - 1))
             .read_bytes("names.3mf", &bytes)
             .unwrap_err();
         assert_limit(&error, expected, total, total - 1);
@@ -633,19 +618,13 @@ fn charges_unreferenced_material_entries_and_resource_strings() {
         + 2 * size_of::<[f32; 4]>()
         + size_of::<[f32; 2]>()) as u64;
     let report = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_total_bytes: exact_total,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_total_bytes(exact_total))
         .read_bytes("unused.3mf", &bytes)
         .unwrap();
     assert_eq!(report.scene.nodes.len(), 1);
     assert!(report.scene.materials.is_empty());
     let error = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_total_bytes: exact_total - 1,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_total_bytes(exact_total - 1))
         .read_bytes("unused.3mf", &bytes)
         .unwrap_err();
     assert_limit(&error, "total bytes", exact_total, exact_total - 1);
@@ -676,10 +655,7 @@ fn material_property_entries_do_not_consume_the_geometry_index_limit() {
         false,
     );
     let report = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_indices: 3,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_indices(3))
         .read_bytes("properties.3mf", &bytes)
         .unwrap();
     assert_eq!(report.scene.meshes.len(), 1);
@@ -774,18 +750,12 @@ fn counts_unreferenced_component_placements_across_parsed_parts() {
         false,
     );
     let report = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_nodes: 5,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_nodes(5))
         .read_bytes("placements.3mf", &bytes)
         .unwrap();
     assert_eq!(report.scene.nodes.len(), 1);
     let error = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_nodes: 4,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_nodes(4))
         .read_bytes("placements.3mf", &bytes)
         .unwrap_err();
     assert!(matches!(
@@ -852,34 +822,10 @@ fn rejects_cycles_and_checks_expanded_nodes_and_depth_before_projection() {
     );
     let bytes = package(&xml, &[], false);
     for (limits, expected) in [
-        (
-            ImportLimits {
-                max_nodes: 5,
-                ..Default::default()
-            },
-            "nodes",
-        ),
-        (
-            ImportLimits {
-                max_depth: 1,
-                ..Default::default()
-            },
-            "node depth",
-        ),
-        (
-            ImportLimits {
-                max_vertices: 2,
-                ..Default::default()
-            },
-            "vertices",
-        ),
-        (
-            ImportLimits {
-                max_indices: 2,
-                ..Default::default()
-            },
-            "indices",
-        ),
+        (ImportLimits::default().with_max_nodes(5), "nodes"),
+        (ImportLimits::default().with_max_depth(1), "node depth"),
+        (ImportLimits::default().with_max_vertices(2), "vertices"),
+        (ImportLimits::default().with_max_indices(2), "indices"),
     ] {
         let error = importer(ImportMode::Strict)
             .with_limits(limits)
@@ -910,11 +856,11 @@ fn production_only_opens_models_reached_from_build_items() {
         true,
     );
     let report = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_vertices: 3,
-            max_meshes: 1,
-            ..Default::default()
-        })
+        .with_limits(
+            ImportLimits::default()
+                .with_max_vertices(3)
+                .with_max_meshes(1),
+        )
         .read_bytes("selected.3mf", &bytes)
         .unwrap();
     assert_eq!(report.scene.meshes.len(), 1);
@@ -1051,28 +997,20 @@ fn bounds_package_content_type_mappings_and_string_bytes() {
         + "image/png".len()
         + MODEL_PATH.len()
         + 2 * MODEL_TYPE.len()) as u64;
-    let limits = ImportLimits {
-        max_files: 3,
-        max_total_bytes: exact_total,
-        ..Default::default()
-    };
+    let limits = ImportLimits::default()
+        .with_max_files(3)
+        .with_max_total_bytes(exact_total);
     importer(ImportMode::Strict)
         .with_limits(limits)
         .read_bytes("content-types.3mf", &bytes)
         .unwrap();
     let error = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_total_bytes: exact_total - 1,
-            ..limits
-        })
+        .with_limits(limits.with_max_total_bytes(exact_total - 1))
         .read_bytes("content-types.3mf", &bytes)
         .unwrap_err();
     assert_limit(&error, "ZIP total bytes", exact_total, exact_total - 1);
     let error = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_files: limits.max_files,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_files(limits.max_files))
         .read_bytes("content-types.3mf", &archive(&extra))
         .unwrap_err();
     assert_limit(&error, "OPC default content types", 4, 3);
@@ -1156,10 +1094,7 @@ fn rejects_invalid_xml_and_bounds_decompression_before_parsing() {
     let bytes = package(&xml, &[], true);
     assert!(bytes.len() < 2_048);
     let error = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_file_bytes: 2_048,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_file_bytes(2_048))
         .read_bytes("oversize.3mf", &bytes)
         .unwrap_err();
     assert!(matches!(

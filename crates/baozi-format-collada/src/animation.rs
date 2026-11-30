@@ -4,7 +4,8 @@ use std::{
 };
 
 use baozi_core::{AnimationClip, Scene};
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportErrorKind, try_reserve_set};
+use baozi_import::util::alloc::try_reserve_set;
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportErrorKind};
 
 use crate::{
     copy_text, invalid, push, reserve_map,

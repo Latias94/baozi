@@ -3,7 +3,8 @@ use baozi_core::{
     MeshInstanceId, Node, NodeId, Positions, Primitive, Scene, TexcoordValues, TopologyKind,
     TypedAttribute,
 };
-use baozi_import::{ImportContext, ImportError, ImportLimits, try_reserve};
+use baozi_import::util::alloc::try_reserve;
+use baozi_import::{ImportContext, ImportError, ImportLimits};
 
 use super::body::{Body, Indices, Kind};
 use super::header::Header;
@@ -36,7 +37,7 @@ impl<'a> Header<'a> {
             .iter()
             .all(Option::is_some);
         let mut body = Body::new(ctx, &self, text)?;
-        ctx.report_progress(None, "ply-body")?;
+        ctx.report_progress("ply-body", None)?;
         let mut vertex = Primitive::default();
         let mut surfaces = Vec::new();
         let mut indices = Indices::new(vertices, limits.max_indices);

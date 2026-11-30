@@ -1,5 +1,4 @@
-use std::sync::Arc;
-
+use baozi::SharedBytes;
 use baozi::scene::{
     AlphaMode, AttributeDomain, AuthoredTransform, Axis, ColorChannel, ColorInterpretation, Image,
     ImageData, ImageId, InfluenceRows, LocalAxes, Material, MipmapFilter, MorphDelta, MorphMode,
@@ -103,7 +102,7 @@ fn openusd_textured_surfaces_match_gpu_readback_in_every_encoding() {
         width: 2,
         height: 2,
         format: PixelFormat::Rgba8,
-        bytes: Arc::from([0, 160, 32, 255, 0, 255, 240, 255].repeat(2)),
+        bytes: SharedBytes::from([0, 160, 32, 255, 0, 255, 240, 255].repeat(2)),
     }));
     let packed_texture = source.add_texture(Texture::new(packed_image));
     let mut packed = TextureBinding::new(TextureRole::MetallicRoughness, packed_texture);
@@ -298,7 +297,7 @@ fn uv_transforms_change_normal_map_lighting_without_changing_coverage() {
     scene.meshes[0].primitives[0].tangents = Some(TangentAttribute {
         domain: AttributeDomain::Vertex,
         basis: TangentBasis::SignInW,
-        values: vec![[1.0, 0.0, 0.0, -1.0]; 4],
+        values: vec![[1.0, 0.0, 0.0, 1.0]; 4],
     });
     let rotated_authored = renderer.render(&scene, None, 0.0, settings).unwrap();
     assert_eq!(rotated_authored.draw_ids, lit.draw_ids);
@@ -316,14 +315,14 @@ fn normal_mapping_uses_mikk_tangents_for_the_selected_uv_set() {
         .tangents
         .as_mut()
         .unwrap()
-        .basis = TangentBasis::MikkTSpaceUv(1);
+        .basis = TangentBasis::MikkTSpace(1);
     let renderer = common::renderer();
     let matching = renderer.render(&scene, None, 0.0, settings).unwrap();
     scene.meshes[0].primitives[0]
         .tangents
         .as_mut()
         .unwrap()
-        .basis = TangentBasis::MikkTSpace;
+        .basis = TangentBasis::MikkTSpace(0);
     let mismatched = renderer.render(&scene, None, 0.0, settings).unwrap();
     assert_eq!(matching.draw_ids, mismatched.draw_ids);
     assert!(matching.pixel(16, 16).unwrap()[0] - mismatched.pixel(16, 16).unwrap()[0] > 0.10);
@@ -339,7 +338,7 @@ fn baking_uvs_preserves_existing_and_singular_normal_map_frames() {
         .tangents
         .as_mut()
         .unwrap()
-        .basis = TangentBasis::MikkTSpaceUv(1);
+        .basis = TangentBasis::MikkTSpace(1);
     scene.materials[0].bindings[0].transform.offset = [0.25, 0.0].into();
     let mut color = binding(
         TextureRole::BaseColor,
@@ -377,9 +376,12 @@ fn baking_uvs_preserves_existing_and_singular_normal_map_frames() {
 
 #[test]
 fn tangent_sign_changes_normal_map_lighting_in_gpu_readback() {
+    use baozi::postprocess::{GenerateTangents, Pipeline, UnifyAndJoinVertices};
+
     let (mut scene, settings) = bitangent_probe();
     let renderer = common::renderer();
     let positive = renderer.render(&scene, None, 0.0, settings).unwrap();
+    let authored = scene.meshes[0].primitives[0].tangents.clone();
     scene.nodes[0].transform = AuthoredTransform::Trs {
         translation: Vec3::ZERO,
         rotation: Quat::IDENTITY,
@@ -396,7 +398,7 @@ fn tangent_sign_changes_normal_map_lighting_in_gpu_readback() {
         .values
         .fill([1.0, 0.0, 0.0, -1.0]);
     let negative = renderer.render(&scene, None, 0.0, settings).unwrap();
-    let tangents = scene.meshes[0].primitives[0].tangents.take();
+    scene.meshes[0].primitives[0].tangents = None;
     let fallback = renderer.render(&scene, None, 0.0, settings).unwrap();
     assert_eq!(positive.draw_ids, negative.draw_ids);
     assert_eq!(negative.draw_ids, fallback.draw_ids);
@@ -406,16 +408,24 @@ fn tangent_sign_changes_normal_map_lighting_in_gpu_readback() {
         bright - dark > 0.10,
         "positive w: {bright}, negative w: {dark}"
     );
-    center(&negative, fallback.pixel(16, 16).unwrap(), 0.001);
+    center(&positive, fallback.pixel(16, 16).unwrap(), 0.001);
+    let mut generated = scene.clone();
+    Pipeline::new()
+        .with(GenerateTangents::default().with_uv_set(1))
+        .with(UnifyAndJoinVertices)
+        .run(&mut generated)
+        .unwrap();
+    let generated = renderer.render(&generated, None, 0.0, settings).unwrap();
+    center(&generated, positive.pixel(16, 16).unwrap(), 0.001);
 
-    scene.meshes[0].primitives[0].tangents = tangents;
+    scene.meshes[0].primitives[0].tangents = authored;
     scene.materials[0].bindings[0].transform = TextureTransform {
         scale: [1.0, -1.0].into(),
         offset: [0.0, 1.0].into(),
         ..TextureTransform::IDENTITY
     };
     let mirrored_uv = renderer.render(&scene, None, 0.0, settings).unwrap();
-    center(&mirrored_uv, positive.pixel(16, 16).unwrap(), 0.001);
+    center(&mirrored_uv, negative.pixel(16, 16).unwrap(), 0.001);
     scene.meshes[0].primitives[0]
         .tangents
         .as_mut()
@@ -424,6 +434,77 @@ fn tangent_sign_changes_normal_map_lighting_in_gpu_readback() {
         .fill([0.0, 0.0, 1.0, -1.0]);
     let invalid = renderer.render(&scene, None, 0.0, settings).unwrap();
     center(&invalid, mirrored_uv.pixel(16, 16).unwrap(), 0.001);
+}
+
+#[test]
+fn authored_generated_and_fbx_tangents_render_identically_after_glb_roundtrip() {
+    use baozi::image_codec::TextureTranscoder;
+    use baozi::postprocess::{
+        ConvertSpace, GenerateTangents, Pipeline, Triangulate, UnifyAndJoinVertices,
+    };
+    use baozi::{ExportMode, Exporter, ImportMode, Importer};
+
+    let (mut authored, settings) = bitangent_probe();
+    authored.materials[0].bindings[0].uv_set = 0;
+    let uv = &mut authored.meshes[0].primitives[0].texcoords;
+    uv.remove(0);
+    uv[0].name = Some("TEXCOORD_0".into());
+    authored.lights[0].local_axes.right = Axis::NegX;
+    Pipeline::new()
+        .with(TextureTranscoder::png().into_pass())
+        .run(&mut authored)
+        .unwrap();
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let mut fbx = importer
+        .read_bytes("tangent-frame.fbx", include_bytes!("tangent-frame.fbx"))
+        .unwrap()
+        .into_scene();
+    let imported = &fbx.meshes[0].primitives[0];
+    assert!(imported.bitangents.is_some());
+    assert_eq!(
+        imported.tangents.as_ref().unwrap().basis,
+        TangentBasis::SignInW
+    );
+    Pipeline::new()
+        .with(ConvertSpace::gltf())
+        .with(Triangulate)
+        .run(&mut fbx)
+        .unwrap();
+
+    let mut from_fbx = authored.clone();
+    let mut primitive = fbx.meshes.swap_remove(0).primitives.swap_remove(0);
+    primitive.material = authored.meshes[0].primitives[0].material;
+    from_fbx.meshes[0].primitives[0] = primitive;
+    let mut generated = authored.clone();
+    generated.meshes[0].primitives[0].tangents = None;
+    Pipeline::new()
+        .with(GenerateTangents::default())
+        .with(UnifyAndJoinVertices)
+        .run(&mut generated)
+        .unwrap();
+
+    let renderer = common::renderer();
+    let expected = renderer.render(&authored, None, 0.0, settings).unwrap();
+    for (source, policy) in [
+        (authored, ExportMode::Strict),
+        (generated, ExportMode::Strict),
+        (from_fbx, ExportMode::Lenient),
+    ] {
+        let (bytes, _) = Exporter::default()
+            .with_mode(policy)
+            .export_to_bytes("tangents.glb", &source)
+            .unwrap();
+        let roundtrip = importer
+            .read_bytes("tangents.glb", &bytes)
+            .unwrap()
+            .into_scene();
+        let tangents = roundtrip.meshes[0].primitives[0].tangents.as_ref().unwrap();
+        assert_eq!(tangents.basis, TangentBasis::SignInW);
+        assert!(tangents.values.iter().all(|tangent| tangent[3] == 1.0));
+        let actual = renderer.render(&roundtrip, None, 0.0, settings).unwrap();
+        assert_eq!(actual.draw_ids, expected.draw_ids);
+        assert_eq!(actual.linear_rgba, expected.linear_rgba);
+    }
 }
 
 #[test]
@@ -448,19 +529,17 @@ fn morphed_tangent_shades_in_the_blended_skin_frame() {
     scene.skins.push(Skin::new(joints, vec![Mat4::IDENTITY; 2]));
     scene.mesh_instances[0].skin = Some(SkinId(0));
     let mesh = &mut scene.meshes[0];
-    mesh.morph_targets.push(MorphTargetInfo {
-        mode: MorphMode::Absolute,
-        ..Default::default()
-    });
+    mesh.morph_targets
+        .push(MorphTargetInfo::default().with_mode(MorphMode::Absolute));
     mesh.default_morph_weights = vec![1.0];
-    mesh.primitives[0].morph_deltas.push(MorphTargetDeltas {
-        normals: Some(MorphDelta::Dense(vec![[1.0, 0.0, 1.0]; 4])),
-        tangents: Some(MorphDelta::Sparse {
-            indices: vec![0, 1, 2, 3],
-            values: vec![[0.0, 1.0, 0.0]; 4],
-        }),
-        ..Default::default()
-    });
+    mesh.primitives[0].morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_normals(Some(MorphDelta::Dense(vec![[1.0, 0.0, 1.0]; 4])))
+            .with_tangents(Some(MorphDelta::Sparse {
+                indices: vec![0, 1, 2, 3],
+                values: vec![[0.0, 1.0, 0.0]; 4],
+            })),
+    );
     mesh.primitives[0].influences = Some(InfluenceRows {
         offsets: vec![0, 2, 4, 6, 8],
         joints: [0, 1].repeat(4),
@@ -556,7 +635,7 @@ fn sampler_magnification_changes_subtexel_interpolation() {
             width: 2,
             height: 1,
             format,
-            bytes: Arc::from(raw),
+            bytes: SharedBytes::from(raw),
         };
         let frame = renderer.render(&scene, None, 0.0, settings).unwrap();
         center(&frame, expected, INTERPOLATED_UNORM8_TOLERANCE);
@@ -584,7 +663,7 @@ fn texture(scene: &mut Scene, width: u32, height: u32, rgba: &[u8]) {
             width,
             height,
             format: PixelFormat::Rgba8,
-            bytes: Arc::from(rgba),
+            bytes: SharedBytes::from(rgba),
         });
         image.name = None;
         image.metadata = Default::default();

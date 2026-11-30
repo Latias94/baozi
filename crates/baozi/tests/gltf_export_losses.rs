@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 fn importer(mode: ImportMode) -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats).with_mode(mode)
 }
 
@@ -125,10 +125,7 @@ fn gltf_reports_entity_extensions_and_preserves_same_named_extras() {
             primitive.metadata = metadata.clone();
             primitive
         }]);
-        mesh.morph_targets = vec![MorphTargetInfo {
-            metadata: metadata.clone(),
-            ..Default::default()
-        }];
+        mesh.morph_targets = vec![MorphTargetInfo::default().with_metadata(metadata.clone())];
         mesh.default_morph_weights = vec![0.0];
         mesh.metadata = metadata.clone();
         mesh

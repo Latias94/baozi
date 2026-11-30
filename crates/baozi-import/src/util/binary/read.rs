@@ -90,10 +90,7 @@ impl BinaryReader<'_> {
         let end = self.position();
         ImportError::invalid_at(
             message,
-            SourceLocation {
-                byte_span: Some(start.min(end)..end),
-                ..SourceLocation::default()
-            },
+            SourceLocation::default().with_byte_span(Some(start.min(end)..end)),
         )
     }
 

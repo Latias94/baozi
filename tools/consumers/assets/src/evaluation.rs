@@ -51,9 +51,9 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
                     instance: id,
                     primitive,
                     reflected_placement: out.reflected_placement,
+                    normals: out.take_normals(),
+                    tangents: out.take_tangents(),
                     positions: out.positions,
-                    normals: out.normals,
-                    tangents: out.tangents,
                 });
             }
         }

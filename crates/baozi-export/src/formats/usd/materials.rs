@@ -1,5 +1,4 @@
-use std::sync::Arc;
-
+use baozi_core::SharedBytes;
 use baozi_core::{LogicalMesh, Scene, UvOrigin};
 
 use crate::{ExportContext, ExportError};
@@ -23,7 +22,7 @@ use texture::{Sources, Textures};
 
 pub(super) struct Materials {
     pub(super) material_paths: Vec<String>,
-    pub(super) images: Vec<(String, Arc<[u8]>)>,
+    pub(super) images: Vec<(String, SharedBytes)>,
 }
 
 pub(super) fn write<'scene>(

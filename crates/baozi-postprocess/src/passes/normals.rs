@@ -11,8 +11,12 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 pub(super) const FALLBACK_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];
 
+#[path = "normals_api.rs"]
+mod api;
+
 /// How generated normals are shared across triangle faces.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum NormalMode {
     /// Generate one normal per face.
     Flat,
@@ -24,7 +28,8 @@ pub enum NormalMode {
 }
 
 /// Generates normals for triangle primitives using the chosen smoothing mode.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct GenerateNormals {
     /// Method for generating normals.
     pub mode: NormalMode,
@@ -33,14 +38,6 @@ pub struct GenerateNormals {
 }
 
 impl GenerateNormals {
-    /// Creates a pass that fills in missing normals using `mode`.
-    pub const fn new(mode: NormalMode) -> Self {
-        Self {
-            mode,
-            overwrite: false,
-        }
-    }
-
     fn can_generate(&self, primitive: &Primitive) -> bool {
         primitive.topology == TopologyKind::Triangles
             && (self.overwrite || primitive.normals.is_none())
@@ -337,26 +334,12 @@ impl PostProcessPass for GenerateNormals {
     }
 
     fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
-        if let NormalMode::Smooth { max_angle_radians } = self.mode
-            && !(0.0..=std::f32::consts::PI).contains(&max_angle_radians)
-        {
-            return Err(PostProcessError::invalid(
-                "normal smoothing angle must be in [0, pi]",
-            ));
-        }
-        Ok(())
+        self.min_dot().map(|_| ())
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        self.validate(scene)?;
-        let min_dot = match self.mode {
-            NormalMode::Flat => None,
-            NormalMode::Smooth { max_angle_radians } => {
-                let angle = f64::from(max_angle_radians).min(std::f64::consts::PI);
-                Some(angle.cos() - 4.0 * f64::EPSILON)
-            }
-        };
+        let min_dot = self.min_dot()?;
         let invert_cross = invert_cross_sign(scene.space);
         let workers = ordered::mesh_workers(ctx, &scene.meshes, |primitive| self.cost(primitive));
         if workers > 1 {

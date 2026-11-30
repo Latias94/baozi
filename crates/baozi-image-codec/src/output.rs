@@ -1,6 +1,6 @@
+use baozi_core::SharedBytes;
 use std::borrow::Cow;
 use std::io::{self, Write};
-use std::sync::Arc;
 
 use baozi_postprocess::{ImageTranscodeRequest, PostProcessError, TranscodedImage};
 use image_webp::{ColorType, WebPEncoder};
@@ -15,7 +15,10 @@ pub(crate) fn png(
     let result = stream_png(request, &mut output, rgba);
     request.check_cancelled()?;
     result?;
-    Ok(TranscodedImage::new(Arc::from(output.bytes), "image/png"))
+    Ok(TranscodedImage::new(
+        SharedBytes::from(output.bytes),
+        "image/png",
+    ))
 }
 
 pub(crate) fn webp(
@@ -58,7 +61,10 @@ pub(crate) fn webp(
     drop(pixels);
     request.check_cancelled()?;
     result.map_err(|error| PostProcessError::invalid(format!("cannot encode WebP: {error}")))?;
-    Ok(TranscodedImage::new(Arc::from(output.bytes), "image/webp"))
+    Ok(TranscodedImage::new(
+        SharedBytes::from(output.bytes),
+        "image/webp",
+    ))
 }
 
 fn opaque_rgb(

@@ -4,6 +4,7 @@ Pure Rust Draco 2.2 mesh decoding for the Baozi glTF importer. Supported streams
 sequential triangle connectivity and standard and valence Edgebreaker, with integer, quantized,
 and octahedral attributes. The crate targets Rust 1.88 and WebAssembly and does not require a
 native codec. Earlier versions and Draco point clouds are outside this profile.
+The Draco prediction transform `PREDICTION_TRANSFORM_DELTA` (0) is outside the supported profile.
 Triangle strips support three-face edges for identity `POSITION` mappings when folded edges
 do not share a vertex fan. Higher edge incidence and interacting folds are rejected.
 

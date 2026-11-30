@@ -1,5 +1,5 @@
+use baozi_core::SharedBytes;
 use std::mem::size_of;
-use std::sync::Arc;
 
 use baozi_core::{
     ColorChannel, CustomAttribute, MaterialId, MaterialVariantId, MorphTargetDeltas, Primitive,
@@ -128,7 +128,7 @@ impl DecodeContext for Worker<'_> {
         self.bytes.reserve(DECODED_BYTES, length)
     }
 
-    fn load_buffer(&mut self, _: &str, _: usize) -> Result<Arc<[u8]>, ImportError> {
+    fn load_buffer(&mut self, _: &str, _: usize) -> Result<SharedBytes, ImportError> {
         Err(ImportError::invalid_data(
             "parallel glTF decoding requires a resident buffer",
         ))
@@ -265,6 +265,7 @@ impl Bound<'_> {
 mod tests {
     use baozi_import::{FormatRegistry, ImportLimits, ImportOptions, Importer};
     use rayon::ThreadPoolBuilder;
+    use std::sync::Arc;
 
     use super::*;
     use crate::{
@@ -334,7 +335,7 @@ mod tests {
         let pool = Arc::new(ThreadPoolBuilder::new().num_threads(2).build().unwrap());
         let bytes = resident_pair();
         let mut registry = FormatRegistry::new();
-        registry.register(GltfImporter).unwrap();
+        registry.register(GltfImporter::default()).unwrap();
         let importer = Importer::new(registry);
         for (working_bytes, work_slots) in [(0, 1), (4096, usize::MAX)] {
             let decoder = Arc::new(Decoder {
@@ -343,10 +344,7 @@ mod tests {
                 pool: pool.clone(),
             });
             let options = ImportOptions::new()
-                .with_limits(ImportLimits {
-                    max_total_bytes: 7168,
-                    ..Default::default()
-                })
+                .with_limits(ImportLimits::default().with_max_total_bytes(7168))
                 .with_option(GltfOptions::default().with_draco_decoder(decoder));
             let serial = importer
                 .read_bytes_with("test.glb", &bytes, &options)

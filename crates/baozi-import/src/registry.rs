@@ -1,5 +1,5 @@
+use baozi_core::SharedBytes;
 use std::fmt;
-use std::sync::Arc;
 
 use baozi_core::Scene;
 
@@ -128,6 +128,11 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
+    /// Moves the imported scene out of the report.
+    pub fn into_scene(self) -> Scene {
+        self.scene
+    }
+
     /// Iterates over successfully loaded assets in first-seen order.
     pub fn loaded_assets(&self) -> impl Iterator<Item = &AssetPath> {
         self.observed_assets.iter().filter_map(|asset| {
@@ -204,6 +209,17 @@ impl Importer {
         self.options.mode()
     }
 
+    /// Returns the default policy for loading authored images.
+    pub fn image_load_policy(&self) -> ImageLoadPolicy {
+        self.options.image_load_policy()
+    }
+
+    /// Borrows the native pool used for concurrent imports, if configured.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn thread_pool(&self) -> Option<&crate::ThreadPool> {
+        self.options.thread_pool()
+    }
+
     /// Retrieves the configured option of type `T`, if present.
     pub fn option<T: ImportOption>(&self) -> Option<&T> {
         self.options.option()
@@ -256,6 +272,13 @@ impl Importer {
         self
     }
 
+    /// Installs the default native pool for parallel decoding.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn with_thread_pool(mut self, pool: std::sync::Arc<crate::ThreadPool>) -> Self {
+        self.options = self.options.with_thread_pool(pool);
+        self
+    }
+
     /// Stores a default format setting, replacing an existing value of the same type.
     pub fn with_option<T: ImportOption>(mut self, option: T) -> Self {
         self.options = self.options.with_option(option);
@@ -299,7 +322,7 @@ impl Importer {
     pub fn read_shared_bytes(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
     ) -> Result<ImportReport, ImportError> {
         self.read_shared_bytes_with(name, bytes, &self.options)
     }
@@ -308,7 +331,7 @@ impl Importer {
     pub fn read_shared_bytes_with(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
         let (path, handle) = memory_asset(options, name, bytes)?;
@@ -379,7 +402,7 @@ impl Importer {
     pub fn list_scenes_shared_bytes(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
     ) -> Result<Vec<SceneSummary>, ImportError> {
         self.list_scenes_shared_bytes_with(name, bytes, &self.options)
     }
@@ -388,7 +411,7 @@ impl Importer {
     pub fn list_scenes_shared_bytes_with(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         options: &ImportOptions,
     ) -> Result<Vec<SceneSummary>, ImportError> {
         let (path, handle) = memory_asset(options, name, bytes)?;
@@ -466,7 +489,7 @@ impl Importer {
     pub fn list_dependencies_shared_bytes(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         self.list_dependencies_shared_bytes_with(name, bytes, &self.options)
     }
@@ -475,7 +498,7 @@ impl Importer {
     pub fn list_dependencies_shared_bytes_with(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         options: &ImportOptions,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         let (path, handle) = memory_asset(options, name, bytes)?;
@@ -545,7 +568,7 @@ impl Importer {
     ) -> Result<(&'a dyn FormatImporter, ImportContext<'a>), ImportError> {
         let mut context = ImportContext::new(options, io, path, handle)?;
         let selection = (|| {
-            context.report_progress(Some(0.0), "probe")?;
+            context.report_progress("probe", Some(0.0))?;
             if let Some(id) = options.format_id() {
                 self.registry
                     .get(id)
@@ -612,11 +635,11 @@ impl Importer {
         #[cfg(feature = "tracing")]
         let _span = tracing::debug_span!("import asset", format = format.id).entered();
         let result = (|| {
-            context.report_progress(None, "parse")?;
+            context.report_progress("parse", None)?;
             let attempted = operation(importer, &mut context);
             context.check_cancelled()?;
             let output = attempted?;
-            context.report_progress(Some(1.0), "complete")?;
+            context.report_progress("complete", Some(1.0))?;
             Ok(output)
         })();
         match result {
@@ -629,7 +652,7 @@ impl Importer {
 fn memory_asset(
     options: &ImportOptions,
     name: &str,
-    bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>,
+    bytes: impl AsRef<[u8]> + Into<SharedBytes>,
 ) -> Result<(AssetPath, AssetHandle), ImportError> {
     check_start(options)?;
     let path = AssetPath::new(name)?;
@@ -698,7 +721,7 @@ mod tests {
 
     impl ImportOption for TestOption {}
 
-    struct SharedBytesFormat(Arc<[u8]>);
+    struct SharedBytesFormat(SharedBytes);
 
     impl FormatImporter for SharedBytesFormat {
         fn info(&self) -> FormatInfo {
@@ -706,7 +729,7 @@ mod tests {
         }
 
         fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
-            assert!(Arc::ptr_eq(&context.read_primary()?, &self.0));
+            assert!(SharedBytes::ptr_eq(&context.read_primary()?, &self.0));
             Ok(Scene::default())
         }
 
@@ -714,7 +737,7 @@ mod tests {
             &self,
             context: &mut ImportContext<'_>,
         ) -> Result<Vec<SceneSummary>, ImportError> {
-            assert!(Arc::ptr_eq(&context.read_primary()?, &self.0));
+            assert!(SharedBytes::ptr_eq(&context.read_primary()?, &self.0));
             Ok(vec![SceneSummary::new(0, None, true)])
         }
 
@@ -722,18 +745,16 @@ mod tests {
             &self,
             context: &mut ImportContext<'_>,
         ) -> Result<Vec<AssetDependency>, ImportError> {
-            assert!(Arc::ptr_eq(&context.read_primary()?, &self.0));
+            assert!(SharedBytes::ptr_eq(&context.read_primary()?, &self.0));
             Ok(Vec::new())
         }
     }
 
     #[test]
     fn shared_byte_operations_preserve_the_primary_allocation() {
-        let bytes: Arc<[u8]> = Arc::from(&b"asset"[..]);
+        let bytes: SharedBytes = SharedBytes::from(&b"asset"[..]);
         let mut registry = FormatRegistry::new();
-        registry
-            .register(SharedBytesFormat(Arc::clone(&bytes)))
-            .unwrap();
+        registry.register(SharedBytesFormat(bytes.clone())).unwrap();
         let importer = Importer::new(registry)
             .with_mode(ImportMode::Strict)
             .with_option(TestOption(42));
@@ -765,13 +786,11 @@ mod tests {
 
     #[test]
     fn shared_byte_import_checks_limits_and_cancellation_before_probing() {
-        let bytes: Arc<[u8]> = Arc::from(&b"asset"[..]);
-        let importer = Importer::default().with_limits(ImportLimits {
-            max_file_bytes: 4,
-            ..Default::default()
-        });
+        let bytes: SharedBytes = SharedBytes::from(&b"asset"[..]);
+        let importer =
+            Importer::default().with_limits(ImportLimits::default().with_max_file_bytes(4));
         let error = importer
-            .read_shared_bytes("model.toy", Arc::clone(&bytes))
+            .read_shared_bytes("model.toy", bytes.clone())
             .unwrap_err();
         assert!(matches!(
             error.kind(),

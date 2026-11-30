@@ -432,7 +432,7 @@ fn node_attrs<'a>(
         "3mf.names",
         format_args!("node {id} name"),
     )?;
-    for (key, value) in baozi_core::authored_metadata(&node.metadata) {
+    for (key, value) in &node.metadata {
         ctx.check_cancelled()?;
         match (key.as_str(), value) {
             ("3mf:type", MetadataValue::String(value)) => {

@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 
-use baozi_import::{
-    AssetDependency, DependencyKind, ImportContext, ImportError, try_reserve, try_reserve_set,
-};
+use baozi_import::util::alloc::{try_reserve, try_reserve_set};
+use baozi_import::{AssetDependency, DependencyKind, ImportContext, ImportError};
 
 use super::{mtl, read_source, scan};
 

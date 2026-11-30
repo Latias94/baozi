@@ -120,10 +120,7 @@ fn obj_preserves_group_ranges_and_repeated_object_names() {
     let input = format!(
         "{POSITIONS}o repeated\ng front shared\nf 1 2 3\ng back shared\nf 3 2 1\ng\nf 2 1 3\no empty\no repeated\nf 3 1 2\n"
     );
-    let limits = ImportLimits {
-        max_vertices: 6,
-        ..Default::default()
-    };
+    let limits = ImportLimits::default().with_max_vertices(6);
     let importer = Importer::default().with_limits(limits);
     let report = importer.read_bytes("groups.obj", input.as_bytes()).unwrap();
     let scene = report.scene;
@@ -155,10 +152,7 @@ fn obj_preserves_group_ranges_and_repeated_object_names() {
         MetadataValue::Uint(2)
     );
     let error = importer
-        .with_limits(ImportLimits {
-            max_vertices: 5,
-            ..limits
-        })
+        .with_limits(limits.with_max_vertices(5))
         .read_bytes("groups.obj", input.as_bytes())
         .unwrap_err();
     assert!(matches!(
@@ -174,10 +168,7 @@ fn obj_preserves_group_ranges_and_repeated_object_names() {
 #[test]
 fn obj_group_names_spend_the_input_byte_budget() {
     let input = format!("{POSITIONS}g front\nf 1 2 3\n");
-    let limits = ImportLimits {
-        max_total_bytes: input.len() as u64 + 4,
-        ..ImportLimits::default()
-    };
+    let limits = ImportLimits::default().with_max_total_bytes(input.len() as u64 + 4);
     let error = Importer::default()
         .with_limits(limits)
         .read_bytes("group.obj", input.as_bytes())
@@ -245,10 +236,7 @@ fn obj_rejects_malformed_references_and_checks_expanded_lines() {
     }
     let source = format!("{POSITIONS}l 1 2 3\n");
     let error = Importer::default()
-        .with_limits(ImportLimits {
-            max_indices: 3,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_indices(3))
         .read_bytes("line.obj", source.as_bytes())
         .unwrap_err();
     assert!(matches!(
@@ -335,10 +323,7 @@ fn obj_tokenized_libraries_open_each_kit_directly() {
     let red = AssetPath::new("models/KitA/red.mtl").unwrap();
     let importer = Importer::default()
         .with_mode(ImportMode::Strict)
-        .with_option(ObjMaterialOptions {
-            tokenize_mtllib: true,
-            ..Default::default()
-        });
+        .with_option(ObjMaterialOptions::default().with_tokenize_mtllib(true));
     for (args, blue_reference, blue_first) in [
         ("KitA/red.mtl KitB/blue.mtl", "KitB/blue.mtl", false),
         (
@@ -395,10 +380,7 @@ fn obj_tokenized_libraries_open_each_kit_directly() {
 fn obj_tokenized_libraries_require_complete_quoted_operands() {
     let importer = Importer::default()
         .with_mode(ImportMode::Strict)
-        .with_option(ObjMaterialOptions {
-            tokenize_mtllib: true,
-            ..Default::default()
-        });
+        .with_option(ObjMaterialOptions::default().with_tokenize_mtllib(true));
     for args in ["\"\"", "\"unclosed.mtl", "\"a.mtl\"b.mtl", "a\"b.mtl"] {
         let input = format!("mtllib {args}\n{POSITIONS}f 1 2 3\n");
         let error = importer
@@ -488,10 +470,7 @@ fn obj_material_library_falls_back_only_on_unquoted_not_found() {
     io.insert(red.clone(), &b"newmtl red\nKd 1 0 0\n"[..]);
     io.insert(blue.clone(), &b"newmtl blue\nKd 0 0 1\n"[..]);
 
-    let limits = ImportLimits {
-        max_files: 3,
-        ..Default::default()
-    };
+    let limits = ImportLimits::default().with_max_files(3);
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
         let report = Importer::default()
             .with_mode(mode)
@@ -509,10 +488,7 @@ fn obj_material_library_falls_back_only_on_unquoted_not_found() {
         );
     }
     let error = Importer::default()
-        .with_limits(ImportLimits {
-            max_files: 2,
-            ..limits
-        })
+        .with_limits(limits.with_max_files(2))
         .read_asset(&io, &source)
         .unwrap_err();
     assert!(matches!(
@@ -643,9 +619,7 @@ fn obj_point_probe_and_source_space_override() {
         ..SceneSpace::UNKNOWN
     };
     let report = Importer::default()
-        .with_option(ObjOptions {
-            source_space: space,
-        })
+        .with_option(ObjOptions::default().with_source_space(space))
         .read_bytes("point.data", b"v 1 2 3\np 1\n")
         .unwrap();
     assert_eq!(report.scene.space, space);

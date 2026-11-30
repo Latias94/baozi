@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use baozi_core::MetadataValue;
 
-use crate::limits::try_reserve_exact;
+use crate::util::alloc::try_reserve_exact;
 use crate::{ImportError, ImportLimits, IoError};
 
 /// A thread-safe total byte limit shared by resource readers and decoders.

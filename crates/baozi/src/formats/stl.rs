@@ -9,12 +9,13 @@ use baozi_core::{
     Material, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, PbrMetallicRoughness, Positions,
     Primitive, Scene, TopologyKind, TypedAttribute,
 };
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::util::binary::BinaryReader;
 use baozi_import::util::number::parse_f32;
 use baozi_import::util::text::{TextLine, TextScanner, UTF8_BOM, decode_text};
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, MatchConfidence, ProbeInput, SourceLocation, try_reserve,
+    ImportLimits, ImportMode, MatchConfidence, ProbeInput, SourceLocation,
 };
 
 const HEADER_BYTES: usize = 80;
@@ -176,7 +177,7 @@ fn read_binary(
     let mut has_fallback_facets = false;
     for face in 0..count {
         if face.is_multiple_of(CHECKPOINT_BYTES / FACET_BYTES) {
-            ctx.report_progress(Some(reader.position() as f32 / end as f32), "stl-binary")?;
+            ctx.report_progress("stl-binary", Some(reader.position() as f32 / end as f32))?;
         }
         let mut vectors = [[0.0; 3]; 4];
         for component in vectors.iter_mut().flatten() {
@@ -599,11 +600,9 @@ fn owned_name(name: &str) -> Result<Option<String>, ImportError> {
 }
 
 fn byte_location(ctx: &ImportContext<'_>, byte_span: Range<usize>) -> SourceLocation {
-    SourceLocation {
-        path: Some(ctx.source_path().clone()),
-        byte_span: Some(byte_span),
-        ..Default::default()
-    }
+    SourceLocation::default()
+        .with_path(Some(ctx.source_path().clone()))
+        .with_byte_span(Some(byte_span))
 }
 
 fn source_line(
@@ -611,12 +610,10 @@ fn source_line(
     line: usize,
     byte_span: Option<Range<usize>>,
 ) -> SourceLocation {
-    SourceLocation {
-        path: Some(ctx.source_path().clone()),
-        byte_span,
-        line: Some(line),
-        ..Default::default()
-    }
+    SourceLocation::default()
+        .with_path(Some(ctx.source_path().clone()))
+        .with_byte_span(byte_span)
+        .with_line(Some(line))
 }
 
 fn recover(

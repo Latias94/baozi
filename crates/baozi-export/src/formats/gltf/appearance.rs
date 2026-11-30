@@ -173,7 +173,7 @@ fn write_image(
     if storage == GltfImageStorage::SeparateFiles {
         let stem = format!("{}_image_{index}", builder.ctx.sidecar_stem());
         let name = builder.ctx.reserve_sidecar_name(&stem, format.extension);
-        builder.ctx.write_sidecar(&name, bytes)?;
+        builder.ctx.stage_shared_sidecar(&name, bytes.clone())?;
         row.insert("uri".into(), Value::String(name));
     } else {
         row.insert("bufferView".into(), json!(builder.view(bytes, None)?));

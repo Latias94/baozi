@@ -14,10 +14,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let importer = Importer::default();
     let options = ImportOptions::new().with_format_id("gltf");
     let scenes = importer.list_scenes_bytes_with("avatar.asset", document, &options)?;
-    let options = options.with_option(GltfOptions {
-        scene_selection: GltfSceneSelection::Index(scenes[1].index),
-        ..Default::default()
-    });
+    let options = options.with_option(
+        GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(scenes[1].index)),
+    );
     let report = importer.read_bytes_with("avatar.asset", document, &options)?;
     if let Some(vrm) = VrmMetadata::from_scene(&report.scene)
         && let Some(hips) = vrm.human_bone("hips")

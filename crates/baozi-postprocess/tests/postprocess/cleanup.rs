@@ -24,19 +24,19 @@ fn sanitize_zeroes_only_non_finite_morph_direction_rows() {
         values: vec![[1., 0., 0., 1.]; 4],
         basis: TangentBasis::SignInW,
     });
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        normals: Some(MorphDelta::Dense(vec![
-            [0.25, 0., 0.],
-            [0.25, f32::NAN, 0.],
-            [0.; 3],
-            [0., 0.5, 0.],
-        ])),
-        tangents: Some(MorphDelta::Sparse {
-            indices: vec![0, 2, 3],
-            values: vec![[0., 1., 0.], [0., 1., f32::INFINITY], [-0.5, 0., 0.]],
-        }),
-        ..Default::default()
-    });
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_normals(Some(MorphDelta::Dense(vec![
+                [0.25, 0., 0.],
+                [0.25, f32::NAN, 0.],
+                [0.; 3],
+                [0., 0.5, 0.],
+            ])))
+            .with_tangents(Some(MorphDelta::Sparse {
+                indices: vec![0, 2, 3],
+                values: vec![[0., 1., 0.], [0., 1., f32::INFINITY], [-0.5, 0., 0.]],
+            })),
+    );
     let mut scene = scene_with_morph(primitive);
 
     let warnings = Pipeline::new()
@@ -126,10 +126,9 @@ fn sanitize_rejects_non_finite_morph_positions_and_invalid_sparse_indices() {
     ];
     for (positions, message) in cases {
         let mut primitive = Primitive::new(TopologyKind::Points, Positions::F32(vec![[0.; 3]; 2]));
-        primitive.morph_deltas.push(MorphTargetDeltas {
-            positions: Some(positions),
-            ..Default::default()
-        });
+        primitive
+            .morph_deltas
+            .push(MorphTargetDeltas::default().with_positions(Some(positions)));
         let mut scene = scene_with_morph(primitive);
         let error = Pipeline::new()
             .with(SanitizeInvalidData)
@@ -159,13 +158,10 @@ fn remove_degenerates_keeps_corner_face_and_vertex_data_aligned() {
         domain: AttributeDomain::Corner,
         values: TexcoordValues::Vec2(texcoords.clone()),
     });
-    let morph = MorphTargetDeltas {
-        positions: Some(MorphDelta::Sparse {
-            indices: vec![3, 4],
-            values: vec![[0., 0., 1.], [0., 1., 0.]],
-        }),
-        ..Default::default()
-    };
+    let morph = MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+        indices: vec![3, 4],
+        values: vec![[0., 0., 1.], [0., 1., 0.]],
+    }));
     primitive.morph_deltas.push(morph.clone());
     let positions = primitive.positions.clone();
     let mut scene = scene_with_morph(primitive);
@@ -248,7 +244,7 @@ fn infacing_repair_flips_only_the_inward_closed_shell() {
     primitive.tangents = Some(TangentAttribute {
         domain: AttributeDomain::Corner,
         values: vec![[1., 0., 0., 1.]; indices.len()],
-        basis: TangentBasis::MikkTSpace,
+        basis: TangentBasis::MikkTSpace(0),
     });
     primitive.texcoords.push(TexcoordChannel {
         name: None,
@@ -332,17 +328,18 @@ fn infacing_repair_preserves_attributes_at_a_vertex_shared_with_an_open_shell() 
         lanes: 2,
         data: CustomAttributeData::U32(vec![11, 22, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
     });
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(MorphDelta::Sparse {
-            indices: vec![0],
-            values: vec![[0., 0.5, 0.]],
-        }),
-        normals: Some(MorphDelta::Sparse {
-            indices: vec![0, 2, 4],
-            values: vec![[0.25, 0., 0.], [0., 0.5, 0.], [0., 0., 0.75]],
-        }),
-        tangents: Some(MorphDelta::Dense(vec![[0., 0., 0.25]; 6])),
-    });
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Sparse {
+                indices: vec![0],
+                values: vec![[0., 0.5, 0.]],
+            }))
+            .with_normals(Some(MorphDelta::Sparse {
+                indices: vec![0, 2, 4],
+                values: vec![[0.25, 0., 0.], [0., 0.5, 0.], [0., 0., 0.75]],
+            }))
+            .with_tangents(Some(MorphDelta::Dense(vec![[0., 0., 0.25]; 6]))),
+    );
     let mut scene = scene_with_morph(primitive);
     let repair = Pipeline::new().with(FixInfacingNormals);
 

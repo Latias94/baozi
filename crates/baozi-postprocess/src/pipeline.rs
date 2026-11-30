@@ -416,12 +416,11 @@ impl Pipeline {
             ),
         ];
 
-        let mesh_optimization = OptimizeMeshes {
-            max_vertices: self
-                .flags
+        let mesh_optimization = OptimizeMeshes::default().with_max_vertices(
+            self.flags
                 .contains(Flags::SPLIT_LARGE_MESHES)
                 .then_some(self.split_meshes.max_vertices),
-        };
+        );
         let tangent_generation = GenerateTangents::default();
         let tangents: &dyn PostProcessPass = if self.use_material_tangent_uvs
             || self.flags.contains(Flags::BAKE_TEXTURE_TRANSFORMS)

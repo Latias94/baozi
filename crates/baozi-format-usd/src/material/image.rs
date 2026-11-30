@@ -1,5 +1,4 @@
-use std::sync::Arc;
-
+use baozi_core::SharedBytes;
 use baozi_core::TextureAddressMode;
 use baozi_import::{
     AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
@@ -83,7 +82,7 @@ pub(super) fn read_inline(
     reference: &str,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
-) -> Result<Arc<[u8]>, ImportError> {
+) -> Result<SharedBytes, ImportError> {
     let data = split_data_uri(reference)?;
     let size = data_uri_byte_len(&data)?;
     budget.check_image_bytes(size)?;

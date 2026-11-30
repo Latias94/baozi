@@ -78,7 +78,6 @@ pub struct Scene {
     /// Surface definitions indexed by [`MaterialId`].
     pub materials: Vec<Material>,
     /// Scene-wide choices referenced by primitive material overrides.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub material_variants: Vec<MaterialVariant>,
     /// Image payloads and references indexed by [`ImageId`].
     pub images: Vec<Image>,

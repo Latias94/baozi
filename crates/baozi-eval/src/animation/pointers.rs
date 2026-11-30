@@ -10,8 +10,8 @@ pub(crate) fn sample(
     clip: &AnimationClip,
     time: f64,
     scene: &Scene,
-) -> Result<Vec<(GltfAnimationPointer, Value)>, EvalError> {
-    let mut output = Vec::new();
+    output: &mut Vec<(GltfAnimationPointer, Value)>,
+) -> Result<(), EvalError> {
     for channel in &clip.channels {
         let AnimationTarget::Pointer(path) = &channel.target else {
             continue;
@@ -25,7 +25,7 @@ pub(crate) fn sample(
         output.try_reserve(1)?;
         output.push((pointer, value));
     }
-    Ok(output)
+    Ok(())
 }
 
 fn sample_channel(

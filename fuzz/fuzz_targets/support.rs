@@ -11,21 +11,20 @@ use baozi::{
 };
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
-pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits {
-    max_file_bytes: MAX_INPUT_BYTES as u64,
-    max_total_bytes: 2 * MAX_INPUT_BYTES as u64,
-    max_files: 4,
-    max_asset_observation_bytes: (2 * MAX_INPUT_BYTES) as u64,
-    max_vertices: 1_024,
-    max_indices: 3_072,
-    max_meshes: 32,
-    max_nodes: 128,
-    max_depth: 32,
-    max_image_bytes: MAX_INPUT_BYTES as u64,
-    max_custom_properties: 128,
-    max_custom_property_bytes: 8 * 1024,
-    max_diagnostics: 16,
-};
+pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits::new()
+    .with_max_file_bytes(MAX_INPUT_BYTES as u64)
+    .with_max_total_bytes(2 * MAX_INPUT_BYTES as u64)
+    .with_max_files(4)
+    .with_max_asset_observation_bytes((2 * MAX_INPUT_BYTES) as u64)
+    .with_max_vertices(1_024)
+    .with_max_indices(3_072)
+    .with_max_meshes(32)
+    .with_max_nodes(128)
+    .with_max_depth(32)
+    .with_max_image_bytes(MAX_INPUT_BYTES as u64)
+    .with_max_custom_properties(128)
+    .with_max_custom_property_bytes(8 * 1024)
+    .with_max_diagnostics(16);
 
 pub(crate) struct ImportWithDiscovery {
     pub(crate) report: Result<ImportReport, ImportError>,
@@ -75,7 +74,7 @@ pub fn read_obj(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportErr
 
 pub fn read_gltf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
-    let importer = for_mode(&IMPORTERS, GltfImporter, mode);
+    let importer = for_mode(&IMPORTERS, GltfImporter::default(), mode);
     if data.starts_with(b"glTF") {
         importer.read_bytes("fuzz.glb", data)
     } else {
@@ -86,10 +85,7 @@ pub fn read_gltf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportEr
 pub fn read_3mf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
     let importers = IMPORTERS.get_or_init(|| {
-        let limits = ImportLimits {
-            max_files: 5,
-            ..PARSER_LIMITS
-        };
+        let limits = PARSER_LIMITS.with_max_files(5);
         [ImportMode::Lenient, ImportMode::Strict]
             .map(|mode| importer(ThreeMfImporter, limits).with_mode(mode))
     });
@@ -122,10 +118,7 @@ pub(crate) fn read_collada_with_discovery(
 ) -> Result<ImportWithDiscovery, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
     let importers = IMPORTERS.get_or_init(|| {
-        let limits = ImportLimits {
-            max_total_bytes: 96 * 1024,
-            ..PARSER_LIMITS
-        };
+        let limits = PARSER_LIMITS.with_max_total_bytes(96 * 1024);
         [ImportMode::Lenient, ImportMode::Strict]
             .map(|mode| importer(ColladaImporter, limits).with_mode(mode))
     });
@@ -146,10 +139,7 @@ pub(crate) fn read_usd_with_discovery(
 ) -> Result<ImportWithDiscovery, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
     let importers = IMPORTERS.get_or_init(|| {
-        let limits = ImportLimits {
-            max_total_bytes: 192 * 1024,
-            ..PARSER_LIMITS
-        };
+        let limits = PARSER_LIMITS.with_max_total_bytes(192 * 1024);
         [ImportMode::Lenient, ImportMode::Strict]
             .map(|mode| importer(UsdImporter, limits).with_mode(mode))
     });

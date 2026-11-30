@@ -160,10 +160,9 @@ fn material_uv_variants_retain_and_charge_authored_extras() {
         .read_asset_with(
             &io,
             &model,
-            &options.clone().with_limits(ImportLimits {
-                max_custom_properties: 2,
-                ..ImportLimits::default()
-            }),
+            &options
+                .clone()
+                .with_limits(ImportLimits::default().with_max_custom_properties(2)),
         )
         .unwrap()
         .scene;
@@ -184,10 +183,7 @@ fn material_uv_variants_retain_and_charge_authored_extras() {
         .read_asset_with(
             &io,
             &model,
-            &options.with_limits(ImportLimits {
-                max_custom_properties: 1,
-                ..ImportLimits::default()
-            }),
+            &options.with_limits(ImportLimits::default().with_max_custom_properties(1)),
         )
         .unwrap_err();
     assert!(
@@ -212,10 +208,7 @@ fn surface_sampler_and_instance_uv_bindings_keep_shared_images() {
         .collect();
     let (io, model, image_path) = textured_asset(TRIANGLE, &nodes);
     let report = importer(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_image_bytes: PNG_SIGNATURE.len() as u64,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_image_bytes(PNG_SIGNATURE.len() as u64))
         .read_asset(&io, &model)
         .unwrap();
     assert!(report.loaded_assets().eq([&model, &image_path]));
@@ -689,10 +682,7 @@ fn collada_15_discovers_ref_and_counts_embedded_hex_in_image_quota() {
 
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
         let error = importer(mode)
-            .with_limits(ImportLimits {
-                max_image_bytes: 15,
-                ..ImportLimits::default()
-            })
+            .with_limits(ImportLimits::default().with_max_image_bytes(15))
             .read_asset(&io, &model)
             .unwrap_err();
         assert!(matches!(

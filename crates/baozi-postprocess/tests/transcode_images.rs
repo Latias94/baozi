@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use baozi_core::SharedBytes;
 
 use baozi_core::{Image, ImageData, ImageId, MetadataValue, PixelFormat, Scene, Texture};
 use baozi_postprocess::{
@@ -40,7 +40,7 @@ fn pass(
     + Sync
     + 'static,
 ) -> TranscodeImages {
-    TranscodeImages::new(Arc::new(Plugin(plugin)))
+    TranscodeImages::new(Plugin(plugin))
 }
 
 fn external(uri: &str) -> Image {
@@ -51,16 +51,16 @@ fn external(uri: &str) -> Image {
 }
 
 fn png() -> TranscodedImage {
-    TranscodedImage::new(Arc::from(PNG), "image/png")
+    TranscodedImage::new(SharedBytes::from(PNG), "image/png")
 }
 
 #[test]
 fn replaces_selected_images_in_place_and_preserves_provenance() {
-    let existing_png = Arc::from(PNG);
+    let existing_png = SharedBytes::from(PNG);
     let mut scene = Scene::new();
     scene.images = vec![
         Image::new(ImageData::Encoded {
-            bytes: Arc::from(TGA),
+            bytes: SharedBytes::from(TGA),
             media_type: Some("image/x-tga".into()),
             uri: Some("images/Tile%20One.tga".into()),
         }),
@@ -69,10 +69,10 @@ fn replaces_selected_images_in_place_and_preserves_provenance() {
             width: 1,
             height: 1,
             format: PixelFormat::Rgb8,
-            bytes: Arc::from([6, 12, 24]),
+            bytes: SharedBytes::from([6, 12, 24]),
         }),
         Image::new(ImageData::Encoded {
-            bytes: Arc::clone(&existing_png),
+            bytes: existing_png.clone(),
             media_type: Some("image/png".into()),
             uri: Some("existing.png".into()),
         }),
@@ -126,7 +126,7 @@ fn replaces_selected_images_in_place_and_preserves_provenance() {
     let ImageData::Encoded { bytes, .. } = &scene.images[3].data else {
         panic!("expected original encoded image");
     };
-    assert!(Arc::ptr_eq(bytes, &existing_png));
+    assert!(SharedBytes::ptr_eq(bytes, &existing_png));
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn rejects_empty_bytes_and_invalid_image_mime_before_committing() {
                 panic!("expected external source image");
             };
             Ok(Some(if uri == "invalid.tga" {
-                TranscodedImage::new(Arc::from(bytes), media_type)
+                TranscodedImage::new(SharedBytes::from(bytes), media_type)
             } else {
                 png()
             }))
@@ -203,7 +203,7 @@ fn plugin_observes_both_cancellation_sources_and_the_pass_discards_staged_images
     for use_flag in [false, true] {
         let token = CancellationToken::new();
         let mut context = if use_flag {
-            PassContext::new(Some(token.as_atomic()))
+            PassContext::new().with_cancellation(token.clone())
         } else {
             PassContext::default().with_cancellation(token.clone())
         };

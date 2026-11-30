@@ -1,3 +1,4 @@
+use baozi_core::SharedBytes;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,7 +46,7 @@ impl<F: Fn(&mut ImportContext<'_>) -> Result<Scene, ImportError> + Send + Sync +
 #[test]
 fn failures_preserve_the_format_diagnostics_and_first_seen_asset_order() {
     let io = Backend(|asset: &AssetPath| match asset.as_str() {
-        "models/model.asset" => Ok(AssetHandle::Bytes(Arc::from(&b"primary"[..]))),
+        "models/model.asset" => Ok(AssetHandle::Bytes(SharedBytes::from(&b"primary"[..]))),
         "models/bad.png" => Err(io::Error::from(io::ErrorKind::PermissionDenied).into()),
         _ => Err(io::Error::from(io::ErrorKind::NotFound).into()),
     });
@@ -88,9 +89,9 @@ fn failures_preserve_the_format_diagnostics_and_first_seen_asset_order() {
 fn successful_retry_replaces_a_failed_status_without_reordering_assets() {
     let attempts = AtomicUsize::new(0);
     let io = Backend(|asset: &AssetPath| match asset.as_str() {
-        "model.asset" => Ok(AssetHandle::Bytes(Arc::from(&b"m"[..]))),
+        "model.asset" => Ok(AssetHandle::Bytes(SharedBytes::from(&b"m"[..]))),
         "retry.bin" if attempts.fetch_add(1, Ordering::Relaxed) != 0 => {
-            Ok(AssetHandle::Bytes(Arc::from(&b"r"[..])))
+            Ok(AssetHandle::Bytes(SharedBytes::from(&b"r"[..])))
         }
         "retry.bin" => Err(IoError::LimitExceeded {
             resource: "test bytes",
@@ -100,10 +101,7 @@ fn successful_retry_replaces_a_failed_status_without_reordering_assets() {
         _ => Err(io::Error::from(io::ErrorKind::NotFound).into()),
     });
     let report = Importer::default()
-        .with_limits(ImportLimits {
-            max_files: 2,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_files(2))
         .with_format(Plugin(|ctx: &mut ImportContext<'_>| {
             let origin = ctx.source_path().clone();
             assert!(ctx.read_relative(&origin, "retry.bin").is_err());

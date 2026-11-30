@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 use baozi_core::{ColorInterpretation, Primitive};
-use baozi_import::{ByteReservation, ImportError, try_reserve_map};
+use baozi_import::util::alloc::try_reserve_map;
+use baozi_import::{ByteReservation, ImportError};
 use glam::{DAffine2, DVec2};
 
 use crate::layer::{Property, Value, field};

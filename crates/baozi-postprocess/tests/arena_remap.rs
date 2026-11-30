@@ -293,11 +293,10 @@ fn material_deduplication_composes_with_later_pruning() {
     scene[mesh].primitives[0].material = Some(alias);
 
     let mut ctx = PassContext::default().with_arena_remap(&scene);
-    RemoveRedundantMaterials {
-        prune_unused: false,
-    }
-    .run(&mut scene, &mut ctx)
-    .unwrap();
+    RemoveRedundantMaterials::default()
+        .with_prune_unused(false)
+        .run(&mut scene, &mut ctx)
+        .unwrap();
     let remap = ctx.arena_remap().unwrap();
     assert_eq!(remap.material(canonical), Some(Some(MaterialId(0))));
     assert_eq!(remap.material(alias), Some(Some(MaterialId(0))));

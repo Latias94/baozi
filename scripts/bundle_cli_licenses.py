@@ -35,20 +35,6 @@ OBJC_REVISIONS = {
 OBJC_NOTICE_SHA256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
 OBJC_MIT_REVISION = "757cd841d0293341dbefd9b99d7548dec244ffde"
 OBJC_MIT_SHA256 = "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
-ZUNE_REVISIONS = {
-    ("zune-core", "0.4.12"): "f8fbb123d5ed04441e8324a555bfcda0cb1bd28f",
-    ("zune-jpeg", "0.4.21"): "fa2c767a01d7d9373911d0bf63e0588553d67e0e",
-}
-ZUNE_NOTICE = """Copyright (c) zune-image developers
-
-Licensed under the Apache License, Version 2.0
-<LICENSE-APACHE or
-http://www.apache.org/licenses/LICENSE-2.0> or the MIT
-license <LICENSE-MIT or http://opensource.org/licenses/MIT>,
-at your option. All files in the project carrying such
-notice may not be copied, modified, or distributed except
-according to those terms
-"""
 BCDEC_RS_LICENSE = """MIT License
 
 Copyright (c) 2023 SMG
@@ -149,15 +135,6 @@ def unpackaged_notices(name: str, version: str) -> list[str]:
             "5e1ef829f8c44980e21bdcda2e1ffb574b81b57b/LICENSE"
         )
         return [mit_fallback, notice_section(f"LICENSE ({url})", BCDEC_RS_LICENSE)]
-
-    revision = ZUNE_REVISIONS.get((name, version))
-    if revision:
-        url = f"https://raw.githubusercontent.com/etemesi254/zune-image/{revision}/LICENSE.md"
-        return [
-            "\nCargo package omits the license files. The Apache-2.0 terms are reproduced below.\n",
-            notice_section(f"LICENSE.md ({url})", ZUNE_NOTICE),
-            notice_section("LICENSE-APACHE", read_notice(ROOT, "LICENSE-APACHE")),
-        ]
 
     revision = OBJC_REVISIONS.get((name, version))
     if not revision:

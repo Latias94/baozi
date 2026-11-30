@@ -19,21 +19,20 @@ use crate::support::{
 
 use bounded::{BoundedSink, limit_exceeded};
 
-const READBACK_LIMITS: ImportLimits = ImportLimits {
-    max_file_bytes: 1024 * 1024,
-    max_total_bytes: 2 * 1024 * 1024,
-    max_image_bytes: 1024 * 1024,
-    max_vertices: 4 * PARSER_LIMITS.max_vertices,
-    max_indices: 4 * PARSER_LIMITS.max_indices,
-    max_meshes: 4 * PARSER_LIMITS.max_meshes,
-    max_nodes: 4 * PARSER_LIMITS.max_nodes,
-    max_depth: PARSER_LIMITS.max_depth + 4,
-    max_files: 64,
-    max_asset_observation_bytes: 128 * 1024,
-    max_custom_properties: PARSER_LIMITS.max_custom_properties,
-    max_custom_property_bytes: PARSER_LIMITS.max_custom_property_bytes,
-    max_diagnostics: PARSER_LIMITS.max_diagnostics,
-};
+const READBACK_LIMITS: ImportLimits = ImportLimits::new()
+    .with_max_file_bytes(1024 * 1024)
+    .with_max_total_bytes(2 * 1024 * 1024)
+    .with_max_image_bytes(1024 * 1024)
+    .with_max_vertices(4 * PARSER_LIMITS.max_vertices)
+    .with_max_indices(4 * PARSER_LIMITS.max_indices)
+    .with_max_meshes(4 * PARSER_LIMITS.max_meshes)
+    .with_max_nodes(4 * PARSER_LIMITS.max_nodes)
+    .with_max_depth(PARSER_LIMITS.max_depth + 4)
+    .with_max_files(64)
+    .with_max_asset_observation_bytes(128 * 1024)
+    .with_max_custom_properties(PARSER_LIMITS.max_custom_properties)
+    .with_max_custom_property_bytes(PARSER_LIMITS.max_custom_property_bytes)
+    .with_max_diagnostics(PARSER_LIMITS.max_diagnostics);
 
 pub fn run(data: &[u8]) -> bool {
     roundtrip(data).is_some()
@@ -545,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_roundtrip_seeds_still_reach_strict_readback() {
+    fn compact_roundtrip_seeds_reach_strict_readback() {
         for seed in [
             include_bytes!("../corpus/export_roundtrip/skinned_glb.bin").as_slice(),
             include_bytes!("../corpus/export_roundtrip/triangle_obj.bin").as_slice(),

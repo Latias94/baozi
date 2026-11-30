@@ -9,22 +9,19 @@ use std::borrow::Cow;
 use quick_xml::{
     Reader, XmlVersion,
     escape::resolve_xml_entity,
-    events::{
-        BytesCData, BytesEnd, BytesPI, BytesRef, BytesStart, BytesText, Event as RawEvent,
-        attributes::Attributes,
-    },
+    events::{BytesRef, BytesStart, Event as RawEvent, attributes::Attributes},
     name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, ResolveResult},
 };
 
-use crate::{
-    ByteReservation, ImportContext, ImportError, ImportLimits, try_reserve, try_reserve_exact,
-};
+use crate::util::alloc::{try_reserve, try_reserve_exact};
+use crate::{ByteReservation, ImportContext, ImportError, ImportLimits};
 
 /// Maximum encoded bytes in an attribute value, including namespace declarations.
 pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
 
 /// Limits and event settings for an XML reader.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct XmlOptions {
     /// Maximum element depth, with the root at depth one. Namespace scope depth also has a
     /// representation limit of 65,535 levels.
@@ -37,6 +34,29 @@ pub struct XmlOptions {
     /// Require prefixes on attributes to be declared. Formats that discard qualified
     /// attributes may allow an undeclared prefix without exposing it as a plain attribute.
     pub require_attribute_namespace: bool,
+}
+
+impl XmlOptions {
+    /// Sets the maximum open-element depth.
+    pub fn with_max_depth(mut self, value: usize) -> Self {
+        self.max_depth = value;
+        self
+    }
+    /// Sets the optional maximum attribute count per element.
+    pub fn with_max_attributes(mut self, value: Option<usize>) -> Self {
+        self.max_attributes = value;
+        self
+    }
+    /// Selects whether empty tags emit a start event followed by an end event.
+    pub fn with_expand_empty_elements(mut self, value: bool) -> Self {
+        self.expand_empty_elements = value;
+        self
+    }
+    /// Selects whether qualified attributes require a declared prefix.
+    pub fn with_require_attribute_namespace(mut self, value: bool) -> Self {
+        self.require_attribute_namespace = value;
+        self
+    }
 }
 
 impl Default for XmlOptions {
@@ -103,30 +123,32 @@ impl Drop for StartTag<'_, '_> {
 
 /// An XML event from a checked reader.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Event<'input, 'scratch> {
     /// An opening element tag.
     Start(StartTag<'input, 'scratch>),
     /// A self-closing element tag.
     Empty(StartTag<'input, 'scratch>),
     /// A closing tag whose name matches the open element.
-    End(BytesEnd<'input>),
+    End(&'input str),
     /// Character data between markup and references.
-    Text(BytesText<'input>),
+    Text(&'input str),
     /// Character data from a CDATA section.
-    CData(BytesCData<'input>),
+    CData(&'input str),
     /// A character resolved from a numeric reference or one of the five built-in XML entities.
     Reference(char),
     /// An XML 1.0 declaration, with UTF-8 encoding if explicitly declared.
     Declaration,
     /// An XML comment.
-    Comment(BytesText<'input>),
+    Comment(&'input str),
     /// An XML processing instruction.
-    ProcessingInstruction(BytesPI<'input>),
+    ProcessingInstruction(&'input str),
     /// The end of the input.
     Eof,
 }
 
 /// Streams guarded events from an admitted UTF-8 slice.
+#[derive(Debug)]
 pub struct XmlReader<'input> {
     input: &'input str,
     reader: Reader<&'input [u8]>,
@@ -218,7 +240,7 @@ impl<'input> XmlReader<'input> {
         }
         if let Some(name) = self.pending_empty_end.take() {
             self.pending_scope_pop = true;
-            return Ok(Event::End(BytesEnd::new(name)));
+            return Ok(Event::End(name));
         }
         let at_start = std::mem::replace(&mut self.at_start, false);
         match self.reader.read_event().map_err(xml_error)? {
@@ -235,10 +257,10 @@ impl<'input> XmlReader<'input> {
             }
             RawEvent::End(end) => {
                 self.pending_scope_pop = true;
-                Ok(Event::End(end))
+                self.source_text(&end).map(Event::End)
             }
-            RawEvent::Text(text) => Ok(Event::Text(text)),
-            RawEvent::CData(text) => Ok(Event::CData(text)),
+            RawEvent::Text(text) => self.source_text(&text).map(Event::Text),
+            RawEvent::CData(text) => self.source_text(&text).map(Event::CData),
             RawEvent::GeneralRef(reference) => resolve_reference(&reference).map(Event::Reference),
             RawEvent::Decl(decl) if at_start => {
                 let encoding = decl.encoding().transpose().map_err(xml_error)?;
@@ -253,13 +275,27 @@ impl<'input> XmlReader<'input> {
             RawEvent::DocType(_) => Err(ImportError::invalid_data(
                 "XML document types are not supported",
             )),
-            RawEvent::Comment(text) => Ok(Event::Comment(text)),
-            RawEvent::PI(instruction) => Ok(Event::ProcessingInstruction(instruction)),
+            RawEvent::Comment(text) => self.source_text(&text).map(Event::Comment),
+            RawEvent::PI(instruction) => self
+                .source_text(&instruction)
+                .map(Event::ProcessingInstruction),
             RawEvent::Eof if self.depth() != 0 => {
                 Err(ImportError::invalid_data("unclosed XML element"))
             }
             RawEvent::Eof => Ok(Event::Eof),
         }
+    }
+
+    fn source_text(&self, value: &str) -> Result<&'input str, ImportError> {
+        if value.is_empty() {
+            return Ok("");
+        }
+        value
+            .as_ptr()
+            .addr()
+            .checked_sub(self.input.as_ptr().addr())
+            .and_then(|start| self.input.get(start..)?.get(..value.len()))
+            .ok_or_else(|| ImportError::invalid_data("XML event does not borrow the source"))
     }
 
     fn start<'scratch>(
@@ -386,6 +422,22 @@ impl<'input> XmlReader<'input> {
     }
 }
 
+/// Normalizes CRLF and bare CR to LF, as required for literal XML 1.0 text.
+/// Text without CR borrows its original storage.
+pub fn normalize_xml10_line_endings(text: &str) -> Cow<'_, str> {
+    if !text.as_bytes().contains(&b'\r') {
+        return Cow::Borrowed(text);
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut chunks = text.split('\r');
+    output.push_str(chunks.next().unwrap_or_default());
+    for chunk in chunks {
+        output.push('\n');
+        output.push_str(chunk.strip_prefix('\n').unwrap_or(chunk));
+    }
+    Cow::Owned(output)
+}
+
 fn check_qualified_name(name: QName<'_>) -> Result<(), ImportError> {
     let (local, prefix) = name.decompose();
     let local = local.into_inner();
@@ -502,10 +554,8 @@ mod tests {
     fn attribute_budget_is_checked_before_normalization_and_rolled_back_on_error() {
         let source = "<root first='&amp;' second='&unknown;'/>";
         let input_bytes = source.len() as u64;
-        let options = ImportOptions::default().with_limits(ImportLimits {
-            max_total_bytes: input_bytes + 13,
-            ..ImportLimits::default()
-        });
+        let options = ImportOptions::default()
+            .with_limits(ImportLimits::default().with_max_total_bytes(input_bytes + 13));
         let context = context(source, &options);
         let budget = context.budget();
         let mut scratch = Vec::new();
@@ -622,10 +672,8 @@ mod tests {
         let source = "<root a='1'><reuse a='2'/><grow a='3' b='4'/></root>";
         let slot_bytes = size_of::<Attribute<'_>>() as u64;
         let limit = source.len() as u64 + slot_bytes;
-        let options = ImportOptions::default().with_limits(ImportLimits {
-            max_total_bytes: limit,
-            ..ImportLimits::default()
-        });
+        let options = ImportOptions::default()
+            .with_limits(ImportLimits::default().with_max_total_bytes(limit));
         let context = context(source, &options);
         let mut scratch = Vec::new();
         let mut xml = XmlReader::new(

@@ -115,10 +115,7 @@ fn checked_range(offset: usize, size: usize, length: usize) -> Result<Range<usiz
     if offset > length || size > remaining {
         return Err(ImportError::invalid_at(
             format!("cannot read {size} bytes at offset {offset} ({remaining} bytes remaining)"),
-            SourceLocation {
-                byte_span: Some(offset..offset.saturating_add(size)),
-                ..Default::default()
-            },
+            SourceLocation::default().with_byte_span(Some(offset..offset.saturating_add(size))),
         ));
     }
     Ok(offset..offset + size)

@@ -1,3 +1,4 @@
+use baozi_core::SharedBytes;
 use std::borrow::Cow;
 
 use baozi_core::{Image, ImageData, PixelFormat, Scene};
@@ -49,16 +50,16 @@ fn transcode(
     pixels: Vec<u8>,
     settings: Settings,
     output_budget: usize,
-) -> Result<Arc<[u8]>, PostProcessError> {
+) -> Result<SharedBytes, PostProcessError> {
     let mut scene = Scene::new();
     scene.images.push(Image::new(ImageData::Pixels {
         width: size[0],
         height: size[1],
         format: PixelFormat::Rgba8,
-        bytes: Arc::from(pixels),
+        bytes: SharedBytes::from(pixels),
     }));
     Pipeline::new()
-        .with(TranscodeImages::new(Arc::new(settings)).with_max_output_bytes(output_budget))
+        .with(TranscodeImages::new(settings).with_max_output_bytes(output_budget))
         .run(&mut scene)?;
     let ImageData::Encoded {
         bytes, media_type, ..
@@ -339,10 +340,7 @@ fn counts_the_source_and_only_simultaneous_mip_work_planes() {
     for (size, peak) in [([16, 12], 1008), ([5, 3], 220)] {
         let pixels = [255; 4].repeat((size[0] * size[1]) as usize);
         let settings = |budget| Settings {
-            limits: DecodeLimits {
-                max_pixel_bytes: budget,
-                ..DecodeLimits::default()
-            },
+            limits: DecodeLimits::default().with_max_pixel_bytes(budget),
             mipmaps: true,
             ..Settings::default()
         };
@@ -358,10 +356,7 @@ fn rejects_block_alignment_outside_dimension_limits_and_integer_range() {
         [5, 3],
         [255; 4].repeat(5 * 3),
         Settings {
-            limits: DecodeLimits {
-                max_dimension: 7,
-                ..DecodeLimits::default()
-            },
+            limits: DecodeLimits::default().with_max_dimension(7),
             ..Settings::default()
         },
         usize::MAX,
@@ -371,10 +366,8 @@ fn rejects_block_alignment_outside_dimension_limits_and_integer_range() {
     assert!(block_aligned(u32::MAX).is_err());
 
     let largest = u32::MAX - 3;
-    let limits = DecodeLimits {
-        max_dimension: u32::MAX,
-        max_pixel_bytes: usize::MAX,
-        ..DecodeLimits::default()
-    };
+    let limits = DecodeLimits::default()
+        .with_max_dimension(u32::MAX)
+        .with_max_pixel_bytes(usize::MAX);
     assert!(limits.dimensions(largest, largest).is_err());
 }

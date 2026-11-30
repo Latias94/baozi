@@ -1,18 +1,18 @@
 #![cfg(all(feature = "export", feature = "format-gltf"))]
 
+use baozi_core::SharedBytes;
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::Arc;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, AuthoredTransform, Camera, ColorChannel, ColorInterpretation, CustomAttribute,
-    CustomAttributeData, EulerOrder, FrontFaceWinding, GLTF_SOURCE_INDEX_KEY, Image, ImageData,
-    ImageId, InfluenceRows, Light, LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId,
-    MaterialVariant, MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap,
-    MetadataValue, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat,
-    Scene, SceneSpace, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
-    TextureId, TextureRole, TopologyKind, TypedAttribute, Vec3,
+    CustomAttributeData, EulerOrder, FrontFaceWinding, Image, ImageData, ImageId, InfluenceRows,
+    Light, LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
+    MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, MetadataValue,
+    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene,
+    SceneSpace, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureId,
+    TextureRole, TopologyKind, TypedAttribute, Vec3,
 };
 #[cfg(feature = "format-vrm")]
 use baozi_core::{ShadingModel, ToonFactors, UvOrigin};
@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 fn importer() -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats).with_mode(ImportMode::Strict)
 }
 
@@ -42,25 +42,7 @@ fn exporter() -> Exporter {
 }
 
 fn without_source_indices(mut scene: Scene) -> Scene {
-    let metadata = scene
-        .nodes
-        .iter_mut()
-        .map(|node| &mut node.metadata)
-        .chain(scene.meshes.iter_mut().map(|mesh| &mut mesh.metadata))
-        .chain(scene.skins.iter_mut().map(|skin| &mut skin.metadata))
-        .chain(
-            scene
-                .materials
-                .iter_mut()
-                .map(|material| &mut material.metadata),
-        )
-        .chain(scene.images.iter_mut().map(|image| &mut image.metadata))
-        .chain(scene.animations.iter_mut().map(|clip| &mut clip.metadata))
-        .chain(scene.cameras.iter_mut().map(|camera| &mut camera.metadata))
-        .chain(scene.lights.iter_mut().map(|light| &mut light.metadata));
-    for entries in metadata {
-        entries.remove(GLTF_SOURCE_INDEX_KEY);
-    }
+    scene.clear_source_provenance();
     scene
 }
 
@@ -86,6 +68,49 @@ fn triangle_scene(primitive: Primitive) -> Scene {
         meshes: vec![LogicalMesh::new(vec![primitive])],
         mesh_instances: vec![MeshInstance::new(MeshId(0), NodeId(0))],
         ..Scene::default()
+    }
+}
+
+#[cfg(feature = "postprocess")]
+#[test]
+fn generated_tangents_roundtrip_with_the_authored_gltf_image_up_sign() {
+    use baozi::postprocess::{GenerateTangents, Pipeline, UnifyAndJoinVertices};
+    use baozi_core::{TangentAttribute, TangentBasis};
+
+    let mut primitive = primitive();
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; 3],
+    ));
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0.0, 1.0], [1.0, 1.0], [1.0 / 3.0, 0.0]]),
+    ));
+    let mut generated = triangle_scene(primitive.clone());
+    Pipeline::new()
+        .with(GenerateTangents::default())
+        .with(UnifyAndJoinVertices)
+        .run(&mut generated)
+        .unwrap();
+    primitive.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[1.0, 0.0, 0.0, 1.0]; 3],
+        TangentBasis::SignInW,
+    ));
+    let authored = triangle_scene(primitive);
+    for scene in [authored, generated] {
+        let (bytes, _) = exporter().export_to_bytes("frame.glb", &scene).unwrap();
+        let read = importer().read_bytes("frame.glb", &bytes).unwrap();
+        let frame = read.scene.meshes[0].primitives[0]
+            .tangents
+            .as_ref()
+            .unwrap();
+        assert_eq!(frame.basis, TangentBasis::SignInW);
+        assert_eq!(frame.values.len(), 3);
+        for &[x, y, z, sign] in &frame.values {
+            assert_eq!(sign, 1.0);
+            assert!((x - 1.0).abs() <= 1e-6 && y.abs() <= 1e-6 && z.abs() <= 1e-6);
+        }
     }
 }
 
@@ -122,12 +147,13 @@ fn strict_roundtrip_preserves_large_rotated_node_matrices() {
 
 #[test]
 fn gltf_export_hooks_neither_restore_nor_claim_source_provenance() {
+    const EXTRA_KEY: &str = "gltf:source-index";
     struct VerifyExtras {
         claim_provenance: bool,
     }
 
     impl GltfExportExtension for VerifyExtras {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "VENDOR_provenance_test"
         }
 
@@ -139,11 +165,14 @@ fn gltf_export_hooks_neither_restore_nor_claim_source_provenance() {
             if self.claim_provenance {
                 return context.attach_from_metadata(
                     GltfExtensionTarget::Node(NodeId(0)),
-                    GLTF_SOURCE_INDEX_KEY,
-                    json!({}),
+                    EXTRA_KEY,
+                    "{}",
                 );
             }
-            context.attach(GltfExtensionTarget::Document, json!({"active": true}))
+            context.attach(
+                GltfExtensionTarget::Document,
+                &json!({"active": true}).to_string(),
+            )
         }
     }
 
@@ -152,16 +181,13 @@ fn gltf_export_hooks_neither_restore_nor_claim_source_provenance() {
       "nodes":[{},{"extras":5},{"extras":[1,"paint"]},{"extras":{"gltf:source-index":99}}]
     }"#;
     let scene = importer().read_bytes("extras.gltf", source).unwrap().scene;
-    assert_eq!(
-        scene.nodes[0].metadata[GLTF_SOURCE_INDEX_KEY],
-        MetadataValue::Uint(0)
-    );
+    assert_eq!(scene.nodes[0].source_index, Some(0));
+    assert!(scene.nodes[0].metadata.is_empty());
     let options = |claim_provenance| {
         ExportOptions::new()
             .with_mode(ExportMode::Strict)
             .with_option(
-                GltfExportExtensions::default()
-                    .with_extension(Arc::new(VerifyExtras { claim_provenance })),
+                GltfExportExtensions::default().with_extension(VerifyExtras { claim_provenance }),
             )
     };
     let (bytes, report) = exporter()
@@ -175,13 +201,13 @@ fn gltf_export_hooks_neither_restore_nor_claim_source_provenance() {
     );
     assert_eq!(
         doc["nodes"],
-        json!([{}, {"extras": 5}, {"extras": [1, "paint"]}, {"extras": {(GLTF_SOURCE_INDEX_KEY): 99}}])
+        json!([{}, {"extras": 5}, {"extras": [1, "paint"]}, {"extras": {(EXTRA_KEY): 99}}])
     );
     let error = exporter()
         .export_to_bytes_with("extras.gltf", &scene, &options(true))
         .unwrap_err();
     assert!(matches!(error.kind(), ExportErrorKind::InvalidData(message)
-        if message.contains(GLTF_SOURCE_INDEX_KEY)));
+        if message.contains(EXTRA_KEY)));
 }
 
 #[test]
@@ -309,7 +335,7 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
     assert_eq!(order, ["floor_plan.bin", "floor plan.gltf"]);
     let mut assets = MemoryAssetIo::new();
     for (name, bytes) in outputs {
-        assets.insert(AssetPath::new(name).unwrap(), Arc::<[u8]>::from(bytes));
+        assets.insert(AssetPath::new(name).unwrap(), SharedBytes::from(bytes));
     }
     let imported = read
         .read_asset(&assets, &AssetPath::new("floor plan.gltf").unwrap())
@@ -988,13 +1014,13 @@ fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
         joints: vec![0, 1, 2, 3, 4, 0, 4],
         weights: vec![0.5, 0.125, 0.125, 0.125, 0.125, 1.0, 1.0],
     });
-    data.morph_deltas = vec![MorphTargetDeltas {
-        positions: Some(MorphDelta::Sparse {
-            indices: vec![1],
-            values: vec![[0.0, 0.0, 0.5]],
-        }),
-        ..MorphTargetDeltas::default()
-    }];
+    data.morph_deltas =
+        vec![
+            MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+                indices: vec![1],
+                values: vec![[0.0, 0.0, 0.5]],
+            })),
+        ];
     let mut scene = triangle_scene(data);
     scene.roots.push(NodeId(1));
     scene.nodes.extend((1..=5).map(|node| {
@@ -1014,10 +1040,7 @@ fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
         skin.skeleton = Some(NodeId(1));
         skin
     }];
-    scene.meshes[0].morph_targets = vec![MorphTargetInfo {
-        name: Some("Lift".into()),
-        ..MorphTargetInfo::default()
-    }];
+    scene.meshes[0].morph_targets = vec![MorphTargetInfo::default().with_name(Some("Lift".into()))];
     scene.meshes[0].default_morph_weights = vec![0.25];
     scene.animations = vec![AnimationClip::new(
         2.0,
@@ -1113,7 +1136,7 @@ fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() 
     let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC").unwrap();
     scene.images = vec![{
         let mut image = Image::new(ImageData::Encoded {
-            bytes: Arc::from(png.clone()),
+            bytes: SharedBytes::from(png.clone()),
             media_type: Some("image/png".into()),
             uri: None,
         });
@@ -1274,7 +1297,7 @@ fn gltf_separate_modern_textures_round_trip_strict() {
             assert!(copy.loaded_assets().any(|loaded| loaded == &image_path));
             let mut materials = copy.scene.materials.clone();
             for material in &mut materials {
-                material.metadata.remove(GLTF_SOURCE_INDEX_KEY);
+                material.source_index = None;
             }
             assert_eq!(materials, scene.materials);
             assert_eq!(copy.scene.textures, scene.textures);
@@ -1458,10 +1481,7 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
         }
     });
     let scene = importer()
-        .with_option(GltfOptions {
-            scene_selection: GltfSceneSelection::Index(1),
-            ..GltfOptions::default()
-        })
+        .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(1)))
         .read_bytes("avatar.vrm", &serde_json::to_vec(&document).unwrap())
         .unwrap()
         .scene;

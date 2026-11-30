@@ -1,9 +1,8 @@
 use std::mem::size_of;
 
 use baozi_core::{MetadataMap, MetadataValue};
-use baozi_import::{
-    CustomPropertiesOptions, DecodeBudget, ImportContext, ImportError, try_reserve_exact,
-};
+use baozi_import::util::alloc::try_reserve_exact;
+use baozi_import::{CustomPropertiesOptions, DecodeBudget, ImportContext, ImportError};
 
 use crate::{
     invalid,

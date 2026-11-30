@@ -41,6 +41,7 @@ pub use provenance::{
 pub use vrm::VrmMetadata;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use baozi_core::{MetadataValue, Scene, SceneSpace};
 use baozi_import::{
@@ -54,9 +55,23 @@ use crate::{
     schema::{Document, ExtensionInspection, InspectionError, supports_extension},
 };
 
+type DracoFactory = fn(&ImportLimits) -> Arc<dyn DracoDecoder>;
+
 /// Imports glTF 2.0 documents and binary GLB containers.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct GltfImporter;
+pub struct GltfImporter {
+    default_draco: Option<DracoFactory>,
+}
+
+impl GltfImporter {
+    /// Creates an importer that constructs a fallback decoder only for Draco assets.
+    /// An explicitly configured decoder takes precedence.
+    pub fn with_default_draco(factory: fn(&ImportLimits) -> Arc<dyn DracoDecoder>) -> Self {
+        Self {
+            default_draco: Some(factory),
+        }
+    }
+}
 
 #[cfg(not(feature = "vrm"))]
 const EXTENSIONS: &[&str] = &["gltf", "glb"];
@@ -129,6 +144,18 @@ impl FormatImporter for GltfImporter {
             serde_json::from_slice(json).map_err(|error| json_error(ctx, error))?;
         doc.pointer_hosts = std::mem::take(&mut inspection.pointer_hosts);
         doc.registered_extensions = extensions;
+        if inspection.present_supported.contains(draco::EXTENSION)
+            || doc
+                .extensions_required
+                .iter()
+                .flatten()
+                .any(|name| name == draco::EXTENSION)
+        {
+            doc.draco_decoder = ctx
+                .option::<GltfOptions>()
+                .and_then(|options| options.draco_decoder.clone())
+                .or_else(|| self.default_draco.map(|factory| factory(ctx.limits())));
+        }
         ctx.check_cancelled()?;
         check_version(&doc.asset.version, doc.asset.min_version.as_deref())?;
         ImportLimits::check_count("nodes", doc.nodes.len(), ctx.limits().max_nodes)?;
@@ -224,12 +251,10 @@ fn json_error_at(
 ) -> ImportError {
     ImportError::invalid_at(
         message,
-        SourceLocation {
-            path: Some(ctx.source_path().clone()),
-            line: Some(line),
-            column: Some(column),
-            ..Default::default()
-        },
+        SourceLocation::default()
+            .with_path(Some(ctx.source_path().clone()))
+            .with_line(Some(line))
+            .with_column(Some(column)),
     )
 }
 
@@ -278,11 +303,7 @@ fn check_extensions(
                 "EXT_meshopt_compression requires the meshopt Cargo feature",
             ));
         }
-        if name == draco::EXTENSION
-            && !ctx
-                .option::<GltfOptions>()
-                .is_some_and(GltfOptions::has_draco_decoder)
-        {
+        if name == draco::EXTENSION && doc.draco_decoder.is_none() {
             return Err(draco::missing_decoder());
         }
         if strict && !used_names.contains(name.as_str()) {
@@ -307,7 +328,11 @@ fn check_extensions(
         let mut payloads = HashSet::new();
         for event in events {
             if !payloads.contains(event.name) {
-                baozi_import::try_reserve_set(&mut payloads, 1, "glTF extension declarations")?;
+                baozi_import::util::alloc::try_reserve_set(
+                    &mut payloads,
+                    1,
+                    "glTF extension declarations",
+                )?;
                 payloads.insert(event.name);
             }
         }

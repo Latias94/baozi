@@ -290,8 +290,73 @@ pub fn pack_primitive_into(
     result
 }
 
+/// Packs evaluated world-frame positions and directions with the source's unchanged attributes.
+///
+/// Reverses each triangle's indices for reflected placements. A reflected triangle strip,
+/// fan, or polygon must first be triangulated.
+pub fn pack_evaluated_primitive(
+    source: &Primitive,
+    evaluated: &crate::EvaluatedPrimitive,
+    layout: &VertexLayout,
+) -> Result<PackedMesh, EvalError> {
+    let packing = VertexPacking::evaluated(source, evaluated, layout)?;
+    let mut indices = PackedIndices::from_primitive(source)?;
+    if evaluated.reflected_placement {
+        match source.topology {
+            TopologyKind::Triangles => match &mut indices {
+                PackedIndices::U16(rows) => reverse_triangles(rows)?,
+                PackedIndices::U32(rows) => reverse_triangles(rows)?,
+            },
+            TopologyKind::TriangleStrip | TopologyKind::TriangleFan | TopologyKind::Polygons => {
+                return Err(EvalError::Unsupported(
+                    "triangulate reflected surfaces before packing",
+                ));
+            }
+            _ => {}
+        }
+    }
+    let mut vertices = Vec::new();
+    packing.write(&mut vertices)?;
+    Ok(PackedMesh::new(
+        vertices,
+        indices,
+        packing.stride,
+        evaluated.positions.len(),
+    ))
+}
+
+/// Replaces `out` with packed evaluated vertex bytes while retaining its capacity.
+///
+/// Index buffers are independent of vertex packing. See [`pack_evaluated_primitive`] for
+/// reflected winding. The output is empty on error.
+pub fn pack_evaluated_primitive_into(
+    source: &Primitive,
+    evaluated: &crate::EvaluatedPrimitive,
+    layout: &VertexLayout,
+    out: &mut Vec<u8>,
+) -> Result<(), EvalError> {
+    let result =
+        VertexPacking::evaluated(source, evaluated, layout).and_then(|packing| packing.write(out));
+    if result.is_err() {
+        out.clear();
+    }
+    result
+}
+
+fn reverse_triangles<T>(indices: &mut [T]) -> Result<(), EvalError> {
+    let (triangles, remainder) = indices.as_chunks_mut::<3>();
+    if !remainder.is_empty() {
+        return Err(EvalError::InvalidData("incomplete triangle index list"));
+    }
+    for triangle in triangles {
+        triangle.swap(1, 2);
+    }
+    Ok(())
+}
+
 struct VertexPacking<'a> {
     primitive: &'a Primitive,
+    evaluated: Option<&'a crate::EvaluatedPrimitive>,
     layout: &'a VertexLayout,
     influences: Option<&'a InfluenceRows>,
     stride: usize,
@@ -300,6 +365,27 @@ struct VertexPacking<'a> {
 
 impl<'a> VertexPacking<'a> {
     fn new(primitive: &'a Primitive, layout: &'a VertexLayout) -> Result<Self, EvalError> {
+        Self::prepare(primitive, None, layout)
+    }
+
+    fn evaluated(
+        primitive: &'a Primitive,
+        evaluated: &'a crate::EvaluatedPrimitive,
+        layout: &'a VertexLayout,
+    ) -> Result<Self, EvalError> {
+        if primitive.positions.len() != evaluated.positions.len() {
+            return Err(EvalError::InvalidData(
+                "evaluated position count does not match the primitive",
+            ));
+        }
+        Self::prepare(primitive, Some(evaluated), layout)
+    }
+
+    fn prepare(
+        primitive: &'a Primitive,
+        evaluated: Option<&'a crate::EvaluatedPrimitive>,
+        layout: &'a VertexLayout,
+    ) -> Result<Self, EvalError> {
         if !primitive.is_vertex_domain() {
             return Err(EvalError::Unsupported(
                 "run UnifyAndJoinVertices before packing corner- or face-domain attributes",
@@ -311,7 +397,7 @@ impl<'a> VertexPacking<'a> {
         let byte_count = buffer_size(vertex_count, stride)?;
         let mut skinning = false;
         for &spec in &layout.attributes {
-            skinning |= Attribute::resolve(spec, primitive)?.is_skinning();
+            skinning |= Attribute::resolve(spec, primitive, evaluated)?.is_skinning();
         }
         let influences = primitive.influences.as_ref().filter(|_| skinning);
         if let Some(rows) = influences {
@@ -319,6 +405,7 @@ impl<'a> VertexPacking<'a> {
         }
         Ok(Self {
             primitive,
+            evaluated,
             layout,
             influences,
             stride,
@@ -327,12 +414,13 @@ impl<'a> VertexPacking<'a> {
     }
 
     fn write(&self, out: &mut Vec<u8>) -> Result<(), EvalError> {
-        out.try_reserve_exact(self.byte_count.saturating_sub(out.len()))?;
+        out.clear();
+        out.try_reserve_exact(self.byte_count)?;
         out.resize(self.byte_count, 0);
 
         let mut offset = 0;
         for &spec in &self.layout.attributes {
-            let attribute = Attribute::resolve(spec, self.primitive)?;
+            let attribute = Attribute::resolve(spec, self.primitive, self.evaluated)?;
             let influences = self.influences.filter(|_| attribute.is_skinning());
             let end = offset + spec.byte_size();
             for (vertex, record) in out.chunks_exact_mut(self.stride).enumerate() {
@@ -352,6 +440,7 @@ impl<'a> VertexPacking<'a> {
 
 enum Attribute<'a> {
     Position(&'a Positions),
+    EvaluatedPosition(&'a [[f32; 3]]),
     Normal(&'a [[f32; 3]]),
     Tangent(&'a [[f32; 4]]),
     Texcoord(&'a [[f32; 2]]),
@@ -364,23 +453,40 @@ enum Attribute<'a> {
 }
 
 impl<'a> Attribute<'a> {
-    fn resolve(spec: VertexAttributeSpec, primitive: &'a Primitive) -> Result<Self, EvalError> {
+    fn resolve(
+        spec: VertexAttributeSpec,
+        primitive: &'a Primitive,
+        evaluated: Option<&'a crate::EvaluatedPrimitive>,
+    ) -> Result<Self, EvalError> {
         let count = primitive.positions.len();
         Ok(match spec {
-            VertexAttributeSpec::PositionF32 => Self::Position(&primitive.positions),
+            VertexAttributeSpec::PositionF32 => evaluated
+                .map_or(Self::Position(&primitive.positions), |mesh| {
+                    Self::EvaluatedPosition(&mesh.positions)
+                }),
             VertexAttributeSpec::NormalF32 => Self::Normal(vertex_values(
-                primitive
-                    .normals
-                    .as_ref()
-                    .map(|normal| normal.values.as_slice()),
+                evaluated.map_or_else(
+                    || {
+                        primitive
+                            .normals
+                            .as_ref()
+                            .map(|normal| normal.values.as_slice())
+                    },
+                    crate::EvaluatedPrimitive::normals,
+                ),
                 count,
                 "missing or mis-sized vertex normals",
             )?),
             VertexAttributeSpec::TangentF32 => Self::Tangent(vertex_values(
-                primitive
-                    .tangents
-                    .as_ref()
-                    .map(|tangent| tangent.values.as_slice()),
+                evaluated.map_or_else(
+                    || {
+                        primitive
+                            .tangents
+                            .as_ref()
+                            .map(|tangent| tangent.values.as_slice())
+                    },
+                    crate::EvaluatedPrimitive::tangents,
+                ),
                 count,
                 "missing or mis-sized vertex tangents",
             )?),
@@ -436,6 +542,7 @@ impl<'a> Attribute<'a> {
     ) -> Result<(), EvalError> {
         match *self {
             Self::Position(positions) => write_f32(out, &positions.get_f32(vertex), "position"),
+            Self::EvaluatedPosition(positions) => write_f32(out, &positions[vertex], "position"),
             Self::Normal(values) => write_f32(out, &values[vertex], "normal"),
             Self::Tangent(values) => write_f32(out, &values[vertex], "tangent"),
             Self::Texcoord(values) => write_f32(out, &values[vertex], "texture coordinate"),

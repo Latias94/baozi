@@ -169,10 +169,7 @@ fn binary_meshes_keep_geometry_and_recovery_in_source_order() {
 fn earlier_zlib_error_precedes_later_stream_parse_and_budget_errors() {
     let layout = Layout::little(7500);
     let complete = zlib(b"1234", Compression::fast());
-    let reader = importer().with_limits(ImportLimits {
-        max_total_bytes: 8 * 1024,
-        ..Default::default()
-    });
+    let reader = importer().with_limits(ImportLimits::default().with_max_total_bytes(8 * 1024));
     for later in [
         layout.array(b'c', 2, 1, &complete),
         vec![0xff, 0],
@@ -253,10 +250,7 @@ mod threaded {
         let import = std::thread::spawn(move || {
             let options = ImportOptions::new()
                 .with_thread_pool(host)
-                .with_limits(ImportLimits {
-                    max_total_bytes: INFLATED_BYTES + 4096,
-                    ..ImportLimits::default()
-                });
+                .with_limits(ImportLimits::default().with_max_total_bytes(INFLATED_BYTES + 4096));
             Importer::default()
                 .with_format(PublishBudget(publish))
                 .with_options(options)
@@ -330,10 +324,8 @@ mod threaded {
     fn host_pool_preserves_zlib_error_precedence_and_skips_discovery_inflation() {
         let layout = Layout::little(7500);
         let complete = zlib(b"1234", Compression::fast());
-        let options = ImportOptions::new().with_limits(ImportLimits {
-            max_total_bytes: 8 * 1024,
-            ..Default::default()
-        });
+        let options = ImportOptions::new()
+            .with_limits(ImportLimits::default().with_max_total_bytes(8 * 1024));
         let serial = importer().with_options(options.clone());
         let parallel = importer().with_options(options.with_thread_pool(pool(4)));
         for later in [
@@ -375,34 +367,20 @@ mod threaded {
 
         let seen: std::collections::BTreeSet<_> = (0..=32 * 1024)
             .step_by(107)
-            .filter_map(|maximum| {
-                check(ImportLimits {
-                    max_total_bytes: maximum,
-                    ..Default::default()
-                })
-            })
+            .filter_map(|maximum| check(ImportLimits::default().with_max_total_bytes(maximum)))
             .collect();
         assert!(seen.contains("FBX inflated array bytes"));
         assert!(seen.contains("FBX decoded bytes"));
         assert_eq!(
-            check(ImportLimits {
-                max_vertices: 13,
-                ..Default::default()
-            }),
+            check(ImportLimits::default().with_max_vertices(13)),
             Some("vertices")
         );
         assert_eq!(
-            check(ImportLimits {
-                max_indices: 13,
-                ..Default::default()
-            }),
+            check(ImportLimits::default().with_max_indices(13)),
             Some("indices")
         );
         assert_eq!(
-            check(ImportLimits {
-                max_meshes: 4,
-                ..Default::default()
-            }),
+            check(ImportLimits::default().with_max_meshes(4)),
             Some("meshes")
         );
     }

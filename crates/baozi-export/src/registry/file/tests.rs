@@ -1,5 +1,7 @@
 use std::{fs, io, sync::mpsc, thread, time::Duration};
 
+use crate::context::SidecarBytes;
+
 use super::{
     CancellationToken, ExportErrorKind, SidecarChange, SidecarPolicy, persist_sibling,
     publish_files,
@@ -87,7 +89,7 @@ fn rollback_restores_the_original_file_and_its_alternate_stream() {
 
     let error = publish_files(
         folder.path(),
-        &[("sidecar.bin".into(), b"new".to_vec())],
+        &[("sidecar.bin".into(), SidecarBytes::Owned(b"new".to_vec()))],
         &CancellationToken::new(),
         |name, bytes, checkpoint| {
             persist_sibling(
@@ -122,7 +124,10 @@ fn cancellation_after_reusing_sidecar_preserves_existing_files() {
 
     let error = publish_files(
         directory,
-        &[("shared.bin".into(), b"geometry".to_vec())],
+        &[(
+            "shared.bin".into(),
+            SidecarBytes::Owned(b"geometry".to_vec()),
+        )],
         &cancellation,
         |name, bytes, checkpoint| {
             let change =
@@ -159,8 +164,14 @@ fn cancellation_after_replacing_sidecar_reports_the_commit_outcome() {
         let result = publish_files(
             directory,
             &[
-                ("existing.bin".into(), b"replacement".to_vec()),
-                ("new.bin".into(), b"new sidecar".to_vec()),
+                (
+                    "existing.bin".into(),
+                    SidecarBytes::Owned(b"replacement".to_vec()),
+                ),
+                (
+                    "new.bin".into(),
+                    SidecarBytes::Owned(b"new sidecar".to_vec()),
+                ),
             ],
             &cancellation,
             |name, bytes, checkpoint| {
@@ -207,7 +218,10 @@ fn failed_sidecar_restore_retains_the_original() {
 
     let error = publish_files(
         directory,
-        &[("sidecar.bin".into(), b"replacement".to_vec())],
+        &[(
+            "sidecar.bin".into(),
+            SidecarBytes::Owned(b"replacement".to_vec()),
+        )],
         &CancellationToken::new(),
         |name, bytes, checkpoint| {
             persist_sibling(directory, name, bytes, SidecarPolicy::Overwrite, checkpoint)
@@ -243,7 +257,10 @@ fn failed_sidecar_restore_retains_the_original() {
 fn rollback_preserves_sidecar_for_a_competing_export() {
     let folder = tempfile::tempdir().unwrap();
     let directory = folder.path();
-    let sidecars = &[("shared.bin".into(), b"geometry".to_vec())];
+    let sidecars = &[(
+        "shared.bin".into(),
+        SidecarBytes::Owned(b"geometry".to_vec()),
+    )];
     let persist_sidecar = |name: &str, bytes: &[u8], checkpoint: &dyn Fn() -> _| {
         persist_sibling(
             directory,

@@ -107,37 +107,27 @@ fn unification_welds_large_sparse_morphs_without_losing_authored_rows() {
     let mut dense_values = vec![zero; vertex_count];
     dense_values[11] = delta;
     let mut morph_deltas = vec![
-        MorphTargetDeltas {
-            positions: Some(sparse_delta(
+        MorphTargetDeltas::default()
+            .with_positions(Some(sparse_delta(
                 &[1, 2, 3, 4, 8, 9],
                 &[zero, delta, [-0., 0., 1.], delta, delta, double_delta],
-            )),
-            normals: Some(sparse_delta(&[6], &[delta])),
-            tangents: Some(sparse_delta(&[7], &[delta])),
-        },
-        MorphTargetDeltas {
-            positions: Some(sparse_delta(&[2, 3, 5], &[delta; 3])),
-            ..Default::default()
-        },
-        MorphTargetDeltas {
-            positions: Some(MorphDelta::Dense(dense_values)),
-            ..Default::default()
-        },
+            )))
+            .with_normals(Some(sparse_delta(&[6], &[delta])))
+            .with_tangents(Some(sparse_delta(&[7], &[delta]))),
+        MorphTargetDeltas::default().with_positions(Some(sparse_delta(&[2, 3, 5], &[delta; 3]))),
+        MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(dense_values))),
     ];
     let support = |target| {
         let start = 8 + 64 * target;
         (start..start + 64).step_by(4)
     };
     morph_deltas.extend((0..SPARSE_TARGETS).map(|target| {
-        MorphTargetDeltas {
-            positions: Some(MorphDelta::Sparse {
-                indices: support(target)
-                    .flat_map(|pair| [2 * pair, 2 * pair + 1])
-                    .collect(),
-                values: vec![delta; 32],
-            }),
-            ..Default::default()
-        }
+        MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+            indices: support(target)
+                .flat_map(|pair| [2 * pair, 2 * pair + 1])
+                .collect(),
+            values: vec![delta; 32],
+        }))
     }));
 
     let target_count = morph_deltas.len();
@@ -185,14 +175,13 @@ fn unification_welds_large_sparse_morphs_without_losing_authored_rows() {
     }
     assert_eq!(
         result.morph_deltas[0],
-        MorphTargetDeltas {
-            positions: Some(sparse_delta(
+        MorphTargetDeltas::default()
+            .with_positions(Some(sparse_delta(
                 &[1, 2, 3, 7, 8],
                 &[zero, delta, delta, delta, double_delta]
-            )),
-            normals: Some(sparse_delta(&[5], &[delta])),
-            tangents: Some(sparse_delta(&[6], &[delta])),
-        }
+            )))
+            .with_normals(Some(sparse_delta(&[5], &[delta])))
+            .with_tangents(Some(sparse_delta(&[6], &[delta])))
     );
     assert_eq!(
         result.morph_deltas[1].positions,

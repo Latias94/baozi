@@ -88,10 +88,7 @@ fn xml_honors_the_configured_import_depth() {
         )
     };
     for maximum in [2, 260] {
-        let limits = ImportLimits {
-            max_depth: maximum,
-            ..ImportLimits::default()
-        };
+        let limits = ImportLimits::default().with_max_depth(maximum);
         let permitted = input(maximum - 1);
         let rejected = input(maximum);
         let importer = importer(ImportMode::Strict).with_limits(limits);
@@ -201,10 +198,7 @@ fn graph_expansion_rejects_cycles_and_applies_occurrence_limits() {
     assert!(error.to_string().contains("instance_node cycle"), "{error}");
 
     let error = importer
-        .with_limits(ImportLimits {
-            max_nodes: 6,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_nodes(6))
         .read_bytes("limited.dae", source.as_bytes())
         .unwrap_err();
     assert!(matches!(

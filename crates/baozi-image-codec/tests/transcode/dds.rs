@@ -103,10 +103,7 @@ fn signed_bc5_maps_red_and_green_for_dx10_and_legacy_headers() {
 fn assert_signed_pixels(inputs: &[Vec<u8>], pixels: &[u8]) {
     let mut scene = scene(inputs.iter().map(|bytes| encoded(bytes, None, None)));
     TextureTranscoder::png()
-        .with_limits(DecodeLimits {
-            max_pixel_bytes: pixels.len(),
-            ..DecodeLimits::default()
-        })
+        .with_limits(DecodeLimits::default().with_max_pixel_bytes(pixels.len()))
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap();

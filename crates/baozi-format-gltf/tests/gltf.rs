@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 fn importer() -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats)
 }
 
@@ -45,10 +45,8 @@ fn lenient_defaults_to_first_scene_and_preserves_optional_extensions() {
             .contains("unrecognized glTF extension VENDOR_note")
     );
     let report = read(
-        &importer().with_option(GltfOptions {
-            scene_selection: GltfSceneSelection::Index(1),
-            ..Default::default()
-        }),
+        &importer()
+            .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(1))),
         &document,
     )
     .unwrap();
@@ -75,10 +73,7 @@ fn malformed_glb_and_declared_required_extensions_are_rejected() {
 fn accessor_count_limits_precede_implicit_zero_allocation() {
     let mut document = point_document();
     document["accessors"][0]["count"] = json!(1_000_000);
-    let limits = ImportLimits {
-        max_vertices: 3,
-        ..Default::default()
-    };
+    let limits = ImportLimits::default().with_max_vertices(3);
     let error = read(&importer().with_limits(limits), &document).unwrap_err();
     assert!(matches!(
         error.kind(),
@@ -119,7 +114,7 @@ fn selected_scene_ignores_unused_resource_uris_and_shares_encoded_images() {
     else {
         panic!("missing encoded images")
     };
-    assert!(std::sync::Arc::ptr_eq(a, b));
+    assert!(a.ptr_eq(b));
     assert_eq!(&**a, &[0, 1, 2]);
     assert_eq!(report.loaded_assets().count(), 1);
     doc["textures"][0] = json!({"extensions":{"VENDOR_image":{"source":0}}});

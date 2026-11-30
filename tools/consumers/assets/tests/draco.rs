@@ -94,7 +94,7 @@ fn skinned_samples(scene: &Scene, clip: AnimationClipId, time: f64) -> Vec<[f64;
     evaluator
         .deform_primitive(scene, &pose, instance, 0, &mut result)
         .unwrap();
-    let normals = result.normals.unwrap();
+    let normals = result.normals().unwrap();
     referenced_samples(primitive, |vertex| {
         let [x, y, z] = result.positions[vertex];
         let [nx, ny, nz] = normals[vertex];

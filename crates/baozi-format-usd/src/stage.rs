@@ -22,6 +22,43 @@ mod material_bindings;
 mod references;
 mod timeline;
 
+// Concrete Imageables in OpenUSD 25.11 outside the runtime projection profile.
+const UNSUPPORTED_IMAGEABLES: &[&str] = &[
+    "BasisCurves",
+    "Capsule",
+    "Capsule_1",
+    "Cone",
+    "Cube",
+    "Cylinder",
+    "CylinderLight",
+    "Cylinder_1",
+    "DomeLight",
+    "DomeLight_1",
+    "Field3DAsset",
+    "GenerativeProcedural",
+    "GeometryLight",
+    "HermiteCurves",
+    "LightFilter",
+    "NurbsCurves",
+    "NurbsPatch",
+    "OpenVDBAsset",
+    "PhysicsDistanceJoint",
+    "PhysicsFixedJoint",
+    "PhysicsJoint",
+    "PhysicsPrismaticJoint",
+    "PhysicsRevoluteJoint",
+    "PhysicsSphericalJoint",
+    "Plane",
+    "PluginLight",
+    "PluginLightFilter",
+    "Points",
+    "PortalLight",
+    "SpatialAudio",
+    "Sphere",
+    "TetMesh",
+    "Volume",
+];
+
 pub(crate) struct Index<'a, 'data> {
     layer: &'a Layer<'data>,
     paths: Vec<String>,
@@ -294,7 +331,8 @@ impl Projection<'_> {
                 row = index.ends[row];
                 continue;
             }
-            let formulation = match prim.type_name.as_ref() {
+            let prim_type = prim.type_name.as_ref();
+            let read_visibility = match prim_type {
                 "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "SkelAnimation"
                 | "BlendShape" => {
                     row = index.ends[row];
@@ -302,18 +340,15 @@ impl Projection<'_> {
                 }
                 "" | "Scope" | "Xform" | "SkelRoot" | "Skeleton" | "Mesh" | "Camera"
                 | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" | "PointInstancer" => {
-                    prim.type_name.as_ref()
+                    true
                 }
                 kind => {
-                    ctx.recover(
-                        "usd.prim_type",
-                        format!("unsupported {kind} prim at {}", index.path(row)),
-                        None,
-                    )?;
-                    ""
+                    let message = format!("unsupported {kind} prim at {}", index.path(row));
+                    ctx.recover("usd.prim_type", message, None)?;
+                    UNSUPPORTED_IMAGEABLES.contains(&kind)
                 }
             };
-            let mut visibility = if !formulation.is_empty() || prim.type_name.is_empty() {
+            let mut visibility = if read_visibility {
                 authored_visibility(prim, index.path(row), ctx)?
             } else {
                 None
@@ -328,7 +363,7 @@ impl Projection<'_> {
                 invisible_until = invisible_until.max(index.ends[row]);
             }
             let visible = row >= invisible_until;
-            let point_instancer = formulation == "PointInstancer";
+            let point_instancer = prim_type == "PointInstancer";
             if point_instancer {
                 if visible && !instancer::supported_host(index, row, start, ctx)? {
                     row = index.ends[row];
@@ -369,7 +404,7 @@ impl Projection<'_> {
                 }
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
-            if formulation != "Mesh" {
+            if prim_type != "Mesh" {
                 custom_properties::capture(prim, &mut self.scene[node].metadata, self.budget, ctx)?;
             }
             nodes[row - start] = Some(node);
@@ -385,7 +420,7 @@ impl Projection<'_> {
             if arc.is_some()
                 || visible
                     && matches!(
-                        formulation,
+                        prim_type,
                         "Mesh"
                             | "Camera"
                             | "DistantLight"
@@ -399,7 +434,7 @@ impl Projection<'_> {
                     visible,
                     authored_visibility: visibility,
                 };
-                push(&mut attachments, (row, host, formulation, arc), self.budget)?;
+                push(&mut attachments, (row, host, prim_type, arc), self.budget)?;
             }
             row += 1;
         }
@@ -410,11 +445,11 @@ impl Projection<'_> {
             skeletons: Skeletons::default(),
             material_ancestors: MaterialAncestors::default(),
         };
-        for (row, host, formulation, arc) in attachments {
+        for (row, host, prim_type, arc) in attachments {
             ctx.check_cancelled()?;
             let prim = index.nth(row);
             if host.visible {
-                match formulation {
+                match prim_type {
                     "Mesh" => self.mesh(index, row, host.node, &mut meshes, ctx)?,
                     "Camera" => {
                         visuals::camera(prim, host.node, &mut self.scene, self.budget, ctx)?
@@ -426,7 +461,7 @@ impl Projection<'_> {
                 }
             }
             if let Some(arc) = arc {
-                if formulation == "Mesh"
+                if prim_type == "Mesh"
                     || index
                         .children(row)
                         .any(|child| index.nth(child).specifier == Specifier::Over)

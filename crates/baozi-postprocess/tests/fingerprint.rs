@@ -1,3 +1,5 @@
+#![cfg(feature = "fingerprint")]
+
 use baozi_core::{
     AuthoredTransform, LogicalMesh, Node, Primitive, Quat, Scene, SceneSpace, TopologyKind, Vec3,
 };

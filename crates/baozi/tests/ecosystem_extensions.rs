@@ -12,7 +12,7 @@ use baozi::scene::{CameraId, MaterialId, MeshId, MetadataMap, MetadataValue, Nod
 use baozi::{
     ExportError, ExportErrorKind, ExportMode, Exporter, ImportError, ImportMode, Importer, Scene,
 };
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, json};
 
 const PHYSICS: &str = "VENDOR_physics";
 
@@ -39,12 +39,12 @@ impl GltfImportExtension for Physics {
     fn read(
         &self,
         site: GltfExtensionSite,
-        payload: &RawValue,
+        payload: &str,
         ctx: &mut GltfExtensionContext<'_, '_>,
     ) -> Result<Option<MetadataValue>, ImportError> {
         use baozi::import::util::binary::BinaryReader;
 
-        let payload: Value = serde_json::from_str(payload.get())
+        let payload: Value = serde_json::from_str(payload)
             .map_err(|error| ImportError::invalid_data(error.to_string()))?;
         let node = index(&payload, "node")?;
         let node = ctx.node_id(node).ok_or_else(|| {
@@ -74,7 +74,7 @@ fn index(payload: &Value, field: &str) -> Result<usize, ImportError> {
 }
 
 impl GltfExportExtension for Physics {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         PHYSICS
     }
 
@@ -101,7 +101,7 @@ impl GltfExportExtension for Physics {
                 let mass = physics_field(fields, "mass")?;
                 payload["bufferView"] = json!(ctx.append_buffer_view(&mass.to_le_bytes())?);
             }
-            ctx.attach_from_metadata(target, PHYSICS, payload)?;
+            ctx.attach_from_metadata(target, PHYSICS, &payload.to_string())?;
             ctx.require()?;
         }
         Ok(())
@@ -426,7 +426,7 @@ mod archive {
 
         let mut context = PassContext::default().with_arena_remap(&scene);
         Pipeline::max_quality()
-            .with(TranscodeImages::new(Arc::new(TgaToPng)))
+            .with(TranscodeImages::new(TgaToPng))
             .run_with(&mut scene, &mut context)
             .unwrap();
         let remap = context.arena_remap().unwrap();

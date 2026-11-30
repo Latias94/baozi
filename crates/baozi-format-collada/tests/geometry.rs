@@ -317,20 +317,8 @@ fn charges_geometry_counts_for_each_part() {
         format!(r#"{POSITION}<tristrips count="2">{VERTEX}<p>0 1 2</p><p>1 2 3</p></tristrips>"#);
     let document = document(&mesh);
     for (limits, resource) in [
-        (
-            ImportLimits {
-                max_vertices: 5,
-                ..ImportLimits::default()
-            },
-            "vertices",
-        ),
-        (
-            ImportLimits {
-                max_indices: 5,
-                ..ImportLimits::default()
-            },
-            "indices",
-        ),
+        (ImportLimits::default().with_max_vertices(5), "vertices"),
+        (ImportLimits::default().with_max_indices(5), "indices"),
     ] {
         let error = importer(ImportMode::Lenient)
             .with_limits(limits)

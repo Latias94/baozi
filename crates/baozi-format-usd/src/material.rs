@@ -8,9 +8,9 @@ use baozi_core::{
     TextureBinding, TextureBlendOp, TextureChannel, TextureChannelSwizzle, TextureRole,
     TransmissionFactors,
 };
+use baozi_import::util::alloc::try_reserve_map;
 use baozi_import::{
     AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind,
-    try_reserve_map,
 };
 
 use crate::layer::{Value, push};

@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
 
-use baozi_core::{MeshId, MetadataValue, NodeId, Scene, TextureRole, authored_metadata};
+use baozi_core::{MeshId, MetadataValue, NodeId, Scene, TextureRole};
 use serde_json::{Map, Value, map::Entry};
 
 use super::{
@@ -169,7 +170,7 @@ pub trait GltfExportExtension: Send + Sync {
     ///
     /// The prefix uses uppercase ASCII letters or digits, followed by an underscore
     /// and an ASCII alphanumeric or underscore name. Built-in names are reserved.
-    fn name(&self) -> &str;
+    fn name(&self) -> &'static str;
 
     /// Emits this extension after the built-in encoder has created the document's entities.
     ///
@@ -179,6 +180,20 @@ pub trait GltfExportExtension: Send + Sync {
         scene: &Scene,
         ctx: &mut GltfExportExtensionContext<'_, '_>,
     ) -> Result<(), ExportError>;
+}
+
+impl<T: GltfExportExtension + ?Sized> GltfExportExtension for Arc<T> {
+    fn name(&self) -> &'static str {
+        (**self).name()
+    }
+
+    fn export(
+        &self,
+        scene: &Scene,
+        ctx: &mut GltfExportExtensionContext<'_, '_>,
+    ) -> Result<(), ExportError> {
+        (**self).export(scene, ctx)
+    }
 }
 
 /// Opt-in glTF export handlers, invoked in registration order.
@@ -199,15 +214,24 @@ impl GltfExportExtensions {
 
     /// Appends a handler. Export rejects invalid, reserved, and duplicate names.
     #[must_use]
-    pub fn with_extension(mut self, handler: Arc<dyn GltfExportExtension>) -> Self {
-        self.handlers.push(handler);
+    pub fn with_extension(mut self, handler: impl GltfExportExtension + 'static) -> Self {
+        self.handlers.push(Arc::new(handler));
         self
+    }
+}
+
+impl fmt::Debug for GltfExportExtensions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GltfExportExtensions")
+            .field("handler_count", &self.handlers.len())
+            .finish()
     }
 }
 
 #[derive(Default)]
 pub(super) struct RegisteredExtensions {
-    handlers: Vec<(String, Arc<dyn GltfExportExtension>)>,
+    handlers: Vec<(&'static str, Arc<dyn GltfExportExtension>)>,
 }
 
 impl RegisteredExtensions {
@@ -238,7 +262,7 @@ impl RegisteredExtensions {
                     "duplicate glTF export extension name {name:?}"
                 )));
             }
-            handlers.push((name.to_owned(), Arc::clone(handler)));
+            handlers.push((name, Arc::clone(handler)));
         }
         Ok(Self { handlers })
     }
@@ -246,7 +270,7 @@ impl RegisteredExtensions {
     pub(super) fn contains(&self, name: &str) -> bool {
         self.handlers
             .iter()
-            .any(|(registered, _)| registered == name)
+            .any(|(registered, _)| *registered == name)
     }
 
     pub(super) fn defers_extras(&self, key: &str) -> bool {
@@ -266,7 +290,7 @@ impl RegisteredExtensions {
         if let Some((name, _)) = self
             .handlers
             .iter()
-            .find(|(name, _)| builder.used.contains(name.as_str()))
+            .find(|(name, _)| builder.used.contains(*name))
         {
             return Err(invalid(format!(
                 "glTF export extension name {name:?} is reserved"
@@ -280,7 +304,7 @@ impl RegisteredExtensions {
                 builder,
                 scene,
                 meshes,
-                name: name.clone(),
+                name,
                 consumed,
             };
             handler.export(scene, &mut context)?;
@@ -312,7 +336,7 @@ fn restore_namespaced_extras(
             continue;
         }
         let consumed = consumed.get(&target);
-        let remaining = authored_metadata(metadata).filter(|(key, _)| {
+        let remaining = metadata.iter().filter(|(key, _)| {
             is_namespaced_metadata_key(key) && !consumed.is_some_and(|keys| keys.contains(*key))
         });
         let object = target
@@ -410,8 +434,18 @@ pub struct GltfExportExtensionContext<'ctx, 'options> {
     builder: Builder<'ctx, 'options>,
     scene: &'ctx Scene,
     meshes: &'ctx [MeshVariants],
-    name: String,
+    name: &'static str,
     consumed: MetadataClaims,
+}
+
+impl fmt::Debug for GltfExportExtensionContext<'_, '_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GltfExportExtensionContext")
+            .field("name", &self.name)
+            .field("mode", &self.mode())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'scene> GltfExportExtensionContext<'scene, '_> {
@@ -461,7 +495,7 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
         self.builder.view(bytes, None)
     }
 
-    /// Attaches one JSON object under this handler's name on an emitted object.
+    /// Attaches one JSON object, supplied as text, under this handler's name on an emitted object.
     ///
     /// Success declares the extension in `extensionsUsed` and consumes matching raw metadata
     /// at this exact target. Duplicate attachments, non-object payloads, and missing targets
@@ -469,19 +503,21 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
     pub fn attach(
         &mut self,
         target: GltfExtensionTarget,
-        payload: Value,
+        payload: &str,
     ) -> Result<(), ExportError> {
         self.attach_payload(target, payload)?;
-        self.builder.deferred_metadata.consume(target, &self.name);
+        self.builder.deferred_metadata.consume(target, self.name);
         Ok(())
     }
 
     fn attach_payload(
         &mut self,
         target: GltfExtensionTarget,
-        payload: Value,
+        payload: &str,
     ) -> Result<(), ExportError> {
         self.check_cancelled()?;
+        let payload: Value = serde_json::from_str(payload)
+            .map_err(|error| invalid(format!("invalid glTF extension payload: {error}")))?;
         if !payload.is_object() {
             return Err(invalid("glTF extension payload must be a JSON object"));
         }
@@ -500,7 +536,7 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
                     "glTF extension target {target:?} has invalid extensions"
                 ))
             })?;
-        match extensions.entry(self.name.clone()) {
+        match extensions.entry(self.name.to_owned()) {
             Entry::Vacant(entry) => entry.insert(payload),
             Entry::Occupied(_) => {
                 return Err(invalid(format!(
@@ -539,7 +575,7 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
         &mut self,
         target: GltfExtensionTarget,
         key: &str,
-        payload: Value,
+        payload: &str,
     ) -> Result<(), ExportError> {
         self.check_cancelled()?;
         let valid = if key == self.name {
@@ -552,9 +588,7 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
                 }
                 _ => None,
             };
-            metadata.is_some_and(|metadata| {
-                authored_metadata(metadata).any(|(candidate, _)| candidate == key)
-            })
+            metadata.is_some_and(|metadata| metadata.contains_key(key))
         } else {
             false
         };
@@ -585,7 +619,7 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
         self.check_cancelled()?;
         let target = GltfExtensionTarget::Document;
         let Some(MetadataValue::Bool(required)) =
-            self.builder.deferred_metadata.get(target, &self.name)
+            self.builder.deferred_metadata.get(target, self.name)
         else {
             return Err(invalid(format!(
                 "expected a boolean glTF extension declaration for {:?} on the document",
@@ -597,7 +631,7 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
         } else {
             self.declare_used()?;
         }
-        self.builder.deferred_metadata.consume(target, &self.name);
+        self.builder.deferred_metadata.consume(target, self.name);
         Ok(())
     }
 
@@ -611,14 +645,12 @@ impl<'scene> GltfExportExtensionContext<'scene, '_> {
     /// Declares this extension in both `extensionsUsed` and `extensionsRequired`.
     pub fn require(&mut self) -> Result<(), ExportError> {
         self.declare_used()?;
-        self.builder.required.insert(Cow::Owned(self.name.clone()));
+        self.builder.required.insert(Cow::Borrowed(self.name));
         Ok(())
     }
 
     fn mark_used(&mut self) {
-        if !self.builder.used.contains(self.name.as_str()) {
-            self.builder.used.insert(Cow::Owned(self.name.clone()));
-        }
+        self.builder.used.insert(Cow::Borrowed(self.name));
     }
 
     /// Returns the loss policy selected by the caller.

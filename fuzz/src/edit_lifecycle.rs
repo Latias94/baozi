@@ -17,21 +17,20 @@ use crate::support::{assert_scene_reads, importer};
 
 const HEADER_BYTES: usize = 4;
 const MAX_ASSET_BYTES: usize = 8 * 1024;
-const EDIT_LIMITS: ImportLimits = ImportLimits {
-    max_file_bytes: MAX_ASSET_BYTES as u64,
-    max_total_bytes: MAX_ASSET_BYTES as u64,
-    max_files: 1,
-    max_asset_observation_bytes: (2 * MAX_ASSET_BYTES) as u64,
-    max_vertices: 128,
-    max_indices: 512,
-    max_meshes: 4,
-    max_nodes: 64,
-    max_depth: 4,
-    max_image_bytes: MAX_ASSET_BYTES as u64,
-    max_custom_properties: 0,
-    max_custom_property_bytes: 0,
-    max_diagnostics: 16,
-};
+const EDIT_LIMITS: ImportLimits = ImportLimits::new()
+    .with_max_file_bytes(MAX_ASSET_BYTES as u64)
+    .with_max_total_bytes(MAX_ASSET_BYTES as u64)
+    .with_max_files(1)
+    .with_max_asset_observation_bytes((2 * MAX_ASSET_BYTES) as u64)
+    .with_max_vertices(128)
+    .with_max_indices(512)
+    .with_max_meshes(4)
+    .with_max_nodes(64)
+    .with_max_depth(4)
+    .with_max_image_bytes(MAX_ASSET_BYTES as u64)
+    .with_max_custom_properties(0)
+    .with_max_custom_property_bytes(0)
+    .with_max_diagnostics(16);
 const STANDARD_SPACE: SceneSpace = SceneSpace {
     uv_origin: None,
     ..SceneSpace::WGPU
@@ -69,7 +68,7 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
             "lifecycle.gltf"
         };
         (
-            GLTF.get_or_init(|| importer(GltfImporter, EDIT_LIMITS)),
+            GLTF.get_or_init(|| importer(GltfImporter::default(), EDIT_LIMITS)),
             name,
         )
     } else if selection & 1 == 0 {
@@ -333,8 +332,9 @@ fn edit(
         token.cancel();
     }
     let before_cancel = cancelled.then(|| candidate.clone());
-    let mut context =
-        PassContext::new(Some(token.flag())).with_max_diagnostics(EDIT_LIMITS.max_diagnostics);
+    let mut context = PassContext::new()
+        .with_cancellation(token.clone())
+        .with_max_diagnostics(EDIT_LIMITS.max_diagnostics);
     let result = if let Some((mesh, primitive)) = selected {
         edit_primitive(&mut candidate, mesh, primitive, &pipeline, &mut context)
     } else {

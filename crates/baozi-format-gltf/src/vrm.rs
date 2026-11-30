@@ -3,6 +3,7 @@
 //! Available with the `vrm` feature.
 
 mod constraints;
+mod raw;
 mod types;
 mod value;
 
@@ -11,6 +12,9 @@ pub use types::*;
 pub(crate) use value::{FiniteF32, read_payload};
 
 use std::{collections::BTreeMap, mem::size_of};
+
+use constraints::DecodedConstraint;
+use raw::{RawAvatar, RawSpringBone};
 
 use crate::{
     budget::DecodeBudget,
@@ -35,17 +39,15 @@ const SPRING_EXTENSION: &str = "VRMC_springBone";
 /// The importer-owned `projection` entry holds source-to-scene ID maps for the
 /// referenced nodes, materials, and thumbnail images that survived selection.
 /// References with omitted maps remain unresolved.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct VrmMetadata {
     /// Avatar settings from the root `VRMC_vrm` extension, if present.
     pub avatar: Option<VrmAvatar>,
     /// Spring chains and colliders from the root `VRMC_springBone` extension, if present.
     pub spring_bone: Option<VrmSpringBone>,
     /// Node constraints keyed by the source index of the constrained node.
-    #[serde(default)]
     pub node_constraints: BTreeMap<u32, VrmNodeConstraint>,
-    #[serde(default)]
     projection: Projection,
 }
 
@@ -53,8 +55,8 @@ pub struct VrmMetadata {
 ///
 /// Strict import requires [`Self::meta`] and [`Self::humanoid`].
 /// See the [`VRMC_vrm` schema](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/schema/VRMC_vrm.schema.json).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct VrmAvatar {
     /// Authored extension version. The importer accepts `"1.0"`.
     pub spec_version: String,
@@ -87,10 +89,19 @@ impl VrmMetadata {
     /// }
     /// # }
     /// ```
+    ///
+    /// Decoding the projection directly from JSON fails to compile.
+    ///
+    /// ```compile_fail
+    /// use baozi_format_gltf::VrmMetadata;
+    ///
+    /// let _ = serde_json::from_str::<VrmMetadata>(r#"{"avatar":{"specVersion":"1.0"}}"#);
+    /// ```
     pub fn from_scene(scene: &Scene) -> Option<Self> {
         let value = scene.metadata.get("vrm")?;
         let json = serde_json::to_vec(&JsonMetadata(value)).ok()?;
-        let metadata: Self = serde_json::from_slice(&json).ok()?;
+        let raw: RawMetadata = serde_json::from_slice(&json).ok()?;
+        let metadata = raw.project();
         if let Some(avatar) = &metadata.avatar {
             check_spec_version(AVATAR_EXTENSION, &avatar.spec_version).ok()?;
         }
@@ -189,6 +200,32 @@ impl VrmAvatar {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename = "VrmMetadata", rename_all = "camelCase")]
+struct RawMetadata {
+    avatar: Option<RawAvatar>,
+    spring_bone: Option<RawSpringBone>,
+    #[serde(default)]
+    node_constraints: BTreeMap<u32, DecodedConstraint>,
+    #[serde(default)]
+    projection: Projection,
+}
+
+impl RawMetadata {
+    fn project(self) -> VrmMetadata {
+        VrmMetadata {
+            avatar: self.avatar.map(RawAvatar::project),
+            spring_bone: self.spring_bone.map(RawSpringBone::project),
+            node_constraints: self
+                .node_constraints
+                .into_iter()
+                .map(|(node, constraint)| (node, constraint.0))
+                .collect(),
+            projection: self.projection,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 struct Projection {
@@ -207,9 +244,11 @@ pub(crate) fn read_metadata(
 ) -> Result<Option<usize>, ImportError> {
     let extensions = doc.extensions.as_ref();
     let registry = &doc.registered_extensions;
-    let avatar = read_payload::<VrmAvatar>(extensions, AVATAR_EXTENSION, registry, budget, ctx)?;
+    let avatar = read_payload::<RawAvatar>(extensions, AVATAR_EXTENSION, registry, budget, ctx)?
+        .map(|(avatar, metadata)| (avatar.project(), metadata));
     let spring_bone =
-        read_payload::<VrmSpringBone>(extensions, SPRING_EXTENSION, registry, budget, ctx)?;
+        read_payload::<RawSpringBone>(extensions, SPRING_EXTENSION, registry, budget, ctx)?
+            .map(|(spring_bone, metadata)| (spring_bone.project(), metadata));
     let constraints = constraints::Constraints::read(doc, node_map, budget, ctx)?;
     if avatar.is_none() && spring_bone.is_none() && constraints.is_empty() {
         return Ok(None);

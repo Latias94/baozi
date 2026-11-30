@@ -354,13 +354,11 @@ fn ascii_and_binary_stl_do_not_consume_the_explicit_index_budget() {
     let ascii = solid("part");
     let binary = binary(1);
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
-        let importer = Importer::default()
-            .with_mode(mode)
-            .with_limits(ImportLimits {
-                max_vertices: 100,
-                max_indices: 0,
-                ..Default::default()
-            });
+        let importer = Importer::default().with_mode(mode).with_limits(
+            ImportLimits::default()
+                .with_max_vertices(100)
+                .with_max_indices(0),
+        );
         for bytes in [ascii.as_bytes(), binary.as_slice()] {
             let report = importer.read_bytes("part.stl", bytes).unwrap();
             let primitive = &report.scene.meshes[0].primitives[0];
@@ -385,27 +383,9 @@ fn strict_crlf_solids_keep_independent_meshes_and_share_limits() {
     assert_eq!(report.scene.meshes[1].primitives[0].face_count(), 1);
 
     for (limits, resource) in [
-        (
-            ImportLimits {
-                max_vertices: 5,
-                ..Default::default()
-            },
-            "vertices",
-        ),
-        (
-            ImportLimits {
-                max_meshes: 1,
-                ..Default::default()
-            },
-            "meshes",
-        ),
-        (
-            ImportLimits {
-                max_nodes: 1,
-                ..Default::default()
-            },
-            "nodes",
-        ),
+        (ImportLimits::default().with_max_vertices(5), "vertices"),
+        (ImportLimits::default().with_max_meshes(1), "meshes"),
+        (ImportLimits::default().with_max_nodes(1), "nodes"),
     ] {
         let error = importer()
             .with_limits(limits)
@@ -456,10 +436,7 @@ fn malformed_counts_and_components_fail_in_either_mode() {
     }
 
     let error = Importer::default()
-        .with_limits(ImportLimits {
-            max_vertices: 2,
-            ..Default::default()
-        })
+        .with_limits(ImportLimits::default().with_max_vertices(2))
         .read_bytes("limited.stl", &non_finite)
         .unwrap_err();
     assert!(matches!(

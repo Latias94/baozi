@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use baozi_core::{ImageData, ImageId, MetadataValue, PixelFormat, Scene, Texture};
-use baozi_image_codec::{DecodeImagesToRaw, PngTranscoder, TextureTranscoder};
+use baozi_image_codec::{DecodeImagesToRaw, TextureTranscoder};
 use baozi_postprocess::{
     CancellationToken, ImageTranscodeRequest, ImageTranscoder, PassContext, PostProcessError,
     PostProcessErrorKind, PostProcessPass, TranscodeImages, TranscodedImage,
@@ -232,7 +232,7 @@ fn pre_cancelled_passes_discard_all_replacements_with_either_source() {
         for use_flag in [false, true] {
             let token = CancellationToken::new();
             let context = if use_flag {
-                PassContext::new(Some(token.as_atomic()))
+                PassContext::new().with_cancellation(token.clone())
             } else {
                 PassContext::default().with_cancellation(token.clone())
             };
@@ -284,12 +284,11 @@ fn transcode_uses_the_supplied_pool_and_bounds_the_speculative_output() {
     });
     let limit = wide + tile;
     assert!(wide > limit / 2);
-    assert!(PngTranscoder::default().supports_parallel_transcode());
 
     let worker_pool = pool.clone();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
-    let pass = TranscodeImages::new(Arc::new(ObservedCodec(
+    let pass = TranscodeImages::new(ObservedCodec(
         codec,
         move |request: ImageTranscodeRequest<'_>| {
             let ImageData::Encoded { uri, .. } = request.source else {
@@ -301,7 +300,7 @@ fn transcode_uses_the_supplied_pool_and_bounds_the_speculative_output() {
                 request.max_output_bytes,
             ));
         },
-    )))
+    ))
     .with_max_output_bytes(limit);
     let mut threaded = input.clone();
     pass.run(
@@ -333,7 +332,7 @@ fn worker_cancellation_discards_an_already_prepared_transcode_batch() {
             .map(|uri| encoded(TGA, Some("image/x-tga"), Some(uri))),
     );
     let original = input.images.clone();
-    let pass = TranscodeImages::new(Arc::new(ObservedCodec(
+    let pass = TranscodeImages::new(ObservedCodec(
         TextureTranscoder::png(),
         move |request: ImageTranscodeRequest<'_>| {
             assert!(worker_pool.current_thread_index().is_some());
@@ -355,7 +354,7 @@ fn worker_cancellation_discards_an_already_prepared_transcode_batch() {
                 _ => {}
             }
         },
-    )));
+    ));
     let mut context = PassContext::default()
         .with_cancellation(token)
         .with_thread_pool(&pool);

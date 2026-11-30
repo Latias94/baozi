@@ -4,7 +4,8 @@ use baozi_core::{
     ColorChannel, ColorInterpretation, CustomAttribute, CustomAttributeData, TexcoordChannel,
     TexcoordValues,
 };
-use baozi_import::{Diagnostic, ImportError, ImportLimits, ImportMode, try_reserve};
+use baozi_import::util::alloc::try_reserve;
+use baozi_import::{Diagnostic, ImportError, ImportLimits, ImportMode};
 
 use crate::accessor::{Accessor, AccessorData, Component, Shape};
 use crate::budget::{DecodeBudget, decoded_array};

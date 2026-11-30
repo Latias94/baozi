@@ -6,6 +6,7 @@ mod bone_weights;
 mod bounds;
 mod cache_opt;
 mod convert_materials;
+#[cfg(feature = "fingerprint")]
 mod fingerprint;
 mod fix_normals;
 mod float_scale;
@@ -37,10 +38,11 @@ pub use bone_weights::LimitBoneWeights;
 pub use bounds::GenerateBounds;
 pub use cache_opt::OptimizeVertexCache;
 pub use convert_materials::ConvertMaterialsToMetallicRoughness;
+#[cfg(feature = "fingerprint")]
 pub use fingerprint::canonical_geometry_hash;
 pub use fix_normals::FixInfacingNormals;
 pub use join_vertices::UnifyAndJoinVertices;
-pub use lod::{LodEntry, LodLevelSpec, build_lod_chain};
+pub use lod::{LodEntry, LodLevelSpec, build_lod_chain, into_lod_chain};
 pub use narrow_positions::NarrowPositionsToF32;
 pub use normals::{GenerateNormals, NormalMode};
 pub use optimize_graph::OptimizeGraph;

@@ -191,7 +191,6 @@ pub struct Primitive {
     /// Optional base material ID used when a material variant supplies no override.
     pub material: Option<MaterialId>,
     /// Overrides of `material` keyed by scene variant ID, with at most one per variant.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub material_variants: Vec<(MaterialVariantId, MaterialId)>,
     /// Zero-based vertex index for each corner. `None` uses positions in order.
     /// An explicit empty list defines zero corners.
@@ -365,6 +364,8 @@ pub struct LogicalMesh {
     pub default_morph_weights: Vec<f32>,
     /// Application or source metadata attached to the mesh.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
 }
 
 impl LogicalMesh {
@@ -388,7 +389,6 @@ pub struct MeshInstance {
     pub mesh: MeshId,
     /// `None` places the mesh once at the node. `Some` places it only at the listed transforms,
     /// each local to the node, so an empty list places it zero times.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub instance_transforms: Option<Vec<AuthoredTransform>>,
     /// Joint palette used to interpret the mesh's skin influence rows, when selected.
     pub skin: Option<SkinId>,

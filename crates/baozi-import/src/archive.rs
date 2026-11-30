@@ -1,9 +1,10 @@
+use baozi_core::SharedBytes;
 use std::collections::{HashMap, hash_map::Entry};
 use std::fmt;
 use std::io::{self, Cursor, Read, SeekFrom};
 use std::mem::size_of;
 use std::num::NonZeroU64;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use flate2::read::DeflateDecoder;
 use rawzip::{
@@ -13,7 +14,7 @@ use rawzip::{
 
 use crate::budget::SharedByteBudget;
 use crate::io::{check_cancelled, list_indexed_dir};
-use crate::limits::{try_reserve_exact, try_reserve_map};
+use crate::util::alloc::{try_reserve_exact, try_reserve_map};
 use crate::{
     AssetHandle, AssetIo, AssetPath, AssetStream, CancellationToken, ImportError, ImportErrorKind,
     ImportLimits, IoError, PathError,
@@ -33,7 +34,7 @@ use crate::{
 pub struct ZipAssetIo {
     archive: ZipArchive<ArchiveSource>,
     index: HashMap<AssetPath, ArchiveEntry>,
-    cache: Mutex<HashMap<AssetPath, Arc<[u8]>>>,
+    cache: Mutex<HashMap<AssetPath, SharedBytes>>,
     budget: SharedByteBudget,
     max_entry_bytes: u64,
 }
@@ -69,7 +70,7 @@ impl ZipAssetIo {
     }
 
     /// Indexes an archive while reusing the supplied backing allocation.
-    pub fn from_bytes(bytes: Arc<[u8]>, limits: &ImportLimits) -> Result<Self, ImportError> {
+    pub fn from_bytes(bytes: SharedBytes, limits: &ImportLimits) -> Result<Self, ImportError> {
         Self::from_handle(AssetHandle::Bytes(bytes), limits)
     }
 
@@ -84,7 +85,7 @@ impl ZipAssetIo {
 
     /// Indexes shared backing bytes and uses `cancellation` for subsequent entry reads.
     pub fn from_bytes_with_cancellation(
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         limits: &ImportLimits,
         cancellation: CancellationToken,
     ) -> Result<Self, ImportError> {
@@ -395,7 +396,7 @@ impl AssetIo for ZipAssetIo {
             .map_err(|_| io::Error::other("ZIP cache lock poisoned"))?;
         check_cancelled(cancellation)?;
         if let Some(bytes) = cache.get(path) {
-            return Ok(AssetHandle::Bytes(Arc::clone(bytes)));
+            return Ok(AssetHandle::Bytes(bytes.clone()));
         }
 
         let declared = wayfinder.uncompressed_size_hint();
@@ -428,9 +429,9 @@ impl AssetIo for ZipAssetIo {
         };
 
         cache.try_reserve(1).map_err(io::Error::other)?;
-        let bytes: Arc<[u8]> = bytes.into();
+        let bytes: SharedBytes = bytes.into();
         check_cancelled(cancellation)?;
-        cache.insert(path.clone(), Arc::clone(&bytes));
+        cache.insert(path.clone(), bytes.clone());
         charge.commit();
         Ok(AssetHandle::Bytes(bytes))
     }
@@ -647,6 +648,7 @@ fn invalid_entry(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use std::io::{Seek, Write};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flate2::{Compression, write::DeflateEncoder};
@@ -654,7 +656,7 @@ mod tests {
 
     use super::*;
 
-    fn zip(dirs: &[&str], files: &[(&str, &[u8], CompressionMethod)]) -> Arc<[u8]> {
+    fn zip(dirs: &[&str], files: &[(&str, &[u8], CompressionMethod)]) -> SharedBytes {
         zip_bytes(dirs, files, None).into()
     }
 
@@ -701,7 +703,7 @@ mod tests {
         writer.finish().unwrap()
     }
 
-    fn open_bytes(archive: &ZipAssetIo, path: &AssetPath) -> Arc<[u8]> {
+    fn open_bytes(archive: &ZipAssetIo, path: &AssetPath) -> SharedBytes {
         let AssetHandle::Bytes(bytes) = archive.open(path).unwrap() else {
             panic!("ZIP entries should return shared bytes");
         };
@@ -819,7 +821,7 @@ mod tests {
 
     #[test]
     fn stored_profile_reserves_and_releases_shared_working_bytes() {
-        let backing: Arc<[u8]> = aligned_zip(&[("root.usda", b"#usda 1.0\n", STORED)]).into();
+        let backing: SharedBytes = aligned_zip(&[("root.usda", b"#usda 1.0\n", STORED)]).into();
         let backing_len = backing.len() as u64;
         let limits = ImportLimits::default();
         let budget = SharedByteBudget::new(limits.max_total_bytes);
@@ -854,10 +856,7 @@ mod tests {
     fn shared_budget_charges_a_verified_entry_once_after_backing_admission() {
         let backing = zip(&[], &[("side.bin", b"data", CompressionMethod::STORE)]);
         let backing_len = backing.len() as u64;
-        let limits = ImportLimits {
-            max_total_bytes: backing_len + 4,
-            ..Default::default()
-        };
+        let limits = ImportLimits::default().with_max_total_bytes(backing_len + 4);
         let budget = SharedByteBudget::new(limits.max_total_bytes);
         budget
             .reserve("archive backing", backing_len)
@@ -879,7 +878,7 @@ mod tests {
 
         let bytes = open_bytes(&archive, &path);
         assert_eq!(bytes.as_ref(), b"data");
-        assert!(Arc::ptr_eq(&bytes, &open_bytes(&archive, &path)));
+        assert!(SharedBytes::ptr_eq(&bytes, &open_bytes(&archive, &path)));
         assert_eq!(budget.used(), limits.max_total_bytes);
     }
 
@@ -893,9 +892,8 @@ mod tests {
                 ("models/empty.bin", b"", CompressionMethod::STORE),
             ],
         );
-        let archive =
-            ZipAssetIo::from_bytes(Arc::clone(&backing), &ImportLimits::default()).unwrap();
-        assert_eq!(Arc::strong_count(&backing), 2);
+        let archive = ZipAssetIo::from_bytes(backing.clone(), &ImportLimits::default()).unwrap();
+        assert!(backing.try_into_vec().is_err());
         let mut entries: Vec<_> = archive.entries().map(AssetPath::as_str).collect();
         entries.sort_unstable();
         assert_eq!(
@@ -910,7 +908,7 @@ mod tests {
         assert_eq!(path.as_str(), "images/color.bin");
         let bytes = open_bytes(&archive, &path);
         assert_eq!(bytes.as_ref(), b"texture");
-        assert!(Arc::ptr_eq(&bytes, &open_bytes(&archive, &path)));
+        assert!(SharedBytes::ptr_eq(&bytes, &open_bytes(&archive, &path)));
         assert!(archive.exists(&path));
         assert_eq!(archive.entry_size(&path), Some(7));
         assert!(!archive.exists(&AssetPath::new("models").unwrap()));
@@ -980,10 +978,7 @@ mod tests {
             &["folder/"],
             &[("folder/item.bin", b"one", CompressionMethod::STORE)],
         );
-        let limits = ImportLimits {
-            max_files: 1,
-            ..ImportLimits::default()
-        };
+        let limits = ImportLimits::default().with_max_files(1);
         let error = ZipAssetIo::from_bytes(bytes, &limits).unwrap_err();
         assert!(matches!(
             error.kind(),
@@ -1009,11 +1004,8 @@ mod tests {
         let first = AssetPath::new("first.bin").unwrap();
         let second = AssetPath::new("second.bin").unwrap();
 
-        let limits = ImportLimits {
-            max_total_bytes: backing_len - 1,
-            ..ImportLimits::default()
-        };
-        let error = ZipAssetIo::from_bytes(Arc::clone(&backing), &limits).unwrap_err();
+        let limits = ImportLimits::default().with_max_total_bytes(backing_len - 1);
+        let error = ZipAssetIo::from_bytes(backing.clone(), &limits).unwrap_err();
         assert!(matches!(
             error.kind(),
             ImportErrorKind::LimitExceeded {
@@ -1022,12 +1014,9 @@ mod tests {
             }
         ));
 
-        let limits = ImportLimits {
-            max_file_bytes: backing_len,
-            ..ImportLimits::default()
-        };
+        let limits = ImportLimits::default().with_max_file_bytes(backing_len);
         assert!(backing_len < payload.len() as u64);
-        let archive = ZipAssetIo::from_bytes(Arc::clone(&backing), &limits).unwrap();
+        let archive = ZipAssetIo::from_bytes(backing.clone(), &limits).unwrap();
         assert!(matches!(
             archive.open(&first),
             Err(IoError::LimitExceeded { resource: "ZIP entry bytes", actual: 4096, maximum })
@@ -1035,10 +1024,8 @@ mod tests {
         ));
         assert_eq!(open_bytes(&archive, &second).as_ref(), b"two");
 
-        let limits = ImportLimits {
-            max_total_bytes: backing_len + payload.len() as u64,
-            ..ImportLimits::default()
-        };
+        let limits =
+            ImportLimits::default().with_max_total_bytes(backing_len + payload.len() as u64);
         let archive = ZipAssetIo::from_bytes(backing, &limits).unwrap();
         let bytes = open_bytes(&archive, &first);
         assert_eq!(bytes.as_ref(), payload);
@@ -1047,7 +1034,7 @@ mod tests {
             Err(IoError::LimitExceeded { resource: "ZIP total bytes", actual, maximum })
                 if maximum == limits.max_total_bytes && actual == maximum + 3
         ));
-        assert!(Arc::ptr_eq(&bytes, &open_bytes(&archive, &first)));
+        assert!(SharedBytes::ptr_eq(&bytes, &open_bytes(&archive, &first)));
     }
 
     #[test]
@@ -1065,10 +1052,7 @@ mod tests {
             .position(|sig| sig == b"PK\x01\x02")
             .unwrap();
         backing[directory + 16] ^= 1;
-        let limits = ImportLimits {
-            max_total_bytes: backing.len() as u64 + 3,
-            ..ImportLimits::default()
-        };
+        let limits = ImportLimits::default().with_max_total_bytes(backing.len() as u64 + 3);
         let archive = ZipAssetIo::from_bytes(backing.into(), &limits).unwrap();
         let damaged = AssetPath::new("damaged.bin").unwrap();
         for _ in 0..2 {
@@ -1103,7 +1087,7 @@ mod tests {
     }
 
     struct CountingStream {
-        cursor: Cursor<Arc<[u8]>>,
+        cursor: Cursor<SharedBytes>,
         bytes_read: Arc<AtomicUsize>,
         cancel_on_read: Option<(u64, usize, CancellationToken)>,
     }
@@ -1238,7 +1222,7 @@ mod tests {
         let after_read = bytes_read.load(Ordering::Relaxed);
         assert_eq!(first.as_ref(), payload);
         assert!(after_read >= after_index + payload.len());
-        assert!(Arc::ptr_eq(&first, &open_bytes(&archive, &path)));
+        assert!(SharedBytes::ptr_eq(&first, &open_bytes(&archive, &path)));
         assert_eq!(bytes_read.load(Ordering::Relaxed), after_read);
     }
 }

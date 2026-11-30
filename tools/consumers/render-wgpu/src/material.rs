@@ -1,7 +1,6 @@
 use baozi::scene::{
     AlphaMode, AttributeDomain, BlendMode, ColorInterpretation, Material, Primitive, ShadingModel,
-    TangentBasis, TexcoordValues, TextureBinding, TextureBlendOp, TextureChannel, TextureRole,
-    UvOrigin,
+    TexcoordValues, TextureBinding, TextureBlendOp, TextureChannel, TextureRole, UvOrigin,
 };
 use bytemuck::{Pod, Zeroable};
 
@@ -187,11 +186,10 @@ impl<'a> UvChannel<'a> {
 
     /// Returns the direction of the sampled U axis in tangent space and the UV orientation.
     pub fn tangent_frame(&self, primitive: &Primitive) -> [f32; 4] {
-        let tangent_uv_set = primitive.tangents.as_ref().and_then(|tangent| {
-            tangent
-                .uv_set()
-                .or((tangent.basis == TangentBasis::MikkTSpace).then_some(0))
-        });
+        let tangent_uv_set = primitive
+            .tangents
+            .as_ref()
+            .and_then(|tangent| tangent.uv_set());
         if tangent_uv_set.is_some_and(|set| {
             !primitive
                 .texcoord(set)
@@ -206,15 +204,15 @@ impl<'a> UvChannel<'a> {
         }
         let uv_orientation = determinant.signum();
         let scale = v_from_u.abs().max(v_from_v.abs());
-        let origin_orientation = if self.origin == Some(UvOrigin::BottomLeft) {
-            -1.0
-        } else {
+        let image_up = if self.origin == Some(UvOrigin::BottomLeft) {
             1.0
+        } else {
+            -1.0
         };
         [
             (v_from_v * uv_orientation / scale) as f32,
-            (-v_from_u * uv_orientation / scale) as f32,
-            (uv_orientation * origin_orientation) as f32,
+            (-v_from_u * uv_orientation * image_up / scale) as f32,
+            uv_orientation as f32,
             0.0,
         ]
     }

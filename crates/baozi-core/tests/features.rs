@@ -311,11 +311,8 @@ fn morph_target_metadata_uses_its_mesh_id_without_a_placement() {
     let mut scene = Scene::new();
     let mut annotated_mesh = LogicalMesh::default();
     annotated_mesh.morph_targets.extend(
-        std::iter::repeat_with(|| MorphTargetInfo {
-            metadata: nested_metadata(),
-            ..MorphTargetInfo::default()
-        })
-        .take(2),
+        std::iter::repeat_with(|| MorphTargetInfo::default().with_metadata(nested_metadata()))
+            .take(2),
     );
     annotated_mesh.default_morph_weights = vec![0.0; 2];
     let mesh = scene.add_mesh(annotated_mesh);

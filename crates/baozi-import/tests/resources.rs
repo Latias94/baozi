@@ -1,8 +1,6 @@
+use baozi_core::SharedBytes;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi_core::Scene;
 use baozi_import::{
@@ -130,10 +128,7 @@ fn stream_ranges_use_measured_length_and_keep_the_primary_at_its_entry_point() {
         ));
         Ok(())
     })
-    .with_limits(ImportLimits {
-        max_total_bytes: LENGTH as u64,
-        ..Default::default()
-    });
+    .with_limits(ImportLimits::default().with_max_total_bytes(LENGTH as u64));
     import
         .read_asset(&io, &AssetPath::new("model.toy").unwrap())
         .unwrap();
@@ -160,7 +155,7 @@ fn truncated_range_fails_and_the_admitted_prefix_remains_readable() {
 fn interleaved_sidecar_reads_charge_the_largest_opened_length_once() {
     let opens = AtomicUsize::new(0);
     let io = TestIo(|name: &str| match name {
-        "model.toy" => Ok(AssetHandle::Bytes(Arc::from(&b"m"[..]))),
+        "model.toy" => Ok(AssetHandle::Bytes(SharedBytes::from(&b"m"[..]))),
         "side.bin" => {
             let length = match opens.fetch_add(1, Ordering::Relaxed) {
                 0 => 4,
@@ -190,7 +185,7 @@ fn interleaved_sidecar_reads_charge_the_largest_opened_length_once() {
         let (_, AssetHandle::Bytes(reopened)) = ctx.open_relative(&origin, "./side.bin")? else {
             panic!("expected cached sidecar bytes");
         };
-        assert!(Arc::ptr_eq(&buffered, &reopened));
+        assert!(SharedBytes::ptr_eq(&buffered, &reopened));
         assert!(matches!(
             ctx.open_relative(&origin, "too-many.bin")
                 .unwrap_err()
@@ -203,11 +198,11 @@ fn interleaved_sidecar_reads_charge_the_largest_opened_length_once() {
         ));
         Ok(())
     })
-    .with_limits(ImportLimits {
-        max_files: 2,
-        max_total_bytes: 7,
-        ..Default::default()
-    });
+    .with_limits(
+        ImportLimits::default()
+            .with_max_files(2)
+            .with_max_total_bytes(7),
+    );
     let path = AssetPath::new("model.toy").unwrap();
     let report = import.read_asset(&io, &path).unwrap();
     assert_eq!(
@@ -221,7 +216,7 @@ fn interleaved_sidecar_reads_charge_the_largest_opened_length_once() {
 fn relative_open_shares_missing_errors_and_allows_retry_after_a_limit() {
     let misses = AtomicUsize::new(0);
     let io = TestIo(|name: &str| match name {
-        "model.toy" => Ok(AssetHandle::Bytes(Arc::from(&b"m"[..]))),
+        "model.toy" => Ok(AssetHandle::Bytes(SharedBytes::from(&b"m"[..]))),
         "side.bin" => Ok(ShortStream::handle(b"side".to_vec(), 4)),
         _ => {
             misses.fetch_add(1, Ordering::Relaxed);
@@ -255,11 +250,11 @@ fn relative_open_shares_missing_errors_and_allows_retry_after_a_limit() {
         assert_eq!(ctx.budget().used(), 5);
         Ok(())
     })
-    .with_limits(ImportLimits {
-        max_files: 2,
-        max_total_bytes: 5,
-        ..Default::default()
-    })
+    .with_limits(
+        ImportLimits::default()
+            .with_max_files(2)
+            .with_max_total_bytes(5),
+    )
     .read_asset(&io, &AssetPath::new("model.toy").unwrap())
     .unwrap();
     assert_eq!(report.loaded_assets().count(), 2);
@@ -274,12 +269,10 @@ fn owned_reservations_and_decode_quotas_share_the_ledger() {
         clone.reserve("temporary", 4).unwrap()
     };
     bytes.reserve("source bytes", 5).unwrap().commit();
-    let limits = ImportLimits {
-        max_vertices: 2,
-        max_indices: 3,
-        max_image_bytes: 6,
-        ..Default::default()
-    };
+    let limits = ImportLimits::default()
+        .with_max_vertices(2)
+        .with_max_indices(3)
+        .with_max_image_bytes(6);
     let decode = DecodeBudget::new(limits, bytes.clone()).with_resource("toy decoded bytes");
     assert!(matches!(
         decode.check_array::<u16>(2).unwrap_err().kind(),
@@ -324,12 +317,15 @@ fn uri_origins_resolve_offline_and_through_memory_asset_io() {
         AssetPath::new("https://cdn.example.test/models/texture%20one.png?v=2#pixel").unwrap();
     let reference = "../texture%20one.png?v=2#pixel";
     let other_reference = "//other.example.test/texture.png";
-    let bytes: Arc<[u8]> = Arc::from(&b"m"[..]);
+    let bytes: SharedBytes = SharedBytes::from(&b"m"[..]);
     let case = importer({
         let bytes = bytes.clone();
         let expected = expected.clone();
         move |ctx| {
-            assert!(Arc::ptr_eq(&bytes, &ctx.primary_shared_bytes().unwrap()));
+            assert!(SharedBytes::ptr_eq(
+                &bytes,
+                &ctx.primary_shared_bytes().unwrap()
+            ));
             assert_eq!(ctx.read_primary_range(0, 1)?, b"m");
             let origin = ctx.source_path().clone();
             assert_eq!(ctx.resolve_reference(&origin, reference)?, expected);
@@ -348,7 +344,7 @@ fn uri_origins_resolve_offline_and_through_memory_asset_io() {
 
     let mut io = MemoryAssetIo::new();
     io.insert(origin.clone(), bytes);
-    io.insert(expected.clone(), Arc::<[u8]>::from(&b"texture"[..]));
+    io.insert(expected.clone(), SharedBytes::from(&b"texture"[..]));
     let report = importer(move |ctx| {
         let origin = ctx.source_path().clone();
         assert_eq!(ctx.resolve_reference(&origin, reference)?, expected);

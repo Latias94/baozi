@@ -5,10 +5,20 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 use super::topology::checkpoint;
 
 /// Keeps each vertex's strongest skin influences and normalizes the remaining weights.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LimitBoneWeights {
     /// Positive maximum number of influences per vertex.
     pub max_weights: usize,
+}
+
+impl LimitBoneWeights {
+    /// Sets the `max_weights` setting.
+    #[must_use]
+    pub const fn with_max_weights(mut self, value: usize) -> Self {
+        self.max_weights = value;
+        self
+    }
 }
 
 impl Default for LimitBoneWeights {

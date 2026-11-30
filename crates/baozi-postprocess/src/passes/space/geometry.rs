@@ -125,16 +125,6 @@ pub(super) fn flip_primitive_uvs(
             _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
         }
     }
-    if let Some(tangents) = &mut p.tangents
-        && tangents.basis != TangentBasis::Unknown
-    {
-        map_rows(&mut tangents.values, ctx, |[x, y, z, w]| Ok([x, y, z, -w]))?;
-    }
-    if let Some(bitangents) = &mut p.bitangents {
-        map_rows(&mut bitangents.values, ctx, |value| {
-            Ok(value.map(|lane| -lane))
-        })?;
-    }
     Ok(())
 }
 

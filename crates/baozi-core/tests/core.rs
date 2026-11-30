@@ -254,13 +254,14 @@ fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
         joints: vec![0, 0, 0],
         weights: vec![1.0; 3],
     });
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(MorphDelta::Sparse {
-            indices: vec![0],
-            values: vec![[100.0, 0.0, 0.0]],
-        }),
-        ..Default::default()
-    });
+    primitive
+        .morph_deltas
+        .push(
+            MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+                indices: vec![0],
+                values: vec![[100.0, 0.0, 0.0]],
+            })),
+        );
     scene.meshes.push({
         let mut mesh = LogicalMesh::new(vec![primitive]);
         mesh.morph_targets = vec![MorphTargetInfo::default()];

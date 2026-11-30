@@ -19,10 +19,20 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Non-triangle draws keep their original palettes. Opaque animation targets can prevent
 /// a split when their references cannot be remapped safely.
 /// Transparent draws that require multiple palettes may sort per fragment.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SplitByBoneCount {
     /// Maximum number of palette entries available to a skinned triangle draw.
     pub max_bones: usize,
+}
+
+impl SplitByBoneCount {
+    /// Sets the `max_bones` setting.
+    #[must_use]
+    pub const fn with_max_bones(mut self, value: usize) -> Self {
+        self.max_bones = value;
+        self
+    }
 }
 
 impl Default for SplitByBoneCount {

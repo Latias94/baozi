@@ -115,11 +115,11 @@ impl<'a, 'data> BlendShapes<'a, 'data> {
                 .map(|values| decode_offsets(values, ctx))
                 .transpose()?
                 .unzip();
-            targets.push(MorphTargetInfo {
-                name: Some(copy_text(shape.name, ctx)?),
-                mode: MorphMode::Relative,
-                ..MorphTargetInfo::default()
-            });
+            targets.push(
+                MorphTargetInfo::default()
+                    .with_name(Some(copy_text(shape.name, ctx)?))
+                    .with_mode(MorphMode::Relative),
+            );
             for (map, primitive) in maps.iter().zip(primitives.iter_mut()) {
                 ctx.check_cancelled()?;
                 let (positions, mut normals) =
@@ -140,11 +140,12 @@ impl<'a, 'data> BlendShapes<'a, 'data> {
                     )?;
                     normals = None;
                 }
-                primitive.morph_deltas.push(MorphTargetDeltas {
-                    positions,
-                    normals,
-                    tangents: None,
-                });
+                primitive.morph_deltas.push(
+                    MorphTargetDeltas::default()
+                        .with_positions(positions)
+                        .with_normals(normals)
+                        .with_tangents(None),
+                );
             }
         }
         geometry.mesh.morph_targets = targets;

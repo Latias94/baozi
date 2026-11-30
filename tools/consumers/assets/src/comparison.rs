@@ -1,6 +1,7 @@
 //! Fixed geometry-only comparison endpoints; the full asset workflow is independent.
 
-use std::{fmt, io::Read, ops::Range, path::Path, sync::Arc, time::Instant};
+use baozi::SharedBytes;
+use std::{fmt, io::Read, ops::Range, path::Path, time::Instant};
 
 use baozi::{
     AssetIo, AssetPath, FsAssetIo, ImportError, ImportLimits, Importer, MemoryAssetIo, Scene,
@@ -250,7 +251,7 @@ fn preload_primary(root: &Path, path: &AssetPath) -> Result<MemoryAssetIo> {
         AssetHandle::Stream(mut stream) => {
             let mut bytes = Vec::new();
             stream.read_to_end(&mut bytes)?;
-            Arc::from(bytes)
+            SharedBytes::from(bytes)
         }
     };
     let mut memory = MemoryAssetIo::new();
@@ -787,7 +788,6 @@ fn observe_output(output: &Output) -> Result<Observation> {
     }
     Ok(observation)
 }
-
 impl Output {
     fn bytes(&self) -> (usize, usize) {
         let mut logical = self.placements.len() * (size_of::<[[f64; 4]; 4]>() + size_of::<usize>());

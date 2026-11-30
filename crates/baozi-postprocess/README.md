@@ -30,7 +30,8 @@ Use `build_lod_chain` for multiple levels from one source scene. Each level spec
 ratio relative to LOD0 and can set an error cap and lock open borders. Inspect the achieved ratios
 and diagnostics when geometry constraints prevent reaching a requested target.
 
-Use `canonical_geometry_hash(&scene, 1e-5)` to compare placed geometry on a ten-micrometer
+With the default `fingerprint` feature, use `canonical_geometry_hash(&scene, 1e-5)` to compare
+placed geometry on a ten-micrometer
 grid in meters. The SHA-256 fingerprint normalizes coordinate conventions, face order,
 primitive grouping, and instancing. Compare assets with the same grid and surface tessellation.
 

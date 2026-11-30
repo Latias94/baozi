@@ -26,10 +26,7 @@ fn custom_properties_and_unconsumed_primvars_use_their_authored_types() {
         .options()
         .clone()
         .with_option(CustomPropertiesOptions::CaptureAll)
-        .with_limits(ImportLimits {
-            max_custom_properties: 10,
-            ..ImportLimits::default()
-        });
+        .with_limits(ImportLimits::default().with_max_custom_properties(10));
     let report = importer
         .read_bytes_with("properties.usda", USDA, &options)
         .unwrap();
@@ -102,17 +99,11 @@ fn prefixes_and_capture_limits_apply_across_nodes_and_meshes() {
 
     for (limits, resource) in [
         (
-            ImportLimits {
-                max_custom_properties: 3,
-                ..Default::default()
-            },
+            ImportLimits::default().with_max_custom_properties(3),
             "custom properties",
         ),
         (
-            ImportLimits {
-                max_custom_property_bytes: 1,
-                ..Default::default()
-            },
+            ImportLimits::default().with_max_custom_property_bytes(1),
             "custom property bytes",
         ),
     ] {

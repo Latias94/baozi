@@ -1,5 +1,5 @@
+use baozi_core::SharedBytes;
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use baozi_core::{CancellationToken, Image, ImageData, PixelFormat, Scene};
 use baozi_postprocess::{PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass};
@@ -20,7 +20,7 @@ pub struct DecodedImage {
     /// The nonzero height in pixels.
     pub height: u32,
     /// Exactly `width * height * 4` bytes, with the top row first.
-    pub bytes: Arc<[u8]>,
+    pub bytes: SharedBytes,
 }
 
 impl From<DecodedImage> for ImageData {
@@ -66,7 +66,7 @@ pub fn decode_image_rgba8(
 /// Image IDs and metadata are preserved. Pixel data and external references are left
 /// alone. Unsupported data, a budget failure, or cancellation leaves all images unchanged.
 /// On native targets, the `parallel` feature can use a host pool supplied in [`PassContext`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeImagesToRaw {
     limits: DecodeLimits,
     max_output_bytes: usize,
@@ -126,10 +126,9 @@ impl DecodeImagesToRaw {
                 for (batch, chunk) in images.chunks(width).enumerate() {
                     context.check_cancelled()?;
                     let first = batch * width;
-                    let worker_limits = DecodeLimits {
-                        max_pixel_bytes: self.limits.max_pixel_bytes.min(remaining / chunk.len()),
-                        ..self.limits
-                    };
+                    let worker_limits = (self.limits).with_max_pixel_bytes(
+                        self.limits.max_pixel_bytes.min(remaining / chunk.len()),
+                    );
                     let mut staged = 0;
                     if chunk.len() > 1
                         && worker_limits.max_pixel_bytes >= 2 * PixelFormat::Rgba8.bytes_per_pixel()
@@ -204,7 +203,10 @@ impl PostProcessPass for DecodeImagesToRaw {
                     DecodedImage {
                         width: dimensions.width,
                         height: dimensions.height,
-                        bytes: Arc::from(bytes.as_ref()),
+                        bytes: match bytes {
+                            Cow::Borrowed(bytes) => bytes.into(),
+                            Cow::Owned(bytes) => bytes.into(),
+                        },
                     },
                 ));
                 Ok(())
@@ -221,15 +223,11 @@ impl PostProcessPass for DecodeImagesToRaw {
 #[derive(Clone, Copy)]
 pub(crate) struct DecodeContext<'a> {
     checkpoint: &'a dyn Fn() -> Result<(), PostProcessError>,
-    share_pixels: bool,
 }
 
 impl<'a> DecodeContext<'a> {
     pub(crate) fn new(checkpoint: &'a dyn Fn() -> Result<(), PostProcessError>) -> Self {
-        Self {
-            checkpoint,
-            share_pixels: false,
-        }
+        Self { checkpoint }
     }
 
     pub(crate) fn check_cancelled(self) -> Result<(), PostProcessError> {
@@ -242,11 +240,7 @@ impl<'a> DecodeContext<'a> {
         width: u32,
         height: u32,
     ) -> Result<Dimensions, PostProcessError> {
-        let dimensions = limits.dimensions(width, height)?;
-        if self.share_pixels {
-            limits.pixel_bytes(dimensions, 2 * PixelFormat::Rgba8.bytes_per_pixel())?;
-        }
-        Ok(dimensions)
+        limits.dimensions(width, height)
     }
 }
 
@@ -265,8 +259,8 @@ fn decoded(
                 ..
             },
         ) => bytes.clone(),
-        (Cow::Borrowed(bytes), _) => Arc::from(bytes),
-        (Cow::Owned(bytes), _) => Arc::from(bytes),
+        (Cow::Borrowed(bytes), _) => SharedBytes::from(bytes),
+        (Cow::Owned(bytes), _) => SharedBytes::from(bytes),
     };
     Ok(DecodedImage {
         width: dimensions.width,
@@ -278,15 +272,8 @@ fn decoded(
 fn decoded_rgba<'a>(
     source: &'a ImageData,
     limits: DecodeLimits,
-    mut context: DecodeContext<'_>,
+    context: DecodeContext<'_>,
 ) -> Result<Rgba<'a>, PostProcessError> {
-    context.share_pixels = !matches!(
-        source,
-        ImageData::Pixels {
-            format: PixelFormat::Rgba8,
-            ..
-        }
-    );
     let rgba = rgba(source, limits, context, false)?.ok_or_else(|| {
         PostProcessError::invalid(match source {
             ImageData::External { uri, .. } => format!("unresolved image reference {uri}"),

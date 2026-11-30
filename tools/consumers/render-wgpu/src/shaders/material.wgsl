@@ -106,7 +106,7 @@ fn derivative_tangent(n: vec3<f32>, px: vec3<f32>, py: vec3<f32>, ux: vec2<f32>,
     let determinant = u.x * v.y - u.y * v.x;
     if determinant == 0.0 { return vec4(0.0); }
     let raw_tangent = (x * v.y - y * u.y) * sign(determinant);
-    let raw_bitangent = (y * u.x - x * v.x) * sign(determinant);
+    let raw_bitangent = (x * v.x - y * u.x) * sign(determinant);
     let tangent = unit(raw_tangent - n * dot(n, raw_tangent), vec3(0.0));
     let orientation = sign(dot(cross(n, tangent), raw_bitangent));
     return vec4(tangent, orientation);

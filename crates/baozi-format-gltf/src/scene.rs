@@ -9,8 +9,9 @@ use baozi_core::{
     AuthoredTransform, CameraId, LightId, Mat4, MeshId, MeshInstance, MeshInstanceId,
     MetadataValue, Node, NodeId, Quat, Scene, Skin, SkinId,
 };
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
-    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, try_reserve,
+    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -149,8 +150,8 @@ pub(crate) fn read_scene(
             .filter_map(|&child| nodes[child])
             .collect();
         node.transform = transform(raw, index, ctx)?;
-        node.metadata =
-            doc.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
+        node.source_index = crate::provenance::index(index)?;
+        node.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         let gpu_instancing = raw
             .extensions
             .as_ref()
@@ -443,7 +444,8 @@ fn read_skin(
     let mut skin = Skin::new(joints, inverse_bind_matrices);
     skin.name = raw.name.clone();
     skin.skeleton = skeleton;
-    skin.metadata = doc.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
+    skin.source_index = crate::provenance::index(index)?;
+    skin.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     Ok(skin)
 }
 

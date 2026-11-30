@@ -522,10 +522,7 @@ fn rejects_invalid_toc_ranges_and_quota_shortfalls() {
             .kind(),
         ImportErrorKind::InvalidData { .. }
     ));
-    let limits = ImportLimits {
-        max_total_bytes: STATIC.len() as u64 + 100,
-        ..ImportLimits::default()
-    };
+    let limits = ImportLimits::default().with_max_total_bytes(STATIC.len() as u64 + 100);
     assert!(matches!(
         importer(|_| panic!("budget was bypassed"))
             .with_limits(limits)

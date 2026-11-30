@@ -13,13 +13,10 @@ use serde_json::{Value, json};
 
 fn importer() -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats)
         .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions {
-            scene_selection: GltfSceneSelection::Index(1),
-            ..Default::default()
-        })
+        .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(1)))
 }
 
 fn avatar_document() -> Value {
@@ -365,7 +362,7 @@ fn image_policy_keeps_inline_thumbnail_projection_unless_images_are_skipped() {
             .read_bytes("avatar.gltf", bytes.as_bytes())
             .unwrap();
         let metadata = VrmMetadata::from_scene(&report.scene).unwrap();
-        assert_eq!(metadata.image_id(VrmSourceImageIndex(0)), expected);
+        assert_eq!(metadata.image_id(VrmSourceImageIndex::new(0)), expected);
         assert_eq!(report.scene.images.len(), usize::from(expected.is_some()));
     }
 }
@@ -380,7 +377,10 @@ fn reference_only_keeps_the_vrm_thumbnail_without_an_asset_backend() {
         )
         .unwrap();
     let metadata = VrmMetadata::from_scene(&report.scene).unwrap();
-    assert_eq!(metadata.image_id(VrmSourceImageIndex(0)), Some(ImageId(0)));
+    assert_eq!(
+        metadata.image_id(VrmSourceImageIndex::new(0)),
+        Some(ImageId(0))
+    );
     assert!(
         matches!(&report.scene.images[0].data, ImageData::External { uri, .. }
         if uri == "models/thumbnail.png")
@@ -658,11 +658,11 @@ fn from_scene_accepts_partial_projection() {
             (retained == Some("nodes")).then_some(NodeId(0))
         );
         assert_eq!(
-            metadata.material_id(VrmSourceMaterialIndex(1)),
+            metadata.material_id(VrmSourceMaterialIndex::new(1)),
             (retained == Some("materials")).then_some(MaterialId(0))
         );
         assert_eq!(
-            metadata.image_id(VrmSourceImageIndex(0)),
+            metadata.image_id(VrmSourceImageIndex::new(0)),
             (retained == Some("images")).then_some(ImageId(0))
         );
     }
@@ -828,10 +828,7 @@ fn structured_vrm_metadata_uses_the_shared_decode_budget() {
     let bytes = glb(&document);
     let maximum = bytes.len() as u64;
     let result = importer()
-        .with_limits(baozi_import::ImportLimits {
-            max_total_bytes: maximum,
-            ..Default::default()
-        })
+        .with_limits(baozi_import::ImportLimits::default().with_max_total_bytes(maximum))
         .read_bytes("avatar.vrm", &bytes);
     assert!(matches!(
         result.as_ref().err().map(baozi_import::ImportError::kind),
@@ -918,7 +915,7 @@ fn resolves_node_constraint_references_and_rejects_dependency_cycles() {
     assert_eq!(constraint.kind, VrmConstraintKind::Roll(VrmRollAxis::Z));
     assert_eq!(constraint.weight, 0.75);
     assert_eq!(avatar.node_id(constraint.source), Some(NodeId(0)));
-    assert_eq!(avatar.node_id(VrmSourceNodeIndex(3)), Some(NodeId(1)));
+    assert_eq!(avatar.node_id(VrmSourceNodeIndex::new(3)), Some(NodeId(1)));
 
     document["nodes"][2]["extensions"] = json!({(name): {
         "specVersion": "1.0", "constraint": {"rotation": {"source": 3}}

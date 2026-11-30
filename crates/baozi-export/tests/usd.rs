@@ -227,17 +227,17 @@ fn skeletal_and_morph_motion_roundtrips_at_keys_and_between_them() {
         vec![0; 3],
         vec![1.0; 3],
     ));
-    part.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(MorphDelta::Sparse {
-            indices: vec![0],
-            values: vec![[2.0, 0.0, 0.0]],
-        }),
-        normals: Some(MorphDelta::Sparse {
-            indices: vec![0],
-            values: vec![[0.5, 1.0, 0.0]],
-        }),
-        ..MorphTargetDeltas::default()
-    });
+    part.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Sparse {
+                indices: vec![0],
+                values: vec![[2.0, 0.0, 0.0]],
+            }))
+            .with_normals(Some(MorphDelta::Sparse {
+                indices: vec![0],
+                values: vec![[0.5, 1.0, 0.0]],
+            })),
+    );
     scene.animations.push(AnimationClip::new(
         1.0,
         vec![
@@ -274,8 +274,8 @@ fn skeletal_and_morph_motion_roundtrips_at_keys_and_between_them() {
                 let actual = deformed(&restored, time);
                 let expected = deformed(&scene, time);
                 assert_eq!(actual.positions, expected.positions, "{name} {time:?}");
-                let normals = actual.normals.unwrap();
-                assert_eq!(normals, expected.normals.unwrap(), "{name} {time:?}");
+                let normals = actual.normals().unwrap();
+                assert_eq!(normals, expected.normals().unwrap(), "{name} {time:?}");
                 assert_eq!(&normals[1..], &[[0.0, 0.0, 1.0]; 2]);
                 assert_eq!(normals[0][0] > 0.0, time != Some(0.0));
             }
@@ -599,56 +599,79 @@ fn empty_skinned_meshes_preserve_existing_atomic_outputs() {
 }
 
 #[test]
-fn inactive_material_groups_only_lose_nondefault_factors() {
+fn authored_unsupported_material_factors_are_reported_even_at_defaults() {
     let strict = Exporter::default().with_mode(ExportMode::Strict);
     let lenient = Exporter::default().with_mode(ExportMode::Lenient);
-    for model in [
-        ShadingModel::PbrMetallicRoughness,
-        ShadingModel::PbrSpecularGlossiness,
+    let mut scene = triangle_scene();
+    let id = scene.add_material(Material::default());
+    scene.meshes[0].primitives[0].material = Some(id);
+    let specular = Material {
+        shading_model: ShadingModel::PbrSpecularGlossiness,
+        pbr_metallic_roughness: Some(PbrMetallicRoughness::default()),
+        pbr_specular_glossiness: Some(PbrSpecularGlossiness::default()),
+        ..Material::default()
+    };
+    for (material, loss) in [
+        (Material::default(), None),
+        (specular.clone(), None),
+        (
+            Material {
+                pbr_specular_glossiness: Some(PbrSpecularGlossiness::default()),
+                ..Material::default()
+            },
+            Some("non-primary specular-glossiness"),
+        ),
+        (
+            Material {
+                legacy: Some(LegacyMaterial::default()),
+                ..Material::default()
+            },
+            Some("non-primary Phong"),
+        ),
+        (
+            Material {
+                toon: Some(ToonFactors::default()),
+                ..Material::default()
+            },
+            Some("toon"),
+        ),
+        (
+            Material {
+                pbr_metallic_roughness: Some(PbrMetallicRoughness {
+                    metallic: 0.25,
+                    ..PbrMetallicRoughness::default()
+                }),
+                ..specular
+            },
+            Some("non-primary metallic-roughness"),
+        ),
     ] {
-        let mut scene = triangle_scene();
-        let material = Material {
-            shading_model: model.clone(),
-            pbr_metallic_roughness: Some(PbrMetallicRoughness::default()),
-            pbr_specular_glossiness: Some(PbrSpecularGlossiness::default()),
-            legacy: Some(LegacyMaterial::default()),
-            toon: Some(ToonFactors::default()),
-            ..Material::default()
-        };
-        let id = scene.add_material(material);
-        scene.meshes[0].primitives[0].material = Some(id);
-        let (_, report) = strict.export_to_memory(OUTPUTS[0], &scene).unwrap();
-        assert!(report.diagnostics.is_empty());
+        let model = material.shading_model.clone();
+        scene[id] = material;
+        let assets = if let Some(factors) = loss {
+            let error = strict.export_to_memory(OUTPUTS[0], &scene).unwrap_err();
+            let ExportErrorKind::UnsupportedFeature {
+                code: "usd.material_factors",
+                message,
+            } = error.kind()
+            else {
+                panic!("{factors}: {error}");
+            };
+            assert!(message.contains(factors), "{message}");
 
-        for group in ["pbr", "legacy", "toon"] {
-            let mut authored = scene.clone();
-            let material = &mut authored[id];
-            match group {
-                "pbr" if model == ShadingModel::PbrMetallicRoughness => {
-                    material
-                        .pbr_specular_glossiness
-                        .as_mut()
-                        .unwrap()
-                        .glossiness = 0.25;
-                }
-                "pbr" => material.pbr_metallic_roughness.as_mut().unwrap().metallic = 0.25,
-                "legacy" => material.legacy.as_mut().unwrap().shininess = 4.0,
-                "toon" => material.toon.as_mut().unwrap().outline_width = 0.125,
-                _ => unreachable!(),
-            }
-            let error = strict.export_to_memory(OUTPUTS[0], &authored).unwrap_err();
-            assert!(matches!(
-                error.kind(),
-                ExportErrorKind::UnsupportedFeature {
-                    code: "usd.material_factors",
-                    ..
-                }
-            ));
-            let (assets, report) = lenient.export_to_memory(OUTPUTS[0], &authored).unwrap();
-            assert_eq!(report.diagnostics.len(), 1);
-            assert_eq!(report.diagnostics[0].code, "usd.material_factors");
-            assert_eq!(readback(assets).materials[0].shading_model, model);
-        }
+            let (assets, report) = lenient.export_to_memory(OUTPUTS[0], &scene).unwrap();
+            let [diagnostic] = report.diagnostics.as_slice() else {
+                panic!("{factors}: {:?}", report.diagnostics);
+            };
+            assert_eq!(diagnostic.code, "usd.material_factors");
+            assert!(diagnostic.message.contains(factors), "{diagnostic}");
+            assets
+        } else {
+            let (assets, report) = strict.export_to_memory(OUTPUTS[0], &scene).unwrap();
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            assets
+        };
+        assert_eq!(readback(assets).materials[0].shading_model, model);
     }
 }
 

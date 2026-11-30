@@ -254,11 +254,12 @@ impl<'a> VertexMap<'a> {
         };
         for (index, input) in source.morph_deltas.iter().enumerate() {
             checkpoint(ctx, index)?;
-            result.morph_deltas.push(MorphTargetDeltas {
-                positions: morph(&input.positions)?,
-                normals: morph(&input.normals)?,
-                tangents: morph(&input.tangents)?,
-            });
+            result.morph_deltas.push(
+                MorphTargetDeltas::default()
+                    .with_positions(morph(&input.positions)?)
+                    .with_normals(morph(&input.normals)?)
+                    .with_tangents(morph(&input.tangents)?),
+            );
         }
         checkpoint(ctx, 0)?;
         Ok(result)

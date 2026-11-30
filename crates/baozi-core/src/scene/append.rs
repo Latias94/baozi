@@ -3,7 +3,8 @@ use std::ops::Index;
 use super::{Scene, arena_id};
 use crate::{
     AnimationClipId, AnimationTarget, CameraId, ImageId, LightId, MaterialId, MaterialVariantId,
-    MeshId, MeshInstanceId, MetadataValue, NodeId, SamplerId, SkinId, TextureId, ValidationError,
+    MeshId, MeshInstanceId, MetadataValue, NodeId, SamplerId, SceneSpace, SkinId, TextureId,
+    ValidationError,
 };
 
 macro_rules! append_arenas {
@@ -104,19 +105,41 @@ impl Scene {
     /// space. Otherwise the spaces must match exactly, including unspecified conventions.
     /// The destination's display name takes precedence if present.
     ///
-    /// Metadata on individual entities is copied intact. Scene metadata is combined by key:
+    /// Metadata on individual entities is moved intact. Scene metadata is combined by key:
     /// distinct keys are kept, and equal values at the same key retain the destination value.
     /// Unequal values according to [`MetadataValue`] equality are an error, even if both
     /// values are maps. IDs in application metadata are not remapped.
     ///
-    /// This clones the inputs to stage the combined scene before replacing the destination.
+    /// The source's owned payloads move into the destination without cloning either scene.
+    /// A nonempty merge clears glTF document provenance on both inputs. An empty destination
+    /// adopts the source's provenance.
     ///
     /// # Errors
     ///
-    /// Both inputs and the combined scene are validated. Incompatible spaces, conflicting
+    /// Both inputs are validated before mutation. Incompatible spaces, conflicting
     /// metadata, ID overflow, opaque animation pointers, and scene-level VRM index data
     /// are rejected. The destination is unchanged on error.
-    pub fn append(&mut self, other: &Scene) -> Result<SceneAppendMap, ValidationError> {
+    pub fn append(&mut self, other: Scene) -> Result<SceneAppendMap, ValidationError> {
+        let (space, map) = self.prepare_append(&other)?;
+        self.append_prepared(other, space, map)
+    }
+
+    /// Appends a copy of `other`, leaving both its IDs and payloads available to its caller.
+    ///
+    /// Validation and compatibility checks run before `other` is cloned.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Scene::append`], without editing the destination on error.
+    pub fn append_cloned(&mut self, other: &Scene) -> Result<SceneAppendMap, ValidationError> {
+        let (space, map) = self.prepare_append(other)?;
+        self.append_prepared(other.clone(), space, map)
+    }
+
+    fn prepare_append(
+        &self,
+        other: &Scene,
+    ) -> Result<(SceneSpace, SceneAppendMap), ValidationError> {
         self.validate()?;
         other.validate()?;
         let space = if *self == Self::default() {
@@ -140,15 +163,44 @@ impl Scene {
             }
         }
 
-        let map = SceneAppendMap::new(self, other)?;
-        let mut incoming = other.clone();
+        Ok((space, SceneAppendMap::new(self, other)?))
+    }
+
+    fn append_prepared(
+        &mut self,
+        mut incoming: Scene,
+        space: SceneSpace,
+        map: SceneAppendMap,
+    ) -> Result<SceneAppendMap, ValidationError> {
         SceneRemap::Append(&map).rebase(&mut incoming)?;
-        let mut combined = self.clone();
-        combined.space = space;
-        extend_scene(&mut combined, incoming);
-        combined.validate()?;
-        *self = combined;
+        if *self == Self::default() {
+            *self = incoming;
+        } else {
+            if incoming != Self::default() {
+                self.clear_source_provenance();
+                incoming.clear_source_provenance();
+            }
+            self.space = space;
+            extend_scene(self, incoming);
+        }
         Ok(map)
+    }
+
+    /// Clears source document indices and unique animation names without changing authored metadata.
+    pub fn clear_source_provenance(&mut self) {
+        macro_rules! clear {
+            ($($arena:ident),+) => {
+                $(for item in &mut self.$arena {
+                    item.source_index = None;
+                })+
+            };
+        }
+        clear!(
+            nodes, meshes, materials, images, skins, cameras, lights, animations
+        );
+        for clip in &mut self.animations {
+            clip.unique_source_name = None;
+        }
     }
 }
 

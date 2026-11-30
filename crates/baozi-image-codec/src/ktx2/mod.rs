@@ -1,5 +1,4 @@
-use std::sync::Arc;
-
+use baozi_core::SharedBytes;
 use baozi_postprocess::{ImageTranscodeRequest, PostProcessError, TranscodedImage};
 
 use crate::{DecodeLimits, Dimensions, Rgba};
@@ -61,7 +60,7 @@ pub(crate) fn encode(
     drop(rgba);
     layout.write_header(&mut output, srgb, has_alpha);
     request.check_cancelled()?;
-    let image = TranscodedImage::new(Arc::from(output), "image/ktx2");
+    let image = TranscodedImage::new(SharedBytes::from(output), "image/ktx2");
     request.check_cancelled()?;
     Ok(image)
 }

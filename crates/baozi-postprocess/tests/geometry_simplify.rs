@@ -13,13 +13,7 @@ use baozi_postprocess::{
 };
 
 const GRID_CELLS: u32 = 8;
-const OPEN_BORDERS_WITH_SEAMS: SimplifyMesh = SimplifyMesh {
-    target_ratio: 0.5,
-    target_triangles: None,
-    max_error: None,
-    lock_borders: false,
-    preserve_seams: true,
-};
+const OPEN_BORDERS_WITH_SEAMS: SimplifyMesh = SimplifyMesh::new(0.5).with_lock_borders(false);
 type PositionEdge = [[u64; 3]; 2];
 
 fn indexed_triangles(positions: Positions, indices: Vec<u32>) -> Primitive {
@@ -376,10 +370,7 @@ fn keeps_skin_rows_and_joint_discontinuities_with_seam_preservation_disabled() {
     scene[instance].skin = Some(skin);
     simplify(
         &mut scene,
-        SimplifyMesh {
-            preserve_seams: false,
-            ..OPEN_BORDERS_WITH_SEAMS
-        },
+        OPEN_BORDERS_WITH_SEAMS.with_preserve_seams(false),
     );
 
     let output = &scene.meshes[0].primitives[0];
@@ -397,13 +388,14 @@ fn keeps_skin_rows_and_joint_discontinuities_with_seam_preservation_disabled() {
 #[test]
 fn reports_morph_and_non_triangle_skips_and_reduces_static_triangles() {
     let mut morphed = flat_patch(0.0);
-    morphed.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(MorphDelta::Sparse {
-            indices: vec![0, 5],
-            values: vec![[0.0, 0.0, 0.25], [0.0, 0.0, 0.5]],
-        }),
-        ..Default::default()
-    });
+    morphed
+        .morph_deltas
+        .push(
+            MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+                indices: vec![0, 5],
+                values: vec![[0.0, 0.0, 0.25], [0.0, 0.0, 0.5]],
+            })),
+        );
     let mut scene = scene_with(vec![morphed]);
     scene.meshes[0]
         .morph_targets
@@ -444,11 +436,9 @@ fn max_error_limits_endpoint_displacement_in_mesh_units() {
         let mut scene = original.clone();
         simplify(
             &mut scene,
-            SimplifyMesh {
-                target_ratio: 0.125,
-                max_error: Some(max_error),
-                ..Default::default()
-            },
+            SimplifyMesh::default()
+                .with_target_ratio(0.125)
+                .with_max_error(Some(max_error)),
         );
         let output = &scene.meshes[0].primitives[0];
         if max_error < 1.0 {
@@ -489,21 +479,13 @@ fn locks_each_open_border_segment_and_honors_an_explicit_triangle_target() {
     let original = scene_with(vec![source]);
     let mut locked = original.clone();
     let mut unlocked = original;
-    let options = SimplifyMesh {
-        target_ratio: 1.0,
-        target_triangles: Some(TARGET),
-        lock_borders: true,
-        preserve_seams: false,
-        ..Default::default()
-    };
+    let options = SimplifyMesh::default()
+        .with_target_ratio(1.0)
+        .with_target_triangles(Some(TARGET))
+        .with_lock_borders(true)
+        .with_preserve_seams(false);
     simplify(&mut locked, options);
-    simplify(
-        &mut unlocked,
-        SimplifyMesh {
-            lock_borders: false,
-            ..options
-        },
-    );
+    simplify(&mut unlocked, options.with_lock_borders(false));
 
     let locked = &locked.meshes[0].primitives[0];
     let unlocked = &unlocked.meshes[0].primitives[0];
@@ -537,20 +519,14 @@ fn invalid_options_fail_preflight_before_triangulation_or_progress() {
         (
             "target_ratio",
             value,
-            SimplifyMesh {
-                target_ratio: value,
-                ..Default::default()
-            },
+            SimplifyMesh::default().with_target_ratio(value),
         )
     });
     let invalid_error = errors.map(|value| {
         (
             "max_error",
             value,
-            SimplifyMesh {
-                max_error: Some(value),
-                ..Default::default()
-            },
+            SimplifyMesh::default().with_max_error(Some(value)),
         )
     });
     for (option, value, pass) in invalid_ratio.into_iter().chain(invalid_error) {
@@ -611,13 +587,7 @@ fn simplifies_f64_grids_with_unrepresentable_f32_spacing_and_exact_borders() {
         let outline = border_edges(&source);
         let original_faces = source.face_count();
         let mut scene = scene_with(vec![source]);
-        simplify(
-            &mut scene,
-            SimplifyMesh {
-                lock_borders: true,
-                ..Default::default()
-            },
-        );
+        simplify(&mut scene, SimplifyMesh::default().with_lock_borders(true));
 
         let output = &scene.meshes[0].primitives[0];
         assert!(

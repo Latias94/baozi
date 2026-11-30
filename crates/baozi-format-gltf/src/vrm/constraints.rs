@@ -8,6 +8,7 @@ use serde::Deserialize;
 use super::{VrmSourceNodeIndex, check_spec_version, read_payload};
 use crate::{
     budget::DecodeBudget,
+    integer,
     schema::{Document, id, item},
 };
 
@@ -16,8 +17,8 @@ pub(super) const NAME: &str = "VRMC_node_constraint";
 /// A rotation constraint attached to a source glTF node in its original coordinate space.
 ///
 /// See the [`VRMC_node_constraint` schema](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_node_constraint-1.0/schema/VRMC_node_constraint.schema.json).
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(try_from = "RawConstraint")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct VrmNodeConstraint {
     /// Source glTF node whose transform drives the constraint.
     pub source: VrmSourceNodeIndex,
@@ -30,6 +31,7 @@ pub struct VrmNodeConstraint {
 
 /// Ways a VRM node's rotation can be constrained by another node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VrmConstraintKind {
     /// Transfers the source's twist from rest around the given axis of the constrained node.
     Roll(VrmRollAxis),
@@ -40,7 +42,8 @@ pub enum VrmConstraintKind {
 }
 
 /// Axis in the constrained node's rest frame about which a roll constraint transfers twist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VrmRollAxis {
     /// Local X axis.
     X,
@@ -51,7 +54,8 @@ pub enum VrmRollAxis {
 }
 
 /// Signed local axis of the constrained node that points toward the source in an aim constraint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VrmAimAxis {
     /// Positive local X direction.
     PositiveX,
@@ -66,6 +70,10 @@ pub enum VrmAimAxis {
     /// Negative local Z direction.
     NegativeZ,
 }
+
+#[derive(Deserialize)]
+#[serde(try_from = "RawConstraint")]
+pub(super) struct DecodedConstraint(pub(super) VrmNodeConstraint);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,26 +92,71 @@ struct Choice {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Roll {
-    source: VrmSourceNodeIndex,
+    #[serde(deserialize_with = "integer::deserialize")]
+    source: u32,
     weight: Option<f32>,
-    roll_axis: VrmRollAxis,
+    roll_axis: RawRollAxis,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Aim {
-    source: VrmSourceNodeIndex,
+    #[serde(deserialize_with = "integer::deserialize")]
+    source: u32,
     weight: Option<f32>,
-    aim_axis: VrmAimAxis,
+    aim_axis: RawAimAxis,
 }
 
 #[derive(Deserialize)]
 struct Link {
-    source: VrmSourceNodeIndex,
+    #[serde(deserialize_with = "integer::deserialize")]
+    source: u32,
     weight: Option<f32>,
 }
 
-impl TryFrom<RawConstraint> for VrmNodeConstraint {
+#[derive(Deserialize)]
+#[serde(rename = "VrmRollAxis")]
+enum RawRollAxis {
+    X,
+    Y,
+    Z,
+}
+
+impl RawRollAxis {
+    fn project(self) -> VrmRollAxis {
+        match self {
+            Self::X => VrmRollAxis::X,
+            Self::Y => VrmRollAxis::Y,
+            Self::Z => VrmRollAxis::Z,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "VrmAimAxis")]
+enum RawAimAxis {
+    PositiveX,
+    NegativeX,
+    PositiveY,
+    NegativeY,
+    PositiveZ,
+    NegativeZ,
+}
+
+impl RawAimAxis {
+    fn project(self) -> VrmAimAxis {
+        match self {
+            Self::PositiveX => VrmAimAxis::PositiveX,
+            Self::NegativeX => VrmAimAxis::NegativeX,
+            Self::PositiveY => VrmAimAxis::PositiveY,
+            Self::NegativeY => VrmAimAxis::NegativeY,
+            Self::PositiveZ => VrmAimAxis::PositiveZ,
+            Self::NegativeZ => VrmAimAxis::NegativeZ,
+        }
+    }
+}
+
+impl TryFrom<RawConstraint> for DecodedConstraint {
     type Error = ImportError;
 
     fn try_from(raw: RawConstraint) -> Result<Self, Self::Error> {
@@ -116,11 +169,13 @@ impl TryFrom<RawConstraint> for VrmNodeConstraint {
             (Some(roll), None, None) => (
                 roll.source,
                 roll.weight,
-                VrmConstraintKind::Roll(roll.roll_axis),
+                VrmConstraintKind::Roll(roll.roll_axis.project()),
             ),
-            (None, Some(aim), None) => {
-                (aim.source, aim.weight, VrmConstraintKind::Aim(aim.aim_axis))
-            }
+            (None, Some(aim), None) => (
+                aim.source,
+                aim.weight,
+                VrmConstraintKind::Aim(aim.aim_axis.project()),
+            ),
             (None, None, Some(link)) => (link.source, link.weight, VrmConstraintKind::Rotation),
             _ => {
                 return Err(ImportError::invalid_data(
@@ -134,11 +189,11 @@ impl TryFrom<RawConstraint> for VrmNodeConstraint {
                 "node constraint weight must be in [0, 1]",
             ));
         }
-        Ok(Self {
-            source,
+        Ok(Self(VrmNodeConstraint {
+            source: VrmSourceNodeIndex::new(source),
             weight,
             kind,
-        })
+        }))
     }
 }
 
@@ -156,7 +211,7 @@ impl Constraints {
             if selected.is_none() {
                 continue;
             }
-            let Some((constraint, metadata)) = read_payload::<VrmNodeConstraint>(
+            let Some((DecodedConstraint(constraint), metadata)) = read_payload(
                 node.extensions.as_ref(),
                 NAME,
                 &doc.registered_extensions,

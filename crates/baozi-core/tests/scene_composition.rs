@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
 
 use baozi_core::*;
 
@@ -157,7 +157,7 @@ fn rigged_scene(name: &str, offset: f32) -> Scene {
         width: 1,
         height: 1,
         format: PixelFormat::Rgba8,
-        bytes: Arc::new([255; 4]),
+        bytes: [255; 4].into(),
     }));
     let sampler = scene.add_sampler(Sampler::default());
     let mut texture = Texture::new(image);
@@ -248,11 +248,44 @@ fn rigged_scene(name: &str, offset: f32) -> Scene {
 }
 
 #[test]
+fn append_preserves_both_geometry_allocations() {
+    let mut target = rigged_scene("Existing", 2.0);
+    let source = rigged_scene("Incoming", 7.0);
+    let original = target.meshes[0].primitives[0]
+        .positions
+        .as_f32()
+        .unwrap()
+        .as_ptr();
+    let incoming = source.meshes[0].primitives[0]
+        .positions
+        .as_f32()
+        .unwrap()
+        .as_ptr();
+    let map = target.append(source).unwrap();
+    assert_eq!(
+        target.meshes[0].primitives[0]
+            .positions
+            .as_f32()
+            .unwrap()
+            .as_ptr(),
+        original
+    );
+    assert_eq!(
+        target[map[MeshId(0)]].primitives[0]
+            .positions
+            .as_f32()
+            .unwrap()
+            .as_ptr(),
+        incoming
+    );
+}
+
+#[test]
 fn append_rebases_all_arenas_and_preserves_shared_skin_animation_and_appearance() {
     let original = rigged_scene("Existing", 2.0);
     let source = rigged_scene("Incoming", 7.0);
     let mut assembled = original.clone();
-    let map = assembled.append(&source).unwrap();
+    let map = assembled.append_cloned(&source).unwrap();
     assembled.validate().unwrap();
 
     assert_eq!(map.nodes, [NodeId(4), NodeId(5), NodeId(6), NodeId(7)]);
@@ -388,7 +421,7 @@ fn append_merges_arbitrary_metadata_without_overwriting_existing_values() {
     )]));
     source.metadata.insert("gltf.scene".into(), extras.clone());
 
-    target.append(&source).unwrap();
+    target.append_cloned(&source).unwrap();
     assert_eq!(
         target.metadata,
         MetadataMap::from([
@@ -401,7 +434,7 @@ fn append_merges_arbitrary_metadata_without_overwriting_existing_values() {
     source.metadata.insert("shared".into(), MetadataValue::Null);
     let before = target.clone();
     assert!(matches!(
-        target.append(&source),
+        target.append_cloned(&source),
         Err(ValidationError::ConflictingSceneMetadata(key)) if key.as_ref() == "shared"
     ));
     assert_eq!(target, before);
@@ -412,7 +445,7 @@ fn append_does_not_reinterpret_authored_space_or_heal_invalid_input_ids() {
     let original = rigged_scene("Existing", 2.0);
     let mut source = rigged_scene("Incoming", 7.0);
     let mut empty = Scene::new();
-    empty.append(&source).unwrap();
+    empty.append_cloned(&source).unwrap();
     assert_eq!(empty, source);
 
     let mut target = original.clone();
@@ -426,7 +459,7 @@ fn append_does_not_reinterpret_authored_space_or_heal_invalid_input_ids() {
     ] {
         source.space = space;
         assert_eq!(
-            target.append(&source),
+            target.append_cloned(&source),
             Err(ValidationError::IncompatibleSceneSpace)
         );
         assert_eq!(target, original);
@@ -438,12 +471,12 @@ fn append_does_not_reinterpret_authored_space_or_heal_invalid_input_ids() {
         arena: "image",
         id: invalid_image.0,
     });
-    assert_eq!(target.append(&source), expected);
+    assert_eq!(target.append_cloned(&source), expected);
     assert_eq!(target, original);
 
     target[TextureId(0)].image = invalid_image;
     let invalid_original = target.clone();
-    assert_eq!(target.append(&original), expected);
+    assert_eq!(target.append_cloned(&original), expected);
     assert_eq!(target, invalid_original);
 }
 
@@ -479,7 +512,7 @@ fn append_rejects_opaque_references_on_either_side_without_edits() {
         for (receiver, incoming) in [(&original, &with_reference), (&with_reference, &original)] {
             let mut target = receiver.clone();
             assert!(matches!(
-                target.append(incoming),
+                target.append_cloned(incoming),
                 Err(ValidationError::UnsupportedSceneReference(_))
             ));
             assert_eq!(&target, receiver);
@@ -543,7 +576,7 @@ fn translated_worlds(scene: &Scene, clip: AnimationClipId) -> WorldTransforms {
 #[test]
 fn extract_subtree_keeps_compacted_assets_and_animated_external_joint_ancestors() {
     let mut scene = rigged_scene("Dependency and unrelated data", 2.0);
-    let map = scene.append(&rigged_scene("Visible subtree", 7.0)).unwrap();
+    let map = scene.append(rigged_scene("Visible subtree", 7.0)).unwrap();
     let body = map[NodeId(2)];
     let dependency = NodeId(1);
     let joint = scene
@@ -642,7 +675,7 @@ fn extract_subtree_keeps_compacted_assets_and_animated_external_joint_ancestors(
 #[test]
 fn extract_animations_keeps_morph_binding_stubs_without_render_payloads() {
     let mut scene = rigged_scene("Animation library", 2.0);
-    let map = scene.append(&rigged_scene("Animated rig", 7.0)).unwrap();
+    let map = scene.append(rigged_scene("Animated rig", 7.0)).unwrap();
     scene[AnimationClipId(0)].channels.clear();
     scene[map[MeshId(0)]].name = Some("Morph driver".into());
     scene[map[MeshId(0)]].morph_targets[1].name = Some("Brow".into());

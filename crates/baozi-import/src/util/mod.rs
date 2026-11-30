@@ -1,5 +1,6 @@
 //! Shared parsing utilities for format importers.
 
+pub mod alloc;
 pub mod binary;
 pub mod number;
 pub mod text;

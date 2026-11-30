@@ -1,5 +1,6 @@
 use baozi_core::{ImageData, MetadataMap, MetadataValue, Scene};
-use baozi_import::{AssetPath, ImportContext, ImportError, SourceLocation, try_reserve_exact};
+use baozi_import::util::alloc::try_reserve_exact;
+use baozi_import::{AssetPath, ImportContext, ImportError, SourceLocation};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 

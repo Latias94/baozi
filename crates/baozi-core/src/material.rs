@@ -92,6 +92,8 @@ pub struct Material {
     pub bindings: Vec<TextureBinding>,
     /// Application or source metadata attached to the material.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
 }
 
 impl Material {
@@ -204,6 +206,7 @@ impl Default for Material {
             toon: None,
             bindings: Vec::new(),
             metadata: MetadataMap::new(),
+            source_index: None,
         }
     }
 }
@@ -456,7 +459,6 @@ impl Default for IridescenceFactors {
 /// Colors are finite, nonnegative linear RGB.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
 #[non_exhaustive]
 pub struct ToonFactors {
     /// Color of the shaded band.

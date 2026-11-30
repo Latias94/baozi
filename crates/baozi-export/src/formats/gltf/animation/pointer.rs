@@ -193,7 +193,7 @@ fn requires_space_conversion(
     let parent = pointer.parent_path();
     match pointer.host() {
         GltfPointerHost::Material(_) => {
-            (uv && (parent.ends_with("/KHR_texture_transform") || name == "anisotropyRotation"))
+            (uv && parent.ends_with("/KHR_texture_transform"))
                 || (units && matches!(name, "attenuationDistance" | "thicknessFactor"))
         }
         GltfPointerHost::Camera(_) => {

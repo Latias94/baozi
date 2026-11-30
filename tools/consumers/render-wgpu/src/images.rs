@@ -56,10 +56,7 @@ impl<'a> Images<'a> {
                     .limits()
                     .max_texture_dimension_2d
                     .min(MAX_IMAGE_DIMENSION);
-                let limits = DecodeLimits {
-                    max_dimension: max,
-                    ..DecodeLimits::default()
-                };
+                let limits = DecodeLimits::default().with_max_dimension(max);
                 let image =
                     decode_image_rgba8(&scene[texture.image], limits, &CancellationToken::new())
                         .map_err(|error| {

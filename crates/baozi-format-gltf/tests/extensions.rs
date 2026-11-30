@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use baozi_core::{MetadataMap, MetadataValue, NodeId};
 use baozi_format_gltf::{
     GltfExtensionContext, GltfExtensionHost, GltfExtensionSite, GltfImportExtension, GltfImporter,
@@ -8,7 +6,7 @@ use baozi_format_gltf::{
 use baozi_import::{
     FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, Importer,
 };
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, json};
 
 const NAME: &str = "VENDOR_value";
 const OTHER: &str = "VENDOR_other";
@@ -27,10 +25,10 @@ impl GltfImportExtension for ReadValues {
     fn read(
         &self,
         site: GltfExtensionSite,
-        payload: &RawValue,
+        payload: &str,
         ctx: &mut GltfExtensionContext<'_, '_>,
     ) -> Result<Option<MetadataValue>, ImportError> {
-        let raw: Value = serde_json::from_str(payload.get())
+        let raw: Value = serde_json::from_str(payload)
             .map_err(|error| ImportError::invalid_data(error.to_string()))?;
         match site {
             GltfExtensionSite::Document => {
@@ -53,7 +51,7 @@ impl GltfImportExtension for ReadValues {
 
 fn importer(options: GltfOptions) -> Importer {
     let mut registry = FormatRegistry::new();
-    registry.register(GltfImporter).unwrap();
+    registry.register(GltfImporter::default()).unwrap();
     Importer::new(registry)
         .with_mode(ImportMode::Strict)
         .with_option(options)
@@ -109,10 +107,11 @@ fn required_extension_can_use_exact_numeric_accessors_and_projected_node_ids() {
             .contains("unsupported required glTF extension")
     );
 
-    let result = importer(GltfOptions {
-        scene_selection: GltfSceneSelection::Index(1),
-        ..GltfOptions::default().with_extension(Arc::new(ReadValues))
-    })
+    let result = importer(
+        GltfOptions::default()
+            .with_extension(ReadValues)
+            .with_scene_selection(GltfSceneSelection::Index(1)),
+    )
     .read_bytes("values.gltf", &bytes)
     .unwrap();
     assert!(result.diagnostics.is_empty());
@@ -129,7 +128,7 @@ fn required_extension_can_use_exact_numeric_accessors_and_projected_node_ids() {
 
 #[test]
 fn strict_checks_custom_declaration_host_and_payload_shape() {
-    let importer = importer(GltfOptions::default().with_extension(Arc::new(ReadValues)));
+    let importer = importer(GltfOptions::default().with_extension(ReadValues));
     let fixture = |used, payload| {
         let root =
             json!({"asset": {"version": "2.0"}, "extensionsUsed": used, "extensions": payload});
@@ -160,7 +159,7 @@ fn strict_checks_custom_declaration_host_and_payload_shape() {
 
 #[test]
 fn strict_registered_payload_inspection_treats_extras_as_opaque() {
-    let options = GltfOptions::default().with_extension(Arc::new(ReadValues));
+    let options = GltfOptions::default().with_extension(ReadValues);
     let strict = importer(options.clone());
     let lenient = importer(options).with_mode(ImportMode::Lenient);
     for (field, problem) in [
@@ -215,11 +214,8 @@ fn extension_accessor_allocations_share_the_import_byte_limit() {
         "accessors": [{"componentType": 5126, "type": "SCALAR", "count": 2048}]
     });
     let bytes = serde_json::to_vec(&payload).unwrap();
-    let error = importer(GltfOptions::default().with_extension(Arc::new(ReadValues)))
-        .with_limits(ImportLimits {
-            max_total_bytes: 4096,
-            ..ImportLimits::default()
-        })
+    let error = importer(GltfOptions::default().with_extension(ReadValues))
+        .with_limits(ImportLimits::default().with_max_total_bytes(4096))
         .read_bytes("values.gltf", &bytes)
         .unwrap_err();
     assert!(
@@ -241,7 +237,7 @@ fn lenient_import_does_not_keep_a_registered_payload_on_a_forbidden_host() {
         fn read(
             &self,
             _: GltfExtensionSite,
-            _: &RawValue,
+            _: &str,
             _: &mut GltfExtensionContext<'_, '_>,
         ) -> Result<Option<MetadataValue>, ImportError> {
             panic!("wrong hosts must never invoke the handler")
@@ -251,7 +247,7 @@ fn lenient_import_does_not_keep_a_registered_payload_on_a_forbidden_host() {
         "asset": {"version": "2.0"}, "extensionsUsed": [NAME],
         "nodes": [{"extensions": { NAME: {} }, "extras": { NAME: "reserved extras" }}]
     });
-    let importer = importer(GltfOptions::default().with_extension(Arc::new(DocumentOnly)))
+    let importer = importer(GltfOptions::default().with_extension(DocumentOnly))
         .with_mode(ImportMode::Lenient);
     let read =
         |source: &Value| importer.read_bytes("values.gltf", &serde_json::to_vec(source).unwrap());
@@ -282,8 +278,8 @@ fn lenient_import_does_not_keep_a_registered_payload_on_a_forbidden_host() {
 
 #[test]
 fn lenient_texture_alternates_filter_registered_extensions_but_keep_opaque_values() {
-    let importer = importer(GltfOptions::default().with_extension(Arc::new(ReadValues)))
-        .with_mode(ImportMode::Lenient);
+    let importer =
+        importer(GltfOptions::default().with_extension(ReadValues)).with_mode(ImportMode::Lenient);
     let mut source = material_document(json!({"occlusionTexture": {"index": 0}}));
     source["extensionsUsed"] = json!([NAME, OTHER, "EXT_texture_webp", "KHR_texture_basisu"]);
     source["images"]
@@ -352,7 +348,7 @@ fn lenient_texture_alternates_filter_registered_extensions_but_keep_opaque_value
 
 #[test]
 fn strict_registered_payload_errors_use_document_line_and_column() {
-    let importer = importer(GltfOptions::default().with_extension(Arc::new(ReadValues)));
+    let importer = importer(GltfOptions::default().with_extension(ReadValues));
     let path = "fixtures/nested-extension.gltf";
     let document_prefix = concat!(
         "{\r\n",
@@ -398,7 +394,7 @@ fn registered_payloads_on_hosts_without_a_site_are_removed_from_metadata() {
         "extensions": {"KHR_materials_clearcoat":{"clearcoatFactor":0.5}}
     }));
     source["extensionsUsed"] = json!([NAME, "KHR_materials_clearcoat", "KHR_texture_transform"]);
-    let importer = importer(GltfOptions::default().with_extension(Arc::new(ReadValues)));
+    let importer = importer(GltfOptions::default().with_extension(ReadValues));
     for path in host_paths {
         let mut strict_source = source.clone();
         strict_source.pointer_mut(path).unwrap()["extensions"] = json!({NAME: {"discard": 1}});
@@ -469,7 +465,7 @@ fn consumed_or_stripped_texture_info_leaves_no_empty_metadata() {
         fn read(
             &self,
             _: GltfExtensionSite,
-            _: &RawValue,
+            _: &str,
             _: &mut GltfExtensionContext<'_, '_>,
         ) -> Result<Option<MetadataValue>, ImportError> {
             Ok(None)
@@ -483,14 +479,14 @@ fn consumed_or_stripped_texture_info_leaves_no_empty_metadata() {
     }));
     source["extensionsUsed"] = json!([NAME, "KHR_materials_clearcoat"]);
     let bytes = serde_json::to_vec(&source).unwrap();
-    let strict = importer(GltfOptions::default().with_extension(Arc::new(Consume)));
-    let lenient = importer(GltfOptions::default().with_extension(Arc::new(ReadValues)))
-        .with_mode(ImportMode::Lenient);
+    let strict = importer(GltfOptions::default().with_extension(Consume));
+    let lenient =
+        importer(GltfOptions::default().with_extension(ReadValues)).with_mode(ImportMode::Lenient);
     for (importer, warnings) in [(strict, 0), (lenient, 3)] {
         let result = importer.read_bytes("textures.gltf", &bytes).unwrap();
         let material = &result.scene.materials[0];
         assert_eq!(material.bindings.len(), 3);
-        assert!(!baozi_core::has_authored_metadata(&material.metadata));
+        assert!(material.metadata.is_empty());
         assert_eq!(result.diagnostics.len(), warnings);
     }
 }
@@ -509,7 +505,7 @@ fn consuming_a_mtoon_texture_info_removes_the_original_payload() {
         fn read(
             &self,
             site: GltfExtensionSite,
-            _: &RawValue,
+            _: &str,
             _: &mut GltfExtensionContext<'_, '_>,
         ) -> Result<Option<MetadataValue>, ImportError> {
             assert_eq!(
@@ -535,7 +531,7 @@ fn consuming_a_mtoon_texture_info_removes_the_original_payload() {
             source["materials"][0]["extensions"]["VRMC_materials_mtoon"]["extensions"] =
                 json!({NAME: {"number":8}, OTHER: {"number":9,"extensions":{NAME:"opaque"}}});
         }
-        let result = importer(GltfOptions::default().with_extension(Arc::new(Consume)))
+        let result = importer(GltfOptions::default().with_extension(Consume))
             .with_mode(mode)
             .read_bytes("toon.gltf", &serde_json::to_vec(&source).unwrap())
             .unwrap();

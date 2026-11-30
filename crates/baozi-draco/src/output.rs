@@ -80,7 +80,7 @@ fn accessor_size(accessor: DracoAccessorRequest) -> Result<u64, ImportError> {
         || accessor.count > u32::MAX as usize
         || accessor
             .count
-            .checked_mul(Layout::new(accessor.format).stride())
+            .checked_mul(Layout::new(accessor.format)?.stride())
             != Some(accessor.byte_len)
     {
         return Err(invalid("incorrect packed accessor size"));
@@ -148,7 +148,7 @@ fn indices(
     }
     let format = accessor.format;
     let mut bytes = reserved(accessor.byte_len, OUTPUT_BYTES)?;
-    let width = Layout::new(format).component_bytes;
+    let width = Layout::new(format)?.component_bytes;
     let restart =
         index_restart(format.component_type).ok_or_else(|| invalid("invalid index type"))?;
     for &PointIndex(index) in draw {
@@ -159,7 +159,7 @@ fn indices(
         }
         bytes.extend_from_slice(&index.to_le_bytes()[..width]);
     }
-    Ok(DracoDecodedAccessor { format, bytes })
+    Ok(DracoDecodedAccessor::new(format, bytes))
 }
 
 fn index_restart(component: DracoComponentType) -> Option<u32> {
@@ -178,7 +178,7 @@ fn attribute(
     indexed: bool,
 ) -> Result<DracoDecodedAccessor, ImportError> {
     let format = accessor.format;
-    let layout = Layout::new(format);
+    let layout = Layout::new(format)?;
     let source = attribute.data_type();
     let source_width = source.byte_length();
     let source_stride = source_width * layout.components();
@@ -222,7 +222,7 @@ fn attribute(
             )?;
         }
     }
-    Ok(DracoDecodedAccessor { format, bytes })
+    Ok(DracoDecodedAccessor::new(format, bytes))
 }
 
 fn write(
@@ -272,7 +272,7 @@ fn write(
         DracoComponentType::U32 => {
             out.copy_from_slice(&u32::try_from(integer).map_err(overflow)?.to_le_bytes())
         }
-        DracoComponentType::F32 => return Err(invalid("expected an integer accessor")),
+        _ => return Err(invalid("expected a supported integer accessor")),
     }
     Ok(())
 }

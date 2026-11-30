@@ -1,5 +1,6 @@
 use baozi_core::{ImageId, MaterialId, SamplerId, Scene, TextureId};
-use baozi_import::{ImportError, try_reserve};
+use baozi_import::ImportError;
+use baozi_import::util::alloc::try_reserve;
 
 use crate::schema::{id, item};
 

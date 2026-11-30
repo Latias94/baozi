@@ -397,6 +397,7 @@ fn stl_reports_empty_nodes_and_empty_named_meshes_with_other_geometry() {
                 assert_eq!(text.matches("facet normal").count(), 1);
                 assert!(!text.contains("empty solid"));
             }
+            _ => unreachable!("only binary and ASCII encodings are exercised"),
         }
         scene.meshes.pop();
     }
@@ -432,6 +433,7 @@ fn both_encodings_report_narrowing_and_reject_out_of_range_positions() {
                     .unwrap()
                     .contains("vertex 0.12345679 0 0")
             ),
+            _ => unreachable!("only binary and ASCII encodings are exercised"),
         }
         assert_eq!(report.diagnostics.len(), 1);
         assert_eq!(report.diagnostics[0].code, "stl.precision");
@@ -569,6 +571,7 @@ fn empty_stl_is_explicit_and_lenient_only() {
         match encoding {
             StlEncoding::Binary => assert!(binary_facets(&bytes).is_empty()),
             StlEncoding::Ascii => assert_eq!(bytes, b"solid\nendsolid\n"),
+            _ => unreachable!("only binary and ASCII encodings are exercised"),
         }
         assert_eq!(report.diagnostics.len(), 1);
         assert_eq!(report.diagnostics[0].code, "stl.empty");

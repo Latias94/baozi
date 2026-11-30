@@ -140,22 +140,24 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn legacy_toon_data_deserializes_with_defaults_for_new_factors() {
-    let mut material = serde_json::to_value(Material::default()).unwrap();
-    material["toon"] = serde_json::json!({
-        "shade_color": [0.25, 0.5, 1.0], "shading_shift": -0.5, "shading_toony": 0.75
-    });
-    let decoded: Material = serde_json::from_value(material).unwrap();
-    let mut expected = ToonFactors::default();
-    expected.shade_color = [0.25, 0.5, 1.0];
-    expected.shading_shift = -0.5;
-    expected.shading_toony = 0.75;
-    assert_eq!(decoded.toon, Some(expected));
-    let old_role: TextureRole = serde_json::from_value(serde_json::json!("ToonShade")).unwrap();
-    assert_eq!(old_role, TextureRole::ShadeColor);
+fn toon_material_and_shade_color_use_the_canonical_serde_representation() {
+    let mut material = Material::default();
+    let mut toon = ToonFactors::default();
+    toon.shade_color = [0.25, 0.5, 1.0];
+    toon.shading_shift = -0.5;
+    toon.shading_toony = 0.75;
+    material.toon = Some(toon);
+    let encoded = serde_json::to_value(&material).unwrap();
     assert_eq!(
-        serde_json::to_value(old_role).unwrap(),
-        serde_json::json!("ShadeColor")
+        serde_json::from_value::<Material>(encoded).unwrap(),
+        material
+    );
+
+    let role = serde_json::to_value(TextureRole::ShadeColor).unwrap();
+    assert_eq!(role, serde_json::json!("ShadeColor"));
+    assert_eq!(
+        serde_json::from_value::<TextureRole>(role).unwrap(),
+        TextureRole::ShadeColor
     );
 }
 
@@ -514,10 +516,9 @@ fn scene_with_morph(deltas: MorphTargetDeltas) -> Scene {
 
 #[test]
 fn morph_normal_deltas_require_vertex_domain_base_normals() {
-    let mut scene = scene_with_morph(MorphTargetDeltas {
-        normals: Some(MorphDelta::Dense(vec![[0.0; 3]; 3])),
-        ..Default::default()
-    });
+    let mut scene = scene_with_morph(
+        MorphTargetDeltas::default().with_normals(Some(MorphDelta::Dense(vec![[0.0; 3]; 3]))),
+    );
     for (domain, count, expected) in [
         (Some(AttributeDomain::Vertex), 3, Ok(())),
         (None, 0, Err(ValidationError::InvalidMorph)),
@@ -542,13 +543,12 @@ fn morph_normal_deltas_require_vertex_domain_base_normals() {
 
 #[test]
 fn morph_tangent_deltas_require_vertex_domain_base_tangents() {
-    let mut scene = scene_with_morph(MorphTargetDeltas {
-        tangents: Some(MorphDelta::Sparse {
+    let mut scene = scene_with_morph(MorphTargetDeltas::default().with_tangents(Some(
+        MorphDelta::Sparse {
             indices: vec![1],
             values: vec![[0.0, 1.0, 0.0]],
-        }),
-        ..Default::default()
-    });
+        },
+    )));
     for (domain, count, expected) in [
         (Some(AttributeDomain::Vertex), 3, Ok(())),
         (None, 0, Err(ValidationError::InvalidMorph)),
@@ -574,10 +574,9 @@ fn morph_tangent_deltas_require_vertex_domain_base_tangents() {
 
 #[test]
 fn rejects_invalid_dense_and_sparse_morph_delta_payloads() {
-    let mut scene = scene_with_morph(MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(vec![[0.0; 3]; 3])),
-        ..Default::default()
-    });
+    let mut scene = scene_with_morph(
+        MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(vec![[0.0; 3]; 3]))),
+    );
     assert_eq!(scene.validate(), Ok(()));
     for (indices, count) in [(vec![0], 0), (vec![1, 0], 2), (vec![1, 1], 2), (vec![3], 1)] {
         scene.meshes[0].primitives[0].morph_deltas[0].positions = Some(MorphDelta::Sparse {
@@ -602,9 +601,9 @@ fn tangent_handedness_is_exact_only_for_bases_that_encode_it() {
     let mut scene = scene_with_primitive(triangle());
     for (basis, sign, valid) in [
         (TangentBasis::SignInW, 1.0, true),
-        (TangentBasis::MikkTSpace, -1.0, true),
+        (TangentBasis::MikkTSpace(0), -1.0, true),
         (TangentBasis::SignInW, 0.0, false),
-        (TangentBasis::MikkTSpace, 1.0_f32.next_down(), false),
+        (TangentBasis::MikkTSpace(0), 1.0_f32.next_down(), false),
         (TangentBasis::Unknown, 0.0, true),
     ] {
         scene.meshes[0].primitives[0].tangents = Some(TangentAttribute {

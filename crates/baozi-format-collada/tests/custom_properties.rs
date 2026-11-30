@@ -97,11 +97,11 @@ fn assert_uncaptured(scene: &Scene) {
 
 #[test]
 fn capture_is_disabled_by_default_and_empty_matches_spend_no_quota() {
-    let options = options().with_limits(ImportLimits {
-        max_custom_properties: 0,
-        max_custom_property_bytes: 0,
-        ..ImportLimits::default()
-    });
+    let options = options().with_limits(
+        ImportLimits::default()
+            .with_max_custom_properties(0)
+            .with_max_custom_property_bytes(0),
+    );
     let importer = importer();
     let report = importer
         .read_bytes_with(PATH, SOURCE.as_bytes(), &options)
@@ -219,10 +219,9 @@ fn quota_counts_duplicate_leaves_and_other_entities_together() {
         .read_bytes_with(
             PATH,
             source,
-            &options.clone().with_limits(ImportLimits {
-                max_custom_properties: 3,
-                ..ImportLimits::default()
-            }),
+            &options
+                .clone()
+                .with_limits(ImportLimits::default().with_max_custom_properties(3)),
         )
         .unwrap();
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
@@ -230,10 +229,10 @@ fn quota_counts_duplicate_leaves_and_other_entities_together() {
             .read_bytes_with(
                 PATH,
                 source,
-                &options.clone().with_mode(mode).with_limits(ImportLimits {
-                    max_custom_properties: 2,
-                    ..ImportLimits::default()
-                }),
+                &options
+                    .clone()
+                    .with_mode(mode)
+                    .with_limits(ImportLimits::default().with_max_custom_properties(2)),
             )
             .unwrap_err();
         assert!(
@@ -270,10 +269,7 @@ fn projected_node_copies_each_spend_quota() {
         .read_bytes_with(
             PATH,
             source,
-            &options.with_limits(ImportLimits {
-                max_custom_properties: 1,
-                ..ImportLimits::default()
-            }),
+            &options.with_limits(ImportLimits::default().with_max_custom_properties(1)),
         )
         .unwrap_err();
     assert!(
@@ -296,10 +292,7 @@ fn byte_quota_counts_profile_path_and_utf8_value() {
     let long_text = "é".repeat(LIMIT as usize / 2);
     let options = options()
         .with_option(CustomPropertiesOptions::CaptureAll)
-        .with_limits(ImportLimits {
-            max_custom_property_bytes: LIMIT,
-            ..ImportLimits::default()
-        });
+        .with_limits(ImportLimits::default().with_max_custom_property_bytes(LIMIT));
     let importer = importer();
     for (profile, parent, text) in [
         ("DCC", "group", "short"),
@@ -339,10 +332,8 @@ fn custom_property_storage_also_spends_the_import_byte_budget() {
      <large>{}</large></technique></extra></COLLADA>"#,
         "x".repeat(32 * 1024)
     );
-    let options = options().with_limits(ImportLimits {
-        max_total_bytes: source.len() as u64 + 16 * 1024,
-        ..ImportLimits::default()
-    });
+    let options = options()
+        .with_limits(ImportLimits::default().with_max_total_bytes(source.len() as u64 + 16 * 1024));
     let importer = importer();
     importer
         .read_bytes_with(PATH, source.as_bytes(), &options)

@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::mem::size_of;
 
-use crate::{AssetPath, ImportError, ImportLimits, try_reserve, try_reserve_map};
+use crate::util::alloc::{try_reserve, try_reserve_map};
+use crate::{AssetPath, ImportError, ImportLimits};
 
 /// The outcome of attempting to access one asset during an import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

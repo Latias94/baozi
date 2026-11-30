@@ -1,3 +1,4 @@
+use baozi_core::SharedBytes;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::mem::size_of;
 use std::sync::Arc;
@@ -80,14 +81,14 @@ fn read(
 
 fn limited_importer(max_total_bytes: u64, max_image_bytes: u64) -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats)
         .with_mode(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_total_bytes,
-            max_image_bytes,
-            ..Default::default()
-        })
+        .with_limits(
+            ImportLimits::default()
+                .with_max_total_bytes(max_total_bytes)
+                .with_max_image_bytes(max_image_bytes),
+        )
 }
 
 fn assert_limit(error: ImportError, resource: &str, maximum: u64, actual: u64) {
@@ -344,7 +345,7 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
         .collect();
     assert_eq!(encoded.len(), 3);
     assert_eq!(encoded[0].as_ref(), tile.as_slice());
-    assert!(Arc::ptr_eq(encoded[0], encoded[1]));
+    assert!(SharedBytes::ptr_eq(encoded[0], encoded[1]));
     assert_eq!(encoded[2].as_ref(), &tile[..tile.len() - 1]);
     assert_limit(
         read(&glb, maximum - 1, distinct_bytes).unwrap_err(),
@@ -404,7 +405,7 @@ fn image_views_and_data_uris_share_a_budget_before_decoding() {
         panic!("expected encoded images");
     };
     assert_eq!(&**bytes, b"A");
-    assert!(Arc::ptr_eq(bytes, shared));
+    assert!(SharedBytes::ptr_eq(bytes, shared));
 
     let malformed = "data:image/png;base64,@Q==";
     let glb = glb_with_image_uris(malformed, malformed);
@@ -471,7 +472,7 @@ fn streamed_images_are_checked_against_the_aggregate_quota_before_reading() {
     impl AssetStream for ImageStream {}
 
     struct StreamIo {
-        primary: Arc<[u8]>,
+        primary: SharedBytes,
         image_read: Arc<AtomicUsize>,
     }
 

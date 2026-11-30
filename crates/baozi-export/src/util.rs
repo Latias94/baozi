@@ -2,10 +2,7 @@
 
 #[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
 use baozi_core::{FrontFaceWinding, Handedness, SceneSpace};
-use baozi_core::{
-    Image, ImageData, LogicalMesh, MetadataValue, Scene, WorldTransforms, authored_metadata,
-    has_authored_metadata,
-};
+use baozi_core::{Image, ImageData, LogicalMesh, MetadataValue, Scene, WorldTransforms};
 #[cfg(any(feature = "format-obj", feature = "format-stl"))]
 use baozi_core::{MeshId, NodeId};
 
@@ -81,16 +78,14 @@ pub fn warn_flattened_scene(
         ctx.warn_loss("export.variants", "the format omits material variants")?;
     }
     if !scene.metadata.is_empty()
-        || scene
-            .nodes
-            .iter()
-            .any(|node| has_authored_metadata(&node.metadata))
+        || scene.nodes.iter().any(|node| !node.metadata.is_empty())
         || scene
             .mesh_instances
             .iter()
             .any(|instance| !instance.metadata.is_empty())
         || scene.meshes.iter().any(|mesh| {
-            authored_metadata(&mesh.metadata)
+            mesh.metadata
+                .iter()
                 .any(|(key, value)| !mesh_metadata_is_represented(mesh, key, value))
                 || mesh
                     .primitives

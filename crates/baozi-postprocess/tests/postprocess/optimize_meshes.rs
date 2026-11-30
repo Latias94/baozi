@@ -42,7 +42,7 @@ fn attach(scene: &mut Scene, node: NodeId, mesh: MeshId) -> MeshInstanceId {
 
 fn optimize(scene: &mut Scene, max_vertices: Option<usize>) {
     Pipeline::new()
-        .with(OptimizeMeshes { max_vertices })
+        .with(OptimizeMeshes::default().with_max_vertices(max_vertices))
         .run(scene)
         .unwrap();
     scene.validate().unwrap();
@@ -120,7 +120,7 @@ fn typed_triangle(x: f32, group: u32) -> Primitive {
         primitive.tangents = Some(TangentAttribute {
             domain: AttributeDomain::Vertex,
             values: vec![[1., 0., 0., 1.]; 3],
-            basis: TangentBasis::MikkTSpace,
+            basis: TangentBasis::MikkTSpace(0),
         });
         primitive.bitangents = Some(TypedAttribute {
             domain: AttributeDomain::Corner,
@@ -192,21 +192,22 @@ fn keeps_typed_domains_skin_rows_bounds_and_mixed_absolute_morphs() {
         weights: vec![1., 0.5],
     });
     let sparse = |indices, values| MorphDelta::Sparse { indices, values };
-    left.morph_deltas = vec![MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(vec![[1., 2., 3.]; 3])),
-        normals: Some(sparse(vec![0], vec![[1., 0., 0.]])),
-        tangents: Some(sparse(vec![1], vec![[0., 0., 1.]])),
-    }];
-    right.morph_deltas = vec![MorphTargetDeltas {
-        positions: Some(sparse(vec![1], vec![[0.; 3]])),
-        normals: Some(MorphDelta::Dense(vec![[0., 0., 1.]; 3])),
-        tangents: Some(sparse(vec![2], vec![[1., 0., 0.]])),
-    }];
+    left.morph_deltas = vec![
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![[1., 2., 3.]; 3])))
+            .with_normals(Some(sparse(vec![0], vec![[1., 0., 0.]])))
+            .with_tangents(Some(sparse(vec![1], vec![[0., 0., 1.]]))),
+    ];
+    right.morph_deltas = vec![
+        MorphTargetDeltas::default()
+            .with_positions(Some(sparse(vec![1], vec![[0.; 3]])))
+            .with_normals(Some(MorphDelta::Dense(vec![[0., 0., 1.]; 3])))
+            .with_tangents(Some(sparse(vec![2], vec![[1., 0., 0.]]))),
+    ];
     let mut scene = scene_with(vec![left.clone(), right.clone()]);
-    scene.meshes[0].morph_targets.push(MorphTargetInfo {
-        mode: MorphMode::Absolute,
-        ..Default::default()
-    });
+    scene.meshes[0]
+        .morph_targets
+        .push(MorphTargetInfo::default().with_mode(MorphMode::Absolute));
     scene.meshes[0].default_morph_weights = vec![0.25];
     let node = root(&mut scene);
     let other_joint = root(&mut scene);
@@ -229,7 +230,7 @@ fn keeps_typed_domains_skin_rows_bounds_and_mixed_absolute_morphs() {
     assert_eq!(draw.normals.as_ref().unwrap().values, [[0., 0., 1.]; 6]);
     assert_eq!(
         draw.tangents.as_ref().unwrap().basis,
-        TangentBasis::MikkTSpace
+        TangentBasis::MikkTSpace(0)
     );
     assert_eq!(
         draw.bitangents.as_ref().unwrap().values,
@@ -357,10 +358,9 @@ fn rejects_incompatible_signatures_and_distinct_metadata() {
 #[test]
 fn keeps_draw_boundaries_when_morph_semantics_differ() {
     let mut left = triangle(0.);
-    left.morph_deltas = vec![MorphTargetDeltas {
-        positions: Some(MorphDelta::Dense(vec![[1., 0., 0.]; 3])),
-        ..Default::default()
-    }];
+    left.morph_deltas = vec![
+        MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(vec![[1., 0., 0.]; 3]))),
+    ];
     let mut right = triangle(2.);
     right.morph_deltas = vec![MorphTargetDeltas::default()];
     let mut scene = scene_with(vec![left, right]);
@@ -670,9 +670,7 @@ fn rejects_zero_limits_and_malformed_input_before_merging() {
     let mut scene = attached_pair();
     let original = scene.clone();
     let error = Pipeline::new()
-        .with(OptimizeMeshes {
-            max_vertices: Some(0),
-        })
+        .with(OptimizeMeshes::default().with_max_vertices(Some(0)))
         .run(&mut scene)
         .unwrap_err();
     assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));

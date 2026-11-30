@@ -3,9 +3,10 @@ use baozi_core::{
     MetadataMap, MetadataValue, PbrMetallicRoughness, Scene, ShadingModel, SheenFactors,
     TextureRole,
 };
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::util::number::{parse_f64, parse_i64};
 use baozi_import::{
-    AssetPath, Diagnostic, ImportContext, ImportError, try_reserve,
+    AssetPath, Diagnostic, ImportContext, ImportError,
     util::text::{TextScanner, decode_text},
 };
 

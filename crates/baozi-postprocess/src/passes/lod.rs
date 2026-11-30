@@ -9,6 +9,7 @@ const PASS: &str = "lod_chain";
 
 /// Settings for one level below LOD0.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct LodLevelSpec {
     /// Fraction of each primitive's LOD0 triangle count to keep, rounded up. A collapse may
     /// remove two triangles and undershoot by one. Ratios must be in `(0, 1)` and strictly
@@ -22,19 +23,49 @@ pub struct LodLevelSpec {
 }
 
 impl LodLevelSpec {
-    fn simplify_options(self) -> SimplifyMesh {
-        SimplifyMesh {
-            target_ratio: self.target_ratio,
-            target_triangles: None,
-            max_error: self.max_error,
-            lock_borders: self.lock_borders,
-            preserve_seams: true,
+    /// Creates a level with the given triangle ratio and locked open borders.
+    pub const fn new(target_ratio: f32) -> Self {
+        Self {
+            target_ratio,
+            max_error: None,
+            lock_borders: true,
         }
+    }
+
+    /// Sets the `target_ratio` setting.
+    #[must_use]
+    pub const fn with_target_ratio(mut self, value: f32) -> Self {
+        self.target_ratio = value;
+        self
+    }
+
+    /// Sets the `max_error` setting.
+    #[must_use]
+    pub const fn with_max_error(mut self, value: Option<f32>) -> Self {
+        self.max_error = value;
+        self
+    }
+
+    /// Sets `lock_borders`.
+    #[must_use]
+    pub const fn with_lock_borders(mut self, value: bool) -> Self {
+        self.lock_borders = value;
+        self
+    }
+
+    fn simplify_options(self) -> SimplifyMesh {
+        SimplifyMesh::default()
+            .with_target_ratio(self.target_ratio)
+            .with_target_triangles(None)
+            .with_max_error(self.max_error)
+            .with_lock_borders(self.lock_borders)
+            .with_preserve_seams(true)
     }
 }
 
 /// A standalone scene at one level of detail.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LodEntry {
     /// Scene snapshot with the original mesh, material, skin, and node IDs.
     pub scene: Scene,
@@ -47,6 +78,17 @@ pub struct LodEntry {
     /// transforms and deformation. An uncapped distance outside the finite `f32` range is
     /// reported as infinity.
     pub geometric_error: f32,
+}
+
+impl LodEntry {
+    /// Creates an LOD snapshot with its measured ratio and error.
+    pub const fn new(scene: Scene, achieved_ratio: f32, geometric_error: f32) -> Self {
+        Self {
+            scene,
+            achieved_ratio,
+            geometric_error,
+        }
+    }
 }
 
 /// Builds progressively coarser scene snapshots using [`SimplifyMesh`]'s endpoint QEM.
@@ -69,6 +111,40 @@ pub fn build_lod_chain(
     levels: &[LodLevelSpec],
     context: &mut PassContext<'_>,
 ) -> Result<Vec<LodEntry>, PostProcessError> {
+    let mut entries = reduced_levels(scene, levels, context)?;
+    add_lod0(&mut entries, scene.clone())?;
+    Ok(entries)
+}
+
+/// Builds the LOD chain, moving the supplied scene into LOD0 without cloning its payloads.
+pub fn into_lod_chain(
+    scene: Scene,
+    levels: &[LodLevelSpec],
+    context: &mut PassContext<'_>,
+) -> Result<Vec<LodEntry>, PostProcessError> {
+    let mut entries = reduced_levels(&scene, levels, context)?;
+    add_lod0(&mut entries, scene)?;
+    Ok(entries)
+}
+
+fn add_lod0(entries: &mut Vec<LodEntry>, scene: Scene) -> Result<(), PostProcessError> {
+    entries.try_reserve(1)?;
+    entries.insert(
+        0,
+        LodEntry {
+            scene,
+            achieved_ratio: 1.0,
+            geometric_error: 0.0,
+        },
+    );
+    Ok(())
+}
+
+fn reduced_levels(
+    scene: &Scene,
+    levels: &[LodLevelSpec],
+    context: &mut PassContext<'_>,
+) -> Result<Vec<LodEntry>, PostProcessError> {
     context.check_cancelled()?;
     let mut previous_ratio = 1.0;
     for (index, spec) in levels.iter().enumerate() {
@@ -86,12 +162,7 @@ pub fn build_lod_chain(
     }
     scene.validate()?;
     context.check_cancelled()?;
-    let mut entries = reserved(1)?;
-    entries.push(LodEntry {
-        scene: scene.clone(),
-        achieved_ratio: 1.0,
-        geometric_error: 0.0,
-    });
+    let mut entries: Vec<LodEntry> = Vec::new();
     let Some(first) = levels.first() else {
         context.check_cancelled()?;
         return Ok(entries);
@@ -120,14 +191,14 @@ pub fn build_lod_chain(
     for (index, spec) in levels.iter().enumerate() {
         context.check_cancelled()?;
         let level = index + 1;
-        let previous = &entries[index];
+        let previous_error = entries.last().map_or(0.0, |entry| entry.geometric_error);
         if let Some(limit) = spec.max_error
-            && previous.geometric_error > limit
+            && previous_error > limit
         {
             context.warn_with_code(
                 PASS,
                 "lod_chain.error_limit",
-                format!("LOD{level} error limit {limit} is below the preceding level's cumulative error {}", previous.geometric_error),
+                format!("LOD{level} error limit {limit} is below the preceding level's cumulative error {previous_error}"),
             );
             break;
         }
@@ -158,7 +229,8 @@ pub fn build_lod_chain(
                 format!("LOD{level} has {} triangles (sum of primitive targets: {}). {} primitives stopped above their targets", stats.triangles, stats.target, stats.missed),
             );
         }
-        let snapshot = snapshot(scene, &previous.scene, &reductions, context)?;
+        let previous_scene = entries.last().map_or(scene, |entry| &entry.scene);
+        let snapshot = snapshot(scene, previous_scene, &reductions, context)?;
         entries.try_reserve(1)?;
         entries.push(LodEntry {
             scene: snapshot,
@@ -246,23 +318,46 @@ fn snapshot(
     context: &PassContext<'_>,
 ) -> Result<Scene, PostProcessError> {
     context.check_cancelled()?;
-    let mut snapshot = previous.clone();
-    for ((source, mesh), states) in source
-        .meshes
-        .iter()
-        .zip(&mut snapshot.meshes)
-        .zip(reductions)
-    {
+    let mut snapshot = Scene {
+        name: previous.name.clone(),
+        space: previous.space,
+        roots: previous.roots.clone(),
+        nodes: previous.nodes.clone(),
+        meshes: reserved(previous.meshes.len())?,
+        mesh_instances: previous.mesh_instances.clone(),
+        materials: previous.materials.clone(),
+        material_variants: previous.material_variants.clone(),
+        images: previous.images.clone(),
+        samplers: previous.samplers.clone(),
+        textures: previous.textures.clone(),
+        skins: previous.skins.clone(),
+        cameras: previous.cameras.clone(),
+        lights: previous.lights.clone(),
+        animations: previous.animations.clone(),
+        metadata: previous.metadata.clone(),
+    };
+    for ((source, mesh), states) in source.meshes.iter().zip(&previous.meshes).zip(reductions) {
         context.check_cancelled()?;
+        let mut output = baozi_core::LogicalMesh::new(reserved(mesh.primitives.len())?);
+        output.name.clone_from(&mesh.name);
+        output.morph_targets.clone_from(&mesh.morph_targets);
+        output
+            .default_morph_weights
+            .clone_from(&mesh.default_morph_weights);
+        output.metadata.clone_from(&mesh.metadata);
+        output.source_index = mesh.source_index;
         for (index, state) in states.iter().enumerate() {
             checkpoint(Some(context), index)?;
-            if let Some(reduction) = &state.mesh
+            let primitive = if let Some(reduction) = &state.mesh
                 && reduction.face_count() < mesh.primitives[index].face_count()
             {
-                mesh.primitives[index] =
-                    simplify::rebuild(&source.primitives[index], reduction, context)?;
-            }
+                simplify::rebuild(&source.primitives[index], reduction, context)?
+            } else {
+                mesh.primitives[index].clone()
+            };
+            output.primitives.push(primitive);
         }
+        snapshot.meshes.push(output);
     }
     snapshot.validate()?;
     Ok(snapshot)

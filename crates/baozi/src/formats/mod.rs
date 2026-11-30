@@ -32,9 +32,17 @@ pub(crate) fn register(registry: &mut baozi_import::FormatRegistry) {
         .register(ply::PlyImporter)
         .expect("unique built-in format ID");
     #[cfg(feature = "format-gltf")]
-    registry
-        .register(gltf::GltfImporter)
-        .expect("unique built-in format ID");
+    let gltf = {
+        #[cfg(feature = "draco")]
+        let importer = gltf::GltfImporter::with_default_draco(|limits| {
+            std::sync::Arc::new(baozi_draco::DracoMeshDecoder::for_import(*limits))
+        });
+        #[cfg(not(feature = "draco"))]
+        let importer = gltf::GltfImporter::default();
+        importer
+    };
+    #[cfg(feature = "format-gltf")]
+    registry.register(gltf).expect("unique built-in format ID");
     #[cfg(feature = "format-3mf")]
     registry
         .register(threemf::ThreeMfImporter)

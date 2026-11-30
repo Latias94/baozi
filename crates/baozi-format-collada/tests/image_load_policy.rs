@@ -1,9 +1,7 @@
+use baozi_core::SharedBytes;
 use std::{
     io::{Error, ErrorKind},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use baozi_core::{ImageData, Material, Primitive, Scene, TextureRole};
@@ -111,11 +109,11 @@ fn skip_does_not_copy_fragmented_inline_text_into_the_xml_tree() {
         ("<data>", "</data>"),
     ] {
         let source = document(&format!("{start}&#x38;0<![CDATA[{hex}]]>{end}"));
-        let options = options(ImageLoadPolicy::Skip, 0).with_limits(ImportLimits {
-            max_image_bytes: 0,
-            max_total_bytes: source.len() as u64 + 32 * 1024,
-            ..ImportLimits::default()
-        });
+        let options = options(ImageLoadPolicy::Skip, 0).with_limits(
+            ImportLimits::default()
+                .with_max_image_bytes(0)
+                .with_max_total_bytes(source.len() as u64 + 32 * 1024),
+        );
         let report = importer()
             .read_bytes_with(PRIMARY, source.as_bytes(), &options)
             .unwrap();
@@ -206,10 +204,7 @@ fn options(policy: ImageLoadPolicy, max_image_bytes: u64) -> ImportOptions {
     ImportOptions::new()
         .with_mode(ImportMode::Strict)
         .with_image_load_policy(policy)
-        .with_limits(ImportLimits {
-            max_image_bytes,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_image_bytes(max_image_bytes))
 }
 
 fn surface(scene: &Scene) -> (&Primitive, &Material) {
@@ -223,7 +218,7 @@ fn surface(scene: &Scene) -> (&Primitive, &Material) {
 
 struct SidecarIo {
     primary: AssetPath,
-    source: Arc<[u8]>,
+    source: SharedBytes,
     readable_sidecar: Option<AssetPath>,
     deny_resolution: bool,
     image_opens: AtomicUsize,

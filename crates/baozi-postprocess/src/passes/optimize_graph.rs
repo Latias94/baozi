@@ -1,6 +1,5 @@
 use baozi_core::{
     AnimationTarget, AuthoredTransform, Mat4, MeshInstanceId, Node, NodeId, Scene, ValidationError,
-    has_authored_metadata,
 };
 
 use super::scene_references::{
@@ -13,10 +12,20 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// Collapses static nodes while preserving base-pose world placement and referenced frames.
 /// A hoisted single placement uses a local instance transform when its offset is non-identity.
 /// Nodes with `baozi:pin = true` keep their authored local transforms and ancestor paths.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OptimizeGraph {
     /// Keep named nodes, including otherwise empty ones. Defaults to `false`.
     pub preserve_named_nodes: bool,
+}
+
+impl OptimizeGraph {
+    /// Sets `preserve_named_nodes`.
+    #[must_use]
+    pub const fn with_preserve_named_nodes(mut self, value: bool) -> Self {
+        self.preserve_named_nodes = value;
+        self
+    }
 }
 
 impl PostProcessPass for OptimizeGraph {
@@ -105,8 +114,7 @@ fn protected_nodes(
     }
 
     for (keep, node) in protected.iter_mut().zip(&scene.nodes) {
-        *keep |=
-            has_authored_metadata(&node.metadata) || (preserve_named_nodes && node.name.is_some());
+        *keep |= !node.metadata.is_empty() || (preserve_named_nodes && node.name.is_some());
     }
     Ok(protected)
 }

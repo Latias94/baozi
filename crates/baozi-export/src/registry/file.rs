@@ -76,7 +76,7 @@ impl Exporter {
             .export(scene, &mut context, &mut primary)
             .and_then(|()| context.check_cancelled());
         let primary = primary.finish(name, encoded)?;
-        context.report_progress("publish", None);
+        context.report_progress("publish", None)?;
         let policy = options
             .option::<SidecarPolicy>()
             .copied()
@@ -93,7 +93,7 @@ impl Exporter {
                     .map_err(|error| asset_error(name, error.error))
             },
         )?;
-        context.report_progress("complete", Some(1.0));
+        options.report_progress(name, "complete", Some(1.0));
         Ok(context.into_report(format.info()))
     }
 }
@@ -215,7 +215,7 @@ impl Drop for SidecarBackup {
 
 fn publish_files(
     directory: &Path,
-    sidecars: &[(String, Vec<u8>)],
+    sidecars: &[(String, crate::context::SidecarBytes)],
     cancellation: &CancellationToken,
     persist_sidecar: impl Fn(
         &str,
@@ -239,7 +239,7 @@ fn publish_files(
                     Ok(())
                 }
             };
-            if let Some(change) = persist_sidecar(name, bytes, &checkpoint)? {
+            if let Some(change) = persist_sidecar(name, bytes.as_slice(), &checkpoint)? {
                 changes.push((name, change));
             }
         }

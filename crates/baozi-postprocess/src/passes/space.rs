@@ -71,6 +71,17 @@ impl ConvertSpace {
     pub fn changes_front_winding(&self, source: SceneSpace) -> bool {
         differs(source.front_face_winding, self.target.front_face_winding)
     }
+
+    /// Returns whether the conversion can change only the scene's space declaration.
+    ///
+    /// Returns an error if either convention cannot define a valid coordinate space.
+    pub fn is_identity(&self, source: SceneSpace) -> Result<bool, PostProcessError> {
+        let (map, target) = SpaceMap::new(source, self.target)?;
+        Ok(map.basis == Basis::IDENTITY
+            && map.units == 1.0
+            && !self.changes_front_winding(source)
+            && !differs(source.uv_origin, target.uv_origin))
+    }
 }
 
 impl PostProcessPass for ConvertSpace {
@@ -163,7 +174,9 @@ impl PostProcessPass for ConvertSpace {
     }
 }
 
-/// Reflects all texture-coordinate channels across V = 0.5.
+/// Re-parameterizes all texture coordinates across V = 0.5 and changes the UV origin.
+///
+/// This conjugates texture transforms without changing the image-up tangent frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FlipUVs;
 
@@ -432,9 +445,6 @@ fn convert_material(
         }
         volume.thickness = thickness;
         volume.attenuation_distance = distance;
-    }
-    if flip_uv && let Some(anisotropy) = &mut material.anisotropy {
-        anisotropy.rotation = -anisotropy.rotation;
     }
     for binding in &mut material.bindings {
         if units != 1.0 && binding.role == TextureRole::Displacement {

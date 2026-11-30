@@ -25,8 +25,8 @@ When the source name does not identify its format, set `Importer::with_format_id
 operations or use `ImportOptions::new().with_format_id(...)` with a `read_*_with` or
 `list_*_with` method. The same format IDs work for import and dependency or scene discovery.
 
-Enable `export` for GLB, glTF, STL, OBJ/MTL, and PLY encoding through `baozi::export`. Enable
-`format-3mf` alongside it for 3MF output or `format-usd` for USDA, USDC, and USDZ. Use
+Enable `export` for GLB, glTF, STL, OBJ/MTL, PLY, 3MF, and OpenUSD encoding through
+`baozi::export`. Select the matching `export-*` feature to enable an individual writer. Use
 `Exporter::export_to_bytes` for self-contained output such as GLB or USDZ and
 `Exporter::export_to_memory` for a primary asset and its sidecars. These APIs do not require
 filesystem access. Enable `fs` alongside `export` for native file output. The optional `draco`

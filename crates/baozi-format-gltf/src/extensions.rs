@@ -1,15 +1,17 @@
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
+    fmt,
     sync::Arc,
 };
 
 use baozi_core::{
     ImageId, MaterialId, MeshId, MetadataMap, MetadataValue, NodeId, Scene, TextureId,
 };
+use baozi_import::util::alloc::{try_reserve_map, try_reserve_set};
 use baozi_import::{
     CancellationToken, ImportContext, ImportError, ImportLimits, ImportMode, SharedByteBudget,
-    SourceLocation, try_reserve_map, try_reserve_set,
+    SourceLocation,
 };
 use serde_json::value::RawValue;
 
@@ -123,13 +125,32 @@ pub trait GltfImportExtension: Send + Sync {
     /// textureInfo it is stored in the material's nested texture-slot metadata. `None` consumes
     /// the payload without retaining data. Source objects outside the selected scene do not
     /// invoke the handler. Charge any copies or additional retained allocations to the context.
-    /// Strict mode validates the JSON throughout the payload and treats `extras` as opaque.
+    /// The payload is JSON text. Strict mode validates it throughout and treats `extras` as opaque.
     fn read(
         &self,
         site: GltfExtensionSite,
-        payload: &RawValue,
+        payload: &str,
         ctx: &mut GltfExtensionContext<'_, '_>,
     ) -> Result<Option<MetadataValue>, ImportError>;
+}
+
+impl<T: GltfImportExtension + ?Sized> GltfImportExtension for Arc<T> {
+    fn name(&self) -> &'static str {
+        (**self).name()
+    }
+
+    fn hosts(&self) -> &'static [GltfExtensionHost] {
+        (**self).hosts()
+    }
+
+    fn read(
+        &self,
+        site: GltfExtensionSite,
+        payload: &str,
+        ctx: &mut GltfExtensionContext<'_, '_>,
+    ) -> Result<Option<MetadataValue>, ImportError> {
+        (**self).read(site, payload, ctx)
+    }
 }
 
 /// Read-only scene projection and budgeted binary access for a custom glTF extension.
@@ -140,6 +161,16 @@ pub struct GltfExtensionContext<'a, 'io> {
     projection: &'a Projection<'a>,
     draco_accessors: &'a OnceCell<Result<HashSet<usize>, ImportError>>,
     import: &'a mut ImportContext<'io>,
+}
+
+impl fmt::Debug for GltfExtensionContext<'_, '_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GltfExtensionContext")
+            .field("mode", &self.mode())
+            .field("limits", self.limits())
+            .finish_non_exhaustive()
+    }
 }
 
 impl GltfExtensionContext<'_, '_> {
@@ -441,7 +472,7 @@ pub(crate) fn read<'a>(
             draco_accessors: &draco_accessors,
             import,
         };
-        let value = handler.read(event.site, event.payload, &mut ctx)?;
+        let value = handler.read(event.site, event.payload.get(), &mut ctx)?;
         import.check_cancelled()?;
         let Some(value) = value else { continue };
         let metadata = projection
@@ -469,10 +500,7 @@ fn collect_draco_accessors(
     import: &ImportContext<'_>,
 ) -> Result<HashSet<usize>, ImportError> {
     let mut accessors = HashSet::new();
-    if !import
-        .option::<GltfOptions>()
-        .is_some_and(GltfOptions::has_draco_decoder)
-    {
+    if doc.draco_decoder.is_none() {
         return Ok(accessors);
     }
     for mesh in &doc.meshes {

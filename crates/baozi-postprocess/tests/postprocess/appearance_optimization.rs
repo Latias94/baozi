@@ -50,7 +50,7 @@ fn authored_bitangents() -> TypedAttribute<[f32; 3]> {
 
 fn assert_tangents(primitive: &Primitive, uv_set: u32, expected: [f32; 4]) {
     let tangents = primitive.tangents.as_ref().unwrap();
-    assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(uv_set));
+    assert_eq!(tangents.basis, TangentBasis::MikkTSpace(uv_set));
     assert!(!tangents.values.is_empty());
     for tangent in &tangents.values {
         assert!(
@@ -333,9 +333,7 @@ fn deduplication_can_keep_unreferenced_materials_and_resources() {
         },
     ];
     Pipeline::new()
-        .with(RemoveRedundantMaterials {
-            prune_unused: false,
-        })
+        .with(RemoveRedundantMaterials::default().with_prune_unused(false))
         .run(&mut scene)
         .unwrap();
     assert_eq!(scene.materials.len(), 3);
@@ -385,7 +383,7 @@ fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
 
     let primitive = &scene.meshes[0].primitives[0];
     assert_eq!(scene.materials[0].bindings[1].uv_set, 1);
-    assert_tangents(primitive, 1, [0.0, -1.0, 0.0, 1.0]);
+    assert_tangents(primitive, 1, [0.0, -1.0, 0.0, -1.0]);
 
     scene.materials[0].bindings[1] = normal;
     let authored_frame = primitive.tangents.clone();
@@ -465,9 +463,9 @@ fn max_quality_retains_normal_transform_when_untextured_anisotropy_conflicts() {
             assert_eq!(channel.values, original.values);
         }
         let expected = if uv_set == 0 {
-            [1.0, 0.0, 0.0, 1.0]
+            [1.0, 0.0, 0.0, -1.0]
         } else {
-            [0.0, 1.0, 0.0, -1.0]
+            [0.0, 1.0, 0.0, 1.0]
         };
         assert_tangents(primitive, uv_set, expected);
         assert!(primitive.bitangents.is_none());
@@ -534,14 +532,14 @@ fn max_quality_only_bakes_a_shared_tangent_space_transform_across_variants() {
             assert_eq!(base[0], normal);
             assert_eq!(variant, &[clearcoat, anisotropy]);
             assert_eq!(primitive.texcoords.len(), 1);
-            assert_tangents(primitive, 0, [1.0, 0.0, 0.0, 1.0]);
+            assert_tangents(primitive, 0, [1.0, 0.0, 0.0, -1.0]);
         } else {
             assert_eq!(primitive.texcoords.len(), 2);
             for binding in std::iter::once(&base[0]).chain(variant) {
                 assert_eq!(binding.uv_set, 1);
                 assert_eq!(binding.transform, TextureTransform::IDENTITY);
             }
-            assert_tangents(primitive, 1, [0.0, -1.0, 0.0, 1.0]);
+            assert_tangents(primitive, 1, [0.0, -1.0, 0.0, -1.0]);
         }
         assert_eq!(base[1].uv_set, 0);
         assert_eq!(
@@ -611,7 +609,7 @@ fn max_quality_bakes_color_without_changing_the_default_tangent_uv() {
                     .all(|(actual, expected)| (actual - expected).abs() < 1e-6)
             );
         }
-        assert_tangents(primitive, 0, [1.0, 0.0, 0.0, 1.0]);
+        assert_tangents(primitive, 0, [1.0, 0.0, 0.0, -1.0]);
         assert!(primitive.bitangents.is_none());
         assert!(
             diagnostics

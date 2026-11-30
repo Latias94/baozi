@@ -17,7 +17,7 @@ pub(super) struct Library<'a> {
     pub(super) filename: String,
     pub(super) names: Vec<String>,
     bytes: Vec<u8>,
-    images: BTreeMap<ImageId, (String, &'a [u8])>,
+    images: BTreeMap<ImageId, (String, &'a baozi_core::SharedBytes)>,
 }
 
 impl Library<'_> {
@@ -26,7 +26,7 @@ impl Library<'_> {
         ctx: &mut ExportContext<'_>,
     ) -> Result<(), ExportError> {
         for (name, bytes) in self.images.values() {
-            ctx.write_sidecar(name, bytes)?;
+            ctx.stage_shared_sidecar(name, (*bytes).clone())?;
         }
         ctx.stage_sidecar(&self.filename, || std::mem::take(&mut self.bytes))
     }
@@ -363,7 +363,7 @@ fn write_mtl_metadata(
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let mut has_illum = false;
-    for (key, value) in baozi_core::authored_metadata(&material.metadata) {
+    for (key, value) in &material.metadata {
         match (key.as_str(), value) {
             ("obj:illum", MetadataValue::Int(model @ 0..=10)) => {
                 writeln!(writer, "illum {model}")?;
@@ -401,7 +401,7 @@ struct Map<'a> {
     options: MapOptions,
     image: ImageId,
     extension: &'static str,
-    bytes: &'a [u8],
+    bytes: &'a baozi_core::SharedBytes,
 }
 
 impl Map<'_> {
@@ -490,7 +490,7 @@ fn prepare_maps<'a>(
     let sampler = texture.sampler.map(|id| &scene[id]);
     if texture.name.is_some()
         || !texture.metadata.is_empty()
-        || baozi_core::has_authored_metadata(&image.metadata)
+        || !image.metadata.is_empty()
         || sampler.is_some_and(|sampler| sampler.name.is_some() || !sampler.metadata.is_empty())
     {
         ctx.warn_loss(

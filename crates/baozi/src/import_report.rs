@@ -22,6 +22,11 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
+    /// Moves the imported and optionally prepared scene out of the report.
+    pub fn into_scene(self) -> Scene {
+        self.scene
+    }
+
     /// Iterates over successfully loaded assets in first-seen order.
     pub fn loaded_assets(&self) -> impl Iterator<Item = &AssetPath> {
         self.paths(|status| matches!(status, AssetObservation::Loaded { .. }))

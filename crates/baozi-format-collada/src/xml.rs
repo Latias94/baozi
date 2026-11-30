@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use baozi_import::{
     ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind, SourceLocation,
-    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader},
+    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader, normalize_xml10_line_endings},
 };
 use quick_xml::{NsReader, events::Event as ProbeEvent};
 
@@ -117,12 +117,10 @@ impl<'a> Document<'a> {
         let input = std::str::from_utf8(bytes).map_err(|_| invalid("XML input must be UTF-8"))?;
         let reader = XmlReader::new(
             input,
-            XmlOptions {
-                max_depth: context.limits().max_depth,
-                max_attributes: Some(MAX_ATTRIBUTES),
-                require_attribute_namespace: false,
-                ..XmlOptions::default()
-            },
+            XmlOptions::default()
+                .with_max_depth(context.limits().max_depth)
+                .with_max_attributes(Some(MAX_ATTRIBUTES))
+                .with_require_attribute_namespace(false),
         );
         let mut parser = Parser {
             reader,
@@ -204,17 +202,17 @@ impl<'a> Parser<'a> {
                         .ok_or_else(|| invalid("unexpected XML end tag"))?;
                 }
                 Event::Text(text) => {
-                    let text = text.into_inner();
                     if !self.stack.is_empty() || !text.trim().is_empty() {
-                        self.text(text, context)?;
+                        self.text(normalize_xml10_line_endings(text), context)?;
                     }
                 }
-                Event::CData(text) => self.text(text.into_inner(), context)?,
+                Event::CData(text) => self.text(normalize_xml10_line_endings(text), context)?,
                 Event::Reference(character) => {
                     self.append_entity(character.encode_utf8(&mut [0; 4]), context)?;
                 }
                 Event::Eof => break,
                 Event::Declaration | Event::Comment(_) | Event::ProcessingInstruction(_) => {}
+                _ => return Err(invalid("unsupported XML event")),
             }
         }
         if !self.stack.is_empty() || self.document.rows.is_empty() {

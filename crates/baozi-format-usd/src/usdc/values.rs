@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_set};
+use baozi_import::util::alloc::try_reserve_set;
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::layer::{Name, Value};
 

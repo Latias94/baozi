@@ -16,6 +16,7 @@ const FACET_BYTES: usize = 50;
 
 /// Selects the STL representation. Both encodings store single-precision facets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StlEncoding {
     /// Write a binary facet table.
     #[default]

@@ -1,6 +1,9 @@
+use std::fmt;
 use std::sync::Arc;
 
-use baozi_core::{ColorInterpretation, Image, ImageData, Scene, TextureBinding, TextureRole};
+use baozi_core::{
+    ColorInterpretation, Image, ImageData, Scene, SharedBytes, TextureBinding, TextureRole,
+};
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use rayon::prelude::*;
 
@@ -34,8 +37,21 @@ pub trait ImageTranscoder: Send + Sync {
     ) -> Result<Option<TranscodedImage>, PostProcessError>;
 }
 
+impl<T: ImageTranscoder + ?Sized> ImageTranscoder for Arc<T> {
+    fn supports_parallel_transcode(&self) -> bool {
+        (**self).supports_parallel_transcode()
+    }
+
+    fn transcode(
+        &self,
+        request: ImageTranscodeRequest<'_>,
+    ) -> Result<Option<TranscodedImage>, PostProcessError> {
+        (**self).transcode(request)
+    }
+}
+
 /// Borrowed source and operation limits for encoding one image.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct ImageTranscodeRequest<'a> {
     /// The image's encoded bytes, decoded pixels, or external reference.
     pub source: &'a ImageData,
@@ -119,15 +135,16 @@ impl ImageTextureUsage {
 }
 
 /// An encoded image payload and its declared media type.
+#[derive(Debug, Clone)]
 pub struct TranscodedImage {
-    bytes: Arc<[u8]>,
+    bytes: SharedBytes,
     media_type: String,
 }
 
 impl TranscodedImage {
     /// Creates a replacement candidate. The pass requires nonempty bytes and a bare `image/*`
     /// MIME type such as `image/png`.
-    pub fn new(bytes: Arc<[u8]>, media_type: impl Into<String>) -> Self {
+    pub fn new(bytes: SharedBytes, media_type: impl Into<String>) -> Self {
         Self {
             bytes,
             media_type: media_type.into(),
@@ -141,16 +158,26 @@ impl TranscodedImage {
 /// images already suitable for the destination. On native targets with the `parallel` feature,
 /// codecs that opt in can use the supplied host pool. Use [`crate::Pipeline::with`] to run
 /// the pass before exporting the prepared scene.
+#[derive(Clone)]
 pub struct TranscodeImages {
     transcoder: Arc<dyn ImageTranscoder>,
     max_output_bytes: usize,
 }
 
+impl fmt::Debug for TranscodeImages {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TranscodeImages")
+            .field("max_output_bytes", &self.max_output_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
 impl TranscodeImages {
     /// Creates a pass with a total replacement budget of 512 MiB per run.
-    pub fn new(transcoder: Arc<dyn ImageTranscoder>) -> Self {
+    pub fn new(transcoder: impl ImageTranscoder + 'static) -> Self {
         Self {
-            transcoder,
+            transcoder: Arc::new(transcoder),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
         }
     }

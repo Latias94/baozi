@@ -5,7 +5,7 @@ use baozi_postprocess::PostProcessError;
 use image::codecs::{bmp::BmpDecoder, tga::TgaDecoder, webp::WebPDecoder};
 use image::{ColorType, ExtendedColorType, ImageDecoder};
 use zune_jpeg::JpegDecoder;
-use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 use crate::decode::DecodeContext;
 use crate::{DecodeLimits, Rgba, pixels, zeroed};
@@ -322,7 +322,7 @@ fn decode_jpeg(
     allow_passthrough: bool,
 ) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let bytes = without_alignment_padding(bytes);
-    let frame = jpeg_header(bytes, limits, request)?;
+    let (frame, scan_data) = jpeg_header(bytes, limits, request)?;
     request.check_cancelled()?;
     if allow_passthrough && matches!(frame.components.len(), 1 | 3) {
         return Ok(None);
@@ -335,6 +335,15 @@ fn decode_jpeg(
     };
     let bpp = usize::from(color.bytes_per_pixel());
     let len = frame.check_decode_budget(limits, bpp)?;
+    if frame.layout == jpeg::ScanLayout::SeparateScans
+        && frame
+            .components
+            .iter()
+            .any(|component| component[1] != 0x11)
+    {
+        return Err(Format::Jpeg.invalid("cannot decode subsampled sequential multi-scan JPEG"));
+    }
+    jpeg::check_scan_markers(scan_data, request)?;
     let dimensions = frame.dimensions;
     let options = DecoderOptions::default()
         .set_strict_mode(frame.layout == jpeg::ScanLayout::SeparateScans)
@@ -342,17 +351,16 @@ fn decode_jpeg(
         .set_max_height(limits.max_dimension as usize)
         .jpeg_set_out_colorspace(colorspace);
     let invalid = |error| Format::Jpeg.invalid(error);
-    let mut decoder = JpegDecoder::new_with_options(bytes, options);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().map_err(invalid)?;
     frame.check_decoder_layout(
         decoder.dimensions(),
         decoder
             .info()
             .map(|info| (usize::from(info.components), info.sof.is_progressive())),
-        decoder.get_input_colorspace(),
+        decoder.input_colorspace(),
     )?;
-    if decoder.get_output_colorspace() != Some(colorspace)
-        || decoder.output_buffer_size() != Some(len)
+    if decoder.output_colorspace() != Some(colorspace) || decoder.output_buffer_size() != Some(len)
     {
         return Err(Format::Jpeg.invalid("unexpected decoded pixel layout"));
     }
@@ -368,7 +376,7 @@ fn jpeg_header<'a>(
     bytes: &'a [u8],
     limits: DecodeLimits,
     request: DecodeContext<'_>,
-) -> Result<jpeg::Frame<'a>, PostProcessError> {
+) -> Result<(jpeg::Frame<'a>, &'a [u8]), PostProcessError> {
     let malformed = || Format::Jpeg.invalid("malformed header or missing complete first scan");
     let mut segments = bytes
         .strip_prefix(b"\xff\xd8")
@@ -376,6 +384,7 @@ fn jpeg_header<'a>(
         .ok_or_else(malformed)?;
     let mut frame = None;
     let mut has_dqt = false;
+    let mut adobe_transform = None;
     while segments.first() == Some(&0xff) {
         request.check_cancelled()?;
         let marker_start = segments
@@ -416,6 +425,7 @@ fn jpeg_header<'a>(
                 {
                     return Err(malformed());
                 }
+                jpeg::check_sampling(components)?;
                 frame = Some((dimensions, components, marker == 0xc2));
             }
             0xda => {
@@ -446,17 +456,21 @@ fn jpeg_header<'a>(
                 {
                     return Err(malformed());
                 }
-                return Ok(jpeg::Frame {
-                    dimensions,
-                    components,
-                    layout: if progressive {
-                        jpeg::ScanLayout::Progressive
-                    } else if count < components.len() {
-                        jpeg::ScanLayout::SeparateScans
-                    } else {
-                        jpeg::ScanLayout::Sequential
+                jpeg::check_adobe_transform(adobe_transform, components.len())?;
+                return Ok((
+                    jpeg::Frame {
+                        dimensions,
+                        components,
+                        layout: if progressive {
+                            jpeg::ScanLayout::Progressive
+                        } else if count < components.len() {
+                            jpeg::ScanLayout::SeparateScans
+                        } else {
+                            jpeg::ScanLayout::Sequential
+                        },
                     },
-                });
+                    segments,
+                ));
             }
             // Define Quantization Table(s).
             0xdb => {
@@ -501,6 +515,15 @@ fn jpeg_header<'a>(
             }
             0xe0 if length == 6 => {
                 return Err(Format::Jpeg.invalid("unsupported APP0 segment length"));
+            }
+            0xee if data.starts_with(b"Adobe") => {
+                let transform = *data.get(11).ok_or_else(malformed)?;
+                if adobe_transform
+                    .replace(transform)
+                    .is_some_and(|prior| prior != transform)
+                {
+                    return Err(Format::Jpeg.invalid("conflicting Adobe color transforms"));
+                }
             }
             // Application data and comments.
             0xe0..=0xef | 0xfe => {}

@@ -5,7 +5,8 @@ use baozi_core::{
     AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
     EulerOrder, Mat4, NodeId, Quat, Vec3,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError, try_reserve_map};
+use baozi_import::util::alloc::try_reserve_map;
+use baozi_import::{DecodeBudget, ImportContext, ImportError};
 use glam::{DMat4, DQuat, DVec3};
 
 use crate::{

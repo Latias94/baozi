@@ -48,7 +48,6 @@ fn prepare(scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessE
 Choose `TextureTranscoder::png()`, `TextureTranscoder::webp()` for lossless VP8L, or
 `TextureTranscoder::ktx2_uastc()` for lossy GPU block compression. These targets can be embedded in
 glTF or GLB. WebP and KTX2 use `EXT_texture_webp` and `KHR_texture_basisu`, respectively.
-`PngTranscoder` is also available for callers that only need PNG normalization.
 
 The PNG target keeps core glTF PNG and JPEG with compatible MIME declarations byte for byte by
 default. It checks static PNG chunk framing and critical CRCs, or JPEG segment framing, frame
@@ -57,8 +56,8 @@ component fields, the first-scan header, and the end-of-image marker. Set
 does not decode entropy-coded data. JPEG decoding reads the encoded bytes from a borrowed slice.
 JPEG inputs with a declared APP0 segment length of six are rejected even in passthrough mode
 because the JPEG decoder does not preserve that segment boundary. Standard JFIF is unaffected.
-Sequential multi-scan JPEG layouts that change tables between scans may be kept as JPEG but
-return an error when decoded to pixels instead of producing partial pixels.
+Subsampled sequential multi-scan inputs may be kept as JPEG but return an error when
+decoding to pixels. Progressive JPEG and standard interleaved JPEG can be decoded.
 
 KTX2 output uses uncompressed UASTC 4×4 blocks and tags the transfer function based on material
 usage. It resamples each nonaligned source axis to the next multiple of four without changing

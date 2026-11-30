@@ -10,14 +10,14 @@ use baozi::{
 use bevy::{
     animation::{
         AnimationTargetId, VariableCurve, animated_field,
-        animation_curves::{AnimatableCurve, AnimatedField, WeightsCurve},
+        animation_curves::{AnimatableCurve, WeightsCurve},
         gltf_curves::{
             CubicKeyframeCurve, CubicRotationCurve, SteppedKeyframeCurve, WideLinearKeyframeCurve,
             WideSteppedKeyframeCurve,
         },
     },
     asset::LoadContext,
-    math::curve::{
+    curve::{
         ConstantCurve, Curve, Interval, UnevenSampleAutoCurve,
         cores::{ChunkedUnevenCore, InterpolationDatum},
         iterable::IterableCurve,

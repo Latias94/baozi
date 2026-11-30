@@ -338,10 +338,7 @@ fn total_one_places_the_unweighted_remainder_on_each_mesh_and_budgets_extra_node
     assert_eq!(skinned_x(&scene, second, 0, 0), 26.5);
 
     let error = importer
-        .with_limits(ImportLimits {
-            max_nodes: 4,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_nodes(4))
         .read_bytes("total.fbx", source.as_bytes())
         .unwrap_err();
     assert!(matches!(

@@ -14,55 +14,55 @@ fn request<'a>(
     compressed: &'a [u8],
     attributes: &'a [DracoAttributeRequest<'a>],
 ) -> DracoDecodeRequest<'a> {
-    DracoDecodeRequest {
+    DracoDecodeRequest::new(
         compressed,
-        topology: TopologyKind::Triangles,
-        vertex_count: 9,
+        TopologyKind::Triangles,
+        9,
         attributes,
-        indices: Some(DracoAccessorRequest {
-            format: DracoAccessorFormat {
+        Some(DracoAccessorRequest::new(
+            DracoAccessorFormat {
                 shape: DracoAccessorShape::Scalar,
                 component_type: DracoComponentType::U8,
                 normalized: false,
             },
-            count: 15,
-            byte_len: 15,
-        }),
-        max_output_bytes: attributes
+            15,
+            15,
+        )),
+        attributes
             .iter()
             .map(|attribute| attribute.accessor.byte_len)
             .sum::<usize>()
             + 15,
-    }
+    )
 }
 
-const POSITION: DracoAttributeRequest<'static> = DracoAttributeRequest {
-    semantic: "POSITION",
-    id: 17,
-    accessor: DracoAccessorRequest {
-        format: DracoAccessorFormat {
+const POSITION: DracoAttributeRequest<'static> = DracoAttributeRequest::new(
+    "POSITION",
+    17,
+    DracoAccessorRequest::new(
+        DracoAccessorFormat {
             shape: DracoAccessorShape::Vec3,
             component_type: DracoComponentType::F32,
             normalized: false,
         },
-        count: 9,
-        byte_len: 108,
-    },
-};
+        9,
+        108,
+    ),
+);
 
-const COLOR: DracoAttributeRequest<'static> = DracoAttributeRequest {
-    semantic: "COLOR_0",
-    id: 66,
-    accessor: DracoAccessorRequest {
-        format: DracoAccessorFormat {
+const COLOR: DracoAttributeRequest<'static> = DracoAttributeRequest::new(
+    "COLOR_0",
+    66,
+    DracoAccessorRequest::new(
+        DracoAccessorFormat {
             shape: DracoAccessorShape::Vec4,
             component_type: DracoComponentType::U8,
             normalized: true,
         },
-        count: 9,
-        byte_len: 36,
-    },
-};
+        9,
+        36,
+    ),
+);
 
 #[test]
 fn portable_maps_are_admitted_at_the_shared_peak() {
@@ -109,23 +109,17 @@ fn portable_maps_are_admitted_at_the_shared_peak() {
 #[test]
 fn unrequested_maps_and_exclusive_groups_use_relative_headroom() {
     let [shared, ..] = fixtures::single_connectivity();
-    let normal = DracoAttributeRequest {
-        semantic: "NORMAL",
-        id: 33,
-        ..POSITION
-    };
-    let texcoord = DracoAttributeRequest {
-        semantic: "TEXCOORD_0",
-        id: 42,
-        accessor: DracoAccessorRequest {
-            format: DracoAccessorFormat {
+    let normal = POSITION.with_semantic("NORMAL").with_id(33);
+    let texcoord = DracoAttributeRequest::new(
+        "TEXCOORD_0",
+        42,
+        (POSITION.accessor)
+            .with_format(DracoAccessorFormat {
                 shape: DracoAccessorShape::Vec2,
                 ..POSITION.accessor.format
-            },
-            byte_len: 72,
-            ..POSITION.accessor
-        },
-    };
+            })
+            .with_byte_len(72),
+    );
     for (fixture, compressed, attributes, estimate) in [
         (
             "sequential",
@@ -243,10 +237,7 @@ fn work_leases_refund_unused_units_but_charge_the_operation() {
 fn import_limits_set_zero_work_and_cap_working_bytes() {
     let compressed = fixtures::raw();
     let request = request(&compressed, &[POSITION]);
-    let decoder = DracoMeshDecoder::for_import(ImportLimits {
-        max_total_bytes: 0,
-        ..Default::default()
-    });
+    let decoder = DracoMeshDecoder::for_import(ImportLimits::default().with_max_total_bytes(0));
     assert_eq!(decoder.working_memory_limit(), 0);
     assert_eq!(decoder.parallel_work_capacity(), 0);
     let error = decoder.decode(request).unwrap_err();
@@ -258,9 +249,6 @@ fn import_limits_set_zero_work_and_cap_working_bytes() {
             ..
         }
     ));
-    let decoder = DracoMeshDecoder::for_import(ImportLimits {
-        max_total_bytes: 1024,
-        ..Default::default()
-    });
+    let decoder = DracoMeshDecoder::for_import(ImportLimits::default().with_max_total_bytes(1024));
     assert_eq!(decoder.working_memory_limit(), 1024);
 }

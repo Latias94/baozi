@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, Hash};
+use std::collections::HashSet;
 
 use baozi_core::{ImageData, Scene};
 
-use crate::ImportError;
+use crate::{ImportError, util::alloc::try_reserve_set};
 
 /// Resource, scene, and diagnostic limits for one import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImportLimits {
     /// Maximum admitted length of a single file or embedded resource.
     pub max_file_bytes: u64,
@@ -41,6 +41,13 @@ pub struct ImportLimits {
 
 impl Default for ImportLimits {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ImportLimits {
+    /// Creates the default import limits.
+    pub const fn new() -> Self {
         Self {
             max_file_bytes: 512 * 1024 * 1024,
             max_total_bytes: 1024 * 1024 * 1024,
@@ -57,9 +64,97 @@ impl Default for ImportLimits {
             max_diagnostics: 1024,
         }
     }
-}
+    /// Sets the `max_file_bytes` setting.
+    #[must_use]
+    pub const fn with_max_file_bytes(mut self, value: u64) -> Self {
+        self.max_file_bytes = value;
+        self
+    }
 
-impl ImportLimits {
+    /// Sets the `max_total_bytes` setting.
+    #[must_use]
+    pub const fn with_max_total_bytes(mut self, value: u64) -> Self {
+        self.max_total_bytes = value;
+        self
+    }
+
+    /// Sets the `max_files` setting.
+    #[must_use]
+    pub const fn with_max_files(mut self, value: usize) -> Self {
+        self.max_files = value;
+        self
+    }
+
+    /// Sets the `max_asset_observation_bytes` setting.
+    #[must_use]
+    pub const fn with_max_asset_observation_bytes(mut self, value: u64) -> Self {
+        self.max_asset_observation_bytes = value;
+        self
+    }
+
+    /// Sets the `max_vertices` setting.
+    #[must_use]
+    pub const fn with_max_vertices(mut self, value: usize) -> Self {
+        self.max_vertices = value;
+        self
+    }
+
+    /// Sets the `max_indices` setting.
+    #[must_use]
+    pub const fn with_max_indices(mut self, value: usize) -> Self {
+        self.max_indices = value;
+        self
+    }
+
+    /// Sets the `max_meshes` setting.
+    #[must_use]
+    pub const fn with_max_meshes(mut self, value: usize) -> Self {
+        self.max_meshes = value;
+        self
+    }
+
+    /// Sets the `max_nodes` setting.
+    #[must_use]
+    pub const fn with_max_nodes(mut self, value: usize) -> Self {
+        self.max_nodes = value;
+        self
+    }
+
+    /// Sets the `max_depth` setting.
+    #[must_use]
+    pub const fn with_max_depth(mut self, value: usize) -> Self {
+        self.max_depth = value;
+        self
+    }
+
+    /// Sets the `max_image_bytes` setting.
+    #[must_use]
+    pub const fn with_max_image_bytes(mut self, value: u64) -> Self {
+        self.max_image_bytes = value;
+        self
+    }
+
+    /// Sets the `max_custom_properties` setting.
+    #[must_use]
+    pub const fn with_max_custom_properties(mut self, value: usize) -> Self {
+        self.max_custom_properties = value;
+        self
+    }
+
+    /// Sets the `max_custom_property_bytes` setting.
+    #[must_use]
+    pub const fn with_max_custom_property_bytes(mut self, value: u64) -> Self {
+        self.max_custom_property_bytes = value;
+        self
+    }
+
+    /// Sets the `max_diagnostics` setting.
+    #[must_use]
+    pub const fn with_max_diagnostics(mut self, value: usize) -> Self {
+        self.max_diagnostics = value;
+        self
+    }
+
     /// Checks a format's declared count before allocating or decoding its payload.
     pub fn check_count(
         resource: &'static str,
@@ -140,48 +235,4 @@ impl ImportLimits {
         }
         Ok(())
     }
-}
-
-/// Reserves vector capacity with amortized growth and a named allocation error.
-pub fn try_reserve<T>(
-    values: &mut Vec<T>,
-    additional: usize,
-    resource: &'static str,
-) -> Result<(), ImportError> {
-    values
-        .try_reserve(additional)
-        .map_err(|_| ImportError::allocation(resource, additional))
-}
-
-/// Reserves vector capacity for the requested elements without deliberate over-allocation.
-pub fn try_reserve_exact<T>(
-    values: &mut Vec<T>,
-    additional: usize,
-    resource: &'static str,
-) -> Result<(), ImportError> {
-    values
-        .try_reserve_exact(additional)
-        .map_err(|_| ImportError::allocation(resource, additional))
-}
-
-/// Reserves capacity for additional map entries with a named allocation error.
-pub fn try_reserve_map<K: Eq + Hash, V, S: BuildHasher>(
-    entries: &mut HashMap<K, V, S>,
-    additional: usize,
-    resource: &'static str,
-) -> Result<(), ImportError> {
-    entries
-        .try_reserve(additional)
-        .map_err(|_| ImportError::allocation(resource, additional))
-}
-
-/// Reserves capacity for additional set entries with a named allocation error.
-pub fn try_reserve_set<T: Eq + Hash, S: BuildHasher>(
-    entries: &mut HashSet<T, S>,
-    additional: usize,
-    resource: &'static str,
-) -> Result<(), ImportError> {
-    entries
-        .try_reserve(additional)
-        .map_err(|_| ImportError::allocation(resource, additional))
 }

@@ -329,6 +329,37 @@ def PointInstancer "Crowd" {
 }
 
 #[test]
+fn point_instancer_honors_visibility_on_untyped_prototype_prims() {
+    let scene = strict(
+        r#"#usda 1.0
+def PointInstancer "Crowd" {
+    rel prototypes = [</Crowd/HiddenRoot>, </Crowd/Group>]
+    int[] protoIndices = [0, 1]
+    point3f[] positions = [(10, 0, 0), (20, 0, 0)]
+    def "HiddenRoot" {
+        token visibility = "invisible"
+        def Mesh "UnderHiddenRoot" {
+            token visibility = "inherited"
+            TRIANGLE
+        }
+    }
+    def "Group" {
+        def "HiddenBranch" {
+            token visibility = "invisible"
+            def Mesh "UnderHiddenBranch" { TRIANGLE }
+        }
+        def Mesh "Visible" { TRIANGLE }
+    }
+}
+"#,
+    );
+    scene.validate().unwrap();
+    assert_eq!(scene.meshes.len(), 1);
+    assert_eq!(scene.meshes[0].name.as_deref(), Some("Visible"));
+    assert_eq!(placement_origins(&scene), [[20.0, 0.0, 0.0]]);
+}
+
+#[test]
 fn invisible_point_instancers_preserve_their_transform_without_reading_the_batch() {
     let scene = strict(
         r#"#usda 1.0
@@ -427,10 +458,7 @@ fn long_prototype_chains_use_the_configured_depth_limit() {
         let error = Importer::default()
             .with_format(UsdImporter)
             .with_mode(ImportMode::Lenient)
-            .with_limits(ImportLimits {
-                max_depth: 24,
-                ..ImportLimits::default()
-            })
+            .with_limits(ImportLimits::default().with_max_depth(24))
             .read_bytes("chain.usda", source.as_bytes())
             .unwrap_err();
         assert!(
@@ -671,11 +699,11 @@ def PointInstancer "Crowd" {{
         Importer::default()
             .with_format(UsdImporter)
             .with_mode(ImportMode::Strict)
-            .with_limits(ImportLimits {
-                max_total_bytes,
-                max_nodes: 18,
-                ..ImportLimits::default()
-            })
+            .with_limits(
+                ImportLimits::default()
+                    .with_max_total_bytes(max_total_bytes)
+                    .with_max_nodes(18),
+            )
     };
     let scene = importer(2_000_000)
         .read_bytes("budget.usda", source.as_bytes())

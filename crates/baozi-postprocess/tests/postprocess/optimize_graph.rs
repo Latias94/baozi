@@ -1,5 +1,3 @@
-use std::sync::atomic::AtomicBool;
-
 use baozi_core::*;
 use baozi_postprocess::{
     OptimizeGraph, PassContext, Pipeline, PostProcessErrorKind, PostProcessPass,
@@ -176,12 +174,9 @@ fn hoists_single_placements_in_preorder_and_preserves_morph_targets() {
         .morph_targets
         .push(MorphTargetInfo::default());
     scene.meshes[0].default_morph_weights.push(0.0);
-    scene.meshes[0].primitives[0]
-        .morph_deltas
-        .push(MorphTargetDeltas {
-            positions: Some(MorphDelta::Dense(vec![[1.0, 0.0, 0.0]])),
-            ..Default::default()
-        });
+    scene.meshes[0].primitives[0].morph_deltas.push(
+        MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(vec![[1.0, 0.0, 0.0]]))),
+    );
 
     let root = add_node(&mut scene, None, translate(20.0));
     let early = add_node(&mut scene, Some(root), AuthoredTransform::IDENTITY);
@@ -445,9 +440,7 @@ fn preserves_metadata_and_optionally_preserves_named_nodes() {
     for preserve_named_nodes in [false, true] {
         let mut scene = original.clone();
         let pass = if preserve_named_nodes {
-            OptimizeGraph {
-                preserve_named_nodes,
-            }
+            OptimizeGraph::default().with_preserve_named_nodes(preserve_named_nodes)
         } else {
             OptimizeGraph::default()
         };
@@ -542,9 +535,13 @@ fn cancellation_and_invalid_attachment_leave_the_graph_intact() {
     let attached = add_node(&mut scene, None, translate(2.0));
     let placement = attach(&mut scene, attached);
     let original = scene.clone();
-    let cancelled = AtomicBool::new(true);
+    let cancelled = baozi_core::CancellationToken::new();
+    cancelled.cancel();
     let error = OptimizeGraph::default()
-        .run(&mut scene, &mut PassContext::new(Some(&cancelled)))
+        .run(
+            &mut scene,
+            &mut PassContext::new().with_cancellation(cancelled.clone()),
+        )
         .unwrap_err();
     assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
     assert_eq!(scene, original);

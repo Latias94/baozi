@@ -1,9 +1,29 @@
-use std::sync::Arc;
-
 use baozi_core::{
-    AttributeDomain, ColorChannel, ColorInterpretation, ImageData, PixelFormat, Positions,
-    TexcoordValues,
+    AttributeDomain, ColorChannel, ColorInterpretation, ImageData, MetadataValue, PixelFormat,
+    Positions, SharedBytes, TexcoordValues,
 };
+
+#[test]
+fn matrix_metadata_keeps_the_common_value_slot_compact() {
+    assert!(size_of::<MetadataValue>() <= 32);
+}
+
+#[test]
+fn shared_bytes_move_unique_storage_without_reallocation() {
+    let mut source = Vec::with_capacity(32);
+    source.extend_from_slice(b"pixels");
+    let allocation = source.as_ptr();
+    let shared = SharedBytes::from(source);
+    assert_eq!(shared.as_ptr(), allocation);
+    let handle = shared.clone().try_into_vec().unwrap_err();
+    assert!(shared.ptr_eq(&handle));
+    let copied = handle.into_vec();
+    assert_eq!(copied, b"pixels");
+    assert_ne!(copied.as_ptr(), allocation);
+    let moved = shared.into_vec();
+    assert_eq!(moved.as_ptr(), allocation);
+    assert_eq!(moved.capacity(), 32);
+}
 
 #[test]
 fn moves_position_allocations_when_the_precision_matches() {
@@ -78,9 +98,9 @@ fn moves_authored_rgba_without_changing_its_color_space() {
 
 #[test]
 fn moves_the_arc_for_both_image_payloads_and_returns_none_for_external_images() {
-    let bytes: Arc<[u8]> = Arc::from([10, 20, 30, 40]);
+    let bytes: SharedBytes = SharedBytes::from([10, 20, 30, 40]);
     let encoded = ImageData::Encoded {
-        bytes: Arc::clone(&bytes),
+        bytes: bytes.clone(),
         media_type: Some("image/png".into()),
         uri: Some("image.png".into()),
     };
@@ -88,15 +108,15 @@ fn moves_the_arc_for_both_image_payloads_and_returns_none_for_external_images() 
         width: 1,
         height: 1,
         format: PixelFormat::Rgba8,
-        bytes: Arc::clone(&bytes),
+        bytes: bytes.clone(),
     };
 
     for payload in [encoded, pixels] {
         let extracted = payload.into_bytes().unwrap();
-        assert!(Arc::ptr_eq(&extracted, &bytes));
+        assert!(SharedBytes::ptr_eq(&extracted, &bytes));
         assert_eq!(extracted.as_ref(), [10, 20, 30, 40]);
     }
-    assert_eq!(Arc::strong_count(&bytes), 1);
+    assert_eq!(bytes.try_into_vec().unwrap(), [10, 20, 30, 40]);
     assert!(
         ImageData::External {
             uri: "image.png".into(),

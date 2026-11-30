@@ -291,13 +291,33 @@ impl SceneEvaluator {
         clip: AnimationClipId,
         time_seconds: f64,
     ) -> Result<Vec<(GltfAnimationPointer, AnimationPointerValue)>, EvalError> {
+        let mut out = Vec::new();
+        self.evaluate_pointers_into(scene, clip, time_seconds, &mut out)?;
+        Ok(out)
+    }
+
+    /// Replaces `out` with the pointer samples, reusing its capacity.
+    ///
+    /// The buffer is empty on error. See [`Self::evaluate_pointers_at`] for sampling rules.
+    pub fn evaluate_pointers_into(
+        &self,
+        scene: &Scene,
+        clip: AnimationClipId,
+        time_seconds: f64,
+        out: &mut Vec<(GltfAnimationPointer, AnimationPointerValue)>,
+    ) -> Result<(), EvalError> {
+        out.clear();
         if !time_seconds.is_finite() {
             return Err(EvalError::NonFinite("animation time"));
         }
         let clip = scene.animation(clip).ok_or(EvalError::InvalidData(
             "animation clip index is out of range",
         ))?;
-        animation::pointers::sample(clip, time_seconds, scene)
+        let result = animation::pointers::sample(clip, time_seconds, scene, out);
+        if result.is_err() {
+            out.clear();
+        }
+        result
     }
 
     fn finish(&self, scene: &Scene, pose: &mut ScenePose) -> Result<(), EvalError> {

@@ -22,10 +22,20 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// are preserved. When equivalent materials merge, the first material retains its source index.
 /// Animated and pinned materials survive pruning and keep distinct IDs.
 /// Images with `baozi:pin = true` survive pruning.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemoveRedundantMaterials {
     /// Whether to remove unused materials and the appearance resources they reference.
     pub prune_unused: bool,
+}
+
+impl RemoveRedundantMaterials {
+    /// Sets `prune_unused`.
+    #[must_use]
+    pub const fn with_prune_unused(mut self, value: bool) -> Self {
+        self.prune_unused = value;
+        self
+    }
 }
 
 impl Default for RemoveRedundantMaterials {
@@ -87,6 +97,7 @@ impl PostProcessPass for RemoveRedundantMaterials {
         let mut materials = filled(live.len(), None)?;
         let mut keys = HashMap::new();
         keys.try_reserve(live.iter().filter(|&&used| used).count())?;
+        let mut provenance = reserved(live.len())?;
         let mut retained = 0;
         for (index, (material, used)) in scene.materials.iter().zip(&mut live).enumerate() {
             checkpoint(Some(context), index)?;
@@ -100,7 +111,12 @@ impl PostProcessPass for RemoveRedundantMaterials {
                 *keys.entry(MaterialKey(material)).or_insert(next)
             };
             *used = next == id;
-            retained += usize::from(*used);
+            if *used {
+                provenance.push(material.source_index);
+                retained += 1;
+            } else if provenance[id.index()] != material.source_index {
+                provenance[id.index()] = None;
+            }
             materials[index] = Some(id);
         }
 
@@ -123,6 +139,9 @@ impl PostProcessPass for RemoveRedundantMaterials {
             }
         }
         retain(&mut scene.materials, live);
+        for (material, source_index) in scene.materials.iter_mut().zip(provenance) {
+            material.source_index = source_index;
+        }
         remap_vrm_projection(
             &mut scene.metadata,
             VrmProjectionRemap::Materials(&materials),
@@ -292,7 +311,7 @@ impl PartialEq for MaterialKey<'_> {
                 && a.iridescence == b.iridescence
                 && a.toon == b.toon
                 && a.bindings == b.bindings
-                && authored_metadata(&a.metadata).eq(authored_metadata(&b.metadata)))
+                && a.metadata == b.metadata)
     }
 }
 
@@ -321,6 +340,7 @@ impl Hash for MaterialKey<'_> {
             toon,
             bindings,
             metadata,
+            ..
         } = self.0;
         name.hash(state);
         shading_model.hash(state);
@@ -448,7 +468,7 @@ impl Hash for MaterialKey<'_> {
             )
                 .hash(state);
         }
-        for (name, value) in authored_metadata(metadata) {
+        for (name, value) in metadata.iter() {
             name.hash(state);
             hash_metadata(value, state);
         }

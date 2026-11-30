@@ -1,6 +1,7 @@
 use baozi_postprocess::PostProcessError;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 
+use super::{DecodeContext, Format};
 use crate::{DecodeLimits, Dimensions};
 
 pub(super) struct Frame<'a> {
@@ -29,11 +30,20 @@ impl Frame<'_> {
         );
         let components = self.components.len();
         let progressive = self.layout == ScanLayout::Progressive;
+        let matches_color = matches!(
+            (components, input_colorspace),
+            (1, Some(ColorSpace::Luma))
+                | (
+                    3,
+                    Some(ColorSpace::RGB | ColorSpace::YCbCr | ColorSpace::CMYK)
+                )
+                | (4, Some(ColorSpace::CMYK | ColorSpace::YCCK))
+        );
         if dimensions != Some(expected_dimensions)
             || frame_info != Some((components, progressive))
-            || input_colorspace.as_ref().map(ColorSpace::num_components) != Some(components)
+            || !matches_color
         {
-            return Err(super::Format::Jpeg.invalid("decoder header disagrees with JPEG preflight"));
+            return Err(Format::Jpeg.invalid("decoder header disagrees with JPEG preflight"));
         }
         Ok(())
     }
@@ -51,41 +61,42 @@ impl Frame<'_> {
                 .iter()
                 .map(|&[_, sampling, _]| (usize::from(sampling >> 4), usize::from(sampling & 15)))
         };
-        let (max_h, max_v) = samples().fold((1, 1), |(max_h, max_v), (h, v)| {
-            (max_h.max(h), max_v.max(v))
-        });
+        let (max_h, max_v) = samples().next().unwrap();
         let interleaved = max_h > 1 || max_v > 1;
         let width = self.dimensions.width as usize;
         let height = self.dimensions.height as usize;
         if (!interleaved || self.components.len() == 1 || self.layout == ScanLayout::Progressive)
             && width.max(height) > usize::from(u16::MAX - 7)
         {
-            return Err(super::Format::Jpeg
-                .invalid("dimensions exceed the decoder's block alignment range"));
+            return Err(
+                Format::Jpeg.invalid("dimensions exceed the decoder's block alignment range")
+            );
         }
         let mcu_columns = width.div_ceil(BLOCK_SIDE * max_h);
         let mcu_rows = height.div_ceil(BLOCK_SIDE * max_v);
 
         let mut row_samples = 0;
-        let mut seen_h = 1;
         let mut blocks_per_mcu = 0;
-        let luma_sampling = self.components[0][1];
-        let doubled_chroma = luma_sampling >> 4 == 2 || luma_sampling & 15 == 2;
+        let doubled_chroma = max_h == 2 || max_v == 2;
         for (index, (h, v)) in samples().enumerate() {
             blocks_per_mcu += h * v;
-            seen_h = seen_h.max(h);
-            let component_stride = width.div_ceil(BLOCK_SIDE * seen_h) * BLOCK_SIDE * h;
+            let component_stride = mcu_columns * BLOCK_SIDE * h;
             row_samples += component_stride * v * BLOCK_SIDE;
             if interleaved {
                 let ratio = (max_h / h) * (max_v / v);
-                let upsample_rows = if index != 0 && doubled_chroma && (h > 1 || v > 1) {
-                    2 * BLOCK_SIDE
-                } else {
-                    BLOCK_SIDE
-                };
+                let mut upsample_rows =
+                    (1 + usize::from(index != 0 && doubled_chroma && (h > 1 || v > 1)))
+                        * BLOCK_SIDE;
+                if (max_h / h, max_v / v) == (2, 1) {
+                    upsample_rows = upsample_rows.max(v * BLOCK_SIDE);
+                }
                 row_samples += component_stride * (2 * v + ratio * (v + upsample_rows));
                 if index == 0 {
-                    let scratch_rows = 1 + usize::from(self.layout == ScanLayout::SeparateScans);
+                    let scratch_rows = match self.layout {
+                        ScanLayout::Progressive => 1,
+                        ScanLayout::Sequential => BLOCK_SIDE,
+                        ScanLayout::SeparateScans => BLOCK_SIDE + 1,
+                    };
                     row_samples += component_stride * scratch_rows;
                 }
             }
@@ -107,6 +118,82 @@ impl Frame<'_> {
         limits.check_pixel_bytes(decode_peak.max(conversion_peak))?;
         Ok(output)
     }
+}
+
+pub(super) fn check_sampling(components: &[[u8; 3]]) -> Result<(), PostProcessError> {
+    let factors = |sampling: u8| (sampling >> 4, sampling & 15);
+    let (first_h, first_v) = factors(components[0][1]);
+    let mut blocks = 0;
+    for &[_, sampling, _] in components {
+        let (horizontal, vertical) = factors(sampling);
+        if horizontal > first_h || vertical > first_v {
+            return Err(
+                Format::Jpeg.invalid("first component must have the largest sampling factors")
+            );
+        }
+        blocks += horizontal * vertical;
+    }
+    if components.len() > 1 && blocks > 10 {
+        return Err(Format::Jpeg.invalid("more than 10 blocks per interleaved MCU"));
+    }
+    Ok(())
+}
+
+pub(super) fn check_adobe_transform(
+    transform: Option<u8>,
+    components: usize,
+) -> Result<(), PostProcessError> {
+    if !matches!(
+        (transform, components),
+        (None, _) | (Some(0), 3 | 4) | (Some(1), 3) | (Some(2), 4)
+    ) {
+        return Err(Format::Jpeg.invalid("Adobe color transform does not match component count"));
+    }
+    Ok(())
+}
+
+pub(super) fn check_scan_markers(
+    mut data: &[u8],
+    request: DecodeContext<'_>,
+) -> Result<(), PostProcessError> {
+    const CHECKPOINT_BYTES: usize = 16 * 1024;
+    let malformed = || Format::Jpeg.invalid("malformed marker in scan data");
+    while !data.is_empty() {
+        request.check_cancelled()?;
+        let window = data.get(..CHECKPOINT_BYTES).unwrap_or(data);
+        let Some(start) = window.iter().position(|&byte| byte == 0xff) else {
+            data = &data[window.len()..];
+            continue;
+        };
+        data = &data[start + 1..];
+        while let [0xff, rest @ ..] = data {
+            data = rest;
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        let (&marker, rest) = data.split_first().ok_or_else(malformed)?;
+        if matches!(marker, 0x00 | 0xd0..=0xd7) {
+            data = rest;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes(
+            rest.first_chunk().copied().ok_or_else(malformed)?,
+        ));
+        let segment = rest.get(2..length).ok_or_else(malformed)?;
+        match marker {
+            0xe0 if length == 6 => {
+                return Err(Format::Jpeg.invalid("unsupported APP0 segment length"));
+            }
+            0xee if segment.starts_with(b"Adobe") => {
+                return Err(Format::Jpeg.invalid("Adobe color transform must precede scan data"));
+            }
+            0xc4 | 0xda | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
+            _ => return Err(malformed()),
+        }
+        data = &rest[length..];
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -143,10 +230,7 @@ mod tests {
     #[test]
     fn progressive_subsampling_checks_backend_alignment_width() {
         let width = u32::from(u16::MAX);
-        let limits = DecodeLimits {
-            max_dimension: width,
-            ..DecodeLimits::default()
-        };
+        let limits = DecodeLimits::default().with_max_dimension(width);
         let frame = Frame {
             dimensions: limits.dimensions(width, 8).unwrap(),
             components: &[[1, 0x22, 0], [2, 0x11, 0], [3, 0x11, 0]],
@@ -154,5 +238,29 @@ mod tests {
         };
         let error = frame.check_decode_budget(limits, 3).unwrap_err();
         assert!(error.to_string().contains("block alignment range"));
+    }
+
+    #[test]
+    fn rgb_and_grayscale_preflight_require_the_right_color_layout() {
+        let dimensions = DecodeLimits::default().dimensions(8, 8).unwrap();
+        let rgb = Frame {
+            dimensions,
+            components: &[[1, 0x11, 0], [2, 0x11, 0], [3, 0x11, 0]],
+            layout: ScanLayout::Sequential,
+        };
+        check_adobe_transform(Some(0), 3).unwrap();
+        rgb.check_decoder_layout(Some((8, 8)), Some((3, false)), Some(ColorSpace::CMYK))
+            .unwrap();
+        assert!(check_adobe_transform(Some(2), 1).is_err());
+        assert!(check_adobe_transform(Some(2), 3).is_err());
+        check_adobe_transform(Some(2), 4).unwrap();
+    }
+
+    #[test]
+    fn unsupported_sampling_is_rejected_before_any_decoder_allocation() {
+        check_sampling(&[[1, 0x22, 0], [2, 0x11, 1], [3, 0x11, 1]]).unwrap();
+        check_sampling(&[[1, 0x41, 0], [2, 0x11, 1], [3, 0x11, 1]]).unwrap();
+        assert!(check_sampling(&[[1, 0x11, 0], [2, 0x22, 1], [3, 0x11, 1]]).is_err());
+        assert!(check_sampling(&[[1, 0x44, 0], [2, 0x24, 1], [3, 0x11, 1]]).is_err());
     }
 }

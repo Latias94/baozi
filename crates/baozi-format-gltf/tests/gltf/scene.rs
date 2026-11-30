@@ -1,7 +1,7 @@
 use baozi_core::{
     AnimationClipId, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AuthoredTransform, Axis, CameraId, CameraProjection, GLTF_SOURCE_INDEX_KEY,
-    LightId, LightKind, Mat4, MeshInstanceId, MetadataValue, NodeId,
+    AnimationValues, AuthoredTransform, Axis, CameraId, CameraProjection, LightId, LightKind, Mat4,
+    MeshInstanceId, MetadataValue, NodeId,
 };
 use baozi_format_gltf::{
     GltfOptions, GltfSceneSelection, animation_source_index, unique_animation_name,
@@ -155,10 +155,7 @@ fn graph_checks_omitted_nodes_and_bounds_projection_depth() {
         assert!(read(&importer(), &doc).is_err());
     }
     doc["nodes"] = json!([{}, {"children":[2]}, {"children":[3]}, {}]);
-    let limited = importer().with_limits(ImportLimits {
-        max_depth: 2,
-        ..Default::default()
-    });
+    let limited = importer().with_limits(ImportLimits::default().with_max_depth(2));
     assert!(read(&limited, &doc).is_ok());
     doc.as_object_mut().unwrap().remove("scene");
     doc.as_object_mut().unwrap().remove("scenes");
@@ -208,10 +205,7 @@ fn animation_decode_limits_precede_opening_external_buffers() {
         let maximum = total - 1;
         let limited = importer()
             .with_mode(ImportMode::Strict)
-            .with_limits(ImportLimits {
-                max_total_bytes: maximum,
-                ..Default::default()
-            });
+            .with_limits(ImportLimits::default().with_max_total_bytes(maximum));
         let error = read(&limited, input).unwrap_err();
         assert!(
             matches!(error.kind(), ImportErrorKind::LimitExceeded {
@@ -321,7 +315,7 @@ fn animation_name_uniqueness_counts_clips_outside_the_selected_scene() {
         unique_animation_name(&scene, AnimationClipId(0)),
         Some("Unique")
     );
-    scene.animations[0].metadata.remove(GLTF_SOURCE_INDEX_KEY);
+    scene.animations[0].source_index = None;
     assert_eq!(unique_animation_name(&scene, AnimationClipId(0)), None);
     assert_eq!(
         unique_animation_name(&scene, AnimationClipId(u32::MAX)),
@@ -329,10 +323,8 @@ fn animation_name_uniqueness_counts_clips_outside_the_selected_scene() {
     );
 
     let other_scene = read(
-        &importer.with_option(GltfOptions {
-            scene_selection: GltfSceneSelection::Index(1),
-            ..Default::default()
-        }),
+        &importer
+            .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(1))),
         &doc,
     )
     .unwrap()

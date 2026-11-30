@@ -1,7 +1,7 @@
 #![cfg(all(feature = "format-gltf", feature = "postprocess"))]
 
 use baozi::postprocess::{ConvertSpace, OptimizeMeshes};
-use baozi::scene::{AuthoredTransform, GLTF_SOURCE_INDEX_KEY, MeshId, MetadataValue, NodeId};
+use baozi::scene::{AuthoredTransform, MeshId, MetadataValue, NodeId};
 use baozi::{ImportMode, Importer, Pipeline, SceneSpace};
 
 #[test]
@@ -80,10 +80,8 @@ fn optimize_meshes_ignores_import_provenance_but_keeps_authored_boundaries() {
         .unwrap()
         .scene;
     for (index, mesh) in scene.meshes.iter().enumerate() {
-        assert_eq!(
-            mesh.metadata[GLTF_SOURCE_INDEX_KEY],
-            MetadataValue::Uint(index as u64)
-        );
+        assert_eq!(mesh.source_index, Some(index as u32));
+        assert!(mesh.metadata.is_empty());
     }
     let moved = scene[NodeId(1)].mesh_instances.pop().unwrap();
     scene[moved].node = NodeId(0);
@@ -110,21 +108,16 @@ fn optimize_meshes_ignores_import_provenance_but_keeps_authored_boundaries() {
     );
 
     let mut shared_source = scene.clone();
-    shared_source[MeshId(1)]
-        .metadata
-        .insert(GLTF_SOURCE_INDEX_KEY.into(), MetadataValue::Uint(0));
+    shared_source[MeshId(1)].source_index = Some(0);
     pipeline.run(&mut shared_source).unwrap();
     assert_eq!(shared_source.meshes.len(), 1);
-    assert_eq!(
-        shared_source[MeshId(0)].metadata[GLTF_SOURCE_INDEX_KEY],
-        MetadataValue::Uint(0)
-    );
+    assert_eq!(shared_source[MeshId(0)].source_index, Some(0));
 
     pipeline.run(&mut scene).unwrap();
     assert_eq!(scene.meshes.len(), 1);
     assert_eq!(scene[NodeId(0)].mesh_instances.len(), 1);
     assert_eq!(scene.meshes[0].primitives.len(), 1);
     assert_eq!(scene.meshes[0].primitives[0].face_count(), 2);
-    assert!(!scene.meshes[0].metadata.contains_key(GLTF_SOURCE_INDEX_KEY));
+    assert_eq!(scene.meshes[0].source_index, None);
     scene.validate().unwrap();
 }

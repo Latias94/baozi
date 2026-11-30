@@ -17,8 +17,8 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `usd_import` | Raw USDA 1.0, USDC Crate 0.8.0, or aligned USDZ, or an asset frame with relative layer and texture sidecars. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
-| `export_roundtrip` | A legacy one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
-| `draco_decode` | Nine bytes describing glTF accessors followed by up to 16 KiB of Draco mesh bytes. Checks decoder output, bounded work, and release of shared working storage. |
+| `export_roundtrip` | A compact one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
+| `draco_decode` | Ten bytes describing glTF accessors followed by up to 16 KiB of Draco mesh bytes. Varies integer positions, index widths, and padded custom matrix accessors. Checks decoder output, bounded work, and release of shared working storage. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
@@ -49,7 +49,7 @@ texture slots leave the corresponding file absent. The full encoded input is cap
 Bit 2 opts into FBX, COLLADA, and OpenUSD custom property capture. Each import can retain up
 to 128 custom entries within an 8 KiB storage budget shared with the total decoder budget.
 
-FBX and COLLADA also accept their original `ff 42 5a` frame, a little-endian `u16` primary length,
+FBX and COLLADA also accept a two-asset `ff 42 5a` frame, a little-endian `u16` primary length,
 the primary bytes, and the PNG bytes. That frame uses memory resolution and supplies a PNG slot
 even when the remainder is empty.
 
@@ -62,14 +62,14 @@ structured errors for denied references or paths that escape the virtual root in
 
 | Byte | Meaning |
 | --- | --- |
-| `0` | Bit 7 selects glTF/GLB. Otherwise bit 0 selects OBJ (`0`) or PLY (`1`). For direct masks, bits 1–3 supply flag bits 19–21 and bits 4–5 vary the simplification ratio. Without a flagged pipeline, bits 1–6 select a primitive ordinal modulo the primitive count. |
+| `0` | Bit 7 selects glTF/GLB. Otherwise bit 0 selects OBJ (`0`) or PLY (`1`). For direct masks, bits 1–5 supply flag bits 19–23, and bits 4–5 also vary the simplification ratio. Without a flagged pipeline, bits 1–6 select a primitive ordinal modulo the primitive count. |
 | `1` | Bit 7 selects one flagged or preset pipeline. Otherwise bits 0–2 request triangulation, normals, and conversion, in order, and bit 3 combines the first two across the scene. |
 | `2` | For a flagged pipeline, bit 7 selects presets. Otherwise bits 0–6 are flag bits 7–13 and byte 1 supplies flag bits 0–6. Without a flagged pipeline, the low bits select flat normals, overwrite, reflected centimeters, and unknown source conventions. |
 | `3` | The low two bits choose pre-cancellation. Bits 3–7 supply flag bits 14–18 for a direct flag mask. Higher bits also vary mesh splitting and bone limits. |
 | `4..` | Unmodified source-file bytes. |
 
 Presets include fast, quality, and max-quality preparation with optional crease-angle tuning and
-every engine space builder. The flag mask can select any of the 22 built-in flags.
+every engine space builder. The flag mask can select any of the 24 built-in flags.
 The lifecycle runs at most three pipeline calls. Import and edit admission cap the scene at
 four meshes, eight primitives, 128 vertices, 64 faces, 512 corners, 16 attribute streams per
 primitive, 64 total streams and 8,192 custom attribute scalars. Every successful result is
@@ -86,7 +86,7 @@ cancelled normal pass.
 
 ## Export round-trip input
 
-The legacy encoding starts with one control byte. The extended encoding starts with `ff 42 5a`,
+The compact encoding starts with one control byte. The extended encoding starts with `ff 42 5a`,
 then the control byte and a writer byte. The input asset follows immediately in either encoding
 and can use the applicable sidecar frame. The 3MF source must be a ZIP package.
 
@@ -95,9 +95,9 @@ and can use the applicable sidecar frame. The 3MF source must be a ZIP package.
 | 0–2 | Values 0–7 select glTF/GLB, OBJ, PLY, STL, 3MF, FBX, COLLADA, and OpenUSD in order. |
 | 4 | `0` imports in Lenient mode, `1` imports in Strict mode. |
 | 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
-| 6–7 | `00` writes uncompressed glTF buffers, `01` selects Quantized, and `10` selects Meshopt. `11` selects 3MF in the legacy encoding and uncompressed buffers for glTF writers in the extended encoding. |
+| 6–7 | `00` writes uncompressed glTF buffers, `01` selects Quantized, and `10` selects Meshopt. `11` selects 3MF in the compact encoding and uncompressed buffers for glTF writers in the extended encoding. |
 
-Legacy control bit 3 selects GLB (`0`) or embedded glTF (`1`) for glTF output. Extended writer
+Compact control bit 3 selects GLB (`0`) or embedded glTF (`1`) for glTF output. Extended writer
 bytes `0x10`, `0x11`, and `0x12` select USDA, USDC, and USDZ. Other writer bytes use bits 0–2:
 values 0–7 select GLB, embedded glTF, glTF with a separate `.bin`, OBJ/MTL, PLY, STL, and 3MF for
 values 6 and 7. Writer bit 3 selects ASCII (`1`) or binary (`0`) for PLY and STL. The extended

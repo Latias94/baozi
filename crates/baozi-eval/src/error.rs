@@ -18,6 +18,19 @@ pub enum EvalError {
     Validation(Box<ValidationError>),
 }
 
+impl EvalError {
+    /// Returns a stable machine-readable code for the error kind.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidData(_) => "eval.invalid_data",
+            Self::Unsupported(_) => "eval.unsupported",
+            Self::NonFinite(_) => "eval.non_finite",
+            Self::Allocation => "eval.allocation",
+            Self::Validation(_) => "eval.validation",
+        }
+    }
+}
+
 impl fmt::Display for EvalError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -15,10 +15,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use baozi_core::{
-    FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind,
-    authored_metadata,
-};
+use baozi_core::{FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind};
 use baozi_postprocess::{
     ConvertSpace, PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass as _,
     Triangulate,
@@ -39,6 +36,7 @@ pub use extensions::{
 
 /// Buffer storage for `.gltf` output. `.glb` always uses a binary chunk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GltfBuffer {
     /// Write self-contained JSON, with the buffer embedded as a data URI.
     Embedded,
@@ -53,6 +51,7 @@ impl ExportOption for GltfBuffer {}
 
 /// Controls how encoded images are stored independently of the geometry buffer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GltfImageStorage {
     /// Store PNG, JPEG, WebP, and Basis KTX2 images in buffer views.
     #[default]
@@ -237,8 +236,31 @@ fn adapt_scene<'a>(
         )?;
     }
     ctx.check_cancelled()?;
+    let no_uvs = !scene.meshes.iter().any(|mesh| {
+        mesh.primitives
+            .iter()
+            .any(|primitive| !primitive.texcoords.is_empty())
+    }) && scene
+        .materials
+        .iter()
+        .all(|material| material.bindings.is_empty());
+    let target = SceneSpace {
+        uv_origin: if no_uvs {
+            scene.space.uv_origin
+        } else {
+            SceneSpace::GLTF.uv_origin
+        },
+        ..SceneSpace::GLTF
+    };
+    if !polygons
+        && ConvertSpace::new(target)
+            .is_identity(scene.space)
+            .map_err(adaptation_error)?
+    {
+        return Ok(Cow::Borrowed(scene));
+    }
     let mut converted = scene.clone();
-    let mut passes = PassContext::new(Some(ctx.cancellation().as_atomic()));
+    let mut passes = PassContext::new().with_cancellation(ctx.cancellation().clone());
     if polygons {
         Triangulate::polygons(&mut converted, &mut passes).map_err(adaptation_error)?;
     }
@@ -470,7 +492,9 @@ fn object_with_metadata(
         ctx,
         &mut value,
         metadata.get("extras"),
-        authored_metadata(metadata).filter(|(key, _)| *key != "extras" && include(key)),
+        metadata
+            .iter()
+            .filter(|(key, _)| *key != "extras" && include(key)),
     )?;
     Ok(value)
 }
@@ -624,6 +648,38 @@ fn unit<const N: usize>(value: [f32; N]) -> bool {
 mod tests {
     use super::*;
     use crate::ExportOptions;
+    use baozi_core::Primitive;
+
+    #[test]
+    fn adaptation_borrows_geometry_when_only_unused_uv_conventions_differ() {
+        let options = ExportOptions::new();
+        let mut context = ExportContext::new("asset.glb", &options, false);
+        let mut scene = Scene {
+            space: SceneSpace {
+                uv_origin: Some(baozi_core::UvOrigin::BottomLeft),
+                ..SceneSpace::GLTF
+            },
+            meshes: vec![baozi_core::LogicalMesh::new(vec![Primitive::new(
+                TopologyKind::Points,
+                vec![[0.0_f32; 3]].into(),
+            )])],
+            ..Scene::default()
+        };
+        let Cow::Borrowed(adapted) = adapt_scene(&scene, &mut context).unwrap() else {
+            panic!("expected borrowed geometry for untextured scene");
+        };
+        assert!(std::ptr::eq(adapted, &scene));
+        scene.meshes[0].primitives[0]
+            .texcoords
+            .push(baozi_core::TexcoordChannel::new(
+                baozi_core::AttributeDomain::Vertex,
+                baozi_core::TexcoordValues::Vec2(vec![[0.25, 0.0]]),
+            ));
+        assert!(matches!(
+            adapt_scene(&scene, &mut context).unwrap(),
+            Cow::Owned(_)
+        ));
+    }
 
     #[test]
     fn preprocessing_scan_stops_before_next_chunk() {

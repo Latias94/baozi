@@ -9,7 +9,8 @@ use super::{
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Partitions primitives into face-aligned chunks within the same logical mesh.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SplitLargeMeshes {
     /// Positive maximum number of vertices per chunk.
     pub max_vertices: usize,
@@ -80,6 +81,20 @@ impl PostProcessPass for SplitLargeMeshes {
 }
 
 impl SplitLargeMeshes {
+    /// Sets the `max_vertices` setting.
+    #[must_use]
+    pub const fn with_max_vertices(mut self, value: usize) -> Self {
+        self.max_vertices = value;
+        self
+    }
+
+    /// Sets the `max_triangles` setting.
+    #[must_use]
+    pub const fn with_max_triangles(mut self, value: usize) -> Self {
+        self.max_triangles = value;
+        self
+    }
+
     fn split(
         &self,
         primitive: &Primitive,

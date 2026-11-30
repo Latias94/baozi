@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt;
 
+use baozi_core::SharedBytes;
+
 use crate::options::check_cancelled;
 use crate::util::{is_portable_sidecar, sanitize_component, sanitize_sidecar_stem, sanitize_stem};
 use crate::{
@@ -53,8 +55,42 @@ pub struct ExportContext<'a> {
     options: &'a ExportOptions,
     diagnostics: Vec<ExportDiagnostic>,
     seen_diagnostics: HashSet<ExportDiagnostic>,
-    pub(crate) sidecars: Option<Vec<(String, Vec<u8>)>>,
+    pub(crate) sidecars: Option<Vec<(String, SidecarBytes)>>,
     sidecar_names: HashMap<String, SidecarName>,
+}
+
+impl fmt::Debug for ExportContext<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ExportContext")
+            .field("name", &self.name)
+            .field("mode", &self.options.mode())
+            .field("diagnostic_count", &self.diagnostics.len())
+            .field("sidecar_count", &self.sidecars.as_ref().map(Vec::len))
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) enum SidecarBytes {
+    Owned(Vec<u8>),
+    Shared(SharedBytes),
+}
+
+impl SidecarBytes {
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+
+    fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(bytes) => bytes.into_vec(),
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -101,9 +137,11 @@ impl<'a> ExportContext<'a> {
         check_cancelled(self.cancellation())
     }
 
-    /// Sends a progress update. Follow it with a checkpoint if cancellation should take effect.
-    pub fn report_progress(&self, stage: &str, fraction: Option<f32>) {
+    /// Sends progress and checks for cancellation before and after the callback.
+    pub fn report_progress(&self, stage: &str, fraction: Option<f32>) -> Result<(), ExportError> {
+        self.check_cancelled()?;
         self.options.report_progress(self.name, stage, fraction);
+        self.check_cancelled()
     }
 
     /// Returns whether the output accepts separately named companion assets.
@@ -175,6 +213,23 @@ impl<'a> ExportContext<'a> {
         name: &str,
         bytes: impl FnOnce() -> Vec<u8>,
     ) -> Result<(), ExportError> {
+        self.stage(name, || SidecarBytes::Owned(bytes()))
+    }
+
+    /// Stages a shared companion payload without copying its bytes.
+    pub fn stage_shared_sidecar(
+        &mut self,
+        name: &str,
+        bytes: SharedBytes,
+    ) -> Result<(), ExportError> {
+        self.stage(name, || SidecarBytes::Shared(bytes))
+    }
+
+    fn stage(
+        &mut self,
+        name: &str,
+        bytes: impl FnOnce() -> SidecarBytes,
+    ) -> Result<(), ExportError> {
         self.check_cancelled()?;
         if !is_portable_sidecar(name) || self.name.eq_ignore_ascii_case(name) {
             return Err(ExportError::invalid_data(format!(
@@ -218,7 +273,14 @@ impl<'a> ExportContext<'a> {
         let sidecars = self.sidecars.unwrap_or_default();
         let written_sidecars = sidecars.iter().map(|(name, _)| name.clone()).collect();
         (
-            ExportedAssets::new(self.name, primary, sidecars),
+            ExportedAssets::new(
+                self.name,
+                primary,
+                sidecars
+                    .into_iter()
+                    .map(|(name, bytes)| (name, bytes.into_vec()))
+                    .collect(),
+            ),
             ExportReport {
                 format,
                 diagnostics: self.diagnostics,

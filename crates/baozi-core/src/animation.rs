@@ -17,6 +17,10 @@ pub struct AnimationClip {
     pub channels: Vec<AnimationChannel>,
     /// Application or source metadata attached to the clip.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
+    /// Nonempty authored name unique among animations in the source glTF document.
+    pub unique_source_name: Option<Box<str>>,
 }
 
 impl AnimationClip {

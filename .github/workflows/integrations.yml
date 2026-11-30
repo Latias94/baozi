@@ -25,9 +25,13 @@ permissions:
 
 jobs:
   bevy:
-    name: Standalone Bevy integration
+    name: Standalone Bevy integration (${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.97.1", stable]
     defaults:
       run:
         working-directory: integrations/baozi-bevy
@@ -40,8 +44,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ matrix.toolchain }}
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:

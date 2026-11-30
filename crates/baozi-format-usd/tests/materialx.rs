@@ -343,10 +343,7 @@ fn materialx_image_load_policies_share_the_usd_image_byte_budget() {
     for policy in [ImageLoadPolicy::Skip, ImageLoadPolicy::ExternalRefOnly] {
         let report = importer(ImportMode::Strict)
             .with_image_load_policy(policy)
-            .with_limits(ImportLimits {
-                max_image_bytes: 0,
-                ..ImportLimits::default()
-            })
+            .with_limits(ImportLimits::default().with_max_image_bytes(0))
             .read_asset(&io, &path)
             .unwrap();
         assert_eq!(report.loaded_assets().count(), 1);
@@ -369,10 +366,7 @@ fn materialx_image_load_policies_share_the_usd_image_byte_budget() {
         |image| matches!(&image.data, ImageData::Encoded { bytes, .. } if bytes.as_ref() == PNG)
     ));
     let error = load
-        .with_limits(ImportLimits {
-            max_image_bytes: PNG.len() as u64,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_image_bytes(PNG.len() as u64))
         .read_asset(&io, &path)
         .unwrap_err();
     assert!(error.to_string().contains("image bytes"), "{error}");
@@ -731,10 +725,7 @@ fn materialx_shared_graph_memo_does_not_hide_overlong_paths() {
         0.03125
     );
     let error = importer
-        .with_limits(ImportLimits {
-            max_depth: 7,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_depth(7))
         .read_bytes("dag.usda", source.as_bytes())
         .unwrap_err();
     assert!(

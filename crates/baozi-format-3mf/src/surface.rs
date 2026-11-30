@@ -9,9 +9,9 @@ use baozi_core::{
     SamplerId, Scene, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
     TextureChannelSwizzle, TextureId, TextureRole, TopologyKind,
 };
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
     AssetPath, Diagnostic, ImageLoadPolicy, ImportContext, ImportError, ImportLimits, ImportMode,
-    try_reserve,
 };
 
 use crate::{

@@ -326,7 +326,7 @@ fn cancellation_inside_commit_reports_its_outcome() {
 }
 
 #[test]
-fn legacy_sink_uses_owned_encoding_and_finishes_publication_after_cancellation() {
+fn buffered_sink_uses_owned_encoding_and_finishes_publication_after_cancellation() {
     struct OwnedSink<'a> {
         written: &'a mut Vec<(String, Vec<u8>)>,
         token: CancellationToken,

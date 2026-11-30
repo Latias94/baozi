@@ -12,9 +12,8 @@ use baozi_core::{
     MorphTargetDeltas, MorphTargetInfo, Positions, Primitive, TangentAttribute, TangentBasis,
     TopologyKind, TypedAttribute,
 };
-use baozi_import::{
-    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportMode, try_reserve,
-};
+use baozi_import::util::alloc::try_reserve;
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportMode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -152,8 +151,8 @@ pub(crate) fn read_mesh(
 
     let mut mesh = LogicalMesh::default();
     mesh.name = raw.name.clone();
-    mesh.metadata =
-        document.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
+    mesh.source_index = crate::provenance::index(index)?;
+    mesh.metadata = document.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     if let Some(weights) = &raw.weights
         && (weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()))
     {
@@ -178,10 +177,8 @@ pub(crate) fn read_mesh(
             Some(MetadataValue::String(name)) => Some(name.clone()),
             _ => None,
         };
-        mesh.morph_targets.push(MorphTargetInfo {
-            name,
-            ..Default::default()
-        });
+        mesh.morph_targets
+            .push(MorphTargetInfo::default().with_name(name));
     }
     mesh.primitives = budget.array(raw.primitives.len(), "mesh primitives")?;
     let options = ctx.option::<GltfOptions>();
@@ -194,7 +191,7 @@ pub(crate) fn read_mesh(
         tangents_without_normals: options
             .map(|options| options.tangents_without_normals)
             .unwrap_or_default(),
-        draco: options.and_then(|options| options.draco_decoder.clone()),
+        draco: document.draco_decoder.clone(),
     };
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     if let Some(pool) = ctx.thread_pool()

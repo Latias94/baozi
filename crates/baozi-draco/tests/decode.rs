@@ -1,7 +1,5 @@
 mod fixtures;
 
-use std::sync::Arc;
-
 use baozi_core::TopologyKind;
 use baozi_draco::DracoMeshDecoder;
 use baozi_format_gltf::{
@@ -23,23 +21,19 @@ fn accessor(
     count: usize,
     stride: usize,
 ) -> DracoAccessorRequest {
-    DracoAccessorRequest {
-        format: DracoAccessorFormat {
+    DracoAccessorRequest::new(
+        DracoAccessorFormat {
             shape,
             component_type,
             normalized,
         },
         count,
-        byte_len: count * stride,
-    }
+        count * stride,
+    )
 }
 
 fn attr(semantic: &str, id: u32, accessor: DracoAccessorRequest) -> DracoAttributeRequest<'_> {
-    DracoAttributeRequest {
-        semantic,
-        id,
-        accessor,
-    }
+    DracoAttributeRequest::new(semantic, id, accessor)
 }
 
 fn position(count: usize) -> DracoAttributeRequest<'static> {
@@ -56,18 +50,18 @@ fn request<'a>(
     points: usize,
     indices: Option<DracoAccessorRequest>,
 ) -> DracoDecodeRequest<'a> {
-    DracoDecodeRequest {
+    DracoDecodeRequest::new(
         compressed,
+        TopologyKind::Triangles,
+        points,
         attributes,
-        topology: TopologyKind::Triangles,
-        vertex_count: points,
         indices,
-        max_output_bytes: attributes
+        attributes
             .iter()
             .map(|a| a.accessor.byte_len)
             .sum::<usize>()
             + indices.map_or(0, |i| i.byte_len),
-    }
+    )
 }
 
 fn f32s(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
@@ -239,19 +233,13 @@ fn indexed_and_unindexed_strips_follow_google_draw_order() {
         let indices = accessor(Shape::Scalar, Component::U8, false, expected.len(), 1);
         let indexed = request(&compressed, &attributes, 9, Some(indices));
         let decoded = DracoMeshDecoder::default()
-            .decode(DracoDecodeRequest {
-                topology: TopologyKind::TriangleStrip,
-                ..indexed
-            })
+            .decode(indexed.with_topology(TopologyKind::TriangleStrip))
             .unwrap();
         assert_eq!(decoded.indices.unwrap().bytes, expected);
         let attrs = [position(expected.len())];
         let unindexed = request(&compressed, &attrs, expected.len(), None);
         let unindexed = DracoMeshDecoder::default()
-            .decode(DracoDecodeRequest {
-                topology: TopologyKind::TriangleStrip,
-                ..unindexed
-            })
+            .decode(unindexed.with_topology(TopologyKind::TriangleStrip))
             .unwrap();
         assert!(unindexed.indices.is_none());
         let indexed_rows = &decoded.attributes["POSITION"].bytes;
@@ -375,10 +363,7 @@ fn output_work_storage_and_work_units_have_independent_limits() {
     assert_eq!(request.max_output_bytes, 123);
     assert!(DracoMeshDecoder::default().decode(request).is_ok());
     let output = DracoMeshDecoder::default()
-        .decode(DracoDecodeRequest {
-            max_output_bytes: 122,
-            ..request
-        })
+        .decode(request.with_max_output_bytes(122))
         .unwrap_err();
     assert!(matches!(
         output.kind(),
@@ -470,12 +455,10 @@ fn rejects_mismatched_headers_layouts_truncation_and_entropy_tables() {
 #[test]
 fn real_draco_glb_matches_plain_glb_with_an_uncompressed_attribute() {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     let importer = Importer::new(formats)
         .with_mode(ImportMode::Strict)
-        .with_option(
-            GltfOptions::default().with_draco_decoder(Arc::new(DracoMeshDecoder::default())),
-        );
+        .with_option(GltfOptions::default().with_draco_decoder(DracoMeshDecoder::default()));
     let mut compressed = fixtures::raw();
     let draco_len = compressed.len();
     let draco_offset = compressed.len().next_multiple_of(4);

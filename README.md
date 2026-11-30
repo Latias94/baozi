@@ -27,7 +27,7 @@ for mesh in &report.scene.meshes {
 
 Use `baozi::load_file("model.gltf")` for a direct load. `baozi::load_bytes("mesh.obj", bytes)`
 loads self-contained assets. Implement `baozi::import::AssetIo` for application storage or use
-`MemoryAssetIo` to share a set of `Arc<[u8]>` resources with the importer.
+`MemoryAssetIo` to share `SharedBytes` resources with the importer.
 Successful reports and import errors record loaded, missing, and failed assets for cache
 invalidation. Set `ImageLoadPolicy::ExternalRefOnly` to keep referenced images without opening
 them, or `ImageLoadPolicy::Skip` to omit images and their bindings for geometry-only workloads.
@@ -46,7 +46,7 @@ them, or `ImageLoadPolicy::Skip` to omit images and their bindings for geometry-
 | PLY | `format-ply` | ASCII and binary geometry, F64 positions, colors, corner UVs, custom scalar properties |
 | STL | `format-stl` | ASCII and binary triangles with face normals |
 
-Default features enable `fs`, `all-formats`, and `postprocess`. With `default-features = false`,
+Default features enable `fs`, `all-formats`, `postprocess`, and `fingerprint`. With `default-features = false`,
 choose only the formats and operations you use. On WebAssembly, use bytes or application IO.
 The optional `archive` feature exposes `baozi::ZipAssetIo` for assets stored inside a ZIP.
 `format-3mf` uses the same ZIP reader with Rust DEFLATE support and needs neither a native
@@ -70,9 +70,9 @@ passes. Standalone passes take a pool through `PassContext::with_thread_pool` wh
 
 ## Export and convert
 
-Enable the `export` Cargo feature to use `baozi::export::Exporter`. It validates the scene and
-writes GLB/glTF, STL, OBJ/MTL, PLY, 3MF, or OpenUSD. With `default-features = false`, also
-enable `format-3mf` for 3MF or `format-usd` for USDA, USDC, and USDZ. Standalone USD layers can
+Enable the `export` Cargo feature to use `baozi::export::Exporter` with all six writers. Choose
+`export-gltf`, `export-stl`, `export-obj`, `export-ply`, `export-3mf`, or `export-usd` to enable
+individual writers independently of the importers. Standalone USD layers can
 have sibling textures. USDZ stores its root layer and textures in one aligned package. Strict
 export rejects representation losses. Lenient export reports losses such as narrowing F64
 positions to F32 in GLB and STL.
@@ -113,7 +113,7 @@ source prefixes. `ImportLimits` bounds retained property count and bytes across 
 
 Optional `eval-derive` adds derived GPU vertex layouts. `image-codec` decodes supported images
 to RGBA8 and encodes PNG, lossless WebP, or KTX2 UASTC for glTF. The standalone
-[Bevy adapter](integrations/baozi-bevy/README.md) loads Baozi models as Bevy 0.18.1 scene assets.
+[Bevy adapter](integrations/baozi-bevy/README.md) loads Baozi models as Bevy 0.20 scene assets.
 [Engine integration](docs/guides/engine-integration.md) ·
 [Browser viewer](docs/guides/wasm-browser-viewer.md) · [Game archive plugin](docs/guides/proprietary-game-format.md)
 

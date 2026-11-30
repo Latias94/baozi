@@ -36,11 +36,9 @@ fn scene_with(primitives: Vec<Primitive>) -> Scene {
 }
 
 fn level(target_ratio: f32, max_error: Option<f32>, lock_borders: bool) -> LodLevelSpec {
-    LodLevelSpec {
-        target_ratio,
-        max_error,
-        lock_borders,
-    }
+    LodLevelSpec::new(target_ratio)
+        .with_max_error(max_error)
+        .with_lock_borders(lock_borders)
 }
 
 #[test]

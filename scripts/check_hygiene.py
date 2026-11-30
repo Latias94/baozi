@@ -50,13 +50,11 @@ def manifest(path: Path) -> dict:
         return tomllib.load(stream)
 
 
-def pin_errors(path: str, tables: dict, *, allowed_exact: tuple[str, str] | None = None):
+def pin_errors(path: str, tables: dict):
     for table in DEPENDENCY_TABLES:
         for name, spec in tables.get(table, {}).items():
             version = spec if isinstance(spec, str) else spec.get("version", "")
-            if (table, name) != allowed_exact and any(
-                arm.strip().startswith("=") for arm in version.split(",")
-            ):
+            if any(arm.strip().startswith("=") for arm in version.split(",")):
                 yield f"{path}: {table}.{name} uses an exact version ({version})"
 
 
@@ -214,8 +212,7 @@ def check_packages() -> list[str]:
         publish = metadata["publish"]
         publishable = publish is None or "crates-io" in publish
         bevy_integration = member == BEVY_INTEGRATION
-        allowed_exact = ("dependencies", "bevy") if bevy_integration and not publishable else None
-        errors.extend(pin_errors(name, package, allowed_exact=allowed_exact))
+        errors.extend(pin_errors(name, package))
         for target in package.get("target", {}).values():
             errors.extend(pin_errors(name, target))
         if publishable:

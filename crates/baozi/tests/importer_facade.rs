@@ -1,3 +1,4 @@
+use baozi_core::SharedBytes;
 use std::sync::{Arc, Mutex};
 
 use baozi::import::{FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportErrorKind};
@@ -6,7 +7,7 @@ use baozi::{
     IoError, MemoryAssetIo, Scene,
 };
 
-struct Fixture(Arc<[u8]>);
+struct Fixture(SharedBytes);
 
 impl FormatImporter for Fixture {
     fn info(&self) -> FormatInfo {
@@ -22,7 +23,10 @@ impl FormatImporter for Fixture {
         &self,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Vec<AssetDependency>, ImportError> {
-        assert!(Arc::ptr_eq(&self.0, &ctx.primary_shared_bytes().unwrap()));
+        assert!(SharedBytes::ptr_eq(
+            &self.0,
+            &ctx.primary_shared_bytes().unwrap()
+        ));
         let origin = ctx.source_path().clone();
         let reference = "preview.png";
         assert!(matches!(
@@ -76,8 +80,8 @@ fn draco_feature_does_not_replace_a_caller_supplied_decoder() {
     let importer = Importer::default().with_mode(ImportMode::Strict);
     let error = importer.read_bytes("model.gltf", input).unwrap_err();
     assert!(error.to_string().contains("Draco:"), "{error}");
-    let options = ImportOptions::new()
-        .with_option(GltfOptions::default().with_draco_decoder(Arc::new(CustomDecoder)));
+    let options =
+        ImportOptions::new().with_option(GltfOptions::default().with_draco_decoder(CustomDecoder));
     let error = importer
         .read_bytes_with("model.gltf", input, &options)
         .unwrap_err();
@@ -178,10 +182,10 @@ fn report_maps_imported_material_ids_through_the_pipeline() {
 
 #[test]
 fn shared_dependency_discovery_reuses_the_primary_allocation() {
-    let bytes: Arc<[u8]> = b"asset".as_slice().into();
+    let bytes: SharedBytes = b"asset".as_slice().into();
     let name = "https://cdn.example.test/models/asset.unknown";
     let importer = Importer::new(FormatRegistry::new())
-        .with_format(Fixture(Arc::clone(&bytes)))
+        .with_format(Fixture(bytes.clone()))
         .with_format_id("unregistered");
     let error = importer
         .list_dependencies_shared_bytes(name, bytes.clone())
@@ -226,7 +230,7 @@ fn uri_dependency_discovery_respects_the_selected_resolver() {
     }"#;
     let from_bytes = importer.list_dependencies_bytes(name, bytes).unwrap();
     let from_shared = importer
-        .list_dependencies_shared_bytes(name, Arc::from(bytes.as_slice()))
+        .list_dependencies_shared_bytes(name, SharedBytes::from(bytes.as_slice()))
         .unwrap();
     assert_eq!(from_shared, from_bytes);
     assert_eq!(

@@ -16,6 +16,8 @@ categories = ["graphics", "game-development"]
 all-features = true
 
 [features]
+default = ["fingerprint"]
+fingerprint = ["dep:sha2"]
 parallel = ["dep:rayon"]
 tracing = ["dep:tracing"]
 
@@ -25,7 +27,7 @@ thiserror.workspace = true
 bitflags.workspace = true
 earcut.workspace = true
 mikktspace.workspace = true
-sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
+sha2 = { version = "0.11", default-features = false, optional = true }
 tracing = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

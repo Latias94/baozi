@@ -81,11 +81,11 @@ pub(super) fn read<'a>(
         }
         let weight = f32_value(values.float_row(index)?[weight_lane], "morph weight")?;
         let name = copy_text(target.attr("name").unwrap_or(id), ctx)?;
-        result.targets.push(MorphTargetInfo {
-            name: Some(name),
-            mode,
-            ..MorphTargetInfo::default()
-        });
+        result.targets.push(
+            MorphTargetInfo::default()
+                .with_name(Some(name))
+                .with_mode(mode),
+        );
         result.weights.push(weight);
         for (part, deltas) in geometry.parts.iter().zip(&mut result.deltas) {
             ctx.check_cancelled()?;
@@ -97,10 +97,7 @@ pub(super) fn read<'a>(
                 budget,
                 ctx,
             )?;
-            deltas.push(MorphTargetDeltas {
-                positions,
-                ..MorphTargetDeltas::default()
-            });
+            deltas.push(MorphTargetDeltas::default().with_positions(positions));
         }
     }
     Ok(result)

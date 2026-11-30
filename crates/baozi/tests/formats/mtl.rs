@@ -521,10 +521,7 @@ fn last_definition_wins_before_opening_any_texture() {
         b"newmtl paint\nKd 0.5\nmap_Kd overwritten.png\nnewmtl paint\nKd 0.75\nmap_Kd tile.png\n";
     let importer = Importer::default()
         .with_mode(ImportMode::Strict)
-        .with_option(ObjMaterialOptions {
-            last_definition_wins: true,
-            ..Default::default()
-        });
+        .with_option(ObjMaterialOptions::default().with_last_definition_wins(true));
     for (repeat, diffuse, texture) in [
         (b"".as_slice(), 0.75, "models/overrides/tile.png"),
         (
@@ -565,10 +562,7 @@ fn diffuse_only_skips_other_map_options_and_does_not_request_their_images() {
     let source = AssetPath::new(OBJ_PATH).unwrap();
     let importer = Importer::default()
         .with_mode(ImportMode::Strict)
-        .with_option(ObjMaterialOptions {
-            diffuse_only_textures: true,
-            ..Default::default()
-        });
+        .with_option(ObjMaterialOptions::default().with_diffuse_only_textures(true));
     let report = importer.read_asset(&io, &source).unwrap();
     let paint = material(&report, "paint");
     assert_eq!(paint.legacy.unwrap().ambient, [0.25; 3]);
@@ -604,10 +598,7 @@ fn unused_mtl_maps_do_not_fail_import_or_consume_sidecar_budget() {
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
         let importer = Importer::default()
             .with_mode(mode)
-            .with_limits(ImportLimits {
-                max_files: 2,
-                ..Default::default()
-            });
+            .with_limits(ImportLimits::default().with_max_files(2));
         let report = import_mtl(importer, mtl, &[]).unwrap();
         assert_eq!(report.loaded_assets().count(), 2);
         assert!(report.diagnostics.is_empty());
@@ -667,15 +658,12 @@ fn undefined_materials_can_use_a_located_phong_fallback_in_strict_mode() {
 
     for importer in [
         Importer::default(),
-        strict().with_option(ObjMaterialOptions {
-            allow_undefined_materials: true,
-            ..Default::default()
-        }),
-        strict().with_option(ObjMaterialOptions {
-            allow_undefined_materials: true,
-            last_definition_wins: true,
-            ..Default::default()
-        }),
+        strict().with_option(ObjMaterialOptions::default().with_allow_undefined_materials(true)),
+        strict().with_option(
+            ObjMaterialOptions::default()
+                .with_allow_undefined_materials(true)
+                .with_last_definition_wins(true),
+        ),
     ] {
         let report = import_mtl(importer, mtl, &[]).unwrap();
         let paint = material(&report, "paint");
@@ -709,10 +697,7 @@ fn undefined_materials_can_fall_back_without_a_declared_library() {
     assert_eq!(location.line, Some(1));
 
     let report = strict()
-        .with_option(ObjMaterialOptions {
-            allow_undefined_materials: true,
-            ..Default::default()
-        })
+        .with_option(ObjMaterialOptions::default().with_allow_undefined_materials(true))
         .read_bytes(OBJ_PATH, obj)
         .unwrap();
     let paint = material(&report, "paint");
@@ -732,10 +717,7 @@ fn allowing_undefined_materials_preserves_the_companion_policy() {
     let importer = || {
         Importer::default()
             .with_mode(ImportMode::Strict)
-            .with_option(ObjMaterialOptions {
-                allow_undefined_materials: true,
-                ..Default::default()
-            })
+            .with_option(ObjMaterialOptions::default().with_allow_undefined_materials(true))
     };
     let source = AssetPath::new(OBJ_PATH).unwrap();
     let mut io = MemoryAssetIo::new();
@@ -765,14 +747,8 @@ fn strict_can_recover_missing_companions_with_or_without_diagnostics() {
         let report = import_obj(
             Importer::default()
                 .with_mode(ImportMode::Strict)
-                .with_limits(ImportLimits {
-                    max_diagnostics,
-                    ..Default::default()
-                })
-                .with_option(ObjMaterialOptions {
-                    allow_missing_companions: true,
-                    ..Default::default()
-                }),
+                .with_limits(ImportLimits::default().with_max_diagnostics(max_diagnostics))
+                .with_option(ObjMaterialOptions::default().with_allow_missing_companions(true)),
             &obj,
             mtl,
             &[],
@@ -805,14 +781,8 @@ fn strict_optional_companions_still_reject_malformed_or_disallowed_inputs() {
     let importer = || {
         Importer::default()
             .with_mode(ImportMode::Strict)
-            .with_limits(ImportLimits {
-                max_diagnostics: 0,
-                ..Default::default()
-            })
-            .with_option(ObjMaterialOptions {
-                allow_missing_companions: true,
-                ..Default::default()
-            })
+            .with_limits(ImportLimits::default().with_max_diagnostics(0))
+            .with_option(ObjMaterialOptions::default().with_allow_missing_companions(true))
     };
     let obj = [b"mtllib absent.mtl\n".as_slice(), OBJ].concat();
     let error = import_obj(importer(), &obj, b"newmtl paint\nKd invalid\n", &[]).unwrap_err();
@@ -975,19 +945,10 @@ fn lenient_images_propagate_paths_and_resource_limits() {
 
     for (limits, resource) in [
         (
-            ImportLimits {
-                max_image_bytes: TILE.len() as u64 - 1,
-                ..ImportLimits::default()
-            },
+            ImportLimits::default().with_max_image_bytes(TILE.len() as u64 - 1),
             "image bytes",
         ),
-        (
-            ImportLimits {
-                max_files: 2,
-                ..ImportLimits::default()
-            },
-            "files",
-        ),
+        (ImportLimits::default().with_max_files(2), "files"),
     ] {
         let error =
             import_mtl(Importer::default().with_limits(limits), mtl, &sidecars).unwrap_err();
@@ -1026,11 +987,9 @@ fn empty_textures_are_admitted_and_count_toward_the_file_quota() {
         opened: Mutex::new(Vec::new()),
     };
     let path = AssetPath::new(OBJ_PATH).unwrap();
-    let limits = ImportLimits {
-        max_files: 3,
-        max_image_bytes: 0,
-        ..ImportLimits::default()
-    };
+    let limits = ImportLimits::default()
+        .with_max_files(3)
+        .with_max_image_bytes(0);
     let error = Importer::default()
         .with_limits(limits)
         .read_asset(&files, &path)
@@ -1058,10 +1017,7 @@ fn empty_textures_are_admitted_and_count_toward_the_file_quota() {
     drop(opened);
 
     let report = Importer::default()
-        .with_limits(ImportLimits {
-            max_files: 4,
-            ..limits
-        })
+        .with_limits(limits.with_max_files(4))
         .read_asset(&files, &path)
         .unwrap();
     assert_eq!(report.loaded_assets().count(), 2);
@@ -1156,11 +1112,11 @@ fn image_quota_checks_unique_sidecar_lengths_before_buffering() {
         };
         let result = Importer::default()
             .with_mode(ImportMode::Strict)
-            .with_limits(ImportLimits {
-                max_image_bytes: quota as u64,
-                max_total_bytes: 4096,
-                ..ImportLimits::default()
-            })
+            .with_limits(
+                ImportLimits::default()
+                    .with_max_image_bytes(quota as u64)
+                    .with_max_total_bytes(4096),
+            )
             .read_asset(&io, &AssetPath::new(OBJ_PATH).unwrap());
         if let Some(exceeded) = exceeded {
             assert!(matches!(

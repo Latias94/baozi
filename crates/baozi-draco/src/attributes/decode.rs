@@ -216,7 +216,7 @@ pub(crate) fn preflight(
                     request.id, request.semantic
                 ))
             })?;
-        if descriptor.components != Layout::new(request.accessor.format).components()
+        if descriptor.components != Layout::new(request.accessor.format)?.components()
             || !supports(descriptor.data, request.accessor.format)
         {
             return Err(invalid(format!(

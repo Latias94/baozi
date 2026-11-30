@@ -415,25 +415,10 @@ fn rejects_malformed_text_at_a_source_span() {
 fn enforces_prim_value_and_allocation_limits() {
     let prims = b"#usda 1.0\ndef Xform \"Root\" {\n def Xform \"Child\" {}\n}\n";
     for (limits, resource) in [
+        (ImportLimits::default().with_max_depth(1), "USDA prim depth"),
+        (ImportLimits::default().with_max_nodes(1), "USDA prims"),
         (
-            ImportLimits {
-                max_depth: 1,
-                ..Default::default()
-            },
-            "USDA prim depth",
-        ),
-        (
-            ImportLimits {
-                max_nodes: 1,
-                ..Default::default()
-            },
-            "USDA prims",
-        ),
-        (
-            ImportLimits {
-                max_total_bytes: prims.len() as u64 + 1,
-                ..Default::default()
-            },
+            ImportLimits::default().with_max_total_bytes(prims.len() as u64 + 1),
             DECODED_BYTES,
         ),
     ] {
@@ -460,10 +445,8 @@ fn enforces_prim_value_and_allocation_limits() {
     ));
 
     let escaped = format!("#usda 1.0\n(\"{}\")\n", "\\n".repeat(5000));
-    let options = ImportOptions::default().with_limits(ImportLimits {
-        max_total_bytes: escaped.len() as u64 + 1,
-        ..Default::default()
-    });
+    let options = ImportOptions::default()
+        .with_limits(ImportLimits::default().with_max_total_bytes(escaped.len() as u64 + 1));
     let error = parse(escaped.as_bytes(), &options, |_| {}).unwrap_err();
     assert!(
         matches!(error.kind(), ImportErrorKind::LimitExceeded { resource: DECODED_BYTES, actual, .. } if *actual == (escaped.len() + 10000) as u64)

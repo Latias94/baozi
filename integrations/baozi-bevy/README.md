@@ -1,10 +1,9 @@
 # Baozi for Bevy
 
-`BaoziPlugin` loads Baozi models directly as Bevy `Scene` assets. The adapter is
-pinned to Bevy **0.18.1** for that API. It has its own Cargo workspace and lockfile
-so that Bevy's dependencies and Rust requirements do not change Baozi's core
-workspace or its MSRV. Rendering apps provide their own window, renderer,
-camera, and lights.
+`BaoziPlugin` loads Baozi models directly as Bevy `WorldAsset` assets. The adapter
+supports Bevy **0.20** and requires Rust **1.97.1** or newer. Its own Cargo
+workspace and lockfile keep those requirements separate from Baozi's core
+workspace. Rendering apps provide their own window, renderer, camera, and lights.
 
 ## Load a model
 
@@ -13,7 +12,7 @@ Add the adapter by path from a checkout of Baozi:
 ```toml
 [dependencies]
 baozi-bevy = { path = "../baozi/integrations/baozi-bevy" }
-bevy = "=0.18.1"
+bevy = "0.20"
 ```
 
 ```rust
@@ -28,7 +27,7 @@ fn main() {
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.spawn(SceneRoot(assets.load("models/chair.obj")));
+    commands.spawn(WorldAssetRoot(assets.load("models/chair.obj")));
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(3.0, 2.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -69,13 +68,13 @@ across bindings when they need the same sampler, color interpretation, and
 pixel layout. Authored sRGB vertex RGB is converted to linear values, with
 alpha left unchanged.
 
-Load the main `Scene` without a label. Use `#Mesh0/Primitive0`, `#Material0`,
+Load the main `WorldAsset` without a label. Use `#Mesh0/Primitive0`, `#Material0`,
 `#Animation0`, and `#Skin0/InverseBindposes` for individual assets. Indices are
 zero-based Baozi arena indices after conditioning. A rigid copy of a primitive
 with authored joint weights has a `/Rigid` suffix. `#AnimationGraph` contains the
 clips in order when animations are present. The scene spawns one
 `AnimationPlayer`, already linked to the graph. After spawn, find the player
-under your `SceneRoot` and call `player.play(AnimationNodeIndex::new(1)).repeat()`
+under your `WorldAssetRoot` and call `player.play(AnimationNodeIndex::new(1)).repeat()`
 to play clip 0. The graph root is node 0 and clip *n* is node *n + 1*.
 
 Node tracks use Baozi's escaped canonical node paths as Bevy animation target
@@ -84,10 +83,8 @@ To reconstruct a node's `AnimationTargetId`, collect the full canonical path
 as a single string with `[path].into_iter().collect()`.
 Skinning uses the remapped joint entities and the authored inverse bind
 matrices. Each skinned placement must first yield a finite Baozi mesh-local
-palette. Morph target images and full-instance morph weight tracks are projected
-as native Bevy assets and components. For headless apps without `RenderPlugin`,
-install `bevy::render::mesh::MorphPlugin` to propagate the animated weights to
-child meshes.
+palette. Morph target deltas are stored in Bevy meshes. Child meshes reference the
+placement's `MorphWeights`, which Bevy's `WeightsCurve` animates directly.
 
 This is a runtime projection, not an interchange round trip. It does not
 project source cameras, lights, material variants, extra material lobes, sparse
@@ -101,7 +98,7 @@ optional Draco decoder and does not convert KTX2 textures into raw pixels.
 
 ## Run the checks
 
-From this directory, use a Rust toolchain compatible with Bevy 0.18.1 and install
+From this directory, use Rust 1.97.1 or newer and install
 `cargo-nextest`. Reuse Baozi's root target directory:
 
 ```sh

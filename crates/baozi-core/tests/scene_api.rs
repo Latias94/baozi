@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use baozi_core::*;
 
 fn translation(x: f32, y: f32, z: f32) -> AuthoredTransform {
@@ -24,7 +22,7 @@ fn builders_link_arenas_and_placements_in_authored_order() {
         width: 1,
         height: 1,
         format: PixelFormat::Rgba8,
-        bytes: Arc::new([255; 4]),
+        bytes: [255; 4].into(),
     }));
     let sampler = scene.add_sampler(Sampler::default());
     let mut texture = Texture::new(image);

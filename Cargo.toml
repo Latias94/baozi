@@ -35,7 +35,7 @@ authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 
 [workspace.dependencies]
 baozi = { path = "crates/baozi", version = "0.1.0", default-features = false }
-baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0" }
+baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0", default-features = false }
 baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
 baozi-draco = { path = "crates/baozi-draco", version = "0.1.0" }
 baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.0" }
@@ -56,7 +56,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 mint = "0.5"
 memchr = "2"
-base64 = "0.22"
+base64 = "0.23"
 fluent-uri = "0.4.1"
 encoding_rs = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
@@ -67,7 +67,7 @@ tracing = "0.1"
 bitflags = "2"
 earcut = "0.4"
 mikktspace = { package = "bevy_mikktspace", version = "1" }
-glam = "0.30"
+glam = "0.34"
 
 [profile.release]
 lto = "thin"

@@ -1,7 +1,8 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::control::check_cancelled;
-use crate::{AssetPath, AssetStream, CancellationToken, ImportError, try_reserve_exact};
+use crate::util::alloc::try_reserve_exact;
+use crate::{AssetPath, AssetStream, CancellationToken, ImportError};
 
 const READ_CHUNK: usize = 64 * 1024;
 

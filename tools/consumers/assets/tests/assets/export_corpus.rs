@@ -176,7 +176,7 @@ fn resolved_constraints<'a>(
         .iter()
         .map(|(&target, constraint)| {
             (
-                node_name(VrmSourceNodeIndex(target)),
+                node_name(VrmSourceNodeIndex::new(target)),
                 node_name(constraint.source),
                 constraint.kind,
                 constraint.weight,
@@ -482,13 +482,13 @@ fn optional_reference_corpora_roundtrip_real_meshopt_variants_and_vrm() {
                     .evaluate_rest(&output, &mut output_pose)
                     .unwrap();
                 for &id in source_vrm.node_constraints.keys() {
-                    let a = source_vrm.node_id(VrmSourceNodeIndex(id)).unwrap();
+                    let a = source_vrm.node_id(VrmSourceNodeIndex::new(id)).unwrap();
                     let source_name = &source[a].name;
                     let b = output_vrm
                         .node_constraints
                         .keys()
                         .find_map(|&index| {
-                            let node = output_vrm.node_id(VrmSourceNodeIndex(index))?;
+                            let node = output_vrm.node_id(VrmSourceNodeIndex::new(index))?;
                             (&output[node].name == source_name).then_some(node)
                         })
                         .unwrap();

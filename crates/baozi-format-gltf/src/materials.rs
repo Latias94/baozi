@@ -7,8 +7,9 @@ use baozi_core::{
     TextureBinding, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, TextureTransform,
     Vec2,
 };
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
-    AssetPath, Diagnostic, ImageLoadPolicy, ImportContext, ImportError, ImportMode, try_reserve,
+    AssetPath, Diagnostic, ImageLoadPolicy, ImportContext, ImportError, ImportMode,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -415,7 +416,8 @@ fn read_material(
         },
         double_sided: raw.double_sided.unwrap_or_default(),
         emissive: emissive.map(|channel| channel as f32),
-        metadata: doc.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?,
+        source_index: crate::provenance::index(index)?,
+        metadata: doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
         ..Material::default()
     };
     if let Some(pbr) = &raw.pbr_metallic_roughness {

@@ -2,7 +2,8 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{BinaryReader, ReadControls};
-use crate::{ImportError, ImportLimits, try_reserve_map};
+use crate::util::alloc::try_reserve_map;
+use crate::{ImportError, ImportLimits};
 
 #[derive(Clone, Debug)]
 pub(super) struct ChargeScope(Arc<Mutex<Option<Charges>>>);

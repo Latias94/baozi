@@ -159,7 +159,7 @@ fn sparse_and_dense_shapes_follow_source_points_across_a_seam_and_material_subse
             else {
                 panic!("expected a sparse position delta");
             };
-            let normals = evaluated.normals.as_deref().unwrap();
+            let normals = evaluated.normals().unwrap();
             for (vertex, (&point, normal)) in evaluated.positions.iter().zip(normals).enumerate() {
                 if point != expected {
                     continue;
@@ -462,10 +462,8 @@ fn malformed_shape_indices_and_weight_rows_are_rejected() {
 
 #[test]
 fn normal_seams_are_charged_to_the_vertex_quota() {
-    let importer = importer(ImportMode::Strict).with_limits(ImportLimits {
-        max_vertices: 8,
-        ..ImportLimits::default()
-    });
+    let importer =
+        importer(ImportMode::Strict).with_limits(ImportLimits::default().with_max_vertices(8));
     importer
         .read_bytes("base.usda", mesh_layer("", "", "", "").as_bytes())
         .unwrap();

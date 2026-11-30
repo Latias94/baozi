@@ -21,7 +21,6 @@ use crate::{
     integer,
     materials::{RawMaterial, RawSampler, RawTexture},
     mesh::RawMesh,
-    provenance,
     scene::{RawAnimation, RawCamera, RawNode, RawScene, RawSkin},
 };
 
@@ -101,6 +100,8 @@ pub(crate) struct Document {
     pub pointer_hosts: PointerHosts,
     #[serde(skip)]
     pub registered_extensions: ImportExtensions,
+    #[serde(skip)]
+    pub draco_decoder: Option<std::sync::Arc<dyn crate::DracoDecoder>>,
 }
 
 fn optional_vec<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -158,17 +159,6 @@ pub(crate) struct RawImage {
 }
 
 impl Document {
-    pub(crate) fn object_metadata(
-        &self,
-        source_index: usize,
-        extras: Option<&RawValue>,
-        extensions: Option<&Extensions>,
-    ) -> Result<MetadataMap, ImportError> {
-        let mut metadata = self.metadata(extras, extensions)?;
-        provenance::record_index(&mut metadata, source_index)?;
-        Ok(metadata)
-    }
-
     pub(crate) fn metadata(
         &self,
         extras: Option<&RawValue>,
@@ -232,11 +222,9 @@ fn metadata_value(value: serde_json::Value) -> MetadataValue {
 pub(crate) fn json_error(error: serde_json::Error) -> ImportError {
     ImportError::invalid_at(
         error.to_string(),
-        baozi_import::SourceLocation {
-            line: Some(error.line()),
-            column: Some(error.column()),
-            ..Default::default()
-        },
+        baozi_import::SourceLocation::default()
+            .with_line(Some(error.line()))
+            .with_column(Some(error.column())),
     )
 }
 

@@ -145,11 +145,8 @@ fn scene_one_seed_selects_the_default_subtree_and_accepts_an_explicit_index() {
     assert!(report.diagnostics.is_empty());
     assert_loaded_assets(&report, &["fuzz.gltf"]);
 
-    let selected = importer(GltfImporter, PARSER_LIMITS)
-        .with_option(GltfOptions {
-            scene_selection: GltfSceneSelection::Index(0),
-            ..Default::default()
-        })
+    let selected = importer(GltfImporter::default(), PARSER_LIMITS)
+        .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(0)))
         .read_bytes("fuzz.gltf", seed)
         .unwrap();
     assert_eq!(selected.scene.roots, [NodeId(0)]);
@@ -260,7 +257,7 @@ fn implicit_zero_seed_materializes_positive_zero_and_implicit_alpha_without_side
 
 #[test]
 fn triangle_seeds_agree_on_geometry_and_report_only_loaded_assets() {
-    let strict = importer(GltfImporter, PARSER_LIMITS).with_mode(ImportMode::Strict);
+    let strict = importer(GltfImporter::default(), PARSER_LIMITS).with_mode(ImportMode::Strict);
     for (seed, loaded, missing_bounds) in [
         (
             include_bytes!("../corpus/gltf_import/triangle.glb").as_slice(),

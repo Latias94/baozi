@@ -15,6 +15,7 @@ use writer::{Rows, Scalar, Unsigned};
 
 /// Encoding used for the PLY 1.0 body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PlyEncoding {
     /// Write the numeric properties in binary little-endian form.
     #[default]

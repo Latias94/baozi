@@ -1,5 +1,5 @@
+use baozi_core::SharedBytes;
 use std::fmt;
-use std::sync::Arc;
 
 #[cfg(feature = "postprocess")]
 use baozi_import::ImportErrorKind;
@@ -106,6 +106,17 @@ impl Importer {
         self.inner.mode()
     }
 
+    /// Returns the default policy for loading authored images.
+    pub fn image_load_policy(&self) -> ImageLoadPolicy {
+        self.inner.image_load_policy()
+    }
+
+    /// Borrows the native pool used for parallel decoding and post-processing, if configured.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn thread_pool(&self) -> Option<&crate::ThreadPool> {
+        self.inner.thread_pool()
+    }
+
     /// Retrieves the configured option of type `T`, if present.
     pub fn option<T: ImportOption>(&self) -> Option<&T> {
         self.inner.option()
@@ -131,6 +142,13 @@ impl Importer {
     /// Sets the default policy for loading authored images.
     pub fn with_image_load_policy(mut self, policy: ImageLoadPolicy) -> Self {
         self.inner = self.inner.with_image_load_policy(policy);
+        self
+    }
+
+    /// Installs the default native pool for parallel decoding and post-processing.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn with_thread_pool(mut self, pool: std::sync::Arc<crate::ThreadPool>) -> Self {
+        self.inner = self.inner.with_thread_pool(pool);
         self
     }
 
@@ -192,7 +210,7 @@ impl Importer {
     pub fn read_shared_bytes(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
     ) -> Result<ImportReport, ImportError> {
         self.read_shared_bytes_with(name, bytes, self.options())
     }
@@ -201,7 +219,7 @@ impl Importer {
     pub fn read_shared_bytes_with(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
         self.load(options, |options| {
@@ -303,7 +321,7 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
     pub fn list_scenes_shared_bytes(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
     ) -> Result<Vec<SceneSummary>, ImportError> {
         self.inner.list_scenes_shared_bytes(name, bytes)
     }
@@ -312,7 +330,7 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
     pub fn list_scenes_shared_bytes_with(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         options: &ImportOptions,
     ) -> Result<Vec<SceneSummary>, ImportError> {
         self.inner
@@ -382,7 +400,7 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
     pub fn list_dependencies_shared_bytes(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         self.inner.list_dependencies_shared_bytes(name, bytes)
     }
@@ -391,7 +409,7 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
     pub fn list_dependencies_shared_bytes_with(
         &self,
         name: &str,
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         options: &ImportOptions,
     ) -> Result<Vec<AssetDependency>, ImportError> {
         self.inner
@@ -441,24 +459,6 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
         options: &ImportOptions,
         import: impl FnOnce(&ImportOptions) -> Result<baozi_import::ImportReport, ImportError>,
     ) -> Result<ImportReport, ImportError> {
-        #[cfg(feature = "draco")]
-        let default_options = {
-            use crate::formats::gltf::GltfOptions;
-
-            let gltf = options.option::<GltfOptions>();
-            (!gltf.is_some_and(GltfOptions::has_draco_decoder)).then(|| {
-                let gltf = gltf
-                    .cloned()
-                    .unwrap_or_default()
-                    .with_draco_decoder(Arc::new(baozi_draco::DracoMeshDecoder::for_import(
-                        *options.limits(),
-                    )));
-                options.clone().with_option(gltf)
-            })
-        };
-        #[cfg(feature = "draco")]
-        let options = default_options.as_ref().unwrap_or(options);
-
         #[cfg(feature = "postprocess")]
         if let Some(pipeline) = &self.pipeline {
             let report = if let Some(callback) = options.shared_progress() {

@@ -1,4 +1,5 @@
-use std::{collections::HashMap, sync::Arc};
+use baozi::SharedBytes;
+use std::collections::HashMap;
 
 use baozi::{
     CancellationToken, ImportLimits, Scene,
@@ -14,7 +15,7 @@ use bevy::{
     asset::{LoadContext, RenderAssetUsages},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     math::{Affine2, Mat2},
-    pbr::UvChannel,
+    mesh::UvChannel,
     prelude::*,
     render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
 };
@@ -375,7 +376,7 @@ struct TextureInput<'a> {
 }
 
 impl TextureInput<'_> {
-    fn rgba8(self) -> Result<Arc<[u8]>, BaoziLoadError> {
+    fn rgba8(self) -> Result<SharedBytes, BaoziLoadError> {
         if let ImageData::Pixels {
             format: PixelFormat::Rgba8,
             bytes,
@@ -502,7 +503,7 @@ impl<'a> Images<'a> {
                 .flat_map(|&pixel| rewrite.pixel(pixel, srgb))
                 .collect()
         } else {
-            bytes.to_vec()
+            bytes.into_vec()
         };
         Ok(self.upload(input, key, srgb, data, context))
     }
@@ -530,7 +531,7 @@ impl<'a> Images<'a> {
         };
         let metallic = source(metallic)?;
         let roughness = source(roughness)?;
-        let sample = |input: &Option<(ScalarSample, Arc<[u8]>)>, index| {
+        let sample = |input: &Option<(ScalarSample, SharedBytes)>, index| {
             input.as_ref().map_or(255, |(map, pixels)| {
                 map.pixel(pixels.as_chunks::<4>().0[index])
             })
@@ -619,7 +620,10 @@ fn affine(transform: TextureTransform) -> Affine2 {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Write, sync::Mutex};
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
 
     use baozi::scene::{Texture, TextureId};
     use bevy::log::{Level, tracing, tracing_subscriber};

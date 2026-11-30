@@ -24,6 +24,8 @@ pub struct Light {
     pub attenuation: Option<LegacyAttenuation>,
     /// Application or source metadata attached to the light.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
 }
 
 impl Light {

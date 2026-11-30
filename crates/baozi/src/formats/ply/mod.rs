@@ -6,10 +6,11 @@ mod lexer;
 mod scene;
 
 use baozi_core::{AttributeDomain, Scene, TexcoordChannel, TexcoordValues};
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::util::text::UTF8_BOM;
 use baozi_import::{
     FormatImporter, FormatInfo, ImportContext, ImportError, ImportOption, MatchConfidence,
-    ProbeInput, try_reserve,
+    ProbeInput,
 };
 
 use header::Header;
@@ -20,11 +21,28 @@ const ITEMS_PER_CHECK: usize = 256;
 ///
 /// Pass this to [`crate::Importer::with_option`]. Both options default to `false`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PlyOptions {
     /// Accepts unsupported elements such as `edge` with a `ply.element_ignored` warning.
     pub allow_unknown_elements: bool,
     /// Accepts unsupported list properties on geometry with a `ply.list_ignored` warning.
     pub allow_unknown_list_properties: bool,
+}
+
+impl PlyOptions {
+    /// Sets `allow_unknown_elements`.
+    #[must_use]
+    pub const fn with_allow_unknown_elements(mut self, value: bool) -> Self {
+        self.allow_unknown_elements = value;
+        self
+    }
+
+    /// Sets `allow_unknown_list_properties`.
+    #[must_use]
+    pub const fn with_allow_unknown_list_properties(mut self, value: bool) -> Self {
+        self.allow_unknown_list_properties = value;
+        self
+    }
 }
 
 impl ImportOption for PlyOptions {}

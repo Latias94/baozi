@@ -47,6 +47,62 @@ fn inherited_visibility_suppresses_attachments_without_destroying_hierarchy() {
 }
 
 #[test]
+fn unsupported_imageables_preserve_inherited_visibility_in_lenient_mode() {
+    let input = br#"#usda 1.0
+def Cube "Hidden" {
+    token visibility = "invisible"
+    def Xform "Reset" {
+        uniform token[] xformOpOrder = ["!resetXformStack!"]
+        def Camera "HiddenCamera" {
+            token visibility = "inherited"
+        }
+    }
+}
+def RenderSettings "Settings" {
+    token visibility = "invisible"
+    def Camera "VisibleCamera" {}
+}
+"#;
+    let error = importer(ImportMode::Strict)
+        .read_bytes("visibility.usda", input)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported Cube prim at /Hidden")
+    );
+
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("visibility.usda", input)
+        .unwrap();
+    let [cube, settings] = report.diagnostics.as_slice() else {
+        panic!(
+            "expected both unsupported prims to be diagnosed: {:?}",
+            report.diagnostics
+        );
+    };
+    assert_eq!(cube.code, "usd.prim_type");
+    assert!(cube.message.contains("Cube prim at /Hidden"));
+    assert_eq!(settings.code, "usd.prim_type");
+    assert!(
+        settings
+            .message
+            .contains("RenderSettings prim at /Settings")
+    );
+
+    let scene = report.scene;
+    scene.validate().unwrap();
+    assert_eq!(scene.cameras.len(), 1);
+    assert_eq!(scene.cameras[0].name.as_deref(), Some("VisibleCamera"));
+    assert!(
+        scene
+            .canonical_node_paths()
+            .iter()
+            .any(|path| path == "/Reset/HiddenCamera")
+    );
+}
+
+#[test]
 fn animated_visibility_reports_loss_and_uses_default_in_lenient_mode() {
     let input = br#"#usda 1.0
 def Xform "Hidden" {

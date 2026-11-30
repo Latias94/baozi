@@ -328,7 +328,7 @@ fn all_khronos_samples_load_and_prepare_with_default_import_settings() {
             if model == "BoxTextured" {
                 assert_eq!(
                     p.tangents.as_ref().unwrap().basis,
-                    TangentBasis::MikkTSpaceUv(0)
+                    TangentBasis::MikkTSpace(0)
                 );
                 assert!(!scene.images.is_empty());
             }

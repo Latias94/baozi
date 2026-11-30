@@ -1,5 +1,4 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use baozi_core::SharedBytes;
 
 use baozi_core::{Image, ImageData, ImageId, MetadataValue, PixelFormat, Texture};
 use baozi_image_codec::{DecodeImagesToRaw, DecodeLimits, decode_image_rgba8};
@@ -86,10 +85,7 @@ fn rgb_raster_expansion_preserves_both_rows_and_the_decode_limit() {
         .unwrap();
     let image = Image::new(encoded(&bmp, Some("image/bmp"), None));
     let token = CancellationToken::new();
-    let mut limits = DecodeLimits {
-        max_pixel_bytes: 6 * 8,
-        ..DecodeLimits::default()
-    };
+    let mut limits = DecodeLimits::default().with_max_pixel_bytes(6 * 8);
     let decoded = decode_image_rgba8(&image, limits, &token).unwrap();
     assert_eq!((decoded.width, decoded.height), (3, 2));
     assert_eq!(
@@ -121,7 +117,7 @@ fn owned_rgba_budget_rejects_large_png_from_its_header() {
 
 #[test]
 fn already_packed_rgba_pixels_share_storage_and_honor_limits() {
-    let bytes: Arc<[u8]> = Arc::from(TGA_PIXELS);
+    let bytes: SharedBytes = SharedBytes::from(TGA_PIXELS);
     let image = Image::new(ImageData::Pixels {
         width: 2,
         height: 1,
@@ -130,13 +126,10 @@ fn already_packed_rgba_pixels_share_storage_and_honor_limits() {
     });
     let token = CancellationToken::new();
     let result = decode_image_rgba8(&image, DecodeLimits::default(), &token).unwrap();
-    assert!(Arc::ptr_eq(&result.bytes, &bytes));
+    assert!(SharedBytes::ptr_eq(&result.bytes, &bytes));
     let result = decode_image_rgba8(
         &image,
-        DecodeLimits {
-            max_dimension: 1,
-            ..DecodeLimits::default()
-        },
+        DecodeLimits::default().with_max_dimension(1),
         &token,
     );
     assert!(result.unwrap_err().to_string().contains("dimensions"));
@@ -162,9 +155,13 @@ fn raw_decode_pass_does_not_commit_when_a_later_image_fails() {
         assert!(error.to_string().contains(expected), "{error}");
         assert_eq!(scene.images, original);
 
-        let cancel = AtomicBool::new(true);
+        let cancel = baozi_core::CancellationToken::new();
+        cancel.cancel();
         let error = pass
-            .run(&mut scene, &mut PassContext::new(Some(&cancel)))
+            .run(
+                &mut scene,
+                &mut PassContext::new().with_cancellation(cancel.clone()),
+            )
             .unwrap_err();
         assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
         assert_eq!(scene.images, original);

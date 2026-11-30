@@ -49,7 +49,11 @@ impl Views {
         ctx: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
         let mut tagged = Vec::new();
-        baozi_import::try_reserve(&mut tagged, doc.buffers.len(), "glTF meshopt buffer roles")?;
+        baozi_import::util::alloc::try_reserve(
+            &mut tagged,
+            doc.buffers.len(),
+            "glTF meshopt buffer roles",
+        )?;
         for buffer in &doc.buffers {
             ctx.check_cancelled()?;
             let fallback: Option<Fallback> = extension(buffer.extensions.as_ref(), NAME)?;

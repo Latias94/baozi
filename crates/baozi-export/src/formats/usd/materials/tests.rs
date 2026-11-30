@@ -1,5 +1,4 @@
-use std::sync::Arc;
-
+use baozi_core::SharedBytes;
 use baozi_core::{
     AlphaMode, AttributeDomain, BlendMode, ClearcoatFactors, ColorInterpretation, Image, ImageData,
     LogicalMesh, Material, MeshId, Node, PbrMetallicRoughness, PbrSpecularGlossiness, Primitive,
@@ -82,7 +81,7 @@ fn fixture(data: ImageData) -> Scene {
     scene
 }
 
-fn encoded(bytes: Arc<[u8]>) -> ImageData {
+fn encoded(bytes: SharedBytes) -> ImageData {
     ImageData::Encoded {
         bytes,
         media_type: None,
@@ -143,7 +142,17 @@ fn reads_back_pbr_factors_channels_and_transformed_secondary_uv_from_a_companion
     let mut sidecars = ctx.sidecars.unwrap();
     assert_eq!(sidecars.len(), 1);
     let (name, bytes) = sidecars.pop().unwrap();
-    assert_eq!(bytes, PNG);
+    let crate::context::SidecarBytes::Shared(bytes) = bytes else {
+        panic!("expected the original encoded image as a shared sidecar");
+    };
+    assert_eq!(bytes.as_ref(), PNG);
+    let ImageData::Encoded {
+        bytes: original, ..
+    } = &scene.images[0].data
+    else {
+        panic!("expected an encoded source image");
+    };
+    assert!(bytes.ptr_eq(original));
     io.insert(AssetPath::new(format!("models/{name}")).unwrap(), bytes);
     let report = Importer::default()
         .with_format(UsdImporter)
@@ -189,8 +198,8 @@ fn reads_back_pbr_factors_channels_and_transformed_secondary_uv_from_a_companion
 
 #[test]
 fn packages_each_referenced_image_once_without_copying_its_bytes() {
-    let bytes: Arc<[u8]> = PNG.into();
-    let scene = fixture(encoded(Arc::clone(&bytes)));
+    let bytes: SharedBytes = PNG.into();
+    let scene = fixture(encoded(bytes.clone()));
     let options = ExportOptions::new().with_mode(ExportMode::Strict);
     let mut ctx = ExportContext::new("paint.usdz", &options, false);
     let (_, materials) = project(&scene, true, &mut ctx).unwrap();
@@ -198,7 +207,7 @@ fn packages_each_referenced_image_once_without_copying_its_bytes() {
         panic!("expected one image member");
     };
     assert_eq!(path, "textures/image_0.png");
-    assert!(Arc::ptr_eq(&bytes, packaged));
+    assert!(SharedBytes::ptr_eq(&bytes, packaged));
 }
 
 #[test]

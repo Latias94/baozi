@@ -1,6 +1,6 @@
 #![cfg(feature = "format-gltf")]
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
@@ -30,7 +30,7 @@ type Hook = fn(&Scene, &mut GltfExportExtensionContext<'_, '_>) -> Result<(), Ex
 struct Extension(&'static str, Hook);
 
 impl GltfExportExtension for Extension {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         self.0
     }
 
@@ -46,9 +46,7 @@ impl GltfExportExtension for Extension {
 fn options(handler: Hook) -> ExportOptions {
     ExportOptions::new()
         .with_mode(ExportMode::Strict)
-        .with_option(
-            GltfExportExtensions::default().with_extension(Arc::new(Extension(VENDOR, handler))),
-        )
+        .with_option(GltfExportExtensions::default().with_extension(Extension(VENDOR, handler)))
 }
 
 fn scene() -> Scene {
@@ -106,9 +104,17 @@ fn custom_views_and_node_references_work_with_all_buffer_storage() {
         };
         let first = ctx.append_buffer_view(bytes)?;
         let second = ctx.append_buffer_view(&[4, 5])?;
-        ctx.attach_from_metadata(Target::Document, VENDOR, json!({"views": [first, second]}))?;
+        ctx.attach_from_metadata(
+            Target::Document,
+            VENDOR,
+            &json!({"views": [first, second]}).to_string(),
+        )?;
         let node = ctx.node_index(NodeId::new(target.try_into().unwrap()))?;
-        ctx.attach_from_metadata(Target::Node(NodeId(0)), VENDOR, json!({"target": node}))?;
+        ctx.attach_from_metadata(
+            Target::Node(NodeId(0)),
+            VENDOR,
+            &json!({"target": node}).to_string(),
+        )?;
         ctx.require()
     });
     let check = |document: &Value| {
@@ -232,8 +238,12 @@ fn metadata_consumption_keeps_authored_extras_and_unhandled_keys() {
     assert_eq!(plain, empty);
 
     let options = options(|_, ctx| {
-        ctx.attach_from_metadata(Target::Document, KEY, json!({"enabled": true}))?;
-        ctx.attach_from_metadata(Target::Node(NodeId(0)), KEY, json!({"enabled": true}))
+        ctx.attach_from_metadata(Target::Document, KEY, &json!({"enabled": true}).to_string())?;
+        ctx.attach_from_metadata(
+            Target::Node(NodeId(0)),
+            KEY,
+            &json!({"enabled": true}).to_string(),
+        )
     });
     let (bytes, _) = exporter
         .export_to_bytes_with("physics.gltf", &scene, &options)
@@ -262,7 +272,7 @@ fn namespaced_claim_leaves_raw_extension_metadata_pending_on_the_same_node() {
         ctx.attach_from_metadata(
             Target::Node(NodeId(0)),
             NAMESPACED,
-            json!({"authored": true}),
+            &json!({"authored": true}).to_string(),
         )
     });
     let exporter = Exporter::default();
@@ -291,7 +301,8 @@ fn namespaced_claim_leaves_raw_extension_metadata_pending_on_the_same_node() {
     );
     assert!(document["nodes"][0].get("extras").is_none());
 
-    let encode_raw = options(|_, ctx| ctx.attach(Target::Node(NodeId(0)), json!({"raw": true})));
+    let encode_raw =
+        options(|_, ctx| ctx.attach(Target::Node(NodeId(0)), &json!({"raw": true}).to_string()));
     let (bytes, report) = exporter
         .export_to_bytes_with("physics.gltf", &scene, &encode_raw)
         .unwrap();
@@ -321,8 +332,12 @@ fn a_registered_handler_does_not_hide_raw_extension_loss() {
         ),
     ]);
     let emitting = options(|_, ctx| {
-        ctx.attach_from_metadata(Target::Node(NodeId(0)), VENDOR, json!({"encoded": true}))?;
-        ctx.attach(Target::Document, json!({}))
+        ctx.attach_from_metadata(
+            Target::Node(NodeId(0)),
+            VENDOR,
+            &json!({"encoded": true}).to_string(),
+        )?;
+        ctx.attach(Target::Document, "{}")
     });
     let exporter = Exporter::default();
     let error = exporter
@@ -358,8 +373,8 @@ fn a_registered_handler_does_not_hide_raw_extension_loss() {
     scene[NodeId(1)].metadata.remove(VENDOR);
     let failed_claim = options(|_, ctx| {
         let target = Target::Node(NodeId(0));
-        assert!(ctx.attach_from_metadata(target, VENDOR, json!([])).is_err());
-        ctx.attach(Target::Document, json!({}))
+        assert!(ctx.attach_from_metadata(target, VENDOR, "[]").is_err());
+        ctx.attach(Target::Document, "{}")
     });
     let error = exporter
         .export_to_bytes_with("physics.gltf", &scene, &failed_claim)
@@ -381,10 +396,10 @@ fn only_the_matching_handler_can_consume_a_raw_key() {
         .metadata
         .insert(OTHER.into(), MetadataValue::Bool(true));
     let extensions = GltfExportExtensions::default()
-        .with_extension(Arc::new(Extension(VENDOR, |_, ctx| {
-            ctx.attach_from_metadata(Target::Document, OTHER, json!({}))
-        })))
-        .with_extension(Arc::new(Extension(OTHER, |_, _| Ok(()))));
+        .with_extension(Extension(VENDOR, |_, ctx| {
+            ctx.attach_from_metadata(Target::Document, OTHER, "{}")
+        }))
+        .with_extension(Extension(OTHER, |_, _| Ok(())));
     let error = Exporter::default()
         .export_to_bytes_with(
             "physics.gltf",
@@ -460,8 +475,8 @@ fn declaration_claim_requires_a_boolean_on_the_document() {
             matches!(error.kind(), ExportErrorKind::InvalidData(message) if message.contains(VENDOR))
         );
         assert_eq!(ctx.metadata_targets().count(), 2);
-        ctx.attach_from_metadata(Target::Document, VENDOR, json!({}))?;
-        ctx.attach_from_metadata(Target::Node(NodeId(0)), VENDOR, json!({}))
+        ctx.attach_from_metadata(Target::Document, VENDOR, "{}")?;
+        ctx.attach_from_metadata(Target::Node(NodeId(0)), VENDOR, "{}")
     });
     let (bytes, report) = Exporter::default()
         .export_to_bytes_with("physics.gltf", &scene, &encode)
@@ -476,16 +491,13 @@ fn declaration_claim_requires_a_boolean_on_the_document() {
 fn malformed_extensions_fail_before_output() {
     let cases: [(Hook, &str); 6] = [
         (|_, ctx| ctx.append_buffer_view(&[]).map(|_| ()), "nonempty"),
+        (|_, ctx| ctx.attach(Target::Document, "[]"), "JSON object"),
         (
-            |_, ctx| ctx.attach(Target::Document, json!([])),
-            "JSON object",
-        ),
-        (
-            |_, ctx| ctx.attach(Target::Node(NodeId(2)), json!({})),
+            |_, ctx| ctx.attach(Target::Node(NodeId(2)), "{}"),
             "source node",
         ),
         (
-            |_, ctx| ctx.attach(Target::Material(0), json!({})),
+            |_, ctx| ctx.attach(Target::Material(0), "{}"),
             "was not emitted",
         ),
         (
@@ -495,15 +507,15 @@ fn malformed_extensions_fail_before_output() {
                         material: 0,
                         role: TextureRole::BaseColor,
                     },
-                    json!({}),
+                    "{}",
                 )
             },
             "was not emitted",
         ),
         (
             |_, ctx| {
-                ctx.attach(Target::Document, json!({}))?;
-                ctx.attach(Target::Document, json!({}))
+                ctx.attach(Target::Document, "{}")?;
+                ctx.attach(Target::Document, "{}")
             },
             "already contains",
         ),
@@ -533,9 +545,7 @@ fn malformed_extensions_fail_before_output() {
             names
                 .into_iter()
                 .fold(GltfExportExtensions::default(), |options, name| {
-                    options.with_extension(Arc::new(Extension(name, |_, _| {
-                        panic!("invalid registry")
-                    })))
+                    options.with_extension(Extension(name, |_, _| panic!("invalid registry")))
                 });
         let error = exporter
             .export_to_bytes_with(
@@ -641,7 +651,7 @@ fn consumes_extension_metadata_on_all_emitted_host_types() {
 
     let options = options(|_, ctx| {
         let view = ctx.append_buffer_view(&[0xfe, 0xff])?;
-        ctx.attach(Target::Document, json!({"bufferView": view}))?;
+        ctx.attach(Target::Document, &json!({"bufferView": view}).to_string())?;
         let targets: Vec<_> = ctx.metadata_targets().collect();
         assert_eq!(targets.len(), 10);
         for (target, metadata) in targets {
@@ -650,8 +660,8 @@ fn consumes_extension_metadata_on_all_emitted_host_types() {
             };
             let payload = json!({"owner": owner});
             match target {
-                Target::Mesh(_) | Target::Camera(_) => ctx.attach(target, payload)?,
-                _ => ctx.attach_from_metadata(target, VENDOR, payload)?,
+                Target::Mesh(_) | Target::Camera(_) => ctx.attach(target, &payload.to_string())?,
+                _ => ctx.attach_from_metadata(target, VENDOR, &payload.to_string())?,
             }
         }
         assert!(
@@ -660,7 +670,7 @@ fn consumes_extension_metadata_on_all_emitted_host_types() {
                     material: 0,
                     role: TextureRole::Height
                 },
-                json!({})
+                "{}"
             )
             .is_err()
         );
@@ -670,7 +680,7 @@ fn consumes_extension_metadata_on_all_emitted_host_types() {
                     material: 0,
                     role: TextureRole::Normal
                 },
-                json!({})
+                "{}"
             )
             .is_err()
         );
@@ -750,7 +760,7 @@ fn omitted_primitives_cannot_claim_another_objects_slot() {
             primitive: 0,
         };
         assert_eq!(pending, [(target, &MetadataValue::Bool(true))]);
-        ctx.attach(target, json!({"present": true}))
+        ctx.attach(target, &json!({"present": true}).to_string())
     })
     .with_mode(ExportMode::Lenient);
     let (bytes, report) = Exporter::default()
@@ -798,10 +808,13 @@ fn mesh_indices_follow_rigid_and_skinned_output_variants() {
             ctx.mesh_index(MeshId(2), false).unwrap_err().kind(),
             ExportErrorKind::InvalidData(_)
         ));
-        ctx.attach(Target::Mesh(unplaced), json!({"unplaced": true}))?;
+        ctx.attach(
+            Target::Mesh(unplaced),
+            &json!({"unplaced": true}).to_string(),
+        )?;
         ctx.attach(
             Target::Document,
-            json!({"rigid": rigid, "skinned": skinned, "unplaced": unplaced}),
+            &json!({"rigid": rigid, "skinned": skinned, "unplaced": unplaced}).to_string(),
         )
     });
     let (bytes, report) = Exporter::default()
@@ -911,8 +924,10 @@ fn material_copies_get_their_own_metadata_targets_for_retained_slots() {
         assert_eq!(targets.len(), 5);
         for (target, value) in targets {
             match value {
-                MetadataValue::Bool(true) => ctx.attach(target, json!({"material": true}))?,
-                MetadataValue::Uint(uv) => ctx.attach(target, json!({"uv": uv}))?,
+                MetadataValue::Bool(true) => {
+                    ctx.attach(target, &json!({"material": true}).to_string())?
+                }
+                MetadataValue::Uint(uv) => ctx.attach(target, &json!({"uv": uv}).to_string())?,
                 _ => unreachable!(),
             }
         }
@@ -989,7 +1004,7 @@ fn uses_the_converted_scene_and_normal_strict_loss_policy() {
 fn cancellation_in_a_handler_prevents_primary_and_sidecar_publication() {
     let options = options(|_, ctx| {
         let view = ctx.append_buffer_view(&[1])?;
-        ctx.attach(Target::Document, json!({"bufferView": view}))?;
+        ctx.attach(Target::Document, &json!({"bufferView": view}).to_string())?;
         ctx.cancellation().cancel();
         let error = ctx.append_buffer_view(&[2]).unwrap_err();
         assert!(matches!(error.kind(), ExportErrorKind::Cancelled));

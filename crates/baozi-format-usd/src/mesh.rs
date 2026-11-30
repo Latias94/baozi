@@ -3,7 +3,8 @@ use std::hash::Hash;
 use std::mem::size_of;
 
 use baozi_core::LogicalMesh;
-use baozi_import::{DecodeBudget, ImportContext, ImportError, SourceLocation, try_reserve_map};
+use baozi_import::util::alloc::try_reserve_map;
+use baozi_import::{DecodeBudget, ImportContext, ImportError, SourceLocation};
 
 use crate::layer::{ListOp, Prim, Property, Value};
 

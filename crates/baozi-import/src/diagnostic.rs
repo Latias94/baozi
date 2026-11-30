@@ -15,6 +15,7 @@ pub enum Severity {
 
 /// A source path with optional text coordinates and a byte range.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SourceLocation {
     /// Asset containing the data, when known.
     pub path: Option<AssetPath>,
@@ -35,21 +36,27 @@ impl SourceLocation {
         }
     }
 
-    /// Adds a one-based line number.
-    pub fn with_line(mut self, line: usize) -> Self {
-        self.line = Some(line);
+    /// Sets the path of the asset containing the location.
+    pub fn with_path(mut self, path: impl Into<Option<AssetPath>>) -> Self {
+        self.path = path.into();
         self
     }
 
-    /// Adds a one-based column number.
-    pub fn with_column(mut self, column: usize) -> Self {
-        self.column = Some(column);
+    /// Sets the one-based line number, when known.
+    pub fn with_line(mut self, line: impl Into<Option<usize>>) -> Self {
+        self.line = line.into();
         self
     }
 
-    /// Adds a half-open byte range in the asset.
-    pub fn with_byte_span(mut self, span: Range<usize>) -> Self {
-        self.byte_span = Some(span);
+    /// Sets the one-based column number, when known.
+    pub fn with_column(mut self, column: impl Into<Option<usize>>) -> Self {
+        self.column = column.into();
+        self
+    }
+
+    /// Sets a half-open byte range in the asset, when known.
+    pub fn with_byte_span(mut self, span: impl Into<Option<Range<usize>>>) -> Self {
+        self.byte_span = span.into();
         self
     }
 }
@@ -158,10 +165,7 @@ mod tests {
 
     #[test]
     fn source_location_displays_byte_spans_with_or_without_a_path() {
-        let mut location = SourceLocation {
-            byte_span: Some(8..16),
-            ..SourceLocation::default()
-        };
+        let mut location = SourceLocation::default().with_byte_span(Some(8..16));
         assert_eq!(location.to_string(), "bytes 8..16");
 
         location.path = Some(AssetPath::new("model.glb").unwrap());
@@ -170,11 +174,9 @@ mod tests {
 
     #[test]
     fn source_location_displays_coordinates_without_a_path() {
-        let location = SourceLocation {
-            line: Some(9),
-            column: Some(2),
-            ..SourceLocation::default()
-        };
+        let location = SourceLocation::default()
+            .with_line(Some(9))
+            .with_column(Some(2));
         assert_eq!(location.to_string(), "line 9, column 2");
         assert_eq!(SourceLocation::default().to_string(), "unknown location");
     }
@@ -206,11 +208,9 @@ mod tests {
 
     #[test]
     fn diagnostic_display_includes_an_attached_location() {
-        let location = SourceLocation {
-            path: Some(AssetPath::new("mesh.obj").unwrap()),
-            line: Some(5),
-            ..SourceLocation::default()
-        };
+        let location = SourceLocation::default()
+            .with_path(Some(AssetPath::new("mesh.obj").unwrap()))
+            .with_line(Some(5));
         let diagnostic = Diagnostic::warning("mesh.skipped", "mesh skipped").at(location);
         assert_eq!(
             diagnostic.to_string(),

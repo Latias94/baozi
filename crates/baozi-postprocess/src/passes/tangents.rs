@@ -1,6 +1,6 @@
 use baozi_core::{
-    AttributeDomain, Material, Primitive, Scene, TangentAttribute, TangentBasis, TexcoordValues,
-    TextureRole, TopologyKind,
+    AttributeDomain, Material, Primitive, Scene, SceneSpace, TangentAttribute, TangentBasis,
+    TexcoordValues, TextureRole, TopologyKind, UvOrigin,
 };
 use mikktspace::{Geometry, TangentSpace};
 
@@ -19,7 +19,8 @@ pub(super) const TANGENT_SPACE_TEXTURE_ROLES: [TextureRole; 3] = [
 ];
 
 /// Generates corner tangents from the selected texture coordinates and existing normals.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GenerateTangents {
     /// Zero-based UV set used to derive tangents.
     pub uv_set: usize,
@@ -55,6 +56,20 @@ impl PostProcessPass for GenerateBakedTextureTangents {
 }
 
 impl GenerateTangents {
+    /// Sets the `uv_set` setting.
+    #[must_use]
+    pub const fn with_uv_set(mut self, value: usize) -> Self {
+        self.uv_set = value;
+        self
+    }
+
+    /// Sets `overwrite`.
+    #[must_use]
+    pub const fn with_overwrite(mut self, value: bool) -> Self {
+        self.overwrite = value;
+        self
+    }
+
     fn generate(
         &self,
         scene: &mut Scene,
@@ -62,7 +77,7 @@ impl GenerateTangents {
         use_bound_uvs: bool,
     ) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        let invert_cross = invert_cross_sign(scene.space);
+        let space = scene.space;
         let materials = use_bound_uvs.then_some(scene.materials.as_slice());
         let workers = ordered::primitive_workers(ctx, &scene.meshes, |primitive| {
             if self.needs_tangents(primitive)
@@ -79,7 +94,7 @@ impl GenerateTangents {
             ctx,
             workers,
             |_, primitive, ctx, edit| {
-                self.generate_primitive(primitive, materials, invert_cross, ctx, edit)
+                self.generate_primitive(primitive, materials, space, ctx, edit)
             },
             |primitive, edit| {
                 if let Some(tangents) = edit {
@@ -100,7 +115,7 @@ impl GenerateTangents {
         &self,
         primitive: &Primitive,
         materials: Option<&[Material]>,
-        invert_cross: bool,
+        space: SceneSpace,
         ctx: &mut PassContext<'_>,
         edit: &mut Option<TangentAttribute>,
     ) -> Result<(), PostProcessError> {
@@ -122,8 +137,7 @@ impl GenerateTangents {
         let uv_set = materials
             .and_then(|materials| tangent_uv_set(primitive, materials))
             .unwrap_or(self.uv_set);
-        let Some((mut geometry, zero_normals)) =
-            MikkGeometry::new(primitive, uv_set, invert_cross, ctx)?
+        let Some((mut geometry, zero_normals)) = MikkGeometry::new(primitive, uv_set, space, ctx)?
         else {
             return Ok(());
         };
@@ -166,7 +180,7 @@ impl GenerateTangents {
         *edit = Some(TangentAttribute {
             domain: AttributeDomain::Corner,
             values: geometry.tangents,
-            basis: TangentBasis::MikkTSpaceUv(uv_set),
+            basis: TangentBasis::MikkTSpace(uv_set),
         });
         if fallbacks > 0 || zero_normals > 0 {
             ctx.warn(self.name(), format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
@@ -232,7 +246,7 @@ impl MikkGeometry {
     fn new(
         primitive: &Primitive,
         uv_set: usize,
-        invert_cross: bool,
+        space: SceneSpace,
         ctx: &PassContext<'_>,
     ) -> Result<Option<(Self, usize)>, PostProcessError> {
         let (Some(normals), Some(uvs)) = (&primitive.normals, primitive.texcoords.get(uv_set))
@@ -246,6 +260,8 @@ impl MikkGeometry {
                 "invalid normal or texture coordinate count",
             ));
         }
+        let invert_cross = invert_cross_sign(space);
+        let top_left = space.uv_origin == Some(UvOrigin::TopLeft);
         let frame = PositionFrame::from_triangles(primitive, ctx)?;
         // Keep ordinary F32 inputs as authored. Center and scale F64 before narrowing
         // to retain local detail, and condition extreme F32 inputs for Mikk's products.
@@ -277,6 +293,9 @@ impl MikkGeometry {
                     }
                     _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
                 };
+                if top_left {
+                    corner.uv[1] = -corner.uv[1];
+                }
                 let normal = normals.values[attribute_row(normals.domain, index, vertex)?];
                 if !normal.into_iter().chain(corner.uv).all(f32::is_finite) {
                     return Err(PostProcessError::invalid(

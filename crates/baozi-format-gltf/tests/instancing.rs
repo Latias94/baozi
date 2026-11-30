@@ -13,7 +13,7 @@ const EXTENSION: &str = "EXT_mesh_gpu_instancing";
 
 fn importer() -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats).with_mode(ImportMode::Strict)
 }
 
@@ -378,17 +378,11 @@ fn rejects_instance_count_and_byte_limits_before_external_io() {
 
     for (limits, expected) in [
         (
-            ImportLimits {
-                max_vertices: 3,
-                ..Default::default()
-            },
+            ImportLimits::default().with_max_vertices(3),
             "glTF instances",
         ),
         (
-            ImportLimits {
-                max_total_bytes: 1024,
-                ..Default::default()
-            },
+            ImportLimits::default().with_max_total_bytes(1024),
             "glTF decoded bytes",
         ),
     ] {
@@ -411,10 +405,7 @@ fn charges_all_placements_even_when_nodes_share_a_mesh() {
         json!({"count": count, "type": "VEC3", "componentType": 5126}),
     );
     let limit = (count * size_of::<AuthoredTransform>() * 3 / 2) as u64;
-    let limited = importer().with_limits(ImportLimits {
-        max_total_bytes: limit,
-        ..Default::default()
-    });
+    let limited = importer().with_limits(ImportLimits::default().with_max_total_bytes(limit));
     assert!(read(&limited, &doc).is_ok());
 
     let second = doc["nodes"][0].clone();

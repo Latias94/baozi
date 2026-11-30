@@ -1,8 +1,8 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{
-    Material, MaterialId, MetadataValue, Primitive, Scene, TangentBasis, TexcoordChannel,
-    TexcoordValues, TextureBinding, TextureRole, TextureTransform, TopologyKind,
+    Material, MaterialId, MetadataValue, Primitive, Scene, TexcoordChannel, TexcoordValues,
+    TextureBinding, TextureRole, TextureTransform, TopologyKind,
 };
 
 use super::{
@@ -215,11 +215,7 @@ impl TangentUvRequirements {
         let authored_uv = primitive
             .tangents
             .as_ref()
-            .and_then(|tangents| match tangents.basis {
-                TangentBasis::MikkTSpace => Some(0),
-                TangentBasis::MikkTSpaceUv(set) => Some(set),
-                _ => None,
-            });
+            .and_then(|tangents| tangents.uv_set());
         let shared_authored_uv = authored_uv.filter(|&uv_set| {
             let mut first = None;
             bindings.clone().any(|(binding, animated)| {
@@ -561,9 +557,11 @@ impl MaterialEdits {
         context: &PassContext<'_>,
     ) -> Result<Vec<MaterialId>, PostProcessError> {
         let mut ids = reserved(self.versions.len())?;
+        let mut split = filled(materials.len(), false)?;
         let mut next = materials.len();
         for &(source, _) in &self.versions {
             let append = std::mem::replace(&mut self.original_needed[source.index()], true);
+            split[source.index()] |= append;
             let destination = if append { next } else { source.index() };
             let id = u32::try_from(destination)
                 .map_err(|_| PostProcessError::invalid("material arena exceeds u32 IDs"))?;
@@ -572,7 +570,11 @@ impl MaterialEdits {
         }
         materials.try_reserve(next - materials.len())?;
         context.check_cancelled()?;
-        for ((_, material), &id) in self.versions.into_iter().zip(&ids) {
+        for ((source, mut material), &id) in self.versions.into_iter().zip(&ids) {
+            if split[source.index()] {
+                materials[source.index()].source_index = None;
+                material.source_index = None;
+            }
             if id.index() == materials.len() {
                 materials.push(material);
             } else {
@@ -591,8 +593,8 @@ fn invalid_material() -> PostProcessError {
 mod tests {
     use baozi_core::{
         AnisotropyFactors, AttributeDomain, ColorInterpretation, Image, ImageData, ImageId,
-        LogicalMesh, MaterialVariant, MaterialVariantId, TangentAttribute, Texture, TextureBlendOp,
-        TextureChannelSwizzle, TextureId, TopologyKind, Vec2,
+        LogicalMesh, MaterialVariant, MaterialVariantId, TangentAttribute, TangentBasis, Texture,
+        TextureBlendOp, TextureChannelSwizzle, TextureId, TopologyKind, Vec2,
     };
 
     use super::*;
@@ -612,9 +614,9 @@ mod tests {
             ..Default::default()
         };
         for (basis, uv_set, strength, transform, expected_u, expected_v) in [
-            (Some(TangentBasis::MikkTSpace), 0, 0.0, rotated, 0.0, 1.0),
+            (Some(TangentBasis::MikkTSpace(0)), 0, 0.0, rotated, 0.0, 1.0),
             (
-                Some(TangentBasis::MikkTSpaceUv(1)),
+                Some(TangentBasis::MikkTSpace(1)),
                 1,
                 0.0,
                 collapsed,

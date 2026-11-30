@@ -21,16 +21,15 @@ use bevy::{
 use crate::{BaoziLoadError, animation, labeled, material, mesh};
 
 pub(crate) fn scene(
-    source: BaoziScene,
+    mut source: BaoziScene,
     context: &mut LoadContext<'_>,
     limits: &ImportLimits,
-    restore_authored_uv_signs: bool,
-) -> Result<Scene, BaoziLoadError> {
+) -> Result<WorldAsset, BaoziLoadError> {
     let mut world = World::new();
-    let graph = Graph::spawn(&source, &mut world)?;
+    let graph = Graph::spawn(&mut source, &mut world)?;
     let materials = material::project(&source, context, limits)?;
-    let meshes = mesh::MeshAssets::new(limits, restore_authored_uv_signs);
-    add_instances(&source, &graph, &materials, &mut world, context, meshes)?;
+    let meshes = mesh::MeshAssets::new(limits);
+    add_instances(&mut source, &graph, &materials, &mut world, context, meshes)?;
     if let Some(handle) =
         animation::project(&source, &graph.targets, &graph.morph_targets, context)?
     {
@@ -38,7 +37,7 @@ pub(crate) fn scene(
             .entity_mut(graph.root)
             .insert((AnimationPlayer::default(), AnimationGraphHandle(handle)));
     }
-    Ok(Scene::new(world))
+    Ok(WorldAsset::new(world))
 }
 
 struct Graph {
@@ -49,7 +48,7 @@ struct Graph {
 }
 
 impl Graph {
-    fn spawn(source: &BaoziScene, world: &mut World) -> Result<Self, BaoziLoadError> {
+    fn spawn(source: &mut BaoziScene, world: &mut World) -> Result<Self, BaoziLoadError> {
         let paths = source.canonical_node_paths();
         let targets: Vec<_> = paths.iter().map(|path| target_id(path)).collect();
         let mut morph_targets = vec![target_id(""); source.mesh_instances.len()];
@@ -62,11 +61,11 @@ impl Graph {
             ))
             .id();
         let mut entities = Vec::with_capacity(paths.len());
-        for (index, node) in source.nodes.iter().enumerate() {
+        for (index, node) in source.nodes.iter_mut().enumerate() {
             let transform = transform(node.transform).map_err(|reason| {
                 BaoziLoadError::Projection(format!("node {}: {reason}", paths[index]))
             })?;
-            let name = node.name.clone().unwrap_or_else(|| paths[index].clone());
+            let name = node.name.take().unwrap_or_else(|| paths[index].clone());
             let mut entity = world.spawn((Name::new(name), transform, Visibility::Inherited));
             if animated {
                 entity.insert((targets[index], AnimatedBy(root)));
@@ -101,7 +100,7 @@ fn target_id(key: &str) -> AnimationTargetId {
 }
 
 fn add_instances(
-    source: &BaoziScene,
+    source: &mut BaoziScene,
     graph: &Graph,
     materials: &material::MaterialAssets,
     world: &mut World,
@@ -109,8 +108,10 @@ fn add_instances(
     mut meshes: mesh::MeshAssets,
 ) -> Result<(), BaoziLoadError> {
     let mut skins = SkinAssets::default();
+    let mut bindings = Vec::with_capacity(source.mesh_instances.len());
+    let mut usage: Vec<_> = source.meshes.iter().map(mesh::Usage::new).collect();
     for (index, instance) in source.mesh_instances.iter().enumerate() {
-        let Some(logical) = source.mesh(instance.mesh) else {
+        let Some(use_mesh) = usage.get_mut(instance.mesh.index()) else {
             return Err(BaoziLoadError::Projection(format!(
                 "missing mesh for instance {index}"
             )));
@@ -119,7 +120,7 @@ fn add_instances(
             .instance_transforms
             .as_deref()
             .unwrap_or(&[AuthoredTransform::IDENTITY]);
-        if placements.is_empty() || logical.primitives.is_empty() {
+        if placements.is_empty() || source[instance.mesh].primitives.is_empty() {
             continue;
         }
         let skin = if let Some(skin) = instance.skin {
@@ -131,11 +132,31 @@ fn add_instances(
                     "skinned instance {index} has a nonidentity batch placement"
                 )));
             }
-            Some(skins.get(source, MeshInstanceId(index as u32), skin, graph, context)?)
+            Some(
+                skins
+                    .get(source, MeshInstanceId(index as u32), skin, graph, context)?
+                    .clone(),
+            )
         } else {
             None
         };
-        let primitives = meshes.get(instance.mesh, logical, skin.is_some(), context)?;
+        use_mesh.record(skin.is_some());
+        bindings.push((index, skin));
+    }
+    for (index, skin) in bindings {
+        let instance = &source.mesh_instances[index];
+        let logical = &mut source.meshes[instance.mesh.index()];
+        let primitives = meshes.get(
+            instance.mesh,
+            logical,
+            usage[instance.mesh.index()],
+            skin.is_some(),
+            context,
+        )?;
+        let placements = instance
+            .instance_transforms
+            .as_deref()
+            .unwrap_or(&[AuthoredTransform::IDENTITY]);
         let weights = instance
             .morph_weights
             .as_deref()
@@ -159,17 +180,17 @@ fn add_instances(
                 }
             }
             let entity = entity.id();
-            for (primitive, asset) in logical.primitives.iter().zip(primitives) {
+            for asset in primitives {
                 let mut drawable = world.spawn((
                     Mesh3d(asset.mesh.clone()),
-                    MeshMaterial3d(materials.get(primitive.material).clone()),
+                    MeshMaterial3d(materials.get(asset.material).clone()),
                     ChildOf(entity),
                 ));
-                if let Some(skin) = skin.filter(|_| asset.skinned) {
+                if let Some(skin) = skin.as_ref().filter(|_| asset.skinned) {
                     drawable.insert((skin.clone(), NoFrustumCulling));
                 }
                 if asset.morphed {
-                    drawable.insert((MeshMorphWeights::new(weights.to_vec())?, NoFrustumCulling));
+                    drawable.insert((MeshMorphWeights::Reference(entity), NoFrustumCulling));
                 }
             }
         }

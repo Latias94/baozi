@@ -1,5 +1,5 @@
+use baozi_core::SharedBytes;
 use std::collections::{HashMap, hash_map::Entry};
-use std::sync::Arc;
 
 use baozi_core::{
     ColorInterpretation, Image, ImageData, ImageId, MipmapFilter, Primitive, Sampler, SamplerId,
@@ -251,7 +251,7 @@ struct Asset {
 }
 
 enum AssetImage {
-    Encoded(Arc<[u8]>),
+    Encoded(SharedBytes),
     Reference(String),
     Projected(ImageId),
 }

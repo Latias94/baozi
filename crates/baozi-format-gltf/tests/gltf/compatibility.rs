@@ -290,12 +290,12 @@ fn strict_null_check_skips_extras_and_strings_but_not_nonfinal_duplicate_fields(
 fn extension_only_sniffing_is_case_insensitive() {
     for extension in ["gLTF", "GLB"] {
         assert_eq!(
-            GltfImporter.can_read(&ProbeInput::new(b"", Some(extension), None)),
+            GltfImporter::default().can_read(&ProbeInput::new(b"", Some(extension), None)),
             MatchConfidence::ExtensionOnly
         );
     }
     assert_eq!(
-        GltfImporter.can_read(&ProbeInput::new(b"", Some("OBJ"), None)),
+        GltfImporter::default().can_read(&ProbeInput::new(b"", Some("OBJ"), None)),
         MatchConfidence::None
     );
 }
@@ -360,10 +360,7 @@ fn image_data_uri_preflights_the_encoded_payload_before_percent_decoding() {
     doc["meshes"][0]["primitives"][0]["material"] = json!(0);
     doc["materials"] = json!([{"emissiveTexture":{"index":0}}]);
     doc["textures"] = json!([{"source":0}]);
-    let limited = importer().with_limits(ImportLimits {
-        max_image_bytes: 3,
-        ..Default::default()
-    });
+    let limited = importer().with_limits(ImportLimits::default().with_max_image_bytes(3));
     for uri in [
         "data:image/png,%00%01%02",
         "data:image/png;base64,AAEC",
@@ -407,10 +404,7 @@ fn image_data_uri_preflights_the_encoded_payload_before_percent_decoding() {
     doc["images"][0]["uri"] = json!("data:image/png;base64,%51%51%3D%3D");
     assert!(
         read(
-            &importer().with_limits(ImportLimits {
-                max_image_bytes: 1,
-                ..Default::default()
-            }),
+            &importer().with_limits(ImportLimits::default().with_max_image_bytes(1)),
             &doc
         )
         .is_ok()

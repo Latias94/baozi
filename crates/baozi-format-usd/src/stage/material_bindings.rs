@@ -1,6 +1,7 @@
 use std::{collections::HashMap, mem::size_of};
 
-use baozi_import::{DecodeBudget, ImportContext, ImportError, try_reserve_map};
+use baozi_import::util::alloc::try_reserve_map;
+use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
 use crate::{layer::push, mesh};
 

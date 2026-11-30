@@ -23,7 +23,7 @@ doc = false
 [dependencies]
 baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "export", "eval", "serde", "image-codec"] }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
-ctrlc = "3.5"
+ctrlc = "3.5.3"
 serde.workspace = true
 serde_json.workspace = true
 

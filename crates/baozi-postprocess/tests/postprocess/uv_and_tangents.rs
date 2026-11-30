@@ -4,7 +4,7 @@ use baozi_core::{
     TexcoordValues, Texture, TextureBinding, TextureBlendOp, TextureChannelSwizzle, TextureId,
     TextureRole, TextureTransform, TopologyKind, TypedAttribute, UvOrigin, Vec2,
 };
-use baozi_postprocess::{FlipUVs, GenerateTangents, PassContext, PostProcessPass};
+use baozi_postprocess::{ConvertSpace, FlipUVs, GenerateTangents, PassContext, PostProcessPass};
 
 use super::scene_with;
 
@@ -39,8 +39,8 @@ fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {
 
     let tangents = scene.meshes[0].primitives[0].tangents.as_ref().unwrap();
     assert_eq!(tangents.domain, AttributeDomain::Corner);
-    assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(0));
-    assert_eq!(tangents.values[..5], [[-1.0, 0.0, 0.0, -1.0]; 5]);
+    assert_eq!(tangents.basis, TangentBasis::MikkTSpace(0));
+    assert_eq!(tangents.values[..5], [[-1.0, 0.0, 0.0, 1.0]; 5]);
     let [x, y, z, sign] = tangents.values[5];
     assert!((x * x + y * y + z * z - 1.0).abs() < 1e-5);
     assert!(z.abs() < 1e-5);
@@ -92,19 +92,17 @@ fn generating_tangents_discards_bitangents_only_when_a_new_frame_is_written() {
     assert!(result.tangents.is_some());
     assert!(result.bitangents.is_none());
 
-    GenerateTangents {
-        overwrite: true,
-        ..Default::default()
-    }
-    .run(&mut scene, &mut ctx)
-    .unwrap();
+    GenerateTangents::default()
+        .with_overwrite(true)
+        .run(&mut scene, &mut ctx)
+        .unwrap();
     let result = &scene.meshes[0].primitives[0];
     assert_eq!(
         result.tangents,
         Some(TangentAttribute {
             domain: AttributeDomain::Corner,
-            values: vec![[1.0, 0.0, 0.0, 1.0]; 3],
-            basis: TangentBasis::MikkTSpaceUv(0),
+            values: vec![[1.0, 0.0, 0.0, -1.0]; 3],
+            basis: TangentBasis::MikkTSpace(0),
         })
     );
     assert!(result.bitangents.is_none());
@@ -112,11 +110,11 @@ fn generating_tangents_discards_bitangents_only_when_a_new_frame_is_written() {
 }
 
 #[test]
-fn flip_uvs_negates_signed_tangent_w_and_preserves_unknown_w() {
-    for (basis, authored_w, reflected_w) in [
-        (TangentBasis::SignInW, [1.0, -1.0], [-1.0, 1.0]),
-        (TangentBasis::MikkTSpace, [1.0, -1.0], [-1.0, 1.0]),
-        (TangentBasis::Unknown, [0.25, -0.75], [0.25, -0.75]),
+fn flip_uvs_changes_origin_without_mirroring_the_tangent_frame() {
+    for (basis, authored_w) in [
+        (TangentBasis::SignInW, [1.0, -1.0]),
+        (TangentBasis::MikkTSpace(0), [1.0, -1.0]),
+        (TangentBasis::Unknown, [0.25, -0.75]),
     ] {
         let primitive = {
             let mut primitive = Primitive::new(
@@ -135,6 +133,7 @@ fn flip_uvs_negates_signed_tangent_w_and_preserves_unknown_w() {
             primitive
         };
         let mut scene = scene_with(primitive);
+        scene.space = SceneSpace::OPENGL;
         FlipUVs
             .run(&mut scene, &mut PassContext::default())
             .unwrap();
@@ -144,14 +143,76 @@ fn flip_uvs_negates_signed_tangent_w_and_preserves_unknown_w() {
             result.tangents,
             Some(TangentAttribute {
                 domain: AttributeDomain::Vertex,
-                values: reflected_w.map(|w| [1.0, 0.0, 0.0, w]).to_vec(),
+                values: authored_w.map(|w| [1.0, 0.0, 0.0, w]).to_vec(),
                 basis,
             }),
             "{basis:?}"
         );
         assert_eq!(
             result.bitangents.as_ref().unwrap().values,
-            [[0.0, -1.0, 0.0]; 2]
+            [[0.0, 1.0, 0.0]; 2]
+        );
+        assert_eq!(scene.space.uv_origin, Some(UvOrigin::TopLeft));
+    }
+}
+
+#[test]
+fn image_up_tangent_generation_commutes_with_basis_and_uv_origin_conversion() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 0, 2, 3]);
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; 4],
+    ));
+    primitive.texcoords.push(TexcoordChannel {
+        name: None,
+        domain: AttributeDomain::Vertex,
+        values: TexcoordValues::Vec2(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+    });
+    let mut source = scene_with(primitive);
+    source.space = SceneSpace::GLTF;
+    let generate = GenerateTangents::default();
+    let mut authored = source.clone();
+    generate
+        .run(&mut authored, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(
+        authored.meshes[0].primitives[0]
+            .tangents
+            .as_ref()
+            .unwrap()
+            .values,
+        [[1.0, 0.0, 0.0, 1.0]; 6]
+    );
+
+    for space in [
+        SceneSpace::GLTF,
+        SceneSpace::WGPU,
+        SceneSpace::OPENGL,
+        SceneSpace::BLENDER,
+        SceneSpace::DIRECTX,
+        SceneSpace::UNITY,
+        SceneSpace::UNREAL,
+    ] {
+        let conversion = ConvertSpace::new(space);
+        let mut context = PassContext::default();
+        let mut generate_first = authored.clone();
+        conversion.run(&mut generate_first, &mut context).unwrap();
+        let mut convert_first = source.clone();
+        conversion.run(&mut convert_first, &mut context).unwrap();
+        generate.run(&mut convert_first, &mut context).unwrap();
+        assert_eq!(
+            generate_first.meshes[0].primitives[0].tangents,
+            convert_first.meshes[0].primitives[0].tangents,
+            "{space:?}"
         );
     }
 }
@@ -191,7 +252,12 @@ fn flip_uvs_reflects_every_channel_and_the_full_texture_transform() {
         texture.metadata = Default::default();
         texture
     });
+    let anisotropy = baozi_core::AnisotropyFactors {
+        strength: 0.5,
+        rotation: 0.75,
+    };
     scene.materials.push(Material {
+        anisotropy: Some(anisotropy),
         bindings: vec![{
             let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
             binding.blend_op = TextureBlendOp::Multiply;
@@ -214,6 +280,7 @@ fn flip_uvs_reflects_every_channel_and_the_full_texture_transform() {
         .run(&mut scene, &mut PassContext::default())
         .unwrap();
 
+    assert_eq!(scene.materials[0].anisotropy, Some(anisotropy));
     let channels = &scene.meshes[0].primitives[0].texcoords;
     assert_eq!(
         channels[0].values,

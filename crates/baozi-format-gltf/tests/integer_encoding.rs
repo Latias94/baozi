@@ -31,7 +31,7 @@ const DOCUMENT: &str = r#"{
 
 fn importer(mode: ImportMode) -> Importer {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats).with_mode(mode)
 }
 
@@ -128,10 +128,7 @@ fn rejects_fractions_non_numbers_and_overflow_before_importing() {
 fn exact_maximum_count_still_hits_the_existing_budget() {
     let document = DOCUMENT.replace("100e-2", "184467440737095516150e-1");
     let error = importer(ImportMode::Strict)
-        .with_limits(baozi_import::ImportLimits {
-            max_vertices: 1,
-            ..Default::default()
-        })
+        .with_limits(baozi_import::ImportLimits::default().with_max_vertices(1))
         .read_bytes("integers.gltf", document.as_bytes())
         .unwrap_err();
     assert!(matches!(

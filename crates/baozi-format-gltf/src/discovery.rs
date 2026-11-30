@@ -1,6 +1,5 @@
-use baozi_import::{
-    AssetDependency, DependencyKind, ImportContext, ImportError, SceneSummary, try_reserve,
-};
+use baozi_import::util::alloc::try_reserve;
+use baozi_import::{AssetDependency, DependencyKind, ImportContext, ImportError, SceneSummary};
 use serde::Deserialize;
 
 use crate::{check_version, glb, integer, json_error, json_payload, schema};

@@ -21,3 +21,5 @@ pub use context::{
 pub use error::{PostProcessError, PostProcessErrorKind};
 pub use passes::*;
 pub use pipeline::{PassStage, Pipeline, PostProcessFlags, PostProcessPass};
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+pub use rayon::ThreadPool;

@@ -593,11 +593,9 @@ fn geometry_limits_charge_authored_and_duplicated_vertices_and_cancel_during_sub
     let authored_mesh = mesh();
     for (vertices, indices, resource) in [(4, 7, "vertices"), (6, 7, "vertices"), (7, 6, "indices")]
     {
-        let limits = ImportLimits {
-            max_vertices: vertices,
-            max_indices: indices,
-            ..ImportLimits::default()
-        };
+        let limits = ImportLimits::default()
+            .with_max_vertices(vertices)
+            .with_max_indices(indices);
         let case = Importer::default()
             .with_limits(limits)
             .with_format(MeshCase(|context: &mut ImportContext<'_>| {

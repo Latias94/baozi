@@ -23,11 +23,21 @@ const SORT_KEY_RADIUS: usize = 1023;
 ///
 /// Run this after vertex cache optimization. Blended and transmissive materials retain their
 /// original draw order, including variant assignments and materials with animated transmission.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct OptimizeOverdraw {
     /// Maximum permitted ACMR as a multiple of the original draw's 16-entry LRU ACMR.
     /// Must be finite and at least `1.0`. Defaults to `1.05`.
     pub threshold: f32,
+}
+
+impl OptimizeOverdraw {
+    /// Sets the `threshold` setting.
+    #[must_use]
+    pub const fn with_threshold(mut self, value: f32) -> Self {
+        self.threshold = value;
+        self
+    }
 }
 
 impl Default for OptimizeOverdraw {

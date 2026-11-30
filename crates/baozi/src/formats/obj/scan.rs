@@ -98,12 +98,10 @@ impl<'a> Location<'a> {
     }
 
     pub(super) fn source(self) -> SourceLocation {
-        SourceLocation {
-            path: Some(self.origin.clone()),
-            line: Some(self.line),
-            column: Some(self.column),
-            byte_span: self.byte_span.map(|[start, end]| start..end),
-        }
+        SourceLocation::new(self.origin.clone())
+            .with_line(Some(self.line))
+            .with_column(Some(self.column))
+            .with_byte_span(self.byte_span.map(|[start, end]| start..end))
     }
 
     pub(super) fn error(self, message: impl Into<String>) -> ImportError {

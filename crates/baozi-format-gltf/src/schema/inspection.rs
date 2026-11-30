@@ -4,10 +4,8 @@ use std::{
     fmt,
 };
 
-use baozi_import::{
-    CancellationToken, ImportError, ImportErrorKind, ImportMode, SharedByteBudget, try_reserve,
-    try_reserve_set,
-};
+use baozi_import::util::alloc::{try_reserve, try_reserve_set};
+use baozi_import::{CancellationToken, ImportError, ImportErrorKind, ImportMode, SharedByteBudget};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed},
@@ -651,7 +649,6 @@ mod tests {
     use super::*;
     use crate::{GltfImportExtension, GltfOptions, extensions::GltfExtensionContext};
     use baozi_core::MetadataValue;
-    use std::sync::Arc;
 
     #[test]
     fn strict_custom_payload_inspection_observes_a_cancellation_checkpoint() {
@@ -668,7 +665,7 @@ mod tests {
             fn read(
                 &self,
                 _: GltfExtensionSite,
-                _: &RawValue,
+                _: &str,
                 _: &mut GltfExtensionContext<'_, '_>,
             ) -> Result<Option<MetadataValue>, ImportError> {
                 unreachable!("only inspecting the JSON")
@@ -676,10 +673,9 @@ mod tests {
         }
 
         let budget = SharedByteBudget::new(u64::MAX);
-        let registry = ImportExtensions::new(Some(
-            &GltfOptions::default().with_extension(Arc::new(Registered)),
-        ))
-        .unwrap();
+        let registry =
+            ImportExtensions::new(Some(&GltfOptions::default().with_extension(Registered)))
+                .unwrap();
         let cancellation = CancellationToken::new();
         cancellation.cancel();
         // Arrange for the next poll to fall inside the nested payload.

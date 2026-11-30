@@ -1,9 +1,8 @@
 use std::{collections::HashSet, mem::discriminant, ops::Range};
 
 use baozi_core::{
-    AnimationTarget, CustomAttributeData, GLTF_SOURCE_INDEX_KEY, LogicalMesh, MeshId,
-    MeshInstanceId, MetadataMap, MetadataValue, MorphDelta, Positions, Primitive, Scene,
-    TexcoordValues, TopologyKind, authored_metadata,
+    AnimationTarget, CustomAttributeData, LogicalMesh, MeshId, MeshInstanceId, MetadataMap,
+    MetadataValue, MorphDelta, Positions, Primitive, Scene, TexcoordValues, TopologyKind,
 };
 
 use super::{
@@ -20,11 +19,21 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// Opaque animation pointers prevent rewriting mesh and primitive indices.
 /// A direct glTF source index survives only when all merged meshes carry the same one.
 /// Arena remapping points each absorbed mesh ID to the resulting merged mesh.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OptimizeMeshes {
     /// Positive maximum vertex count for a merged primitive. `None` imposes no configured cap.
     /// Primitives that already exceed the cap are retained.
     pub max_vertices: Option<usize>,
+}
+
+impl OptimizeMeshes {
+    /// Sets the `max_vertices` setting.
+    #[must_use]
+    pub const fn with_max_vertices(mut self, value: Option<usize>) -> Self {
+        self.max_vertices = value;
+        self
+    }
 }
 
 impl PostProcessPass for OptimizeMeshes {
@@ -151,15 +160,6 @@ fn same_metadata(a: &MetadataMap, b: &MetadataMap) -> bool {
             .all(|((ak, av), (bk, bv))| ak == bk && same_metadata_value(av, bv))
 }
 
-fn same_authored_metadata(a: &MetadataMap, b: &MetadataMap) -> bool {
-    let mut other = authored_metadata(b);
-    authored_metadata(a).all(|(key, value)| {
-        other.next().is_some_and(|(other_key, other_value)| {
-            key == other_key && same_metadata_value(value, other_value)
-        })
-    }) && other.next().is_none()
-}
-
 fn same_metadata_value(a: &MetadataValue, b: &MetadataValue) -> bool {
     use MetadataValue::{Array, Float, Map, Mat4, Vec2, Vec3, Vec4};
     match (a, b) {
@@ -167,7 +167,9 @@ fn same_metadata_value(a: &MetadataValue, b: &MetadataValue) -> bool {
         (Vec2(a), Vec2(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
         (Vec3(a), Vec3(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
         (Vec4(a), Vec4(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
-        (Mat4(a), Mat4(b)) => same_items(a, b, |a, b| a.map(f32::to_bits) == b.map(f32::to_bits)),
+        (Mat4(a), Mat4(b)) => same_items(a.as_slice(), b.as_slice(), |a, b| {
+            a.map(f32::to_bits) == b.map(f32::to_bits)
+        }),
         (Array(a), Array(b)) => same_items(a, b, same_metadata_value),
         (Map(a), Map(b)) => same_metadata(a, b),
         _ => a == b,
@@ -450,7 +452,7 @@ fn merge_placements(
                 let left = active.as_ref().map_or(last, |merge| &merge.draw);
                 if keep.instance_transforms != next.instance_transforms
                     || mesh.name != other.name
-                    || !same_authored_metadata(&mesh.metadata, &other.metadata)
+                    || !same_metadata(&mesh.metadata, &other.metadata)
                     || !same_metadata(&keep.metadata, &next.metadata)
                     || !rules.can_join(left, &other.primitives[0])
                 {
@@ -516,13 +518,12 @@ fn merge_placements(
         output,
     } in &mut merges
     {
-        let source_index = scene[*keep].metadata.get(GLTF_SOURCE_INDEX_KEY);
-        if matches!(source_index, Some(MetadataValue::Uint(index)) if u32::try_from(*index).is_ok())
-            && absorbed
-                .iter()
-                .any(|&id| scene[id].metadata.get(GLTF_SOURCE_INDEX_KEY) != source_index)
+        let source_index = scene[*keep].source_index;
+        if absorbed
+            .iter()
+            .any(|&id| scene[id].source_index != source_index)
         {
-            scene[*keep].metadata.remove(GLTF_SOURCE_INDEX_KEY);
+            scene[*keep].source_index = None;
         }
         let mut retain = apply_draw_merges(std::mem::take(draws));
         for id in std::iter::once(*keep).chain(absorbed.iter().copied()) {

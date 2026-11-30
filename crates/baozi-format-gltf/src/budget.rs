@@ -1,5 +1,6 @@
 pub(crate) use baozi_import::DecodeBudget;
-use baozi_import::{ImportError, try_reserve_exact};
+use baozi_import::ImportError;
+use baozi_import::util::alloc::try_reserve_exact;
 
 pub(crate) const DECODED_BYTES: &str = "glTF decoded bytes";
 

@@ -526,12 +526,10 @@ mod tests {
 
     #[test]
     fn invalid_data_display_includes_the_source_location() {
-        let location = SourceLocation {
-            path: Some(AssetPath::new("models/mesh.obj").unwrap()),
-            line: Some(7),
-            column: Some(4),
-            byte_span: Some(26..33),
-        };
+        let location = SourceLocation::new(AssetPath::new("models/mesh.obj").unwrap())
+            .with_line(Some(7))
+            .with_column(Some(4))
+            .with_byte_span(Some(26..33));
         let error = ImportError::invalid_at("invalid vertex", location.clone())
             .with_location(SourceLocation::default());
         assert_eq!(error.location(), Some(&location));

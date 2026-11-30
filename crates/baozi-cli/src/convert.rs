@@ -105,16 +105,16 @@ struct Limits {
 impl From<Limits> for ImportLimits {
     fn from(overrides: Limits) -> Self {
         let defaults = Self::default();
-        Self {
-            max_file_bytes: overrides.max_file_bytes.unwrap_or(defaults.max_file_bytes),
-            max_total_bytes: overrides
-                .max_total_bytes
-                .unwrap_or(defaults.max_total_bytes),
-            max_vertices: overrides.max_vertices.unwrap_or(defaults.max_vertices),
-            max_indices: overrides.max_indices.unwrap_or(defaults.max_indices),
-            max_meshes: overrides.max_meshes.unwrap_or(defaults.max_meshes),
-            ..defaults
-        }
+        defaults
+            .with_max_file_bytes(overrides.max_file_bytes.unwrap_or(defaults.max_file_bytes))
+            .with_max_total_bytes(
+                overrides
+                    .max_total_bytes
+                    .unwrap_or(defaults.max_total_bytes),
+            )
+            .with_max_vertices(overrides.max_vertices.unwrap_or(defaults.max_vertices))
+            .with_max_indices(overrides.max_indices.unwrap_or(defaults.max_indices))
+            .with_max_meshes(overrides.max_meshes.unwrap_or(defaults.max_meshes))
     }
 }
 
@@ -351,10 +351,7 @@ impl Convert {
         .with_flags(flags);
         if let Some(ratio) = self.simplify {
             pipeline = if ratio == 0.0 {
-                pipeline.with_simplify(SimplifyMesh {
-                    target_triangles: Some(0),
-                    ..SimplifyMesh::default()
-                })
+                pipeline.with_simplify(SimplifyMesh::default().with_target_triangles(Some(0)))
             } else {
                 pipeline.with_simplify_ratio(ratio)
             };
@@ -378,10 +375,9 @@ impl Convert {
         let limits = self.limits.into();
         let mut importer = importer(self.strict, cancellation).with_limits(limits);
         if let Some(index) = self.scene {
-            importer = importer.with_option(GltfOptions {
-                scene_selection: GltfSceneSelection::Index(index),
-                ..GltfOptions::default()
-            });
+            importer = importer.with_option(
+                GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(index)),
+            );
         }
         if self.progress {
             importer =

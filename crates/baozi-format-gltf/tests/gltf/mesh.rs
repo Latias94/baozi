@@ -55,13 +55,11 @@ fn index_limit_counts_only_explicit_indices() {
     doc["scene"] = json!(0);
     doc["accessors"][0]["count"] = json!(3);
     doc["meshes"][0]["primitives"][0]["mode"] = json!(4);
-    let limited = importer()
-        .with_mode(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_vertices: 100,
-            max_indices: 0,
-            ..Default::default()
-        });
+    let limited = importer().with_mode(ImportMode::Strict).with_limits(
+        ImportLimits::default()
+            .with_max_vertices(100)
+            .with_max_indices(0),
+    );
     let report = read(&limited, &doc).unwrap();
     assert!(report.scene.meshes[0].primitives[0].indices.is_none());
 
@@ -126,10 +124,9 @@ fn strict_import_can_discard_tangents_and_tangent_morphs_without_normals() {
         "{error}"
     );
 
-    let compatible = strict.with_option(GltfOptions {
-        tangents_without_normals: GltfTangentsWithoutNormals::Ignore,
-        ..Default::default()
-    });
+    let compatible = strict.with_option(
+        GltfOptions::default().with_tangents_without_normals(GltfTangentsWithoutNormals::Ignore),
+    );
     let report = mesh.read(&compatible).unwrap();
     assert!(report.diagnostics.is_empty());
     let primitive = &report.scene.meshes[0].primitives[0];
@@ -443,10 +440,7 @@ fn missing_texcoord_slots_are_charged_to_the_decode_budget() {
         .as_array_mut()
         .unwrap()
         .push(json!({"type":"VEC2","componentType":5126,"count":1}));
-    let limited = importer().with_limits(ImportLimits {
-        max_total_bytes: 4096,
-        ..Default::default()
-    });
+    let limited = importer().with_limits(ImportLimits::default().with_max_total_bytes(4096));
     let error = read(&limited, &doc).unwrap_err();
     assert!(
         matches!(

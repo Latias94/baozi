@@ -1,5 +1,4 @@
-use std::sync::Arc;
-
+use crate::SharedBytes;
 use crate::{ImageId, MetadataMap, SamplerId, TextureId, Vec2};
 
 /// An image resource shared by one or more textures.
@@ -13,6 +12,8 @@ pub struct Image {
     pub data: ImageData,
     /// Application or source metadata attached to the image.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
 }
 
 impl Image {
@@ -22,7 +23,13 @@ impl Image {
             name: None,
             data,
             metadata: MetadataMap::new(),
+            source_index: None,
         }
+    }
+
+    /// Moves out the encoded or pixel bytes, or returns `None` for a URI-only image.
+    pub fn into_bytes(self) -> Option<SharedBytes> {
+        self.data.into_bytes()
     }
 
     /// Checks payload presence and the exact byte length of tightly packed pixels.
@@ -59,7 +66,7 @@ pub enum ImageData {
     /// Complete encoded image payload, such as a PNG or JPEG file.
     Encoded {
         /// Shared, nonempty encoded bytes.
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
         /// MIME media type when supplied by the source.
         media_type: Option<String>,
         /// The original URI, when available.
@@ -75,7 +82,7 @@ pub enum ImageData {
         format: PixelFormat,
         /// Contiguous rows of interleaved components. Multi-byte components are little-endian.
         /// The byte count must equal `width * height * format.bytes_per_pixel()`.
-        bytes: Arc<[u8]>,
+        bytes: SharedBytes,
     },
     /// Image stored as a URI reference to an external resource.
     External {
@@ -88,7 +95,7 @@ pub enum ImageData {
 
 impl ImageData {
     /// Moves the shared encoded or pixel bytes without copying, or returns `None` for a URI.
-    pub fn into_bytes(self) -> Option<Arc<[u8]>> {
+    pub fn into_bytes(self) -> Option<SharedBytes> {
         match self {
             Self::Encoded { bytes, .. } | Self::Pixels { bytes, .. } => Some(bytes),
             Self::External { .. } => None,
@@ -441,7 +448,6 @@ pub enum TextureRole {
     /// Scalar control of thin-film thickness.
     IridescenceThickness,
     /// Color of the shaded band.
-    #[cfg_attr(feature = "serde", serde(alias = "ToonShade"))]
     ShadeColor,
     /// Scalar shift of the boundary between lit and shaded bands.
     ShadingShift,

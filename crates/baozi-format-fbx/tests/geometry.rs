@@ -586,11 +586,9 @@ fn split_vertices_and_indices_count_against_the_import_limits() {
         "#,
     );
     for resource in ["vertices", "indices"] {
-        let limits = ImportLimits {
-            max_vertices: if resource == "vertices" { 5 } else { 6 },
-            max_indices: if resource == "indices" { 5 } else { 6 },
-            ..ImportLimits::default()
-        };
+        let limits = ImportLimits::default()
+            .with_max_vertices(if resource == "vertices" { 5 } else { 6 })
+            .with_max_indices(if resource == "indices" { 5 } else { 6 });
         let error = importer(ImportMode::Strict)
             .with_limits(limits)
             .read_bytes("limits.fbx", input.as_bytes())

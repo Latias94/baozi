@@ -1,13 +1,15 @@
 mod maps;
 mod parse;
 
+use baozi_core::SharedBytes;
 use std::{cmp::Reverse, collections::HashMap, hash::Hash, sync::Arc};
 
 use baozi_core::{LegacyMaterial, Material, MaterialId, Scene, ShadingModel};
+use baozi_import::util::alloc::try_reserve;
 use baozi_import::util::number::parse_f32;
 use baozi_import::{
     AssetPath, Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    IoError, PathError, SourceLocation, try_reserve,
+    IoError, PathError, SourceLocation,
 };
 
 use self::{
@@ -34,7 +36,7 @@ pub(super) struct Materials<'a> {
 
 struct PendingLibrary {
     order: usize,
-    bytes: Arc<[u8]>,
+    bytes: SharedBytes,
 }
 
 impl<'a> Materials<'a> {
@@ -52,7 +54,7 @@ impl<'a> Materials<'a> {
     fn accept_library(
         &mut self,
         reference: &str,
-        acquired: Result<(AssetPath, Arc<[u8]>), ImportError>,
+        acquired: Result<(AssetPath, SharedBytes), ImportError>,
         at: Location<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
@@ -175,7 +177,7 @@ impl<'a> Materials<'a> {
     }
 }
 
-type Library = Result<(AssetPath, Arc<[u8]>), ImportError>;
+type Library = Result<(AssetPath, SharedBytes), ImportError>;
 
 pub(super) fn visit_libraries(
     args: &str,
@@ -359,11 +361,9 @@ impl Statement<'_> {
 }
 
 fn source_location(origin: &AssetPath, line: Option<usize>) -> SourceLocation {
-    SourceLocation {
-        path: Some(origin.clone()),
-        line,
-        ..SourceLocation::default()
-    }
+    SourceLocation::default()
+        .with_path(Some(origin.clone()))
+        .with_line(line)
 }
 
 fn word(text: &str) -> (&str, &str) {

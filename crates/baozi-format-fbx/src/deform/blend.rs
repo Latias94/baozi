@@ -93,10 +93,8 @@ pub(super) fn read(
         let target_index = u32::try_from(scene[mesh_id].morph_targets.len())
             .map_err(|_| invalid("morph target index exceeds u32"))?;
         project(mesh, &mut scene[mesh_id], channel.id, &offsets, context)?;
-        let target = MorphTargetInfo {
-            name: name.map(|name| copy_string(name, context)).transpose()?,
-            ..Default::default()
-        };
+        let target = MorphTargetInfo::default()
+            .with_name(name.map(|name| copy_string(name, context)).transpose()?);
         push(&mut scene[mesh_id].morph_targets, target, context)?;
         push(&mut scene[mesh_id].default_morph_weights, weight, context)?;
         push(
@@ -278,11 +276,10 @@ fn project(
                 }
             }
         }
-        let deltas = MorphTargetDeltas {
-            positions: positions.finish(),
-            normals: normals.finish(),
-            tangents: None,
-        };
+        let deltas = MorphTargetDeltas::default()
+            .with_positions(positions.finish())
+            .with_normals(normals.finish())
+            .with_tangents(None);
         push(&mut primitive.morph_deltas, deltas, context)?;
     }
     if missing_vertex_normals {

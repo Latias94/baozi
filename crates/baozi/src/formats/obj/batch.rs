@@ -5,7 +5,8 @@ use baozi_core::{
     MaterialId, MetadataValue, Positions, Primitive, TexcoordChannel, TexcoordValues, TopologyKind,
     TypedAttribute,
 };
-use baozi_import::{ImportContext, ImportError, ImportErrorKind, try_reserve};
+use baozi_import::util::alloc::try_reserve;
+use baozi_import::{ImportContext, ImportError, ImportErrorKind};
 
 use super::{GEOMETRY_CHUNK, check_table, copy_string};
 

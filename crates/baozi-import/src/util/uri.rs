@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use base64::{Engine, engine::general_purpose, read::DecoderReader};
 use memchr::memchr;
 
-use crate::limits::try_reserve_exact;
+use crate::util::alloc::try_reserve_exact;
 use crate::{ImportError, ImportLimits, ImportMode};
 
 /// Decodes `%HH` escapes once, leaving literal `+` bytes intact.

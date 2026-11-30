@@ -17,6 +17,8 @@ pub struct Camera {
     pub physical_optics: Option<PhysicalOptics>,
     /// Application or source metadata attached to the camera.
     pub metadata: MetadataMap,
+    /// Zero-based object index in the source glTF document, when retained.
+    pub source_index: Option<u32>,
 }
 
 impl Camera {

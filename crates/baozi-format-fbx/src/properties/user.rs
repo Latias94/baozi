@@ -1,9 +1,8 @@
 use std::{collections::HashMap, mem::size_of};
 
 use baozi_core::{MetadataMap, MetadataValue};
-use baozi_import::{
-    CustomPropertiesOptions, DecodeBudget, ImportContext, ImportError, try_reserve_exact,
-};
+use baozi_import::util::alloc::try_reserve_exact;
+use baozi_import::{CustomPropertiesOptions, DecodeBudget, ImportContext, ImportError};
 
 use super::{PropertySet, VALUE_70, as_integer};
 use crate::scene::reserve_map;

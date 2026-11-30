@@ -94,7 +94,7 @@ fn pool() -> Arc<ThreadPool> {
 
 fn read(bytes: &[u8], options: ImportOptions) -> Result<ImportReport, ImportError> {
     let mut formats = FormatRegistry::new();
-    formats.register(GltfImporter).unwrap();
+    formats.register(GltfImporter::default()).unwrap();
     Importer::new(formats)
         .with_options(options)
         .read_bytes("parallel.glb", bytes)
@@ -140,7 +140,7 @@ fn with_decoder(
     + Sync
     + 'static,
 ) -> ImportOptions {
-    options.with_option(GltfOptions::default().with_draco_decoder(Arc::new(Decoder(decode))))
+    options.with_option(GltfOptions::default().with_draco_decoder(Decoder(decode)))
 }
 
 fn draco_output(req: DracoDecodeRequest<'_>) -> DracoDecodedPrimitive {
@@ -151,21 +151,21 @@ fn draco_output(req: DracoDecodeRequest<'_>) -> DracoDecodedPrimitive {
     ];
     let layout = req.attributes[0].accessor;
     assert_eq!(req.max_output_bytes, size_of_val(&positions));
-    DracoDecodedPrimitive {
-        attributes: [(
+    DracoDecodedPrimitive::new(
+        [(
             "POSITION".into(),
-            DracoDecodedAccessor {
-                format: layout.format,
-                bytes: positions
+            DracoDecodedAccessor::new(
+                layout.format,
+                positions
                     .into_iter()
                     .flatten()
                     .flat_map(f32::to_le_bytes)
                     .collect(),
-            },
+            ),
         )]
         .into(),
-        indices: None,
-    }
+        None,
+    )
 }
 
 fn draco_fixture() -> Vec<u8> {
@@ -259,10 +259,7 @@ fn independent_uncompressed_primitives_keep_bits_and_the_diagnostic_prefix() {
             .push(json!({"attributes": {"POSITION": position, "TANGENT": tangent}}));
     }
     let bytes = fixture.finish(|_| {});
-    let options = ImportOptions::new().with_limits(ImportLimits {
-        max_diagnostics: 3,
-        ..Default::default()
-    });
+    let options = ImportOptions::new().with_limits(ImportLimits::default().with_max_diagnostics(3));
     let serial = read(&bytes, options.clone()).unwrap();
     let parallel = read(&bytes, options.with_thread_pool(pool())).unwrap();
     assert_eq!(serial, parallel);
@@ -342,10 +339,7 @@ fn independent_meshopt_views_keep_bits_and_charge_shared_views_once() {
     let options = |limit| {
         ImportOptions::new()
             .with_mode(ImportMode::Strict)
-            .with_limits(ImportLimits {
-                max_total_bytes: limit as u64,
-                ..Default::default()
-            })
+            .with_limits(ImportLimits::default().with_max_total_bytes(limit as u64))
     };
     let pool = pool();
     let serial = read(&bytes, options(exact_limit)).unwrap();
@@ -418,10 +412,7 @@ fn ordered_byte_limit_keeps_later_draco_out_of_the_decoder() {
     let maximum = (bytes.len() + 2 * size_of::<Primitive>() + 2 * request + 3 * payload - 1) as u64;
     let options = ImportOptions::new()
         .with_mode(ImportMode::Strict)
-        .with_limits(ImportLimits {
-            max_total_bytes: maximum,
-            ..Default::default()
-        });
+        .with_limits(ImportLimits::default().with_max_total_bytes(maximum));
     let calls = Arc::new(AtomicUsize::new(0));
     let options = with_decoder(options, {
         let calls = Arc::clone(&calls);

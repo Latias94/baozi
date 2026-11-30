@@ -144,10 +144,10 @@ fn tangent_generation_preserves_authored_morph_tangent_frames() {
         }];
         primitive
     };
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        normals: Some(MorphDelta::Dense(vec![[0.0, 1.0, -1.0]; 3])),
-        ..Default::default()
-    });
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_normals(Some(MorphDelta::Dense(vec![[0.0, 1.0, -1.0]; 3]))),
+    );
     let mut scene = scene_with(primitive);
     scene.meshes[0]
         .morph_targets
@@ -155,10 +155,7 @@ fn tangent_generation_preserves_authored_morph_tangent_frames() {
     scene.meshes[0].default_morph_weights.push(0.0);
     let original = scene.clone();
     let warnings = Pipeline::new()
-        .with(GenerateTangents {
-            overwrite: true,
-            ..Default::default()
-        })
+        .with(GenerateTangents::default().with_overwrite(true))
         .run(&mut scene)
         .unwrap();
     assert_eq!(scene, original);
@@ -275,7 +272,7 @@ fn mikk_tangents_preserve_mirrored_uvs_and_recover_degenerate_uvs() {
         .run(&mut scene)
         .unwrap();
     let tangent = scene.meshes[0].primitives[0].tangents.as_ref().unwrap();
-    assert_eq!(tangent.basis, TangentBasis::MikkTSpaceUv(0));
+    assert_eq!(tangent.basis, TangentBasis::MikkTSpace(0));
     assert_eq!(tangent.values[0][3], -tangent.values[3][3]);
     for &[x, y, z, sign] in &tangent.values {
         assert!((x * x + y * y + z * z - 1.0).abs() < 1e-5);
@@ -308,13 +305,14 @@ fn unification_preserves_vertex_deformation_across_corner_seams() {
         joints: vec![0, 1, 2],
         weights: vec![1.; 3],
     });
-    primitive.morph_deltas.push(MorphTargetDeltas {
-        positions: Some(MorphDelta::Sparse {
-            indices: vec![0],
-            values: vec![[0., 0., 2.]],
-        }),
-        ..Default::default()
-    });
+    primitive
+        .morph_deltas
+        .push(
+            MorphTargetDeltas::default().with_positions(Some(MorphDelta::Sparse {
+                indices: vec![0],
+                values: vec![[0., 0., 2.]],
+            })),
+        );
     let mut scene = scene_with(primitive);
     scene.meshes[0]
         .morph_targets
@@ -346,14 +344,15 @@ fn unification_welds_signed_zero_in_positions_and_morphs_after_conversion() {
         Positions::F64(coordinates.map(|point| point.map(f64::from)).to_vec()),
     ] {
         let mut primitive = Primitive::new(TopologyKind::Points, positions);
-        primitive.morph_deltas.push(MorphTargetDeltas {
-            positions: Some(MorphDelta::Dense(vec![
-                [0., 0., 1.],
-                [-0., 0., 1.],
-                [0., 0., 1.],
-            ])),
-            ..Default::default()
-        });
+        primitive
+            .morph_deltas
+            .push(
+                MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(vec![
+                    [0., 0., 1.],
+                    [-0., 0., 1.],
+                    [0., 0., 1.],
+                ]))),
+            );
         let mut scene = scene_with(primitive);
         scene.meshes[0]
             .morph_targets
@@ -387,12 +386,10 @@ fn sanitizing_directions_preserves_valid_rows_and_morphs() {
         primitive.tangents = Some(TangentAttribute {
             domain: AttributeDomain::Corner,
             values: vec![valid_tangent, [1., 0., 0., 0.], [f32::NAN, 0., 0., 1.]],
-            basis: TangentBasis::MikkTSpace,
+            basis: TangentBasis::MikkTSpace(0),
         });
-        primitive.morph_deltas = vec![MorphTargetDeltas {
-            normals: Some(normal_delta.clone()),
-            ..Default::default()
-        }];
+        primitive.morph_deltas =
+            vec![MorphTargetDeltas::default().with_normals(Some(normal_delta.clone()))];
         primitive
     };
     let mut scene = scene_with(primitive);
@@ -467,11 +464,7 @@ fn left_handed_targets_project_clockwise_and_keep_generated_frames_consistent() 
         values: TexcoordValues::Vec2(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
     });
     let source = scene_with(quad);
-    for (target, tangent_sign) in [
-        (SceneSpace::DIRECTX, -1.),
-        (SceneSpace::UNITY, 1.),
-        (SceneSpace::UNREAL, -1.),
-    ] {
+    for target in [SceneSpace::DIRECTX, SceneSpace::UNITY, SceneSpace::UNREAL] {
         let front = target.front_axis.unwrap().as_vec3();
         let up = target.up_axis.unwrap().as_vec3();
         let eye = front * (10. / target.unit_scale_to_meters.unwrap() as f32);
@@ -530,7 +523,7 @@ fn left_handed_targets_project_clockwise_and_keep_generated_frames_consistent() 
                 .unwrap()
                 .values
                 .iter()
-                .all(|value| value[3] == tangent_sign),
+                .all(|value| value[3] == 1.0),
             "{target:?}"
         );
 
@@ -597,7 +590,8 @@ fn bone_weights_are_reduced_and_normalized() {
 
 #[test]
 fn zero_bone_weight_limit_is_invalid_even_for_empty_scenes() {
-    let error = LimitBoneWeights { max_weights: 0 }
+    let error = LimitBoneWeights::default()
+        .with_max_weights(0)
         .run(&mut Scene::default(), &mut PassContext::default())
         .unwrap_err();
     assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));
@@ -1254,15 +1248,15 @@ fn unit_conversion_updates_inverse_binds_and_cubic_derivatives() {
 
 #[test]
 fn cancellation_stops_before_editing_and_generated_bounds_enclose_f64_positions() {
-    use std::sync::atomic::AtomicBool;
     let precise = 1.0 + f64::from(f32::EPSILON) / 8.0;
     let p = Primitive::new(
         TopologyKind::Points,
         Positions::F64(vec![[precise, 0.0, 0.0]]),
     );
     let mut scene = scene_with(p);
-    let cancelled = AtomicBool::new(true);
-    let mut context = PassContext::new(Some(&cancelled));
+    let cancelled = baozi_core::CancellationToken::new();
+    cancelled.cancel();
+    let mut context = PassContext::new().with_cancellation(cancelled.clone());
     let pipeline = Pipeline::new().with(GenerateBounds).with(Rename);
     let before = scene.clone();
     let error = pipeline.run_with(&mut scene, &mut context).unwrap_err();

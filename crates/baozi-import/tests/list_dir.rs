@@ -165,10 +165,7 @@ fn import_context_checks_results_from_custom_bounded_backends() {
             Err(error)
         })
         .with_cancellation(cancellation.clone())
-        .with_limits(ImportLimits {
-            max_files: 1,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_files(1))
         .with_format_id("list_test")
         .read_asset(
             &CustomIo {
@@ -308,10 +305,7 @@ fn memory_listing_charges_retained_paths_to_the_import_budget() {
             );
             Ok(())
         })
-        .with_limits(ImportLimits {
-            max_total_bytes: 1 + available,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_total_bytes(1 + available))
         .with_format_id("list_test")
         .read_asset(&io, &primary)
         .unwrap();
@@ -401,10 +395,7 @@ fn external_importer_lists_and_reads_zip_siblings_through_context() {
         assert_eq!(bytes.as_ref(), b"a");
         Ok(())
     })
-    .with_limits(ImportLimits {
-        max_files: 2,
-        ..Default::default()
-    })
+    .with_limits(ImportLimits::default().with_max_files(2))
     .with_format_id("list_test")
     .read_asset(&archive, &asset("bundle/model.toy"))
     .unwrap();
@@ -437,10 +428,7 @@ fn primary_zip_listing_uses_the_imports_remaining_bytes() {
         assert!(archive.list_dir(&asset("bundle/empty")).unwrap().is_empty());
         Ok(())
     })
-    .with_limits(ImportLimits {
-        max_total_bytes: bytes.len() as u64,
-        ..ImportLimits::default()
-    })
+    .with_limits(ImportLimits::default().with_max_total_bytes(bytes.len() as u64))
     .with_format_id("list_test")
     .read_bytes("package.toy", &bytes)
     .unwrap();

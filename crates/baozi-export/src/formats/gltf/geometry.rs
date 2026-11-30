@@ -180,7 +180,7 @@ fn vertex_domains<'a>(
         )?;
         return Ok(None);
     }
-    let passes = PassContext::new(Some(builder.ctx.cancellation().as_atomic()));
+    let passes = PassContext::new().with_cancellation(builder.ctx.cancellation().clone());
     UnifyAndJoinVertices::unify_primitive(primitive, usize::MAX, usize::MAX, &passes)
         .map(|projected| Some(Cow::Owned(projected)))
         .map_err(adaptation_error)
@@ -494,7 +494,7 @@ fn tangents_for(
     let attribute = primitive.tangents.as_ref().expect("tangent attribute");
     let reconstruct_sign = match attribute.basis {
         TangentBasis::Unknown => true,
-        TangentBasis::SignInW | TangentBasis::MikkTSpace | TangentBasis::MikkTSpaceUv(_) => false,
+        TangentBasis::SignInW | TangentBasis::MikkTSpace(_) => false,
         _ => {
             builder
                 .ctx

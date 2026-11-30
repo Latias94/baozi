@@ -44,21 +44,17 @@ fn cone_weight_prefers_an_aligned_neighbor_over_a_closer_backface() {
         .into(),
     );
     primitive.indices = Some(vec![0, 1, 2, 0, 1, 3, 0, 1, 4]);
-    let config = MeshletConfig {
-        max_vertices: 4,
-        max_triangles: 2,
-        cone_weight: 0.0,
-    };
+    let config = MeshletConfig::default()
+        .with_max_vertices(4)
+        .with_max_triangles(2)
+        .with_cone_weight(0.0);
     let by_distance = build_meshlets(&primitive, config).unwrap();
     assert_eq!(
         source_triangles(&by_distance, &by_distance.meshlets[0]),
         [[0, 1, 2], [0, 1, 3]]
     );
 
-    let config = MeshletConfig {
-        cone_weight: 1.0,
-        ..config
-    };
+    let config = config.with_cone_weight(1.0);
     let by_normal = build_meshlets(&primitive, config).unwrap();
     assert_eq!(
         source_triangles(&by_normal, &by_normal.meshlets[0]),
@@ -234,11 +230,9 @@ fn lists_strips_and_fans_preserve_the_oriented_triangle_multiset() {
             vec![[3, 0, 4], [3, 4, 5], [3, 5, 2], [3, 2, 1]],
         ),
     ];
-    let config = MeshletConfig {
-        max_vertices: 4,
-        max_triangles: 2,
-        ..MeshletConfig::default()
-    };
+    let config = MeshletConfig::default()
+        .with_max_vertices(4)
+        .with_max_triangles(2);
     for (topology, indices, expected) in cases {
         let mut primitive = Primitive::new(topology, positions.clone().into());
         primitive.indices = indices;
@@ -282,11 +276,10 @@ fn the_full_byte_index_range_is_repeatable_across_threads() {
         .map(|i| [f64::from(i), f64::from(i % 7), 0.0])
         .collect::<Vec<_>>();
     let source = Primitive::new(TopologyKind::TriangleFan, positions.into());
-    let config = MeshletConfig {
-        max_vertices: 256,
-        max_triangles: 254,
-        cone_weight: 0.75,
-    };
+    let config = MeshletConfig::default()
+        .with_max_vertices(256)
+        .with_max_triangles(254)
+        .with_cone_weight(0.75);
     let mesh = std::thread::scope(|scope| {
         let worker = scope.spawn(|| build_meshlets(&source, config).unwrap());
         let mesh = build_meshlets(&source, config).unwrap();
@@ -404,26 +397,11 @@ fn handles_empty_streams_and_checked_input() {
     );
 
     for invalid in [
-        MeshletConfig {
-            max_vertices: 2,
-            ..config
-        },
-        MeshletConfig {
-            max_vertices: 257,
-            ..config
-        },
-        MeshletConfig {
-            max_triangles: 0,
-            ..config
-        },
-        MeshletConfig {
-            cone_weight: f32::NAN,
-            ..config
-        },
-        MeshletConfig {
-            cone_weight: 1.5,
-            ..config
-        },
+        config.with_max_vertices(2),
+        config.with_max_vertices(257),
+        config.with_max_triangles(0),
+        config.with_cone_weight(f32::NAN),
+        config.with_cone_weight(1.5),
     ] {
         assert!(matches!(
             build_meshlets(&primitive, invalid),

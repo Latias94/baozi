@@ -132,10 +132,7 @@ fn facade_runs_pipeline_and_enforces_postprocess_geometry_limits() {
     assert_eq!(primitive.corner_count(), 6);
     assert!(
         importer
-            .with_limits(baozi::ImportLimits {
-                max_indices: 4,
-                ..Default::default()
-            })
+            .with_limits(baozi::ImportLimits::default().with_max_indices(4))
             .read_bytes("quad.obj", bytes)
             .is_err()
     );

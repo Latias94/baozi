@@ -1,5 +1,5 @@
+use baozi_core::SharedBytes;
 use std::io::Cursor;
-use std::sync::Arc;
 
 use baozi_core::{
     Image, ImageData, ImageId, Material, PixelFormat, Scene, Texture, TextureBinding, TextureId,
@@ -13,7 +13,7 @@ fn image(width: u32, height: u32, bytes: Vec<u8>) -> Image {
         width,
         height,
         format: PixelFormat::Rgba8,
-        bytes: Arc::from(bytes),
+        bytes: SharedBytes::from(bytes),
     })
 }
 

@@ -59,10 +59,11 @@ pub fn prepare_for_profile(
                         max_angle_radians: 80f32.to_radians(),
                     }
                 };
-                pipeline = pipeline.with(GenerateNormals {
-                    mode,
-                    overwrite: true,
-                });
+                pipeline = pipeline.with(
+                    GenerateNormals::default()
+                        .with_mode(mode)
+                        .with_overwrite(true),
+                );
             }
             pipeline
                 .with(baozi::postprocess::GenerateBounds)

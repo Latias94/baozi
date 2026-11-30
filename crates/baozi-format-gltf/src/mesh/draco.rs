@@ -89,11 +89,11 @@ impl MeshReader<'_, '_> {
         for attribute in mapped_attributes {
             ctx.check_cancelled()?;
             let (semantic, id, index, accessor) = attribute?;
-            attributes.push(DracoAttributeRequest {
+            attributes.push(DracoAttributeRequest::new(
                 semantic,
                 id,
-                accessor: DracoAccessorRequest::from_accessor(accessor, index)?,
-            });
+                DracoAccessorRequest::from_accessor(accessor, index)?,
+            ));
         }
         let max_output_bytes = draco::output_byte_len(&attributes, indices)?;
         let decoded = ctx.reserve_decoded(max_output_bytes as u64)?;
@@ -102,14 +102,14 @@ impl MeshReader<'_, '_> {
             return Err(ImportError::invalid_data("empty Draco buffer view"));
         }
         ctx.check_cancelled()?;
-        let request = DracoDecodeRequest {
+        let request = DracoDecodeRequest::new(
             compressed,
             topology,
-            vertex_count: self.vertices,
-            attributes: &attributes,
+            self.vertices,
+            &attributes,
             indices,
             max_output_bytes,
-        };
+        );
         let output = decoder.decode_with_budget(request, ctx.reserve_decoded(0)?)?;
         ctx.check_cancelled()?;
         output.validate(request)?;

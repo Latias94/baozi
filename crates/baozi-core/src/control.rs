@@ -22,14 +22,4 @@ impl CancellationToken {
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
-
-    /// Borrows the shared flag for APIs that accept a raw cancellation flag.
-    pub fn as_atomic(&self) -> &AtomicBool {
-        &self.0
-    }
-
-    /// Borrows the shared flag, as in [`Self::as_atomic`].
-    pub fn flag(&self) -> &AtomicBool {
-        self.as_atomic()
-    }
 }

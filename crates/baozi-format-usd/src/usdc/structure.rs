@@ -4,9 +4,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use baozi_import::{
-    ByteReservation, ImportContext, ImportError, ImportLimits, try_reserve_map, try_reserve_set,
-};
+use baozi_import::util::alloc::{try_reserve_map, try_reserve_set};
+use baozi_import::{ByteReservation, ImportContext, ImportError, ImportLimits};
 
 use crate::layer::Name;
 

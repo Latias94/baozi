@@ -5,10 +5,11 @@ use baozi_core::{
     TextureAddressMode, TextureBinding, TextureChannel, TextureChannelSwizzle as Swizzle,
     TextureId, TextureRole, TextureTransform, Vec2,
 };
+use baozi_import::util::alloc::{try_reserve, try_reserve_set};
 use baozi_import::util::number::parse_f32;
 use baozi_import::{
     AssetHandle, AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
-    ImportErrorKind, ImportLimits, try_reserve, try_reserve_set,
+    ImportErrorKind, ImportLimits,
 };
 
 use super::super::{ObjMaterialOptions, path_operand};

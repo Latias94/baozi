@@ -302,11 +302,9 @@ fn shared_clip_channel_evaluations_consume_the_import_budget() {
     let result = load_with_limits(
         &input,
         ImportMode::Lenient,
-        ImportLimits {
-            max_total_bytes: 1024 * 1024,
-            max_diagnostics: 0,
-            ..ImportLimits::default()
-        },
+        ImportLimits::default()
+            .with_max_total_bytes(1024 * 1024)
+            .with_max_diagnostics(0),
     );
     assert!(
         matches!(

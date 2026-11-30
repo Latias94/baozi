@@ -31,12 +31,10 @@ impl Mark {
         len: usize,
     ) -> SourceLocation {
         let start = self.start + offset;
-        SourceLocation {
-            path: Some(ctx.source_path().clone()),
-            byte_span: Some(start..start + len),
-            line: self.line,
-            column: self.line.map(|_| offset + 1),
-        }
+        SourceLocation::new(ctx.source_path().clone())
+            .with_byte_span(Some(start..start + len))
+            .with_line(self.line)
+            .with_column(self.line.map(|_| offset + 1))
     }
 
     pub(super) fn error(self, ctx: &ImportContext<'_>, message: impl Into<String>) -> ImportError {

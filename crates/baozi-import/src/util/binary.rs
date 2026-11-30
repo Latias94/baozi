@@ -4,10 +4,8 @@ use std::sync::Arc;
 
 use baozi_core::{Mat4, Quat, Vec2, Vec3};
 
-use crate::{
-    CancellationToken, ImportError, ImportLimits, SharedByteBudget, SourceLocation,
-    try_reserve_exact,
-};
+use crate::util::alloc::try_reserve_exact;
+use crate::{CancellationToken, ImportError, ImportLimits, SharedByteBudget, SourceLocation};
 
 mod read;
 mod transaction;
@@ -103,10 +101,7 @@ impl<'a> BinaryReader<'a> {
                     "cannot read {length} bytes at offset {start} ({} bytes remaining)",
                     self.remaining()
                 ),
-                SourceLocation {
-                    byte_span: Some(start..start.saturating_add(length)),
-                    ..SourceLocation::default()
-                },
+                SourceLocation::default().with_byte_span(Some(start..start.saturating_add(length))),
             ));
         }
         let start = self.position;

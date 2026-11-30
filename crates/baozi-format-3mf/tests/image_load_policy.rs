@@ -95,10 +95,7 @@ fn importer(mode: ImportMode) -> Importer {
 }
 
 fn no_image_bytes() -> ImportLimits {
-    ImportLimits {
-        max_image_bytes: 0,
-        ..ImportLimits::default()
-    }
+    ImportLimits::default().with_max_image_bytes(0)
 }
 
 fn assert_surface(scene: &Scene) {

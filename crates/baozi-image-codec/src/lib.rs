@@ -2,13 +2,12 @@
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 
-use std::borrow::Cow;
-use std::sync::Arc;
-
+use baozi_import::ImportLimits;
 use baozi_postprocess::{
     ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PostProcessError, TranscodeImages,
     TranscodedImage,
 };
+use std::borrow::Cow;
 
 mod dds;
 mod decode;
@@ -21,6 +20,7 @@ pub use decode::{DecodeImagesToRaw, DecodedImage, decode_image_rgba8};
 
 /// Per-image limits for recognized input formats and tightly packed pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodeLimits {
     /// Maximum width or height. The default is 8192.
     pub max_dimension: u32,
@@ -42,6 +42,48 @@ impl Default for DecodeLimits {
 }
 
 impl DecodeLimits {
+    /// Starts with the codec defaults, capped by an import's source and total byte limits.
+    /// Encoded input is also capped by the import's image quota.
+    pub fn from_import_limits(limits: ImportLimits) -> Self {
+        let defaults = Self::default();
+        let input = limits
+            .max_file_bytes
+            .min(limits.max_image_bytes)
+            .min(limits.max_total_bytes);
+        defaults
+            .with_max_input_bytes(
+                defaults
+                    .max_input_bytes
+                    .min(input.try_into().unwrap_or(usize::MAX)),
+            )
+            .with_max_pixel_bytes(
+                defaults
+                    .max_pixel_bytes
+                    .min(limits.max_total_bytes.try_into().unwrap_or(usize::MAX)),
+            )
+    }
+
+    /// Sets the maximum width or height accepted by the codec.
+    #[must_use]
+    pub const fn with_max_dimension(mut self, maximum: u32) -> Self {
+        self.max_dimension = maximum;
+        self
+    }
+
+    /// Sets the maximum live bytes of pixels and codec work planes.
+    #[must_use]
+    pub const fn with_max_pixel_bytes(mut self, maximum: usize) -> Self {
+        self.max_pixel_bytes = maximum;
+        self
+    }
+
+    /// Sets the maximum encoded input length.
+    #[must_use]
+    pub const fn with_max_input_bytes(mut self, maximum: usize) -> Self {
+        self.max_input_bytes = maximum;
+        self
+    }
+
     fn dimensions(self, width: u32, height: u32) -> Result<Dimensions, PostProcessError> {
         if width == 0 || height == 0 || width.max(height) > self.max_dimension {
             return Err(PostProcessError::invalid(format!(
@@ -122,7 +164,7 @@ pub enum TextureTarget {
 }
 
 /// Converts supported in-memory textures for portable scene export.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureTranscoder {
     target: TextureTarget,
     limits: DecodeLimits,
@@ -179,7 +221,7 @@ impl TextureTranscoder {
 
     /// Wraps this codec in the existing post-process pass with its default output budget.
     pub fn into_pass(self) -> TranscodeImages {
-        TranscodeImages::new(Arc::new(self))
+        TranscodeImages::new(self)
     }
 }
 
@@ -222,48 +264,6 @@ impl ImageTranscoder for TextureTranscoder {
             }
         };
         encoded.map(Some)
-    }
-}
-
-/// A PNG-only transcoder that preserves compatible PNG and JPEG sources by default.
-#[derive(Debug, Clone)]
-pub struct PngTranscoder(TextureTranscoder);
-
-impl Default for PngTranscoder {
-    fn default() -> Self {
-        Self(TextureTranscoder::png())
-    }
-}
-
-impl PngTranscoder {
-    /// Sets the per-image input and pixel ceilings.
-    #[must_use]
-    pub fn with_limits(self, limits: DecodeLimits) -> Self {
-        Self(self.0.with_limits(limits))
-    }
-
-    /// Sets whether compatible core glTF PNG and JPEG data is left unchanged.
-    #[must_use]
-    pub fn with_native_passthrough(self, enabled: bool) -> Self {
-        Self(self.0.with_native_passthrough(enabled))
-    }
-
-    /// Creates a post-process pass with the default total output budget.
-    pub fn into_pass(self) -> TranscodeImages {
-        self.0.into_pass()
-    }
-}
-
-impl ImageTranscoder for PngTranscoder {
-    fn supports_parallel_transcode(&self) -> bool {
-        self.0.supports_parallel_transcode()
-    }
-
-    fn transcode(
-        &self,
-        request: ImageTranscodeRequest<'_>,
-    ) -> Result<Option<TranscodedImage>, PostProcessError> {
-        self.0.transcode(request)
     }
 }
 

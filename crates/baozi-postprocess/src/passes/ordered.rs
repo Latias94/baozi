@@ -124,11 +124,7 @@ pub(super) fn replace<T>(item: &mut T, edit: Option<T>) {
 #[cfg(all(test, feature = "parallel", not(target_family = "wasm")))]
 mod tests {
     use std::{
-        sync::{
-            Mutex,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        },
+        sync::{Mutex, mpsc},
         time::Duration,
     };
 
@@ -154,10 +150,9 @@ mod tests {
             .num_threads(2)
             .build()
             .unwrap();
-        for use_token in [true, false] {
+        {
             let token = CancellationToken::new();
-            let flag = AtomicBool::new(false);
-            let mut context = PassContext::new(Some(&flag))
+            let mut context = PassContext::new()
                 .with_cancellation(token.clone())
                 .with_thread_pool(&pool);
             let mut items = [0; 3];
@@ -183,11 +178,7 @@ mod tests {
                             .unwrap();
                     } else {
                         wait_started.lock().unwrap().recv_timeout(timeout).unwrap();
-                        if use_token {
-                            token.cancel();
-                        } else {
-                            flag.store(true, Ordering::Relaxed);
-                        }
+                        token.cancel();
                         cancelled.send(()).unwrap();
                     }
                     worker.check_cancelled()

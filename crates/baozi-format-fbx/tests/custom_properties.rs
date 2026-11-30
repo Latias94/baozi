@@ -107,11 +107,9 @@ fn captures_typed_authored_properties_on_their_projected_entities() {
 
 #[test]
 fn default_and_explicit_disabled_skip_capture_and_allowlist_matches_source_names() {
-    let disabled_limits = ImportLimits {
-        max_custom_properties: 0,
-        max_custom_property_bytes: 0,
-        ..ImportLimits::default()
-    };
+    let disabled_limits = ImportLimits::default()
+        .with_max_custom_properties(0)
+        .with_max_custom_property_bytes(0);
     let baseline = importer();
     let disabled = importer().with_option(CustomPropertiesOptions::Disabled);
     let empty = importer().with_option(CustomPropertiesOptions::PrefixAllowlist(Vec::new()));
@@ -132,10 +130,7 @@ fn default_and_explicit_disabled_skip_capture_and_allowlist_matches_source_names
             "studio.l".into(),
             "studio.n".into(),
         ]))
-        .with_limits(ImportLimits {
-            max_custom_properties: 2,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_custom_properties(2))
         .read_bytes("triangle.fbx", SOURCE.as_bytes())
         .unwrap()
         .scene;
@@ -165,10 +160,7 @@ fn lenient_import_enforces_shared_entry_and_byte_caps() {
         )
     };
     let count_error = reader()
-        .with_limits(ImportLimits {
-            max_custom_properties: 2,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_custom_properties(2))
         .read_bytes("entry-cap.fbx", SOURCE.as_bytes())
         .unwrap_err();
     assert!(matches!(
@@ -190,10 +182,7 @@ fn lenient_import_enforces_shared_entry_and_byte_caps() {
         + 3 * std::mem::size_of::<MetadataValue>();
     let total = total as u64;
     let byte_error = reader()
-        .with_limits(ImportLimits {
-            max_custom_property_bytes: total - 1,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_custom_property_bytes(total - 1))
         .read_bytes("byte-cap.fbx", SOURCE.as_bytes())
         .unwrap_err();
     assert!(matches!(
@@ -205,11 +194,11 @@ fn lenient_import_enforces_shared_entry_and_byte_caps() {
         } if *actual == total && *maximum == total - 1
     ));
     reader()
-        .with_limits(ImportLimits {
-            max_custom_properties: 3,
-            max_custom_property_bytes: total,
-            ..ImportLimits::default()
-        })
+        .with_limits(
+            ImportLimits::default()
+                .with_max_custom_properties(3)
+                .with_max_custom_property_bytes(total),
+        )
         .read_bytes("at-cap.fbx", SOURCE.as_bytes())
         .unwrap();
 }
@@ -249,10 +238,7 @@ Objects: {
 }"#;
     let scene = importer()
         .with_option(CustomPropertiesOptions::CaptureAll)
-        .with_limits(ImportLimits {
-            max_custom_properties: 1,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_custom_properties(1))
         .read_bytes("overrides.fbx", source.as_bytes())
         .unwrap()
         .scene;
@@ -306,10 +292,7 @@ fn properties_are_charged_once_per_materialized_mesh_variant() {
         ]))
     };
     let error = reader()
-        .with_limits(ImportLimits {
-            max_custom_properties: 1,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_custom_properties(1))
         .read_bytes("variants.fbx", source.as_bytes())
         .unwrap_err();
     assert!(matches!(
@@ -321,10 +304,7 @@ fn properties_are_charged_once_per_materialized_mesh_variant() {
         }
     ));
     let scene = reader()
-        .with_limits(ImportLimits {
-            max_custom_properties: 2,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_custom_properties(2))
         .read_bytes("variants.fbx", source.as_bytes())
         .unwrap()
         .scene;

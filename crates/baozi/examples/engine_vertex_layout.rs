@@ -1,8 +1,7 @@
 use std::error::Error;
 
-use baozi::eval::pack::{PackedMesh, pack_primitive};
+use baozi::eval::pack::{PackedMesh, pack_evaluated_primitive};
 use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
-use baozi::scene::{AttributeDomain, Primitive, TangentAttribute, TypedAttribute};
 use baozi::{Importer, Pipeline, Scene, SceneSpace};
 
 mod engine {
@@ -40,33 +39,11 @@ fn sampled_mesh(scene: &Scene) -> Result<PackedMesh, Box<dyn Error>> {
     let mut draw = EvaluatedPrimitive::default();
     evaluator.deform_primitive_at(scene, &pose, id, 0, 0, &mut draw)?;
 
-    let mut baked = Primitive::new(source.topology, draw.positions.into());
-    baked.indices.clone_from(&source.indices);
-    baked.texcoords.clone_from(&source.texcoords);
-    let normals = draw.normals.ok_or("geometry has no vertex normals")?;
-    baked.normals = Some(TypedAttribute::new(AttributeDomain::Vertex, normals));
-    let tangents = draw
-        .tangents
-        .ok_or("geometry has no signed vertex tangents")?;
-    let basis = source
-        .tangents
-        .as_ref()
-        .ok_or("missing tangent basis")?
-        .basis;
-    baked.tangents = Some(TangentAttribute::new(
-        AttributeDomain::Vertex,
-        tangents,
-        basis,
-    ));
-    // SceneSpace::WGPU uses CCW fronts. This example draws an indexed triangle list.
-    if draw.reflected_placement
-        && let Some(indices) = &mut baked.indices
-    {
-        for triangle in indices.as_chunks_mut::<3>().0 {
-            triangle.swap(1, 2);
-        }
-    }
-    Ok(pack_primitive(&baked, &GpuVertex::vertex_layout())?)
+    Ok(pack_evaluated_primitive(
+        source,
+        &draw,
+        &GpuVertex::vertex_layout(),
+    )?)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

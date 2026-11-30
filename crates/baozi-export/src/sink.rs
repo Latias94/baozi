@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
+use baozi_core::SharedBytes;
+
 /// A fully encoded primary asset and its companion files, owned by the caller.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExportedAssets {
     /// Filename of the primary asset.
@@ -14,6 +16,15 @@ pub struct ExportedAssets {
 }
 
 impl ExportedAssets {
+    /// Moves out the primary name, its payload, and its ordered sidecars.
+    #[allow(
+        clippy::type_complexity,
+        reason = "mirrors the independently owned bundle fields"
+    )]
+    pub fn into_parts(self) -> (String, Vec<u8>, Vec<(String, Vec<u8>)>) {
+        (self.primary_name, self.primary, self.sidecars)
+    }
+
     /// Creates a bundle from a named primary asset and ordered companion assets.
     pub fn new(
         primary_name: impl Into<String>,
@@ -47,6 +58,11 @@ pub trait ExportSink {
 
     /// Writes a named asset, letting the sink take ownership of the allocation.
     fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
+        self.write_asset(&name, &bytes)
+    }
+
+    /// Writes a shared asset. The default borrows the bytes for the duration of the call.
+    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
         self.write_asset(&name, &bytes)
     }
 }

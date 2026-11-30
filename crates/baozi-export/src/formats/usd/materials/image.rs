@@ -1,7 +1,5 @@
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    sync::Arc,
-};
+use baozi_core::SharedBytes;
+use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{Image, ImageData, ImageId};
 
@@ -10,11 +8,11 @@ use crate::{ExportContext, ExportError};
 pub(super) struct Images<'scene> {
     assets: HashMap<ImageId, Option<Asset<'scene>>>,
     package: bool,
-    pub(super) entries: Vec<(String, Arc<[u8]>)>,
+    pub(super) entries: Vec<(String, SharedBytes)>,
 }
 
 struct Asset<'scene> {
-    bytes: &'scene Arc<[u8]>,
+    bytes: &'scene SharedBytes,
     encoding: Encoding,
     path: Option<String>,
 }
@@ -67,12 +65,12 @@ impl<'scene> Images<'scene> {
         let index = id.index();
         let path = if self.package {
             let name = format!("textures/image_{index}.{extension}");
-            self.entries.push((name.clone(), Arc::clone(asset.bytes)));
+            self.entries.push((name.clone(), asset.bytes.clone()));
             name
         } else {
             let stem = format!("{}_image_{index}", ctx.sidecar_stem());
             let name = ctx.reserve_sidecar_name(&stem, extension);
-            ctx.write_sidecar(&name, asset.bytes)?;
+            ctx.stage_shared_sidecar(&name, asset.bytes.clone())?;
             name
         };
         Ok(asset.path.insert(path))
@@ -121,7 +119,7 @@ fn load<'scene>(
             ),
         )?;
     }
-    if baozi_core::has_authored_metadata(&image.metadata) {
+    if !image.metadata.is_empty() {
         ctx.warn_loss(
             "usd.texture_metadata",
             format!("OpenUSD image {index} has unsupported metadata"),

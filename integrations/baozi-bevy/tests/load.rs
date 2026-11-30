@@ -16,13 +16,12 @@ use bevy::{
     },
     image::{ImageAddressMode, ImageFilterMode, ImageSampler},
     mesh::{
-        VertexAttributeValues,
+        UvChannel, VertexAttributeValues,
         morph::{MeshMorphWeights, MorphWeights},
         skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     },
-    pbr::UvChannel,
     prelude::*,
-    render::{mesh::MorphPlugin, render_resource::TextureFormat},
+    render::render_resource::TextureFormat,
 };
 
 const GLTF: &str = include_str!("fixtures/skinned.gltf");
@@ -43,7 +42,7 @@ fn obj_loads_as_a_spawnable_scene() {
         "triangle.obj",
         b"o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
     )]);
-    let scene: Handle<Scene> = load(&mut app, "test://triangle.obj");
+    let scene: Handle<WorldAsset> = load(&mut app, "test://triangle.obj");
     spawn(&mut app, scene);
 
     let world = app.world_mut();
@@ -269,7 +268,7 @@ fn obj_packs_compatible_scalar_maps_and_projects_ior_to_reflectance() {
 #[test]
 fn gltf_preserves_material_factors_uvs_samplers_and_color_interpretation() {
     let mut app = skinned_app(GLTF);
-    let scene: Handle<Scene> = load(&mut app, "test://models/rig.gltf");
+    let scene: Handle<WorldAsset> = load(&mut app, "test://models/rig.gltf");
     let material: Handle<StandardMaterial> = load(&mut app, "test://models/rig.gltf#Material0");
     spawn(&mut app, scene);
     let world = app.world_mut();
@@ -322,7 +321,7 @@ fn gltf_preserves_material_factors_uvs_samplers_and_color_interpretation() {
 #[test]
 fn gltf_skins_remap_joints_and_clips_animate_only_the_canonical_targets() {
     let mut app = skinned_app(GLTF);
-    let scene: Handle<Scene> = load(&mut app, "test://models/rig.gltf");
+    let scene: Handle<WorldAsset> = load(&mut app, "test://models/rig.gltf");
     let clip: Handle<AnimationClip> = load(&mut app, "test://models/rig.gltf#Animation0");
     spawn(&mut app, scene);
     let world = app.world_mut();
@@ -342,10 +341,7 @@ fn gltf_skins_remap_joints_and_clips_animate_only_the_canonical_targets() {
     assert_eq!(world.get::<AnimationTargetId>(second), Some(&second_id));
     assert_eq!(world.get::<AnimatedBy>(first).unwrap().0, player);
     assert_eq!(world.get::<Name>(first).unwrap().as_str(), "Bone#A");
-    assert_eq!(
-        world.get::<MeshMorphWeights>(draw).unwrap().weights(),
-        &[0.5]
-    );
+    assert_eq!(mesh_morph_weights(world, draw), &[0.5]);
     close(
         world.get::<GlobalTransform>(draw).unwrap().translation().y,
         13.0,
@@ -428,10 +424,7 @@ fn gltf_skins_remap_joints_and_clips_animate_only_the_canonical_targets() {
         world.get::<MorphWeights>(placement).unwrap().weights()[0],
         0.75,
     );
-    close(
-        world.get::<MeshMorphWeights>(draw).unwrap().weights()[0],
-        0.75,
-    );
+    close(mesh_morph_weights(world, draw)[0], 0.75);
 }
 
 #[test]
@@ -467,10 +460,7 @@ fn gltf_plays_cubic_morph_at_keys_between_keys_and_past_the_end() {
             world.get::<MorphWeights>(placement).unwrap().weights(),
             expected
         );
-        assert_eq!(
-            world.get::<MeshMorphWeights>(draw).unwrap().weights(),
-            expected
-        );
+        assert_eq!(mesh_morph_weights(world, draw), expected);
     }
 }
 
@@ -575,7 +565,7 @@ fn gltf_rejects_an_instance_with_no_finite_mesh_local_skin_palette() {
 
 fn assert_load_failure(app: &mut App, path: &str, reason: &str) {
     let server = app.world().resource::<AssetServer>().clone();
-    let handle: Handle<Scene> = server.load(path.to_owned());
+    let handle: Handle<WorldAsset> = server.load(path.to_owned());
     advance_until(app, |_| match server.load_state(handle.id()) {
         LoadState::Failed(error) => {
             assert!(error.to_string().contains(reason), "{error}");
@@ -588,6 +578,14 @@ fn assert_load_failure(app: &mut App, path: &str, reason: &str) {
 
 fn close(value: f32, expected: f32) {
     assert!((value - expected).abs() < 1e-5, "{value} != {expected}");
+}
+
+fn mesh_morph_weights(world: &World, drawable: Entity) -> &[f32] {
+    let Some(MeshMorphWeights::Reference(source)) = world.get::<MeshMorphWeights>(drawable) else {
+        panic!("expected the drawable to reference the animated morph weights");
+    };
+    assert_eq!(world.get::<ChildOf>(drawable).unwrap().parent(), *source);
+    world.get::<MorphWeights>(*source).unwrap().weights()
 }
 
 fn cubic_morph_app(document: &str) -> App {
@@ -655,7 +653,7 @@ fn headless(files: &[(&str, &[u8])]) -> App {
             AssetSourceId::Name("test".into()),
             AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
         )
-        .add_plugins((AssetPlugin::default(), TransformPlugin, MorphPlugin))
+        .add_plugins((AssetPlugin::default(), TransformPlugin))
         .add_plugins(BaoziPlugin);
     app.finish();
     app.cleanup();
@@ -672,8 +670,8 @@ fn load<A: Asset>(app: &mut App, path: &str) -> Handle<A> {
     handle
 }
 
-fn spawn(app: &mut App, scene: Handle<Scene>) -> Entity {
-    let host = app.world_mut().spawn(SceneRoot(scene)).id();
+fn spawn(app: &mut App, scene: Handle<WorldAsset>) -> Entity {
+    let host = app.world_mut().spawn(WorldAssetRoot(scene)).id();
     advance_until(app, |world| world.get::<Children>(host).is_some());
     host
 }

@@ -94,11 +94,14 @@ fn invalid_extensions_cannot_become_routes() {
         id: "custom",
         extensions,
     };
-    for invalid in [&[""][..], &[".valid"][..]] {
+    for invalid in [&[""][..], &[".valid"][..], &["tar.gz"][..]] {
         let error = registry.register(plugin(invalid)).unwrap_err();
         assert!(matches!(error.kind(), ExportErrorKind::InvalidData(_)));
         assert!(registry.get("custom").is_none());
     }
+    let duplicates = registry.register(plugin(&["foo", "FOO"])).unwrap_err();
+    assert_eq!(duplicates.code(), "export.duplicate_format");
+    assert!(registry.get("custom").is_none());
     registry.register(plugin(&["valid"])).unwrap();
     let error = registry
         .replace(plugin(&[".other"]))

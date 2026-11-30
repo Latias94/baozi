@@ -103,10 +103,7 @@ def Xform "Assembly" (prepend references = @parts/Panel.usda@) {
     assert_eq!(minimum(&report.scene, 0.0), [2.5, 3.5, 5.0]);
 
     let error = importer
-        .with_limits(ImportLimits {
-            max_nodes: 2,
-            ..ImportLimits::default()
-        })
+        .with_limits(ImportLimits::default().with_max_nodes(2))
         .read_asset(&io, &file)
         .unwrap_err();
     assert!(matches!(
