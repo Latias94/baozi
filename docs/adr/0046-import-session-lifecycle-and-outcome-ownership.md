@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-08-19
 updated: 2026-11-19
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
   - docs/adr/0016-import-options-presets-and-configuration-precedence.md
@@ -16,7 +18,6 @@ depends_on:
 supersedes:
   - docs/adr/0020-import-lifecycle-and-report-contract.md
 evidence:
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
   - docs/knowledge/engineering/verification/2026-07-10T023259Z-baozi-canonical-architecture-plan-review-passed.md
   - docs/knowledge/engineering/verification/2026-08-19T152712Z-post-u4-authority-reset-review.md
   - docs/conformance/contracts.toml

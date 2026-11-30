@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-11-13
 updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 supersedes:
   - docs/adr/0036-source-identity-provenance-and-metadata.md
 related:

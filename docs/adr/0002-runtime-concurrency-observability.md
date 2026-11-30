@@ -5,7 +5,8 @@ updated: 2026-11-03
 authors:
   - Codex
 decision_type: architecture
-depends_on: []
+depends_on:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 related:
   - docs/adr/0014-parser-security-unsafe-ffi-and-panic-boundary-policy.md
   - docs/adr/0046-import-session-lifecycle-and-outcome-ownership.md
@@ -33,15 +34,11 @@ Baozi's canonical core is synchronous, runtime-neutral, and deterministic. The h
 of concurrent import sessions and the capacity on which they execute. Baozi owns only work inside an
 admitted session, subject to the session's frozen budget and operation control.
 
-Ordinary work state belongs to one invocation; independently surviving storage owners retain their
-required shared accounting. `ParseContext` lends short disjoint execution regions, and containers
-hold no execution owner. Control polling is independent of exact physical completion: bounded
-geometry kernels poll after at most 256 fixed library actions, text traversal retains its 4,096-byte
-frontier, and external/IO/allocation/parent/final checkpoints remain mandatory. These algorithmic
-bounds do not interrupt a blocking backend call or impose a wall-clock deadline on arbitrary code.
-ADRs 0033, 0046 and 0047 own the detailed control, lifecycle and accounting contracts.
-`MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS` is the shared policy consumed by the operation engine and
-first-party numeric loops; it does not reinterpret text bytes as geometry actions.
+Work state and resource admission belong to one invocation. `baozi-core` provides the shared
+cancellation and progress types. Each operation owns its control checks, limits, and outcome, and
+polls at bounded checkpoints. The host owns any wall-clock deadline, including time spent in a
+blocking backend call.
+[Architecture charter](0049-fearless-architecture-reset-and-ecosystem-foundation.md) · [Cancellation and limits](../security/parser-threat-model.md#import-admission)
 
 Accepted means this contract is authoritative. It does not claim that every adapter or optimization
 described here is implemented.
@@ -54,8 +51,8 @@ described here is implemented.
 | Async runtime and blocking isolation | Host adapter | Core crates expose no Tokio, async-executor, or reactor types. |
 | Per-session work plan | Baozi | Work is deterministic and bounded by the session budget. |
 | Intra-session executor capacity | Host or explicit adapter | Parallel work requires an explicitly supplied executor/capacity; no mandatory global pool. |
-| Runtime-neutral operation control, reservations, ledger state machine, and coordinator | `baozi-operation` | ADRs 0022 and 0033 are authoritative; the crate owns mechanisms, never domain phases or outcomes. |
-| Import/post-process phase policy and outcome conversion | The owning `baozi-import` or `baozi-postprocess` operation | Each owner supplies phase keys, limits, and domain causes to `baozi-operation`. |
+| Shared cancellation and progress types | `baozi-core` | Import, post-processing, and export share runtime-neutral control types. |
+| Work checkpoints, limits, and outcome conversion | The owning operation | Each operation retains its own diagnostics and translates control and resource failures into its error type. |
 | Trace collection and formatting | Host application | Library code may emit spans but never installs a subscriber. |
 | SIMD selection | Private algorithm backend | Public Scene and math types never expose CPU-specific vector types. |
 
@@ -63,11 +60,9 @@ Baozi must not create a process-global semaphore, queue, runtime, thread pool, t
 profiler, or mutable execution policy. A convenience facade may construct a scoped executor owned by
 that facade call, but it cannot silently consume a process-global pool or govern other sessions.
 
-`baozi-operation` is a dependency-leaf workspace crate. It depends on neither `baozi-core`,
-`baozi-io`, `baozi-import`, `baozi-postprocess`, nor the facade. `baozi-core`, `baozi-import`, and
-`baozi-postprocess` may depend on it for the shared capability and accounting mechanisms. This
-direction lets core validation poll and reserve work without depending upward on the import domain,
-and lets import and post-processing use one state machine without depending on each other.
+Import, post-processing, and export use control types from `baozi-core` and own their respective
+operation policies. `baozi-import` owns the shared byte budget for one import. Core validation and
+post-processing can run independently of import.
 
 ### Thread-Safety Is Not Scheduling Authority
 
@@ -112,7 +107,7 @@ flowchart LR
     Executor --> Parallel
     Scalar --> Result[Canonical outcome]
     Parallel --> Result
-    Session --> Control[OperationControl]
+    Session --> Control[Cooperative cancellation and progress]
     Session --> Trace[Library spans]
     Trace --> Subscriber[Host-owned subscriber]
 ```
@@ -121,12 +116,11 @@ flowchart LR
 
 | Crate | Must | Must not |
 | --- | --- | --- |
-| `baozi-operation` | Own runtime-neutral control, coordinator, reservation, and ledger state-machine primitives | Own format policy, Scene semantics, import/post-process phases, reports, IO, a scheduler, or global state |
-| `baozi-core` | Own runtime-independent IR, validation, and scalar contracts | Depend on runtimes, executors, subscribers, or CPU-specific public types |
-| `baozi-io` | Provide synchronous canonical IO and separately gated adapters | Select an application runtime |
-| `baozi-import` | Run one admitted session, define import phases/policy, and honor explicit operation capabilities | Reimplement operation mechanisms, admit other sessions, or own a global queue |
-| `baozi-format-*` | Keep all mutable state session-local | Spawn untracked threads or use mutable globals |
-| `baozi-postprocess` | Define post-process phases/reports, compile deterministic plans, and use supplied operation capabilities | Reimplement operation mechanisms, depend on `baozi-import`, hide global parallelism, or use nondeterministic ordering |
+| `baozi-core` | Own runtime-neutral control types, IR, validation, and scalar contracts | Depend on runtimes, executors, subscribers, or CPU-specific public types |
+| `baozi-import` | Provide synchronous asset IO, run one import, and enforce its limits and controls | Select an application runtime, admit other imports, or own a global queue |
+| `baozi-format-*` | Keep mutable state local to the import | Spawn untracked threads or use mutable globals |
+| `baozi-postprocess` | Run an ordered pipeline and honor its supplied controls | Depend on `baozi-import`, hide global parallelism, or use nondeterministic ordering |
+| `baozi-export` | Apply export controls and loss policy | Own a process-wide scheduler |
 | `baozi` facade | Compose explicit adapters | Change execution mode based on ambient process state |
 
 ## Alternatives Considered
@@ -176,7 +170,7 @@ Negative:
 | Contract | Testable acceptance |
 | --- | --- |
 | Runtime independence | Core/import/format crates compile without Tokio, Rayon, or a subscriber dependency in their canonical feature set. |
-| Dependency direction | The crate graph permits core/import/postprocess to depend on `baozi-operation`; `baozi-operation` has no upward workspace dependency and postprocess does not depend on import. |
+| Dependency direction | Import and post-processing depend on the shared core types. Post-processing builds without the import crate. |
 | Host admission | An instrumented host gate is the only authority that permits N sessions to enter; changing N changes observed concurrency, while Baozi creates no global semaphore, queue, or admission token. |
 | Thread safety | Compile-time assertions cover registry snapshots, frozen config, reports, failures, and validated scenes. |
 | Determinism | Scalar output and each parallel worker-count variant have identical stable ordering and equivalent values. |

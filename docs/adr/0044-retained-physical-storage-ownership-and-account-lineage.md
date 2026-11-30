@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-27
 updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0009-data-ownership-zero-copy-lifetimes-and-memory-layout.md
@@ -277,5 +279,3 @@ implementation reports. This ADR makes no performance or executed-conformance cl
 ## Sources
 
 - [Fallible shared-storage admission research](../research/fallible-shared-storage-admission.md)
-- [Invocation-local storage plan](../plans/2026-11-15-0300-refactor-invocation-local-storage-plan.md)
-- [Pending Core output storage plan](../plans/2026-11-16-pending-core-output-storage-plan.md)

@@ -6,11 +6,13 @@ authors:
   - Codex
 decision_type: architecture
 depends_on:
-  - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
-  - docs/adr/0016-import-options-presets-and-configuration-precedence.md
   - docs/adr/0031-animation-skin-morph-and-deformer-contract.md
-  - docs/adr/0036-source-identity-provenance-and-metadata.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 related:
+  - docs/adr/0016-import-options-presets-and-configuration-precedence.md
+  - docs/adr/0036-source-identity-provenance-and-metadata.md
+  - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
+  - docs/adr/0048-direct-source-facts-without-derivation-graphs.md
   - docs/adr/0011-format-support-tiers-and-compatibility-charter.md
   - docs/adr/0046-import-session-lifecycle-and-outcome-ownership.md
   - docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md
@@ -19,142 +21,84 @@ related:
 
 # ADR 0039: Source Document Scene Selection and Import Closure
 
-[ADR 0048](0048-direct-source-facts-without-derivation-graphs.md) replaces the
-semantic provenance/history and per-entity transcript clauses below. Actual
-selection, original source identities, selected dependency closure, complete
-structural validation and explicit semantic-loss authority remain. The report
-retains selection request/outcome and typed selected/omitted counts; the Scene
-retains direct declaration origins and exact source-owned metadata. Synthetic
-roots and filtered clips require no fabricated operation nodes.
+This ADR owns source-scene selection and reference closure. ADR 0049 governs resource admission,
+the owned scene, and the import outcome. The amendment history records earlier report and
+provenance mechanisms as they existed at the time.
+[Architecture charter](0049-fearless-architecture-reset-and-ecosystem-foundation.md)
 
 ## Context
 
-The canonical Scene is one rooted tree, but source documents may declare several named scenes that
-reuse nodes and refer to asset-global skins, animations, materials, and resources. The current glTF
-adapter selects a document default or silently selects scene index zero. That policy has no accepted
-owner, makes a document with multiple scenes and no default ambiguous, and does not report the source
-content excluded by the projection.
-
-Selection is not a generic renderer preference. It changes which source semantics become canonical,
-which references must remain valid, and what provenance an import report must retain. It must be
-decided before the U4 aggregate freezes node ownership, animation targets, and source provenance.
+A source document can declare several named scenes that share node, skin, animation, material, and
+resource declarations. An import must decide which roots and resources belong to the projected
+scene. This choice affects the meaning of retained references, the assets the importer opens, and
+the diagnostics the caller receives about omitted semantics.
 
 ## Decision
 
-Each format that has named source scenes owns a typed, frozen selection option through ADR 0016. The
-format option identifies the source scene using that format's stable locator; for glTF, the scene
-index is the format-owned locator that resolves to a `SourceIdentity`, not a generic `u32` on the
-facade. The adapter records the requested mode, actual selection, and resolved source identities in
-the Scene provenance and import report.
-
-For glTF, `DocumentDefault` chooses the declared default scene. With no declared default it chooses
-the only declared scene, but two or more declared scenes require an explicit index. A document with
-zero declared scenes uses all validated parentless nodes as its projection roots and does not invent
-a source scene identity. There is no silent first-scene fallback.
-
-Every resolved projection owns its selected source roots in source order, including an empty list
-for an empty scene. The synthetic root is a projection-level provenance and metadata owner.
-Node storage contains the authored rows and keeps their root references as an ordered prefix of
-the child-reference table. The diagnostic snapshot records the ordered roots and their associated
-profile facts. This rule covers zero, one, and many roots.
+A format with named source scenes owns its typed selection option. glTF exposes an explicit index
+through `GltfOptions` and `GltfSceneSelection::Index`. Document-default selection uses the declared
+default or the sole scene. With multiple scenes and no declared default, Strict requires an
+explicit selection and Lenient selects scene zero with a diagnostic. With no declared scenes, the
+glTF importer uses the validated parentless nodes as roots. An explicitly empty scene retains an
+empty root list.
 
 ```mermaid
 flowchart LR
-    Request[Typed locator or DocumentDefault] --> Select[Resolve default, sole, explicit, or zero-scene projection]
-    Select --> Roots[Selected roots]
-    Roots --> Structural[Descendant structural closure]
-    Structural --> References[Validate typed reference closure]
-    References --> Canonical[Build one canonical Scene]
-    Select --> Evidence[Source-scope and provenance evidence]
+    Request[Format-owned scene selection] --> Select[Resolve the scene or infer parentless roots]
+    Select --> Roots[Ordered scene roots]
+    Roots --> Structural[Descendant closure]
+    Structural --> References[Check retained references and resource dependencies]
+    References --> Canonical[Build and validate the owned Scene]
+    Select --> Evidence[Selection and loss diagnostics]
     References --> Evidence
 ```
 
-Before selection, the adapter validates the complete source document's syntax/schema, index ranges,
-declared scene roots, node graph safety, and global required-extension claims under bounded work. It
-does not materialize unselected payloads merely to validate those structural facts. The selected roots
-and their descendants then form the structural closure.
+Validate document-level structure and required-extension declarations before materializing the
+projection. Scene root indices, child links, multiple parents, and cycles are checked across the
+whole source graph. Materialize the selected root list in source order and keep a source node once
+when other declared scenes also reference it. The selected graph may contain several roots.
 
-The adapter computes the retained resource closure through these forward edges only:
+Retained resources follow forward references from the selected nodes:
 
-- selected source node to its camera, light, and mesh-instance projection;
-- mesh instance to logical mesh and optional skin;
-- logical mesh to primitives, morph definitions, and default weights;
-- primitive to indices, attributes, influences, morph deltas, and material;
-- each retained typed data reference through its complete source-storage dependency chain; for glTF,
-  this includes accessor and sparse-accessor references to buffer views and buffers, plus image
-  references to buffer-view, data-URI, or authorized external payloads;
-- material to texture bindings, then texture to image and sampler;
-- skin to its joint palette, skeleton-root hint, and inverse-bind resource, provided every referenced
-  node is already in the structural closure;
-- retained animation clip to its retained channels and their target owners, each channel to its
-  sampler, and each sampler to its input/output data dependencies; a shared source sampler is retained
-  once; and
-- admitted typed extension references through the owning extension schema.
+- Nodes retain their cameras, lights, and mesh instances. An instance retains its logical mesh and
+  optional skin. Primitives retain their material, topology, attribute, and deformation payloads.
+- A retained material can reference textures, samplers, and images. Accessors and sparse accessors
+  retain the required buffer views and buffers. Retained image references use inline or authorized
+  external payloads according to the image load policy.
+- A skin retains inverse-bind data and references nodes already in the structural closure. A joint
+  or skeleton root outside that closure is an error in either import mode.
+- A retained animation channel brings its target and sampler dependencies into the resource closure.
+  Required extension references follow the owning extension's schema and must resolve within the
+  projection. Optional extension handling follows the format's documented recovery policy.
 
-The closure never expands from a globally declared mesh, material, image, skin, or animation back to
-otherwise unselected nodes. It then applies the typed cross-reference rules without cloning nodes or
-importing arbitrary nodes from an unselected scene:
+Scope follows selected owners. Resource declarations cannot bring arbitrary unselected nodes into
+the scene. Unselected payloads can remain unopened while graph validation and selected-resource
+reference checks run.
 
-- resources enter only when reachable from retained canonical owners;
-- a skin joint or skeleton root outside the structural closure is a hard error;
-- an animation clip with no retained target is omitted as a whole outside the selected source scope;
-  a clip whose channels all target retained owners enters unchanged; a mixed-target clip fails by
-  default and may omit outside channels only under the caller's explicit loss policy, producing a
-  non-empty filtered clip whose clip-level provenance records the projection operation plus one
-  deterministic loss/provenance record per omitted channel; and
-- required extension references outside the closure fail. Optional extension loss follows its
-  existing schema and loss-policy rules.
+A clip with no retained channels is outside the projection and is omitted as a whole. A clip with
+both retained and out-of-scope channels fails in Strict. Lenient retains the in-scope channels in
+source order and reports the removed channels in a scope diagnostic. Preserve the clip duration
+using the retained keys and valid declared input maxima for removed channels, without opening
+payloads solely to read the removed channels. A retained channel keeps its source timing and
+interpolation.
 
-A clip wholly outside the selected projection is a scope omission, not semantic loss. By contrast,
-removing an outside-target channel from a mixed clip changes retained-domain content and therefore
-creates one semantic-loss record per removed channel. A retained or filtered clip preserves its
-source clip identity, source time domain, original duration, and retained channel source order and
-stable source identities. Filtering changes only the channel set and adds projection provenance; it
-does not renumber retained source channels or recompute duration from the remaining keys.
-
-A source node listed by both a selected and an unselected scene is one retained node, not two
-canonical children. Scene membership outside the selected projection remains source-scope evidence;
-it does not create a second parent or a duplicate canonical node.
-
-Selection is a caller or source-document authorization to choose a projection, not blanket authority
-to discard semantics inside that projection. The import report records a bounded, deterministic
-`SourceScopeRecord` whose outcome is either `DeclaredScene(SourceIdentity)` or
-`ParentlessNodeProjection(DocumentIdentity)`. It also records retained counts and omitted counts by
-source object kind, omitted scene identities, stable source digests, and loss/provenance entries for
-omitted retained-domain semantics. If detail would exceed the report budget, it preserves exact typed
-counts and a source digest through ADR 0036's explicit bounded-evidence rules rather than silently
-dropping the record. Optional detail collapses only when the caller separately authorizes
-`ImportLossKind::ProvenanceEvidenceLoss`; `SourceSemanticLoss` does not imply that authority. The
-collapsed record carries a typed source-scope loss subject and explicit fidelity state. Without that
-authority, or when the collapsed record plus its loss fact cannot be retained atomically, the import
-fails before record submission.
-
-This ADR owns the semantic `SourceScopeRecord` schema, its scene-selection outcome, retained/omitted
-object-kind semantics, and completeness rules. ADR 0036 owns the identity, digest, provenance, and
-loss representations used by those fields. A downstream lifecycle may provide a ledger-charged
-builder and sealed submission/transport capability, but it cannot redefine or partially publish the
-record. A parser may finalize at most one record; once recorded, the same evidence survives in either
-the success report or a later terminal failure and cannot be replaced by the parser.
-`SourceScopeRecord` is report evidence, not another canonical Scene collection. The canonical Scene
-carries the selection operation through its scene-level provenance attachment; the import report
-retains the bounded selection detail and any loss records.
-
-`AllDeclaredScenes` is deliberately not a v1 option. A union would need to represent scene variants
-and duplicate source-root membership without violating the one-tree ownership rule. A caller that
-needs several declared scenes imports each explicit projection separately until a later accepted ADR
-defines a first-class multi-scene aggregate.
+Retained scene-level extras and source indices stay available through the format's metadata and
+provenance interfaces. The import outcome carries diagnostics and observed asset accesses. A caller
+that needs several declared scenes can import each projection separately. A multi-scene aggregate
+would require its own decision.
+[glTF profile](../formats/gltf.md) · [Scene and animation regressions](../../crates/baozi-format-gltf/tests/gltf/scene.rs)
 
 ## Considered Options
 
 ### Option A: Select the first declared scene when no default exists
 
-This is easy to implement and matches the old adapter behavior, but makes source order an implicit
-semantic choice and hides excluded content. Rejected.
+An implicit selection hides excluded content. Strict requires a declared or explicit choice when
+the document is ambiguous. Lenient provides the diagnosed recovery defined above.
 
 ### Option B: Always union all declared scenes into the canonical root
 
 This avoids omission, but duplicates or shares source roots and leaves no faithful representation for
-source scene variants in the one-tree Scene. Rejected for the canonical v1 model.
+source scene variants in a single owned scene. Rejected.
 
 ### Option C: Typed explicit projection with a checked closure and source-scope evidence
 
@@ -163,7 +107,8 @@ excluded or lossy semantic observable. Chosen.
 
 ## Consequences
 
-- Format adapters cannot invent a fallback selection for ambiguous multi-scene documents.
+- Each format defines scene selection explicitly. A fallback for an ambiguous source document
+  requires a documented recovery and a diagnostic.
 - Source-scene selection stays format-owned while its closure, loss, provenance, and canonical-tree
   consequences are consistent across format adapters.
 - glTF import tests must distinguish document default, sole scene, explicit selection, missing
@@ -175,46 +120,34 @@ excluded or lossy semantic observable. Chosen.
 
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
-| Existing assets rely on first-scene fallback | High | Return a typed selection-required error and expose explicit format options. |
-| Selection hides a meaningful reference | Critical | Validate typed skin, animation, and extension closure before builder entry. |
-| Source-scope evidence becomes unbounded | High | Charge records and use deterministic per-kind digest/count collapse only with explicit `ProvenanceEvidenceLoss` authority and atomic loss evidence. |
-| A later format needs real scene variants | Medium | Keep `AllDeclaredScenes` out of v1 and require a separate aggregate decision. |
+| An ambiguous document selects an unexpected scene | High | Expose explicit format options, reject ambiguity in Strict, and diagnose the Lenient recovery. |
+| Selection hides a meaningful reference | Critical | Check skin, animation, and extension closure against retained owners. |
+| Source-scope evidence grows with omitted content | High | Bound diagnostics and observed asset entries through the import limits. |
+| A later format needs real scene variants | Medium | Require a separate multi-scene aggregate decision. |
 
 ## Success Metrics
 
 | Metric | Target | Measurement |
 | --- | --- | --- |
-| Selection determinism | No ambiguous document selects a scene by declaration order | multi-scene no-default negative fixtures |
+| Selection determinism | Ambiguous glTF defaults fail in Strict and produce an ordered, diagnosed fallback in Lenient | multi-scene selection fixtures |
 | Closure integrity | Every retained typed reference resolves inside the selected projection | skin, animation, and extension closure tests |
-| Evidence completeness | Every projection reports selected and excluded source scope within budget | report/provenance and digest-collapse fixtures |
+| Evidence completeness | Mixed-clip losses and observed asset reads appear in bounded import outcomes | scope and dependency fixtures |
 
 ## Acceptance Criteria
 
-- A glTF document with multiple scenes and no default fails unless the caller selects one explicitly.
-- A single declared scene and a declared default select deterministically without first-scene fallback.
-- A document with no declared scenes can produce a validated projection only from validated
-  parentless nodes and records `ParentlessNodeProjection` rather than inventing a scene identity.
-- Every projection retains deterministic generated root provenance and ordered authored roots,
-  including empty and single-root source scenes.
-- Whole-document structural validation rejects malformed unselected indices/graphs without
-  materializing unselected resource payloads.
-- Any lifecycle consumer retains exactly the recorded source-scope evidence on both success and later
-  failure; duplicate recording and uncharged detail fail before publication.
-- Exact-budget detail is retained losslessly; excess detail fails under preserve-or-fail, while an
-  explicitly authorized collapse retains exact typed counts/digest plus one typed
-  `ProvenanceEvidenceLoss` record. Failure to retain that loss record publishes no source-scope record.
-- A shared source root is retained once, and a skin or required reference outside the selected closure
-  cannot enter the canonical Scene.
-- Mixed-target animation channels fail by default or produce deterministic policy-authorized loss and
-  provenance evidence; no channel is silently omitted.
-- Whole-clip scope omission creates no semantic-loss record, while a filtered clip retains source
-  identity, duration, time domain, channel order/identity, and one loss record per removed channel.
+- Test glTF's declared default, sole scene, explicit index, Strict ambiguity error, and Lenient
+  fallback warning.
+- Test inferred parentless roots, empty declared scenes, shared roots, and source root order.
+- Reject malformed nodes or scene roots outside the projection without opening unselected payloads.
+- Reject skins and required references that escape the selected closure.
+- Test both modes for mixed-target clips and verify retained channel order, declared duration, and
+  untouched unselected sidecars. A clip wholly outside the projection is a scope omission.
 
 ## Sources
 
 - [glTF 2.0 scenes and node hierarchy](https://github.com/KhronosGroup/glTF/blob/5ec16c42e5ed044f26ce2a5b741ed5c57cf622f3/specification/2.0/Specification.adoc)
-- [ADR 0027 glTF backend ownership](0027-gltf-backend-ownership-and-replacement-policy.md)
-- [ADR 0036 source identity and provenance](0036-source-identity-provenance-and-metadata.md)
+- [glTF profile](../formats/gltf.md)
+- [Scene projection source](../../crates/baozi-format-gltf/src/scene.rs)
 
 ## Amendment History
 
@@ -230,8 +163,9 @@ excluded or lossy semantic observable. Chosen.
 - Optional unsupported declarations without retained payloads produce only
   `gltf.extension_uninterpreted_declaration`, after selected-payload validation. This supersedes the
   earlier `gltf.extension_ignored` claim; it does not report nonexistent retained-domain loss.
-- The [unlit execution plan](../plans/2026-11-01-008-feat-gltf-unlit-materials-plan.md) and
-  [profile](../formats/gltf.md#unlit-materials-and-optional-extensions) define the admitted slice.
+- The unlit-material work defined the admitted slice. The glTF documentation records the
+  supported material profile.
+  [glTF profile](../formats/gltf.md)
 
 ### 2026-11-01: Deliver explicit frozen glTF selection and request evidence
 
@@ -261,8 +195,9 @@ excluded or lossy semantic observable. Chosen.
   legal empty scenes need no explicit empty array. Borrowed animation-channel metadata owners
   use retained global rows, independently of non-contiguous/repeated source channel ordinals;
   source identities and filtering provenance remain unchanged.
-- Verification: the [execution plan](../plans/2026-11-01-007-feat-gltf-scene-selection-plan.md)
-  owns this slice's implementation and revision-qualified evidence.
+- Verification: the explicit-selection work recorded this slice's implementation and
+  revision-qualified evidence. Current scope regressions exercise the public import path.
+  [Scene regression tests](../../crates/baozi-format-gltf/tests/gltf/scene.rs)
 
 ### 2026-09-02: Admit typed `KHR_texture_transform` bindings
 
@@ -279,13 +214,13 @@ excluded or lossy semantic observable. Chosen.
   effective coordinate source, and canonical snapshot impact; missing declaration and out-of-range
   override fixtures fail before source-scope publication or dependency references.
 - Deferred: extension source-scope rows, schemas with reference edges, extras, and complete
-  dependency provenance remain U6 admission work. This amendment does not promote glTF to the
-  public facade.
+  dependency provenance remained pending for the later glTF admission review. Facade registration
+  was outside this amendment.
 - Review: 2026-09-02 typed texture-transform admission review.
 
 ### 2026-08-31: Gate global glTF extension declarations
 
-- Affected: glTF JSON-root admission, backend validation ordering, and the U6 development matrix.
+- Affected: glTF JSON-root admission, backend validation ordering, and the development matrix.
 - New: after `gltf::json::Root` deserialization and before `gltf::Document::from_json`, Baozi
   rejects empty or duplicate `extensionsUsed`/`extensionsRequired` names and requires every required
   name to appear in the used set. Borrowed names are copied only as metered references, sorted under
@@ -329,8 +264,8 @@ excluded or lossy semantic observable. Chosen.
 - Verification: resource-closure tests cover omitted external resources, exact work-budget failure,
   closure-phase cancellation before scope publication or dependency references, selected-reference
   failure precedence, source-index ordering, and selected data-URI or buffer-view image materialization.
-- Deferred: typed extension closure and complete dependency provenance remain U6 admission work;
-  this amendment does not promote glTF to the public facade or claim full extension completeness.
+- Deferred: typed extension closure, complete dependency provenance, and facade registration
+  remained outside this slice.
 - Review: 2026-08-24 glTF resource-closure evidence review.
 
 ### 2026-08-24: Isolate GLB BIN data from the bootstrap document backend

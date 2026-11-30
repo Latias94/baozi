@@ -6,8 +6,9 @@ authors:
   - Codex
 decision_type: architecture
 depends_on:
-  - docs/adr/0001-baozi-assimp-compatible-architecture.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 related:
+  - docs/adr/0001-baozi-assimp-compatible-architecture.md
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0005-testing-fuzzing-and-differential-oracle-strategy.md
   - docs/adr/0006-public-api-versioning-and-crate-stability-policy.md
@@ -16,10 +17,10 @@ related:
   - docs/adr/0018-parser-tooling-and-format-owned-parser-policy.md
   - docs/adr/0027-gltf-backend-ownership-and-replacement-policy.md
 evidence:
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
-  - crates/baozi-format-stl/src/lib.rs
-  - crates/baozi-format-obj/src/lib.rs
-  - crates/baozi-format-ply/src/lib.rs
+  - docs/architecture/parser-tool-audit-checklist.md
+  - crates/baozi/src/formats/stl.rs
+  - crates/baozi/src/formats/obj/mod.rs
+  - crates/baozi/src/formats/ply/mod.rs
   - crates/baozi-format-gltf/src/lib.rs
 ---
 
@@ -29,11 +30,12 @@ evidence:
 
 This accepted decision governs how a format parser is selected, contained, documented, and
 promoted. Acceptance establishes the policy; it does not claim that every current format has met a
-particular maturity tier. Current support and verification status live in format evidence records
-and the canonical refactor plan.
+particular maturity tier. Format support pages and verification records describe the current
+implementation.
 
-Public compatibility consequences are owned solely by ADR 0006. Parser tooling details are refined
-by ADR 0018, but no tooling decision may weaken this format-private boundary.
+ADR 0006 owns the public compatibility consequences. Parser tooling follows the same
+format-private boundary as hand-written parsers.
+[Parser-tool audit checklist](../architecture/parser-tool-audit-checklist.md)
 
 ## Context
 
@@ -55,7 +57,7 @@ Baozi uses a hybrid, per-format parser strategy behind a mandatory format-privat
   acceptable dependency exists
 - use a mature Rust dependency when it reduces real complexity and passes license, target, MSRV,
   safety, resource, and replacement gates
-- use parser tooling selectively inside the format crate under ADR 0018
+- use parser tooling selectively inside the format implementation
 - convert backend data into Baozi-owned canonical IR before it leaves the format crate
 - use Assimp only as an optional external behavioral/differential oracle over curated fixtures
 - never introduce a stopgap alternate backend, Assimp binding, or parallel old/new public model to
@@ -67,8 +69,8 @@ Baozi uses a hybrid, per-format parser strategy behind a mandatory format-privat
 
 ```mermaid
 flowchart LR
-    Snapshot[Bounded input snapshot] --> Scope[Capability-limited parse scope]
-    Scope --> Format[baozi-format-*]
+    Input[Admitted asset bytes or stream] --> Context[ImportContext]
+    Context --> Format[Format implementation]
     Format --> Backend{Private backend}
     Backend -->|owned parser| Owned[Format-owned parser]
     Backend -->|admitted crate| Dependency[Third-party Rust parser]
@@ -76,8 +78,8 @@ flowchart LR
     Owned --> Convert[Format-owned semantic converter]
     Dependency --> Convert
     Tool --> Convert
-    Convert --> Author[Bounded core authoring capability]
-    Author --> Validate[Central validator]
+    Convert --> Author[Owned Scene]
+    Author --> Validate[Central validation and import limits]
     Validate --> Scene[Validated canonical Scene]
 ```
 
@@ -85,9 +87,9 @@ The backend and any intermediate AST/event/error types are private implementatio
 not appear in the facade, canonical IR, public outcomes, diagnostics, typed options, snapshots, or
 support promises.
 
-Every parser receives resources only through the selected session capability. It cannot reopen the
-primary asset, access raw application IO, finalize reports, assign lifecycle stages, or construct a
-validated result.
+First-party parsers obtain admitted primary and dependent resources through `ImportContext`.
+The driver owns report finalization and validates the returned scene. The application backend owns
+resource authorization.
 
 ### Backend Replacement
 
@@ -98,7 +100,7 @@ A replacement must run the same:
 - Baozi-owned fixture corpus and normalized semantic expectations
 - malformed, resource-limit, dependency-IO, and cancellation cases
 - facade-path import and validation contracts
-- deterministic snapshot/digest comparisons
+- deterministic fixtures comparing the relevant scene values and diagnostics
 - format fuzz target and required target builds
 
 Backend-specific quirks are not preserved unless the format contract deliberately documents them
@@ -117,7 +119,7 @@ applicable baseline admission gates pass:
    process-global assumptions;
 4. no parser/backend type crosses the format boundary;
 5. attacker-controlled counts, recursion, reads, and decoded storage are bounded before allocation
-   or backend amplification and fit the session's attempted/live/committed accounting;
+   or backend amplification and fit the applicable import limits and byte budget;
 6. admitted malformed inputs become bounded Baozi failures rather than panic, abort, unbounded
    recursion, unchecked allocation, or invalid validated success;
 7. source spans and backend errors map to bounded Baozi diagnostics without host-path leakage; and
@@ -152,8 +154,7 @@ either durable decision.
 
 ### Feature Authority
 
-ADR 0007 is the sole authority for facade feature names, default/all-format composition, crate
-topology, and feature CI. This ADR imposes one parser-boundary constraint on that composition:
+ADR 0049 defines facade feature composition, crate topology, and the baseline CI policy. This ADR imposes one parser-boundary constraint on that composition:
 facade features express formats or capabilities, never backend implementation choices.
 
 A backend-specific Cargo feature, when unavoidable inside an unpublished format crate, remains
@@ -259,8 +260,8 @@ Negative:
 | Boundary isolation | public API/rustdoc search exposes no parser backend AST, error, handle, or Assimp type |
 | Capability discipline | production format code has no direct policy-bypassing primary/sidecar IO path |
 | Safety admission | a backend with a known panic, abort, unbounded-allocation/recursion, or invalid-success path has no first-party registration, inventory entry, or facade format feature |
-| Replacement safety | admitted wrapped backends pass the same facade, semantic, malformed, limit, snapshot, and fuzz harness as owned parsers |
-| Feature boundary | ADR 0007's machine gate finds no facade backend selector and every backend configuration preserves canonical semantics |
+| Replacement safety | admitted wrapped backends pass the same facade, semantic, malformed, limit, regression, and fuzz harness as owned parsers |
+| Feature boundary | Review and isolated feature checks verify that facade features select capabilities and every backend configuration preserves canonical semantics |
 | Promotion evidence | each backend satisfies ADR 0011's structured maturity/evidence gate without using backend popularity as proof |
 | Target safety | each backend satisfies the target, sanitizer, and package gates owned by the target/release authorities |
 | Failure truth | unsupported semantics and backend failures return structured errors/diagnostics instead of silent drops |
@@ -269,10 +270,7 @@ Negative:
 
 Implementation status changes over time. Consult:
 
-- [Canonical architecture refactor plan](../plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md)
-- [STL format crate](../../crates/baozi-format-stl/)
-- [OBJ format crate](../../crates/baozi-format-obj/)
-- [PLY format crate](../../crates/baozi-format-ply/)
+- [Built-in STL, OBJ, and PLY importers](../../crates/baozi/src/formats/mod.rs)
 - [glTF format crate](../../crates/baozi-format-gltf/)
-- [Format support documents](../formats/)
-- [Engineering memory index](../knowledge/engineering/index.md)
+- [Format support documents](../formats/support-matrix.md)
+- [Behavior gates](../testing/behavior-gates.md)

@@ -29,6 +29,8 @@ Neither mode waives resource limits or changes backend authorization.
 | `max_nodes` | 65,536 | Scene nodes, including projected occurrences when a format expands source instances. |
 | `max_depth` | 256 | Scene depth with roots at depth one. Syntax and composition layers can impose tighter bounds. |
 | `max_image_bytes` | 512 MiB | Distinct encoded or raw scene image payload bytes, not future decoder output. |
+| `max_custom_properties` | 16,384 | Selected authored custom properties captured across one import. |
+| `max_custom_property_bytes` | 4 MiB | Captured property keys, owned values, and metadata entry slots. The charge also counts toward `max_total_bytes`. |
 | `max_diagnostics` | 1,024 | Retained diagnostics, not the number of issues detected. |
 
 Seekable inputs are buffered in steps of at most 64 KiB. Keep the source and backing stable
@@ -43,14 +45,14 @@ is cooperative and cannot interrupt a blocked backend call.
 
 | Boundary | Checks and residual risk |
 | --- | --- |
-| Memory | Bytes-only imports have no external sidecar backend. `MemoryAssetIo` can supply an explicit per-job map without fetching URIs. Internal package members remain accessible to package readers. |
+| Memory | `SharedBytes` gives asset handles and owned image payloads shared, immutable byte storage. The import still applies its resource quotas to the admitted data. Bytes-only imports have no external sidecar backend. `MemoryAssetIo` can supply an explicit per-job map without fetching URIs. Internal package members remain accessible to package readers. |
 | Native filesystem | `FsAssetIo` defaults to `SameRoot`. It checks lexical paths and canonical targets. `OutsideRoot` is a confinement failure and `Deny` reports `ExternalDenied` on external resolution. `Unrestricted` is not suitable for untrusted assets. Canonicalization, metadata and open are separate operations. A concurrent directory or symlink change can race those checks. Use a stable application-owned tree or a backend that enforces confinement when opening. |
 | URI and data URI | `AssetPath` does not authorize a resource. `resolve_uri_relative` can change origins. The same-origin helper rejects userinfo in either URI and compares scheme, host and effective port, not DNS, addresses or redirects. Local URI decoding rejects malformed escapes and decoded separators, colons and controls. glTF checks decoded data URI size before allocation and charges image bytes separately to the image quota. |
 | ZIP | `ZipAssetIo` does not extract to the host. It rejects paths that escape its namespace, duplicate normalized names, encryption, unsupported entry types and methods other than Store and DEFLATE. It checks directory and member bounds before reading and verifies decoded length, valid end of compressed input and CRC before caching. CRC is not authentication. |
 | FBX zlib | Declared array counts and widths bound decoded bytes and reserve them in the shared ledger. Chunked decoding polls cancellation and requires exact decoded length, complete framing and no trailing compressed bytes. |
 | USDC / LZ4 | The Crate reader checks section ranges and overlap, bounded table and path references, and value recursion. The LZ4 reader bounds declared expansion and scratch, checks each span and match offset, and requires exact output for fixed-size streams. |
 | XML | The shared 3MF and COLLADA reader accepts UTF-8 XML 1.0 and rejects DTDs. Only predefined and numeric character references are allowed. There is no external entity resolution. Both readers cap attributes at 256 per element and encoded attribute values at 64 KiB. COLLADA uses `max_depth` for XML depth and 3MF allows a minimum syntax depth of eight without increasing its scene limit. |
-| Plugin binary records | `BinaryReader` checks cursor ranges and can share the import's byte ledger, cancellation token and depth setting. Managed `BinaryRead` records can enforce magic, field constraints and explicit count ceilings. On error they roll back the cursor and charges from managed reads in the record. This does not roll back allocations, IO, or side effects managed by the plugin itself. |
+| Plugin binary records | `BinaryReader` checks cursor ranges. Attach the import budget and cancellation token with `with_budget`, and pass `ImportLimits::max_depth` through `with_max_depth` to use the job's depth limit. Otherwise managed reads default to 256 levels. Each managed record and nonempty counted array adds a level. The `BinaryRead` derive can enforce magic, field constraints, and count ceilings. A failed record restores its cursor and releases its managed charges, including successful nested reads. The plugin owns allocations, IO, and other side effects outside the record transaction. |
 
 A network-backed `AssetIo` is a caller capability, not a built-in transport. Prefer a manifest of
 approved assets. If the backend fetches on demand, authorize the initial URL, every redirect and
@@ -145,9 +147,13 @@ but the upstream encoder can allocate its compressed frame before calling that s
 `TextureTranscoder::ktx2_uastc()` checks block-aligned dimensions, mip layout and container
 size before allocating encoded output. KTX2 is an output target, not a raw decoder.
 The passes do not fetch external images and stage replacements before changing scene images.
-Codec-internal scratch is not fully captured by the pixel-plane cap. Cancellation cannot
-preempt a synchronous third-party codec call.
-[Image codec limits](../../crates/baozi-image-codec/README.md)
+JPEG preflight checks frame dimensions, component and sampling layouts, and the working-space
+bound for scanlines, coefficient planes, and color conversion before pixel decode with
+`zune-jpeg` 0.5. The decoder header must agree with the preflight. The pixel-plane cap covers
+specified working allocations. The host must allow for additional codec-internal scratch and
+for synchronous codec calls that cannot be interrupted.
+[Image codec limits](../../crates/baozi-image-codec/README.md) ·
+[JPEG preflight](../../crates/baozi-image-codec/src/raster/jpeg.rs)
 
 CI runs deterministic regressions, parser and edit-lifecycle fuzzing, and in-memory round trips
 covering all six writers. The separate Draco target exercises the decoder directly. Differential

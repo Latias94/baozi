@@ -42,9 +42,9 @@ The test matches the polygons one-to-one, including duplicates. It ignores polyg
 order, control-point numbering, and attribute splits. Within each polygon, the starting corner
 may rotate, but all corners must follow in the same direction. Each coordinate must match
 within `1e-5 * max(1, abs(reference_component))`. Swapping corners between polygons or
-reversing winding can no longer pass by preserving the same unordered set of positions.
-The test still checks bounds, units, mesh placements, polygon counts, and clip durations.
-Two separate tests preserve the Strict GLB readback coverage.
+reversing winding fails even when the unordered set of positions matches. The test also checks
+bounds, units, mesh placements, polygon counts, and clip durations. Two separate tests check
+Strict GLB readback.
 [Rust conformance tests](../../tools/consumers/fbx-conformance/tests/conformance.rs)
 
 ## Regenerate the references

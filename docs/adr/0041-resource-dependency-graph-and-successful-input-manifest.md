@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-16
 updated: 2026-11-19
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
   - docs/adr/0016-import-options-presets-and-configuration-precedence.md

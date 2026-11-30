@@ -6,12 +6,13 @@ authors:
   - Codex
 decision_type: architecture
 depends_on:
-  - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
-  - docs/adr/0008-math-coordinate-units-and-numeric-policy.md
-  - docs/adr/0012-material-texture-image-and-color-space-policy.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 supersedes:
   - docs/adr/0015-mesh-topology-vertex-attributes-skinning-and-animation-semantics.md
 related:
+  - docs/adr/0008-math-coordinate-units-and-numeric-policy.md
+  - docs/adr/0012-material-texture-image-and-color-space-policy.md
+  - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0023-material-and-custom-attribute-extension-model.md
   - docs/adr/0031-animation-skin-morph-and-deformer-contract.md
   - docs/adr/0032-postprocess-remap-and-derived-data-contract.md
@@ -32,261 +33,104 @@ Baozi `Mesh` would likewise split logical identity or force silent attribute exp
 
 ## Decision
 
-A `LogicalMesh` owns one or more `Primitive` values. Logical identity, name, provenance, morph target
-definitions, and default morph weights belong to the logical mesh. Each primitive independently
-owns topology, indices, a typed material assignment, geometric attributes, morph delta streams,
-primitive bounds state, and provenance. Primitive, logical-mesh, and scene bounds are three different
-derived owners; none substitutes for another.
+A `LogicalMesh` owns its name, primitives, morph target definitions, and default morph weights.
+A `Primitive` owns its topology, index stream, material and variant assignments, attributes,
+morph deltas, and optional local bounds. A mesh instance places a logical mesh on one node and
+can select a skin, override morph weights, or supply additional local placement transforms.
 
-`LogicalMeshId` is scene-local and generation-qualified. `PrimitiveId` and `MorphTargetId` contain
-the scene generation, owning logical-mesh dense index, and local dense index. Lookups reject a wrong
-generation or owner before checking the local range, so equal local indices cannot be confused
-across meshes. They are remapped explicitly when a mesh's local collections change and never serve
-as source identities. Storage may retain private local index components; public access derives the
-generation and logical-mesh owner from the scene under ADR 0045 rather than trusting caller-supplied
-numbers. ADR 0045 owns generation-token publication.
+`MeshId` and `MeshInstanceId` are scene-local arena IDs. Primitives and morph targets use slots
+in their owning mesh. An operation that changes a collection must remap its affected references.
+A format can preserve its own source index independently of these slots.
 
 ```mermaid
 classDiagram
     class LogicalMesh {
-      LogicalMeshId id
       Primitive[] primitives
-      MorphTargetDefinition[] morphTargets
-      f32[] defaultWeights
+      MorphTargetInfo[] morph_targets
+      f32[] default_morph_weights
     }
     class Primitive {
-      PrimitiveId id
-      Topology topology
-      IndexStream indices
-      Attribute[] attributes
-      MaterialAssignment material
-      DerivedBounds bounds
+      TopologyKind topology
+      u32[] indices
+      MaterialId material
+      Aabb bounds
     }
     class MeshInstance {
-      MeshInstanceId id
-      NodeId owner
-      LogicalMeshId mesh
-      SkinId? skin
-      f32[] morphOverrides
+      NodeId node
+      MeshId mesh
+      SkinId skin
+      f32[] morph_weights
     }
-    LogicalMesh "1" *-- "1..*" Primitive
+    LogicalMesh "1" *-- "0..*" Primitive
     LogicalMesh "1" <-- "0..*" MeshInstance
-    Node "1" <-- "0..*" MeshInstance : canonical owner edge
-    Primitive "1" *-- "0..*" Attribute
+    Node "1" <-- "0..*" MeshInstance
 ```
 
-Every primitive is homogeneous: one topology and one material assignment. The assignment is
-`Unspecified`, `Authored(MaterialId)` or `ImplicitDefault(MaterialId)` under ADR 0012. Supported raw topologies
-include points, line lists, line strips, line loops, triangle lists/strips/fans where
-source-preserving, and polygons with explicit face boundaries. Patches are admitted only when a
-producer and bounded descriptor exist; no placeholder topology variant is added in advance.
+### Topology and cardinality
 
-An index stream addresses the primitive's vertex domain. An absent index stream is explicitly
-non-indexed, not an empty indexed stream. `corner_count` is the index count when indexed and vertex
-count otherwise. Topology derives `face_count`: points use one corner per face; line and triangle
-lists require counts divisible by two and three; line strips use `max(corner_count - 1, 0)`; line
-loops use zero faces for fewer than two corners and otherwise one segment face per corner, including
-the closing last-to-first segment; triangle strips/fans use `max(corner_count - 2, 0)`; polygons use
-explicit boundaries of at least three corners whose checked sum equals `corner_count`. The primitive
-therefore calculates every domain count without inspecting attribute payloads. A strip, fan, or loop
-corner is one source index-stream element; lowering it to independent faces publishes the duplicated
-Corner remap rather than changing this raw cardinality definition.
+Each primitive has one `TopologyKind` and an optional base material. Variant overrides can select
+another material for that primitive. Supported topologies include points, line lists, strips, and
+loops, triangle lists, strips, and fans, and polygons with explicit face boundaries.
 
-### Attribute Contract
+`indices = None` uses the positions in order. `Some(vec![])` defines zero corners. An explicit
+index addresses the primitive's vertex domain and must be in range. The corner count is the index
+count when indexed and the position count otherwise. `polygon_face_sizes` is present only for
+polygons. Each polygon has at least three corners and the checked sum of its sizes equals the corner
+count. Lists require complete line pairs or triangle triples. A nonempty line strip or loop needs
+at least two corners, and a nonempty triangle strip or fan needs at least three.
 
-Each `Attribute` declares:
-
-- semantic: a typed built-in semantic or validated namespaced custom semantic
-- domain: `Vertex`, `Corner`, or `Face`
-- payload format: retained scalar kind and lane count
-- payload: dense values or sparse indices/values with an explicit logical element count
-- provenance
-
-`GeometryAttributeAuthoring` and `AttributeData` use typed F32, F64, U32 or I32 payloads.
-Lane count is non-zero; built-ins use the exact ranges below and custom streams use `1..=16`.
-The adapter consumes source byte order, narrower integer widths and normalized encodings before
-submitting logical values. Retained payloads carry neither a byte-order flag nor an unevaluated
-normalization or packed-buffer decoder. For example, an unnormalized source U16 custom field can
-retain its integer values in U32 without narrowing or implicit float conversion. This typed payload
-contract is not a public byte-layout or `repr` promise under ADR 0009.
-
-The current built-in schema is normative:
-
-| Semantic | Allowed domain | Allowed format |
-| --- | --- | --- |
-| `POSITION` | Vertex | `F32 x 3` or `F64 x 3`, no normalization |
-| `NORMAL` | Vertex, Corner, or Face | `F32 x 3` or `F64 x 3`, no normalization |
-| `TANGENT` | Vertex or Corner | `F32 x 4` or `F64 x 4`, no normalization; lane 4 is handedness |
-| `TEXCOORD_n` | Vertex or Corner | evaluated `F32` or `F64`, with 1, 2, or 3 lanes; admitted normalized source encodings retain their adapter-defined evaluation |
-| `COLOR_n` | Vertex, Corner, or Face | `F32` or `F64`, with 3 or 4 lanes; normalized source integers use their format's declared evaluation |
-| `SMOOTHING_GROUP` | Face | `U32 x 1`, no normalization; zero means off |
-
-Each `TANGENT` descriptor also owns typed construction and bitangent reconstruction declarations.
-`TangentConventions` permits independent unknown facts, and MikkTSpace requires `SignInW`.
-Non-Tangent descriptors cannot carry these declarations. Namespaced convention identities and
-text belong to the same geometry owner, admission, profile closure, borrowed read and snapshot
-as the attribute. Vertex and Corner Tangents on one primitive may declare different conventions.
-No Scene-wide or primitive-wide fallback applies. Deleting the attribute deletes its declarations.
-
-A validated namespaced custom semantic may use any primitive domain and any of the four retained
-scalar kinds within the lane limit. Tangent construction and handedness declarations describe the
-meaning of retained values; they do not register a generic payload codec.
-Adding a built-in semantic changes this table together with its producer, validator, typed view,
-remapper, snapshot, and fixtures; a name alone does not create an admitted built-in.
-
-Payload shape is also closed:
-
-```text
-Dense { values: AttributeBuffer }
-Sparse {
-    logical_count: u32,
-    indices: OwnedBuffer<u32>,
-    values: AttributeBuffer,
-    default: AttributeElement,
-}
-```
-
-One typed attribute payload has one scalar kind and lane count. Dense element count equals the
-owner-domain cardinality. Sparse indices are strictly increasing, unique, and in range; value count
-equals index count; the default has the same format; and `logical_count` equals the owner-domain
-cardinality.
-All byte/cell products are checked and charged before allocation.
-
-Vertex, Corner, and Face attributes are primitive-owned. Every scene-owned `MeshInstance` stores
-exactly one owner `NodeId`, while a node has zero or more instances through a derived query/index.
-No reciprocal attachment vector is canonical. A primitive's attribute cardinalities are independent
-of how many nodes reference its logical mesh; animation, skinning, and remaps address each placement
-through its mesh instance.
-
-| Domain | Cardinality authority | Examples |
-| --- | --- | --- |
-| Vertex | primitive vertex count | position, welded normals, custom vertex property |
-| Corner | primitive corner count | OBJ split UVs/normals, per-loop tangents |
-| Face | primitive face count | smoothing group, material source tag, PLY face property |
-
-`POSITION` is a vertex-domain geometric attribute and is required for geometry that declares
-vertices. Normals may use Vertex, Corner, or Face, while a face smoothing group cannot masquerade as
-vertex data. Sparse payload indices are sorted, unique, in range, and paired with the explicit
-default above.
-Within one owner, the normalized `(semantic, domain)` key is unique; UV/color set numbers are
-part of the semantic key. Dense payload length equals the domain cardinality, and a sparse payload's
-logical count equals it even when no explicit values are stored.
-
-Typed lookup takes the complete `(semantic, domain)` key. Vertex and Corner fields with the same
-semantic may coexist and must remain independently selectable. Convenience normal and UV lookups
-therefore require a domain; Position has the single fixed Vertex domain. Borrowed reads neither
-merge fields nor allocate a projection to resolve an ambiguous semantic.
-
-Skin influences are a dedicated primitive-owned `InfluenceRows` deformer stream, not a generic
-fixed-width `Attribute`. It declares vertex-domain cardinality and uses ADR 0031's checked offsets
-plus flat influence payload. Source `JOINTS_n`/`WEIGHTS_n` sets are representation-mapped into that
-one semantic stream without changing weights and are not duplicated as ordinary attributes.
-
-Domain-element identity follows the same ownership boundary. A Vertex, Corner, or Face remap
-endpoint is `(PrimitiveId, domain_index)`, where `PrimitiveId` carries the scene generation, logical
-mesh owner, and primitive-local index. ADR 0032 owns the relation and composition rules for those
-endpoints. Mesh placements have separate generation-qualified `MeshInstanceId` handles. Their skin
-selection, morph-weight overrides, and animation targets remain under ADR 0031; their metadata and
-source identity remain under ADR 0036.
-
-For each morph target and primitive, at most one delta stream exists for each supported semantic.
-A missing target/semantic stream means the all-zero delta defined by ADR 0031, not a second target
-identity or an unconstrained empty payload.
-
-Renderer-oriented expansion, triangulation, interleaving, and numeric lowering remain explicit.
-A canonical structural edit owns the remaps and applicable loss evidence required by ADR 0032.
-A read-only application layout instead borrows existing values and exposes their source endpoints;
-it publishes no Scene or operation report. Canonical storage does not force fixed `Vertex`, fixed
-UV/color channel counts, or `f32` conversion of custom integer data.
-
-The core authoring rail accepts dense F64 through `GeometryAttributeAuthoring::f64` and sparse
-F64 through `sparse_f64`. Position, Normal, Tangent, Texcoord and Color follow their built-in
-domain/lane rules above. Namespaced custom Vertex, Corner and Face streams use `1..=16` lanes.
-Producer and central retained validation require finite explicit/default values, exact owner-domain
-cardinality, and sorted unique sparse indices.
-F64 scalar sequences retain their bits, including signed zero and finite values outside the F32
-range. Copy/remap operations retain that width and sparse default/explicit distinction. A narrower
-application output is an explicit conversion choice under ADR 0008.
-
-F64 values count as one semantic cell and one scalar inspection each, with eight canonical payload
-bytes per scalar. Materialization retains typed F64 leaves; validation never lowers them through
-F32. Semantic snapshots identify `scalar=f64` and encode each scalar's full IEEE 754 `to_bits()`
-value as eight little-endian bytes. Preview values use sixteen hexadecimal digits. Scalar tag 3
-identifies F64 within the discriminated payload union; the tag is distinct from the draft-v1
-snapshot schema revision. A nonzero F64 scalar total is also included in the preview summary.
-
-### Borrowed List Application Layout
-
-`baozi-postprocess::list_vertices(PrimitiveRef)` explicitly exposes the seven canonical point,
-line and triangle assembly modes as Points, LineList or TriangleList draw tuples. It returns
-`Result<ListVertices, VertexLayoutError>`. Polygons require the separate geometric
-`triangulate_primitive` operation. `triangle_vertices` remains a strict TriangleList entry using
-the same view and sampler. The replaced `TriangleVertices` and `TriangleVertex` type names are
-removed; public types are `ListVertices` and `ListVertex`.
-
-The Scene retains source topology and all original data. Source Corner order is unchanged for
-native lists and points. Strips/fans/loops use the exact documented assembly order in the
-[reader contract](../model/reading-scenes.md#application-list-buffers), preserving degenerate
-primitives, strip parity and every loop closing edge. Short core-authored assemblies produce an
-empty view. Expansion is O(1) per tuple; construction checks the output u32 count and returns
-`VertexLayoutError::SizeOverflow` if necessary.
-
-`ListVertices` and `ListVertex` are `Copy` borrowed views. The layout exposes `primitive()`,
-`topology()` for the output list kind, `len()`, `is_empty()`, checked `vertex(index: usize)`,
-`vertices()` and an implicit `Range<u32>` `indices()`. Iterators are independent, exact-size,
-double-ended and cloneable. The application tuple index is separate from all source domains:
-
-| Field or endpoint | Source selection |
+| Topology | Face count |
 | --- | --- |
-| `index()` | Expanded output tuple ordinal |
-| `source_corner()` / Corner fields | Original assembled Corner ordinal |
-| `source_vertex()` / Vertex fields | Source indices at that Corner, or its implicit Vertex |
-| `source_face()` / Face fields | Original assembled element ordinal |
+| Points | One per corner |
+| Lines | One per pair |
+| Line strip | `max(corner_count - 1, 0)` |
+| Line loop | One per corner for a nonempty loop, including the closing edge |
+| Triangles | One per triple |
+| Triangle strip or fan | `max(corner_count - 2, 0)` |
+| Polygons | One per face size |
 
-A repeated fan hub therefore samples several Face values while retaining its original Corner and
-Vertex. Equal tuples remain repeated unless an application applies its own explicit deduplication
-policy. There is no welding, resampling, precision reduction or automatic geometry repair.
+### Attribute domains
 
-`ListVertex::attributes()` traverses every retained primitive attribute in order. Each
-`VertexAttribute` exposes its original `AttributeRef` through `attribute()` and its selected
-`AttributeElement` through `element()`. Keyed `attribute(semantic, domain)` lookup requires the
-complete key, preserving simultaneous Vertex and Corner normals or UVs and all Face/custom fields.
+| Domain | Cardinality | Examples |
+| --- | --- | --- |
+| Vertex | Position count | Authored positions, vertex normals, custom vertex properties |
+| Corner | Explicit or implicit corner count | OBJ split normals and UVs, per-corner tangents |
+| Face | Topology-derived face count | Smoothing groups and PLY face properties |
 
-Core `AttributeRef::element(index: usize)` returns `Option<AttributeElement>` with borrowed F32,
-F64, U32, or I32 scalar slices. Dense selection is O(1); sparse selection is O(log explicit count)
-and borrows either the explicit element or the retained default. Out-of-range selection is `None`.
-Scalar kind, lane count, signed-zero bits, and full F64 precision are preserved without allocation,
-normalization, or implicit conversion. `AttributeRef::data()` retains the source dense/sparse
-representation, indices, and defaults; sampling an element does not rewrite that representation.
+`Primitive::domain_len` returns the expected element count. Built-in streams store F32 normal,
+tangent, bitangent, UV, and color values. Positions support F32 and F64. UV tuples retain two or
+three lanes, colors use RGBA, and smoothing groups carry one `u32` per face with zero for a hard
+face. A tangent carries its basis and signed tangents use `w` to reconstruct the image-up
+bitangent. The coordinate policy defines that convention.
+[Coordinate conventions](../model/coordinate-and-render-conventions.md)
 
-`ListVertex::influences()` returns the complete source-Vertex row, retaining absence, empty rows,
-source order, weights, and palette-local joint indices. `morph_delta(target, semantic)` resolves the
-target through the same current primitive and returns `Result<Option<Vec3>, SceneLookupError>`.
-A foreign generation or logical-mesh owner fails lookup; a missing semantic stream is `None`, while
-an implicit sparse zero in a present stream is `Some(Vec3::ZERO)`. The primitive's other projections
-of the same logical target cannot supply its delta. Skin selection, palette interpretation, default
-morph weights, and instance overrides remain under ADR 0031; this view does not evaluate them.
+A custom stream has a nonempty semantic name, a domain, a positive lane count, and F32, F64, I32,
+or U32 scalar storage. Its scalar count equals the checked product of its domain size and lane
+count. Importers decode source byte order and normalize source encodings before storing typed
+values. Floating-point streams contain finite values. Preserve F64 values throughout the owned
+stream and make any narrowing explicit at an application boundary.
 
-Construction, iteration, element selection, and source queries perform no heap allocation and
-leave source topology, payloads, sparse presence, unreferenced vertices, identity, and provenance
-unchanged. Tuple slices borrow the Scene rather than the temporary layout or iterator. The helper
-has no operation invocation, retained artifact, account/resource report, or publication step.
-Application-owned buffer allocation and optional index collection occur outside the library's
-ownership and accounting boundary. The application chooses checked sizing, fallible reservation,
-field selection, packing, and cancellation of its own extraction loop. Attribute iteration visits
-the actual descriptor sequence once per tuple; keyed lookup is O(attribute count). No full scan,
-sort, or tuple cache is performed at construction. Expanding a highly shared mesh can repeat data
-up to the expanded list-Corner count; the zero-allocation view does not promise compact application
-buffers.
+An `InfluenceRows` stream has one row per vertex and addresses the placing instance's joint
+palette. Morph deltas use the target slots of their owning mesh. Each present stream has one
+vertex-domain delta per vertex or a sparse set of sorted, unique vertex indices and matching
+values. Missing morph deltas represent zero. The skin and animation contract defines how such
+streams are evaluated.
+[Deformer semantics](0031-animation-skin-morph-and-deformer-contract.md)
 
-The implemented bounds path is the explicit
-[base-pose world query](../model/reading-scenes.md#base-pose-world-transforms-and-static-bounds),
-independent of retained canonical geometry fields. It transforms all base Position vertices per
-instance, rather than only the draw tuples, and rejects unsupported deformation. Authored normals
-and tangents remain provenance-bearing attributes, but after a write
-to one of their dependencies an operation must prove preservation, remap/recompute them, or remove
-them with invalidation/loss evidence before commit. A stale attribute is never publishable merely
-because it originated in the source.
+### Processing and application layout
+
+A strip, fan, or loop corner is one original index-stream element. When lowering to independent
+faces, preserve strip winding, loop closure, vertex references, and corner and face attributes.
+A repeated fan hub can belong to several faces while retaining the same source vertex. A topology
+or coordinate edit must preserve applicable normals, tangents, and bounds, or update or clear them
+with the relevant processing or export diagnostics.
+
+Keep triangulation, domain unification, vertex packing, and precision lowering explicit. Use
+`Scene::compute_bounds` for base-pose bounds and `baozi-eval` for sampled deformation. Use
+`UnifyAndJoinVertices` when rendering requires vertex-domain data, and choose a vertex layout when
+packing the resulting primitive. Both original and derived buffers are bounded by the limits of
+the operation producing them.
+[Reading scenes](../model/reading-scenes.md) · [Engine integration](../guides/engine-integration.md)
 
 ## Considered Options
 
@@ -307,10 +151,10 @@ count. Chosen.
 
 ## Consequences
 
-- STL, OBJ, PLY, and glTF cut over to one model without a legacy single-primitive path.
+- STL, OBJ, PLY, and glTF share one logical mesh and primitive model.
 - OBJ may preserve corner-domain streams without importer-time vertex explosion.
-- Canonical primitive split/merge and corner expansion must return explicit entity and domain
-  remaps. Borrowed list tuples expose current source endpoints without publishing a remap.
+- Passes that split, merge, or expand geometry must remap affected domains and keep scene-local
+  references consistent.
 - Convenience accessors can expose typed positions and triangle views, but they never redefine the
   canonical owner.
 
@@ -319,7 +163,7 @@ count. Chosen.
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
 | Domain-aware processing is more complex | Medium | Centralize cardinality/remap utilities and require operations to declare supported domains. |
-| Sparse payloads hide invalid defaults | High | Require explicit logical count, sorted indices, value count, and semantic/default validation. |
+| Sparse morph deltas hide invalid defaults | High | Validate the vertex domain, sorted indices and value count, with zero as the implicit delta. |
 | Importers over-split logical meshes | Medium | Golden tests assert source logical identity and primitive grouping per format. |
 | Custom packed formats complicate consumers | Medium | Provide checked typed views and explicit conversion helpers with loss policy. |
 
@@ -329,7 +173,7 @@ count. Chosen.
 | --- | --- | --- |
 | Cardinality determinism | Domain counts derive only from topology/owner and exact/off-by-one payloads have deterministic outcomes | all topology/domain matrix tests |
 | Validation complexity | Topology, attributes, sparse indices, and influence cells are visited in `O(primitives + attributes + cells)` work | validator work counters at 1x/10x/100x fixtures |
-| Source structure | glTF multi-primitive, OBJ corner streams, PLY face streams, and glTF line loops require no legacy mesh path | facade goldens and legacy-symbol search |
+| Source structure | glTF multi-primitive meshes, OBJ corner streams, PLY face streams, and glTF line loops retain their distinct domains | facade fixtures |
 
 ## Acceptance Criteria
 
@@ -337,19 +181,16 @@ count. Chosen.
 - An OBJ fixture preserves separate position/normal/UV corner semantics without mandatory vertex
   expansion.
 - PLY vertex and face properties validate against different domain counts and preserve scalar type.
-- Zero, exact, and off-by-one cardinalities are tested for all three domains and sparse payloads.
+- Zero, exact, and off-by-one cardinalities are tested for all three domains and sparse morphs.
 - Zero, one, exact, and excess line-loop counts preserve closing-edge semantics and deterministic
   Corner/Face remaps when lowered.
-- Every built-in semantic rejects a wrong domain, retained scalar kind, or lane count before
-  publication. Adapter tests cover source encoding and normalization into those logical values.
-- Primitive split, merge, triangulation, and vertex join tests publish deterministic remaps for every
-  affected domain.
-- Borrowed list-layout fixtures must cover assembly order, strip parity, loop closure, UV seams,
-  Face fields, complete semantic/domain keys,
-  dense/sparse and F64 values, indexed/implicit/empty streams, and source-Vertex-consistent influence
-  and morph reads without reader allocations or source mutation. These are acceptance requirements,
-  not a record of executed checks.
+- Validation checks stream cardinality against its domain and rejects malformed index or face
+  boundaries. Adapter tests cover the scalar kinds, lane counts, and normalization of source values.
+- Primitive split, merge, triangulation, and vertex join tests cover deterministic remapping for
+  every affected domain, including UV seams, face values, influences, and morph deltas.
+- Draw preparation covers strip parity, loop closure, indexed and implicit streams, explicit empty
+  indices, and an explicit choice to retain or narrow F64 positions.
 
-Snapshot consumers use the single core-owned encoder through `ValidatedScene` and
-[ADR 0026](0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle)'s exact draft
-source-closure and vector-set identity; historical evidence retains its original source binding.
+The earlier generation-qualified views and full-scene encoding remain documented in superseded
+records. Historical fixture evidence retains its original source and revision binding.
+[Earlier scene storage](0045-canonical-scene-ownership-construction-and-generation.md) · [Historical snapshot decisions](0026-validation-snapshot-and-fuzz-gates.md)

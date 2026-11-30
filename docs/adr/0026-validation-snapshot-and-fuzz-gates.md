@@ -1,18 +1,18 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-09
 updated: 2026-11-02
 authors:
   - Codex
 decision_type: testing
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0005-testing-fuzzing-and-differential-oracle-strategy.md
   - docs/adr/0017-serialization-snapshot-and-cache-boundary.md
 related:
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0025-scene-ir-invariants-and-validation-boundaries.md
-evidence:
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
 tracers:
   - crates/baozi-core/src/canonical_scene/store/construction/node_scene/snapshot.rs
   - crates/baozi-core/src/canonical_scene/store/construction/node_scene/snapshot/tests.rs

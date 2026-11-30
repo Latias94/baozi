@@ -5,6 +5,8 @@ updated: 2026-07-10
 authors:
   - Codex
 decision_type: architecture
+depends_on:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 related:
   - docs/adr/0001-baozi-assimp-compatible-architecture.md
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
@@ -12,10 +14,11 @@ related:
   - docs/adr/0011-format-support-tiers-and-compatibility-charter.md
   - docs/adr/0026-validation-snapshot-and-fuzz-gates.md
 evidence:
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
+  - docs/testing/behavior-gates.md
+  - docs/testing/snapshot-and-fixture-policy.md
 tracers:
-  - crates/baozi-core/src/canonical_scene/store/construction/node_scene/snapshot.rs
-  - crates/baozi-core/src/canonical_scene/store/construction/node_scene/snapshot/tests.rs
+  - crates/baozi-core/tests/core/validation.rs
+  - tools/consumers/fbx-conformance/tests/conformance.rs
   - fuzz/fuzz_targets/registry_detection.rs
   - .github/workflows/ci.yml
   - .github/workflows/fuzz.yml
@@ -26,12 +29,9 @@ tracers:
 ## Status and Authority
 
 This accepted ADR owns Baozi's layered test portfolio, fixture provenance policy, and external-oracle
-sandbox policy. ADR 0026 is the sole authority for per-field validator/snapshot/direct/fuzz evidence
-and golden encoding mechanics. ADR 0011 composes both into format maturity gates.
-
-Acceptance does not claim that every current format already has every layer. Current test counts,
-fuzz campaign results, and implementation gaps live in the canonical refactor plan and verification
-records.
+sandbox policy. ADR 0011 applies these evidence layers to format maturity decisions. The behavior
+and fixture guides record the current executable coverage and fixture conventions.
+[Behavior gates](../testing/behavior-gates.md) · [Fixture policy](../testing/snapshot-and-fixture-policy.md)
 
 ## Context
 
@@ -57,12 +57,12 @@ Baozi will use layered verification:
 
 - unit tests for core invariants and algorithms
 - property tests for scene builders, validators, and post-process passes
-- versioned golden records whose stable digest covers complete canonical values and whose human
-  preview stays bounded
+- direct assertions or versioned golden records that cover complete behavior-bearing values,
+  with bounded review previews for stored goldens
 - malformed fixture tests for errors and diagnostics
 - fuzz targets for every public parser
-- round-trip tests only after the exporter contract is Accepted with an implementation tracer; no
-  exporter or round-trip authority is active merely because this test layer exists
+- round-trip tests for documented writer behavior, with direct checks of the semantic values and
+  expected loss diagnostics
 - independent normalized differential tests, with Assimp available only as a sandboxed external
   oracle over trusted fixtures
 - benchmark tests for large assets and post-process algorithms
@@ -88,7 +88,7 @@ flowchart TD
     NormalizeB --> Differ
     Differ --> Report[Compatibility report]
 
-    BaoziScene --> Digest[Versioned full-value digest]
+    BaoziScene --> Values[Complete semantic assertions]
     BaoziScene --> Preview[Bounded preview]
     Baozi --> Diagnostics[Diagnostic snapshots]
 ```
@@ -103,7 +103,7 @@ sequenceDiagram
 
     Test->>Baozi: import fixture
     Baozi-->>Test: ImportReport
-    Test->>Snapshot: assert full-value digest and bounded preview
+    Test->>Snapshot: assert the complete values under test
     Test->>Oracle: spawn bounded external process when enabled
     Oracle-->>Test: oracle scene
     Test->>Differ: compare normalized scenes
@@ -117,7 +117,7 @@ sequenceDiagram
 Unit tests cover:
 
 - ID handle creation and lookup
-- opaque construction, branded draft-descriptor, and central validation invariants
+- public scene construction and central validation invariants
 - validator failures and repairable diagnostics
 - material conversion helpers
 - path resolution
@@ -140,14 +140,12 @@ Candidate crates: `proptest` or `quickcheck`. The exact choice can be made durin
 
 ### Golden Records
 
-Golden records must satisfy ADR 0026: a versioned, domain-separated stable digest covers complete
-behavior-bearing canonical values while human preview and auxiliary memory remain bounded. Counts,
-field names, selected prefixes, and summaries alone are insufficient.
-
-ADR 0026 is the sole authority for snapshot encoding, field coverage, traversal, resource/scale
-bounds, mutation tests, and known vectors. This ADR owns only the role of golden records in the
-broader layered test portfolio and the requirement to keep raw-import and processed evidence
-distinct.
+Golden records and direct assertions cover all behavior-bearing values under test. Counts, field
+names, prefixes, and previews help locate differences. Where a fixture uses a digest, the encoding
+must be versioned, domain-separated, and supported by independent vectors and mutation tests.
+Keep review previews and comparison memory bounded. The fixture policy describes the tracked
+evidence and its provenance.
+[Fixture policy](../testing/snapshot-and-fixture-policy.md)
 
 Snapshot rules:
 
@@ -184,8 +182,7 @@ Every parser must include invalid inputs:
 - recursive includes
 - missing sidecar files
 - oversized declared counts
-- archive path traversal where an Accepted archive/container ADR and implementation tracer make the
-  path active
+- archive path traversal for every supported container path
 - unsupported but valid feature use
 
 Expected diagnostics should be snapshot-tested so error quality does not regress.
@@ -299,8 +296,8 @@ cargo test
 
 Tooling:
 
-- `baozi-test-support` implements ADR 0026's golden contract and this ADR's normalized differ; a
-  snapshot crate may assist review but is not an evidence authority
+- owned format fixtures and the consumer conformance suites cover structural, semantic, and
+  normalized differential checks
 - `proptest` for property tests
 - `cargo-fuzz` for fuzzing
 - `criterion` for benchmarks
@@ -363,17 +360,17 @@ Decision: chosen.
 | --- | --- | --- |
 | Parser test baseline | Every stable format has valid and malformed fixtures | test inventory |
 | Fuzz coverage | Every public parser crate has a fuzz target | `cargo fuzz list` |
-| Golden completeness | Raw and processed records satisfy ADR 0026's complete-value and bounded-review contract | ADR 0026 evidence gate |
+| Fixture completeness | Raw and processed records cover the full values under test and keep review previews bounded | direct assertions and golden tests |
 | Oracle usefulness | Differential reports classify differences, not only pass/fail | oracle test output |
 | Asset license clarity | Every committed third-party fixture has license metadata | docs check |
-| Validator confidence | Invalid scenes cannot be produced by public builders without error | unit/property tests |
+| Validator confidence | Invalid scenes fail validation at the public operation boundary | unit and property tests |
 | Performance awareness | Large mesh and common preset benchmarks exist | Criterion benchmark list |
 
 ## Risks and Mitigations
 
 | Risk | Severity | Likelihood | Mitigation |
 | --- | --- | --- | --- |
-| A compact golden omits semantic values | High | Medium | require ADR 0026 field evidence; summaries and preview-only records fail promotion |
+| A compact golden omits semantic values | High | Medium | assert complete values under test and exercise a mutation beyond the review preview |
 | Oracle dependency is hard to build in CI | Medium | Medium | Make oracle tests optional and keep Baozi-owned tests mandatory |
 | Fixture licenses are unclear | High | Medium | Require asset metadata before committing fixtures |
 | Fuzzing finds many bugs but no one triages | Medium | Medium | Keep corpus small at first and add regression tests for crashes |
@@ -397,8 +394,8 @@ Negative:
 
 ## Fixed Implementation Constraints
 
-- Golden mechanics, field coverage, digest schema, preview bounds, and scale gates are owned by ADR
-  0026; `baozi-test-support` is their implementation owner.
+- Test suites keep format-specific expected values, diagnostics, and independent comparison data
+  alongside the relevant fixtures. Record scope and value coverage when adding a golden.
 - The external oracle runs in an optional/scheduled sandbox workflow; Baozi-owned semantic evidence
   remains mandatory in ordinary gates.
 - Fuzzing stays in the workspace-adjacent top-level `fuzz/` package so production dependencies do
@@ -406,11 +403,7 @@ Negative:
 
 ## Implementation Evidence
 
-Current executed verification lives in the
-[completed delivery record](../reviews/2026-10-29-delivery-progress.md#completed-ah-delivery-2026-10-31),
-the [later real-asset metadata record](../reviews/2026-10-31-source-object-metadata.md),
-the [behavior gate index](../testing/behavior-gates.md), format/facade test suites and fuzz workspace.
-The [proposed next plan](../plans/2026-11-01-001-feat-asset-workflow-expansion-plan.md) adds bounded
-workload and edit-lifecycle exploration; it is not executed evidence. The
-[July canonical architecture plan](../plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md)
-is superseded history. These artifacts demonstrate progress without changing this accepted strategy.
+Format and facade suites record semantic and malformed fixtures, and the fuzz workspace exercises
+parser, edit, and export boundaries. Independent oracle reports bind their fixtures to source
+revisions and reproduction commands.
+[Behavior gate index](../testing/behavior-gates.md) · [Fuzzing](../contributing/fuzzing.md) · [FBX oracle](../testing/fbx-oracle.md) · [OpenUSD oracle](../testing/usd-oracle.md)

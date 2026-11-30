@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-09
 updated: 2026-07-10
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0014-parser-security-unsafe-ffi-and-panic-boundary-policy.md
   - docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md

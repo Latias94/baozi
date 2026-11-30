@@ -77,7 +77,7 @@ Subdivision output is the authored control cage in Lenient mode, with a diagnost
 
 ## Export
 
-Enable `baozi/export` with `baozi/format-usd`, or enable `baozi-export/format-usd` directly.
+Enable `baozi/export-usd` or `baozi-export/format-usd` to select the OpenUSD writer.
 The `.usda`, `.usdc`, and `.usdz` extensions select the encoding. All three preserve the authored
 length unit and normalize the stage to OpenUSD's right-handed Y-up or Z-up coordinate system.
 Standalone layers use sibling PNG/JPEG textures. USDZ stores an aligned `scene.usdc` first and

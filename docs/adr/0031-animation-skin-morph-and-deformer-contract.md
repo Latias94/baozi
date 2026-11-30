@@ -6,12 +6,13 @@ authors:
   - Codex
 decision_type: architecture
 depends_on:
-  - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
-  - docs/adr/0008-math-coordinate-units-and-numeric-policy.md
   - docs/adr/0030-logical-mesh-primitive-and-attribute-domain.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 supersedes:
   - docs/adr/0015-mesh-topology-vertex-attributes-skinning-and-animation-semantics.md
 related:
+  - docs/adr/0008-math-coordinate-units-and-numeric-policy.md
+  - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0032-postprocess-remap-and-derived-data-contract.md
   - docs/adr/0036-source-identity-provenance-and-metadata.md
   - docs/adr/0039-source-document-scene-selection-and-import-closure.md
@@ -21,8 +22,8 @@ related:
 
 ## Context
 
-The current IR stores exactly four joint indices and weights per vertex, stores animation time as
-`f32` seconds, and attaches morph defaults directly to individual targets. Those choices match one
+The earlier IR stored exactly four joint indices and weights per vertex, stored animation time as
+`f32` seconds, and attached morph defaults directly to individual targets. Those choices match one
 renderer layout but lose source influence counts, authored time precision, primitive-specific morph
 deltas, and per-instance weights. Assimp's fixed-revision
 [`aiAnimation`](https://github.com/assimp/assimp/blob/bcc62230fc0471475528d732f4ad108a59bb7f6c/include/assimp/anim.h)
@@ -32,9 +33,10 @@ for Baozi's validated IR.
 
 ## Decision
 
-Skinning, morphing, and animation remain source-preserving data contracts. Baozi imports tracks and
-deformer inputs; it does not become a runtime animation evaluator, blender, inverse-kinematics
-system, or renderer palette builder.
+Skinning, morphing, and animation are source-preserving data contracts. The owned scene stores
+authored tracks and deformer inputs. The optional `baozi-eval` crate computes sampled poses,
+morphs, skinning, and palettes from that data. Applications own playback, blending, and rendering.
+[Architecture charter](0049-fearless-architecture-reset-and-ecosystem-foundation.md) · [Reading animation](../model/reading-animation.md)
 
 ### Skin And Influences
 
@@ -77,7 +79,7 @@ entries and a flat influence array stores palette-local joint index, finite non-
 weight, and source order for deterministic ties. Core raw rows do not require unit sums or unique
 palette joints. A format adapter enforces stricter source requirements and diagnoses preserved
 sum discrepancies under its profile. Zero weights may be preserved; compaction may remove them.
-The [glTF profile](../formats/gltf.md#complete-influence-sets) requires contiguous paired sets,
+The [glTF profile](../formats/gltf.md) requires contiguous paired sets,
 unique positive-weight joints, exact all-integer sums, and a summary diagnostic for F32 sum
 discrepancies. It retains every set/lane without normalizing or truncating the canonical rows.
 
@@ -152,7 +154,7 @@ ticks with an optional ticks-per-second rate. Import preserves the authored time
 
 #### Base Pose And Authored Transform
 
-The node base pose is the immutable authored transform preserved by ADR 0045 and ADR 0008. A TRS
+The node base pose comes from its authored transform in the scene. A TRS
 channel overlays only its named component on a TRS-authored node; components without a channel retain
 the materialized base-pose values. Evaluating a clip produces an evaluation result and never mutates
 the stored base pose, provenance, or authored representation.

@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-08
 updated: 2026-11-01
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 related:
   - docs/adr/0002-runtime-concurrency-observability.md
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
@@ -18,7 +20,6 @@ related:
   - docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md
   - docs/adr/0033-operation-control-and-observability.md
 evidence:
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
   - crates/baozi/src/lib.rs
   - crates/baozi-core/src/lib.rs
   - crates/baozi-import/src/lib.rs
@@ -28,12 +29,10 @@ evidence:
 
 ## Status and Scope
 
-This accepted decision defines Baozi's top-level architecture and ownership boundaries. It does not
-claim implementation completion. The
-[A–H delivery plan](../plans/2026-10-29-001-refactor-library-delivery-plan.md) is completed.
-The [adopted asset workflow plan](../plans/2026-11-01-001-feat-asset-workflow-expansion-plan.md) defines a
-separate follow-up sequence; verification results and known gaps live in the review and
-engineering evidence records linked below.
+This decision originally defined Baozi's top-level architecture and ownership boundaries. The
+library-delivery work was completed before the separately planned asset-workflow expansion. ADR
+0049 governs the first-release architecture.
+[Architecture charter](0049-fearless-architecture-reset-and-ecosystem-foundation.md)
 
 Assimp is a mature comparative input for behavior, format breadth, failure cases, and test design.
 It is not Baozi's architecture source, public compatibility target, or implementation dependency.
@@ -284,12 +283,9 @@ Negative:
 Implementation and verification change over time; consult these evidence locations rather than
 editing the accepted decision to report transient status:
 
-- [Completed delivery and core simplification plan](../plans/2026-10-29-001-refactor-library-delivery-plan.md)
 - [Current Assimp comparison and gaps](../research/2026-11-01-baozi-assimp-gap-analysis.md)
-- [Adopted asset fidelity and consumer plan](../plans/2026-11-01-001-feat-asset-workflow-expansion-plan.md)
 - [Asset workflow implementation and verification](../reviews/2026-11-01-asset-workflow-expansion.md)
 - [2026-10-29 library state review](../reviews/2026-10-29-library-state-review.md)
-- [Superseded canonical architecture execution plan](../plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md)
 - [Facade source](../../crates/baozi/src/lib.rs)
 - [Core source](../../crates/baozi-core/src/lib.rs)
 - [Import source](../../crates/baozi-import/src/lib.rs)

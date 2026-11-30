@@ -64,7 +64,7 @@ The memory/file modes use the same bytes; their backend and security-policy diff
 
 Original source labels, including their extensions, remain part of both public calls. Assimp 6.0.6
 selects a unique extension claimant directly, tests shared claimants with `CanRead`, and uses
-signature fallback only when no importer was selected. Baozi v2 gives each registered detector the
+signature fallback only when no importer was selected. Baozi gives each registered detector the
 same bounded prefix and extension hint. The registry uses the highest confidence and reports a
 tie at that confidence as ambiguous. Both comparison workers preserve the original labels and
 use normal format detection. Wrong-extension recovery is covered outside this corpus.
@@ -207,7 +207,7 @@ Retain every observation, including outliers. A baseline time IQR greater than 2
 A breach requires investigation and an explicit semantic-cost disposition; the budget does not authorize deleting data, weakening correctness or requiring Baozi to beat Assimp.
 Report individual case/capability results instead of an aggregate winner or assumed superiority.
 
-## v2 Reset Results
+## Timing and Memory Results for `42830ef5`
 
 On an Apple M4 Pro running macOS 27.2.1, Baozi `42830ef5` and Assimp 6.0.6 completed
 110 case/stage/IO combinations with 2,200 retained pairs. All 5,060 observations, including
@@ -239,19 +239,16 @@ with no trace gaps in those intervals. Counts below include distinct 16 KiB VM P
 pages wholly inside the main executable's `__TEXT,__text`, using its verified Mach-O UUID and
 trace load address.
 
-| Memory-mode workload | Pre-reset Baozi | v2 Baozi | Assimp 6.0.6 |
+| Memory-mode workload | Baozi `1beb6119` | Baozi `42830ef5` | Assimp 6.0.6 |
 | --- | ---: | ---: | ---: |
 | `stl-repeated-1` Import | 45 | 5 | 3 |
 | `obj-repeated-1` Prepare | 24 | 5 | 2 |
 
-The pre-reset column comes from earlier single captures of Baozi `1beb6119` and its superseded
-public calls. The v2 captures show fewer first-touch code pages on both paths, with Assimp still
-faulting fewer. These counts describe one trace per worker and workload. The ordinary timing
-campaign above supplies the latency results. Raw timing and RSS reports are under
-`target/assimp-v2-final-timing/` and `target/assimp-v2-final-memory/`. The trace directory is
-recorded in `target/baozi-v2-final-trace-location.txt`.
+The `1beb6119` column records earlier single captures through the public calls at that revision.
+The counts describe one trace per worker and workload. The ordinary timing campaign supplies
+the latency results.
 
-## Aligned Wave 1 Results
+## Aligned Preparation Results for `d63a0de6`
 
 On November 27, 2026, Baozi `d63a0de6` (Rust 1.100.0) and Assimp 6.0.6
 (`a79ff6bbce54d3e01186a918dc6374ed55317426`) ran the fixed corpus on an Apple M4 Pro
@@ -272,16 +269,13 @@ campaign retained five pairs for each of 14 memory-mode Pipeline cases.
 | GLB, 32 primitives and 64 placements, Pipeline | Median | 119.52 µs | 208.83 µs |
 | GLB, 32 primitives and 64 placements, Pipeline | Median peak RSS | 2.98 MiB | 2.88 MiB |
 
-Baozi's timed Prepare work now includes `Scene::validate()` inside `Pipeline`. Both workers use
+Baozi's timed Prepare work includes `Scene::validate()` inside `Pipeline`. Both workers use
 175° for missing normals, and geometry outside the fixed profile is rejected rather than silently
 reducing the task. In this run Assimp was faster on the Prepare endpoint for the single OBJ
 triangle and the grid. Baozi was faster on the complete Pipeline for the two listed OBJ workloads.
 These medians report one campaign on one host. The changed preparation contract and the different
-Baozi executable path prevent attributing differences from the historical reset run to an isolated
+Baozi executable path prevent attributing differences from the `42830ef5` run to an isolated
 code change. The RSS campaign measures whole-process peaks, not heap usage or stage speed.
 
 The collector retained the corpus digest and all three binary hashes. The two Assimp executables
-match the previous campaign's hashes. No separate build manifests were supplied. The only
-untracked path at measurement time was the local planning document, which was not a build input.
-Raw observations are in `target/assimp-wave1-20261127/timing/report.json` and
-`target/assimp-wave1-20261127/memory/report.json`.
+match the `42830ef5` campaign's hashes. No separate build manifests were supplied.

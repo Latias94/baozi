@@ -33,7 +33,6 @@ supersedes:
   - docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md
   - docs/adr/0048-direct-source-facts-without-derivation-graphs.md
 related:
-  - docs/plans/2026-11-26-fearless-architecture-reset-plan.md
   - docs/adr/0002-runtime-concurrency-observability.md
   - docs/adr/0004-parser-backend-and-format-coverage-policy.md
   - docs/adr/0005-testing-fuzzing-and-differential-oracle-strategy.md
@@ -50,160 +49,138 @@ related:
 
 ## Status & Authority
 
-This ADR is the **single controlling architectural charter** for Baozi's pre-release v2 reset.
-Where any earlier ADR conflicts with this document — especially regarding `baozi-operation`,
-sealed `ValidatedScene` storage, generation-qualified handles, transactional copy-on-write edits,
-in-process allocation/work-unit ledgers, vendored `cap-std` native IO exclusion, binary option
-envelopes, hand-rolled JSON parsing, SHA-256 scene snapshots, Rec.709 light normalization,
-`LengthRounding::Exact`, or default `preserve_or_fail` rejection of real-world assets —
-**this ADR takes precedence unconditionally**.
-
-Because Baozi is unreleased (`0.1.0` pre-release), breaking changes and complete removal of
-superseded crates, modules, and compatibility shims are explicitly authorized.
+This charter defines the architecture for Baozi's first canonical release. Its decisions govern
+scene storage, resource admission, asset IO, import and post-processing, and the workspace graph.
+The index records the decisions it supersedes and identifies the narrower contracts that remain
+Accepted.
+[Decision ownership](README.md#decision-ownership) · [Public stability policy](0006-public-api-versioning-and-crate-stability-policy.md)
 
 ## Context
 
-An exhaustive codebase audit revealed that pre-reset Baozi grew to ~120,000 production lines
-(~318,000 total lines across 10 core crates, plus 22,500 lines in `candidates/baozi-native-io`
-and vendored `cap-*`) while supporting only 4 formats (with a restricted glTF profile), 4 closed
-post-processing operations, and zero out-of-the-box native filesystem loading.
+Before this decision, Baozi grew to about 120,000 production lines and 318,000 total lines across
+10 core crates. The native IO candidate and vendored dependencies accounted for another 22,500
+lines. That implementation covered four formats, four closed post-processing operations, and
+required an external adapter for native file loading.
 
-The root cause was designing an in-process Rust 3D asset library as if it were a hostile
-multi-tenant capability kernel and transactional provenance database. That choice produced:
-- 118 `#[doc(hidden)]` cross-crate backdoors and mutual dev-dependency cycles;
-- unpublishable Cargo manifests (`publish = true` depending on `publish = false` crates);
-- 33–36 cold `__text` code pages on trivial imports (executing 43% fewer instructions than Assimp
-  while running 3.3x slower);
-- ~8,900 lines of unpublished userland glue in `tools/consumers/{assets,render-wgpu}`;
-- hostile third-party plugin ergonomics that made scaling to FBX, Collada, 3MF, USD, VRM, or BVH
-  infeasible.
+The earlier design treated a single-process asset library as a capability kernel and provenance
+database. Generation-qualified handles, sealed scene storage, transactional edits, compiled import
+requests, allocation and work-unit ledgers, and whole-scene digests imposed costs throughout the
+crate graph. The audit found 118 documentation-hidden cross-crate interfaces, mutually dependent
+dev targets, and unpublished dependencies in otherwise publishable packages. The reference
+consumers carried about 8,900 lines of integration glue. A historical comparison found 33–36
+cold code pages on trivial imports and roughly 3.3× the elapsed time of Assimp despite 43% fewer
+instructions in that measurement.
+[Comparison protocol and measurements](../testing/assimp-comparison.md)
 
 ## Decisions
 
 ### 1. Open Owned Scene IR (`baozi-core`)
-- `Scene` and all domain entities (`Node`, `Mesh`, `Primitive`, `MeshInstance`, `Material`,
-  `Image`, `Sampler`, `Texture`, `Skin`, `Camera`, `Light`, `AnimationClip`, `MetadataMap`) are
-  **plain, publicly inspectable, publicly mutable owned Rust structs**.
-- Callers may inspect fields directly, mutate scenes, construct procedural scenes, and zero-copy
-  move buffers (`std::mem::take`) directly into GPU upload pipelines.
-- Structural integrity is enforced by `Scene::validate(&self) -> Result<(), ValidationError>`,
-  invoked automatically at the end of every import. A lightweight `Validated<T>` newtype
-  (`Deref<Target = T>`, `into_inner(self) -> T`) may optionally carry a type-level proof without
-  sealing the data.
-- Handles are compact `#[repr(transparent)] pub struct *Id(pub u32);` types with real `Debug`
-  output (e.g. `NodeId(3)`). `SceneGenerationId`, generation-qualified handles, `semantic/`
-  cursor layers, `production/input/*` authoring DTOs, `api/read/*` `*Ref` wrappers, `OrderedMap`,
-  `SceneRelations`, and SHA-256 `SceneSnapshot` (along with the default `sha2` dependency) are
-  removed.
-- Preserve Baozi's core 3D domain advantages over Assimp: `#![forbid(unsafe_code)]`, typed arena
-  indices, `LogicalMesh -> Primitive -> MeshInstance`, flat contiguous `indices` +
-  `polygon_face_sizes`, typed `Image`/`Sampler`/`Texture`/`TextureBinding` with
-  `ColorInterpretation` and channel swizzles, vertex-major skin influences, `AuthoredTransform`
-  (`Trs` vs `Matrix`), and explicit `SceneSpace`.
 
-### 2. Core Data Fidelity Fixes & Extensions
-- **Math**: `#[repr(C)]` `Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat4`, `Color`, `Aabb` with complete
-  `From`/`Into` array conversions and feature-gated `bytemuck`, complete `mint` (all 5 types),
-  `glam`, and `serde`.
-- **Precision**: Primary geometry/material/camera/light channels are strongly typed `f32`.
-  Animation timestamps and `unit_scale_to_meters` use `f64`. `Primitive::positions` supports
-  `Positions::F32(Vec<[f32; 3]>) | Positions::F64(Vec<[f64; 3]>)` (and `CustomAttribute` supports
-  `F32`/`F64`/`I32`/`U32`) so PLY/CAD/GIS positional precision is preserved without duplicating
-  normal/tangent/UV/color/material code paths. Sparse storage is retained **only** on `MorphDelta`.
-- **Attribute Domains**: Retain `AttributeDomain::{Vertex, Corner, Face}` for lossless import of
-  OBJ/PLY/FBX/USD seams and face attributes; pair with a first-class `UnifyAndJoinVertices`
-  post-processing pass for GPU-ready indexed meshes.
-- **Lights**: Store linear RGB `color: [f32; 3]` and scalar `intensity: f32` directly. **Remove
-  Rec.709 luminance normalization** that mutates source RGB colors. Add `Ambient` and `Area` light
-  kinds and optional legacy attenuation.
-- **Entity Completeness**: Add `name: Option<String>` uniformly to `Camera`, `Light`, `Image`,
-  `Sampler`, and `Texture`; store `mesh_instances: Vec<MeshInstanceId>` on `Node`; support
-  `ImageData::{Encoded, Pixels, ExternalUri}`; add `ior`, `specular`, `volume`, `anisotropy`,
-  `iridescence`, `toon`, UV `pivot`, and multi-texture `TextureBlendOp` on `Material`; support
-  recursive `MetadataValue::{Array, Map}` with arbitrary string keys.
+- `Scene` and its domain entities are owned Rust records. Callers can inspect and edit public
+  fields, assemble procedural scenes, and move buffers into application storage. Scene-local
+  typed `u32` IDs identify arena entries.
+- `Scene::validate` checks structure, references, and domain invariants. Every successful import
+  passes final validation. `Scene::into_validated` offers a `Validated<Scene>` proof for callers
+  that need one. Callers can recover the owned scene and validate again after edits.
+- Logical meshes own primitives and morph definitions. Mesh instances place those meshes on nodes.
+  The IR uses contiguous index streams and polygon face sizes, typed image and material bindings,
+  vertex-major skin influences, authored TRS or matrix transforms, and explicit `SceneSpace`.
+- Serde is optional. Tests inspect scene semantics through public data. Application serialization
+  and separately defined geometry fingerprints carry their own contracts.
+[Scene IR](../model/scene-ir.md) · [Mesh semantics](0030-logical-mesh-primitive-and-attribute-domain.md) · [Deformer semantics](0031-animation-skin-morph-and-deformer-contract.md)
 
-### 3. Delete `baozi-operation`; Use Structural Limits + `try_reserve` + Coarse Cancellation
-- The `baozi-operation` crate and `triomphe` dependency are **deleted**.
-- Replace per-allocation/per-action work ledgers, `CapacityPlan`, `MeteredVec`, `RetainedStorage`,
-  and `SharedOutputStorage` with:
-  1. A concise `ImportLimits` struct (~10 intuitive structural ceilings: `max_file_bytes`,
-     `max_total_bytes`, `max_files`, `max_vertices`, `max_indices`, `max_meshes`, `max_nodes`,
-     `max_depth`, `max_diagnostics`, `max_image_bytes`);
-  2. Checked arithmetic (`checked_mul`) + `Vec::try_reserve` on all untrusted header counts;
-  3. A lightweight `CancellationToken(Arc<AtomicBool>)` + optional `ProgressCallback` polled at
-     coarse outer boundaries (per resource / per mesh / per ~64 KiB chunk, never per scalar or
-     per sort comparison).
+### 2. Core Data Fidelity
 
-### 4. Portable `Read + Seek` Asset IO & First-Party `FsAssetIo`
-- `candidates/baozi-native-io` (including its 18,872-line vendored `cap-std`/`cap-primitives`/
-  `cap-fs-ext` fork, unused `repository/` tree capture, and 3-triple `compile_error!`) is
-  **deleted**.
-- `baozi-io` is merged into `baozi-import`.
-- `AssetIo::open` returns `AssetHandle::{Bytes(Arc<[u8]>), Stream(Box<dyn AssetStream>)}` where
-  `AssetStream: Read + Seek + Send`, unlocking cheap 4 KiB magic-byte probing, streaming binary
-  formats, and random-access ZIP/3MF/USDZ containers.
-- Provide `FsAssetIo` directly under a default-enabled `fs` feature on non-WASM targets
-  (`#[cfg(not(target_family = "wasm"))]`), using `std::fs::File` with lexical root confinement
-  (`ExternalRefPolicy::{SameRoot, Deny, Unrestricted}`) so `baozi::load_file("model.gltf")?` works
-  out of the box on every Rust platform.
-- Preserve `std::io::Error` inside `IoError`. Relax `AssetPath` to normalize `//` and `./`, permit
-  `~`, and allow custom resolvers to receive URI references.
+- Math types use explicit layouts. Feature-gated `bytemuck`, `mint`, `glam`, and Serde integrations
+  keep the canonical model usable across applications.
+- Geometry positions support `Positions::F32` and `Positions::F64`. Geometry directions and
+  material, camera, and light factors use `f32`. Animation timestamps and the scale to meters use
+  `f64`. Custom attribute payloads support `F32`, `F64`, `I32`, and `U32`. Morph deltas can be dense
+  or sparse.
+- Vertex, corner, and face domains preserve seams and authored per-face values. Use
+  `UnifyAndJoinVertices` when the consumer needs vertex-domain indexed data.
+- Lights retain linear RGB and scalar intensity separately. The model covers directional, point,
+  spot, ambient, and area lights and can retain authored attenuation.
+- Encoded and decoded image bytes share storage through `SharedBytes`. Unopened images can retain
+  an external URI. Texture bindings preserve color interpretation, swizzles, transforms, and
+  supported blending. `MetadataMap` holds source and application data, including nested arrays
+  and maps. Format provenance has dedicated fields where the format needs to retain source indices.
+[Coordinate and render conventions](../model/coordinate-and-render-conventions.md) · [Core types](../../crates/baozi-core/src/lib.rs)
 
-### 5. Ecosystem-Friendly `FormatImporter` Trait & Pragmatic Import Modes
-- `FormatImporter` is a simple 3-method trait (`info()`, `can_read(header, hint)`, `import(ctx)`).
-- Format options use a typed `TypeId` extension map (`ctx.option::<MyOptions>()`), eliminating the
-  1,180-line binary `FormatOptionEnvelope` compiler and 6-layer `ImportPlan` request ceremony.
-- Importers use standard Rust (`Vec`, `HashMap`, `serde_json`, `quick-xml`, `zip`, `thiserror`)
-  and populate `Scene` directly.
-- Separate **security safety** (always strict: bounds, checked arithmetic, cycle/depth limits,
-  root confinement, finite coordinates, zero panic/UB) from **format dialect tolerance**:
-  - Default `ImportMode::Lenient`: tolerate common real-world exporter quirks (unknown optional
-    glTF extensions with raw JSON preservation, float `min`/`max` rounding tolerance, quantized
-    skin weight normalization, multi-scene default index `0`, missing optional `.mtl`, extra PLY
-    `camera`/`edge` elements, ASCII STL `endsolid` tail quirks) while emitting structured
-    `Diagnostic` warnings.
-  - Opt-in `ImportMode::Strict`: fail on spec deviations and unrecognized extensions/elements.
+### 3. Import Limits and Cooperative Control
 
-### 6. Composable, Extensible `baozi-postprocess` Pipeline
-- Replace closed transactional free functions with an in-place `&mut Scene` pipeline:
-  - `pub trait PostProcessPass: Send + Sync` (open to user-defined passes);
-  - `Pipeline` builder + declarative `PostProcessFlags` (automatically executed in canonical
-    dependency order) + presets (`realtime_fast`, `realtime_quality`, `max_quality`, engine space
-    presets `wgpu`, `directx`, `unity`, `unreal`);
-  - Direct integration with `Importer` (`Importer::default().with_postprocess(...)`).
-- Move all space conversion out of `baozi-core` into `baozi-postprocess`, make standard float
-  rounding the default (deleting `LengthRounding::Exact` and 640-bit `ExactF32Area`), and add
-  `FlipUVs`.
-- Ship 12 production passes: `Triangulate` ($O(1)$ quad fast path + Newell + GeoRust `earcut`),
-  `RemoveDegenerates`, `SanitizeInvalidData`, `GenerateNormals` (flat + spatial crease-angle
-  smooth + smoothing groups), `GenerateTangents` (**MikkTSpace**, replacing non-standard Triangle
-  UV Derivative v1), `UnifyAndJoinVertices`, `ConvertSpace`, `LimitBoneWeights`,
-  `PreTransformVertices`, `GenerateBounds`, `SplitLargeMeshes`, and `OptimizeVertexCache`.
+- Each operation owns its diagnostics and control state and uses the shared `CancellationToken`
+  and optional progress callbacks. Poll at bounded resource or work boundaries, such as a resource,
+  a primitive, or a back-to-back read chunk.
+- `ImportLimits` bounds admitted files, bytes, scene geometry and depth, image payloads, selected
+  custom properties, and diagnostics. A shared byte budget charges admitted resources and selected
+  decode, archive, and scratch work. Untrusted counts require checked arithmetic and fallible
+  reservation before growth.
+- Applications own admission of concurrent operations and any optional parallel execution capacity.
+  Application-level memory and time limits account for retained scenes and blocked backend calls.
+[Import threat model](../security/parser-threat-model.md) · [Host concurrency](0002-runtime-concurrency-observability.md)
 
-### 7. Clean 4-Core-Crate Workspace Graph & Curated Dependency Policy
-- Workspace production crates:
-  1. `baozi-core` (pure Scene IR; `thiserror`, opt `mint`/`glam`/`bytemuck`/`serde`; no `sha2`)
-  2. `baozi-import` (IO + `FormatImporter` + registry + shared parser utils + limits/diagnostics)
-  3. `baozi-postprocess` (depends only on `baozi-core` public API + `earcut` + `mikktspace` + `bitflags`)
-  4. `baozi-format-gltf` (heavy format crate using `serde` + `serde_json` w/ `raw_value` + `base64` + `bytemuck`)
-  5. `baozi` (public facade with organized submodules `scene`/`io`/`import`/`postprocess`/`formats`,
-     inlined feature-gated lightweight formats `stl`/`obj`/`ply`, boxed `Error` eliminating
-     `clippy::result_large_err`, default features enabling `fs`, all 4 built-in formats, and
-     `postprocess`)
-- **Zero `#[doc(hidden)]` workspace backdoors. Zero circular dev-dependencies. 100% of workspace
-  library crates publishable (`cargo package --locked`).**
-- **Curated pure-Rust, WASM-safe, MIT/Apache-2.0 crates are encouraged** behind private format and
-  postprocess boundaries (`serde_json`, `earcut`, `mikktspace`, `memchr`, `bytemuck`, `bitflags`,
-  `encoding_rs`, and for future formats `quick-xml`, `zip`, `flate2`/`miniz_oxide`, `meshopt`).
-- Lower MSRV from `1.95` to Edition 2024 baseline (`1.85`–`1.88`). Never use exact `=` version
-  pins in library manifests.
-- Delete `baozi-xtask` (move runtime crate bans into `deny.toml`), `baozi-test-support`,
-  `scripts/check_packages.py`, and `tools/consumers/scene`. Retain and update `fuzz/`,
-  `tools/consumers/gltf-conformance`, `tools/consumers/render-wgpu`, and `tools/consumers/assets`
-  + `tools/consumers/assimp` benchmarks.
+### 4. Portable Asset IO (`baozi-import`)
 
-### 8. Future Ecosystem Boundary (`baozi-eval`)
-- Core crates remain focused on asset ingestion and geometry post-processing.
-- Runtime animation/skinning/morph evaluation (outputting GPU-ready joint matrices and morph
-  weights) is deferred to an optional companion crate `baozi-eval` after the v2 core reset is
-  complete, reusing verified evaluation logic from `tools/consumers/assets`.
+- `AssetIo::open` returns `AssetHandle::Bytes(SharedBytes)` or
+  `AssetHandle::Stream(Box<dyn AssetStream>)`. Streams implement `Read + Seek + Send` so adapters
+  can probe bounded prefixes, read ranges, or access supported package directories.
+- Native targets can enable `fs` for `FsAssetIo` and `baozi::load_file`. The filesystem backend
+  defaults to `ExternalRefPolicy::SameRoot` and checks lexical paths and canonical targets.
+  Applications with mutable or hostile directory trees can supply a backend that enforces
+  confinement at open time. WASM callers provide bytes or an application backend.
+- `AssetPath` normalizes local path components, and custom resolvers can handle URI references.
+  Authorization belongs to the backend. `IoError` can preserve a `std::io::Error` cause.
+[Asset IO boundaries](../security/parser-threat-model.md#authorization-and-shared-readers) · [Target qualification](0034-supported-targets-and-portability.md)
+
+### 5. Format Importers and Import Modes
+
+- A `FormatImporter` declares `FormatInfo`, ranks a bounded `ProbeInput`, and builds a `Scene`
+  through `ImportContext`. Optional discovery hooks list source scenes and dependencies. Format
+  options are typed and exposed through `ctx.option::<T>()`.
+- Each importer owns its parser and maps backend data to Baozi-owned types. The host validates the
+  resulting scene and reports bounded diagnostics and asset observations. A top-score probe tie
+  produces an ambiguity error.
+- The default `Lenient` mode recovers from selected format deviations with diagnostics. `Strict`
+  rejects those recoveries. Both enforce bounds, resource authorization, and scene invariants.
+[Parser backend policy](0004-parser-backend-and-format-coverage-policy.md) · [Format onboarding](../contributing/format-onboarding.md)
+
+### 6. Composable Post-Processing (`baozi-postprocess`)
+
+- `Pipeline` composes built-in flags, presets, and custom `PostProcessPass` implementations. It
+  runs passes in dependency order and can be attached to the facade importer.
+- Passes edit `&mut Scene` in place. A failure may leave completed or partial edits. Passes that
+  change topology or references must keep affected geometry domains and scene references consistent
+  at the pipeline boundary.
+- Space conversion, UV reparameterization, triangulation, bounds, normals, MikkTSpace tangents,
+  welding, skin influence limiting, mesh splitting, simplification, and draw-order optimization
+  are explicit processing operations. The consumer chooses the required target space and layout.
+[Post-processing guide](../../crates/baozi-postprocess/README.md)
+
+### 7. Workspace and Dependencies
+
+| Role | Publishable packages |
+| --- | --- |
+| Scene model | `baozi-core` |
+| Runtime evaluation and layout derive | `baozi-eval`, `baozi-eval-derive` |
+| Import contracts and binary derive | `baozi-import`, `baozi-binary-derive` |
+| Geometry processing | `baozi-postprocess` |
+| Format readers | `baozi-format-gltf`, `baozi-format-3mf`, `baozi-format-fbx`, `baozi-format-collada`, `baozi-format-usd` |
+| Optional codecs | `baozi-draco`, `baozi-image-codec` |
+| Output and entry points | `baozi-export`, `baozi`, `baozi-cli` |
+
+The 16 packages use one lockstep version, Rust 1.88, and Edition 2024. The facade defaults to all
+built-in import profiles, post-processing, and native `fs` where available. Features select
+capabilities. The facade includes lightweight STL, OBJ, and PLY importers. Prefer private,
+pure-Rust backend dependencies and check portability, MSRV, licenses, and safety at admission.
+Publishable crates
+forbid unsafe code and use semver requirements for internal dependencies without exact pins.
+Consumers, fuzz targets, and the standalone Bevy integration remain outside the release unit.
+[Workspace manifest](../../Cargo.toml) · [Release policy](../contributing/release-policy.md)
+
+### 8. Evaluation and Export
+
+`baozi-eval` evaluates authored poses, morph weights, and skinning and packs geometry for renderer
+layouts. `baozi-export` validates scenes and applies a format-specific loss policy to output. Both
+are optional at the facade. Renderers own playback, scheduling, and graphics APIs.
+[Evaluation guide](../model/reading-animation.md) · [Export guide](../../crates/baozi-export/README.md)

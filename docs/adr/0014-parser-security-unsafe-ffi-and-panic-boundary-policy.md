@@ -8,8 +8,9 @@ decision_type: architecture
 depends_on:
   - docs/adr/0004-parser-backend-and-format-coverage-policy.md
   - docs/adr/0005-testing-fuzzing-and-differential-oracle-strategy.md
-  - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 related:
+  - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
   - docs/adr/0002-runtime-concurrency-observability.md
   - docs/adr/0018-parser-tooling-and-format-owned-parser-policy.md
   - docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md
@@ -17,7 +18,8 @@ related:
   - docs/security/parser-threat-model.md
 tracers:
   - crates/baozi-import/src/registry.rs
-  - crates/baozi-io/src/lib.rs
+  - crates/baozi-import/src/io.rs
+  - crates/baozi-import/tests/import.rs
   - fuzz/Cargo.toml
 ---
 
@@ -46,16 +48,16 @@ reading unrelated memory. Adversarial code requires process isolation owned by t
 
 ## Decision
 
-First-party parser paths are safe-by-default, panic-averse, limit-aware, and fuzzable. Baozi catches
-unwindable panics at the extension/facade boundary to preserve failure evidence, but a caught panic is
-still a bug. Unsafe and FFI are allowed only in isolated, opt-in, reviewed boundaries. No Baozi API
+First-party parser paths must fail safely within resource limits and support fuzzing. The policy
+requires an unwind boundary for trusted extensions to preserve failure evidence. A caught panic
+remains a defect. Unsafe and FFI are allowed only in isolated, opt-in, reviewed boundaries. No Baozi API
 claims to sandbox in-process code.
 
 ```mermaid
 flowchart TD
     Bytes[Hostile bytes and names] --> Session[Bounded import session]
     Session --> Parser[First-party safe parser]
-    Parser --> Builder[Private Scene builder]
+    Parser --> Builder[Owned Scene]
     Builder --> Validate[Central validation]
     Validate --> Result[Validated result or structured failure]
 
@@ -70,7 +72,7 @@ flowchart TD
 
 ### First-Party Admission Is Not a Maturity Tier
 
-ADR 0004 owns parser/backend admission, ADR 0007 owns first-party inventory, and ADR 0011 owns
+ADR 0004 owns parser/backend admission, ADR 0049 owns the feature graph, and ADR 0011 owns
 maturity. A known panic, abort, unbounded attacker-controlled allocation/recursion, ambient-IO bypass,
 or invalid-success path must be disabled and unregistered, rejected/replaced, or isolated outside the
 in-process first-party inventory. It cannot remain reachable through a format feature or
@@ -92,9 +94,8 @@ All public and backend parser paths must:
 - make every input-controlled loop consume input or spend a bounded work budget
 - implement graph traversal iteratively with separate node, edge, depth, and work limits
 - validate required text encodings and bound recovery diagnostics
-- route dependencies through ADR 0010's session capability and object-bound IO contract; this ADR
-  does not define a second filesystem opening algorithm
-- preserve monotonic attempted work when optional resources fail
+- route dependencies through the admitted `ImportContext` and its authorized `AssetIo` backend
+- preserve applicable resource charges and bounded failure observations when optional resources fail
 - convert dependency errors into Baozi-owned structured failures
 - validate every successful Scene centrally, including third-party results
 
@@ -108,7 +109,7 @@ public extension.
 First-party parser panics are defects and become minimized regression tests. `catch_unwind` is not
 parser control flow.
 
-The facade invokes object-safe extension code behind an unwind boundary when the build uses
+The policy requires the facade to invoke object-safe extension code behind an unwind boundary when the build uses
 `panic = "unwind"`. A caught payload is discarded, converted to a bounded backend failure, and the
 report retains stage, diagnostics, detection evidence, and resource statistics. The boundary must
 not expose panic text that can contain secrets or unbounded attacker data.
@@ -145,18 +146,11 @@ lockfile resolution against that record in CI. An update that changes path resol
 native calls, panic behavior, target support, or the resolved security-sensitive closure reopens
 admission before merge.
 
-An explicitly patched native dependency records its actual unique local path/version and reviewed
-patch surface separately from the original registry archive's checksum provenance. The standalone
-native candidate's bounded-link `baozi-cap-primitives` maintained package follows ADR 0010: its synchronous Windows
-reparse query retains adjacent safety invariants, safe bounded byte decoding, malformed/native
-tests and independent review. It remains outside portable production graphs and release
-registration. The original upstream checksum must never be presented as the modified source's hash;
-passing portable parser fuzz does not qualify that Windows native boundary.
-
-Security-relevant flag constants are dependencies too; numeric constants, documentation-hidden
-transitive interfaces, and unreviewed extension crates do not satisfy admission. ADR 0010 owns the
-native-filesystem package, version, feature, open-flag, and resolved-closure selection to which this
-generic dependency rule applies.
+Record the path, version, and reviewed patch scope of an explicitly patched native dependency
+alongside the original registry archive checksum. Verify modified source separately, including
+platform-local tests for any native opening or path behavior. Security-relevant flag constants,
+interfaces, and every resolved dependency involved in that behavior require review.
+[Filesystem scope](0034-supported-targets-and-portability.md#native-filesystem)
 
 ## FFI Policy
 
@@ -193,8 +187,8 @@ Per-import budgets do not cap aggregate process use. A service accepting concurr
 enforce host-level queue depth, concurrency, memory, CPU, and deadline admission. Cancellation inside
 the library is cooperative; a hard deadline or hard RSS ceiling requires process isolation.
 
-ADR 0002 owns concurrent-session admission and ADR 0033 owns cooperative operation controls. This ADR
-records their security consequence rather than defining a second concurrency or cancellation API.
+ADR 0002 assigns concurrent admission to the host. ADR 0049 owns cooperative operation controls.
+Those boundaries determine which availability guarantees an application can make.
 
 ## Diagnostics and Confidentiality
 
@@ -277,7 +271,7 @@ Decision: chosen.
 | Unsafe visibility | Baozi-owned exceptions have ADR, safety comments, tests, and fuzz evidence | lint and audit |
 | Dependency closure | security-sensitive resolved packages, features, sources, and checksums match their admission record | lockfile admission checker |
 | Default FFI | absent from default dependency and feature trees | `cargo tree -e features` |
-| Filesystem availability | ADR 0010's object-bound IO contract passes its per-target no-skip matrix | same-handle and deadline evidence owned by ADR 0010 |
+| Filesystem availability | a native filesystem claim has per-target evidence for its documented scope | native path and IO tests under ADR 0034 |
 | Failure confidentiality | diagnostics are bounded, escaped, and root-redacted | snapshot tests |
 | Concurrency honesty | docs and APIs assign aggregate admission to host | threat-model and API review |
 
@@ -289,7 +283,7 @@ Decision: chosen.
 | Opaque parser allocates before Baozi admission | High | Medium | disable/unregister until finite preflight bounds or process isolation exist; allowance and RSS maturity tests are not waivers |
 | Host runs too many individually bounded imports | High | High | host queue/concurrency admission and process limits |
 | Unsafe dependency regresses | Critical | Low | exact resolved-closure gate, advisory/license audit, upgrade re-admission, and fuzz/sanitizer gates |
-| Special-file open hangs before parser limits apply | Critical | Medium | require ADR 0010 object-bound opening and its no-skip deadline evidence before target registration |
+| Special-file open hangs before parser limits apply | Critical | Medium | verify special-file handling on each claimed target and use a host-enforced deadline for blocked backend calls |
 | Fuzz smoke is too shallow | High | Medium | regression corpus plus scheduled sustained campaigns |
 | Diagnostics leak host data | High | Medium | typed errors, escaping, truncation, and root redaction |
 

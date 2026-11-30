@@ -22,8 +22,8 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 
 Enable `baozi/export` or use `baozi-export` directly. Export mode is configured independently of
 import mode. All writers validate the scene before encoding it. Strict rejects representation
-losses, and Lenient returns diagnostics for the changes it applies. 3MF and OpenUSD output through
-the facade require their matching format feature as well as `export`. [Standalone exporter features](../../crates/baozi-export/README.md)
+losses, and Lenient returns diagnostics for the changes it applies. The facade offers individual
+`export-*` features for each writer. [Standalone exporter features](../../crates/baozi-export/README.md)
 
 | Output | Encoding and scene data |
 | --- | --- |

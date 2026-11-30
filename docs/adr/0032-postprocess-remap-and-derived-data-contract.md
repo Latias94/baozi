@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-10
 updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0009-data-ownership-zero-copy-lifetimes-and-memory-layout.md
@@ -45,10 +47,9 @@ snapshot semantics. Postprocess supplies its own phases, dimensions and concrete
 owners. Scene construction, remap meaning and invalidation remain core/postprocess responsibilities.
 Scalar output observations describe accepted results; they do not authorize publication or own storage.
 
-The [S5 review](../reviews/2026-11-12-direct-scene-edits.md) records the earlier direct edit
-implementation and its verification. The [unique Scene domains plan](../plans/2026-11-15-0600-refactor-unique-scene-domains-plan.md)
-defines the current ownership replacement. Its [qualification](../reviews/2026-11-15-unique-scene-domains.md)
-passes integrated behavior, consumers and actual archives, with no repeated paired timing gain
+The November 12 direct-scene-edits review recorded the initial implementation and verification.
+The November 15 scene ownership qualification passed integrated behavior, consumer, and archive
+checks, with no repeated paired timing gain
 or regression and four remaining complete timing breaches. Historical delivery and measurement
 records retain their original scope.
 

@@ -117,10 +117,11 @@ baseline. Authority-affecting wording already present in that same change does n
 reconstructed amendment entries or retroactive approver claims. Existing `updated` dates remain
 historical metadata. Every later authority-affecting amendment must follow the amendment rule above.
 
-Supersession is atomic and reciprocal. A Superseded ADR lists one or more Accepted replacements in
-`superseded_by`; every replacement lists the historical ADR in `supersedes`. Proposed and Rejected
-ADRs cannot declare supersession authority. The ownership registry changes in the same reviewed
-change.
+Supersession is atomic and reciprocal. At the transition, a Superseded ADR names one or more
+Accepted replacements in `superseded_by`, and each replacement names the historical ADR in
+`supersedes`. A replacement that is later superseded retains those historical links. Proposed
+and Rejected ADRs cannot declare supersession authority. The ownership registry changes in the
+same reviewed change.
 
 ## Frontmatter
 
@@ -137,8 +138,8 @@ invalid null aliases, and duplicate normalized paths.
 | `decision_type` | Required scalar | Stable navigation classification. |
 | `depends_on` | Optional list | Normative ADR dependencies. Accepted ADRs depend only on Accepted ADRs. |
 | `related` | Optional list | Non-normative navigation with no precedence or authority implication. |
-| `supersedes` | Optional list | Accepted ADRs replaced by this Accepted ADR. |
-| `superseded_by` | Optional list | Accepted replacements for this historical ADR. |
+| `supersedes` | Optional list | Decisions this ADR replaced while Accepted. |
+| `superseded_by` | Optional list | Decisions that replaced this ADR when they were Accepted. |
 | `evidence` | Optional list | Durable repository-local facts, measurements, or conformance artifacts. |
 | `tracers` | Optional list | Exact repository files directly implementing or executing the decision. |
 | `promotion_requires` | Optional list | Stable promotion gate IDs resolved through the repository gate catalog. |
@@ -226,12 +227,10 @@ behavior tests, fault injection, and CI commands. Keep it short and update it wh
 coverage moves. Record actual executed commands, outcomes, targets, and revisions with the change.
 Tests should fail when the protected behavior breaks and survive ordinary source refactors.
 
-The previous `docs/conformance/contracts.toml` and `gates.toml` catalogs are historical evidence of
-the superseded execution plan. Their self-attested binding checker has been retired. Their status
-fields, hashes, and receipt shapes do not authorize promotion and are no longer CI requirements.
-The [architecture reset plan](../plans/2026-11-26-fearless-architecture-reset-plan.md) replaced that
-framework with compiler checks and executable behavior gates. No trusted receipt or attestation
-system is required before a real distribution consumer needs one.
+The former contract and gate catalogs and their binding checker belong to the project history.
+Current promotion evidence comes from compiler checks and executable behavior gates. A trusted
+receipt or attestation system can be considered when a distribution consumer requires one.
+[Architecture charter](../adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)
 
 ## Human Review Responsibilities
 
@@ -243,7 +242,7 @@ review record is responsible for confirming all of the following:
 - frontmatter uses only the fields and scalar/list forms defined above, with no duplicate keys or
   normalized paths;
 - active and retired IDs obey the permanent, disjoint, exhaustive, and monotonic assignment rules;
-- every `depends_on` target is an Accepted ADR and the dependency graph is acyclic, while `related`
+- each Accepted ADR depends on other Accepted ADRs, the dependency graph is acyclic, and `related`
   remains non-normative navigation;
 - every supersession is legal and reciprocal, and an amendment has the required `updated` date and
   amendment history;

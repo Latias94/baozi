@@ -19,4 +19,11 @@ fields. Set both source fields explicitly when comparing generation before and a
 
 Matrices are column-major and act on column vectors. Local TRS composes as `T * R * S`.
 World composition multiplies a parent's world transform by its child's local transform.
-`FlipUVs` changes the UV origin and keeps texture transforms and tangent handedness consistent.
+
+Signed tangent frames use `B = w * cross(N, T)`, where `B` points toward the top of the
+texture image. This is `-dP/dv` for top-left UV origins and `+dP/dv` for bottom-left origins,
+after orthogonalizing the frame. `TangentBasis::MikkTSpace(uv_set)` records the UV set
+that generated the frame. `SignInW` keeps the same sign convention without a UV set.
+Spatial reflections and actual UV mirroring reverse `w`. Changing UV origin with `ConvertSpace`
+or `FlipUVs` re-parameterizes V and conjugates texture transforms without moving texels on the
+surface. It leaves signed tangents, explicit bitangents and anisotropy rotation unchanged.

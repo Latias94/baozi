@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-09
 updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md

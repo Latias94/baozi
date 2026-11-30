@@ -8,18 +8,18 @@ decision_type: architecture
 depends_on:
   - docs/adr/0004-parser-backend-and-format-coverage-policy.md
   - docs/adr/0005-testing-fuzzing-and-differential-oracle-strategy.md
+  - docs/adr/0034-supported-targets-and-portability.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
+related:
   - docs/adr/0021-extension-registry-and-format-descriptor-governance.md
   - docs/adr/0026-validation-snapshot-and-fuzz-gates.md
-  - docs/adr/0034-supported-targets-and-portability.md
-related:
   - docs/adr/0006-public-api-versioning-and-crate-stability-policy.md
   - docs/adr/0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md
   - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
 evidence:
-  - crates/baozi-test-support/src/support_matrix.rs
   - docs/formats/_template.md
   - docs/formats/support-matrix.md
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
+  - docs/testing/behavior-gates.md
 ---
 
 # ADR 0011: Format Maturity and Evidence Charter
@@ -60,9 +60,9 @@ A managed first-party inventory entry joins the declaration identity, capability
 and structured verification record. Every active Baozi maturity claim has exactly one level and
 requires a current `BaoziVerified` record. Those views must agree before promotion or release.
 
-ADR 0004 owns parser/backend admission. ADR 0005 and ADR 0026 own test and snapshot mechanisms. ADR
-0007 owns feature membership. ADR 0034 owns targets. This ADR composes their evidence into a format
-maturity decision without redefining those underlying contracts.
+ADR 0004 owns parser/backend admission, ADR 0005 owns test evidence, ADR 0049 owns feature
+composition, and ADR 0034 owns target qualification. This ADR combines that evidence for format
+maturity decisions.
 
 ### Managed Verification and Joined Support View
 
@@ -72,8 +72,8 @@ remain available for profiles without a managed record. The verification record 
 subject match, gate validity, withdrawal, maturity, and release eligibility.
 
 An evidence profile has two canonical, machine-comparable identities. Its subject identity includes
-ADR 0021's `ImplementationDeclarationIdentity`, the evidence profile's recovery/loss/conformance
-predicate and target tier, and the managed inventory's exact tested implementation/build subject.
+the format declaration's identity, the evidence profile's recovery/loss/conformance predicate and
+target tier, and the managed inventory's exact tested implementation and build subject.
 That tested subject binds the reviewed source or artifact, resolved dependency and generated/native
 inputs, behavior-changing feature/cfg/build profile, target, and toolchain evidence used by the
 gates. A descriptor, package version, plugin filename, display label, or commit name alone cannot
@@ -85,7 +85,7 @@ trusted extension code used no ambient input. Its separate verification-record i
 evidence manifest and corpus digests plus gate, harness, and oracle versions.
 
 `BaoziVerified` exists only in an immutable, versioned managed evidence snapshot. A support query
-joins that snapshot to ADR 0021's registry declaration identity and the effective request profile;
+joins that snapshot to the format declaration's identity and the effective request profile;
 the registry descriptor/snapshot never stores, accepts, or issues the verified state. Replacing the
 managed evidence snapshot can withdraw, expire, or revise a claim without mutating a live registry
 snapshot. Runtime import success never depends on maturity state, and a historical evidence snapshot
@@ -112,7 +112,7 @@ registry snapshot, or plugin cannot issue, retain, or revoke `BaoziVerified`.
 ```mermaid
 flowchart TD
     Descriptor[FormatDescriptor] --> Checker[Maturity checker]
-    Declaration[ADR 0021 declaration identity] --> Checker
+    Declaration[Format declaration identity] --> Checker
     Managed[Managed Baozi verification snapshot] --> Checker
     Support[Format support page] --> Checker
     Structured[Structured evidence manifest] --> Checker
@@ -159,9 +159,9 @@ The tier applies to the declared supported subset, not to the entire file-format
 Stable importer can explicitly reject unsupported extensions. It cannot label unknown or silently
 ignored semantics as Stable support.
 
-Because Baozi has no released compatibility contract during the canonical v1 reset, obsolete
-prototype parsers are deleted rather than placed in Deprecated. Deprecation exists for a future
-released contract, not as storage for unfinished code.
+The Deprecated level applies to a previously released support contract. Remove obsolete
+unpublished prototypes directly under the first-release policy.
+[Release policy](../contributing/release-policy.md)
 
 ### Capability Statuses
 
@@ -202,11 +202,11 @@ Each format evidence record identifies exact test targets/artifacts rather than 
 2. a support page with complete capability statuses and known limitations
 3. Baozi-owned or explicitly licensed fixture provenance for each declared semantic slice
 4. parser-local grammar tests and facade/session success/failure tests
-5. versioned, domain-separated stable digests of complete canonical values with bounded human
-   previews; counts, key lists, or substrings alone are insufficient
+5. direct tests of complete semantic values in the declared slice, or versioned, domain-separated
+   goldens with complete-value digests and bounded previews
 6. malformed, truncation, overflow, invalid-reference, sidecar, required-extension, and exact-limit
    boundary cases applicable to the format
-7. resource-ledger assertions and scale/work evidence for parser-specific structures
+7. limits and byte-budget assertions and scale evidence for parser-specific structures
 8. a public fuzz target, corpus provenance, sanitizer execution status, and crash-to-regression links
 9. target-tier compile/test results and package-consumer evidence required for the claimed level
 10. an independent normalized oracle or differential suite, plus explicit tolerated-difference
@@ -235,7 +235,7 @@ Promotion rules:
 - Stable requires semantic evidence independent from the implementation under test
 - Baozi Beta/Stable and every first-party maturity claim require `BaoziVerified`
 - Stable makes a format eligible for a released support promise; it does not automatically place it
-  in `default-formats`, which ADR 0007 governs
+  in the default features governed by ADR 0049
 
 Demotion rules:
 
@@ -253,7 +253,7 @@ Demotion rules:
 ### Support Matrix
 
 The support matrix is derived from or mechanically checked against structured evidence and
-`FormatDescriptor`. It is a human-readable view, not an independent authority. Hand-editing a maturity
+the corresponding format declarations. It is a human-readable view of that evidence. Hand-editing a maturity
 cell without matching evidence must fail the checker.
 
 ## Alternatives Considered
@@ -341,7 +341,7 @@ Negative:
 | Support docs drift from code | High | High | checker joins descriptor, evidence, matrix, feature, and tests by stable format ID |
 | Third-party capability declarations appear to be a Baozi guarantee | High | Medium | require `BaoziVerified` from the managed inventory for a Baozi maturity claim |
 | Evidence is reused across behavior-changing profiles | Critical | Medium | key claims by canonical subject identity including compiled defaults, recovery/loss modes, backend/features, and targets |
-| Managed evidence tests a different implementation than the declared subject | Critical | Medium | bind ADR 0021's declaration identity to exact source/artifact/build/dependency/target/toolchain evidence in the managed inventory and reject missing or stale components |
+| Managed evidence tests a different implementation than the declared subject | Critical | Medium | bind the format declaration identity to exact source/artifact/build/dependency/target/toolchain evidence in the managed inventory and reject missing or stale components |
 | A long-lived registry snapshot retains a withdrawn maturity claim | Critical | Medium | keep `BaoziVerified` only in the replaceable managed evidence snapshot and join it to immutable registry declarations at query/release time |
 | Snapshot proves only shape/counts | High | Medium | require complete canonical-value digest and mutation tests beyond bounded preview |
 | Oracle reproduces importer/backend assumptions | High | Medium | require independent normalized source expectations and classify tolerated differences |
@@ -363,7 +363,7 @@ Negative:
 | Semantic golden | mutation beyond the bounded preview changes the versioned full-value digest; count-only snapshots fail negative tests |
 | Independent confidence | Beta/Stable gates reject importer-generated snapshots as the sole oracle; Stable has differential/conformance evidence or reviewed equivalent |
 | Failure truthfulness | known unsupported/lossy semantics are explicit errors or structured diagnostics under strict policy |
-| Atomic promotion | mismatched descriptor, evidence, matrix, feature/release status, or maturity value fails xtask |
+| Atomic promotion | verification rejects a mismatch among the declaration, evidence, matrix, feature/release status, or maturity value |
 
 ## Implementation Evidence
 
@@ -371,9 +371,9 @@ These links locate evolving evidence; they do not themselves assert a maturity l
 
 - [Format support template](../formats/_template.md)
 - [Format support matrix](../formats/support-matrix.md)
-- [Canonical architecture refactor plan](../plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md)
+- [Behavior gates](../testing/behavior-gates.md)
 - [Testing and differential strategy](0005-testing-fuzzing-and-differential-oracle-strategy.md)
-- [Validation, snapshot, and fuzz gates](0026-validation-snapshot-and-fuzz-gates.md)
+- [Fixture policy](../testing/snapshot-and-fixture-policy.md)
 
 ## Amendment History
 

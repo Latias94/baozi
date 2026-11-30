@@ -6,19 +6,18 @@ authors:
   - Codex
 decision_type: architecture
 depends_on:
-  - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
   - docs/adr/0014-parser-security-unsafe-ffi-and-panic-boundary-policy.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 related:
+  - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
   - docs/adr/0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md
 evidence:
   - Cargo.toml
   - crates/baozi/Cargo.toml
 tracers:
-  - crates/baozi-xtask/src/runtime_admission.rs
-  - crates/baozi-xtask/tests/runtime_admission.rs
-  - crates/baozi-xtask/src/native_fs.rs
-  - crates/baozi-xtask/tests/native_fs.rs
+  - crates/baozi-import/tests/import.rs
   - .github/workflows/ci.yml
+  - .github/workflows/release.yml
 ---
 
 # ADR 0034: Supported Targets and Portability
@@ -29,7 +28,7 @@ This accepted ADR defines target support profiles and their qualification rules.
 a profile is eligible to qualify for that profile; the listing is not by itself a current support
 claim. A release or user-facing document may repeat a target claim only after the required runner and
 matrix evidence exists, passes the profile's promotion conditions, and is linked from durable
-verification records. ADR 0007 owns feature inventory and CI wiring.
+verification records. ADR 0049 owns feature composition and baseline CI policy.
 
 ## Context
 
@@ -51,11 +50,11 @@ flowchart TD
     Change[Code or dependency change] --> Portable[Portable core gates]
     Portable --> Native[Native tested targets]
     Portable --> Wasm[Portable byte targets]
-    Native --> CandidateFs[Native filesystem candidate tests]
+    Native --> NativeFs[Native filesystem tests]
     Native --> Golden[Golden and facade tests]
     Wasm --> NoFs[No ambient filesystem dependency]
-    CandidateFs --> Promotion[No-skip platform promotion]
-    Promotion --> NativeFsRelease[Registered native-fs evidence]
+    NativeFs --> Promotion[Per-target qualification]
+    Promotion --> NativeFsRelease[Native filesystem evidence]
     NativeFsRelease --> Release[Product release evidence]
     Golden --> Release
     NoFs --> Release
@@ -68,19 +67,17 @@ required evidence passes. It does not report the repository's current evidence s
 
 | Profile | Targets eligible for qualification | Required evidence | Capability promise |
 | --- | --- | --- | --- |
-| Native Tested | `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` | build, unit/facade/golden tests and docs | byte, memory, and custom IO; native filesystem remains an unregistered candidate |
+| Native Tested | `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` | build, unit and facade tests, semantic fixtures, and docs | bytes, memory, custom IO, and `fs` for qualified native paths |
 | Portable Byte | `wasm32-unknown-unknown`, `wasm32-wasip1` | no-default compile, per-format compile, representative runtime tests where runner support exists | byte and memory/custom IO; no Baozi ambient filesystem helper |
 | Build Monitored | `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin` | scheduled or release compile and selected tests on real hosts | no release-blocking runtime promise until promoted |
 | Unlisted | all other Rust targets | best effort only | no compatibility, filesystem, or performance promise |
 
 ### Current Qualification
 
-No target is currently release-qualified for a user-facing Baozi support claim. The repository has
-development evidence, including the full Linux workspace gates, Windows and macOS native-filesystem
-candidate facade tests, and byte-only WASM compile checks. Those checks do not yet supply the complete
-facade, golden, packaged-consumer, runtime, and release evidence required by the profiles above. U8
-and U9 establish the durable target-evidence inventory and release matrix; until then, CI success is
-development evidence rather than a support-profile promotion.
+The CI matrix records native workspace and package tests, filesystem cases, and byte-only WASM
+compile checks. The CLI archive workflow covers the three Native Tested target triples. Review
+runtime and packaged-consumer evidence for each profile before making a release support claim.
+[CI matrix](../contributing/ci.md) · [Release rehearsal](../release/registry-rehearsal.md)
 
 The Native Tested baseline follows the upstream Rust target assumptions at the time of this decision:
 Windows MSVC requires Windows 10/Server 2016 or newer, and Apple ARM64 requires macOS 11 or newer.
@@ -101,35 +98,17 @@ Baozi does not create a broader operating-system promise than Rust's own target 
 
 ### Native Filesystem
 
-The release `native-fs` capability is currently unregistered on every target. Cargo therefore has no
-`native-fs` or low-level `fs` feature. Candidate implementations live in the unpublished standalone
-`baozi-native-io-candidate` workspace, which compiles only on `x86_64-unknown-linux-gnu`,
-`x86_64-pc-windows-msvc`, and `aarch64-apple-darwin`; all other targets fail to compile the candidate
-adapter with one stable diagnostic. In particular, Build Monitored `x86_64-apple-darwin` and
-dependency-audit-only `x86_64-unknown-freebsd` must fail closed. No candidate may substitute
-`canonicalize + open`.
-The predicates also bind an empty `target_abi`, so `x86_64-unknown-linux-gnux32` is not accidentally
-treated as `x86_64-unknown-linux-gnu`.
+`FsAssetIo` and the facade's native path helpers are gated by `fs` and excluded on WASM. The
+backend checks lexical paths and canonical targets under `ExternalRefPolicy::SameRoot`. Path
+checks and file opening are separate operations. Describe that scope in any filesystem claim,
+including the need for a stable tree or an application backend that enforces confinement at open
+time. The backend opens admitted regular files. Hosts own isolation from concurrent mutation of
+directories or mounts and deadlines for blocking IO.
 
-The candidate's `NATIVE_FS_SUPPORT_STATUS`, `NATIVE_FS_REGISTERED_TARGETS`, and
-`NATIVE_FS_CANDIDATE_TARGETS` expose this distinction to code. The portable facade and `baozi-io`
-have no candidate features, status exports, native path helpers, or dependency edge to that package.
-Repository governance checks the two real workspaces separately and keeps dependency closure
-separate from runtime conformance evidence. Candidate callers pass the adapter to the public
-`Importer::read_asset` interface; this does not register native support.
-
-Native-filesystem registration is platform-local and no-skip. A target may enter the registered set
-only after it passes ADR 0010's complete object-bound opening and adversarial platform matrix plus ADR
-0014's generic unsafe/dependency admission. ADR 0010 owns open strategies, path/reparse/special-file
-mechanics, exact security-sensitive package closure, and the required fixtures; this ADR owns whether
-their target-specific evidence is sufficient to make or retain a support claim.
-
-Portable Byte target graphs must resolve no native-filesystem dependencies. Runtime candidates and
-audit-only targets must match the machine-readable target and dependency-admission baselines exactly;
-membership or closure drift removes the claim until the corresponding gates pass again.
-
-Filesystem guarantees apply to objects opened through Baozi's scoped adapter. They do not sandbox a
-malicious `AssetIo`, plugin, host process, kernel driver, or writable mount controlled by the host.
+Filesystem qualification is platform-local. A release claim requires native fixtures for its
+path, sidecar, and file-type behavior on that target. The Portable Byte graph excludes the
+native helper. Custom `AssetIo` backends define their own authorization and availability guarantees.
+[Asset IO boundary](../security/parser-threat-model.md#authorization-and-shared-readers) · [Import filesystem tests](../../crates/baozi-import/tests/import.rs)
 
 ### WebAssembly
 
@@ -143,13 +122,12 @@ adapter requires its own implementation tracer and tests before becoming support
 ### Native and FFI Dependencies
 
 - Pure-Rust format backends are preferred.
-- ADR 0004 owns backend admission and ADR 0007 owns feature inventory. A native or FFI integration
+- ADR 0004 owns backend admission and ADR 0049 owns the feature graph. A native or FFI integration
   stays in a separate non-first-party package unless those authorities explicitly admit it as a
   first-party format.
 - Once admitted as first-party, the format is included in `all-formats` even when its backend is
   target-limited. Unsupported targets fail explicitly or report the declared capability as
-  unavailable; feature resolution must not silently omit the format. `default-formats` remains the
-  curated low-surprise subset owned by ADR 0007.
+  unavailable. ADR 0049 defines which first-party capabilities the facade enables by default.
 - A dependency that drops a supported target, raises MSRV, introduces an incompatible license, or
   prevents byte-only WASM compilation blocks its update or triggers backend replacement.
 
@@ -216,13 +194,13 @@ Decision: chosen.
 
 | Metric | Target | Measurement |
 | --- | --- | --- |
-| Native filesystem evidence | every release-registered target executes its complete no-skip filesystem security matrix; currently none are registered | CI/release matrix and registered-target constant |
+| Native filesystem evidence | every target with a release claim executes the filesystem checks required for the claimed profile | native CI and release evidence |
 | WASM isolation | byte-only builds contain no native filesystem or network dependency | feature tree and target builds |
 | Determinism | shared golden digests match across tested native targets | cross-platform golden jobs |
-| Target honesty | every documented profile maps to a machine gate | ADR/CI checker |
+| Target honesty | every documented profile maps to executable CI or release gates | release and CI evidence |
 | Dependency portability | default and all-format pure-Rust trees compile for portable byte targets | per-feature target checks |
 | Failure behavior | unsupported native adapters fail closed | compile-fail or runtime capability tests |
-| Candidate special-file behavior | reliably constructible directories, FIFOs, sockets, and devices fail without blocking and without pathname reopen | platform-local candidate deadline and same-handle tests; not promotion by itself |
+| Special-file behavior | native tests verify rejection of unsupported file types and report any limits of the backend | platform-local filesystem tests |
 
 ## Risks and Mitigations
 
@@ -230,7 +208,7 @@ Decision: chosen.
 | --- | --- | --- | --- |
 | Cross-platform CI becomes slow | Medium | High | representative PR matrix; full powerset and sanitizers scheduled |
 | Compile-only WASM hides runtime bugs | High | Medium | add representative wasm runtime tests as runner support matures |
-| Target table drifts from workflows | High | Medium | xtask checks profile-to-workflow mapping in the release unit |
+| Target table drifts from workflows | High | Medium | verify the profile against its CI and release runners during release review |
 | Native filesystem differs on exotic filesystems | High | Medium | capability errors fail closed; test supported local filesystem classes |
 | Apple or Windows runner availability changes | Medium | Medium | explicit demotion process and release evidence |
 | 32-bit overflow remains untested | High | Medium | no general 32-bit support claim; checked conversions and wasm32 gates |
@@ -258,7 +236,7 @@ Negative:
   membership from the repository's current evidence state, allowing the table to be misread as a
   current support claim.
 - New: target rows define eligibility for future qualification; current release-qualified membership
-  is explicitly empty until the complete durable target evidence required by U8 and U9 exists.
+  is explicitly empty until durable target and release evidence satisfies the profile.
 - Impact: user-facing support claims are narrowed to evidence actually held by the repository; no
   target, build path, or native-filesystem candidate is removed.
 - Review: 2026-08-12 target-qualification truthfulness review in the canonical-architecture refactor

@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-09
 updated: 2026-11-02
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
   - docs/adr/0004-parser-backend-and-format-coverage-policy.md
@@ -391,7 +393,7 @@ Negative:
 - The maintained backend's existing unlit feature admits its required name to backend validation.
   The admission source map still owns original payload ranges and unsupported direct properties;
   an empty backend struct cannot silently discard those properties.
-- The [execution plan](../plans/2026-11-01-008-feat-gltf-unlit-materials-plan.md) owns qualification.
+- The unlit-material implementation work recorded qualification for this slice.
 
 ### 2026-10-29: Own selected meaning and retain admitted source ranges
 

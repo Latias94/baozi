@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-09
 updated: 2026-11-02
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
 related:
@@ -248,8 +250,8 @@ ADR 0027 supplies the concrete glTF predicate.
 
 ### Precision And Geometric Scope
 
-The [reviewed maturation plan](../plans/2026-11-02-001-refactor-first-release-maturation-plan.md)
-reopens the earlier F32-only geometry decision for the existing scanning/asset workflow. PLY float
+The first-release maturation work reopened the F32-only geometry decision for the scanning and
+asset workflow. PLY float
 and up-to-16-bit integer built-ins select F32; double and I32/U32 select F64. Mixed components use
 the wider declared width before allocation, independently of their current values. Position,
 Normal, Tangent and Texcoord share the existing typed attribute/storage family, including sparse

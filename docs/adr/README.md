@@ -1,13 +1,8 @@
 # Architecture Decision Records
 
-> [!IMPORTANT]
-> **Active Architecture Charter (2026-11-26 Reset)**: [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md)
-> is now the **controlling architecture decision** for Baozi's pre-release v2 ecosystem reset and
-> supersedes the conflicting pre-reset ADRs (`0001`, `0007`–`0010`, `0012`–`0013`, `0016`–`0019`,
-> `0021`, `0023`, `0026`–`0027`, `0029`, `0032`–`0033`, `0035`, `0040`–`0041`, `0044`–`0048`).
-> Follow [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) and the
-> [Fearless Architecture Reset Plan](../plans/2026-11-26-fearless-architecture-reset-plan.md)
-> for all implementation work. Earlier superseded ADRs remain historical references.
+[ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) is the architecture
+charter for Baozi `0.1.0`. It defines the workspace and first-release architecture. The index
+below identifies current decision owners and preserves the supersession history.
 
 This directory is the canonical index for Baozi architecture decisions. Only an `Accepted` ADR is
 normative. `Proposed` ADRs are non-authoritative candidates; `Superseded` and `Rejected` ADRs are
@@ -42,8 +37,8 @@ invariants:
   unique keys, and no duplicate normalized paths;
 - active and retired IDs are disjoint and exhaustive through the current maximum, retired IDs are
   permanent and well-formed, and a new ID is greater than that maximum;
-- every `depends_on` target is Accepted and the dependency graph is acyclic; `related` is reviewed as
-  navigation only;
+- each Accepted ADR depends on other Accepted ADRs, and the dependency graph is acyclic.
+  `related` is reviewed as navigation only;
 - `supersedes` and `superseded_by` are reciprocal and legal for the involved lifecycle states;
 - local links, fragments, fenced examples, and referenced paths resolve with exact casing and remain
   repository-contained; and
@@ -67,20 +62,22 @@ of relying on ADR number, file date, or merge order.
 | Architecture, crate graph, feature defaults, MSRV, dependency policy, and ecosystem boundaries | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | Controls the public facade and supersedes conflicting pre-reset architecture. |
 | Open Scene storage, scene-local IDs, validation, math, coordinate conventions, appearance, cameras, lights, and metadata | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | ADRs 0030 and 0031 still own mesh and deformer semantics. |
 | Asset IO, lexical paths, external-reference policy, and shared or seekable data | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | Filesystem authorization depends on the backend. ADR 0014 governs trust and isolation claims. |
-| Format plugins, detection, options, import modes, structural limits, diagnostics, and cooperative control | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | No compiled import plans or allocation ledgers. ADR 0039 owns source scene selection and closure. |
-| Composable post-processing, remapping, presets, and in-place pass behavior | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | The v2 pipeline does not provide transactional rollback. |
+| Format plugins, detection, options, import modes, structural limits, diagnostics, and cooperative control | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | Each import applies structural limits and a shared byte budget. ADR 0039 owns source scene selection and closure. |
+| Composable post-processing, remapping, presets, and in-place pass behavior | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | Passes edit the scene in place and can leave edits on failure. |
 | Runtime neutrality, host concurrency, execution backends, and subscriber ownership | [ADR 0002](0002-runtime-concurrency-observability.md) | ADR 0049 owns control within a single import. |
 | Parser backend admission, isolation, and replacement | [ADR 0004](0004-parser-backend-and-format-coverage-policy.md) | Does not own format maturity or facade features. |
 | Test layers, fixture provenance, independent oracles, and external-oracle safety | [ADR 0005](0005-testing-fuzzing-and-differential-oracle-strategy.md) | Build and target policy remain separate decisions. |
-| Public compatibility, stability tiers, publication, and versioning | [ADR 0006](0006-public-api-versioning-and-crate-stability-policy.md) | Apply the controlling charter's pre-release reset boundary. |
+| Public compatibility, stability tiers, publication, and versioning | [ADR 0006](0006-public-api-versioning-and-crate-stability-policy.md) | The release policy defines lockstep compatibility through `0.x`. |
+| Public scene construction and extension contracts | [ADR 0050](0050-ecosystem-extensibility-and-api-stability-contract.md) | ADR 0006 owns compatibility and stability promotion. |
 | Format maturity, capability claims, and promotion evidence | [ADR 0011](0011-format-support-tiers-and-compatibility-charter.md) | Registration or feature availability does not imply maturity. |
 | Parser trust, unsafe code, FFI, and isolation claims | [ADR 0014](0014-parser-security-unsafe-ffi-and-panic-boundary-policy.md) | In-process plugins are trusted application code. |
 | Logical mesh, primitive topology, attribute domains, and cardinality | [ADR 0030](0030-logical-mesh-primitive-and-attribute-domain.md) | ADR 0031 owns deformation. |
 | Skinning, influence rows, morphs, curves, and deformer semantics | [ADR 0031](0031-animation-skin-morph-and-deformer-contract.md) | ADR 0049 owns mutable storage and in-place edits. |
 | Supported target profiles and portability claims | [ADR 0034](0034-supported-targets-and-portability.md) | ADR 0049 owns feature wiring and the baseline CI policy. |
 | Source-document scene selection, projection closure, and cross-scene references | [ADR 0039](0039-source-document-scene-selection-and-import-closure.md) | ADR 0049 owns `ImportReport` and the public import workflow. |
-| Archive/container support | None while ADR 0037 is Proposed | ADR 0037 owns no crate, feature, capability, or public promise until Accepted promotion. |
-| Export transactions and export loss | None while ADR 0038 is Proposed | ADR 0038 owns no crate, feature, capability, or public promise until Accepted promotion. |
+| OpenUSD runtime import profile | [ADR 0051](0051-usd-runtime-profile.md) | Covers USDA, the supported Crate encoding, and USDZ within the profile. |
+| General archive/container security contract | None while ADR 0037 is Proposed | Supported formats document their current container behavior. |
+| General export transaction and loss contract | None while ADR 0038 is Proposed | The exporter guide documents current writer behavior. |
 | Producer attestation, closed-input qualification, and import build identity | None while ADR 0043 is Proposed | ADR 0043 owns no production/default/cache/cooker/release authority until an atomic Accepted promotion satisfies its gates. |
 
 Import limits apply to a single import. They do not govern how many completed scenes and reports
@@ -101,7 +98,7 @@ replacing the linked decisions.
 | R2 - bounded parser and graph work | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) |
 | R3 - object-bound dependency access | Superseded by the `AssetIo` policy in [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md). |
 | R4 - final validation | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) |
-| R5 - stable primary and dependency snapshots | Superseded by the shared-bytes and seekable-stream model in [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md). |
+| R5 - stable primary and dependency snapshots | Superseded by `SharedBytes` and seekable streams in [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md). |
 | R6 - success and failure evidence | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md), [ADR 0039](0039-source-document-scene-selection-and-import-closure.md) |
 | R7 - invocation work, byte ledgers, and final-owner release | Superseded by structural import limits in [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md). |
 | R8 - configuration, registry, source selection, and runtime control | [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md), [ADR 0039](0039-source-document-scene-selection-and-import-closure.md) |
@@ -118,7 +115,7 @@ replacing the linked decisions.
 | R19 - architecture authority, compatibility, targets, and conformance | [ADR governance policy](../contributing/adr-governance.md), [ADR 0006](0006-public-api-versioning-and-crate-stability-policy.md), [ADR 0034](0034-supported-targets-and-portability.md), [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) |
 | R20 - executable quality and maturity evidence | [ADR 0005](0005-testing-fuzzing-and-differential-oracle-strategy.md), [ADR 0011](0011-format-support-tiers-and-compatibility-charter.md), [ADR 0034](0034-supported-targets-and-portability.md), [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) |
 | R21 - public workflow | [ADR 0006](0006-public-api-versioning-and-crate-stability-policy.md), [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) |
-| R22 - complete dependency graph and successful input manifest | Superseded by per-import loaded asset reporting in [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md). |
+| R22 - complete dependency graph and successful input manifest | Superseded by per-import asset observations in [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md). |
 
 ## Retired ADR IDs
 
@@ -175,10 +172,10 @@ an ID above the maximum.
 | [0038](0038-export-transaction-and-loss-contract.md) | Export Transaction and Loss Contract | Proposed | Non-authoritative |
 | [0039](0039-source-document-scene-selection-and-import-closure.md) | Source Document Scene Selection and Import Closure | Accepted | Normative |
 | [0040](0040-camera-and-light-canonical-semantics.md) | Camera and Light Canonical Semantics | Superseded | Historical (superseded by 0049) |
-| [0041](0041-resource-dependency-graph-and-successful-input-manifest.md) | Resource Dependency Graph and Successful Input Manifest | Superseded | Historical (superseded by 0049) |
+| [0041](0041-resource-dependency-graph-and-successful-input-manifest.md) | Resource Acquisition and Import Observations | Superseded | Historical (superseded by 0049) |
 | [0042](0042-shared-canonical-storage-accounts-and-generation-lineage.md) | Shared Canonical Storage Accounts and Generation Lineage | Superseded | Historical |
 | [0043](0043-producer-attestation-closed-input-qualification-and-import-build-identity.md) | Producer Attestation, Closed-Input Qualification, and Import Build Identity | Proposed | Non-authoritative |
-| [0044](0044-retained-physical-storage-ownership-and-account-lineage.md) | Invocation-Local Storage Ownership and Final-Owner Release | Superseded | Historical (superseded by 0049) |
+| [0044](0044-retained-physical-storage-ownership-and-account-lineage.md) | Invocation-Local Storage Admission and Physical Ownership | Superseded | Historical (superseded by 0049) |
 | [0045](0045-canonical-scene-ownership-construction-and-generation.md) | Canonical Scene Ownership, Construction, and Generation | Superseded | Historical (superseded by 0049) |
 | [0046](0046-import-session-lifecycle-and-outcome-ownership.md) | Import Session Lifecycle and Outcome Ownership | Superseded | Historical (superseded by 0049) |
 | [0047](0047-operation-ledger-evidence-and-resource-accounting.md) | Operation Ledger Evidence and Resource Accounting | Superseded | Historical (superseded by 0049) |

@@ -257,8 +257,8 @@ Run from the workspace root. Use a new artifact directory for each run.
 /opt/homebrew/bin/python3.13 scripts/run_scale_profile.py \
   --threads 4 --artifact-root target/scale-artifacts/local-m4 \
   --assimp /opt/homebrew/bin/assimp \
-  --ufbx-oracle /tmp/baozi-wave5-ufbx-oracle \
-  --gltfpack /tmp/baozi-wave5-gltfpack-build/gltfpack
+  --ufbx-oracle /tmp/baozi-ufbx-oracle \
+  --gltfpack /tmp/baozi-gltfpack-build/gltfpack
 ```
 
 For the November 30 cohort, use `--threads 8 --repeats 3 --triangles 100000 500000 1000000`

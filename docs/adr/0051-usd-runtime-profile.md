@@ -212,5 +212,6 @@ times for `moving_mesh.usda` and `animated_skin.usdz`. The test clears materials
 geometry and deformation. The `usd_import` fuzz target exercises both import modes.
 [Renderer regression](../../tools/consumers/render-wgpu/tests/render_usd.rs) · [Fuzz target](../../fuzz/fuzz_targets/usd_import.rs)
 
-Wave 5 tracks the expanded default-CI conformance baseline, including broader pinned-fixture
-rendering comparisons and sidecar and discovery fuzz coverage.
+Extend the conformance baseline through the behavior gates with pinned-fixture rendering
+comparisons and sidecar and discovery fuzz cases.
+[Verification](../testing/behavior-gates.md)

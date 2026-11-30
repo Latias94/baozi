@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-09
 updated: 2026-11-13
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0019-parser-diagnostic-streaming-and-generated-code-contract.md
   - docs/adr/0046-import-session-lifecycle-and-outcome-ownership.md

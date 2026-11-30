@@ -1,21 +1,21 @@
 ---
-status: accepted
+status: superseded
 date: 2026-08-19
 updated: 2026-11-22
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 supersedes:
   - docs/adr/0003-core-scene-ir-and-material-model.md
   - docs/adr/0025-scene-ir-invariants-and-validation-boundaries.md
 evidence:
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
   - docs/knowledge/engineering/verification/2026-07-10T023259Z-baozi-canonical-architecture-plan-review-passed.md
   - docs/knowledge/engineering/verification/2026-08-19T152712Z-post-u4-authority-reset-review.md
   - docs/conformance/contracts.toml
   - crates/baozi-core/src/canonical_scene/store/construction/node_scene/materialization.rs
   - crates/baozi-core/src/canonical_scene/store/api/scene.rs
-  - docs/plans/2026-10-29-001-refactor-library-delivery-plan.md
   - crates/baozi-core/src/canonical_scene/store/typed_storage.rs
   - crates/baozi-core/src/canonical_scene/store/typed_storage/profile.rs
   - crates/baozi-core/src/canonical_scene/store/typed_storage/spatial.rs

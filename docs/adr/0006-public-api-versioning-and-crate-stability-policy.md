@@ -8,13 +8,12 @@ decision_type: architecture
 supersedes:
   - docs/adr/0024-public-api-hardening-and-stability-tiers.md
 evidence:
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
+  - Cargo.toml
   - docs/contributing/release-policy.md
-  - docs/research/crates-io-baozi-0.0.1-registry-evidence.md
-  - docs/research/crates-io-baozi-0.0.1-registry-evidence.toml
+  - docs/release/registry-state.toml
+  - docs/release/registry-rehearsal.md
   - crates/baozi/src/lib.rs
   - crates/baozi-import/src/lib.rs
-  - crates/baozi-operation/Cargo.toml
 related:
   - docs/adr/0001-baozi-assimp-compatible-architecture.md
   - docs/adr/0045-canonical-scene-ownership-construction-and-generation.md
@@ -34,8 +33,8 @@ changes, crate publication, and versioning. Other ADRs may define domain semanti
 extension behavior, but they must link here rather than create a second compatibility policy.
 
 `Accepted` means that this decision governs new work. It does not claim that every current symbol,
-crate manifest, document, or release gate already conforms. Implementation status and verification
-belong in the canonical refactor plan and its evidence records, not in this durable decision.
+crate manifest, document, or release gate already conforms. The behavior gates
+and release rehearsal record the applicable implementation and qualification evidence.
 
 ADR 0024 is superseded by this document. Its useful intent is incorporated here; it is not a second
 source of public API rules.
@@ -47,85 +46,60 @@ extensible import infrastructure, and replaceable format backends. These surface
 costs of change. Treating every `pub` item as equally stable would freeze prototype contracts;
 treating every surface as indefinitely unstable would make the library unusable.
 
-Baozi has not shipped a stable consumer contract. The canonical reset therefore replaces prototype
-APIs through one atomic cutover instead of preserving them through aliases, version suffixes, or
-parallel models.
+The original decision established a single model for the first consumer contract. Correcting draft
+APIs in place kept the public facade, format backends, and extension boundaries coherent before
+publication.
 
 ## Decision
 
-### Canonical v1 Reset
+### First-release baseline
 
-The replacement public model is canonical v1 behavior. Here, "v1" names the first coherent Baozi
-contract; it does not assert that the Cargo package has reached SemVer `1.0.0`.
+`0.1.0` establishes the first canonical package contract. Baozi-owned unpublished protocol, schema,
+catalog, and fixture families start at `v1` or numeric revision 1. External standards, dependency
+versions, caller-owned schemas, field and tag identities, and freshness counters retain their own
+versioning.
 
-All Baozi-owned unpublished protocol, schema, catalog, and snapshot families use v1, or numeric
-revision 1. Their labels identify the current draft contract rather than internal development
-iterations. Correct an unpublished contract in place and update its sole implementation, callers,
-documentation, and independent vectors together; do not preserve obsolete versions or add migration
-readers. External standards and dependencies, caller-owned source schemas, field/tag identities,
-and generation/freshness counters keep their own meanings and versions.
-
-For this pre-release canonical reset:
-
-- replace incorrect prototype APIs in place and delete their implementations, tests, and examples
-- do not add version-suffixed replacement types or modules, version-to-version adapters,
-  deprecated aliases, compatibility shims, or parallel old/new scene models
-- do not retain an unpublished API solely because code in this repository used it
-- land each replacement as one coherent contract, with callers and tests updated atomically in the
-  same cutover
-- use ordinary domain names such as `Scene`, `Importer`, and `ImportReport` for the replacement
-
-After a public contract is actually released, the release policy below governs subsequent breaks.
-This one-time reset is not permission to bypass review, evidence, or crate ownership boundaries.
+Before first publication, correct draft contracts in place and update the implementation, callers,
+documentation, and independent test vectors together. Keep one scene model and use ordinary domain
+names such as `Scene`, `Importer`, and `ImportReport`. Compatibility aliases and migration readers
+are reserved for released contracts. Review, evidence, and crate ownership apply to draft changes.
+[Release policy](../contributing/release-policy.md)
 
 ### Stability Tiers
 
 | Tier | Owned surface | Pre-release promise | Promotion requirement | Released promise |
 | --- | --- | --- | --- | --- |
-| Facade | common import, inspect, and process workflow from `baozi` | coherent and documented; breaks are intentional | packaged consumer test plus public docs | SemVer after declared stable |
-| Canonical model | invariant-bearing scene types and read-only typed views from `baozi-core` | may break only through an accepted semantic ADR and atomic cutover | validation, snapshot, format, and public workflow evidence | SemVer for fields/types marked stable |
-| Extension | custom importer, IO, option codec, and postprocess contracts in owning crates | experimental; may break without compatibility adapters | multiple real implementations, object-safety/API review, and examples | SemVer only after explicit promotion |
-| Internal/backend | parser ASTs, conversion scratch data, ledgers, builders, proofs, registries, and backend helpers | no compatibility promise | not eligible; expose a narrower owned contract instead | no promise even when its crate is published |
-| Test support | differs, fixtures, and fuzz helpers | workspace-private by default | separate publication and stability decision | no promise unless explicitly published |
+| Facade | common import, inspect, process, and export workflow from `baozi` | coherent and documented | packaged consumer test plus public docs | documented stable API follows the lockstep `0.x` policy |
+| Canonical model | owned scene types and validation in `baozi-core` | semantic changes require their owning ADR and coordinated updates | invariant, format, and public workflow evidence | documented stable fields and types follow the lockstep `0.x` policy |
+| Extension | importer, asset IO, typed options, exporter, and post-process contracts in owning crates | experimental until promoted | multiple real implementations, object-safety and API review, and examples | stable only after explicit promotion |
+| Internal/backend | parser ASTs, conversion scratch, budget internals, and backend helpers | internal | expose a narrower owned contract for promotion | internal even when the package is published |
+| Test support | comparison tools, fixtures, and fuzz helpers | workspace-private | separate publication and stability decision | private unless explicitly published |
 
-An item is not promoted merely because Rust requires it to be `pub` across workspace crate
-boundaries. Stability is an explicit documented property, not a visibility inference.
-`baozi-core` owns the single canonical Scene snapshot encoder consumed through `ValidatedScene`;
-the Test support tier grants no encoder ownership to `baozi-test-support`.
-The unconditional hidden `baozi_core::__scene_integration` namespace remains Internal/backend:
-nameability grants no proof constructor or publication authority, and Cargo features do not
-enforce friend visibility. The standalone `baozi-native-io-candidate` package remains unpublished;
-its adapter/status types are not facade exports or part of the first release unit.
+A stability tier comes from its documented contract. Publishing a crate or exposing a name for
+use across crate boundaries leaves that tier in place. Stable public construction and extensibility
+are defined in the ecosystem API contract.
+[ADR 0050](0050-ecosystem-extensibility-and-api-stability-contract.md)
 
 ### Public Facade Boundary
 
-The `baozi` facade owns the normal workflow:
+The `baozi` facade exposes source selection and typed options, validated import results or
+structured failures, inspection of the owned scene, and optional conditioning, evaluation, and
+export. Backend parser types, native handles, SIMD storage, budget implementation details, and
+unchecked validation-proof constructors stay private.
 
-1. select a source and typed import options
-2. receive a validated scene or a structured failure carrying bounded evidence
-3. inspect logical meshes, primitives, attributes, materials, hierarchy, and provenance through
-   canonical types
-4. optionally run a typed postprocess plan and inspect its report
-
-The facade may expose immutable descriptors and structured outcome evidence needed for this
-workflow. It must not expose parser-backend types, raw probes, mutable import contexts, registry
-internals, validation-proof constructors, budget ledgers, process-runtime types, native handles, or
-SIMD-specific storage.
-
-A deliberate extension entry point may refer to an experimental trait owned by another Baozi
-crate. Its documentation and versioning follow the extension tier; appearing on an `Importer`
-method does not silently promote the trait to facade stability.
+The facade can re-export documented extension entry points from their owning crates. An
+`Importer` method or a facade module uses the owning extension's stability tier.
+[Format onboarding](../contributing/format-onboarding.md)
 
 ### Construction and Invariants
 
-- Report and descriptor families with expected future fields use constructors and read-only
-  accessors rather than public struct literals.
-- Canonical scene construction and validation-proof creation remain internal capabilities.
-- Public structural edits use the transaction/remap contract owned by the scene-invariant ADR;
-  callers cannot assign an import stage or forge validation.
-- Duplicate registration and other caller-controlled conflicts return structured errors rather
-  than panic.
-- Public APIs expose Baozi-owned domain and error types, never third-party parser or Assimp types.
+- Extensible hosts, reports, and descriptors use constructors and accessors. Domain records follow
+  ADR 0050's rules for exhaustive values and extensible public fields.
+- Callers may assemble and edit the owned scene. `Scene::validate` and `Scene::into_validated`
+  check invariants, and public operation boundaries apply their documented validation contract.
+- Duplicate registration and other caller-controlled conflicts return structured errors.
+- Public formats expose Baozi-owned domain and error types. Parser and Assimp types stay private.
+[ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) · [ADR 0050](0050-ecosystem-extensibility-and-api-stability-contract.md)
 
 ### Error and Diagnostic Compatibility
 
@@ -149,60 +123,56 @@ Once released as stable:
 - default-feature changes require an explicit compatibility review
 - backend-selection features remain private to format crates and cannot change canonical semantics
 
-Parser backend admission lives in ADR 0004, feature composition in ADR 0007, and format
-maturity/evidence in ADR 0011. This ADR owns only their compatibility consequences.
+ADR 0004 owns parser backend admission, ADR 0049 owns feature composition, and ADR 0011 owns
+format maturity and evidence. This ADR owns their compatibility consequences.
 
 ### Crate Publication
 
-Workspace decomposition does not imply independent public products. A crate remains
-`publish = false` until it has a documented consumer reason, complete dependency topology, package
-simulation, license metadata, public documentation, and an assigned stability tier.
+A crate needs a documented consumer role, closed dependency topology, package simulation, license
+metadata, public documentation, and an assigned stability tier before it is published. Each
+release-unit member and every required or optional first-party dependency share the workspace
+version. Publication supplies a registry dependency while the documented stability tiers govern
+its APIs.
 
-The facade and every published transitive dependency must be packageable together. Internal shell
-crates are deleted or kept unpublished; they are not published to make a feature graph appear
-complete.
+The first canonical release unit contains 16 packages:
 
-The first canonical product is the `baozi` facade. Its release unit is one lockstep version containing
-every production package reachable from the facade through required or optional Cargo dependencies:
-`baozi-operation`, `baozi-core`, `baozi-io`, `baozi-import`, `baozi-postprocess`, every admitted
-first-party `baozi-format-*` package wired by a facade feature, and the facade itself. A facade feature
-cannot name an unpublished registry dependency. `baozi-test-support`, `baozi-xtask`, fuzz packages,
-fixtures, and reference trees are never members of this release unit without a future explicit
-publication decision.
+- Scene, import, and processing: `baozi-core`, `baozi-import`, `baozi-binary-derive`,
+  `baozi-postprocess`.
+- Format readers: `baozi-format-gltf`, `baozi-format-3mf`, `baozi-format-fbx`,
+  `baozi-format-collada`, `baozi-format-usd`.
+- Evaluation and codecs: `baozi-eval`, `baozi-eval-derive`, `baozi-draco`, `baozi-image-codec`.
+- Output and entry points: `baozi-export`, `baozi`, `baozi-cli`.
 
-`baozi-operation` is a public supporting package because published core/import/postprocess packages
-need a registry-resolvable dependency. It is not a primary end-user product or alternate facade. Its
-cross-crate mechanism APIs remain Internal/backend tier unless an explicit compatibility review
-promotes a narrower surface. Publication therefore makes it packageable and versioned; it does not
-silently promise direct-consumer stability for every public item.
+Fuzz targets, workspace consumers, fixture trees, reference checkouts, and the standalone Bevy
+adapter stay outside this release unit.
+[Workspace manifest](../../Cargo.toml) · [Release policy](../contributing/release-policy.md)
 
 ### Existing Registry State and Canonical Release Train
 
 The crates.io registry already contains `baozi 0.0.1`, published on 2026-07-09 with placeholder
-metadata and no supporting release train. That immutable artifact is not the canonical v1 contract,
-does not establish compatibility for the current workspace, and must never be overwritten, rebuilt,
-or reused. Before the first canonical train, release automation records its noncanonical status
-and observes its current yank state. Publish and verify the complete canonical release unit first,
-including a fresh registry-only consumer that downloads, builds and runs the facade and its
-dependencies. Only then yank `baozi 0.0.1` and verify its live yank state. A failed or partial train
-must not retire the placeholder before a usable replacement exists. A failed post-release yank is
-an incomplete retirement step to retry with the exact-version credential; it does not roll back
-the verified replacement. Yanking is a discovery control, not deletion or rollback. The canonical train starts at
-the repository's current lockstep version (currently `0.1.0`) and publishes only the closed package
-set proven by the package simulation.
+metadata and no supporting release train. Its immutable bytes and noncanonical status are recorded
+before the first canonical train, along with its live yank state. Preserve its archive and version.
+The canonical train starts at workspace version `0.1.0` with the package set proven by simulation.
 
-U9 must create `docs/release/registry-state.toml` as the sole expected-state authority for a release.
-The reviewed manifest binds its schema version, registry identity, release version/tag, full source
-commit SHA, and complete release-unit package set. Each package entry records expected presence,
-registry-stable owner kind/ID set, credential route, maximum token TTL, and the complete approved
+Publish and verify the complete canonical release unit before retiring the placeholder. A fresh
+registry-only consumer builds and runs the facade and its dependencies and installs the dependent
+CLI. After that verification, yank `baozi 0.0.1` and confirm its live yank state. A partial train
+leaves retirement pending. A failed yank can be retried using the scoped retirement credential.
+Yanking changes discovery and leaves the published archives and the verified replacement intact.
+
+The reviewed registry-state manifest is the sole expected-state authority for a release. The draft
+records the package set. A release-approved manifest binds its schema version, registry identity,
+release version and tag, full source commit SHA, and complete release-unit package set. Each
+package entry records expected presence, registry-stable owner kind and ID set, credential route,
+maximum token TTL, and the complete approved
 Trusted Publisher configuration set when OIDC is allowed. Display names are documentary only. The
 release workflow must prove the tag and checkout SHA match the manifest, exhaust all paginated owner
 and publisher results, and reject missing, duplicate, unknown, extra, or stale entries. Until this
-manifest and its validator exist, publication is disabled; live state can never define its own
-expected value.
+manifest passes release validation, publication is disabled. The manifest defines the expected
+values used to check live state.
+[Registry rehearsal](../release/registry-rehearsal.md) · [Draft manifest](../release/registry-state.toml)
 
-Registry authentication is scoped to the registry state rather than a blanket "first release"
-assumption:
+Registry authentication follows the expected registry state for each name.
 
 - before publishing the first package, one complete preflight queries every release-unit name and
   current owner set; every name must be absent as expected or owned exactly as approved, and any
@@ -212,10 +182,8 @@ assumption:
   package; the initial preflight reduces avoidable partial trains but does not reserve a crates.io
   name, so a late occupation still stops the train and enters the documented partial-train recovery
   path;
-- the first publication of each supporting crate name that is not already present requires an
-  explicitly approved crates.io API token with endpoint scope `publish-new`, an exact crate-name
-  scope, and an expiry; supporting crates cannot rely on an OIDC relationship that does not yet
-  exist;
+- the first publication of each absent release-unit name requires an explicitly approved crates.io
+  API token with endpoint scope `publish-new`, an exact crate-name scope, and an expiry;
 - the existing `baozi` package may use crates.io Trusted Publishing/OIDC for a later canonical
   version only after the complete live publisher configuration set exactly matches the manifest and
   a token exchange verifies the selected repository owner, repository, workflow, and environment;
@@ -236,35 +204,24 @@ assumption:
 - an OIDC setup is not evidence of artifact reproducibility or provenance by itself.
 
 The mandatory pre-release evidence is package topology, lockstep versions, extracted-package
-consumer tests, metadata/license checks, and immutable registry-artifact verification. U9 evaluates
-cryptographic provenance/attestation, SBOM, signatures, and reproducible-build claims as separate
+consumer tests, metadata/license checks, and immutable registry-artifact verification. Review
+cryptographic provenance, attestation, SBOM, signatures, and reproducible-build claims as separate
 release-evidence axes. A tool or format that cannot provide stable, reviewable evidence is not made a
 hard gate merely because it is available in a particular CI image.
 
-Publication follows dependency order and the facade is always last:
+Publish in dependency order. Supporting libraries precede the facade, and the dependent CLI
+package follows it.
 
 ```mermaid
 flowchart LR
-    Operation[baozi-operation] --> Core[baozi-core]
-    Core --> Import[baozi-import]
-    Operation --> Import
-    IO[baozi-io] --> Import
-    Core --> Post[baozi-postprocess]
-    Operation --> Post
-    Import --> Formats[admitted baozi-format-*]
-    Core --> Formats
-    IO -. when required .-> Formats
-    Formats --> Facade[baozi facade published last]
-    Core --> Facade
-    IO --> Facade
-    Import --> Facade
-    Post --> Facade
+    Libraries[Supporting libraries in dependency order] --> Facade[baozi]
+    Facade --> Cli[baozi-cli]
 ```
 
 Before the first publish command, CI packages every member, tests the extracted packages against
 registry-style dependencies, verifies license/readme/repository metadata and documentation, and
 proves that the version and dependency requirements form one closed release train. After each
-supporting package publish, automation verifies its immutable registry artifact before continuing.
+package upload, verify its immutable registry artifact before continuing.
 Packaging and upload both use the lockfile; the real command is
 `cargo publish --locked --registry crates-io -p <crate>`. Automation records the local `.crate`
 SHA-256, then uses bounded retries to download the exact published `.crate`. The downloaded archive
@@ -275,7 +232,7 @@ its immutable version/archive tuple and query mutable yank/owner state independe
 
 Registry publication is not transactional, so recovery is explicit:
 
-- on any supporting-package failure, stop immediately and do not publish the facade;
+- on a package failure, stop the train immediately before any further upload;
 - never overwrite or rebuild an already published version, and never loosen dependency requirements
   merely to continue a partial train;
 - if the remaining packages can be corrected without changing published bytes or versioned
@@ -289,28 +246,20 @@ Registry publication is not transactional, so recovery is explicit:
 
 ### Release Versioning
 
-Before the first canonical release train (the existing placeholder version is excluded):
+Before the first canonical release, correct draft contracts in place. The noncanonical placeholder
+does not establish a compatibility baseline.
 
-- breaking changes are allowed and should favor the correct canonical design
-- the old prototype is deleted instead of deprecated
-- the architecture plan and Conventional Commits provide implementation history
+For a published `0.x` minor line:
 
-For published `0.x` releases:
-
-- user-visible breaks are intentional, called out in the changelog, and shipped in an appropriate
-  minor release
-- no stability tier is promoted implicitly
-- short deprecation windows are optional when replacement is genuinely useful; they are not
-  required for an incorrect or unsafe experimental contract
-- release-unit package versions move in lockstep; a supporting crate cannot drift ahead or behind the
-  facade train even when its direct-consumer surface remains experimental
-
-After `1.0.0`:
-
-- stable facade, canonical-model surfaces, promoted extension contracts, documented features, and
-  published crate topology follow SemVer
-- removals normally follow deprecation and replacement guidance
-- exceptions require a security or correctness rationale, an ADR, and explicit release notes
+- Use lockstep patch releases for nonbreaking fixes. Preserve the documented public API, feature
+  names and behavior, default features, and supported Rust version.
+- Ship intentional user-visible breaks in a lockstep minor release. Document affected APIs,
+  features, and migration steps in the changelog.
+- Promote stability tiers only through explicit review. A deprecation window is optional when
+  a replacement helps users of a released experimental contract.
+- Use one version for all release-unit packages, including supporting packages with experimental
+  direct-consumer surfaces.
+[Release policy](../contributing/release-policy.md)
 
 ## Architecture
 
@@ -324,9 +273,8 @@ flowchart TD
     Extension --> Import[baozi-import contracts]
     Import --> Format[format-private implementation]
     Format --> Backend[replaceable parser backend]
-    Format --> Builder[internal builder and proof boundary]
-    Builder --> Core
-    Ledger[budget and runtime internals] --> Import
+    Format --> Core
+    Budget[budget and control internals] --> Import
 ```
 
 Compatibility flows outward only through owned contracts. Internal visibility does not flow a
@@ -347,7 +295,7 @@ Cons:
 - creates adapters that can silently lose semantics
 - spends compatibility budget on an unpublished contract
 
-Decision: rejected. Baozi performs one canonical v1 replacement and deletes the prototype.
+Decision: rejected. One public model keeps the first release coherent.
 
 ### Option B: Treat every public workspace item as stable
 
@@ -379,7 +327,7 @@ Cons:
 
 Decision: rejected. The facade and canonical model earn stability progressively.
 
-### Option D: Tiered stability with an atomic canonical v1 reset
+### Option D: Tiered stability with one first-release contract
 
 Pros:
 
@@ -420,15 +368,15 @@ Negative:
 | Facade exposes proof, ledger, or backend details | High | Medium | Compile-fail tests and public API review enforce construction/capability boundaries |
 | Experimental users are surprised by a break | Medium | High | Mark extension tiers explicitly and record user-visible `0.x` breaks after publication |
 | Feature names promise unavailable behavior | Medium | Medium | Promotion requires executable feature and packaged-consumer evidence; delete empty features |
-| Registry publish fails after supporting crates are immutable | High | Medium | publish in dependency order with facade last; stop the train, never reuse bytes/version, and advance the complete lockstep train when same-version recovery is impossible |
-| Supporting package visibility is mistaken for product stability | High | Medium | identify `baozi-operation` and similar crates as packageable support with Internal/backend-tier APIs until explicit promotion |
+| Registry publish fails after earlier crates are immutable | High | Medium | publish supporting libraries, then the facade, then the CLI. Stop on failure and advance the lockstep train when same-version recovery is impossible |
+| Supporting package visibility is mistaken for product stability | High | Medium | document the stability tiers of supporting packages and require explicit promotion |
 | The existing placeholder package is mistaken for the canonical contract | Critical | High | record its noncanonical status before the train, verify the canonical registry-only consumer before yanking `baozi 0.0.1`, never reuse its version, and track a failed yank as incomplete retirement |
 | A release-unit name changes after the initial preflight | Critical | Low | preflight every name and exact owner set before the first upload, recheck the current package immediately before upload, stop on drift, and use partial-train recovery because crates.io offers no name reservation |
 | Expected owners or credential routes are inferred from mutable live state | Critical | Medium | require a reviewed tag/commit-bound registry-state manifest with exhaustive stable owner IDs and fail closed on missing or incomplete pagination |
 | First-publication authentication is unavailable or overprivileged | High | Medium | use exact-crate scoped credentials with a maximum 24-hour TTL, verify best-effort immediate revocation, block after unverified cleanup, and allow OIDC only when the complete publisher configuration set matches the manifest |
 | A live mutable API response is compared with a historical byte digest | High | High | normalize the captured immutable tuple, check live yank/owners separately, and never use the raw response fingerprint as a live equality gate |
 | Registry metadata matches while the downloadable archive is absent or wrong | Critical | Low | bounded-retry the exact archive download and require local archive, registry checksum, and downloaded bytes to have one SHA-256 |
-| Provenance/SBOM/signing tooling drifts or is unavailable | Medium | Medium | keep these as separate U9 evidence decisions with pinned tool/input records; do not make an unstable tool an implicit publication blocker |
+| Provenance/SBOM/signing tooling drifts or is unavailable | Medium | Medium | review each release claim separately and pin its tools and inputs |
 
 ## Acceptance Criteria
 
@@ -436,29 +384,30 @@ Negative:
 | --- | --- |
 | One authority | Direct review confirms exactly one accepted public compatibility authority and resolves ADR 0024's `superseded_by` link |
 | No parallel compatibility model | repository search and API baseline contain no version-suffixed replacement, old/new adapter, or duplicate Scene model |
-| Facade boundary | public API review exposes the common workflow and bounded evidence without registry, probe, context, proof-construction, or ledger internals |
-| Invariant boundary | compile-fail tests prove callers cannot forge validation or directly publish an invalid structural edit |
+| Facade boundary | public API review exposes the common workflow, documented extension entry points, and bounded evidence while keeping backend and budget internals private |
+| Invariant boundary | API and behavior tests verify proof construction and rejection of invalid scenes at validation boundaries |
 | Backend isolation | public API and rustdoc contain no third-party parser or Assimp implementation types |
 | Feature truthfulness | each documented feature has observable behavior and passes its isolated test/package gate |
-| Release readiness | packaged consumer imports, inspects, and optionally processes a scene using only canonical v1 names |
+| Release readiness | extracted-package consumers exercise the public import and processing workflow and the CLI |
 | Closed release topology | package simulation proves every required and optional facade dependency is registry-publishable at one lockstep version, with licenses, metadata, docs, and extracted-package tests |
-| Failure recovery | release automation publishes the facade last and a dry-run fault injection proves a partial supporting train cannot publish the facade or cause version drift/reuse |
+| Failure recovery | publication orders supporting libraries before the facade and the CLI last. A fault rehearsal demonstrates a stop on failure without version drift or reuse |
 | Registry state | a tag/commit-bound machine manifest is the sole expected-state authority for the complete release unit; normalized exact-version evidence records the immutable `baozi 0.0.1` version/archive tuple without treating mutable live JSON bytes as stable; a fresh registry-only consumer proves the complete canonical train usable before placeholder retirement; a subsequent live check proves `0.0.1` is yanked, and no publish workflow targets the old version |
 | Name preflight and upload-time recheck | before the first upload, workflow tests query every release-unit name and exact owner set, so failures visible then produce zero publications; every upload repeats its exact-name/owner check, and an injected late race stops before that upload, with any earlier immutable packages handled by partial-train recovery |
 | Authentication boundary | workflow tests prove a never-published supporting crate can reach only an exact-crate `publish-new` job with at most a 24-hour TTL, update/yank jobs use distinct endpoint scopes, unverified cleanup blocks later publication, and an existing package may select OIDC only after exhaustive publisher-set equality plus a successful exact-bound exchange; wildcard/no-expiry/excess-scope credentials fail |
 | Locked artifact identity | package and real publish commands use `--locked`; dry-run is never authentication evidence; each upload records the local `.crate` SHA-256 and requires exact owner/version plus equality of local archive, registry checksum, and bounded-retry downloaded archive before continuing |
-| Evidence-axis separation | attestation, SBOM, signatures, and reproducibility are each represented by an explicit U9 gate or documented deferral and cannot be inferred from successful publication |
+| Evidence-axis separation | attestation, SBOM, signatures, and reproducibility each have an explicit release gate or documented deferral |
 
 ## Implementation Evidence
 
 Conformance is demonstrated through the following durable evidence locations. Their contents record
 implementation state but do not alter this decision's authority:
 
-- [Canonical architecture refactor plan](../plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md)
+- [Release policy](../contributing/release-policy.md)
+- [Registry rehearsal](../release/registry-rehearsal.md)
+- [Packaged consumer verification](../../scripts/check_packaged_consumer.py)
 - [Facade source](../../crates/baozi/src/lib.rs)
 - [Import contracts](../../crates/baozi-import/src/lib.rs)
 - [Core scene contracts](../../crates/baozi-core/src/lib.rs)
-- [Engineering memory index](../knowledge/engineering/index.md)
 
 Transient pass/fail counts, current symbol gaps, and work-unit completion belong in those evidence
 records. They must not change this ADR's accepted decision status.
@@ -506,16 +455,13 @@ records. They must not change this ADR's accepted decision status.
 
 ## External Evidence
 
-- [Captured crates.io `baozi 0.0.1` registry evidence](../research/crates-io-baozi-0.0.1-registry-evidence.md)
-  records the [exact-version API](https://crates.io/api/v1/crates/baozi/0.0.1), 2026-07-17 retrieval
-  date, `1388` UTF-8 response bytes,
-  response SHA-256 `afd7d3d57fb9503fc745ac247d7d260f3cb0a06f665ce2fb51e563590e46bff2`,
-  and immutable `.crate` SHA-256
-  `e74b14d1e2410f8a062bb423f7bbc8bc9fdaa9cf4ac64b10efccc562d62bbd28`. The API body contains
-  mutable fields and is only a time-point snapshot; yank status remains a release-time live check.
-  The same evidence record captures official Cargo initial-publication guidance and fixed crates.io
-  Trusted Publishing documentation supporting the conditional token/OIDC routing above. Its
-  [normalized TOML manifest](../research/crates-io-baozi-0.0.1-registry-evidence.toml) separates the
-  immutable tuple from mutable observations. The crates.io source at fixed commit
-  `e9c29a333bcb7c14e82adb59309e0220a771648a` defines `publish-new`, `publish-update`, and `yank`
-  endpoint scopes, crate-name patterns, and token expiry; Baozi narrows crate patterns to exact names.
+- The historical exact-version response for `baozi 0.0.1`, retrieved on 2026-07-17, contained
+  `1388` UTF-8 bytes with SHA-256
+  `afd7d3d57fb9503fc745ac247d7d260f3cb0a06f665ce2fb51e563590e46bff2`. The immutable `.crate`
+  SHA-256 is `e74b14d1e2410f8a062bb423f7bbc8bc9fdaa9cf4ac64b10efccc562d62bbd28`. The draft registry
+  manifest records the archive identity and a dated yank observation. Check live yank state again
+  at release time.
+  [Exact-version API](https://crates.io/api/v1/crates/baozi/0.0.1) · [Draft manifest](../release/registry-state.toml)
+- The crates.io source at commit `e9c29a333bcb7c14e82adb59309e0220a771648a` defines `publish-new`,
+  `publish-update`, and `yank` endpoint scopes, crate-name patterns, and token expiry. Baozi narrows
+  crate patterns to exact names.

@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-09
 updated: 2026-10-31
 authors:
   - Codex
 decision_type: architecture
+superseded_by:
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
 depends_on:
   - docs/adr/0001-baozi-assimp-compatible-architecture.md
   - docs/adr/0011-format-support-tiers-and-compatibility-charter.md
@@ -21,7 +23,6 @@ evidence:
   - crates/baozi-xtask/src/native_fs.rs
   - crates/baozi-xtask/tests/native_fs.rs
   - .github/workflows/ci.yml
-  - docs/plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md
   - docs/research/u4c-repository-input-capability.md
 ---
 
@@ -364,5 +365,4 @@ passes:
 - [Crate graph checker tests](../../crates/baozi-xtask/tests/crate_graph.rs)
 - [Native dependency checker](../../crates/baozi-xtask/src/native_fs.rs)
 - [Native dependency fixtures](../../crates/baozi-xtask/tests/native_fs.rs)
-- [Canonical architecture refactor plan](../plans/2026-07-10-001-refactor-baozi-canonical-architecture-plan.md)
 - [Format support matrix](../formats/support-matrix.md)

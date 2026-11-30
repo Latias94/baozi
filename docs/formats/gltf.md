@@ -6,7 +6,7 @@ decoder. Buffers can be GLB chunks, relative files or data URIs. Accessors suppo
 interleaved, sparse and implicit-zero layouts, including normalized integers and mesh quantization.
 
 The importer selects the document's default scene or one chosen with
-`GltfOptions { scene_selection: GltfSceneSelection::Index(index), ..Default::default() }`.
+`GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(index))`.
 With multiple scenes and no declared default, Lenient mode selects scene zero and emits a
 diagnostic. Resource reads follow retained nodes, meshes and animation, and only
 selected material textures and embedded VRM thumbnails are loaded. Cyclic or shared-child
@@ -82,7 +82,7 @@ their authored basis. SpringBone simulation belongs to the consumer.
 
 ## Export
 
-The `export` feature supports GLB and `.gltf`. GLB writes aligned JSON and binary chunks, and
+The `export-gltf` feature supports GLB and `.gltf`. GLB writes aligned JSON and binary chunks, and
 `.gltf` can embed the binary payload or use a sibling `.bin`. The exporter converts scene space
 to glTF conventions, triangulates polygons, and promotes corner and face streams to vertex
 attributes where needed. Geometry defaults to uncompressed accessors. Choose `GltfCompression`

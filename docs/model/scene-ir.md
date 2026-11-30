@@ -16,7 +16,7 @@ therefore survive import without permanently duplicating positions.
 
 Images, samplers and textures are distinct arenas. Materials use typed bindings to reference textures,
 assign UV sets and transforms, and express channel swizzles and color interpretation. Encoded images
-use `Arc<[u8]>`, and the scene can also describe pixels or an external image URI.
+use `SharedBytes`, and the scene can also describe pixels or an external image URI.
 
 `MetadataMap` accepts string keys and recursive values. Cameras and lights use local axes and inherit
 their placing nodes' transforms. The scene stores source coordinate conventions in `SceneSpace`.
