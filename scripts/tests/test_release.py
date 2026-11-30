@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tarfile
+import tomllib
 import unittest
 from unittest.mock import call, patch
 from urllib.error import HTTPError
@@ -126,25 +127,48 @@ class PatchBaselineTests(unittest.TestCase):
                 self.assertIn(removed, str(failure.exception))
                 run.assert_not_called()
 
-    def test_derive_consumer_runs_the_exact_archived_example(self):
+    def test_derive_consumer_runs_both_exact_archived_examples(self):
         baseline = "0.1.0"
-        old_source = b"fn main() { println!(\"baseline\"); }\n"
+        sources = {
+            "engine_vertex_layout": b'fn main() { println!("layout"); }\n',
+            "retro_archive": b'fn main() { println!("archive"); }\n',
+        }
         packed = BytesIO()
         with tarfile.open(fileobj=packed, mode="w:gz") as archive:
-            member = tarfile.TarInfo(f"baozi-{baseline}/examples/engine_vertex_layout.rs")
-            member.size = len(old_source)
-            archive.addfile(member, BytesIO(old_source))
+            for name, source in sources.items():
+                member = tarfile.TarInfo(f"baozi-{baseline}/examples/{name}.rs")
+                member.size = len(source)
+                archive.addfile(member, BytesIO(source))
         content = packed.getvalue()
 
         def run_consumer(command, *, cwd, check):
-            self.assertEqual(command, ["cargo", "run", "--locked"])
+            self.assertEqual(command[:-1], ["cargo", "run", "--locked", "--bin"])
             self.assertTrue(check)
             self.assertNotEqual(cwd, check_semver.ROOT)
-            self.assertEqual((cwd / "src/main.rs").read_bytes(), old_source)
+            name = command[-1]
+            self.assertEqual((cwd / f"src/bin/{name}.rs").read_bytes(), sources[name])
+            self.assertEqual(list((cwd / "src/bin").glob("*.rs")), [cwd / f"src/bin/{name}.rs"])
 
-        derive_manifest = check_semver.ROOT / "crates/baozi-eval-derive/Cargo.toml"
+        packages = [
+            {"name": name, "manifest_path": str(check_semver.ROOT / "crates" / name / "Cargo.toml")}
+            for name in ("baozi-eval-derive", "baozi-binary-derive")
+        ]
+        def resolve_consumer(command, *, cwd):
+            self.assertEqual(command, ["cargo", "metadata", "--format-version", "1"])
+            manifest = tomllib.loads((cwd / "Cargo.toml").read_text(encoding="utf-8"))
+            dependency = manifest["dependencies"]["baozi"]
+            self.assertIs(dependency["default-features"], False)
+            self.assertEqual(dependency["features"], list(check_semver.DERIVE_EXAMPLES[cwd.name]))
+            return json.dumps({"packages": [packages[int(cwd.name == "retro_archive")]]})
+
+        def drifted_lockfile(command, *, cwd):
+            with (cwd / "Cargo.lock").open("a", encoding="utf-8") as lock:
+                lock.write('\n[[package]]\nname = "unpinned"\nversion = "2.0.0"\n'
+                           'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
+            return resolve_consumer(command, cwd=cwd)
+
         with (
-            patch.object(check_semver, "urlopen", side_effect=[BytesIO(content) for _ in range(3)]) as fetch,
+            patch.object(check_semver, "urlopen", side_effect=[BytesIO(content) for _ in range(4)]) as fetch,
             patch.object(check_semver.subprocess, "check_output") as cargo_metadata,
             patch.object(check_semver.subprocess, "run", side_effect=run_consumer) as run,
         ):
@@ -153,18 +177,21 @@ class PatchBaselineTests(unittest.TestCase):
                 check_semver.check_derive_consumer(baseline, "0" * 64)
             cargo_metadata.assert_not_called()
 
-            cargo_metadata.return_value = json.dumps({"packages": [
-                {"name": "baozi-eval-derive", "manifest_path": "registry/baozi-eval-derive/Cargo.toml"},
-            ]})
-            with self.assertRaisesRegex(SystemExit, "did not resolve the candidate"):
+            cargo_metadata.return_value = json.dumps({"packages": [{
+                **packages[0], "manifest_path": "registry/baozi-eval-derive/Cargo.toml",
+            }]})
+            with self.assertRaisesRegex(SystemExit, "did not resolve the candidate baozi-eval-derive"):
                 check_semver.check_derive_consumer(baseline, digest)
             run.assert_not_called()
 
-            cargo_metadata.return_value = json.dumps({"packages": [
-                {"name": "baozi-eval-derive", "manifest_path": str(derive_manifest)},
-            ]})
+            cargo_metadata.side_effect = drifted_lockfile
+            with self.assertRaisesRegex(SystemExit, "workspace Cargo.lock: unpinned 2.0.0"):
+                check_semver.check_derive_consumer(baseline, digest)
+            run.assert_not_called()
+
+            cargo_metadata.side_effect = resolve_consumer
             check_semver.check_derive_consumer(baseline, digest)
-            self.assertEqual(run.call_count, 1)
+            self.assertEqual([entry.args[0][-1] for entry in run.call_args_list], list(sources))
             self.assertEqual(
                 fetch.call_args.args[0].full_url,
                 f"https://static.crates.io/crates/baozi/baozi-{baseline}.crate",

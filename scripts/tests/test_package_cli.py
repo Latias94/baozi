@@ -294,6 +294,25 @@ other = ["dep:workspace-only"]
                 finally:
                     path.write_bytes(content)
 
+    def test_collects_spdx_texts_from_the_standard_licenses_directory(self):
+        package = self.make_crate(
+            self.folder / "structured", "structured", "1.0.0", 'license = "MIT OR Apache-2.0"',
+        )
+        licenses = package / "LICENSES"
+        licenses.mkdir()
+        (licenses / "MIT.txt").write_text("MIT text\n", encoding="utf-8")
+        (licenses / "Apache-2.0.txt").write_text("Apache text\n", encoding="utf-8")
+        notice = bundle_cli_licenses.package_notices({
+            "name": "structured",
+            "version": "1.0.0",
+            "source": None,
+            "manifest_path": str(package / "Cargo.toml"),
+            "license_file": None,
+            "license": "MIT OR Apache-2.0",
+        })
+        self.assertIn("--- LICENSES/MIT.txt ---\nMIT text\n", notice)
+        self.assertIn("--- LICENSES/Apache-2.0.txt ---\nApache text\n", notice)
+
 
 class ObjectiveCNoticeTests(unittest.TestCase):
     def setUp(self):

@@ -11,6 +11,9 @@ readme = "README.md"
 categories = ["command-line-utilities", "graphics"]
 keywords = ["3d", "gltf", "mesh", "asset"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [[bin]]
 name = "baozi"
 path = "src/main.rs"

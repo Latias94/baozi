@@ -72,6 +72,7 @@ class RegistryStateTests(unittest.TestCase):
             ([*packages[:-1], {**packages[-1], "name": "extra"}], "package set"),
             ([packages[2], *packages[:2], *packages[3:]], "publish order"),
             ([*packages[:-2], packages[-1], packages[-2]], "publish order"),
+            ([packages[1], packages[0], *packages[2:]], "canonical lockstep train"),
         ):
             with self.subTest(problem=problem):
                 self.state["packages"] = invalid

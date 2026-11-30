@@ -89,6 +89,36 @@ class DependencyTests(unittest.TestCase):
 
 
 class PackageLicenseTests(unittest.TestCase):
+    def test_cli_docs_rs_builds_all_features(self):
+        package = hygiene.manifest(hygiene.ROOT / "crates/baozi-cli/Cargo.toml")["package"]
+        self.assertIs(package.get("metadata", {}).get("docs", {}).get("rs", {}).get("all-features"),
+                      True)
+
+    def test_cli_manifest_and_license_are_checked_before_packaging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            member = root / "crates/baozi-cli"
+            member.mkdir(parents=True)
+            (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            manifest = member / "Cargo.toml"
+            manifest.write_text(
+                '[package]\nname = "baozi-cli"\nversion.workspace = true\n', encoding="utf-8",
+            )
+            (member / "README.md").touch()
+            for name in ("LICENSE-MIT", "LICENSE-APACHE"):
+                license_bytes = (hygiene.ROOT / name).read_bytes()
+                (root / name).write_bytes(license_bytes)
+                (member / name).write_bytes(license_bytes + (b"\n" if name == "LICENSE-MIT" else b""))
+            metadata = {"manifest_path": str(manifest), "publish": None, "targets": []}
+            with (
+                patch.object(hygiene, "ROOT", root),
+                patch.object(hygiene, "cargo_packages", return_value=[metadata]),
+            ):
+                errors = hygiene.check_packages()
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any("baozi-cli/Cargo.toml" in error and "docs.rs" in error for error in errors))
+        self.assertTrue(any("baozi-cli/LICENSE-MIT" in error and "workspace" in error for error in errors))
+
     def test_publishable_crate_rejects_nested_non_workspace_license(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

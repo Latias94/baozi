@@ -46,6 +46,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -63,6 +66,11 @@ jobs:
         env:
           XDG_RUNTIME_DIR: ${{ runner.temp }}
       - run: cargo nextest run --locked -p baozi --no-default-features
+      - run: cargo nextest run --locked -p baozi-core --no-default-features
+      - run: cargo nextest run --locked -p baozi-image-codec --no-default-features
+      - run: cargo nextest run --locked -p baozi-draco --no-default-features
+      - run: cargo nextest run --locked -p baozi-import --no-default-features
+      - run: cargo nextest run --locked -p baozi-import --no-default-features --features binary-derive
       - run: cargo nextest run --locked -p baozi --no-default-features --features format-obj,postprocess
       - run: cargo nextest run --locked -p baozi-format-gltf --no-default-features
       - run: cargo nextest run --locked -p baozi-import --no-default-features --features xml
@@ -70,6 +78,9 @@ jobs:
       - run: cargo test --locked -p baozi-export --no-default-features
       - run: cargo nextest run --locked -p baozi --no-default-features --features export,format-vrm
       - run: cargo test --locked --doc --workspace --all-features
+      - run: cargo doc --locked --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: "-D warnings"
       - run: cargo deny --locked --all-features check
       - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
       - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel --target wasm32-unknown-unknown
@@ -112,7 +123,7 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo check --locked --workspace --all-targets --all-features
-      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-eval -p baozi-image-codec -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-draco -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi -p baozi-cli
+      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-eval -p baozi-eval-derive -p baozi-binary-derive -p baozi-image-codec -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-draco -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi -p baozi-cli
 
   isolated-feature:
     name: Facade feature ${{ matrix.feature }}
@@ -121,7 +132,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [format-stl, format-obj, format-ply, format-gltf, draco, format-3mf, format-fbx, format-collada, format-usd, format-vrm, archive, fs, postprocess, parallel, export, eval, eval-derive, binary-derive, image-codec, tracing, mint, glam, bytemuck, serde]
+        feature:
+          - format-stl
+          - format-obj
+          - format-ply
+          - format-gltf
+          - draco
+          - format-3mf
+          - format-fbx
+          - format-collada
+          - format-usd
+          - format-vrm
+          - archive
+          - fs
+          - postprocess
+          - parallel
+          - export
+          - eval
+          - eval-derive
+          - binary-derive
+          - image-codec
+          - tracing
+          - mint
+          - glam
+          - bytemuck
+          - serde
+          - "format-usd,export"
+          - "format-fbx,parallel"
+          - "format-gltf,parallel"
+          - "format-usd,parallel"
+          - "image-codec,parallel"
     env:
       BAOZI_FEATURE: ${{ matrix.feature }}
     steps:

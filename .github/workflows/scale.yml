@@ -68,6 +68,7 @@ jobs:
       - name: Run scale contract and collect measurements
         timeout-minutes: 60
         run: |
+          python3 scripts/check_registry_state.py --draft
           baselines=()
           for report in "$RUNNER_TEMP"/baozi-scale-baseline/*/report.json; do
             if [[ -f "$report" ]]; then baselines+=(--baseline "$report"); fi

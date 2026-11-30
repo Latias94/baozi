@@ -56,6 +56,9 @@ jobs:
           - target: export_roundtrip
             seconds: 600
             max_len: 16389
+          - target: draco_decode
+            seconds: 600
+            max_len: 16384
     steps:
       - name: Checkout
         uses: actions/checkout@v7

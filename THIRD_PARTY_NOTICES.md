@@ -4,8 +4,11 @@ Baozi-owned clean-room code is licensed as `MIT OR Apache-2.0`. The complete ter
 `LICENSE-MIT` and `LICENSE-APACHE`.
 
 Each prebuilt CLI archive includes `THIRD_PARTY_LICENSES.txt` with full license and notice
-texts for the locked normal dependencies of its target. It does not include development-only
-tools or optional dependencies that are not part of the CLI build.
+texts for the locked normal dependencies of its Linux x86-64, macOS ARM64, or Windows x86-64
+build. The bundler selects the target-specific Cargo closure, includes SPDX texts from standard
+`LICENSES/` directories, and fails if it cannot find a dependency's license text. It does not
+include development-only tools, the standalone Bevy integration, or optional dependencies
+that are not part of the CLI build.
 
 Add notices here when Baozi includes:
 
@@ -58,7 +61,8 @@ decoder is not qualification of its replacement.
 ## encoding_rs
 
 Built-in OBJ/MTL and STL use Henri Sivonen's
-[encoding_rs](https://github.com/hsivonen/encoding_rs) for Lenient legacy text decoding.
+[encoding_rs](https://github.com/hsivonen/encoding_rs) for Lenient legacy text decoding. The
+optional binary derive uses the same dependency to validate GBK and Shift_JIS fixed strings.
 The dependency is distributed under `(Apache-2.0 OR MIT) AND BSD-3-Clause`.
 Its package includes `LICENSE-APACHE`, `LICENSE-MIT`, and `LICENSE-WHATWG`, which retains the
 WHATWG (Apple, Google, Mozilla, Microsoft) notice for the applicable material.
@@ -90,7 +94,8 @@ digests and preserves the upstream source URLs in the CLI bundle without fetchin
 
 ## Rayon
 
-The optional `parallel` feature uses Rayon for post-processing work on a host-supplied pool.
+The optional `parallel` feature uses Rayon for format decoding, image work, and post-processing
+on a host-supplied pool.
 Rayon and rayon-core ship under `MIT OR Apache-2.0` and include both license texts.
 [Rayon](https://github.com/rayon-rs/rayon)
 

@@ -9,6 +9,8 @@ import tarfile
 import tempfile
 import tomllib
 
+from check_hygiene import license_errors
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TOOLCHAIN = "+1.88.0"
@@ -89,6 +91,8 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
             raise SystemExit(f"{base}: unexpected packaged name, version or MSRV")
         if packaged.get("metadata", {}).get("docs", {}).get("rs", {}).get("all-features") is not True:
             raise SystemExit(f"{base}: docs.rs must build with all features")
+        if forbidden := list(license_errors(extracted, ROOT)):
+            raise SystemExit("\n".join(forbidden))
         archives[name] = extracted
 
     overrides = "\n[patch.crates-io]\n" + "".join(

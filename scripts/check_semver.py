@@ -19,6 +19,11 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)")
+DERIVE_EXAMPLES = {
+    "engine_vertex_layout": ("eval-derive", "format-obj", "postprocess"),
+    "retro_archive": ("binary-derive", "image-codec", "format-gltf", "format-usd", "export"),
+}
+DERIVE_CRATES = {"eval-derive": "baozi-eval-derive", "binary-derive": "baozi-binary-derive"}
 
 
 def version_tuple(value: str) -> tuple[int, ...]:
@@ -118,39 +123,64 @@ def check_derive_consumer(baseline: str, checksum: str) -> None:
         packed = response.read()
     if sha256(packed).hexdigest() != checksum:
         raise SystemExit(f"{archive_name}.crate: checksum mismatch with the published index")
-    example = f"{archive_name}/examples/engine_vertex_layout.rs"
+    programs = {}
     with tarfile.open(fileobj=BytesIO(packed), mode="r:gz") as archive:
-        try:
-            member = archive.getmember(example)
-        except KeyError:
-            raise SystemExit(f"{archive_name}.crate: missing {example}") from None
-        if not member.isfile():
-            raise SystemExit(f"{archive_name}.crate: {example} is not a regular file")
-        with archive.extractfile(member) as source:
-            program = source.read()
+        for example in DERIVE_EXAMPLES:
+            path = f"{archive_name}/examples/{example}.rs"
+            try:
+                member = archive.getmember(path)
+            except KeyError:
+                raise SystemExit(f"{archive_name}.crate: missing {path}") from None
+            if not member.isfile():
+                raise SystemExit(f"{archive_name}.crate: {path} is not a regular file")
+            with archive.extractfile(member) as source:
+                programs[example] = source.read()
 
     with tempfile.TemporaryDirectory(prefix="baozi-semver-derive-") as temporary:
-        consumer = Path(temporary)
-        (consumer / "src").mkdir()
-        (consumer / "src/main.rs").write_bytes(program)
-        facade = json.dumps((ROOT / "crates/baozi").as_posix(), ensure_ascii=False)
-        (consumer / "Cargo.toml").write_text(
-            '[workspace]\n\n[package]\nname = "baozi-baseline-derive-consumer"\n'
-            'version = "0.0.0"\nedition = "2024"\n\n'
-            f'[dependencies.baozi]\npath = {facade}\ndefault-features = false\n'
-            'features = ["eval-derive", "format-obj", "postprocess"]\n',
-            encoding="utf-8",
-        )
-        shutil.copyfile(ROOT / "Cargo.lock", consumer / "Cargo.lock")
-        metadata = json.loads(subprocess.check_output(
-            ["cargo", "metadata", "--format-version", "1"], cwd=consumer,
-        ))
+        for example, program in programs.items():
+            check_example(archive_name, Path(temporary) / example, example, program)
+
+
+def locked_packages(lock: Path) -> set[tuple[str, str, str, str | None]]:
+    with lock.open("rb") as stream:
+        return {
+            (package["name"], package["version"], package["source"], package.get("checksum"))
+            for package in tomllib.load(stream)["package"] if "source" in package
+        }
+
+
+def check_example(archive_name: str, consumer: Path, example: str, program: bytes) -> None:
+    bins = consumer / "src/bin"
+    bins.mkdir(parents=True)
+    (bins / f"{example}.rs").write_bytes(program)
+    facade = json.dumps((ROOT / "crates/baozi").as_posix(), ensure_ascii=False)
+    features = DERIVE_EXAMPLES[example]
+    (consumer / "Cargo.toml").write_text(
+        '[workspace]\n\n[package]\nname = "baozi-baseline-derive-consumer"\n'
+        'version = "0.0.0"\nedition = "2024"\n\n'
+        f'[dependencies.baozi]\npath = {facade}\ndefault-features = false\n'
+        f'features = {json.dumps(features)}\n',
+        encoding="utf-8",
+    )
+    lock = consumer / "Cargo.lock"
+    shutil.copyfile(ROOT / "Cargo.lock", lock)
+    seeded = locked_packages(lock)
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1"], cwd=consumer,
+    ))
+    if drift := locked_packages(lock) - seeded:
+        changed = ", ".join(sorted(f"{name} {version}" for name, version, *_ in drift))
+        raise SystemExit(f"{example}: dependencies not pinned by the workspace Cargo.lock: {changed}")
+    for feature, name in DERIVE_CRATES.items():
         resolved = [Path(package["manifest_path"]).resolve()
-                    for package in metadata["packages"] if package["name"] == "baozi-eval-derive"]
-        if resolved != [(ROOT / "crates/baozi-eval-derive/Cargo.toml").resolve()]:
-            raise SystemExit("the baseline example did not resolve the candidate baozi-eval-derive")
-        print(f"Checking {archive_name}'s published vertex layout example against the candidate", flush=True)
-        subprocess.run(["cargo", "run", "--locked"], cwd=consumer, check=True)
+                    for package in metadata["packages"] if package["name"] == name]
+        if feature in features:
+            if resolved != [(ROOT / "crates" / name / "Cargo.toml").resolve()]:
+                raise SystemExit(f"{example} did not resolve the candidate {name}")
+        elif resolved:
+            raise SystemExit(f"{example} resolved {name} without its derive feature")
+    print(f"Checking {archive_name}'s published {example} against the candidate", flush=True)
+    subprocess.run(["cargo", "run", "--locked", "--bin", example], cwd=consumer, check=True)
 
 
 def main() -> None:

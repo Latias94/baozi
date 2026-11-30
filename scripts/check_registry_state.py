@@ -17,6 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = ROOT / "docs/release/registry-state.toml"
 PLACEHOLDER_ARCHIVE = "https://static.crates.io/crates/baozi/baozi-0.0.1.crate"
 PINNED_PLACEHOLDER_SHA256 = "e74b14d1e2410f8a062bb423f7bbc8bc9fdaa9cf4ac64b10efccc562d62bbd28"
+PUBLISH_ORDER = (
+    "baozi-core", "baozi-eval-derive", "baozi-eval", "baozi-binary-derive", "baozi-import",
+    "baozi-postprocess", "baozi-format-gltf", "baozi-draco", "baozi-format-3mf",
+    "baozi-format-fbx", "baozi-format-collada", "baozi-format-usd", "baozi-export",
+    "baozi-image-codec", "baozi", "baozi-cli",
+)
 TOP_LEVEL_FIELDS = {
     "schema_version",
     "status",
@@ -61,11 +67,13 @@ def release_packages(root: Path, version: str) -> dict[str, set[str]]:
         package["name"]: package for package in metadata["packages"]
         if package["publish"] is None or "crates-io" in package["publish"]
     }
-    require(len(publishable) == 16
-            and {"baozi", "baozi-cli", "baozi-binary-derive", "baozi-draco"} <= publishable.keys(),
-            "expected exactly 16 publishable Cargo packages including BinaryRead and Draco")
+    expected = set(PUBLISH_ORDER)
+    require(publishable.keys() == expected,
+            f"lockstep package set mismatch: missing {sorted(expected - publishable.keys())}, "
+            f"extra {sorted(publishable.keys() - expected)}")
     for name, package in publishable.items():
         require(package["version"] == version, f"{name}: does not match the workspace version")
+        require(package["rust_version"] == "1.88", f"{name}: does not match the lockstep Rust 1.88 MSRV")
     return {
         name: {dep["name"] for dep in package["dependencies"] if dep["name"] in publishable}
         for name, package in publishable.items()
@@ -164,6 +172,7 @@ def validate_manifest(
         require(not before, f"invalid publish order: {name} depends on {', '.join(sorted(before))}")
         check_package(entry, release)
         published.add(name)
+    require(tuple(names) == PUBLISH_ORDER, "publish order differs from the canonical lockstep train")
 
     placeholder = state.get("placeholder")
     require(isinstance(placeholder, dict)

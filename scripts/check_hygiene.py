@@ -14,6 +14,7 @@ import check_registry_state
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BEVY_INTEGRATION = "integrations/baozi-bevy"
 CHECKSUMS = {
     "crates/baozi-cli/tests/fixtures": (".",),
     "crates/baozi-format-usd": ("src/usdc/fixtures", "tests/fixtures"),
@@ -49,11 +50,13 @@ def manifest(path: Path) -> dict:
         return tomllib.load(stream)
 
 
-def pin_errors(path: str, tables: dict):
+def pin_errors(path: str, tables: dict, *, allowed_exact: tuple[str, str] | None = None):
     for table in DEPENDENCY_TABLES:
         for name, spec in tables.get(table, {}).items():
             version = spec if isinstance(spec, str) else spec.get("version", "")
-            if any(arm.strip().startswith("=") for arm in version.split(",")):
+            if (table, name) != allowed_exact and any(
+                arm.strip().startswith("=") for arm in version.split(",")
+            ):
                 yield f"{path}: {table}.{name} uses an exact version ({version})"
 
 
@@ -161,7 +164,7 @@ def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: boo
 
 
 def cargo_packages(root: Path):
-    for file in ("Cargo.toml", "fuzz/Cargo.toml"):
+    for file in ("Cargo.toml", "fuzz/Cargo.toml", f"{BEVY_INTEGRATION}/Cargo.toml"):
         data = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
              "--manifest-path", file],
@@ -194,36 +197,48 @@ def license_errors(directory: Path, root: Path):
             for line in map(str.strip, prefix.splitlines()) if line
         )
         if not is_mit and " ".join(text.split()) != apache:
-            yield f"{path.relative_to(root).as_posix()}: only MIT or Apache-2.0 license files are allowed"
+            base = root if path.is_relative_to(root) else directory.parent
+            yield f"{path.relative_to(base).as_posix()}: only MIT or Apache-2.0 license files are allowed"
 
 
 def check_packages() -> list[str]:
     workspace = manifest(ROOT / "Cargo.toml")["workspace"]
     errors = list(pin_errors("Cargo.toml", workspace))
+    licenses = {name: (ROOT / name).read_bytes() for name in ("LICENSE-APACHE", "LICENSE-MIT")}
     for metadata in cargo_packages(ROOT):
         file = Path(metadata["manifest_path"])
         directory = file.parent
         member = directory.relative_to(ROOT).as_posix()
         package = manifest(file)
         name = file.relative_to(ROOT).as_posix()
-        errors.extend(pin_errors(name, package))
-        for target in package.get("target", {}).values():
-            errors.extend(pin_errors(name, target))
         publish = metadata["publish"]
         publishable = publish is None or "crates-io" in publish
+        bevy_integration = member == BEVY_INTEGRATION
+        allowed_exact = ("dependencies", "bevy") if bevy_integration and not publishable else None
+        errors.extend(pin_errors(name, package, allowed_exact=allowed_exact))
+        for target in package.get("target", {}).values():
+            errors.extend(pin_errors(name, target))
         if publishable:
-            if package["package"].get("version") != {"workspace": True}:
+            fields = package["package"]
+            if fields.get("version") != {"workspace": True}:
                 errors.append(f"{name}: publishable package must inherit the workspace version")
-            for required in ("LICENSE-APACHE", "LICENSE-MIT", "README.md"):
-                if not (directory / required).is_file():
-                    errors.append(f"{member}: missing {required}")
+            if fields.get("metadata", {}).get("docs", {}).get("rs", {}).get("all-features") is not True:
+                errors.append(f"{name}: docs.rs must build with all features")
+            if not (directory / "README.md").is_file():
+                errors.append(f"{member}: missing README.md")
+            for license_name, expected in licenses.items():
+                license_path = directory / license_name
+                if not license_path.is_file():
+                    errors.append(f"{member}: missing {license_name}")
+                elif license_path.read_bytes() != expected:
+                    errors.append(f"{member}/{license_name}: must match the workspace license")
             if directory.is_relative_to(ROOT / "crates"):
                 errors.extend(license_errors(directory, ROOT))
         roots = {}
         for target in metadata["targets"]:
             library = not LIBRARY_KINDS.isdisjoint(target["kind"])
             if library or "bin" in target["kind"]:
-                roots[Path(target["src_path"])] = publishable and library
+                roots[Path(target["src_path"])] = library and (publishable or bevy_integration)
         for source in sorted(set((directory / "src").rglob("*.rs")) | roots.keys()):
             errors.extend(rust_source_errors(
                 source.relative_to(ROOT).as_posix(),

@@ -16,6 +16,7 @@ NOTICE_NAME = re.compile(
     r"(?:NOTICES?|COPYRIGHT|ATTRIBUTION|THIRD[-_ ]PARTY[-_ ](?:NOTICES?|LICEN[CS]ES?))"
     r"(?:[-_. ].*)?", re.I,
 )
+SPDX_LICENSE_TEXT = re.compile(r"[\w][\w.+-]*\.txt", re.I)
 REQUIRED_NOTICES = {
     "earcut": ("LICENSE-ISC",),
     "encoding_rs": ("LICENSE-WHATWG",),
@@ -186,8 +187,17 @@ def package_notices(package: dict) -> str:
         path.name for path in root.iterdir() if path.is_file()
         and (LICENSE_NAME.fullmatch(path.name) or NOTICE_NAME.fullmatch(path.name))
     }
+    license_directory = root / "LICENSES"
+    spdx_texts = {
+        path.relative_to(root).as_posix()
+        for path in license_directory.iterdir()
+        if path.is_file() and SPDX_LICENSE_TEXT.fullmatch(path.name) and path.stem.upper() != "README"
+    } if license_directory.is_dir() else set()
     required = REQUIRED_NOTICES.get(name, ())
-    has_license = any(LICENSE_NAME.fullmatch(filename) for filename in files.difference(required))
+    has_license = bool(spdx_texts) or any(
+        LICENSE_NAME.fullmatch(filename) for filename in files.difference(required)
+    )
+    files.update(spdx_texts)
     files.update(required)
     if declared:
         relative = Path(declared).as_posix()
