@@ -1,7 +1,7 @@
 #![cfg(feature = "binary-derive")]
 
-use baozi_import::util::{BinaryRead, binary::BinaryReader};
-use baozi_import::{CancellationToken, ImportErrorKind, SharedByteBudget};
+use baozi_import::util::{BinaryRead, binary::BinaryReader, text::TextEncoding};
+use baozi_import::{CancellationToken, ImportError, ImportErrorKind, SharedByteBudget};
 
 #[derive(Debug, PartialEq, BinaryRead)]
 struct Point {
@@ -63,7 +63,8 @@ fn mixed_endian_records_are_decoded_in_order_and_restore_the_callers_endian() {
     let mut reader = BinaryReader::new(b"AR\0\0\x12\x34");
     let error = Archive::read_from(&mut reader).unwrap_err();
     assert_eq!(error.location().unwrap().byte_span, Some(2..4));
-    assert_eq!(u16::read_from(&mut reader).unwrap(), 0x3412);
+    assert_eq!(reader.position(), 0);
+    assert_eq!(u16::read_from(&mut reader).unwrap(), 0x5241);
 }
 
 #[test]
@@ -118,13 +119,13 @@ fn arrays_enforce_count_and_shared_budget_before_reading() {
             ..
         }
     ));
-    assert_eq!(reader.position(), 1);
+    assert_eq!(reader.position(), 0);
     assert_eq!(budget.used(), 0);
 
     let budget = SharedByteBudget::new(16);
     let mut reader = BinaryReader::new(&bytes[..9]).with_budget(budget.clone(), cancel.clone());
     assert!(Records::read_from(&mut reader).is_err());
-    assert_eq!(reader.position(), 1);
+    assert_eq!(reader.position(), 0);
     assert_eq!(budget.used(), 0);
 
     let mut reader = BinaryReader::new(&bytes).with_budget(budget.clone(), cancel);
@@ -152,4 +153,237 @@ fn managed_readers_share_the_parent_controls_and_observe_cancellation() {
         ImportErrorKind::Cancelled
     ));
     assert_eq!(reader.position(), 0);
+}
+
+#[derive(Debug, BinaryRead)]
+struct NamedEntry {
+    #[baozi(fixed_str = 3)]
+    name: String,
+}
+
+#[test]
+fn explicit_array_controls_reach_derived_entries() {
+    let storage = size_of::<NamedEntry>() as u64;
+    let budget = SharedByteBudget::new(storage + 2);
+    let cancel = CancellationToken::new();
+    let mut reader = BinaryReader::new(b"_abc");
+    reader.skip(1).unwrap();
+    let error = reader
+        .read_vec_bounded(1, 1, &budget, &cancel, NamedEntry::read_from)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "binary string",
+            actual,
+            maximum,
+        } if *actual == storage + 3 && *maximum == storage + 2
+    ));
+    assert_eq!((reader.position(), budget.used()), (1, 0));
+
+    let budget = SharedByteBudget::new(storage + 3);
+    let mut reader =
+        BinaryReader::new(b"abc").with_budget(SharedByteBudget::new(0), CancellationToken::new());
+    let error = reader
+        .read_vec_bounded(1, 1, &budget, &cancel, |entry| {
+            cancel.cancel();
+            let error = NamedEntry::read_from(entry).unwrap_err();
+            assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+            Err::<NamedEntry, _>(error)
+        })
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    assert_eq!((reader.position(), budget.used()), (0, 0));
+}
+
+#[test]
+fn a_late_assertion_releases_all_bytes_owned_by_the_failed_record() {
+    let mut bytes = ARCHIVE.to_vec();
+    let footer = bytes.len() - 2;
+    bytes[footer] = 0;
+    let budget = SharedByteBudget::new(128);
+    let prior = budget.reserve("prior import", 7).unwrap();
+    let mut reader =
+        BinaryReader::new(&bytes).with_budget(budget.clone(), CancellationToken::new());
+
+    let error = Archive::read_from(&mut reader).unwrap_err();
+    assert_eq!(
+        error.location().unwrap().byte_span,
+        Some(footer..bytes.len())
+    );
+    assert_eq!((reader.position(), budget.used()), (0, 7));
+    drop(prior);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn a_truncated_array_rolls_back_successful_entries_but_not_a_peer() {
+    let budget = SharedByteBudget::new(128);
+    let cancel = CancellationToken::new();
+    let mut reader = BinaryReader::new(b"_abcde").with_budget(budget.clone(), cancel.clone());
+    reader.skip(1).unwrap();
+    let error = reader
+        .read_vec_bounded(2, 2, &budget, &cancel, |element| {
+            let entry = NamedEntry::read_from(element)?;
+            assert_eq!(entry.name, "abc");
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| budget.reserve("parallel import", 7).unwrap().commit())
+                    .join()
+                    .unwrap();
+            });
+            Ok(entry)
+        })
+        .unwrap_err();
+    assert_eq!(error.location().unwrap().byte_span, Some(4..7));
+    assert_eq!((reader.position(), budget.used()), (1, 7));
+}
+
+#[test]
+fn failed_fixed_strings_do_not_advance_the_cursor_or_keep_a_charge() {
+    for (bytes, encoding, limit) in [
+        (&b"_\xff\0"[..], TextEncoding::Utf8, 0),
+        (&b"_\x81\0"[..], TextEncoding::Gbk, 16),
+    ] {
+        let budget = SharedByteBudget::new(limit);
+        let mut reader =
+            BinaryReader::new(bytes).with_budget(budget.clone(), CancellationToken::new());
+        reader.skip(1).unwrap();
+        let error = reader.read_fixed_string(2, encoding).unwrap_err();
+        assert_eq!(error.location().unwrap().byte_span, Some(1..3));
+        assert_eq!((reader.position(), budget.used()), (1, 0));
+        assert_eq!(reader.read_slice(2).unwrap(), &bytes[1..]);
+    }
+}
+
+#[test]
+fn derive_accepts_control_flow_and_closures_in_attribute_expressions() {
+    #[derive(Debug, BinaryRead)]
+    struct Table {
+        #[baozi(assert = (1..=4).contains(&count))]
+        count: u8,
+        #[baozi(skip = [0_usize, 1].into_iter().find(|&width| width > 0).unwrap())]
+        padding: (),
+        #[baozi(fixed_str = if count == 2 { 3_usize } else { 1 })]
+        label: String,
+        #[baozi(count = count, max = match label.as_str() { "abc" => 4_usize, _ => 1 })]
+        values: Vec<u8>,
+    }
+
+    let mut reader = BinaryReader::new(b"\x02!abc\x07\x08");
+    let record = Table::read_from(&mut reader).unwrap();
+    assert_eq!((record.count, record.padding), (2, ()));
+    assert_eq!(record.label, "abc");
+    assert_eq!(record.values, [7, 8]);
+    assert!(reader.is_empty());
+}
+
+#[test]
+fn derive_infers_only_the_bounds_required_by_each_field() {
+    #[derive(Debug, BinaryRead)]
+    struct Table<Element, Padding, const WIDTH: usize> {
+        count: u8,
+        #[baozi(count = count, max = 2)]
+        entries: Vec<Element>,
+        values: [Element; WIDTH],
+        #[baozi(skip = 1)]
+        padding: Padding,
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Padding;
+
+    let mut reader = BinaryReader::new(b"\x01\x07\x08\x09!");
+    let table = Table::<u8, Padding, 2>::read_from(&mut reader).unwrap();
+    assert_eq!(table.count, 1);
+    assert_eq!(table.entries, [7]);
+    assert_eq!(table.values, [8, 9]);
+    assert_eq!(table.padding, Padding);
+    assert!(reader.is_empty());
+}
+
+#[test]
+fn recursive_records_stop_at_the_configured_depth_without_consuming_input() {
+    #[derive(Debug, BinaryRead)]
+    struct Branch<Value> {
+        value: Value,
+        count: u8,
+        #[baozi(count = count, max = 1)]
+        children: Vec<Self>,
+    }
+
+    let budget = SharedByteBudget::new(128);
+    let mut reader = BinaryReader::new(b"_a\x01b\x01c\0")
+        .with_max_depth(3)
+        .with_budget(budget.clone(), CancellationToken::new());
+    reader.skip(1).unwrap();
+    let error = Branch::<u8>::read_from(&mut reader).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "binary nesting depth",
+            actual: 4,
+            maximum: 3,
+        }
+    ));
+    assert_eq!((reader.position(), budget.used()), (1, 0));
+
+    let mut reader = BinaryReader::new(b"a\x01b\0").with_max_depth(3);
+    let branch = Branch::<u8>::read_from(&mut reader).unwrap();
+    assert_eq!((branch.value, branch.count), (b'a', 1));
+    assert_eq!(branch.children[0].value, b'b');
+    assert!(branch.children[0].children.is_empty());
+    assert!(reader.is_empty());
+}
+
+#[test]
+fn a_caught_inner_failure_keeps_only_the_enclosing_scopes_charges() {
+    let array_charge = size_of::<NamedEntry>() as u64 + 3;
+    for fail_after_recovery in [false, true] {
+        let primary = SharedByteBudget::new(16);
+        let secondary = SharedByteBudget::new(128);
+        let cancel = CancellationToken::new();
+        let mut reader = BinaryReader::new(b"abcXYZ").with_budget(primary.clone(), cancel.clone());
+        let parsed = reader.read_record(|record| {
+            let name = NamedEntry::read_from(record)?;
+            let error = record
+                .read_vec_bounded(2, 2, &secondary, &cancel, |entry| {
+                    NamedEntry::read_from(&mut entry.sub_reader(3)?)
+                })
+                .unwrap_err();
+            assert_eq!(error.location().unwrap().byte_span, Some(6..9));
+            assert_eq!(
+                (record.position(), primary.used(), secondary.used()),
+                (3, 3, 0)
+            );
+            let entries = record.read_vec_bounded(1, 1, &secondary, &cancel, |entry| {
+                NamedEntry::read_from(&mut entry.sub_reader(3)?)
+            })?;
+            assert_eq!(
+                (record.position(), primary.used(), secondary.used()),
+                (6, 3, array_charge)
+            );
+            if fail_after_recovery {
+                return Err(ImportError::invalid_data("invalid trailing record data"));
+            }
+            Ok((name, entries))
+        });
+        if fail_after_recovery {
+            assert!(parsed.is_err());
+            assert_eq!(
+                (reader.position(), primary.used(), secondary.used()),
+                (0, 0, 0)
+            );
+        } else {
+            let (name, entries) = parsed.unwrap();
+            assert_eq!(
+                (name.name.as_str(), entries[0].name.as_str()),
+                ("abc", "XYZ")
+            );
+            assert_eq!(
+                (reader.position(), primary.used(), secondary.used()),
+                (6, 3, array_charge)
+            );
+        }
+    }
 }

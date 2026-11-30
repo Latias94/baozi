@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{BinaryReader, ReadControls};
 use crate::{CancellationToken, ImportError, ImportLimits, SharedByteBudget, SourceLocation};
 
@@ -6,7 +8,9 @@ use crate::{CancellationToken, ImportError, ImportLimits, SharedByteBudget, Sour
 /// Numeric primitives and fixed arrays of copyable, defaultable binary values
 /// are supported out of the box. Enable `binary-derive` to derive this trait for
 /// named structs. Implementations that allocate should use the reader's
-/// managed operations to share its byte budget.
+/// managed operations to share its byte budget. Handwritten record readers
+/// can use [`BinaryReader::read_record`] for the same transactional behavior
+/// as the derive.
 pub trait BinaryRead: Sized {
     /// Reads one value using the reader's current byte order.
     fn read_from(reader: &mut BinaryReader<'_>) -> Result<Self, ImportError>;
@@ -29,8 +33,35 @@ impl BinaryReader<'_> {
     /// total byte limit. Call this before reading records in a format plugin.
     #[must_use]
     pub fn with_budget(mut self, budget: SharedByteBudget, cancel: CancellationToken) -> Self {
-        self.controls = Some(ReadControls { budget, cancel });
+        self.controls = Some(Arc::new(ReadControls { budget, cancel }));
         self
+    }
+
+    /// Sets the maximum nesting depth for managed record and array reads.
+    ///
+    /// Each record and nonempty counted array adds one level. The default is
+    /// [`ImportLimits::max_depth`] from [`ImportLimits::default`].
+    #[must_use]
+    pub const fn with_max_depth(mut self, maximum: usize) -> Self {
+        self.max_depth = Some(maximum);
+        self
+    }
+
+    /// Reads one record as a transaction under the current controls.
+    ///
+    /// Success advances the cursor and retains the bytes charged by managed
+    /// reads. Failure leaves the cursor and byte budget unchanged by this
+    /// record, including its successful nested reads. Bytes charged directly
+    /// or by independent readers are not rolled back. Return parsed values
+    /// from the callback rather than retaining them outside the transaction.
+    pub fn read_record<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, ImportError>,
+    ) -> Result<T, ImportError> {
+        self.transact(None, |reader| {
+            reader.enter_depth()?;
+            read(reader)
+        })
     }
 
     /// Runs a read with the specified byte order, restoring the previous order
@@ -83,14 +114,15 @@ impl BinaryReader<'_> {
         count: usize,
         maximum: usize,
     ) -> Result<Vec<T>, ImportError> {
-        let ReadControls { budget, cancel } = self.controls().clone();
-        self.read_vec_bounded(count, maximum, &budget, &cancel, T::read_from)
+        self.read_vector(count, maximum, None, T::read_from)
     }
 
-    fn controls(&mut self) -> &ReadControls {
-        self.controls.get_or_insert_with(|| ReadControls {
-            budget: SharedByteBudget::new(ImportLimits::default().max_total_bytes),
-            cancel: CancellationToken::new(),
+    pub(super) fn controls(&mut self) -> &Arc<ReadControls> {
+        self.controls.get_or_insert_with(|| {
+            Arc::new(ReadControls {
+                budget: SharedByteBudget::new(ImportLimits::default().max_total_bytes),
+                cancel: CancellationToken::new(),
+            })
         })
     }
 }
@@ -100,6 +132,7 @@ impl BinaryReader<'_> {
     /// Decodes a fixed-width, NUL-terminated string in a UTF-8 or legacy
     /// ASCII-compatible encoding. Padding is consumed and malformed text is
     /// rejected. The allocation is charged to the reader's shared budget.
+    /// On failure, the reader remains at the start of the field.
     pub fn read_fixed_string(
         &mut self,
         length: usize,
@@ -108,45 +141,46 @@ impl BinaryReader<'_> {
         use encoding_rs::{DecoderResult, UTF_8};
 
         const RESOURCE: &str = "binary string";
-        self.check_cancelled()?;
-        let start = self.position();
-        let encoding = encoding.codec();
-        if !encoding.is_ascii_compatible() {
-            return Err(
-                self.invalid_since(start, "fixed strings require an ASCII-compatible encoding")
-            );
-        }
-        let bytes = self.read_fixed_cstr(length)?;
-        let mut decoder = encoding.new_decoder_without_bom_handling();
-        let utf8 = encoding == UTF_8 || bytes.is_ascii();
-        let capacity = if utf8 {
-            bytes.len()
-        } else {
-            decoder
-                .max_utf8_buffer_length_without_replacement(bytes.len())
-                .ok_or_else(|| self.invalid_since(start, "binary string byte count overflow"))?
-        };
-        let charge = self.controls().budget.reserve(RESOURCE, capacity as u64)?;
-        let mut output = String::new();
-        output
-            .try_reserve_exact(capacity)
-            .map_err(|_| ImportError::allocation(RESOURCE, capacity))?;
-        if utf8 {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|_| self.invalid_since(start, "invalid UTF-8 binary string"))?;
-            output.push_str(text);
-        } else if decoder
-            .decode_to_string_without_replacement(bytes, &mut output, true)
-            .0
-            != DecoderResult::InputEmpty
-        {
-            return Err(
-                self.invalid_since(start, format!("invalid {} binary string", encoding.name()))
-            );
-        }
-        self.check_cancelled()?;
-        charge.commit();
-        Ok(output)
+        self.transact(None, |reader| {
+            let start = reader.position();
+            let encoding = encoding.codec();
+            if !encoding.is_ascii_compatible() {
+                return Err(reader
+                    .invalid_since(start, "fixed strings require an ASCII-compatible encoding"));
+            }
+            let bytes = reader.read_fixed_cstr(length)?;
+            let text = (encoding == UTF_8 || bytes.is_ascii())
+                .then(|| {
+                    std::str::from_utf8(bytes)
+                        .map_err(|_| reader.invalid_since(start, "invalid UTF-8 binary string"))
+                })
+                .transpose()?;
+            let mut decoder = encoding.new_decoder_without_bom_handling();
+            let capacity = match text {
+                Some(text) => text.len(),
+                None => decoder
+                    .max_utf8_buffer_length_without_replacement(bytes.len())
+                    .ok_or_else(|| {
+                        reader.invalid_since(start, "binary string byte count overflow")
+                    })?,
+            };
+            reader.reserve_bytes(RESOURCE, capacity as u64)?;
+            let mut output = String::new();
+            output
+                .try_reserve_exact(capacity)
+                .map_err(|_| ImportError::allocation(RESOURCE, capacity))?;
+            if let Some(text) = text {
+                output.push_str(text);
+            } else if decoder
+                .decode_to_string_without_replacement(bytes, &mut output, true)
+                .0
+                != DecoderResult::InputEmpty
+            {
+                return Err(reader
+                    .invalid_since(start, format!("invalid {} binary string", encoding.name())));
+            }
+            Ok(output)
+        })
     }
 }
 

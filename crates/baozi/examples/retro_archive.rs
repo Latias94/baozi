@@ -46,8 +46,9 @@ impl FormatImporter for RetroModel {
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let source = ctx.read_primary()?;
-        let mut reader =
-            BinaryReader::new(&source).with_budget(ctx.budget(), ctx.cancellation().clone());
+        let mut reader = BinaryReader::new(&source)
+            .with_budget(ctx.budget(), ctx.cancellation().clone())
+            .with_max_depth(ctx.limits().max_depth);
         let record = ModelRecord::read_from(&mut reader)?;
         let budget = DecodeBudget::new(*ctx.limits(), ctx.budget());
         budget.count_geometry(usize::from(record.vertex_count), 0)?;
@@ -57,10 +58,10 @@ impl FormatImporter for RetroModel {
 
         let origin = ctx.source_path().clone();
         let textures = ctx.resolve_reference(&origin, "textures")?;
-        let path = ctx
+        let (path, media_type) = ctx
             .list_dir(&textures)?
             .into_iter()
-            .find(|path| path.as_str().ends_with(".tga") || path.as_str().ends_with(".dds"))
+            .find_map(|path| texture_media_type(&path).map(|media_type| (path, media_type)))
             .ok_or_else(|| ImportError::invalid_data("model has no TGA or DDS texture"))?;
         let name_part = path.as_str().rsplit('/').next().unwrap_or_default();
         let reference = format!("textures/{name_part}");
@@ -72,11 +73,7 @@ impl FormatImporter for RetroModel {
         };
         let image = scene.add_image(Image::new(ImageData::Encoded {
             bytes,
-            media_type: Some(if reference.ends_with(".dds") {
-                "image/vnd-ms.dds".into()
-            } else {
-                "image/x-tga".into()
-            }),
+            media_type: Some(media_type.into()),
             uri: Some(reference),
         }));
         let texture = scene.add_texture(Texture::new(image));
@@ -106,6 +103,14 @@ impl FormatImporter for RetroModel {
             .insert(PIN_METADATA_KEY.into(), MetadataValue::Bool(true));
         scene.add_child_node(mount, socket)?;
         Ok(scene)
+    }
+}
+
+fn texture_media_type(path: &AssetPath) -> Option<&'static str> {
+    match path.extension()? {
+        extension if extension.eq_ignore_ascii_case("tga") => Some("image/x-tga"),
+        extension if extension.eq_ignore_ascii_case("dds") => Some("image/vnd-ms.dds"),
+        _ => None,
     }
 }
 
@@ -332,6 +337,31 @@ mod tests {
             &report.scene.images[0].data,
             ImageData::Encoded { uri: Some(uri), .. } if uri == "textures/surface.tga"
         ));
+    }
+
+    #[test]
+    fn mixed_case_texture_extensions_are_discovered_and_classified() {
+        for (source_name, selected_name, mime) in [
+            ("paint.tga", "paint.TgA", "image/x-tga"),
+            ("paint.dds", "paint.DdS", "image/vnd-ms.dds"),
+        ] {
+            let (mut io, primary) = example_assets(source_name.ends_with(".dds")).unwrap();
+            let original = AssetPath::new(format!("bundle/textures/{source_name}")).unwrap();
+            let pixels = io.remove(&original).unwrap();
+            let selected = AssetPath::new(format!("bundle/textures/{selected_name}")).unwrap();
+            io.insert(selected.clone(), pixels);
+
+            let (report, _) = read_archive(io, &primary).unwrap();
+            assert_eq!(
+                report.loaded_assets().collect::<Vec<_>>(),
+                [&primary, &selected]
+            );
+            assert!(matches!(
+                &report.scene.images[0].data,
+                ImageData::Encoded { media_type: Some(media_type), uri: Some(uri), .. }
+                    if media_type == mime && uri == &format!("textures/{selected_name}")
+            ));
+        }
     }
 
     #[test]

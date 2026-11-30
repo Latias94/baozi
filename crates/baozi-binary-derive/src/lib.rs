@@ -9,8 +9,9 @@ use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::quote;
 use syn::{
-    Data, DataStruct, DeriveInput, Error, Expr, Field, Fields, Ident, LitByteStr, LitStr, Path,
-    Result, meta::ParseNestedMeta, parse::Parse, parse_macro_input, spanned::Spanned,
+    Data, DataStruct, DeriveInput, Error, Expr, Field, Fields, GenericArgument, Generics, Ident,
+    LitByteStr, LitStr, Path, PathArguments, Result, Type, WherePredicate, meta::ParseNestedMeta,
+    parse::Parse, parse_macro_input, parse_quote_spanned, spanned::Spanned,
 };
 
 /// Derives sequential, byte-order-aware binary reads for a named struct.
@@ -148,6 +149,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let reader = Ident::new("__baozi_reader", Span::mixed_site());
     let start = Ident::new("__baozi_field_start", Span::mixed_site());
 
+    let mut bounds = Vec::new();
     let mut processed = HashSet::new();
     let mut statements = Vec::new();
     let mut names = Vec::new();
@@ -164,9 +166,12 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         }
         let ty = &field.ty;
         let read = field_read(&options, ty, &reader, &start, &import)?;
+        if let Some(bound) = field_bound(&options, ty, &input.generics, &import) {
+            bounds.push(bound);
+        }
         let assertion = options.assertion.map(|expr| {
             quote! {
-                if !(#expr) {
+                if #expr {} else {
                     return ::core::result::Result::Err(#reader.invalid_since(
                         #start,
                         ::core::concat!("binary assertion failed for field `", ::core::stringify!(#name), "`"),
@@ -187,14 +192,17 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         .magic
         .map(|magic| quote!(#reader.expect_magic(#magic)?;));
     let body = quote!({
-        #reader.check_cancelled()?;
         #magic
         #(#statements)*
         ::core::result::Result::Ok(Self { #(#names),* })
     });
     let body = scoped_read(body, options.endian.as_ref(), &reader, &import)?;
     let name = &input.ident;
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let mut generics = input.generics;
+    if !bounds.is_empty() {
+        generics.make_where_clause().predicates.extend(bounds);
+    }
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
     Ok(quote! {
         #[automatically_derived]
@@ -202,10 +210,65 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             fn read_from(#reader: &mut #import::util::binary::BinaryReader<'_>)
                 -> ::core::result::Result<Self, #import::ImportError>
             {
-                #body
+                #reader.read_record(|#reader| #body)
             }
         }
     })
+}
+
+fn field_bound(
+    options: &FieldOptions,
+    ty: &Type,
+    generics: &Generics,
+    import: &Tokens,
+) -> Option<WherePredicate> {
+    if generics.params.is_empty() || options.fixed_str.is_some() {
+        return None;
+    }
+    if options.skip.is_some() {
+        return Some(parse_quote_spanned!(ty.span()=> #ty: ::core::default::Default));
+    }
+    let payload = if options.count.is_some() {
+        vec_element(ty)?
+    } else {
+        ty
+    };
+    uses_type_parameter(payload, generics)
+        .then(|| parse_quote_spanned!(payload.span()=> #payload: #import::util::BinaryRead))
+}
+
+fn vec_element(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        GenericArgument::Type(element) if segment.ident == "Vec" => Some(element),
+        _ => None,
+    }
+}
+
+fn uses_type_parameter(ty: &Type, generics: &Generics) -> bool {
+    match ty {
+        Type::Path(path) => {
+            if let Some(qualified) = &path.qself {
+                return uses_type_parameter(&qualified.ty, generics);
+            }
+            path.path.leading_colon.is_none()
+                && path.path.segments.first().is_some_and(|segment| {
+                    generics
+                        .type_params()
+                        .any(|parameter| parameter.ident == segment.ident)
+                })
+        }
+        Type::Array(array) => uses_type_parameter(&array.elem, generics),
+        Type::Paren(paren) => uses_type_parameter(&paren.elem, generics),
+        Type::Group(group) => uses_type_parameter(&group.elem, generics),
+        _ => false,
+    }
 }
 
 fn field_read(

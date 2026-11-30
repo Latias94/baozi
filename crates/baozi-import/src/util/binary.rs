@@ -1,13 +1,18 @@
 //! Bounded reads of binary slices and endian-aware fields.
 
+use std::sync::Arc;
+
 use baozi_core::{Mat4, Quat, Vec2, Vec3};
 
 use crate::{
     CancellationToken, ImportError, ImportLimits, SharedByteBudget, SourceLocation,
-    control::check_cancelled, try_reserve_exact,
+    try_reserve_exact,
 };
 
 mod read;
+mod transaction;
+
+use transaction::ChargeScope;
 
 #[cfg(feature = "binary-derive")]
 #[doc = include_str!("../../tests/binary_derive_ui.md")]
@@ -16,16 +21,23 @@ pub use read::{BinaryEndian, BinaryRead};
 
 /// Reads binary fields from a byte slice, tracking the current byte offset.
 /// Failed slice reads and skips report the requested byte span and leave the offset unchanged.
+///
+/// Clones have independent cursors and share the original's controls. Clones
+/// and sub-readers made inside a read transaction join its byte accounting
+/// until that transaction ends.
 #[derive(Debug, Clone)]
 pub struct BinaryReader<'a> {
     bytes: &'a [u8],
     start: usize,
     position: usize,
     endian: BinaryEndian,
-    controls: Option<ReadControls>,
+    controls: Option<Arc<ReadControls>>,
+    charges: Option<ChargeScope>,
+    depth: usize,
+    max_depth: Option<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct ReadControls {
     budget: SharedByteBudget,
     cancel: CancellationToken,
@@ -56,6 +68,9 @@ impl<'a> BinaryReader<'a> {
             position: 0,
             endian: BinaryEndian::Little,
             controls: None,
+            charges: None,
+            depth: 0,
+            max_depth: None,
         }
     }
 
@@ -111,10 +126,10 @@ impl<'a> BinaryReader<'a> {
         let start = self.position();
         let bytes = self.read_slice(length)?;
         Ok(Self {
+            bytes,
             start,
-            endian: self.endian,
-            controls: self.controls.clone(),
-            ..Self::new(bytes)
+            position: 0,
+            ..self.clone()
         })
     }
 
@@ -170,52 +185,67 @@ impl<'a> BinaryReader<'a> {
         }))
     }
 
-    /// Reads `count` values under a format-specific count limit and a shared byte budget.
-    /// The declared storage is reserved against the budget up front, but the vector grows as
-    /// values are decoded. On error the cursor and the charge are rolled back. A callback that
-    /// allocates additional storage must budget it separately.
+    /// Reads `count` values under the supplied count limit, byte budget and cancellation flag.
+    ///
+    /// These controls also apply to managed reads in the callback, overriding the
+    /// reader's usual controls for this array. The budget reserves the declared
+    /// storage (at least one byte per element), but capacity grows as values
+    /// are decoded. On failure the cursor and the managed charges are rolled
+    /// back. A callback that allocates directly must budget those bytes separately.
     pub fn read_vec_bounded<T>(
         &mut self,
         count: usize,
         max_count: usize,
         budget: &SharedByteBudget,
         cancel: &CancellationToken,
+        read: impl FnMut(&mut Self) -> Result<T, ImportError>,
+    ) -> Result<Vec<T>, ImportError> {
+        self.read_vector(
+            count,
+            max_count,
+            Some(Arc::new(ReadControls {
+                budget: budget.clone(),
+                cancel: cancel.clone(),
+            })),
+            read,
+        )
+    }
+
+    fn read_vector<T>(
+        &mut self,
+        count: usize,
+        max_count: usize,
+        controls: Option<Arc<ReadControls>>,
         mut read: impl FnMut(&mut Self) -> Result<T, ImportError>,
     ) -> Result<Vec<T>, ImportError> {
         const RESOURCE: &str = "binary array";
-        const INITIAL_CAPACITY: usize = 4096;
-        check_cancelled(cancel)?;
-        ImportLimits::check_count("binary array elements", count, max_count)?;
-        let length = (count as u64)
-            .checked_mul(size_of::<T>() as u64)
-            .ok_or_else(|| ImportError::invalid_data("binary array byte count overflow"))?;
-        let charge = budget.reserve(RESOURCE, length)?;
-        let mut values = Vec::new();
-        let mut reader = self.clone();
-        for index in 0..count {
-            if index.is_multiple_of(256) {
-                check_cancelled(cancel)?;
+        self.transact(controls, |reader| {
+            ImportLimits::check_count("binary array elements", count, max_count)?;
+            let mut values = Vec::new();
+            if count == 0 {
+                return Ok(values);
             }
-            let value = read(&mut reader)?;
-            let capacity = values.capacity();
-            if values.len() == capacity {
-                let next_capacity = capacity.saturating_mul(2).max(INITIAL_CAPACITY).min(count);
-                try_reserve_exact(&mut values, next_capacity - capacity, RESOURCE)?;
+            reader.enter_depth()?;
+            let element_bytes = size_of::<T>().max(1);
+            let length = (count as u64)
+                .checked_mul(element_bytes as u64)
+                .ok_or_else(|| ImportError::invalid_data("binary array byte count overflow"))?;
+            reader.reserve_bytes(RESOURCE, length)?;
+            let initial_capacity = initial_array_capacity(element_bytes);
+            for index in 0..count {
+                if index.is_multiple_of(256) {
+                    reader.check_cancelled()?;
+                }
+                let value = read(reader)?;
+                let capacity = values.capacity();
+                if values.len() == capacity {
+                    let next = capacity.saturating_mul(2).max(initial_capacity).min(count);
+                    try_reserve_exact(&mut values, next - capacity, RESOURCE)?;
+                }
+                values.push(value);
             }
-            values.push(value);
-        }
-        check_cancelled(cancel)?;
-        if !std::ptr::eq(reader.bytes, self.bytes)
-            || reader.start != self.start
-            || reader.position < self.position
-        {
-            return Err(ImportError::invalid_data(
-                "binary array decoder replaced or rewound its reader",
-            ));
-        }
-        self.position = reader.position;
-        charge.commit();
-        Ok(values)
+            Ok(values)
+        })
     }
 
     /// Reads an unsigned byte.
@@ -246,6 +276,10 @@ impl<'a> BinaryReader<'a> {
         bytes.copy_from_slice(slice);
         Ok(bytes)
     }
+}
+
+fn initial_array_capacity(element_bytes: usize) -> usize {
+    (16 * 1024 / element_bytes).clamp(1, 4096)
 }
 
 #[cfg(test)]
@@ -391,6 +425,79 @@ mod tests {
         assert_eq!(values, bytes);
         assert!(reader.is_empty());
         assert_eq!(budget.used(), count as u64);
+    }
+
+    #[test]
+    fn truncated_wide_entries_do_not_trigger_large_initial_allocations() {
+        const WIDTH: usize = 4096;
+        const COUNT: usize = 64;
+        assert_eq!(initial_array_capacity(WIDTH), 4);
+        assert_eq!(initial_array_capacity(32_768), 1);
+
+        let budget = SharedByteBudget::new((COUNT * WIDTH) as u64);
+        let mut reader = BinaryReader::new(&[0; WIDTH]);
+        let error = reader
+            .read_vec_bounded(
+                COUNT,
+                COUNT,
+                &budget,
+                &CancellationToken::new(),
+                BinaryReader::read_array::<WIDTH>,
+            )
+            .unwrap_err();
+        assert_eq!(error.location().unwrap().byte_span, Some(WIDTH..2 * WIDTH));
+        assert_eq!((reader.position(), budget.used()), (0, 0));
+    }
+
+    #[test]
+    fn counted_arrays_bound_recursion_in_handwritten_elements() {
+        #[derive(Debug)]
+        struct Entry;
+
+        impl BinaryRead for Entry {
+            fn read_from(reader: &mut BinaryReader<'_>) -> Result<Self, ImportError> {
+                let count = reader.read_u8()?;
+                reader.read_counted::<Self>(usize::from(count), 1)?;
+                Ok(Self)
+            }
+        }
+
+        let budget = SharedByteBudget::new(16);
+        let mut reader = BinaryReader::new(&[1, 1, 0])
+            .with_max_depth(2)
+            .with_budget(budget.clone(), CancellationToken::new());
+        let error = reader.read_counted::<Entry>(1, 1).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "binary nesting depth",
+                actual: 3,
+                maximum: 2,
+            }
+        ));
+        assert_eq!((reader.position(), budget.used()), (0, 0));
+    }
+
+    #[test]
+    fn zero_sized_elements_still_cost_at_least_one_byte_each() {
+        let budget = SharedByteBudget::new(3);
+        let mut reader = BinaryReader::new(&[]);
+        let mut calls = 0;
+        let error = reader
+            .read_vec_bounded(4, 4, &budget, &CancellationToken::new(), |_| {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "binary array",
+                actual: 4,
+                maximum: 3,
+            }
+        ));
+        assert_eq!((calls, reader.position(), budget.used()), (0, 0, 0));
     }
 
     #[test]
