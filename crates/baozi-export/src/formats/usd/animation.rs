@@ -48,7 +48,7 @@ impl Motion<'_> {
                 "an OpenUSD layer carries one timeline; exporting only the first clip",
             )?;
         }
-        if !clip.metadata.is_empty() || clip.channels.is_empty() {
+        if baozi_core::has_authored_metadata(&clip.metadata) || clip.channels.is_empty() {
             ctx.warn_loss(
                 "usd.animation_metadata",
                 "clip metadata and empty clips are not retained",

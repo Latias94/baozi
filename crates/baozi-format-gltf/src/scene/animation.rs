@@ -125,7 +125,8 @@ pub(crate) fn read_animations(
 
         let mut clip = AnimationClip::new(duration, Vec::new());
         clip.name = raw.name.clone();
-        clip.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        clip.metadata =
+            doc.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
         try_reserve(&mut clip.channels, retained, "glTF animation channels")?;
         let mut targets = HashSet::new();
         try_reserve_set(&mut targets, retained, "glTF animation target set")?;

@@ -18,7 +18,8 @@ use super::{
 use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Deduplicates structurally identical materials and optionally compacts unused appearance resources.
-/// Names, metadata, binding order, and independent VRM expression and animation targets are preserved.
+/// Names, authored metadata, binding order, and independent VRM expression and animation targets
+/// are preserved. When equivalent materials merge, the first material retains its source index.
 /// Animated and pinned materials survive pruning and keep distinct IDs.
 /// Images with `baozi:pin = true` survive pruning.
 #[derive(Debug, Clone, Copy)]
@@ -269,9 +270,29 @@ struct MaterialKey<'a>(&'a Material);
 
 impl PartialEq for MaterialKey<'_> {
     fn eq(&self, other: &Self) -> bool {
-        // Native float equality already compares finite values exactly and unifies signed zero.
-        // Treat separately authored NaN metadata as distinct, while keeping a key reflexive.
-        std::ptr::eq(self.0, other.0) || self.0 == other.0
+        let (a, b) = (self.0, other.0);
+        // Keep a key with NaN metadata reflexive.
+        std::ptr::eq(a, b)
+            || (a.name == b.name
+                && a.shading_model == b.shading_model
+                && a.alpha_mode == b.alpha_mode
+                && a.double_sided == b.double_sided
+                && a.pbr_metallic_roughness == b.pbr_metallic_roughness
+                && a.pbr_specular_glossiness == b.pbr_specular_glossiness
+                && a.legacy == b.legacy
+                && a.emissive == b.emissive
+                && a.emissive_strength == b.emissive_strength
+                && a.ior == b.ior
+                && a.specular == b.specular
+                && a.clearcoat == b.clearcoat
+                && a.transmission == b.transmission
+                && a.volume == b.volume
+                && a.sheen == b.sheen
+                && a.anisotropy == b.anisotropy
+                && a.iridescence == b.iridescence
+                && a.toon == b.toon
+                && a.bindings == b.bindings
+                && authored_metadata(&a.metadata).eq(authored_metadata(&b.metadata)))
     }
 }
 
@@ -427,7 +448,10 @@ impl Hash for MaterialKey<'_> {
             )
                 .hash(state);
         }
-        hash_metadata_map(metadata, state);
+        for (name, value) in authored_metadata(metadata) {
+            name.hash(state);
+            hash_metadata(value, state);
+        }
     }
 }
 

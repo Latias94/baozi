@@ -235,7 +235,7 @@ fn check_material(
             format!("material {id}: 3MF omits extra texture layers and non-base-color bindings"),
         )?;
     }
-    if !material.metadata.is_empty() {
+    if baozi_core::has_authored_metadata(&material.metadata) {
         ctx.warn_loss(
             "3mf.metadata",
             format!("material {id}: 3MF omits material metadata"),

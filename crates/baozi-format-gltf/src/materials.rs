@@ -196,7 +196,7 @@ pub(crate) fn read_appearance(
     };
     let mut material_ids = Vec::new();
     try_reserve(&mut material_ids, materials.len(), "glTF material IDs")?;
-    for (raw, &keep) in doc.materials.iter().zip(&materials) {
+    for (index, (raw, &keep)) in doc.materials.iter().zip(&materials).enumerate() {
         if !keep {
             material_ids.push(None);
             continue;
@@ -205,7 +205,7 @@ pub(crate) fn read_appearance(
         material_ids.push(Some(MaterialId(id(scene.materials.len())?)));
         scene
             .materials
-            .push(read_material(raw, &texture_table, ctx)?);
+            .push(read_material(index, raw, &texture_table, ctx)?);
     }
     let mut textures = selected(
         doc.textures.len(),
@@ -344,6 +344,7 @@ fn invalid_sampler(field: &str, value: u32) -> ImportError {
 }
 
 fn read_material(
+    index: usize,
     raw: &RawMaterial,
     textures: &TextureTable<'_>,
     ctx: &mut ImportContext<'_>,
@@ -372,7 +373,7 @@ fn read_material(
         },
         double_sided: raw.double_sided.unwrap_or_default(),
         emissive: emissive.map(|channel| channel as f32),
-        metadata: doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+        metadata: doc.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?,
         ..Material::default()
     };
     if let Some(pbr) = &raw.pbr_metallic_roughness {

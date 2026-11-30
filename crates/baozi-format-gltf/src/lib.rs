@@ -15,6 +15,7 @@ mod mesh;
 #[cfg(feature = "meshopt")]
 mod meshopt;
 mod options;
+mod provenance;
 mod resources;
 mod scene;
 mod schema;
@@ -31,6 +32,10 @@ pub use extensions::{
     GltfExtensionContext, GltfExtensionHost, GltfExtensionSite, GltfImportExtension,
 };
 pub use options::{GltfOptions, GltfSceneSelection};
+pub use provenance::{
+    animation_source_index, camera_source_index, image_source_index, light_source_index,
+    material_source_index, mesh_source_index, node_source_index, skin_source_index,
+};
 #[cfg(feature = "vrm")]
 pub use vrm::VrmMetadata;
 

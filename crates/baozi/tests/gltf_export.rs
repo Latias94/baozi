@@ -7,12 +7,12 @@ use std::sync::Arc;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, AuthoredTransform, Camera, ColorChannel, ColorInterpretation, CustomAttribute,
-    CustomAttributeData, FrontFaceWinding, Image, ImageData, ImageId, InfluenceRows, Light,
-    LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
-    MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, MetadataValue,
-    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene,
-    SceneSpace, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureId,
-    TextureRole, TopologyKind, TypedAttribute, Vec3,
+    CustomAttributeData, FrontFaceWinding, GLTF_SOURCE_INDEX_KEY, Image, ImageData, ImageId,
+    InfluenceRows, Light, LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId,
+    MaterialVariant, MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap,
+    MetadataValue, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat,
+    Scene, SceneSpace, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
+    TextureId, TextureRole, TopologyKind, TypedAttribute, Vec3,
 };
 #[cfg(feature = "format-vrm")]
 use baozi_core::{ShadingModel, ToonFactors, UvOrigin};
@@ -36,6 +36,29 @@ fn importer() -> Importer {
 
 fn exporter() -> Exporter {
     Exporter::default().with_mode(ExportMode::Strict)
+}
+
+fn without_source_indices(mut scene: Scene) -> Scene {
+    let metadata = scene
+        .nodes
+        .iter_mut()
+        .map(|node| &mut node.metadata)
+        .chain(scene.meshes.iter_mut().map(|mesh| &mut mesh.metadata))
+        .chain(scene.skins.iter_mut().map(|skin| &mut skin.metadata))
+        .chain(
+            scene
+                .materials
+                .iter_mut()
+                .map(|material| &mut material.metadata),
+        )
+        .chain(scene.images.iter_mut().map(|image| &mut image.metadata))
+        .chain(scene.animations.iter_mut().map(|clip| &mut clip.metadata))
+        .chain(scene.cameras.iter_mut().map(|camera| &mut camera.metadata))
+        .chain(scene.lights.iter_mut().map(|light| &mut light.metadata));
+    for entries in metadata {
+        entries.remove(GLTF_SOURCE_INDEX_KEY);
+    }
+    scene
 }
 
 fn primitive() -> Primitive {
@@ -156,7 +179,7 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
     khronos("triangle.glb", &glb);
     let read = importer();
     assert_eq!(
-        read.read_bytes("mesh.glb", &glb).unwrap().scene.meshes,
+        without_source_indices(read.read_bytes("mesh.glb", &glb).unwrap().scene).meshes,
         scene.meshes
     );
 
@@ -171,7 +194,7 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
     );
     khronos("triangle.gltf", &gltf);
     assert_eq!(
-        read.read_bytes("mesh.gltf", &gltf).unwrap().scene.meshes,
+        without_source_indices(read.read_bytes("mesh.gltf", &gltf).unwrap().scene).meshes,
         scene.meshes
     );
 
@@ -193,7 +216,7 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
     let imported = read
         .read_asset(&assets, &AssetPath::new("floor plan.gltf").unwrap())
         .unwrap();
-    assert_eq!(imported.scene.meshes, scene.meshes);
+    assert_eq!(without_source_indices(imported.scene).meshes, scene.meshes);
 
     let error = exporter
         .with_option(GltfBuffer::Separate)
@@ -844,7 +867,7 @@ fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
         std::f64::consts::FRAC_PI_2
     );
     khronos("instanced.glb", &glb);
-    let copy = importer().read_bytes("instanced.glb", &glb).unwrap().scene;
+    let copy = without_source_indices(importer().read_bytes("instanced.glb", &glb).unwrap().scene);
     assert_eq!(copy.nodes, scene.nodes);
     assert_eq!(copy.mesh_instances, scene.mesh_instances);
     assert_eq!(copy.compute_bounds(), scene.compute_bounds());
@@ -938,7 +961,7 @@ fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
     }
     assert_eq!(document["meshes"][0]["weights"], json!([0.25]));
     khronos("deformed.glb", &glb);
-    let copy = importer().read_bytes("deformed.glb", &glb).unwrap().scene;
+    let copy = without_source_indices(importer().read_bytes("deformed.glb", &glb).unwrap().scene);
     assert_eq!(
         copy.meshes[0].primitives[0].morph_deltas,
         scene.meshes[0].primitives[0].morph_deltas
@@ -1044,7 +1067,7 @@ fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() 
     assert!(document["images"][0]["uri"].is_null());
     assert_eq!(document["extensionsUsed"].as_array().unwrap().len(), 10);
     khronos("material.glb", &glb);
-    let copy = importer().read_bytes("material.glb", &glb).unwrap().scene;
+    let copy = without_source_indices(importer().read_bytes("material.glb", &glb).unwrap().scene);
     assert_eq!(copy.materials, scene.materials);
     let ImageData::Encoded { bytes, .. } = &copy.images[0].data else {
         panic!("expected encoded PNG");
@@ -1151,7 +1174,11 @@ fn gltf_separate_modern_textures_round_trip_strict() {
             let copy = importer().read_asset(&io, &primary).unwrap();
             assert!(copy.diagnostics.is_empty());
             assert!(copy.loaded_assets().any(|loaded| loaded == &image_path));
-            assert_eq!(copy.scene.materials, scene.materials);
+            let mut materials = copy.scene.materials.clone();
+            for material in &mut materials {
+                material.metadata.remove(GLTF_SOURCE_INDEX_KEY);
+            }
+            assert_eq!(materials, scene.materials);
             assert_eq!(copy.scene.textures, scene.textures);
             assert_eq!(copy.scene.images.len(), 1);
             assert_eq!(

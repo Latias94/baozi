@@ -363,7 +363,7 @@ fn write_mtl_metadata(
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let mut has_illum = false;
-    for (key, value) in &material.metadata {
+    for (key, value) in baozi_core::authored_metadata(&material.metadata) {
         match (key.as_str(), value) {
             ("obj:illum", MetadataValue::Int(model @ 0..=10)) => {
                 writeln!(writer, "illum {model}")?;
@@ -490,7 +490,7 @@ fn prepare_maps<'a>(
     let sampler = texture.sampler.map(|id| &scene[id]);
     if texture.name.is_some()
         || !texture.metadata.is_empty()
-        || !image.metadata.is_empty()
+        || baozi_core::has_authored_metadata(&image.metadata)
         || sampler.is_some_and(|sampler| sampler.name.is_some() || !sampler.metadata.is_empty())
     {
         ctx.warn_loss(

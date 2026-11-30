@@ -1,6 +1,9 @@
 //! Shared scene traversal, loss reporting, and filenames for format plugins.
 
-use baozi_core::{Image, ImageData, LogicalMesh, MetadataValue, Scene, WorldTransforms};
+use baozi_core::{
+    Image, ImageData, LogicalMesh, MetadataValue, Scene, WorldTransforms, authored_metadata,
+    has_authored_metadata,
+};
 
 use crate::{ExportContext, ExportError};
 
@@ -50,14 +53,16 @@ pub fn warn_flattened_scene(
         ctx.warn_loss("export.variants", "the format omits material variants")?;
     }
     if !scene.metadata.is_empty()
-        || scene.nodes.iter().any(|node| !node.metadata.is_empty())
+        || scene
+            .nodes
+            .iter()
+            .any(|node| has_authored_metadata(&node.metadata))
         || scene
             .mesh_instances
             .iter()
             .any(|instance| !instance.metadata.is_empty())
         || scene.meshes.iter().any(|mesh| {
-            mesh.metadata
-                .iter()
+            authored_metadata(&mesh.metadata)
                 .any(|(key, value)| !mesh_metadata_is_represented(mesh, key, value))
                 || mesh
                     .primitives

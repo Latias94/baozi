@@ -152,7 +152,8 @@ pub(crate) fn read_mesh(
 
     let mut mesh = LogicalMesh::default();
     mesh.name = raw.name.clone();
-    mesh.metadata = document.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    mesh.metadata =
+        document.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
     if let Some(weights) = &raw.weights
         && (weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()))
     {
