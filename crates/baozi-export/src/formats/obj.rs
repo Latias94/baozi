@@ -4,6 +4,7 @@ mod mtl;
 
 use std::{
     borrow::Cow,
+    collections::{HashMap, hash_map::Entry},
     io::{self, Write},
 };
 
@@ -13,7 +14,7 @@ use baozi_core::{
     TopologyKind, TypedAttribute, UvOrigin, Vec3,
 };
 
-use crate::util::{placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
+use crate::util::{PlacementName, placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
 
 /// Exports Wavefront geometry and, when the destination supports them, material and image sidecars.
@@ -60,6 +61,7 @@ impl FormatExporter for ObjExporter {
 
         let flip_v = space.uv_origin == Some(UvOrigin::TopLeft);
         let mut objects = Vec::new();
+        let mut names = HashMap::new();
         let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut totals = Indices::default();
         let mut has_smoothing_state = false;
@@ -110,14 +112,14 @@ impl FormatExporter for ObjExporter {
                 continue;
             }
             let mesh_name = mesh.name.as_deref().filter(|name| !name.is_empty());
-            let name = placement
+            let node_name = placement
                 .node
                 .and_then(|node| {
                     emitted_nodes[node.index()] = true;
                     scene[node].name.as_deref()
                 })
-                .filter(|name| !name.is_empty())
-                .or(mesh_name);
+                .filter(|name| !name.is_empty());
+            let name = node_name.or(mesh_name);
             if mesh_name
                 .zip(name)
                 .is_some_and(|(mesh, object)| mesh != object)
@@ -127,8 +129,11 @@ impl FormatExporter for ObjExporter {
                     "OBJ can only store one name per placed mesh",
                 )?;
             }
-            let name = statement_name(name.unwrap_or_default(), "object", ctx)?;
-            objects.push((name, frame, geometry));
+            let name_owner = PlacementName::source(placement, node_name);
+            if let Entry::Vacant(entry) = names.entry(name_owner) {
+                entry.insert(statement_name(name.unwrap_or_default(), "object", ctx)?);
+            }
+            objects.push((name_owner, frame, geometry));
         }
         if scene
             .nodes
@@ -162,8 +167,9 @@ impl FormatExporter for ObjExporter {
             material: None,
             smoothing: None,
         };
-        for (name, frame, primitives) in objects {
+        for (name_owner, frame, primitives) in objects {
             ctx.check_cancelled()?;
+            let name = &names[&name_owner];
             if name.is_empty() {
                 writeln!(output.writer, "o")?;
             } else {

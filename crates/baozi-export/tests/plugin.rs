@@ -17,6 +17,110 @@ struct Bundle {
     sidecar_ptr: Arc<AtomicUsize>,
 }
 
+struct Override {
+    id: &'static str,
+    extensions: &'static [&'static str],
+}
+
+impl FormatExporter for Override {
+    fn info(&self) -> ExportFormatInfo {
+        ExportFormatInfo::new(self.id, self.id, self.extensions)
+    }
+
+    fn export(
+        &self,
+        _scene: &Scene,
+        _ctx: &mut ExportContext<'_>,
+        writer: &mut dyn Write,
+    ) -> Result<(), ExportError> {
+        writer.write_all(self.id.as_bytes())?;
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "format-gltf", feature = "format-obj"))]
+#[test]
+fn builder_transfers_extension_ownership_without_removing_the_previous_encoders() {
+    let options = ExportOptions::new().with_format_id("gltf");
+    let scene = Scene::default();
+    let mut exporter = Exporter::default();
+    let error = exporter.register(Override {
+        id: "mine",
+        extensions: &["GLTF", "obj"],
+    });
+    assert!(matches!(
+        error.unwrap_err().kind(),
+        ExportErrorKind::DuplicateFormat("mine")
+    ));
+    let exporter = exporter.with_format(Override {
+        id: "mine",
+        extensions: &["GLTF", "obj"],
+    });
+    for name in ["model.gltf", "model.OBJ"] {
+        let (bytes, report) = exporter.export_to_bytes(name, &scene).unwrap();
+        assert_eq!(bytes, b"mine");
+        assert_eq!(report.format.id, "mine");
+    }
+    let (bytes, report) = exporter.export_to_bytes("model.glb", &scene).unwrap();
+    assert!(bytes.starts_with(b"glTF"));
+    assert_eq!(report.format.id, "gltf");
+    let (_, report) = exporter
+        .export_to_bytes_with("model.gltf", &scene, &options)
+        .unwrap();
+    assert_eq!(report.format.id, "gltf");
+    assert!(exporter.registry().get("obj").is_some());
+
+    let mut exporter = exporter
+        .with_format(Override {
+            id: "other",
+            extensions: &["obj"],
+        })
+        .with_format(Override {
+            id: "mine",
+            extensions: &["gltf", "OBJ"],
+        });
+    let (bytes, _) = exporter.export_to_bytes("model.obj", &scene).unwrap();
+    assert_eq!(bytes, b"mine");
+    assert!(exporter.registry_mut().unregister("mine").is_some());
+    assert!(exporter.registry().get("other").is_some());
+    let error = exporter.export_to_bytes("model.obj", &scene).unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::UnknownFormat(_)));
+}
+
+#[test]
+fn invalid_extensions_cannot_become_routes() {
+    let mut registry = ExportRegistry::new();
+    let plugin = |extensions| Override {
+        id: "custom",
+        extensions,
+    };
+    for invalid in [&[""][..], &[".valid"][..]] {
+        let error = registry.register(plugin(invalid)).unwrap_err();
+        assert!(matches!(error.kind(), ExportErrorKind::InvalidData(_)));
+        assert!(registry.get("custom").is_none());
+    }
+    registry.register(plugin(&["valid"])).unwrap();
+    let error = registry
+        .replace(plugin(&[".other"]))
+        .err()
+        .expect("invalid extensions cannot replace an encoder");
+    assert!(matches!(error.kind(), ExportErrorKind::InvalidData(_)));
+    assert_eq!(
+        registry.get("custom").unwrap().info().extensions,
+        &["valid"]
+    );
+
+    let exporter = Exporter::new(registry).with_format(plugin(&["", ".other", "valid"]));
+    let (bytes, _) = exporter
+        .export_to_bytes("asset.valid", &Scene::default())
+        .unwrap();
+    assert_eq!(bytes, b"custom");
+    let error = exporter
+        .export_to_bytes("asset.", &Scene::default())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::UnknownFormat(_)));
+}
+
 impl FormatExporter for Bundle {
     fn info(&self) -> ExportFormatInfo {
         ExportFormatInfo::new("bundle", "Test bundle", &["bin"])

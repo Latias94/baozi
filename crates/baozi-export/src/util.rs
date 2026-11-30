@@ -3,6 +3,8 @@
 #[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
 use baozi_core::{FrontFaceWinding, Handedness, SceneSpace};
 use baozi_core::{Image, ImageData, LogicalMesh, MetadataValue, Scene, WorldTransforms};
+#[cfg(any(feature = "format-obj", feature = "format-stl"))]
+use baozi_core::{MeshId, NodeId};
 
 use crate::{ExportContext, ExportError};
 
@@ -15,6 +17,23 @@ pub(crate) fn reverse_winding_for_ccw_cross(space: SceneSpace, reflected: bool) 
 
 /// A mesh placement resolved into world space for a flattening exporter.
 pub use baozi_core::ScenePlacement as Placement;
+
+#[cfg(any(feature = "format-obj", feature = "format-stl"))]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PlacementName {
+    Node(NodeId),
+    Mesh(MeshId),
+}
+
+#[cfg(any(feature = "format-obj", feature = "format-stl"))]
+impl PlacementName {
+    pub(crate) fn source(placement: Placement, node_name: Option<&str>) -> Self {
+        placement
+            .node
+            .filter(|_| node_name.is_some())
+            .map_or(Self::Mesh(placement.mesh), Self::Node)
+    }
+}
 
 /// Iterates explicit placements, then unreferenced meshes at identity in arena order.
 ///

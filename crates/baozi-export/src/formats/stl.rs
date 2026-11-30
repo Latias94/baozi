@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::Write;
 
 use baozi_core::{
@@ -6,7 +7,7 @@ use baozi_core::{
     TopologyKind,
 };
 
-use crate::util::{placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
+use crate::util::{PlacementName, placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
 const BINARY_HEADER: &[u8] = b"Baozi STL";
@@ -43,6 +44,7 @@ impl FormatExporter for StlExporter {
         warn_flattened_scene(scene, ctx, |_, _, _| false)?;
         let encoding = ctx.option::<StlEncoding>().copied().unwrap_or_default();
         let mut solids = Vec::new();
+        let mut names = HashMap::new();
         let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut emitted_meshes = vec![false; scene.meshes.len()];
         let mut binary_count = 0u32;
@@ -72,11 +74,22 @@ impl FormatExporter for StlExporter {
                 scene[node].name.as_deref()
             });
             losses.names |= mesh_name == Some("") || node_name == Some("");
-            let name = node_name.filter(|name| !name.is_empty()).or(mesh_name);
+            let node_name = node_name.filter(|name| !name.is_empty());
+            let name = node_name.or(mesh_name);
             losses.names |= mesh_name.zip(name).is_some_and(|(mesh, name)| mesh != name);
+            let name_owner = PlacementName::source(placement, node_name);
+            let raw_name = name.unwrap_or_default();
+            if encoding == StlEncoding::Ascii {
+                names
+                    .entry(name_owner)
+                    .or_insert_with(|| solid_name(raw_name, &mut losses.names));
+            } else {
+                // The importer reconstructs this synthetic label from any binary STL.
+                losses.names |= !matches!(raw_name, "" | "<STL_BINARY>");
+            }
             solids.push(Solid {
                 mesh,
-                name: solid_name(name.unwrap_or_default(), encoding, &mut losses.names),
+                name_owner,
                 transform: FacetTransform::new(placement.transform, scene.space)?,
             });
         }
@@ -109,7 +122,7 @@ impl FormatExporter for StlExporter {
         ctx.check_cancelled()?;
         match encoding {
             StlEncoding::Binary => write_binary(writer, &solids, binary_count, ctx),
-            StlEncoding::Ascii => write_ascii(writer, &solids, ctx),
+            StlEncoding::Ascii => write_ascii(writer, &solids, &names, ctx),
         }
     }
 }
@@ -235,12 +248,7 @@ impl Losses {
     }
 }
 
-fn solid_name<'a>(name: &'a str, encoding: StlEncoding, lost: &mut bool) -> Cow<'a, str> {
-    if encoding == StlEncoding::Binary {
-        // The importer reconstructs this synthetic label from any binary STL.
-        *lost |= !matches!(name, "" | "<STL_BINARY>");
-        return Cow::Borrowed("");
-    }
+fn solid_name<'a>(name: &'a str, lost: &mut bool) -> Cow<'a, str> {
     let trimmed = name.trim_ascii();
     *lost |= trimmed != name;
     let portable = |ch| matches!(ch, '\t' | ' '..='~');
@@ -259,7 +267,7 @@ fn solid_name<'a>(name: &'a str, encoding: StlEncoding, lost: &mut bool) -> Cow<
 
 struct Solid<'a> {
     mesh: &'a LogicalMesh,
-    name: Cow<'a, str>,
+    name_owner: PlacementName,
     transform: FacetTransform,
 }
 
@@ -457,6 +465,7 @@ fn write_binary(
 fn write_ascii(
     writer: &mut dyn Write,
     solids: &[Solid<'_>],
+    names: &HashMap<PlacementName, Cow<'_, str>>,
     ctx: &ExportContext<'_>,
 ) -> Result<(), ExportError> {
     if solids.is_empty() {
@@ -464,11 +473,12 @@ fn write_ascii(
     }
     for solid in solids {
         ctx.check_cancelled()?;
+        let name = &names[&solid.name_owner];
         let boundary = |writer: &mut dyn Write, keyword| {
-            if solid.name.is_empty() {
+            if name.is_empty() {
                 writeln!(writer, "{keyword}")
             } else {
-                writeln!(writer, "{keyword} {}", solid.name)
+                writeln!(writer, "{keyword} {name}")
             }
         };
         boundary(writer, "solid")?;

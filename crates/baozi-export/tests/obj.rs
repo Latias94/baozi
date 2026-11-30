@@ -346,6 +346,35 @@ fn strict_rejects_lost_fields_before_writing_and_lenient_keeps_geometry() {
 }
 
 #[test]
+fn repeated_placements_keep_their_sanitized_object_names() {
+    let mut scene = mesh_scene(triangle());
+    scene.meshes[0].name = Some("main\npanel".into());
+    let root = scene.add_root_node(Node::new());
+    let placed = scene.add_mesh_instance(root, MeshId(0)).unwrap();
+    scene[placed].instance_transforms = Some(vec![AuthoredTransform::IDENTITY; 2]);
+    let mut named = Node::new();
+    named.name = Some("other\npanel".into());
+    let named = scene.add_root_node(named);
+    scene.add_mesh_instance(named, MeshId(0)).unwrap();
+
+    let (bytes, report) = Exporter::default()
+        .export_to_bytes("panels.obj", &scene)
+        .unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let names: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("o "))
+        .collect();
+    assert_eq!(names, ["main_panel", "main_panel", "other_panel"]);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|warning| warning.code == "obj.name")
+    );
+}
+
+#[test]
 fn obj_reports_an_explicit_empty_mesh_name() {
     let mut scene = mesh_scene(triangle());
     scene.meshes[0].name = Some(String::new());

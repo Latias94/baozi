@@ -66,10 +66,11 @@ pub trait FormatExporter: Send + Sync + 'static {
     }
 }
 
-/// Registry of encoders with unique IDs and filename extensions.
+/// Registry of encoders with unique IDs and a single owner per filename extension.
 #[derive(Default)]
 pub struct ExportRegistry {
     formats: Vec<Box<dyn FormatExporter>>,
+    routes: Vec<(&'static str, &'static str)>,
 }
 
 impl fmt::Debug for ExportRegistry {
@@ -88,36 +89,32 @@ impl ExportRegistry {
     }
 
     /// Registers an encoder. IDs and case-insensitive extensions must be unique.
+    ///
+    /// Each extension must be nonempty and must not start with a dot.
     pub fn register(&mut self, exporter: impl FormatExporter) -> Result<(), ExportError> {
         let new = exporter.info();
-        self.check_conflicts(new, None)?;
-        self.formats.push(Box::new(exporter));
+        self.check_conflicts(new, false)?;
+        self.install(Box::new(exporter));
         Ok(())
     }
 
     /// Registers an encoder and returns any previously registered encoder with the same ID.
     ///
-    /// Extensions remain unique across IDs. A conflict leaves the registry unchanged.
+    /// Extensions must satisfy the rules of [`Self::register`]. An error leaves the registry
+    /// unchanged.
     pub fn replace(
         &mut self,
         exporter: impl FormatExporter,
     ) -> Result<Option<Box<dyn FormatExporter>>, ExportError> {
         let new = exporter.info();
-        let replaced = self.position(new.id);
-        self.check_conflicts(new, replaced)?;
-        let exporter = Box::new(exporter);
-        Ok(match replaced {
-            Some(index) => Some(std::mem::replace(&mut self.formats[index], exporter)),
-            None => {
-                self.formats.push(exporter);
-                None
-            }
-        })
+        self.check_conflicts(new, true)?;
+        Ok(self.install(Box::new(exporter)))
     }
 
     /// Removes the encoder with this ID and returns it if present.
     pub fn unregister(&mut self, id: &str) -> Option<Box<dyn FormatExporter>> {
         let index = self.position(id)?;
+        self.routes.retain(|&(_, owner)| owner != id);
         Some(self.formats.remove(index))
     }
 
@@ -126,7 +123,10 @@ impl ExportRegistry {
         self.position(id).map(|index| self.formats[index].as_ref())
     }
 
-    /// Lists the registered encoders in registration order.
+    /// Lists registered encoders and their advertised capabilities in registration order.
+    ///
+    /// After [`Exporter::with_format`] transfers an extension, an earlier encoder
+    /// may still advertise it here and can still be selected by ID.
     pub fn formats(&self) -> impl Iterator<Item = ExportFormatInfo> + '_ {
         self.formats.iter().map(|exporter| exporter.info())
     }
@@ -138,36 +138,72 @@ impl ExportRegistry {
     fn check_conflicts(
         &self,
         new: ExportFormatInfo,
-        replaced: Option<usize>,
+        allow_same_id: bool,
     ) -> Result<(), ExportError> {
-        if self.formats().enumerate().any(|(index, existing)| {
-            replaced != Some(index)
-                && (existing.id == new.id
-                    || existing.extensions.iter().any(|ext| {
-                        new.extensions
-                            .iter()
-                            .any(|candidate| candidate.eq_ignore_ascii_case(ext))
-                    }))
-        }) {
+        if let Some(extension) = new
+            .extensions
+            .iter()
+            .find(|extension| !valid_extension(extension))
+        {
+            return Err(ExportError::invalid_data(format!(
+                "encoder {} has an invalid extension {extension:?}",
+                new.id,
+            )));
+        }
+        if (!allow_same_id && self.position(new.id).is_some())
+            || new.extensions.iter().any(|ext| {
+                self.extension_owner(ext)
+                    .is_some_and(|owner| owner != new.id)
+            })
+        {
             return Err(ExportErrorKind::DuplicateFormat(new.id).into());
         }
         Ok(())
     }
 
-    fn select(&self, name: &str) -> Result<&dyn FormatExporter, ExportError> {
-        if let Some((_, extension)) = name.rsplit_once('.')
-            && let Some(exporter) = self.formats.iter().find(|exporter| {
-                exporter
-                    .info()
+    fn install(&mut self, exporter: Box<dyn FormatExporter>) -> Option<Box<dyn FormatExporter>> {
+        let new = exporter.info();
+        self.routes.retain(|&(extension, owner)| {
+            owner != new.id
+                && !new
                     .extensions
                     .iter()
                     .any(|ext| ext.eq_ignore_ascii_case(extension))
-            })
-        {
-            return Ok(exporter.as_ref());
+        });
+        self.routes.extend(advertised_routes(new));
+        match self.position(new.id) {
+            Some(index) => Some(std::mem::replace(&mut self.formats[index], exporter)),
+            None => {
+                self.formats.push(exporter);
+                None
+            }
         }
-        Err(ExportErrorKind::UnknownFormat(name.to_owned()).into())
     }
+
+    fn extension_owner(&self, extension: &str) -> Option<&'static str> {
+        self.routes
+            .iter()
+            .find(|(ext, _)| ext.eq_ignore_ascii_case(extension))
+            .map(|&(_, id)| id)
+    }
+
+    fn select(&self, name: &str) -> Result<&dyn FormatExporter, ExportError> {
+        name.rsplit_once('.')
+            .and_then(|(_, extension)| self.extension_owner(extension))
+            .and_then(|id| self.get(id))
+            .ok_or_else(|| ExportErrorKind::UnknownFormat(name.to_owned()).into())
+    }
+}
+
+fn advertised_routes(info: ExportFormatInfo) -> impl Iterator<Item = (&'static str, &'static str)> {
+    info.extensions
+        .iter()
+        .filter(|extension| valid_extension(extension))
+        .map(move |ext| (*ext, info.id))
+}
+
+fn valid_extension(extension: &str) -> bool {
+    !extension.is_empty() && !extension.starts_with('.')
 }
 
 /// Validates scenes and exports them with registered format plugins.
@@ -197,23 +233,25 @@ pub struct Exporter {
 
 impl Default for Exporter {
     fn default() -> Self {
-        let registry = ExportRegistry {
-            formats: vec![
-                #[cfg(feature = "format-gltf")]
-                Box::new(crate::formats::GltfExporter),
-                #[cfg(feature = "format-stl")]
-                Box::new(crate::formats::StlExporter),
-                #[cfg(feature = "format-obj")]
-                Box::new(crate::formats::ObjExporter),
-                #[cfg(feature = "format-ply")]
-                Box::new(crate::formats::PlyExporter),
-                #[cfg(feature = "format-3mf")]
-                Box::new(crate::formats::ThreeMfExporter),
-                #[cfg(feature = "format-usd")]
-                Box::new(crate::formats::UsdExporter),
-            ],
-        };
-        Self::new(registry)
+        let formats: Vec<Box<dyn FormatExporter>> = vec![
+            #[cfg(feature = "format-gltf")]
+            Box::new(crate::formats::GltfExporter),
+            #[cfg(feature = "format-stl")]
+            Box::new(crate::formats::StlExporter),
+            #[cfg(feature = "format-obj")]
+            Box::new(crate::formats::ObjExporter),
+            #[cfg(feature = "format-ply")]
+            Box::new(crate::formats::PlyExporter),
+            #[cfg(feature = "format-3mf")]
+            Box::new(crate::formats::ThreeMfExporter),
+            #[cfg(feature = "format-usd")]
+            Box::new(crate::formats::UsdExporter),
+        ];
+        let routes = formats
+            .iter()
+            .flat_map(|format| advertised_routes(format.info()))
+            .collect();
+        Self::new(ExportRegistry { formats, routes })
     }
 }
 
@@ -243,10 +281,12 @@ impl Exporter {
 
     /// Adds an encoder or replaces the encoder registered under the same ID.
     ///
-    /// An extension conflict with a different ID leaves the registry unchanged.
-    /// Use [`ExportRegistry::replace`] through [`Self::registry_mut`] to handle that error.
+    /// The incoming encoder takes ownership of its valid filename extensions, ignoring
+    /// ASCII case. Earlier encoders remain selectable by ID and by any extensions
+    /// they still own. Removing the new encoder does not restore the old routes.
+    /// Use [`Self::register`] to reject invalid extensions or conflicts instead.
     pub fn with_format(mut self, exporter: impl FormatExporter) -> Self {
-        drop(self.registry.replace(exporter));
+        self.registry.install(Box::new(exporter));
         self
     }
 
