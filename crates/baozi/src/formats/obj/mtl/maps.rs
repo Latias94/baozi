@@ -8,11 +8,11 @@ use baozi_core::{
 use baozi_import::util::number::parse_f32;
 use baozi_import::{
     AssetHandle, AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
-    ImportErrorKind, ImportLimits, ImportMode, try_reserve, try_reserve_set,
+    ImportErrorKind, ImportLimits, try_reserve, try_reserve_set,
 };
 
-use super::super::{not_found, path_operand};
-use super::{Statement, finite, reserve_map, word};
+use super::super::{ObjMaterialOptions, path_operand};
+use super::{Statement, accepts_missing, finite, reserve_map, word};
 
 const SPHERE_REFLECTION: &str = "obj:reflection_sphere";
 
@@ -73,6 +73,11 @@ impl Map {
         source: Statement<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Option<Self>, ImportError> {
+        if target != MapTarget::Uv(TextureRole::Diffuse)
+            && ObjMaterialOptions::get(ctx).diffuse_only_textures
+        {
+            return Ok(None);
+        }
         let mut offset = [0.; 3];
         let mut scale = [1.; 3];
         let mut clamp = false;
@@ -142,11 +147,10 @@ impl Map {
                             }
                             value = rest;
                         }
-                        "-t" => {
-                            if uv_tuple(&mut value, 0.).is_none() {
-                                return source.bad_map(ctx, "invalid MTL texture option tuple");
-                            }
+                        "-t" if uv_tuple(&mut value, 0.).is_none() => {
+                            return source.bad_map(ctx, "invalid MTL texture option tuple");
                         }
+                        "-t" => {}
                         _ if !after.is_empty()
                             && !argument.starts_with('-')
                             && !argument.starts_with('"') =>
@@ -322,7 +326,7 @@ impl TextureCache {
                     return Ok(None);
                 }
                 Ok((path, bytes)) => (path, Some(bytes)),
-                Err(error) if ctx.mode() == ImportMode::Lenient && not_found(&error) => {
+                Err(error) if accepts_missing(ctx, &error) => {
                     let path = match error.kind() {
                         ImportErrorKind::Asset { path, .. } => path.clone(),
                         _ => source.origin.resolve_from_file(&map.path)?,
@@ -350,11 +354,11 @@ impl TextureCache {
             }
         } else {
             if !reference_only {
-                source.issue(
+                source.warn(
                     ctx,
                     "obj.mtl_missing_image",
                     format!("MTL texture image {path} is missing"),
-                )?;
+                );
             }
             ImageData::External {
                 uri: path.as_str().to_owned(),

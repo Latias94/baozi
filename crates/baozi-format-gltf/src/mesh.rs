@@ -22,7 +22,7 @@ use crate::accessor::{Accessor, AccessorData, Shape};
 use crate::budget::{DecodeBudget, decoded_array};
 use crate::draco::{DracoDecodedPrimitive, DracoDecoder};
 use crate::integer::{self, Integer};
-use crate::options::GltfOptions;
+use crate::options::{GltfOptions, GltfTangentsWithoutNormals};
 use crate::resources::{Buffers, DecodeContext, Resources};
 use crate::schema::{Document, Extensions, extension, id, item};
 
@@ -152,7 +152,8 @@ pub(crate) fn read_mesh(
 
     let mut mesh = LogicalMesh::default();
     mesh.name = raw.name.clone();
-    mesh.metadata = document.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    mesh.metadata =
+        document.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
     if let Some(weights) = &raw.weights
         && (weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()))
     {
@@ -183,15 +184,17 @@ pub(crate) fn read_mesh(
         });
     }
     mesh.primitives = budget.array(raw.primitives.len(), "mesh primitives")?;
+    let options = ctx.option::<GltfOptions>();
     let decoder = MeshDecode {
         document,
         buffers: &resources.buffers,
         quantized,
         variant_count,
         target_count,
-        draco: ctx
-            .option::<GltfOptions>()
-            .and_then(|options| options.draco_decoder.clone()),
+        tangents_without_normals: options
+            .map(|options| options.tangents_without_normals)
+            .unwrap_or_default(),
+        draco: options.and_then(|options| options.draco_decoder.clone()),
     };
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     if let Some(pool) = ctx.thread_pool()
@@ -228,6 +231,7 @@ struct MeshDecode<'a> {
     quantized: bool,
     variant_count: usize,
     target_count: usize,
+    tangents_without_normals: GltfTangentsWithoutNormals,
     draco: Option<Arc<dyn DracoDecoder>>,
 }
 
@@ -246,6 +250,8 @@ impl MeshDecode<'_> {
             vertices: self.document.accessors[position].count(),
             quantized: self.quantized,
             variant_count: self.variant_count,
+            ignore_tangents: self.tangents_without_normals == GltfTangentsWithoutNormals::Ignore
+                && !raw.attributes.contains_key("NORMAL"),
             draco_decoder: self.draco.as_deref(),
             draco: None,
             budget,
@@ -260,6 +266,7 @@ struct MeshReader<'a, 'budget> {
     vertices: usize,
     quantized: bool,
     variant_count: usize,
+    ignore_tangents: bool,
     draco_decoder: Option<&'a dyn DracoDecoder>,
     draco: Option<DracoDecodedPrimitive>,
     budget: &'budget DecodeBudget,
@@ -301,18 +308,29 @@ impl MeshReader<'_, '_> {
             });
         }
         if let Some(&Integer(index)) = raw.attributes.get("TANGENT") {
-            if result.normals.is_none() {
-                let message = "glTF TANGENT has no matching NORMAL attribute";
-                if ctx.mode() == ImportMode::Strict {
-                    return Err(ImportError::invalid_data(message));
+            if self.ignore_tangents {
+                self.vertex_accessor(index, Semantic::Tangent, false)?;
+                if self
+                    .draco
+                    .as_ref()
+                    .is_none_or(|decoded| !decoded.attributes.contains_key("TANGENT"))
+                {
+                    AccessorData::validate_layout(self.document, index, true)?;
                 }
-                ctx.warn(Diagnostic::warning("gltf-tangent-without-normal", message));
+            } else {
+                if result.normals.is_none() {
+                    let message = "glTF TANGENT has no matching NORMAL attribute";
+                    if ctx.mode() == ImportMode::Strict {
+                        return Err(ImportError::invalid_data(message));
+                    }
+                    ctx.warn(Diagnostic::warning("gltf-tangent-without-normal", message));
+                }
+                result.tangents = Some(TangentAttribute {
+                    domain: VERTEX,
+                    values: self.directions("TANGENT", index, Semantic::Tangent, ctx)?,
+                    basis: TangentBasis::SignInW,
+                });
             }
-            result.tangents = Some(TangentAttribute {
-                domain: VERTEX,
-                values: self.directions("TANGENT", index, Semantic::Tangent, ctx)?,
-                basis: TangentBasis::SignInW,
-            });
         }
         result.texcoords = self.texcoords(texcoords, ctx)?;
         result.colors = self.colors(colors, ctx)?;
@@ -485,6 +503,11 @@ impl MeshReader<'_, '_> {
                     return Err(ImportError::invalid_data(format!(
                         "glTF morph semantic {name} has no base attribute"
                     )));
+                }
+                if self.ignore_tangents && matches!(semantic, Semantic::Tangent) {
+                    self.vertex_accessor(index, semantic, true)?;
+                    AccessorData::validate_layout(self.document, index, true)?;
+                    continue;
                 }
                 *out = Some(
                     self.attribute(None, index, semantic, ctx)?

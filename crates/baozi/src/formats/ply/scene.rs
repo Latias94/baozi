@@ -8,7 +8,7 @@ use baozi_import::{ImportContext, ImportError, ImportLimits, try_reserve};
 use super::body::{Body, Indices, Kind};
 use super::header::Header;
 use super::lexer::{Text, copy_text};
-use super::{ITEMS_PER_CHECK, push, reserved, texcoords};
+use super::{ITEMS_PER_CHECK, PlyOptions, push, reserved, texcoords};
 
 impl<'a> Header<'a> {
     pub(super) fn decode(
@@ -40,6 +40,9 @@ impl<'a> Header<'a> {
         let mut vertex = Primitive::default();
         let mut surfaces = Vec::new();
         let mut indices = Indices::new(vertices, limits.max_indices);
+        let allow_unknown_elements = ctx
+            .option::<PlyOptions>()
+            .is_some_and(|options| options.allow_unknown_elements);
         for element in self.elements {
             let kind = match element.name {
                 "vertex" => Kind::Vertex,
@@ -48,10 +51,11 @@ impl<'a> Header<'a> {
                 _ => Kind::Ignored,
             };
             if kind == Kind::Ignored {
-                element.mark.unsupported(
+                element.mark.unsupported_with_opt_in(
                     ctx,
                     "ply.element_ignored",
                     format!("skipping unsupported PLY element {}", element.name),
+                    allow_unknown_elements,
                 )?;
             }
             let primitive = element.read(ctx, &mut body, kind, has_vertex_normals, &mut indices)?;

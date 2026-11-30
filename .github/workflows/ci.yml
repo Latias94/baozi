@@ -204,4 +204,4 @@ jobs:
       - run: shasum -a 256 -c --quiet SHA256SUMS
         working-directory: fuzz/corpus
         if: matrix.target == 'edit_lifecycle'
-      - run: cargo fuzz run --features fuzzing --sanitizer address "$FUZZ_TARGET" -- -runs=256 -max_len=8196
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu --features fuzzing --sanitizer address "$FUZZ_TARGET" -- -runs=256 -max_len=8196

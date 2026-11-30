@@ -9,6 +9,8 @@ use crate::extensions::GltfImportExtension;
 pub struct GltfOptions {
     /// Selects which glTF scene to import.
     pub scene_selection: GltfSceneSelection,
+    /// Controls how a primitive's tangents are handled when it has no `NORMAL` attribute.
+    pub tangents_without_normals: GltfTangentsWithoutNormals,
     /// Optional Draco decoder. No decoder is built into the importer.
     pub draco_decoder: Option<Arc<dyn DracoDecoder>>,
     /// Additional extension handlers, with one handler per extension name.
@@ -44,6 +46,7 @@ impl fmt::Debug for GltfOptions {
         formatter
             .debug_struct("GltfOptions")
             .field("scene_selection", &self.scene_selection)
+            .field("tangents_without_normals", &self.tangents_without_normals)
             .field("has_draco_decoder", &self.has_draco_decoder())
             .field("extension_count", &self.extensions.len())
             .finish()
@@ -58,4 +61,15 @@ pub enum GltfSceneSelection {
     Default,
     /// Selects a zero-based index in the document's scene list.
     Index(usize),
+}
+
+/// Import policy for tangents on a primitive without normals.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum GltfTangentsWithoutNormals {
+    /// Reject the primitive in Strict mode. Lenient mode warns and retains the tangents.
+    #[default]
+    RejectInStrict,
+    /// Discard the tangents and their morph deltas so the consumer can generate flat normals.
+    /// All other validation follows the configured import mode.
+    Ignore,
 }

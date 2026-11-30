@@ -27,6 +27,35 @@ pub struct ObjOptions {
 
 impl baozi_import::ImportOption for ObjOptions {}
 
+/// Optional policies for OBJ material imports. Each switch defaults to `false`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ObjMaterialOptions {
+    /// Retain only `map_Kd` among recognized texture statements, including in discovery.
+    /// Other maps are skipped before parsing their options or accessing their paths.
+    pub diffuse_only_textures: bool,
+    /// Use the last definition of each material in authored `mtllib` and `newmtl` order.
+    /// A repeated library takes the precedence of its latest declaration.
+    pub last_definition_wins: bool,
+    /// Read `mtllib` as a list of whitespace-separated paths, with double quotes for paths
+    /// containing spaces. Applies to import and dependency discovery.
+    pub tokenize_mtllib: bool,
+    /// In Strict mode, tolerate `NotFound` for an MTL or its texture. An unresolved material
+    /// gets a default Phong material when a library is missing. A missing texture retains
+    /// its external image reference and missing asset observation.
+    pub allow_missing_companions: bool,
+    /// In Strict mode, warn and use a default Phong material for an undefined `usemtl`
+    /// binding, including in an OBJ with no `mtllib`.
+    pub allow_undefined_materials: bool,
+}
+
+impl baozi_import::ImportOption for ObjMaterialOptions {}
+
+impl ObjMaterialOptions {
+    fn get(ctx: &ImportContext<'_>) -> Self {
+        ctx.option::<Self>().copied().unwrap_or_default()
+    }
+}
+
 /// The built-in Wavefront OBJ format plugin.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ObjImporter;

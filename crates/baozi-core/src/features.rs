@@ -5,7 +5,7 @@ use crate::{
     AnimationClipId, AnimationInterpolation, AnimationTarget, AttributeDomain, CameraId, ImageData,
     ImageId, LightId, Material, MaterialId, MaterialVariantId, MeshId, MeshInstanceId, MetadataMap,
     NodeId, Positions, Primitive, SamplerId, Scene, ShadingModel, SkinId, TextureId, TextureRole,
-    TextureTransform, TopologyKind,
+    TextureTransform, TopologyKind, has_authored_metadata,
 };
 
 /// An optional scene property that a consumer can explicitly allow.
@@ -204,7 +204,7 @@ impl SceneFeatureReport {
     }
 
     fn record_metadata(&mut self, entity: FeatureEntity, metadata: &MetadataMap) {
-        if !metadata.is_empty() {
+        if has_authored_metadata(metadata) {
             self.record(SceneFeature::Metadata, entity);
         }
     }
@@ -308,7 +308,7 @@ impl Scene {
         for (id, mesh) in self.meshes_iter() {
             let entity = FeatureEntity::Mesh(id);
             let morphs = !mesh.morph_targets.is_empty() || !mesh.default_morph_weights.is_empty();
-            let metadata = !mesh.metadata.is_empty()
+            let metadata = has_authored_metadata(&mesh.metadata)
                 || mesh
                     .morph_targets
                     .iter()

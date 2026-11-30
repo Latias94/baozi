@@ -490,7 +490,7 @@ fn consumed_or_stripped_texture_info_leaves_no_empty_metadata() {
         let result = importer.read_bytes("textures.gltf", &bytes).unwrap();
         let material = &result.scene.materials[0];
         assert_eq!(material.bindings.len(), 3);
-        assert!(material.metadata.is_empty(), "{:?}", material.metadata);
+        assert!(!baozi_core::has_authored_metadata(&material.metadata));
         assert_eq!(result.diagnostics.len(), warnings);
     }
 }

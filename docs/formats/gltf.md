@@ -12,6 +12,17 @@ diagnostic. Resource reads follow retained nodes, meshes and animation, and only
 selected material textures and embedded VRM thumbnails are loaded. Cyclic or shared-child
 hierarchies and out-of-closure skin joints fail validation.
 
+Use `baozi::formats::gltf` or `baozi_format_gltf` to look up the original zero-based indices
+of retained objects. `node_source_index`, `mesh_source_index`, `skin_source_index`,
+`material_source_index`, `image_source_index`, `animation_source_index`, `camera_source_index`,
+and `light_source_index` take the current `Scene` and the matching typed arena ID. They return
+`Option<u32>` and continue to address the source array after scene selection and mesh
+preparation. The mesh index is for the logical mesh and the light index is in the document's
+`KHR_lights_punctual.lights` array. Objects created without a glTF declaration return `None`.
+Material deduplication keeps the representative's source index. Indices are local to the input
+document and may change when its arrays are edited. Export keeps authored `extras`, and reimport
+assigns indices from the new document.
+
 All seven primitive modes remain available in the scene. The importer retains TRS or matrices,
 skins with inverse binds and joint palette influences, morphs, STEP/LINEAR/CUBICSPLINE animation,
 cameras, and the source linear RGB and intensity of punctual lights. Orthographic image reflections

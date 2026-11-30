@@ -3,7 +3,7 @@ use baozi_core::{
     MetadataMap, MetadataValue, PbrMetallicRoughness, Scene, ShadingModel, SheenFactors,
     TextureRole,
 };
-use baozi_import::util::number::parse_i64;
+use baozi_import::util::number::{parse_f64, parse_i64};
 use baozi_import::{
     AssetPath, Diagnostic, ImportContext, ImportError, try_reserve,
     util::text::{TextScanner, decode_text},
@@ -186,6 +186,17 @@ impl Definition {
                 };
                 self.metadata
                     .insert("obj:illum".to_owned(), MetadataValue::Int(model));
+            }
+            "sharpness" => {
+                let Ok(sharpness @ 0.0..=1000.0) = parse_f64(value) else {
+                    return source.issue(
+                        ctx,
+                        "obj.mtl_bad_sharpness",
+                        "MTL reflection sharpness must be a number in [0, 1000]",
+                    );
+                };
+                self.metadata
+                    .insert("obj:sharpness".to_owned(), MetadataValue::Float(sharpness));
             }
             _ => {
                 let Some(target) = map_target(keyword) else {

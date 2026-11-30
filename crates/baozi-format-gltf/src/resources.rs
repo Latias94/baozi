@@ -160,7 +160,7 @@ impl<'a> Resources<'a> {
         try_reserve(&mut scene.images, count, "glTF images")?;
         let mut external_paths = Vec::new();
         try_reserve(&mut external_paths, count, "glTF image paths")?;
-        for (image, id) in doc.images.iter().zip(&ids) {
+        for (index, (image, id)) in doc.images.iter().zip(&ids).enumerate() {
             if id.is_none() {
                 continue;
             }
@@ -244,7 +244,8 @@ impl<'a> Resources<'a> {
             };
             let mut decoded = Image::new(data);
             decoded.name = image.name.clone();
-            decoded.metadata = doc.metadata(image.extras.as_deref(), image.extensions.as_ref())?;
+            decoded.metadata =
+                doc.object_metadata(index, image.extras.as_deref(), image.extensions.as_ref())?;
             scene.images.push(decoded);
             external_paths.push(path);
         }

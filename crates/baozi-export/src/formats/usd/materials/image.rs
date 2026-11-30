@@ -121,7 +121,7 @@ fn load<'scene>(
             ),
         )?;
     }
-    if !image.metadata.is_empty() {
+    if baozi_core::has_authored_metadata(&image.metadata) {
         ctx.warn_loss(
             "usd.texture_metadata",
             format!("OpenUSD image {index} has unsupported metadata"),

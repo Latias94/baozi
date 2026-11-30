@@ -299,7 +299,7 @@ fn warn_omitted(
     location: &str,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
-    if !material.metadata.is_empty() {
+    if baozi_core::has_authored_metadata(&material.metadata) {
         ctx.warn_loss(
             "usd.material_metadata",
             format!("{location} has unsupported metadata"),

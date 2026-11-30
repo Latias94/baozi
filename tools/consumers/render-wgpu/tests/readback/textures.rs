@@ -519,6 +519,8 @@ fn bitangent_probe() -> (Scene, RenderSettings) {
 
 #[test]
 fn sampler_magnification_changes_subtexel_interpolation() {
+    // Allow the 8-bit subtexel precision used by llvmpipe and final half-float rounding.
+    const INTERPOLATED_UNORM8_TOLERANCE: f32 = 0.5 / 255.0 + 0.00025;
     let mut scene = quad();
     let settings = camera(&mut scene);
     channels(&mut scene, [[0.375, 0.5]; 4]);
@@ -534,9 +536,11 @@ fn sampler_magnification_changes_subtexel_interpolation() {
     center(&nearest, [1.0, 0.0, 0.0, 1.0], 0.0001);
     scene.samplers[0].magnification = TexelFilter::Linear;
     let linear = renderer.render(&scene, None, 0.0, settings).unwrap();
-    // Vulkan linear filtering uses subTexelPrecisionBits for fractional weights (8 on llvmpipe).
-    let linear_tolerance = 0.002;
-    center(&linear, [0.75, 0.0, 0.25, 1.0], linear_tolerance);
+    center(
+        &linear,
+        [0.75, 0.0, 0.25, 1.0],
+        INTERPOLATED_UNORM8_TOLERANCE,
+    );
     assert_eq!(nearest.draw_ids, linear.draw_ids);
 
     // Raw R and RG input follows texture channel semantics, including constant alpha.
@@ -555,7 +559,7 @@ fn sampler_magnification_changes_subtexel_interpolation() {
             bytes: Arc::from(raw),
         };
         let frame = renderer.render(&scene, None, 0.0, settings).unwrap();
-        center(&frame, expected, linear_tolerance);
+        center(&frame, expected, INTERPOLATED_UNORM8_TOLERANCE);
     }
 }
 

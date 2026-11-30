@@ -7,7 +7,7 @@ use baozi_import::{ImportContext, ImportError, ImportLimits, ImportMode};
 
 use super::header::{Element, Encoding, Field, Header, Scalar, Shape};
 use super::lexer::{Mark, Text, copy_text};
-use super::{poll, push, reserved, texcoords};
+use super::{PlyOptions, poll, push, reserved, texcoords};
 
 mod record;
 
@@ -221,6 +221,9 @@ impl Element<'_> {
                 values: reserved(capacity, "PLY colors")?,
             });
         }
+        let allow_unknown_list_properties = ctx
+            .option::<PlyOptions>()
+            .is_some_and(|options| options.allow_unknown_list_properties);
         let mut topology = false;
         for (index, property) in self.properties.iter_mut().enumerate() {
             poll(ctx, index)?;
@@ -262,14 +265,17 @@ impl Element<'_> {
                             "PLY custom attributes",
                         )?;
                     }
-                    Shape::List { .. } if self.count != 0 => property.mark.unsupported(
-                        ctx,
-                        "ply.list_ignored",
-                        format!(
-                            "skipping unsupported PLY list {}.{}",
-                            self.name, property.name
-                        ),
-                    )?,
+                    Shape::List { .. } if self.count != 0 => {
+                        property.mark.unsupported_with_opt_in(
+                            ctx,
+                            "ply.list_ignored",
+                            format!(
+                                "skipping unsupported PLY list {}.{}",
+                                self.name, property.name
+                            ),
+                            allow_unknown_list_properties,
+                        )?;
+                    }
                     Shape::List { .. } => {}
                 }
             }

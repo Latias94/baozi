@@ -115,7 +115,7 @@ impl Projection<'_> {
         while let Some((id, parent)) = nodes.pop() {
             ctx.check_cancelled()?;
             let node = &scene[id];
-            if !node.metadata.is_empty() {
+            if baozi_core::has_authored_metadata(&node.metadata) {
                 ctx.warn_loss(
                     "usd.node_metadata",
                     "node metadata has no mapping in the OpenUSD export profile",
@@ -177,7 +177,7 @@ impl Projection<'_> {
         ctx.check_cancelled()?;
         let value = &self.scene[instance];
         let mesh = &self.scene[value.mesh];
-        if !mesh.metadata.is_empty() {
+        if baozi_core::has_authored_metadata(&mesh.metadata) {
             ctx.warn_loss(
                 "usd.mesh_metadata",
                 "mesh metadata has no mapping in the OpenUSD export profile",

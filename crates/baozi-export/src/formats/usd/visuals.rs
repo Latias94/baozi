@@ -15,7 +15,7 @@ pub(super) fn camera(
     space: SceneSpace,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
-    if !camera.metadata.is_empty() {
+    if baozi_core::has_authored_metadata(&camera.metadata) {
         ctx.warn_loss(
             "usd.camera_metadata",
             "camera metadata has no mapping in the OpenUSD export profile",
@@ -145,7 +145,7 @@ pub(super) fn light(
         LightKind::Area { .. } => "RectLight",
         _ => return ctx.warn_loss("usd.light_kind", "unsupported light shape"),
     };
-    if light.attenuation.is_some() || !light.metadata.is_empty() {
+    if light.attenuation.is_some() || baozi_core::has_authored_metadata(&light.metadata) {
         ctx.warn_loss(
             "usd.light_metadata",
             "custom attenuation and light metadata are not retained",

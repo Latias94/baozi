@@ -151,7 +151,7 @@ impl Rig {
         ctx: &mut ExportContext<'_>,
     ) -> Result<Option<Self>, ExportError> {
         let skin = &scene[skin_id];
-        if !skin.metadata.is_empty() {
+        if baozi_core::has_authored_metadata(&skin.metadata) {
             ctx.warn_loss(
                 "usd.skin_metadata",
                 "skin metadata has no mapping in the OpenUSD export profile",

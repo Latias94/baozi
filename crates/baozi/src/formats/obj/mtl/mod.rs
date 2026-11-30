@@ -1,11 +1,7 @@
 mod maps;
 mod parse;
 
-use std::{
-    collections::{HashMap, HashSet},
-    hash::Hash,
-    sync::Arc,
-};
+use std::{cmp::Reverse, collections::HashMap, hash::Hash, sync::Arc};
 
 use baozi_core::{LegacyMaterial, Material, MaterialId, Scene, ShadingModel};
 use baozi_import::util::number::parse_f32;
@@ -19,19 +15,26 @@ use self::{
     parse::{Definition, scan_mtl},
 };
 use super::{
-    GEOMETRY_CHUNK, MAX_NAME_BYTES, check_table, copy_string, not_found, path_operand,
-    scan::Location, set_name,
+    GEOMETRY_CHUNK, MAX_NAME_BYTES, ObjMaterialOptions, check_table, copy_string, not_found,
+    path_operand, scan::Location, set_name,
 };
 
 #[derive(Default)]
 pub(super) struct Materials<'a> {
-    libraries: HashSet<AssetPath>,
+    libraries: HashMap<AssetPath, Option<PendingLibrary>>,
+    library_order: usize,
+    missing_library: bool,
     definitions: Definitions,
     used: HashMap<String, MaterialId>,
     order: Vec<(String, Location<'a>)>,
     pending: Option<Location<'a>>,
     name: String,
     active: Option<MaterialId>,
+}
+
+struct PendingLibrary {
+    order: usize,
+    bytes: Arc<[u8]>,
 }
 
 impl<'a> Materials<'a> {
@@ -56,18 +59,30 @@ impl<'a> Materials<'a> {
         ctx.check_cancelled()?;
         match acquired {
             Ok((origin, bytes)) => {
-                if !self.libraries.contains(&origin) {
-                    self.libraries
-                        .try_reserve(1)
-                        .map_err(|_| ImportErrorKind::Allocation {
-                            resource: "OBJ material libraries",
-                            additional: 1,
-                        })?;
+                let seen = self.libraries.contains_key(&origin);
+                if !seen {
+                    reserve_map(&mut self.libraries, "OBJ material libraries")?;
+                }
+                if ObjMaterialOptions::get(ctx).last_definition_wins {
+                    self.library_order += 1;
+                    self.libraries.insert(
+                        origin,
+                        Some(PendingLibrary {
+                            order: self.library_order,
+                            bytes,
+                        }),
+                    );
+                } else if !seen {
                     read_mtl(&bytes, &origin, ctx, &mut self.definitions)?;
-                    self.libraries.insert(origin);
+                    self.libraries.insert(origin, None);
                 }
             }
-            Err(error) if ctx.mode() == ImportMode::Lenient && library_unavailable(&error) => {
+            Err(error)
+                if accepts_missing(ctx, &error)
+                    || (ctx.mode() == ImportMode::Lenient
+                        && matches!(error.io_error(), Some(IoError::NoBackend))) =>
+            {
+                self.missing_library = true;
                 at.warn(
                     ctx,
                     "obj.mtl_unavailable",
@@ -117,6 +132,22 @@ impl<'a> Materials<'a> {
         scene: &mut Scene,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
+        let options = ObjMaterialOptions::get(ctx);
+        let allow_undefined_materials = self.missing_library || options.allow_undefined_materials;
+        if options.last_definition_wins {
+            let mut pending = Vec::new();
+            try_reserve(&mut pending, self.libraries.len(), "OBJ library order")?;
+            pending.extend(
+                self.libraries
+                    .into_iter()
+                    .filter_map(|(origin, library)| library.map(|library| (origin, library))),
+            );
+            // The merge keeps the first definition it sees.
+            pending.sort_unstable_by_key(|(_, library)| Reverse(library.order));
+            for (origin, library) in pending {
+                read_mtl(&library.bytes, &origin, ctx, &mut self.definitions)?;
+            }
+        }
         let mut textures = TextureCache::new(ctx);
         try_reserve(&mut scene.materials, self.order.len(), "OBJ materials")?;
         for (index, (name, location)) in self.order.into_iter().enumerate() {
@@ -127,7 +158,7 @@ impl<'a> Materials<'a> {
                 definition.finish(name, &origin, ctx, scene, &mut textures)?
             } else {
                 let message = format!("undefined OBJ material '{name}'");
-                if ctx.mode() == ImportMode::Strict {
+                if ctx.mode() == ImportMode::Strict && !allow_undefined_materials {
                     return Err(location.error(message));
                 }
                 location.warn(ctx, "obj.material_missing", message);
@@ -156,12 +187,23 @@ pub(super) fn visit_libraries(
     if args.is_empty() {
         return Ok(());
     }
-    let reference =
-        path_operand(args).ok_or_else(|| at.error("invalid quoted OBJ material library path"))?;
     let read = |reference: &str, ctx: &mut ImportContext<'_>| {
         ImportLimits::check_count("OBJ library path bytes", reference.len(), MAX_NAME_BYTES)?;
         ctx.read_relative(at.origin, reference)
     };
+    if ObjMaterialOptions::get(ctx).tokenize_mtllib {
+        let mut remaining = args;
+        while !remaining.is_empty() {
+            let (reference, rest) = library_token(remaining)
+                .ok_or_else(|| at.error("invalid quoted OBJ material library path"))?;
+            let acquired = read(reference, ctx);
+            visit(reference, acquired, ctx)?;
+            remaining = rest;
+        }
+        return Ok(());
+    }
+    let reference =
+        path_operand(args).ok_or_else(|| at.error("invalid quoted OBJ material library path"))?;
     let acquired = read(reference, ctx);
     if !args.starts_with('"')
         && acquired.as_ref().is_err_and(|error| match error.kind() {
@@ -184,8 +226,26 @@ pub(super) fn visit_libraries(
     }
 }
 
+fn library_token(args: &str) -> Option<(&str, &str)> {
+    if let Some(quoted) = args.strip_prefix('"') {
+        let (path, rest) = quoted.split_once('"')?;
+        let trimmed = rest.trim_ascii_start();
+        (!path.is_empty() && (rest.is_empty() || trimmed.len() < rest.len()))
+            .then_some((path, trimmed))
+    } else {
+        let (path, rest) = word(args);
+        (!path.contains('"')).then_some((path, rest))
+    }
+}
+
 pub(super) fn library_unavailable(error: &ImportError) -> bool {
     matches!(error.io_error(), Some(IoError::NoBackend)) || not_found(error)
+}
+
+fn accepts_missing(ctx: &ImportContext<'_>, error: &ImportError) -> bool {
+    not_found(error)
+        && (ctx.mode() == ImportMode::Lenient
+            || ObjMaterialOptions::get(ctx).allow_missing_companions)
 }
 
 type Definitions = HashMap<String, (Arc<AssetPath>, Definition)>;
@@ -196,6 +256,7 @@ fn read_mtl(
     ctx: &mut ImportContext<'_>,
     definitions: &mut Definitions,
 ) -> Result<(), ImportError> {
+    let last_definition_wins = ObjMaterialOptions::get(ctx).last_definition_wins;
     let mut parsed = HashMap::new();
     let mut current: Option<(String, Definition)> = None;
     scan_mtl(bytes, origin, ctx, |source, keyword, value, ctx| {
@@ -214,11 +275,13 @@ fn read_mtl(
             return source.issue(ctx, "obj.mtl_bad_name", "invalid MTL material name");
         }
         if parsed.contains_key(value) {
-            source.issue(
-                ctx,
-                "obj.mtl_duplicate_material",
-                format!("redefined MTL material {value:?}"),
-            )?;
+            if !last_definition_wins {
+                source.issue(
+                    ctx,
+                    "obj.mtl_duplicate_material",
+                    format!("redefined MTL material {value:?}"),
+                )?;
+            }
         } else {
             reserve_map(&mut parsed, "MTL definitions")?;
         }
@@ -269,13 +332,21 @@ impl Statement<'_> {
         code: &'static str,
         message: impl Into<String>,
     ) -> Result<(), ImportError> {
-        let location = source_location(self.origin, Some(self.line));
         if ctx.mode() == ImportMode::Strict {
-            Err(ImportError::invalid_at(message, location))
+            Err(ImportError::invalid_at(
+                message,
+                source_location(self.origin, Some(self.line)),
+            ))
         } else {
-            ctx.warn(Diagnostic::warning(code, message).at(location));
+            self.warn(ctx, code, message);
             Ok(())
         }
+    }
+
+    fn warn(self, ctx: &mut ImportContext<'_>, code: &'static str, message: impl Into<String>) {
+        ctx.warn(
+            Diagnostic::warning(code, message).at(source_location(self.origin, Some(self.line))),
+        );
     }
 
     fn bad_map(

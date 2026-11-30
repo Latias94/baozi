@@ -159,7 +159,7 @@ impl<'a> Appearance<'a> {
                 ),
             )?;
         }
-        if !image.metadata.is_empty() {
+        if baozi_core::has_authored_metadata(&image.metadata) {
             ctx.warn_loss(
                 "3mf.metadata",
                 format!("image {id}: 3MF omits image metadata"),

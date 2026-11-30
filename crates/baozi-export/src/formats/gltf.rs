@@ -15,7 +15,10 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use baozi_core::{FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind};
+use baozi_core::{
+    FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind,
+    authored_metadata,
+};
 use baozi_postprocess::{
     ConvertSpace, PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass as _,
     Triangulate,
@@ -467,9 +470,7 @@ fn object_with_metadata(
         ctx,
         &mut value,
         metadata.get("extras"),
-        metadata
-            .iter()
-            .filter(|(key, _)| *key != "extras" && include(key)),
+        authored_metadata(metadata).filter(|(key, _)| *key != "extras" && include(key)),
     )?;
     Ok(value)
 }

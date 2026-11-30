@@ -137,7 +137,7 @@ fn explicit_format_imports_use_per_call_options() {
 #[cfg(all(feature = "format-gltf", feature = "postprocess"))]
 #[test]
 fn report_maps_imported_material_ids_through_the_pipeline() {
-    use baozi::{PostProcessFlags, scene::MaterialId};
+    use baozi::{PostProcessFlags, formats::gltf::material_source_index, scene::MaterialId};
 
     let document = br#"{
         "asset": {"version": "2.0"},
@@ -145,13 +145,13 @@ fn report_maps_imported_material_ids_through_the_pipeline() {
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}],
         "meshes": [{"primitives": [
-            {"attributes": {"POSITION": 0}, "material": 0, "mode": 0},
-            {"attributes": {"POSITION": 0}, "material": 1, "mode": 0}
+            {"attributes": {"POSITION": 0}, "material": 1, "mode": 0},
+            {"attributes": {"POSITION": 0}, "material": 2, "mode": 0}
         ]}],
         "accessors": [
             {"type": "VEC3", "componentType": 5126, "count": 1, "min": [0, 0, 0], "max": [0, 0, 0]}
         ],
-        "materials": [{}, {}]
+        "materials": [{"name": "omitted"}, {}, {}]
     }"#;
     let importer = Importer::default().with_mode(ImportMode::Strict);
     let original = importer.read_bytes("model.gltf", document).unwrap();
@@ -167,6 +167,7 @@ fn report_maps_imported_material_ids_through_the_pipeline() {
     assert_eq!(remap.material(MaterialId(1)), Some(Some(MaterialId(0))));
     assert_eq!(remap.material(MaterialId(2)), None);
     assert_eq!(report.scene.materials.len(), 1);
+    assert_eq!(material_source_index(&report.scene, MaterialId(0)), Some(1));
     assert!(
         report.scene.meshes[0]
             .primitives

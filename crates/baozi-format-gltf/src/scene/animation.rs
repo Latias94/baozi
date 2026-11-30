@@ -7,7 +7,8 @@ use std::{
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
-    AuthoredTransform, GltfAnimationPointer, NodeId, Quat, Scene,
+    AuthoredTransform, GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY, GltfAnimationPointer, MetadataValue,
+    NodeId, Quat, Scene,
 };
 use baozi_import::{
     Diagnostic, ImportContext, ImportError, ImportMode, try_reserve, try_reserve_map,
@@ -18,7 +19,7 @@ use serde_json::value::RawValue;
 
 use super::{SceneProjection, is_unit, quaternion_length};
 use crate::accessor::{AccessorData, Component, Shape};
-use crate::budget::DecodeBudget;
+use crate::budget::{DECODED_BYTES, DecodeBudget};
 use crate::integer;
 use crate::materials::Appearance;
 use crate::resources::Resources;
@@ -74,6 +75,20 @@ pub(crate) fn read_animations(
 ) -> Result<(), ImportError> {
     let pointers = pointer::Projection::new(doc, appearance);
     let budget = resources.budget();
+    let mut names_charge = ctx.reserve_bytes(DECODED_BYTES, 0)?;
+    let mut name_uniqueness = HashMap::new();
+    for raw in &doc.animations {
+        ctx.check_cancelled()?;
+        if let Some(name) = raw.name.as_deref().filter(|name| !name.is_empty()) {
+            if let Some(unique) = name_uniqueness.get_mut(name) {
+                *unique = false;
+            } else {
+                names_charge.reserve_more(DECODED_BYTES, size_of::<(&str, bool)>() as u64)?;
+                try_reserve_map(&mut name_uniqueness, 1, "glTF animation names")?;
+                name_uniqueness.insert(name, true);
+            }
+        }
+    }
     for (index, raw) in doc.animations.iter().enumerate() {
         ctx.check_cancelled()?;
         let mut projected = HashMap::new();
@@ -129,7 +144,23 @@ pub(crate) fn read_animations(
 
         let mut clip = AnimationClip::new(duration, Vec::new());
         clip.name = raw.name.clone();
-        clip.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        clip.metadata =
+            doc.object_metadata(index, raw.extras.as_deref(), raw.extensions.as_ref())?;
+        let name_key = GLTF_SOURCE_UNIQUE_ANIMATION_NAME_KEY;
+        clip.metadata.remove(name_key);
+        if let Some(name) = raw
+            .name
+            .as_deref()
+            .filter(|name| name_uniqueness.get(name) == Some(&true))
+        {
+            budget.charge_arrays(&[
+                (1, size_of::<(String, MetadataValue)>()),
+                (name_key.len(), 1),
+                (name.len(), 1),
+            ])?;
+            clip.metadata
+                .insert(name_key.into(), MetadataValue::String(name.to_owned()));
+        }
         try_reserve(&mut clip.channels, retained, "glTF animation channels")?;
         let mut targets = HashSet::new();
         try_reserve_set(&mut targets, retained, "glTF animation target set")?;

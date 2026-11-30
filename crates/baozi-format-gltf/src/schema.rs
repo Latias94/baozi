@@ -21,6 +21,7 @@ use crate::{
     integer,
     materials::{RawMaterial, RawSampler, RawTexture},
     mesh::RawMesh,
+    provenance,
     scene::{RawAnimation, RawCamera, RawNode, RawScene, RawSkin},
 };
 
@@ -157,6 +158,17 @@ pub(crate) struct RawImage {
 }
 
 impl Document {
+    pub(crate) fn object_metadata(
+        &self,
+        source_index: usize,
+        extras: Option<&RawValue>,
+        extensions: Option<&Extensions>,
+    ) -> Result<MetadataMap, ImportError> {
+        let mut metadata = self.metadata(extras, extensions)?;
+        provenance::record_index(&mut metadata, source_index)?;
+        Ok(metadata)
+    }
+
     pub(crate) fn metadata(
         &self,
         extras: Option<&RawValue>,

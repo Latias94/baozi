@@ -1,5 +1,6 @@
 use baozi_core::{
     AnimationTarget, AuthoredTransform, Mat4, MeshInstanceId, Node, NodeId, Scene, ValidationError,
+    has_authored_metadata,
 };
 
 use super::scene_references::{
@@ -104,7 +105,8 @@ fn protected_nodes(
     }
 
     for (keep, node) in protected.iter_mut().zip(&scene.nodes) {
-        *keep |= !node.metadata.is_empty() || (preserve_named_nodes && node.name.is_some());
+        *keep |=
+            has_authored_metadata(&node.metadata) || (preserve_named_nodes && node.name.is_some());
     }
     Ok(protected)
 }

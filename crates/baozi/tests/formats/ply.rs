@@ -1,3 +1,4 @@
+use baozi::formats::ply::PlyOptions;
 use baozi::import::ImportErrorKind;
 use baozi::scene::{
     AttributeDomain, ColorInterpretation, CustomAttributeData, MetadataValue, Positions,
@@ -595,20 +596,102 @@ fn lenient_validates_skipped_ascii_rows_and_strict_rejects_the_declaration() {
 }
 
 #[test]
+fn strict_can_skip_declared_extra_elements_and_list_properties() {
+    let vertices = POINT_DECLARATION.replace("vertex 1", "vertex 2");
+    let header = format!(
+        "ply\nformat ascii 1.0\nelement edge 1\nproperty uchar vertex1\nproperty uchar vertex2\n\
+         {vertices}property uchar confidence\nproperty list uchar short samples\nend_header\n"
+    );
+    let input = format!("{header}0 1\n1 2 3 42 1 -32768\n4 5 6 43 0\n");
+    let path = "edge.ply";
+    let strict = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_option(PlyOptions {
+            allow_unknown_elements: true,
+            ..Default::default()
+        });
+    let error = strict.read_bytes(path, input.as_bytes()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported PLY list vertex.samples")
+    );
+
+    let strict = strict.with_option(PlyOptions {
+        allow_unknown_elements: true,
+        allow_unknown_list_properties: true,
+    });
+    let report = strict.read_bytes(path, input.as_bytes()).unwrap();
+    let primitive = &report.scene.meshes[0].primitives[0];
+    assert_eq!(
+        primitive.positions.as_f32().unwrap(),
+        [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    );
+    let [confidence] = primitive.custom_attributes.as_slice() else {
+        panic!("expected the custom confidence scalar");
+    };
+    assert_eq!(confidence.name, "confidence");
+    assert_eq!(confidence.data, CustomAttributeData::U32(vec![42, 43]));
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code, diagnostic.location.as_ref().unwrap().line))
+            .collect::<Vec<_>>(),
+        [
+            ("ply.element_ignored", Some(3)),
+            ("ply.list_ignored", Some(11))
+        ]
+    );
+
+    for (malformed, message, line) in [
+        (
+            input.replacen("0 1\n", "0 256\n", 1),
+            "invalid PLY scalar",
+            13,
+        ),
+        (input.replace("-32768", "-32769"), "invalid PLY scalar", 14),
+        (
+            format!("{input}\n"),
+            "trailing data after declared PLY elements",
+            16,
+        ),
+    ] {
+        let error = strict.read_bytes(path, malformed.as_bytes()).unwrap_err();
+        let ImportErrorKind::InvalidData {
+            message: actual,
+            location: Some(location),
+        } = error.kind()
+        else {
+            panic!("expected a located PLY error, got {error}");
+        };
+        assert_eq!(actual, message);
+        assert_eq!(location.line, Some(line));
+    }
+}
+
+#[test]
 fn skipped_binary_lists_check_count_width_and_item_width() {
     let header = b"ply\nformat binary_big_endian 1.0\nelement camera 1\n\
                    property list char short table\nelement vertex 1\nproperty uchar x\n\
                    property uchar y\nproperty uchar z\nend_header\n";
-    let mut bytes = header.to_vec();
-    bytes.extend_from_slice(&[1, 0xff, 0x00, 1, 2, 3]);
-    let report = baozi::load_bytes("binary.ply", &bytes).unwrap();
-    assert_eq!(
-        report.scene.meshes[0].primitives[0].positions.get_f32(0),
-        [1.0, 2.0, 3.0]
-    );
-    for count in [0xff, 3] {
-        bytes[header.len()] = count;
-        assert!(baozi::load_bytes("binary.ply", &bytes).is_err());
+    let strict = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_option(PlyOptions {
+            allow_unknown_elements: true,
+            ..Default::default()
+        });
+    for importer in [Importer::default(), strict] {
+        let mut bytes = [header.as_slice(), &[1, 0xff, 0x00, 1, 2, 3]].concat();
+        let report = importer.read_bytes("binary.ply", &bytes).unwrap();
+        assert_eq!(
+            report.scene.meshes[0].primitives[0].positions.get_f32(0),
+            [1.0, 2.0, 3.0]
+        );
+        for count in [0xff, 3] {
+            bytes[header.len()] = count;
+            assert!(importer.read_bytes("binary.ply", &bytes).is_err());
+        }
     }
     let impossible = format!(
         "ply\nformat binary_little_endian 1.0\nelement camera {}\nproperty double value\nelement vertex 0\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
