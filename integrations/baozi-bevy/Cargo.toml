@@ -1,0 +1,16 @@
+[package]
+name = "baozi-bevy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+description = "Load Baozi 3D assets into Bevy scenes"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+baozi = { path = "../../crates/baozi", default-features = false, features = ["all-formats", "eval", "image-codec"] }
+bevy = { version = "=0.18.1", default-features = false, features = ["async_executor", "bevy_animation", "bevy_log", "bevy_pbr", "bevy_scene", "morph_animation", "std"] }
+thiserror = "2"

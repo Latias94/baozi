@@ -1,0 +1,634 @@
+use std::{
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+use baozi_bevy::BaoziPlugin;
+use bevy::{
+    animation::{
+        AnimatedBy, AnimationTargetId,
+        graph::{AnimationGraphHandle, AnimationNodeIndex},
+    },
+    asset::{
+        AssetApp, AssetPlugin, LoadState,
+        io::{AssetSourceBuilder, AssetSourceId, memory::Dir, memory::MemoryAssetReader},
+    },
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler},
+    mesh::{
+        VertexAttributeValues,
+        morph::{MeshMorphWeights, MorphWeights},
+        skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+    },
+    pbr::UvChannel,
+    prelude::*,
+    render::{mesh::MorphPlugin, render_resource::TextureFormat},
+};
+
+const GLTF: &str = include_str!("fixtures/skinned.gltf");
+const PAINT: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 112, 104, 56, 240, 31, 0, 5,
+    4, 2, 128, 60, 158, 3, 128, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+const ROUGHNESS: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 80, 76, 246, 253, 15, 0, 3,
+    75, 1, 209, 200, 31, 66, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[test]
+fn obj_loads_as_a_spawnable_scene() {
+    let mut app = headless(&[(
+        "triangle.obj",
+        b"o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+    )]);
+    let scene: Handle<Scene> = load(&mut app, "test://triangle.obj");
+    spawn(&mut app, scene);
+
+    let world = app.world_mut();
+    let handle = world.query::<&Mesh3d>().single(world).unwrap().0.clone();
+    let mesh = world.resource::<Assets<Mesh>>().get(&handle).unwrap();
+    assert_eq!(mesh.count_vertices(), 3);
+    assert_eq!(
+        mesh.primitive_topology(),
+        bevy::mesh::PrimitiveTopology::TriangleList
+    );
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
+}
+
+#[test]
+fn bevy_tangents_match_the_top_left_uv_quad() {
+    let mut app = headless(&[(
+        "quad.obj",
+        b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
+          vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3 4/4\n",
+    )]);
+    let mesh: Handle<Mesh> = load(&mut app, "test://quad.obj#Mesh0/Primitive0");
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let mesh = meshes.get(&mesh).unwrap();
+    let Some(VertexAttributeValues::Float32x4(tangents)) = mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+    else {
+        panic!("expected generated tangents");
+    };
+    assert_eq!(tangents.len(), 4);
+    assert!(tangents.iter().all(|row| row[3] == 1.0));
+}
+
+#[test]
+fn bevy_mesh_linearizes_ply_rgb_but_not_alpha() {
+    let mut app = headless(&[(
+        "color.ply",
+        b"ply\nformat ascii 1.0\nelement vertex 1\n\
+          property float x\nproperty float y\nproperty float z\n\
+          property uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\n\
+          end_header\n0 0 0 128 64 192 128\n",
+    )]);
+    let mesh: Handle<Mesh> = load(&mut app, "test://color.ply#Mesh0/Primitive0");
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let Some(VertexAttributeValues::Float32x4(colors)) =
+        meshes.get(&mesh).unwrap().attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        panic!("expected the vertex color");
+    };
+    for (actual, expected) in colors[0]
+        .into_iter()
+        .zip([0.21586, 0.05127, 0.52712, 128. / 255.])
+    {
+        close(actual, expected);
+    }
+}
+
+#[test]
+fn gltf_explicit_and_implicit_line_loops_close_as_strips() {
+    let document = br#"{
+        "asset":{"version":"2.0"},
+        "scene":0,
+        "scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[
+            {"attributes":{"POSITION":0},"mode":2},
+            {"attributes":{"POSITION":0},"indices":1,"mode":2}
+        ]}],
+        "buffers":[{"uri":"loop.bin","byteLength":42}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}
+        ]
+    }"#;
+    let mut geometry = Vec::new();
+    floats(&mut geometry, &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    geometry.extend([2_u16, 0, 1].into_iter().flat_map(u16::to_le_bytes));
+    let mut app = headless(&[("loop.gltf", document), ("loop.bin", &geometry)]);
+    for (label, order) in [
+        ("Mesh0/Primitive0", [0, 1, 2, 0]),
+        ("Mesh0/Primitive1", [2, 0, 1, 2]),
+    ] {
+        let mesh: Handle<Mesh> = load(&mut app, &format!("test://loop.gltf#{label}"));
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let mesh = meshes.get(&mesh).unwrap();
+        assert_eq!(
+            mesh.primitive_topology(),
+            bevy::mesh::PrimitiveTopology::LineStrip
+        );
+        assert!(mesh.indices().unwrap().iter().eq(order));
+    }
+}
+
+#[test]
+fn obj_follows_a_nested_material_library_from_the_same_asset_source() {
+    let mut app = headless(&[
+        ("models/triangle.obj", b"mtllib materials/surface.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n"),
+        ("models/materials/surface.mtl", b"newmtl Paint\nKd 0.25 0.5 0.75\nNs 6\nmap_Kd ../../pixels/paint.png\n"),
+        ("pixels/paint.png", PAINT),
+    ]);
+    let scene = load(&mut app, "test://models/triangle.obj");
+    spawn(&mut app, scene);
+    let world = app.world_mut();
+    let handle = world
+        .query::<&MeshMaterial3d<StandardMaterial>>()
+        .single(world)
+        .unwrap()
+        .0
+        .clone();
+    let material = world
+        .resource::<Assets<StandardMaterial>>()
+        .get(&handle)
+        .unwrap();
+    assert_eq!(material.metallic, 0.0);
+    close(material.perceptual_roughness, 0.5);
+    let image = world
+        .resource::<Assets<Image>>()
+        .get(material.base_color_texture.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(image.data.as_deref(), Some([64, 128, 192, 255].as_slice()));
+}
+
+#[test]
+fn obj_packs_compatible_scalar_maps_and_projects_ior_to_reflectance() {
+    let obj = b"mtllib pbr.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n\
+                vt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n";
+    for (maps, expected) in [
+        (
+            "map_Pm -imfchan b paint.png\nmap_Pr -imfchan g rough.png\n",
+            [255, 99, 192, 255],
+        ),
+        ("map_Pr -imfchan g rough.png\n", [255, 99, 255, 255]),
+        (
+            "map_Pm -imfchan b paint.png\nmap_Pr -clamp on -imfchan g rough.png\n",
+            [255, 255, 192, 255],
+        ),
+    ] {
+        let mtl = format!("newmtl Paint\nNi 2\nPm 0.75\nPr 0.5\nmap_d paint.png\n{maps}");
+        let mut app = headless(&[
+            ("pbr.obj", obj),
+            ("pbr.mtl", mtl.as_bytes()),
+            ("paint.png", PAINT),
+            ("rough.png", ROUGHNESS),
+        ]);
+        let material: Handle<StandardMaterial> = load(&mut app, "test://pbr.obj#Material0");
+        let world = app.world();
+        let material = world
+            .resource::<Assets<StandardMaterial>>()
+            .get(&material)
+            .unwrap();
+        close(material.reflectance, 5.0 / 6.0);
+        assert_eq!(material.ior, 2.0);
+        assert_eq!(material.alpha_mode, AlphaMode::Blend);
+        assert_eq!(
+            (material.metallic, material.perceptual_roughness),
+            (0.75, 0.5)
+        );
+        let packed = world
+            .resource::<Assets<Image>>()
+            .get(material.metallic_roughness_texture.as_ref().unwrap())
+            .unwrap();
+        assert_eq!(packed.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(packed.data.as_deref(), Some(expected.as_slice()));
+    }
+}
+
+#[test]
+fn gltf_preserves_material_factors_uvs_samplers_and_color_interpretation() {
+    let mut app = skinned_app(GLTF);
+    let scene: Handle<Scene> = load(&mut app, "test://models/rig.gltf");
+    let material: Handle<StandardMaterial> = load(&mut app, "test://models/rig.gltf#Material0");
+    spawn(&mut app, scene);
+    let world = app.world_mut();
+    let material = world
+        .resource::<Assets<StandardMaterial>>()
+        .get(&material)
+        .unwrap();
+    assert_eq!(
+        material.base_color,
+        Color::linear_rgba(0.25, 0.5, 0.75, 0.8)
+    );
+    assert_eq!(material.metallic, 0.6);
+    assert_eq!(material.perceptual_roughness, 0.3);
+    assert_eq!(material.alpha_mode, AlphaMode::Mask(0.35));
+    assert!(material.cull_mode.is_none());
+    assert_eq!(material.base_color_channel, UvChannel::Uv1);
+    assert_eq!(material.metallic_roughness_channel, UvChannel::Uv0);
+    assert_eq!(
+        material.uv_transform.transform_point2(Vec2::ONE),
+        Vec2::new(0.75, 0.875)
+    );
+
+    let images = world.resource::<Assets<Image>>();
+    let color = images
+        .get(material.base_color_texture.as_ref().unwrap())
+        .unwrap();
+    let data = images
+        .get(material.metallic_roughness_texture.as_ref().unwrap())
+        .unwrap();
+    let occlusion = images
+        .get(material.occlusion_texture.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(
+        color.texture_descriptor.format,
+        TextureFormat::Rgba8UnormSrgb
+    );
+    assert_eq!(data.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+    assert_eq!(color.data.as_deref(), Some([64, 128, 192, 255].as_slice()));
+    assert_eq!(data.data, color.data);
+    assert_eq!(occlusion.data.as_ref().unwrap()[0], 207);
+    let ImageSampler::Descriptor(sampler) = &color.sampler else {
+        panic!("expected the model's sampler");
+    };
+    assert_eq!(sampler.address_mode_u, ImageAddressMode::ClampToEdge);
+    assert_eq!(sampler.address_mode_v, ImageAddressMode::MirrorRepeat);
+    assert_eq!(sampler.min_filter, ImageFilterMode::Nearest);
+    assert_eq!(sampler.mag_filter, ImageFilterMode::Nearest);
+}
+
+#[test]
+fn gltf_skins_remap_joints_and_clips_animate_only_the_canonical_targets() {
+    let mut app = skinned_app(GLTF);
+    let scene: Handle<Scene> = load(&mut app, "test://models/rig.gltf");
+    let clip: Handle<AnimationClip> = load(&mut app, "test://models/rig.gltf#Animation0");
+    spawn(&mut app, scene);
+    let world = app.world_mut();
+    let (player, _) = world
+        .query::<(Entity, &AnimationGraphHandle)>()
+        .single(world)
+        .unwrap();
+    let (draw, mesh, skin) = world
+        .query::<(Entity, &Mesh3d, &SkinnedMesh)>()
+        .single(world)
+        .unwrap();
+    let (mesh, skin) = (mesh.0.clone(), skin.clone());
+    let (second, first) = (skin.joints[0], skin.joints[1]);
+    let first_id: AnimationTargetId = ["/Rig%2FRoot/Bone%23A#1"].into_iter().collect();
+    let second_id: AnimationTargetId = ["/Rig%2FRoot/Bone%23A#2"].into_iter().collect();
+    assert_eq!(world.get::<AnimationTargetId>(first), Some(&first_id));
+    assert_eq!(world.get::<AnimationTargetId>(second), Some(&second_id));
+    assert_eq!(world.get::<AnimatedBy>(first).unwrap().0, player);
+    assert_eq!(world.get::<Name>(first).unwrap().as_str(), "Bone#A");
+    assert_eq!(
+        world.get::<MeshMorphWeights>(draw).unwrap().weights(),
+        &[0.5]
+    );
+    close(
+        world.get::<GlobalTransform>(draw).unwrap().translation().y,
+        13.0,
+    );
+
+    let poses = world
+        .resource::<Assets<SkinnedMeshInverseBindposes>>()
+        .get(&skin.inverse_bindposes)
+        .unwrap();
+    assert_eq!(poses[0], Mat4::from_translation(-Vec3::Y));
+    assert_eq!(poses[1], Mat4::from_translation(Vec3::Y * 2.0));
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mesh = meshes.get(&mesh).unwrap();
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
+    let Some(VertexAttributeValues::Uint16x4(joints)) = mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+    else {
+        panic!("expected Uint16x4 joint indices");
+    };
+    let Some(VertexAttributeValues::Float32x4(weights)) =
+        mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+    else {
+        panic!("expected Float32x4 joint weights");
+    };
+    let world_y = joints[0]
+        .into_iter()
+        .zip(weights[0])
+        .map(|(slot, weight)| {
+            let joint = skin.joints[usize::from(slot)];
+            let joint_world = world.get::<GlobalTransform>(joint).unwrap().to_matrix();
+            weight
+                * (joint_world * poses[usize::from(slot)])
+                    .transform_point3(Vec3::ZERO)
+                    .y
+        })
+        .sum();
+    close(world_y, 13.75);
+    assert!(mesh.morph_targets().is_some());
+    let rigid = world
+        .query_filtered::<&Mesh3d, Without<SkinnedMesh>>()
+        .single(world)
+        .unwrap()
+        .0
+        .clone();
+    assert!(
+        world
+            .resource::<Assets<Mesh>>()
+            .get(&rigid)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+            .is_none()
+    );
+
+    let clip = world
+        .resource::<Assets<AnimationClip>>()
+        .get(&clip)
+        .unwrap();
+    assert_eq!(clip.duration(), 2.0);
+    assert_eq!(clip.curves_for_target(first_id).unwrap().len(), 2);
+    assert!(clip.curves_for_target(second_id).is_none());
+    world
+        .get_mut::<AnimationPlayer>(player)
+        .unwrap()
+        .play(AnimationNodeIndex::new(1))
+        .pause()
+        .seek_to(1.0);
+    app.update();
+
+    let world = app.world();
+    let animated = world.get::<Transform>(first).unwrap();
+    close(animated.translation.y, 4.0);
+    close(animated.scale.x, 2.5);
+    close(world.get::<Transform>(second).unwrap().translation.y, 4.0);
+    close(
+        world.get::<GlobalTransform>(draw).unwrap().translation().y,
+        13.0,
+    );
+    let placement = world.get::<ChildOf>(draw).unwrap().parent();
+    close(
+        world.get::<MorphWeights>(placement).unwrap().weights()[0],
+        0.75,
+    );
+    close(
+        world.get::<MeshMorphWeights>(draw).unwrap().weights()[0],
+        0.75,
+    );
+}
+
+#[test]
+fn gltf_plays_cubic_morph_at_keys_between_keys_and_past_the_end() {
+    let mut app = cubic_morph_app(include_str!("fixtures/cubic_morph.gltf"));
+    let scene = load(&mut app, "test://cubic_morph.gltf");
+    spawn(&mut app, scene);
+    let world = app.world_mut();
+    let player = world
+        .query_filtered::<Entity, With<AnimationPlayer>>()
+        .single(world)
+        .unwrap();
+    let (draw, parent) = world
+        .query_filtered::<(Entity, &ChildOf), With<MeshMorphWeights>>()
+        .single(world)
+        .unwrap();
+    let placement = parent.parent();
+    for (time, expected) in [
+        (0.0, [0.125, 0.75]),
+        (1.0, [0.5625, 0.4375]),
+        (2.0, [0.875, 0.25]),
+        (3.0, [0.875, 0.25]),
+    ] {
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(player)
+            .unwrap()
+            .play(AnimationNodeIndex::new(1))
+            .pause()
+            .seek_to(time);
+        app.update();
+        let world = app.world();
+        assert_eq!(
+            world.get::<MorphWeights>(placement).unwrap().weights(),
+            expected
+        );
+        assert_eq!(
+            world.get::<MeshMorphWeights>(draw).unwrap().weights(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn gltf_morph_parent_references_the_first_draw_with_target_data() {
+    let document = include_str!("fixtures/cubic_morph.gltf").replace(
+        r#""primitives": [{"#,
+        r#""primitives": [{"attributes": {"POSITION": 0}}, {"#,
+    );
+    let mut app = cubic_morph_app(&document);
+    let scene = load(&mut app, "test://cubic_morph.gltf");
+    spawn(&mut app, scene);
+    let world = app.world_mut();
+    let first_mesh = world
+        .query::<&MorphWeights>()
+        .single(world)
+        .unwrap()
+        .first_mesh()
+        .cloned();
+    let morphed = world
+        .query_filtered::<&Mesh3d, With<MeshMorphWeights>>()
+        .single(world)
+        .unwrap()
+        .0
+        .clone();
+    let rigid = world
+        .query_filtered::<&Mesh3d, Without<MeshMorphWeights>>()
+        .single(world)
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(first_mesh, Some(morphed.clone()));
+    let meshes = world.resource::<Assets<Mesh>>();
+    assert!(meshes.get(&morphed).unwrap().morph_targets().is_some());
+    assert!(meshes.get(&rigid).unwrap().morph_targets().is_none());
+}
+
+#[test]
+fn gltf_shear_fails_to_load_without_panicking() {
+    let mut app = headless(&[(
+        "shear.gltf",
+        br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[
+            {"matrix":[1,0,0,0, 0.5,1,0,0, 0,0,1,0, 0,0,0,1]}
+        ]}"#,
+    )]);
+    assert_load_failure(
+        &mut app,
+        "test://shear.gltf",
+        "not representable as Bevy TRS",
+    );
+}
+
+#[test]
+fn gltf_matrix_projection_retains_tiny_and_large_reflected_scales() {
+    let mut app = headless(&[(
+        "matrix.gltf",
+        br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],"nodes":[
+            {"name":"Tiny","matrix":[1e-13,0,0,0, 0,1e-13,0,0, 0,0,1e-13,0, 0,0,0,1]},
+            {"name":"Reflected","matrix":[0,-1e25,0,0, -2e25,0,0,0, 0,0,3e25,0, 0,0,0,1]}
+        ]}"#,
+    )]);
+    let scene = load(&mut app, "test://matrix.gltf");
+    spawn(&mut app, scene);
+    let world = app.world_mut();
+    let mut transforms = world.query::<(&Name, &Transform)>();
+    let mut find = |name| {
+        transforms
+            .iter(world)
+            .find_map(|(label, transform)| (label.as_str() == name).then_some(*transform))
+            .unwrap()
+    };
+    for scale in find("Tiny").scale.to_array() {
+        close(scale / 1e-13, 1.0);
+    }
+    let reflected = find("Reflected");
+    let matrix = reflected.to_matrix();
+    assert!(reflected.scale.x < 0.);
+    for (column, expected) in [
+        (matrix.x_axis, [0., 1., 0.]),
+        (matrix.y_axis, [2., 0., 0.]),
+        (matrix.z_axis, [0., 0., 3.]),
+    ] {
+        for (actual, expected) in column.truncate().to_array().into_iter().zip(expected) {
+            close(actual / 1e25, expected);
+        }
+    }
+}
+
+#[test]
+fn gltf_rejects_an_instance_with_no_finite_mesh_local_skin_palette() {
+    let singular = GLTF.replace(
+        r#"{"name": "Rigid", "mesh": 0}"#,
+        r#"{"name": "SecondSkinUse", "mesh": 0, "skin": 0, "scale": [0, 1, 1]}"#,
+    );
+    let mut app = skinned_app(&singular);
+    assert_load_failure(
+        &mut app,
+        "test://models/rig.gltf",
+        "skin palette requires an invertible mesh node",
+    );
+}
+
+fn assert_load_failure(app: &mut App, path: &str, reason: &str) {
+    let server = app.world().resource::<AssetServer>().clone();
+    let handle: Handle<Scene> = server.load(path.to_owned());
+    advance_until(app, |_| match server.load_state(handle.id()) {
+        LoadState::Failed(error) => {
+            assert!(error.to_string().contains(reason), "{error}");
+            true
+        }
+        LoadState::Loaded => panic!("invalid scene was accepted: {reason}"),
+        _ => false,
+    });
+}
+
+fn close(value: f32, expected: f32) {
+    assert!((value - expected).abs() < 1e-5, "{value} != {expected}");
+}
+
+fn cubic_morph_app(document: &str) -> App {
+    let mut geometry = Vec::new();
+    floats(&mut geometry, &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    floats(&mut geometry, &[0., 0., 1.].repeat(3));
+    floats(&mut geometry, &[0., 2.]);
+    floats(&mut geometry, &[0., 0., 0.125, 0.75, 0.5, -0.5]);
+    floats(&mut geometry, &[0.25, -0.25, 0.875, 0.25, 0., 0.]);
+    headless(&[
+        ("cubic_morph.gltf", document.as_bytes()),
+        ("cubic_morph.bin", &geometry),
+    ])
+}
+
+fn skinned_app(document: &str) -> App {
+    let mut geometry = Vec::new();
+    floats(
+        &mut geometry,
+        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    );
+    floats(&mut geometry, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    floats(&mut geometry, &[0.25, 0.25, 0.75, 0.25, 0.25, 0.75]);
+    geometry.extend([0, 1, 0, 0].repeat(3));
+    floats(&mut geometry, &[0.25, 0.75, 0.0, 0.0].repeat(3));
+    for translation in [-Vec3::Y, 2.0 * Vec3::Y] {
+        floats(
+            &mut geometry,
+            &Mat4::from_translation(translation).to_cols_array(),
+        );
+    }
+    floats(&mut geometry, &[0.0, 2.0]);
+    floats(&mut geometry, &[0.0, 2.0, 0.0, 0.0, 6.0, 0.0]);
+    floats(
+        &mut geometry,
+        &[
+            0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 1.0, 1.0, 0.0, 0.0,
+            0.0,
+        ],
+    );
+    floats(&mut geometry, &[0.0, 0.5, 0.0].repeat(3));
+    floats(&mut geometry, &[0.5, 1.0]);
+    floats(&mut geometry, &[0.0, 3.0, 0.0, 0.0, 5.0, 0.0]);
+    geometry.extend([0_u16, 1, 2].into_iter().flat_map(u16::to_le_bytes));
+    assert_eq!(geometry.len(), 450);
+    headless(&[
+        ("models/rig.gltf", document.as_bytes()),
+        ("models/geometry.bin", &geometry),
+        ("pixels/paint.png", PAINT),
+    ])
+}
+
+fn floats(buffer: &mut Vec<u8>, values: &[f32]) {
+    buffer.extend(values.iter().copied().flat_map(f32::to_le_bytes));
+}
+
+fn headless(files: &[(&str, &[u8])]) -> App {
+    let dir = Dir::default();
+    for (path, data) in files {
+        dir.insert_asset(Path::new(path), data.to_vec());
+    }
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .register_asset_source(
+            AssetSourceId::Name("test".into()),
+            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
+        )
+        .add_plugins((AssetPlugin::default(), TransformPlugin, MorphPlugin))
+        .add_plugins(BaoziPlugin);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+fn load<A: Asset>(app: &mut App, path: &str) -> Handle<A> {
+    let server = app.world().resource::<AssetServer>().clone();
+    let handle = server.load(path.to_owned());
+    advance_until(app, |_| match server.load_state(handle.id()) {
+        LoadState::Failed(error) => panic!("{error}"),
+        _ => server.is_loaded_with_dependencies(handle.id()),
+    });
+    handle
+}
+
+fn spawn(app: &mut App, scene: Handle<Scene>) -> Entity {
+    let host = app.world_mut().spawn(SceneRoot(scene)).id();
+    advance_until(app, |world| world.get::<Children>(host).is_some());
+    host
+}
+
+fn advance_until(app: &mut App, ready: impl Fn(&World) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update();
+        if ready(app.world()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Bevy app did not settle");
+        thread::sleep(Duration::from_millis(1));
+    }
+}

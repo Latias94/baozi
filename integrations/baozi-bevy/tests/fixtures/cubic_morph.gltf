@@ -1,0 +1,29 @@
+{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0}],
+  "meshes": [{
+    "primitives": [{
+      "attributes": {"POSITION": 0},
+      "targets": [{"POSITION": 1}, {"POSITION": 1}]
+    }]
+  }],
+  "animations": [{
+    "samplers": [{"input": 2, "output": 3, "interpolation": "CUBICSPLINE"}],
+    "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]
+  }],
+  "buffers": [{"uri": "cubic_morph.bin", "byteLength": 128}],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 72, "byteLength": 8},
+    {"buffer": 0, "byteOffset": 80, "byteLength": 48}
+  ],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+    {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 1], "max": [0, 0, 1]},
+    {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [2]},
+    {"bufferView": 3, "componentType": 5126, "count": 12, "type": "SCALAR"}
+  ]
+}
