@@ -19,12 +19,14 @@ all-features = true
 default = ["fs"]
 fs = []
 archive = ["dep:flate2", "dep:rawzip"]
+binary-derive = ["dep:baozi-binary-derive", "encoding_rs"]
 encoding_rs = ["dep:encoding_rs"]
 parallel = ["dep:rayon"]
 tracing = ["dep:tracing"]
 xml = ["dep:quick-xml"]
 
 [dependencies]
+baozi-binary-derive = { workspace = true, optional = true }
 baozi-core.workspace = true
 thiserror.workspace = true
 memchr.workspace = true

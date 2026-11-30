@@ -7,13 +7,28 @@ use crate::{
     control::check_cancelled, try_reserve_exact,
 };
 
+mod read;
+
+#[cfg(feature = "binary-derive")]
+#[doc = include_str!("../../tests/binary_derive_ui.md")]
+pub use baozi_binary_derive::BinaryRead;
+pub use read::{BinaryEndian, BinaryRead};
+
 /// Reads binary fields from a byte slice, tracking the current byte offset.
-/// Failed reads and skips report the requested byte span and leave the offset unchanged.
+/// Failed slice reads and skips report the requested byte span and leave the offset unchanged.
 #[derive(Debug, Clone)]
 pub struct BinaryReader<'a> {
     bytes: &'a [u8],
     start: usize,
     position: usize,
+    endian: BinaryEndian,
+    controls: Option<ReadControls>,
+}
+
+#[derive(Debug, Clone)]
+struct ReadControls {
+    budget: SharedByteBudget,
+    cancel: CancellationToken,
 }
 
 macro_rules! endian_reads {
@@ -39,6 +54,8 @@ impl<'a> BinaryReader<'a> {
             bytes,
             start: 0,
             position: 0,
+            endian: BinaryEndian::Little,
+            controls: None,
         }
     }
 
@@ -95,6 +112,8 @@ impl<'a> BinaryReader<'a> {
         let bytes = self.read_slice(length)?;
         Ok(Self {
             start,
+            endian: self.endian,
+            controls: self.controls.clone(),
             ..Self::new(bytes)
         })
     }

@@ -43,6 +43,14 @@ max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
+name = "baozi-binary-derive"
+expected_presence = "absent"
+expected_owners = []
+credential_route = "publish-new"
+max_token_ttl_hours = 24
+trusted_publishers = []
+
+[[packages]]
 name = "baozi-import"
 expected_presence = "absent"
 expected_owners = []

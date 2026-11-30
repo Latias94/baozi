@@ -19,6 +19,7 @@ all-features = true
 default = ["fs", "all-formats", "postprocess"]
 fs = ["baozi-import/fs", "baozi-export?/fs"]
 archive = ["baozi-import/archive"]
+binary-derive = ["baozi-import/binary-derive"]
 all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf", "format-vrm", "format-fbx", "format-collada", "format-usd"]
 format-stl = ["baozi-import/encoding_rs"]
 format-obj = ["baozi-import/encoding_rs"]
@@ -101,7 +102,7 @@ required-features = ["eval-derive", "format-obj", "postprocess"]
 
 [[example]]
 name = "retro_archive"
-required-features = ["image-codec", "format-obj", "format-gltf", "export"]
+required-features = ["binary-derive", "image-codec", "format-obj", "format-gltf", "format-usd", "export"]
 test = true
 
 [[example]]

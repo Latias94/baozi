@@ -32,6 +32,22 @@ pub enum TextEncoding {
     Utf16Be,
 }
 
+#[cfg(feature = "encoding_rs")]
+impl TextEncoding {
+    pub(crate) const fn codec(self) -> &'static encoding_rs::Encoding {
+        match self {
+            Self::Utf8 => encoding_rs::UTF_8,
+            Self::Windows1252 => encoding_rs::WINDOWS_1252,
+            Self::Gbk => encoding_rs::GBK,
+            Self::Gb18030 => encoding_rs::GB18030,
+            Self::ShiftJis => encoding_rs::SHIFT_JIS,
+            Self::EucKr => encoding_rs::EUC_KR,
+            Self::Utf16Le => encoding_rs::UTF_16LE,
+            Self::Utf16Be => encoding_rs::UTF_16BE,
+        }
+    }
+}
+
 /// Decodes bytes in the specified encoding. Strict mode rejects malformed input and Lenient
 /// mode substitutes the Unicode replacement character. The boolean is `true` for transcoding
 /// (including lossless transcoding), replacement, or removal of a matching UTF-16 BOM. It is
@@ -42,22 +58,13 @@ pub fn decode_text_with(
     encoding: TextEncoding,
     mode: ImportMode,
 ) -> Result<(Cow<'_, str>, bool), ImportError> {
-    let (encoding, payload) = match encoding {
+    let payload = match encoding {
         TextEncoding::Utf8 => return decode_utf8(bytes, mode),
-        TextEncoding::Windows1252 => (encoding_rs::WINDOWS_1252, bytes),
-        TextEncoding::Gbk => (encoding_rs::GBK, bytes),
-        TextEncoding::Gb18030 => (encoding_rs::GB18030, bytes),
-        TextEncoding::ShiftJis => (encoding_rs::SHIFT_JIS, bytes),
-        TextEncoding::EucKr => (encoding_rs::EUC_KR, bytes),
-        TextEncoding::Utf16Le => (
-            encoding_rs::UTF_16LE,
-            bytes.strip_prefix(b"\xff\xfe").unwrap_or(bytes),
-        ),
-        TextEncoding::Utf16Be => (
-            encoding_rs::UTF_16BE,
-            bytes.strip_prefix(b"\xfe\xff").unwrap_or(bytes),
-        ),
+        TextEncoding::Utf16Le => bytes.strip_prefix(b"\xff\xfe").unwrap_or(bytes),
+        TextEncoding::Utf16Be => bytes.strip_prefix(b"\xfe\xff").unwrap_or(bytes),
+        _ => bytes,
     };
+    let encoding = encoding.codec();
     let (text, had_errors) = match mode {
         ImportMode::Lenient => encoding.decode_without_bom_handling(payload),
         ImportMode::Strict => (

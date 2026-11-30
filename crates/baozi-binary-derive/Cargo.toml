@@ -1,0 +1,25 @@
+[package]
+name = "baozi-binary-derive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-binary-derive"
+authors.workspace = true
+description = "Derive bounded binary record readers for Baozi format plugins"
+readme = "README.md"
+keywords = ["binary", "derive", "parser", "asset"]
+categories = ["parser-implementations", "encoding"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro-crate = "3"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }

@@ -116,6 +116,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "baozi-binary-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "baozi-cli"
 version = "0.1.0"
 dependencies = [
@@ -295,6 +305,7 @@ dependencies = [
 name = "baozi-import"
 version = "0.1.0"
 dependencies = [
+ "baozi-binary-derive",
  "baozi-core",
  "base64",
  "encoding_rs",

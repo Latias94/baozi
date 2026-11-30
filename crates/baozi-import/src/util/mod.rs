@@ -6,3 +6,5 @@ pub mod text;
 pub mod uri;
 #[cfg(feature = "xml")]
 pub mod xml;
+
+pub use binary::BinaryRead;
