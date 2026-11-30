@@ -236,16 +236,20 @@ fn adapt_scene<'a>(
         )?;
     }
     ctx.check_cancelled()?;
-    let no_uvs = !scene.meshes.iter().any(|mesh| {
-        mesh.primitives
+    let skip_uv_conversion = ctx
+        .option::<GltfExportExtensions>()
+        .is_none_or(GltfExportExtensions::is_empty)
+        && !scene.meshes.iter().any(|mesh| {
+            mesh.primitives
+                .iter()
+                .any(|primitive| !primitive.texcoords.is_empty())
+        })
+        && scene
+            .materials
             .iter()
-            .any(|primitive| !primitive.texcoords.is_empty())
-    }) && scene
-        .materials
-        .iter()
-        .all(|material| material.bindings.is_empty());
+            .all(|material| material.bindings.is_empty());
     let target = SceneSpace {
-        uv_origin: if no_uvs {
+        uv_origin: if skip_uv_conversion {
             scene.space.uv_origin
         } else {
             SceneSpace::GLTF.uv_origin

@@ -27,3 +27,5 @@ that generated the frame. `SignInW` keeps the same sign convention without a UV 
 Spatial reflections and actual UV mirroring reverse `w`. Changing UV origin with `ConvertSpace`
 or `FlipUVs` re-parameterizes V and conjugates texture transforms without moving texels on the
 surface. It leaves signed tangents, explicit bitangents and anisotropy rotation unchanged.
+Tangent generation and `FlipUVs` interpret an unspecified UV origin as top-left and record the
+resulting origin when they update the scene.

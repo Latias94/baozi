@@ -1,10 +1,14 @@
 use baozi_core::{
-    AttributeDomain, ColorChannel, ColorInterpretation, InfluenceRows, Primitive, TangentAttribute,
-    TangentBasis, TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute,
+    AttributeDomain, AuthoredTransform, ColorChannel, ColorInterpretation, InfluenceRows,
+    LogicalMesh, Node, Primitive, Quat, Scene, TangentAttribute, TangentBasis, TexcoordChannel,
+    TexcoordValues, TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_eval::{
-    EvalError,
-    pack::{PackedIndices, PackedMesh, VertexAttributeSpec::*, VertexLayout, pack_primitive},
+    EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose,
+    pack::{
+        PackedIndices, PackedMesh, VertexAttributeSpec::*, VertexLayout, pack_evaluated_primitive,
+        pack_primitive,
+    },
 };
 
 fn points(count: usize) -> Primitive {
@@ -13,6 +17,55 @@ fn points(count: usize) -> Primitive {
 
 fn float_bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+#[test]
+fn evaluated_packing_reverses_triangle_winding_under_reflection() {
+    let mut triangle = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[1.0_f32, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]].into(),
+    );
+    triangle.indices = Some(vec![0, 1, 2]);
+    let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle]));
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    scene[instance].instance_transforms = Some(vec![
+        AuthoredTransform::default(),
+        AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(-1.0, 1.0, 1.0),
+        },
+    ]);
+    let evaluator = SceneEvaluator::new();
+    let pose = ScenePose::from_rest(&scene).unwrap();
+    let layout = VertexLayout::new([PositionF32]);
+    let mut evaluated = EvaluatedPrimitive::default();
+    for (placement, x, indices) in [(0, 1.0, [0, 1, 2]), (1, -1.0, [0, 2, 1])] {
+        for deform in [
+            SceneEvaluator::deform_primitive_at,
+            SceneEvaluator::deform_positions_at,
+        ] {
+            deform(
+                &evaluator,
+                &scene,
+                &pose,
+                instance,
+                placement,
+                0,
+                &mut evaluated,
+            )
+            .unwrap();
+            let packed =
+                pack_evaluated_primitive(&scene[mesh].primitives[0], &evaluated, &layout).unwrap();
+            assert_eq!(packed.indices, PackedIndices::U16(indices.to_vec()));
+            assert_eq!(
+                packed.vertices,
+                float_bytes([x, 0.0, 0.0, 2.0 * x, 0.0, 0.0, x, 1.0, 0.0])
+            );
+        }
+    }
 }
 
 #[test]

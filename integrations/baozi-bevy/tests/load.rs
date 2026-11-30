@@ -379,21 +379,16 @@ fn gltf_skins_remap_joints_and_clips_animate_only_the_canonical_targets() {
         })
         .sum();
     close(world_y, 13.75);
-    assert!(mesh.morph_targets().is_some());
+    let deltas = mesh.morph_targets().unwrap().len();
     let rigid = world
         .query_filtered::<&Mesh3d, Without<SkinnedMesh>>()
         .single(world)
         .unwrap()
         .0
         .clone();
-    assert!(
-        world
-            .resource::<Assets<Mesh>>()
-            .get(&rigid)
-            .unwrap()
-            .attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
-            .is_none()
-    );
+    let rigid = world.resource::<Assets<Mesh>>().get(&rigid).unwrap();
+    assert!(rigid.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+    assert_eq!(rigid.morph_targets().unwrap().len(), deltas);
 
     let clip = world
         .resource::<Assets<AnimationClip>>()

@@ -521,6 +521,27 @@ fn append_rejects_opaque_references_on_either_side_without_edits() {
 }
 
 #[test]
+fn appending_with_an_entity_free_scene_preserves_provenance() {
+    let mut target = Scene::new();
+    target.name = Some("Collection".into());
+    target.space = SceneSpace::GLTF;
+    let empty = target.clone();
+    let mut source = rigged_scene("Document", 0.0);
+    source[NodeId(0)].source_index = Some(4);
+    source[AnimationClipId(0)].source_index = Some(2);
+    source[AnimationClipId(0)].unique_source_name = Some("Idle".into());
+    target.append(source).unwrap();
+    target.append_cloned(&empty).unwrap();
+    assert_eq!(target.name.as_deref(), Some("Collection"));
+    assert_eq!(target[NodeId(0)].source_index, Some(4));
+    assert_eq!(target[AnimationClipId(0)].source_index, Some(2));
+    assert_eq!(
+        target[AnimationClipId(0)].unique_source_name.as_deref(),
+        Some("Idle")
+    );
+}
+
+#[test]
 fn texture_and_mesh_instance_queries_borrow_in_arena_order_and_check_missing_ids() {
     let mut scene = rigged_scene("Queries", 0.0);
     let [sampled, implicit] = &scene[MaterialId(0)].bindings[..] else {

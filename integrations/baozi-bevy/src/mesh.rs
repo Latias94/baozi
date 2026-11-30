@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use baozi::{
     ImportLimits,
@@ -80,13 +80,17 @@ impl MeshAssets {
             std::collections::hash_map::Entry::Occupied(entry) => return Ok(entry.into_mut()),
             std::collections::hash_map::Entry::Vacant(entry) => entry,
         };
-        let primitives = if keep_source {
-            logical.primitives.clone()
+        let (borrowed, owned) = if keep_source {
+            (logical.primitives.as_slice(), Vec::new())
         } else {
-            std::mem::take(&mut logical.primitives)
+            (&[][..], std::mem::take(&mut logical.primitives))
         };
-        let mut assets = Vec::with_capacity(primitives.len());
-        for (index, primitive) in primitives.into_iter().enumerate() {
+        let mut assets = Vec::with_capacity(borrowed.len() + owned.len());
+        let primitives = borrowed
+            .iter()
+            .map(Cow::Borrowed)
+            .chain(owned.into_iter().map(Cow::Owned));
+        for (index, primitive) in primitives.enumerate() {
             let suffix = if usage.has_weights && !skinned {
                 "/Rigid"
             } else {
@@ -148,7 +152,7 @@ impl MeshAssets {
     }
 }
 
-fn project(primitive: Primitive, skinned: bool) -> Result<Mesh, &'static str> {
+fn project(primitive: Cow<'_, Primitive>, skinned: bool) -> Result<Mesh, &'static str> {
     if !primitive.is_vertex_domain() {
         return Err("GPU preparation did not produce vertex-domain attributes");
     }
@@ -166,6 +170,27 @@ fn project(primitive: Primitive, skinned: bool) -> Result<Mesh, &'static str> {
         return Err("positions were not narrowed to f32");
     }
     let mut mesh = Mesh::new(topology, RenderAssetUsages::default());
+    if skinned {
+        insert_skin_weights(&mut mesh, &primitive)?;
+    }
+    let primitive = match primitive {
+        Cow::Owned(primitive) => primitive,
+        Cow::Borrowed(source) => {
+            let mut primitive = Primitive::new(source.topology, source.positions.clone());
+            primitive.indices = source.indices.clone();
+            primitive.normals = source.normals.clone();
+            primitive.tangents = source
+                .tangents
+                .as_ref()
+                .filter(|value| signed_tangent(value.basis))
+                .cloned();
+            primitive
+                .texcoords
+                .extend(source.texcoords.iter().take(2).cloned());
+            primitive.colors.extend(source.primary_color().cloned());
+            primitive
+        }
+    };
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, primitive.positions.into_f32_vec());
     if primitive.topology == TopologyKind::LineLoop && corners >= 2 {
         let mut indices = match primitive.indices {
@@ -183,10 +208,7 @@ fn project(primitive: Primitive, skinned: bool) -> Result<Mesh, &'static str> {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.into_values());
     }
     if let Some(tangents) = primitive.tangents
-        && matches!(
-            tangents.basis,
-            TangentBasis::SignInW | TangentBasis::MikkTSpace(_)
-        )
+        && signed_tangent(tangents.basis)
     {
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents.into_values());
     }
@@ -212,38 +234,43 @@ fn project(primitive: Primitive, skinned: bool) -> Result<Mesh, &'static str> {
         }
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, values);
     }
-    if skinned {
-        let influences = primitive
-            .influences
-            .as_ref()
-            .ok_or("missing skin weights")?;
-        let mut joints = Vec::with_capacity(vertex_count);
-        let mut weights = Vec::with_capacity(vertex_count);
-        for vertex in 0..vertex_count {
-            let (row_joints, row_weights) =
-                influences.row(vertex).ok_or("invalid skin weight row")?;
-            if row_joints.len() > 4 || !row_weights.iter().any(|&weight| weight > 0.0) {
-                return Err(
-                    "Bevy requires one to four skin influences with positive total weight per vertex",
-                );
-            }
-            let mut indices = [0_u16; 4];
-            let mut values = [0.0; 4];
-            for (slot, (&joint, &weight)) in row_joints.iter().zip(row_weights).enumerate() {
-                indices[slot] =
-                    u16::try_from(joint).map_err(|_| "joint index does not fit in u16")?;
-                values[slot] = weight;
-            }
-            joints.push(indices);
-            weights.push(values);
-        }
-        mesh.insert_attribute(
-            Mesh::ATTRIBUTE_JOINT_INDEX,
-            VertexAttributeValues::Uint16x4(joints),
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
-    }
     Ok(mesh)
+}
+
+fn signed_tangent(basis: TangentBasis) -> bool {
+    matches!(basis, TangentBasis::SignInW | TangentBasis::MikkTSpace(_))
+}
+
+fn insert_skin_weights(mesh: &mut Mesh, primitive: &Primitive) -> Result<(), &'static str> {
+    let influences = primitive
+        .influences
+        .as_ref()
+        .ok_or("missing skin weights")?;
+    let vertex_count = primitive.positions.len();
+    let mut joints = Vec::with_capacity(vertex_count);
+    let mut weights = Vec::with_capacity(vertex_count);
+    for vertex in 0..vertex_count {
+        let (row_joints, row_weights) = influences.row(vertex).ok_or("invalid skin weight row")?;
+        if row_joints.len() > 4 || !row_weights.iter().any(|&weight| weight > 0.0) {
+            return Err(
+                "Bevy requires one to four skin influences with positive total weight per vertex",
+            );
+        }
+        let mut indices = [0_u16; 4];
+        let mut values = [0.0; 4];
+        for (slot, (&joint, &weight)) in row_joints.iter().zip(row_weights).enumerate() {
+            indices[slot] = u16::try_from(joint).map_err(|_| "joint index does not fit in u16")?;
+            values[slot] = weight;
+        }
+        joints.push(indices);
+        weights.push(values);
+    }
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_JOINT_INDEX,
+        VertexAttributeValues::Uint16x4(joints),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
+    Ok(())
 }
 
 fn morph_targets(
@@ -325,7 +352,7 @@ mod tests {
             vec![value],
             TangentBasis::SignInW,
         ));
-        let mesh = project(primitive.clone(), false).unwrap();
+        let mesh = project(Cow::Borrowed(&primitive), false).unwrap();
         let Some(VertexAttributeValues::Float32x4(tangents)) =
             mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
         else {
@@ -337,7 +364,7 @@ mod tests {
         tangents.values[0][3] = 0.0;
         tangents.basis = TangentBasis::Unknown;
         assert!(
-            project(primitive, false)
+            project(Cow::Owned(primitive), false)
                 .unwrap()
                 .attribute(Mesh::ATTRIBUTE_TANGENT)
                 .is_none()

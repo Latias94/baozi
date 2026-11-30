@@ -431,13 +431,20 @@ fn pointer_interpolation_preserves_finite_overshoot_and_linear_extrapolation() {
         AnimationValues::Scalar(vec![0.0, 0.5, 4.0, -4.0, 0.5, 4.0]),
     );
     channel.extrapolation = AnimationExtrapolation::Linear;
-    let clip = scene.add_animation(AnimationClip::new(1.0, vec![channel]));
+    let constant = AnimationChannel::new(
+        AnimationTarget::Pointer("/materials/0/pbrMetallicRoughness/metallicFactor".into()),
+        AnimationInterpolation::Step,
+        vec![0.0],
+        AnimationValues::Scalar(vec![0.25]),
+    );
+    let clip = scene.add_animation(AnimationClip::new(1.0, vec![constant, channel]));
     let evaluator = SceneEvaluator::new();
-    let mut reused = Vec::with_capacity(1);
+    let mut reused = Vec::with_capacity(2);
     let buffer = reused.as_ptr();
     for (time, expected) in [(0.0, 0.5), (0.5, 1.5), (1.0, 0.5), (1.5, -1.5)] {
         let samples = evaluator.evaluate_pointers_at(&scene, clip, time).unwrap();
-        assert_eq!(samples[0].1, AnimationPointerValue::Scalar(expected));
+        assert_eq!(samples[0].1, AnimationPointerValue::Scalar(0.25));
+        assert_eq!(samples[1].1, AnimationPointerValue::Scalar(expected));
         evaluator
             .evaluate_pointers_into(&scene, clip, time, &mut reused)
             .unwrap();
@@ -450,7 +457,7 @@ fn pointer_interpolation_preserves_finite_overshoot_and_linear_extrapolation() {
     ));
     assert!(reused.is_empty());
     assert_eq!(reused.as_ptr(), buffer);
-    let AnimationValues::Scalar(rows) = &mut scene.animations[0].channels[0].values else {
+    let AnimationValues::Scalar(rows) = &mut scene.animations[0].channels[1].values else {
         unreachable!();
     };
     rows[1] = 1.25;

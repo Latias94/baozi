@@ -73,7 +73,7 @@ pub(super) fn for_each<'a, T: Sync + 'a, Edit: Default + Send>(
     context: &mut PassContext<'_>,
     _workers: usize,
     prepare: impl Fn(usize, &T, &mut PassContext<'_>, &mut Edit) -> Result<(), PostProcessError> + Sync,
-    apply: impl Fn(&mut T, Edit),
+    mut apply: impl FnMut(&mut T, Edit),
 ) -> Result<(), PostProcessError> {
     let items = items.enumerate();
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]

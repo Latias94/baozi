@@ -20,7 +20,7 @@ struct Bundle {
 impl Bundle {
     fn stage_sidecars(context: &mut ExportContext<'_>) -> Result<(), ExportError> {
         context.write_sidecar(FIRST, b"one")?;
-        context.write_sidecar(SECOND, b"two")
+        context.stage_shared_sidecar(SECOND, b"two".as_slice().into())
     }
 }
 

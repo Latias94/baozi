@@ -83,7 +83,7 @@ impl SceneEvaluator {
 
     /// Deforms only the positions of a primitive placement, in world space.
     /// Uses the same position precision and placement indexing as [`Self::deform_primitive_at`].
-    /// Clears the output normals, tangents, and reflection flag without evaluating frame data.
+    /// Clears the output normals and tangents and records the placement's winding reflection.
     /// On error the output may be partially updated.
     pub fn deform_positions_at(
         &self,
@@ -212,8 +212,11 @@ fn deform(
         out.tangents.clear();
         None
     };
-    out.reflected_placement =
-        placement.skin.is_none() && rigid_normals.is_some_and(|value| value.is_reflected());
+    out.reflected_placement = placement.skin.is_none()
+        && rigid_normals.map_or_else(
+            || placement.world.determinant3x3_f64() < 0.0,
+            |transform| transform.is_reflected(),
+        );
     out.wide_positions.clear();
     let wide_positions = match &primitive.positions {
         Positions::F32(base) => {

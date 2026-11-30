@@ -315,29 +315,58 @@ impl Selection {
             project!(textures);
             project!(images);
             project!(samplers);
-            scene.animations = take_field!(animations);
-            self.retain_clips(&mut scene.animations);
+            scene.animations = match source {
+                ProjectSource::Borrowed(source) => self.clone_clips(&source.animations),
+                ProjectSource::Owned(source) => {
+                    let mut clips = std::mem::take(&mut source.animations);
+                    clips.retain_mut(|clip| {
+                        clip.channels
+                            .retain(|channel| self.keeps_target(&channel.target));
+                        !clip.channels.is_empty()
+                    });
+                    clips
+                }
+            };
         }
         SceneRemap::Extract(&ids).rebase(&mut scene)?;
         scene.validate()?;
         Ok(scene)
     }
 
-    fn retain_clips(&self, clips: &mut Vec<AnimationClip>) {
-        clips.retain_mut(|clip| {
-            clip.channels.retain(|channel| match channel.target {
-                AnimationTarget::NodeTranslation(node)
-                | AnimationTarget::NodeRotation(node)
-                | AnimationTarget::NodeScale(node)
-                | AnimationTarget::NodeEulerRotation { node, .. } => self.nodes[node.index()],
-                AnimationTarget::MeshInstanceMorphWeights(instance)
-                | AnimationTarget::SparseMorphWeight { instance, .. } => {
-                    self.mesh_instances[instance.index()]
-                }
-                AnimationTarget::Pointer(_) => false,
-            });
-            !clip.channels.is_empty()
-        });
+    fn clone_clips(&self, clips: &[AnimationClip]) -> Vec<AnimationClip> {
+        clips
+            .iter()
+            .filter_map(|clip| {
+                let channels: Vec<_> = clip
+                    .channels
+                    .iter()
+                    .filter(|channel| self.keeps_target(&channel.target))
+                    .cloned()
+                    .collect();
+                (!channels.is_empty()).then(|| AnimationClip {
+                    channels,
+                    name: clip.name.clone(),
+                    metadata: clip.metadata.clone(),
+                    duration: clip.duration,
+                    source_index: clip.source_index,
+                    unique_source_name: clip.unique_source_name.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn keeps_target(&self, target: &AnimationTarget) -> bool {
+        match *target {
+            AnimationTarget::NodeTranslation(node)
+            | AnimationTarget::NodeRotation(node)
+            | AnimationTarget::NodeScale(node)
+            | AnimationTarget::NodeEulerRotation { node, .. } => self.nodes[node.index()],
+            AnimationTarget::MeshInstanceMorphWeights(instance)
+            | AnimationTarget::SparseMorphWeight { instance, .. } => {
+                self.mesh_instances[instance.index()]
+            }
+            AnimationTarget::Pointer(_) => false,
+        }
     }
 }
 

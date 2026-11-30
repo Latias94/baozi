@@ -414,8 +414,7 @@ impl<'a> VertexPacking<'a> {
     }
 
     fn write(&self, out: &mut Vec<u8>) -> Result<(), EvalError> {
-        out.clear();
-        out.try_reserve_exact(self.byte_count)?;
+        out.try_reserve_exact(self.byte_count.saturating_sub(out.len()))?;
         out.resize(self.byte_count, 0);
 
         let mut offset = 0;

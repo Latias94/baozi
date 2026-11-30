@@ -218,6 +218,10 @@ impl GltfExportExtensions {
         self.handlers.push(Arc::new(handler));
         self
     }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.handlers.is_empty()
+    }
 }
 
 impl fmt::Debug for GltfExportExtensions {

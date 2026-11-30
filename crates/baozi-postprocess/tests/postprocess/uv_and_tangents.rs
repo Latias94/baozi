@@ -193,6 +193,18 @@ fn image_up_tangent_generation_commutes_with_basis_and_uv_origin_conversion() {
         [[1.0, 0.0, 0.0, 1.0]; 6]
     );
 
+    let mut generate_first = source.clone();
+    generate_first.space.uv_origin = None;
+    let mut flip_first = generate_first.clone();
+    let mut ctx = PassContext::new();
+    generate.run(&mut generate_first, &mut ctx).unwrap();
+    assert_eq!(generate_first, authored);
+    FlipUVs.run(&mut generate_first, &mut ctx).unwrap();
+    FlipUVs.run(&mut flip_first, &mut ctx).unwrap();
+    generate.run(&mut flip_first, &mut ctx).unwrap();
+    assert_eq!(flip_first.space.uv_origin, Some(UvOrigin::BottomLeft));
+    assert_eq!(flip_first, generate_first);
+
     for space in [
         SceneSpace::GLTF,
         SceneSpace::WGPU,

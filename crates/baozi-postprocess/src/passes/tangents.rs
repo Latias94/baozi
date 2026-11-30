@@ -19,6 +19,7 @@ pub(super) const TANGENT_SPACE_TEXTURE_ROLES: [TextureRole; 3] = [
 ];
 
 /// Generates corner tangents from the selected texture coordinates and existing normals.
+/// If the UV origin is unspecified, successful tangent generation records a top-left origin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GenerateTangents {
@@ -89,7 +90,8 @@ impl GenerateTangents {
                 0
             }
         });
-        ordered::for_each(
+        let mut generated = false;
+        let result = ordered::for_each(
             ordered::primitives(&mut scene.meshes),
             ctx,
             workers,
@@ -100,9 +102,14 @@ impl GenerateTangents {
                 if let Some(tangents) = edit {
                     primitive.tangents = Some(tangents);
                     primitive.bitangents = None;
+                    generated = true;
                 }
             },
-        )
+        );
+        if generated {
+            scene.space.uv_origin.get_or_insert(UvOrigin::TopLeft);
+        }
+        result
     }
 
     fn needs_tangents(&self, primitive: &Primitive) -> bool {
@@ -261,7 +268,7 @@ impl MikkGeometry {
             ));
         }
         let invert_cross = invert_cross_sign(space);
-        let top_left = space.uv_origin == Some(UvOrigin::TopLeft);
+        let top_left = space.uv_origin != Some(UvOrigin::BottomLeft);
         let frame = PositionFrame::from_triangles(primitive, ctx)?;
         // Keep ordinary F32 inputs as authored. Center and scale F64 before narrowing
         // to retain local detail, and condition extreme F32 inputs for Mikk's products.

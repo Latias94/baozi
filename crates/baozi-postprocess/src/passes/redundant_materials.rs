@@ -19,7 +19,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Deduplicates structurally identical materials and optionally compacts unused appearance resources.
 /// Names, authored metadata, binding order, and independent VRM expression and animation targets
-/// are preserved. When equivalent materials merge, the first material retains its source index.
+/// are preserved. A merged material keeps its source index only when the inputs share that index.
 /// Animated and pinned materials survive pruning and keep distinct IDs.
 /// Images with `baozi:pin = true` survive pruning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

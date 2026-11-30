@@ -57,6 +57,10 @@ macro_rules! append_arenas {
             }
         )+
 
+        fn has_entities(scene: &Scene) -> bool {
+            false $(|| !scene.$arena.is_empty())+
+        }
+
         fn extend_scene(target: &mut Scene, source: Scene) {
             let Scene { name, space: _, roots, metadata, $($arena),+ } = source;
             if target.name.is_none() {
@@ -111,8 +115,8 @@ impl Scene {
     /// values are maps. IDs in application metadata are not remapped.
     ///
     /// The source's owned payloads move into the destination without cloning either scene.
-    /// A nonempty merge clears glTF document provenance on both inputs. An empty destination
-    /// adopts the source's provenance.
+    /// A merge with entities on both sides clears glTF document provenance. A scene with no
+    /// entities can contribute its name and metadata without clearing provenance.
     ///
     /// # Errors
     ///
@@ -176,7 +180,7 @@ impl Scene {
         if *self == Self::default() {
             *self = incoming;
         } else {
-            if incoming != Self::default() {
+            if has_entities(self) && has_entities(&incoming) {
                 self.clear_source_provenance();
                 incoming.clear_source_provenance();
             }

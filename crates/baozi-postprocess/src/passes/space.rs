@@ -177,6 +177,7 @@ impl PostProcessPass for ConvertSpace {
 /// Re-parameterizes all texture coordinates across V = 0.5 and changes the UV origin.
 ///
 /// This conjugates texture transforms without changing the image-up tangent frame.
+/// Unspecified UV origins are treated as top-left.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FlipUVs;
 
@@ -199,7 +200,7 @@ impl PostProcessPass for FlipUVs {
             ctx.check_cancelled()?;
             convert_material(material, 1.0, true)?;
         }
-        scene.space.uv_origin = scene.space.uv_origin.map(|origin| match origin {
+        scene.space.uv_origin = Some(match scene.space.uv_origin.unwrap_or(UvOrigin::TopLeft) {
             UvOrigin::TopLeft => UvOrigin::BottomLeft,
             UvOrigin::BottomLeft => UvOrigin::TopLeft,
         });

@@ -47,8 +47,8 @@ pub trait ExportSink {
     /// Optionally opens a staged writer for the primary asset without publishing it.
     ///
     /// Return `Ok(None)` to accept the primary as owned bytes instead. The writer
-    /// cannot borrow the sink because sidecars still go through
-    /// [`Self::write_owned_asset`] before the writer commits.
+    /// cannot borrow the sink because sidecars still go through the sink before
+    /// the writer commits.
     fn open_asset(&mut self, _name: &str) -> io::Result<Option<Box<dyn StagedExportAsset>>> {
         Ok(None)
     }
@@ -61,9 +61,10 @@ pub trait ExportSink {
         self.write_asset(&name, &bytes)
     }
 
-    /// Writes a shared asset. The default borrows the bytes for the duration of the call.
+    /// Writes a shared asset, letting the sink retain or borrow the allocation directly.
+    /// The default forwards to [`Self::write_owned_asset`].
     fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
-        self.write_asset(&name, &bytes)
+        self.write_owned_asset(name, bytes.into_vec())
     }
 }
 
@@ -85,6 +86,10 @@ where
 {
     fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         self(name, bytes)
+    }
+
+    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
+        self(&name, &bytes)
     }
 }
 

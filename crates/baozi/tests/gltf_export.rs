@@ -6,16 +6,17 @@ use std::io::Write;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
-    AttributeDomain, AuthoredTransform, Camera, ColorChannel, ColorInterpretation, CustomAttribute,
-    CustomAttributeData, EulerOrder, FrontFaceWinding, Image, ImageData, ImageId, InfluenceRows,
-    Light, LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
-    MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, MetadataValue,
-    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene,
-    SceneSpace, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureId,
-    TextureRole, TopologyKind, TypedAttribute, Vec3,
+    AnisotropyFactors, AttributeDomain, AuthoredTransform, Camera, ColorChannel,
+    ColorInterpretation, CustomAttribute, CustomAttributeData, EulerOrder, FrontFaceWinding, Image,
+    ImageData, ImageId, InfluenceRows, Light, LightId, LightKind, LogicalMesh, Mat4, Material,
+    MaterialId, MaterialVariant, MaterialVariantId, MeshId, MeshInstance, MeshInstanceId,
+    MetadataMap, MetadataValue, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId,
+    PbrMetallicRoughness, Primitive, Quat, Scene, SceneSpace, Skin, SkinId, TexcoordChannel,
+    TexcoordValues, Texture, TextureBinding, TextureId, TextureRole, TopologyKind, TypedAttribute,
+    UvOrigin, Vec3,
 };
 #[cfg(feature = "format-vrm")]
-use baozi_core::{ShadingModel, ToonFactors, UvOrigin};
+use baozi_core::{ShadingModel, ToonFactors};
 use baozi_export::formats::{
     GltfBuffer, GltfExportExtension, GltfExportExtensionContext, GltfExportExtensions,
     GltfExtensionTarget, GltfImageStorage,
@@ -115,6 +116,52 @@ fn generated_tangents_roundtrip_with_the_authored_gltf_image_up_sign() {
 }
 
 #[test]
+fn uv_origin_conversion_preserves_anisotropy_rotation_keys() {
+    let mut primitive = primitive();
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0.0; 2], [1.0, 0.0], [0.0, 1.0]]),
+    ));
+    let mut scene = triangle_scene(primitive);
+    scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+    let factors = AnisotropyFactors {
+        strength: 0.5,
+        rotation: 0.25,
+    };
+    let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+    material.anisotropy = Some(factors);
+    let material = scene.add_material(material);
+    scene.meshes[0].primitives[0].material = Some(material);
+    let target = AnimationTarget::Pointer(
+        "/materials/0/extensions/KHR_materials_anisotropy/anisotropyRotation".into(),
+    );
+    let values = AnimationValues::Scalar(vec![0.25, -0.75]);
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            target.clone(),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            values.clone(),
+        )],
+    ));
+
+    let (data, _) = exporter()
+        .export_to_bytes("anisotropy.glb", &scene)
+        .unwrap();
+    let imported = importer().read_bytes("anisotropy.glb", &data).unwrap();
+    assert_eq!(imported.scene.space.uv_origin, Some(UvOrigin::TopLeft));
+    assert_eq!(imported.scene.materials[0].anisotropy, Some(factors));
+    assert_eq!(
+        imported.scene.meshes[0].primitives[0].texcoords[0].values,
+        TexcoordValues::Vec2(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]])
+    );
+    let channel = &imported.scene.animations[0].channels[0];
+    assert_eq!(channel.target, target);
+    assert_eq!(channel.values, values);
+}
+
+#[test]
 fn strict_roundtrip_preserves_large_rotated_node_matrices() {
     for magnitude in [1_000.0, 10_000.0] {
         let matrix = Mat4::from_trs(
@@ -143,6 +190,33 @@ fn strict_roundtrip_preserves_large_rotated_node_matrices() {
             AuthoredTransform::Matrix(matrix)
         );
     }
+}
+
+#[test]
+fn gltf_export_hooks_receive_gltf_space_even_without_texture_coordinates() {
+    struct CheckSpace;
+
+    impl GltfExportExtension for CheckSpace {
+        fn name(&self) -> &'static str {
+            "VENDOR_space_test"
+        }
+
+        fn export(
+            &self,
+            scene: &Scene,
+            context: &mut GltfExportExtensionContext<'_, '_>,
+        ) -> Result<(), ExportError> {
+            assert_eq!(scene.space, SceneSpace::GLTF);
+            context.attach(GltfExtensionTarget::Document, "{}")
+        }
+    }
+
+    let mut scene = triangle_scene(primitive());
+    scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+    exporter()
+        .with_option(GltfExportExtensions::new().with_extension(CheckSpace))
+        .export_to_bytes("extension.gltf", &scene)
+        .unwrap();
 }
 
 #[test]
