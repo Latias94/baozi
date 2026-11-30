@@ -166,6 +166,7 @@ enum Preset {
     Fast,
     Quality,
     Max,
+    Gpu,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -297,11 +298,21 @@ impl Convert {
         use PostProcessFlags as Flags;
 
         let gltf_output = self.is_gltf_output();
-        // Preserve source declarations for the glTF exporter's normalization and loss checks.
+        let gpu_space =
+            if gltf_output || ["usda", "usdc", "usdz"].iter().any(|ext| self.writes(ext)) {
+                SceneSpace::GLTF
+            } else if self.writes("3mf") {
+                SceneSpace::BLENDER
+            } else {
+                SceneSpace::WGPU
+            };
         let mut target_space = self.space.filter(|_| !gltf_output).map(SceneSpace::from);
         if !gltf_output && let Some(unit) = self.unit {
             target_space
-                .get_or_insert(SceneSpace::UNKNOWN)
+                .get_or_insert(match self.preset {
+                    Preset::Gpu => gpu_space,
+                    _ => SceneSpace::UNKNOWN,
+                })
                 .unit_scale_to_meters = Some(unit.meters());
         }
         let mut flags = Flags::empty();
@@ -335,6 +346,7 @@ impl Convert {
             Preset::Fast => Pipeline::realtime_fast(),
             Preset::Quality => Pipeline::realtime_quality(),
             Preset::Max => Pipeline::max_quality(),
+            Preset::Gpu => Pipeline::for_gpu(target_space.take().unwrap_or(gpu_space)),
         }
         .with_flags(flags);
         if let Some(ratio) = self.simplify {
