@@ -36,16 +36,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let input_bytes = source.metadata()?.len();
     let importer = Importer::default();
+    let options = importer.options().clone();
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    let pool = if threads > 1 {
+        Some(std::sync::Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()?,
+        ))
+    } else {
+        None
+    };
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    let options = match &pool {
+        Some(pool) => options.with_thread_pool(pool.clone()),
+        None => options,
+    };
     let start = Instant::now();
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    let mut report = importer.read_file(source)?;
+    let mut report = importer.read_file_with(source, &options)?;
     #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
-    let mut report = importer.read_bytes(
+    let mut report = importer.read_bytes_with(
         source
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(USAGE)?,
         &std::fs::read(source)?,
+        &options,
     )?;
     let import = start.elapsed();
     verify_triangles(&report.scene, triangles)?;
@@ -67,11 +84,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exporter = Exporter::default().with_option(compression);
     let context = baozi::postprocess::PassContext::default();
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()?;
-    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-    let context = context.with_thread_pool(&pool);
+    let context = match pool.as_deref() {
+        Some(pool) => context.with_thread_pool(pool),
+        None => context,
+    };
     let mut context = context;
 
     let start = Instant::now();

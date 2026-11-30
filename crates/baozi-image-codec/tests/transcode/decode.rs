@@ -6,6 +6,7 @@ use baozi_image_codec::{DecodeImagesToRaw, DecodeLimits, decode_image_rgba8};
 use baozi_postprocess::{
     CancellationToken, PassContext, Pipeline, PostProcessErrorKind, PostProcessPass,
 };
+use image::{ExtendedColorType, ImageEncoder, codecs::bmp::BmpEncoder};
 
 use super::{
     TGA, TGA_PIXELS, encoded, fixture_bmp, fixture_jpeg, fixture_png, fixture_webp, scene,
@@ -68,6 +69,40 @@ fn direct_decode_and_pipeline_produce_rgba_pixels_for_standard_rasters() {
     );
     assert_eq!(scene.textures[0].image, ImageId(0));
     assert_eq!(scene.images.last().unwrap(), &external);
+}
+
+#[test]
+fn rgb_raster_expansion_preserves_both_rows_and_the_decode_limit() {
+    let mut bmp = Vec::new();
+    BmpEncoder::new(&mut bmp)
+        .write_image(
+            &[
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+            ],
+            3,
+            2,
+            ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+    let image = Image::new(encoded(&bmp, Some("image/bmp"), None));
+    let token = CancellationToken::new();
+    let mut limits = DecodeLimits {
+        max_pixel_bytes: 6 * 8,
+        ..DecodeLimits::default()
+    };
+    let decoded = decode_image_rgba8(&image, limits, &token).unwrap();
+    assert_eq!((decoded.width, decoded.height), (3, 2));
+    assert_eq!(
+        decoded.bytes.as_ref(),
+        &[
+            1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18,
+            255
+        ]
+    );
+
+    limits.max_pixel_bytes -= 1;
+    let error = decode_image_rgba8(&image, limits, &token).unwrap_err();
+    assert!(error.to_string().contains("pixel memory limit of 47 bytes"));
 }
 
 #[test]

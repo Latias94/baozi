@@ -409,8 +409,7 @@ fn read_skin(
             )));
         }
         Some(AccessorData::open(
-            doc,
-            resources,
+            &resources.buffers,
             source,
             accessor.count(),
             false,

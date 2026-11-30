@@ -49,12 +49,17 @@ impl SharedByteBudget {
         resource: &'static str,
         length: u64,
     ) -> Result<ByteReservation, IoError> {
-        let mut used = self.0.used.lock().unwrap_or_else(PoisonError::into_inner);
-        *used = self.checked_total(resource, *used, length)?;
+        self.charge_io(resource, length)?;
         Ok(ByteReservation {
             budget: self.clone(),
             length,
         })
+    }
+
+    fn charge_io(&self, resource: &'static str, length: u64) -> Result<(), IoError> {
+        let mut used = self.0.used.lock().unwrap_or_else(PoisonError::into_inner);
+        *used = self.checked_total(resource, *used, length)?;
+        Ok(())
     }
 
     pub(crate) fn check_io(&self, resource: &'static str, length: u64) -> Result<(), IoError> {
@@ -102,6 +107,18 @@ pub struct ByteReservation {
 }
 
 impl ByteReservation {
+    /// Charges more bytes to this reservation on the same shared budget.
+    ///
+    /// On failure the existing charge is unchanged. Dropping an uncommitted guard
+    /// releases its full charge, including any bytes added here.
+    pub fn reserve_more(&mut self, resource: &'static str, length: u64) -> Result<(), ImportError> {
+        self.budget
+            .charge_io(resource, length)
+            .map_err(import_limit)?;
+        self.length += length;
+        Ok(())
+    }
+
     /// Keeps the reserved bytes charged for the lifetime of the shared budget.
     pub fn commit(mut self) {
         self.length = 0;
@@ -271,4 +288,33 @@ fn array_bytes(arrays: &[(usize, usize)]) -> Result<u64, ImportError> {
                 .and_then(|bytes| total.checked_add(bytes))
         })
         .ok_or_else(|| ImportError::invalid_data("decoded byte count overflow"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn growing_a_reservation_charges_the_live_ledger_and_rolls_back_its_own_bytes() {
+        let budget = SharedByteBudget::new(20);
+        let peer = budget.reserve("peer decoder", 5).unwrap();
+        let mut batch = budget.reserve("batch", 4).unwrap();
+        batch.reserve_more("array", 9).unwrap();
+        assert_eq!(budget.used(), 18);
+        let error = batch.reserve_more("array", 3).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            crate::ImportErrorKind::LimitExceeded {
+                resource: "array",
+                actual: 21,
+                maximum: 20,
+                ..
+            }
+        ));
+        assert_eq!(budget.used(), 18);
+        drop(batch);
+        assert_eq!(budget.used(), 5);
+        peer.commit();
+        assert_eq!(budget.used(), 5);
+    }
 }

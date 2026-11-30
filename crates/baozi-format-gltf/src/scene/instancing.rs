@@ -100,7 +100,7 @@ pub(super) fn read(
             .1
             .normalization_divisor()
             .map(|divisor| divisor.recip() + f64::from(f32::EPSILON));
-        let accessor = AccessorData::open(doc, resources, index, count, true, ctx)?;
+        let accessor = AccessorData::open(&resources.buffers, index, count, true, ctx)?;
         accessor.for_each(ctx, |row, values| {
             let AuthoredTransform::Trs {
                 translation,

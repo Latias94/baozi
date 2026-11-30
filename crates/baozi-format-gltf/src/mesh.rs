@@ -1,8 +1,11 @@
 mod attributes;
 mod draco;
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+mod parallel;
 
 use std::collections::{BTreeMap, HashSet};
 use std::mem::size_of;
+use std::sync::Arc;
 
 use baozi_core::{
     AttributeDomain, InfluenceRows, LogicalMesh, MaterialId, MaterialVariantId, MetadataValue,
@@ -17,9 +20,10 @@ use serde_json::value::RawValue;
 
 use crate::accessor::{Accessor, AccessorData, Shape};
 use crate::budget::{DecodeBudget, decoded_array};
-use crate::draco::DracoDecodedPrimitive;
+use crate::draco::{DracoDecodedPrimitive, DracoDecoder};
 use crate::integer::{self, Integer};
-use crate::resources::Resources;
+use crate::options::GltfOptions;
+use crate::resources::{Buffers, DecodeContext, Resources};
 use crate::schema::{Document, Extensions, extension, id, item};
 
 use attributes::{Semantic, attribute_sets};
@@ -179,21 +183,34 @@ pub(crate) fn read_mesh(
         });
     }
     mesh.primitives = budget.array(raw.primitives.len(), "mesh primitives")?;
-    for raw in &raw.primitives {
-        ctx.check_cancelled()?;
-        let position = position(raw)?;
-        let vertices = document.accessors[position].count();
-        let reader = MeshReader {
-            document,
-            resources,
-            vertices,
-            quantized,
-            variant_count,
-            draco: None,
+    let decoder = MeshDecode {
+        document,
+        buffers: &resources.buffers,
+        quantized,
+        variant_count,
+        target_count,
+        draco: ctx
+            .option::<GltfOptions>()
+            .and_then(|options| options.draco_decoder.clone()),
+    };
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    if let Some(pool) = ctx.thread_pool()
+        && pool.current_num_threads() > 1
+        && raw.primitives.len() > 1
+    {
+        parallel::read(
+            &decoder,
+            &raw.primitives,
+            &mut mesh.primitives,
             budget,
-        };
+            ctx,
+            pool,
+        )?;
+        return Ok(mesh);
+    }
+    for primitive in &raw.primitives {
         mesh.primitives
-            .push(reader.primitive(raw, position, target_count, ctx)?);
+            .push(decoder.primitive(primitive, budget, ctx)?);
     }
     Ok(mesh)
 }
@@ -205,12 +222,45 @@ fn position(raw: &RawPrimitive) -> Result<usize, ImportError> {
         .ok_or_else(|| ImportError::invalid_data("glTF primitive has no POSITION"))
 }
 
+struct MeshDecode<'a> {
+    document: &'a Document,
+    buffers: &'a Buffers<'a>,
+    quantized: bool,
+    variant_count: usize,
+    target_count: usize,
+    draco: Option<Arc<dyn DracoDecoder>>,
+}
+
+impl MeshDecode<'_> {
+    fn primitive(
+        &self,
+        raw: &RawPrimitive,
+        budget: &DecodeBudget,
+        ctx: &mut impl DecodeContext,
+    ) -> Result<Primitive, ImportError> {
+        ctx.check_cancelled()?;
+        let position = position(raw)?;
+        let reader = MeshReader {
+            document: self.document,
+            buffers: self.buffers,
+            vertices: self.document.accessors[position].count(),
+            quantized: self.quantized,
+            variant_count: self.variant_count,
+            draco_decoder: self.draco.as_deref(),
+            draco: None,
+            budget,
+        };
+        reader.primitive(raw, position, self.target_count, ctx)
+    }
+}
+
 struct MeshReader<'a, 'budget> {
     document: &'a Document,
-    resources: &'a Resources<'a>,
+    buffers: &'a Buffers<'a>,
     vertices: usize,
     quantized: bool,
     variant_count: usize,
+    draco_decoder: Option<&'a dyn DracoDecoder>,
     draco: Option<DracoDecodedPrimitive>,
     budget: &'budget DecodeBudget,
 }
@@ -221,7 +271,7 @@ impl MeshReader<'_, '_> {
         raw: &RawPrimitive,
         position: usize,
         target_count: usize,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Primitive, ImportError> {
         let topology = self.topology(raw)?;
         let [texcoords, colors, joints, weights] = attribute_sets(&raw.attributes)?;
@@ -380,24 +430,15 @@ impl MeshReader<'_, '_> {
         Ok((accessor, restart))
     }
 
-    fn indices(&self, index: usize, ctx: &mut ImportContext<'_>) -> Result<Vec<u32>, ImportError> {
+    fn indices(&self, index: usize, ctx: &mut impl DecodeContext) -> Result<Vec<u32>, ImportError> {
         let (accessor, restart) = self.index_accessor(index)?;
         let data = match self
             .draco
             .as_ref()
             .and_then(|output| output.indices.as_ref())
         {
-            Some(data) => {
-                AccessorData::from_packed(self.document, self.resources, index, &data.bytes, ctx)?
-            }
-            None => AccessorData::open(
-                self.document,
-                self.resources,
-                index,
-                accessor.count(),
-                false,
-                ctx,
-            )?,
+            Some(data) => AccessorData::from_packed(self.buffers, index, &data.bytes, ctx)?,
+            None => AccessorData::open(self.buffers, index, accessor.count(), false, ctx)?,
         };
         let mut indices = self.budget.array(accessor.count(), "primitive indices")?;
         data.for_each(ctx, |_, row| {
@@ -417,7 +458,7 @@ impl MeshReader<'_, '_> {
         &self,
         raw: &RawPrimitive,
         count: usize,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Vec<MorphTargetDeltas>, ImportError> {
         let mut targets = self.budget.array(count, "primitive morph targets")?;
         for target in raw.targets.iter().flatten() {
@@ -460,7 +501,7 @@ impl MeshReader<'_, '_> {
         &self,
         joint_sets: &AttributeSet<'_>,
         weight_sets: &AttributeSet<'_>,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<InfluenceRows, ImportError> {
         let row_width = joint_sets
             .len()

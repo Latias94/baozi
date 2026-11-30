@@ -15,8 +15,14 @@ categories = ["parser-implementations", "rendering::data-formats"]
 [package.metadata.docs.rs]
 all-features = true
 
+[features]
+parallel = ["dep:rayon", "baozi-import/parallel"]
+
 [dependencies]
 baozi-core.workspace = true
 baozi-import.workspace = true
 base64.workspace = true
 flate2.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = { workspace = true, optional = true }

@@ -325,6 +325,18 @@ impl<'a> ImportContext<'a> {
         self.options.option()
     }
 
+    /// Borrows the host-owned native worker pool, if configured for this import.
+    ///
+    /// Returns `None` on a worker of another Rayon pool to avoid running its queued
+    /// work during a blocking handoff. Reserve bounded work and visit results in
+    /// source order on the calling thread.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn thread_pool(&self) -> Option<&'a rayon::ThreadPool> {
+        self.options.thread_pool().filter(|pool| {
+            rayon::current_thread_index().is_none() || pool.current_thread_index().is_some()
+        })
+    }
+
     /// Records a diagnostic if the import has room for more diagnostics.
     pub fn warn(&mut self, diagnostic: Diagnostic) {
         if self.diagnostics.len() < self.limits().max_diagnostics {

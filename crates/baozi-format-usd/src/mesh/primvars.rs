@@ -4,7 +4,9 @@ use baozi_core::{
     AttributeDomain, ColorChannel, ColorInterpretation, Primitive, TexcoordChannel, TexcoordValues,
     TypedAttribute,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportErrorKind};
+use baozi_import::{CancellationToken, DecodeBudget, ImportContext, ImportError, ImportErrorKind};
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+use rayon::{ThreadPool, prelude::*};
 
 use crate::layer::{Prim, Property, Value, field, push};
 
@@ -14,6 +16,9 @@ use super::{
     Opinion, checkpoint, index, owned_name, recover, reserve_map_entry, scalar, split_opinion,
     tuple,
 };
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+const PARALLEL_MIN_ROWS: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interpolation {
@@ -190,14 +195,14 @@ impl<const N: usize> Primvar<N> {
     fn project(
         &self,
         projection: &Projection<'_>,
-        budget: &DecodeBudget,
-        context: &ImportContext<'_>,
-    ) -> Result<Vec<[f32; N]>, ImportError> {
+        values: &mut Vec<[f32; N]>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ImportError> {
         projection.sample(
             self.interpolation.domain(),
+            values,
             |site| self.at(&site),
-            budget,
-            context,
+            cancellation,
         )
     }
 }
@@ -373,22 +378,40 @@ impl<'a> Primvars<'a> {
         {
             return Ok(None);
         }
-        self.normals(projection, budget, context)
+        let mut normals = self.allocate_normals(projection, budget)?;
+        self.project_normals(normals.as_mut(), projection, context.cancellation())?;
+        Ok(normals)
     }
 
-    fn normals(
+    fn allocate_normals(
         &self,
         projection: &Projection<'_>,
         budget: &DecodeBudget,
-        context: &ImportContext<'_>,
     ) -> Result<Option<TypedAttribute<[f32; 3]>>, ImportError> {
         if let Some(normal) = &self.normal {
+            let domain = normal.interpolation.domain();
             Ok(Some(TypedAttribute::new(
-                normal.interpolation.domain(),
-                normal.project(projection, budget, context)?,
+                domain,
+                projection.allocate(domain, budget)?,
             )))
         } else {
-            projection.faceted_normals(budget, context)
+            projection.allocate_faceted_normals(budget)
+        }
+    }
+
+    fn project_normals(
+        &self,
+        normals: Option<&mut TypedAttribute<[f32; 3]>>,
+        projection: &Projection<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ImportError> {
+        let Some(normals) = normals else {
+            return Ok(());
+        };
+        if let Some(normal) = &self.normal {
+            normal.project(projection, &mut normals.values, cancellation)
+        } else {
+            projection.faceted_normals(&mut normals.values, cancellation)
         }
     }
 
@@ -399,27 +422,37 @@ impl<'a> Primvars<'a> {
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        if primitive.normals.is_none() {
-            primitive.normals = self.normals(projection, budget, context)?;
-        }
+        let normals = if primitive.normals.is_none() {
+            primitive.normals = self.allocate_normals(projection, budget)?;
+            primitive.normals.as_mut()
+        } else {
+            None
+        };
         primitive.texcoords = budget.array(self.uv.len(), "OpenUSD texture coordinate channels")?;
         for &(name, ref uv) in &self.uv {
             context.check_cancelled()?;
             let (domain, values) = match uv {
-                Uv::Vec2(uv) => (
-                    uv.interpolation.domain(),
-                    TexcoordValues::Vec2(uv.project(projection, budget, context)?),
-                ),
-                Uv::Vec3(uv) => (
-                    uv.interpolation.domain(),
-                    TexcoordValues::Vec3(uv.project(projection, budget, context)?),
-                ),
+                Uv::Vec2(uv) => {
+                    let domain = uv.interpolation.domain();
+                    (
+                        domain,
+                        TexcoordValues::Vec2(projection.allocate(domain, budget)?),
+                    )
+                }
+                Uv::Vec3(uv) => {
+                    let domain = uv.interpolation.domain();
+                    (
+                        domain,
+                        TexcoordValues::Vec3(projection.allocate(domain, budget)?),
+                    )
+                }
             };
             let mut channel = TexcoordChannel::new(domain, values);
             channel.name = Some(owned_name(name, budget)?);
             primitive.texcoords.push(channel);
         }
-        if self.color.is_some() || self.opacity.is_some() {
+        context.check_cancelled()?;
+        let color = if self.color.is_some() || self.opacity.is_some() {
             let color_interpolation = self
                 .color
                 .as_ref()
@@ -429,8 +462,44 @@ impl<'a> Primvars<'a> {
                 .as_ref()
                 .map_or(Interpolation::Constant, |opacity| opacity.interpolation);
             let domain = color_interpolation.common(opacity_interpolation).domain();
-            let values = projection.sample(
-                domain,
+            let values = projection.allocate(domain, budget)?;
+            let mut channel = ColorChannel::new(domain, self.color_space, values);
+            channel.name = Some(owned_name("displayColor", budget)?);
+            primitive.colors = budget.array(1, "OpenUSD color channels")?;
+            primitive.colors.push(channel);
+            primitive.colors.first_mut()
+        } else {
+            None
+        };
+
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        let pool = context.thread_pool().filter(|pool| {
+            self.uv.len() + usize::from(normals.is_some()) + usize::from(color.is_some()) > 1
+                && projection.max_rows() >= PARALLEL_MIN_ROWS
+                && pool.current_num_threads() > 1
+        });
+        let cancellation = context.cancellation();
+        let texcoords = &mut primitive.texcoords;
+        let project_normals = || self.project_normals(normals, projection, cancellation);
+        let project_uv = |((_, uv), channel): (&(_, Uv), &mut TexcoordChannel)| match (
+            uv,
+            &mut channel.values,
+        ) {
+            (Uv::Vec2(uv), TexcoordValues::Vec2(values)) => {
+                uv.project(projection, values, cancellation)
+            }
+            (Uv::Vec3(uv), TexcoordValues::Vec3(values)) => {
+                uv.project(projection, values, cancellation)
+            }
+            _ => unreachable!("UV projection buffers have the declared dimensions"),
+        };
+        let project_color = || {
+            let Some(channel) = color else {
+                return Ok(());
+            };
+            projection.sample(
+                channel.domain,
+                &mut channel.values,
                 |site| {
                     let [r, g, b] = self
                         .color
@@ -442,16 +511,44 @@ impl<'a> Primvars<'a> {
                         .map_or([1.0], |opacity| opacity.at(&site));
                     [r, g, b, a]
                 },
-                budget,
-                context,
-            )?;
-            let mut channel = ColorChannel::new(domain, self.color_space, values);
-            channel.name = Some(owned_name("displayColor", budget)?);
-            primitive.colors = budget.array(1, "OpenUSD color channels")?;
-            primitive.colors.push(channel);
+                cancellation,
+            )
+        };
+
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if let Some(pool) = pool {
+            return project_in_pool(
+                pool,
+                project_normals,
+                || {
+                    self.uv
+                        .par_iter()
+                        .zip(texcoords.par_iter_mut())
+                        .try_for_each(project_uv)
+                },
+                project_color,
+            );
         }
-        Ok(())
+        project_normals()?;
+        for uv in self.uv.iter().zip(texcoords) {
+            project_uv(uv)?;
+        }
+        project_color()
     }
+}
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+pub(super) fn project_in_pool(
+    pool: &ThreadPool,
+    normals: impl FnOnce() -> Result<(), ImportError> + Send,
+    texcoords: impl FnOnce() -> Result<(), ImportError> + Send,
+    color: impl FnOnce() -> Result<(), ImportError> + Send,
+) -> Result<(), ImportError> {
+    let (normals, (texcoords, color)) =
+        pool.install(|| rayon::join(normals, || rayon::join(texcoords, color)));
+    normals?;
+    texcoords?;
+    color
 }
 
 fn color_space(

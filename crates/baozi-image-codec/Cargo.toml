@@ -15,6 +15,9 @@ categories = ["multimedia::images", "rendering::data-formats"]
 [package.metadata.docs.rs]
 all-features = true
 
+[features]
+parallel = ["dep:rayon", "baozi-postprocess/parallel"]
+
 [dependencies]
 baozi-core.workspace = true
 baozi-postprocess.workspace = true
@@ -23,6 +26,9 @@ image-webp = "0.2.4"
 png = { version = "0.18", default-features = false }
 rusty_dds = { version = "0.11.6", default-features = false, features = ["decode"] }
 zune-jpeg = { version = "0.4.21", default-features = false }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 image = { version = "0.25.8", default-features = false, features = ["jpeg"] }

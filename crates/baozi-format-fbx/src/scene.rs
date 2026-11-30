@@ -11,9 +11,11 @@ use crate::properties::PropertySet;
 use crate::tree::{push, reserve_one};
 use crate::{animation, cameras_lights, copy_string, deform, geometry, invalid, materials, space};
 
+use self::mesh_jobs::ProjectionQueue;
 pub(crate) use self::models::{Model, Models};
 use self::models::{check_depth, place_models, read_models};
 
+mod mesh_jobs;
 mod models;
 
 pub(crate) struct MeshProjection {
@@ -43,12 +45,7 @@ pub(crate) fn read(
     let stacks = animation.prepare(&mut models, &mut scene, budget, context)?;
     place_models(doc, &models, &mut scene, budget, context)?;
     let materials = materials::read(doc, &mut scene, budget, context)?;
-    let mut meshes = read_attachments(doc, &mut scene, &models, &materials.ids, budget, context)?;
-    for geometry in doc.objects("Geometry") {
-        if geometry.subtype() == "Mesh" && !meshes.variants.contains_key(&geometry.id) {
-            meshes.mesh(geometry, &[], &mut scene, budget, context)?;
-        }
-    }
+    let meshes = read_meshes(doc, &mut scene, &models, &materials.ids, budget, context)?;
     materials.resolve_uv_sets(&mut scene, context)?;
     let morphs = deform::read(
         doc,
@@ -63,13 +60,61 @@ pub(crate) fn read(
     Ok(scene)
 }
 
-fn read_attachments(
+fn read_meshes(
     doc: &Document<'_, '_>,
     scene: &mut Scene,
     models: &Models,
     materials: &HashMap<i64, MaterialId>,
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
+) -> Result<Meshes, ImportError> {
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    if let Some(pool) = context.thread_pool()
+        && pool.current_num_threads() > 1
+    {
+        return pool.in_place_scope_fifo(|scope| {
+            let mut queue = mesh_jobs::Host::new(scope, pool.current_num_threads());
+            assemble_meshes(doc, scene, models, materials, budget, context, &mut queue)
+        });
+    }
+    assemble_meshes(
+        doc,
+        scene,
+        models,
+        materials,
+        budget,
+        context,
+        &mut mesh_jobs::Serial,
+    )
+}
+
+fn assemble_meshes<'tree>(
+    doc: &Document<'tree, '_>,
+    scene: &mut Scene,
+    models: &Models,
+    materials: &HashMap<i64, MaterialId>,
+    budget: &DecodeBudget,
+    context: &mut ImportContext<'_>,
+    queue: &mut impl ProjectionQueue<'tree>,
+) -> Result<Meshes, ImportError> {
+    let mut meshes = read_attachments(doc, scene, models, materials, budget, context, queue)?;
+    for geometry in doc.objects("Geometry") {
+        if geometry.subtype() == "Mesh" && !meshes.variants.contains_key(&geometry.id) {
+            meshes.mesh(geometry, &[], scene, budget, context, queue)?;
+        }
+    }
+    queue.finish(scene, &mut meshes.projections)?;
+    Ok(meshes)
+}
+
+fn read_attachments<'tree>(
+    doc: &Document<'tree, '_>,
+    scene: &mut Scene,
+    models: &Models,
+    materials: &HashMap<i64, MaterialId>,
+    budget: &DecodeBudget,
+    context: &mut ImportContext<'_>,
+    queue: &mut impl ProjectionQueue<'tree>,
 ) -> Result<Meshes, ImportError> {
     let mut meshes = Meshes::default();
     let mut visuals = Visuals::default();
@@ -92,7 +137,7 @@ fn read_attachments(
             match (object.kind(), object.subtype()) {
                 ("Geometry", "Mesh") => {
                     let host = attachment_node(&mut attachment, model, scene, context)?;
-                    let mesh = meshes.mesh(object, &slots, scene, budget, context)?;
+                    let mesh = meshes.mesh(object, &slots, scene, budget, context, queue)?;
                     let projection = &mut meshes.projections[mesh.index()];
                     if projection
                         .instances
@@ -177,13 +222,14 @@ struct Meshes {
 }
 
 impl Meshes {
-    fn mesh(
+    fn mesh<'tree>(
         &mut self,
-        object: Object<'_, '_>,
+        object: Object<'tree, '_>,
         slots: &[MaterialId],
         scene: &mut Scene,
         budget: &DecodeBudget,
         context: &mut ImportContext<'_>,
+        queue: &mut impl ProjectionQueue<'tree>,
     ) -> Result<MeshId, ImportError> {
         if let Some(variants) = self.variants.get(&object.id)
             && let Some(&mesh) = variants.get(slots)
@@ -197,7 +243,8 @@ impl Meshes {
         )?;
         let mesh =
             MeshId::try_from(scene.meshes.len()).map_err(|_| invalid("mesh ID exceeds u32"))?;
-        let geometry = geometry::mesh(object.element, budget, context)?;
+        let deferred = queue.admit(scene, &mut self.projections)?;
+        let geometry = geometry::mesh(object.element, budget, context, deferred)?;
         let mut parts = budget.array(geometry.parts.len(), "FBX primitives")?;
         let mut points = budget.array(geometry.parts.len(), "FBX control point projections")?;
         for part in geometry.parts {
@@ -247,6 +294,14 @@ impl Meshes {
         let mut key = budget.array(slots.len(), "FBX mesh material slot key")?;
         key.extend_from_slice(slots);
         variants.insert(key, mesh);
+        if let Some(work) = geometry.projection {
+            queue.submit(
+                work,
+                &mut scene[mesh],
+                &mut self.projections[mesh.index()],
+                context.cancellation(),
+            )?;
+        }
         Ok(mesh)
     }
 }

@@ -31,7 +31,11 @@ format-collada = ["dep:baozi-format-collada"]
 format-usd = ["dep:baozi-format-usd", "baozi-export?/format-usd"]
 format-vrm = ["format-gltf", "baozi-format-gltf/vrm", "baozi-eval?/vrm"]
 postprocess = ["dep:baozi-postprocess"]
-parallel = ["postprocess", "baozi-postprocess/parallel"]
+parallel = [
+    "postprocess", "baozi-postprocess/parallel", "baozi-import/parallel",
+    "baozi-format-fbx?/parallel", "baozi-format-gltf?/parallel", "baozi-format-usd?/parallel",
+    "baozi-image-codec?/parallel",
+]
 export = ["dep:baozi-export", "baozi-export/meshopt", "baozi-export/format-stl", "baozi-export/format-obj", "baozi-export/format-ply"]
 eval = ["dep:baozi-eval"]
 eval-derive = ["eval", "baozi-eval/derive"]

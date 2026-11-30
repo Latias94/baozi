@@ -5,6 +5,11 @@ Import FBX 7.x documents into an owned Baozi scene. Register `FbxImporter` with
 registry. Both the ASCII and binary decoders use Baozi's import limits and
 cooperative cancellation.
 
+On native targets, enable `parallel` and pass a host-owned Rayon pool through
+`ImportOptions::with_thread_pool` to decode independent binary zlib arrays and
+project independent meshes concurrently. Imports without a pool and all WebAssembly
+imports are serial. Discovery does not inflate binary arrays in either mode.
+
 Set `CustomPropertiesOptions::CaptureAll` through `Importer::with_option` to
 retain authored `Properties70` rows with the `U` flag. Use
 `PrefixAllowlist` to select by case-sensitive FBX property name. Captured

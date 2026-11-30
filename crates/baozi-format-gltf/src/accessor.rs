@@ -2,11 +2,11 @@ mod decode;
 
 use std::ops::Range;
 
-use baozi_import::{ImportContext, ImportError};
+use baozi_import::ImportError;
 use serde::{Deserialize, Deserializer, de};
 
 use crate::integer::{self, Integer};
-use crate::resources::Resources;
+use crate::resources::{Buffers, DecodeContext};
 use crate::schema::{Document, item};
 
 pub(crate) use decode::AccessorData;
@@ -245,12 +245,8 @@ impl Accessor {
             .transpose()
     }
 
-    pub(crate) fn can_use_backing_data(
-        &self,
-        excluded_view: usize,
-        resources: &Resources<'_>,
-    ) -> bool {
-        let available = |view| view != excluded_view && resources.has_view_backing(view);
+    pub(crate) fn can_use_backing_data(&self, excluded_view: usize, buffers: &Buffers<'_>) -> bool {
+        let available = |view| view != excluded_view && buffers.has_view_backing(view);
         let explicit_zeros = [&self.min, &self.max].into_iter().all(|bound| {
             bound.as_ref().is_some_and(|values| {
                 values.len() == self.shape.lanes()
@@ -262,6 +258,15 @@ impl Accessor {
             && self.sparse.as_ref().is_none_or(|sparse| {
                 available(sparse.indices.buffer_view) && available(sparse.values.buffer_view)
             })
+    }
+
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub(crate) fn view_indices(&self, include_base: bool) -> impl Iterator<Item = usize> + '_ {
+        self.buffer_view.filter(|_| include_base).into_iter().chain(
+            self.sparse
+                .iter()
+                .flat_map(|sparse| [sparse.indices.buffer_view, sparse.values.buffer_view]),
+        )
     }
 
     pub(crate) fn packed_byte_len(&self, index: usize) -> Result<usize, ImportError> {
@@ -408,10 +413,10 @@ impl Span {
 
     fn borrow<'a>(
         self,
-        resources: &'a Resources<'_>,
-        ctx: &mut ImportContext<'_>,
+        buffers: &'a Buffers<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Source<'a>, ImportError> {
-        let bytes = resources
+        let bytes = buffers
             .view(self.view, ctx)?
             .get(self.range)
             .ok_or_else(|| invalid("accessor span exceeds available bytes"))?;

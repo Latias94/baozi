@@ -1,7 +1,53 @@
 use baozi_core::AttributeDomain;
-use baozi_import::{DecodeBudget, ImportContext, ImportError};
+use baozi_import::{CancellationToken, DecodeBudget, ImportError};
 
-use super::{Face, MeshSource, checkpoint, edges::Edges};
+use super::{Face, MeshSource, edges::Edges};
+use crate::check_cancelled;
+
+#[derive(Clone, Copy)]
+pub(super) enum Output<'a> {
+    Serial(&'a DecodeBudget),
+    Prepare(&'a DecodeBudget),
+    Fill,
+}
+
+impl<'a> Output<'a> {
+    pub(super) fn budget(self) -> Option<&'a DecodeBudget> {
+        match self {
+            Self::Serial(budget) | Self::Prepare(budget) => Some(budget),
+            Self::Fill => None,
+        }
+    }
+
+    pub(super) fn fills(self) -> bool {
+        !matches!(self, Self::Prepare(_))
+    }
+
+    pub(super) fn reserve<T>(
+        self,
+        values: &mut Vec<T>,
+        count: usize,
+        resource: &'static str,
+    ) -> Result<(), ImportError> {
+        if let Some(budget) = self.budget() {
+            *values = budget.array(count, resource)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn slot<T>(
+        self,
+        values: &mut Vec<T>,
+        index: usize,
+        create: impl FnOnce(&DecodeBudget) -> Result<T, ImportError>,
+    ) -> Result<&mut T, ImportError> {
+        if let Some(budget) = self.budget() {
+            debug_assert_eq!(index, values.len());
+            values.push(create(budget)?);
+        }
+        Ok(&mut values[index])
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sample {
@@ -33,26 +79,30 @@ pub(super) struct Projection<'a> {
     pub(super) control_points: &'a [u32],
     pub(super) corner_count: usize,
     pub(super) edges: Option<&'a Edges>,
+    pub(super) output: Output<'a>,
+    pub(super) token: &'a CancellationToken,
 }
 
 impl Projection<'_> {
+    pub(super) fn check_cancelled(&self) -> Result<(), ImportError> {
+        check_cancelled(self.token)
+    }
+
     pub(super) fn collect<T>(
         &self,
         domain: AttributeDomain,
-        budget: &DecodeBudget,
-        context: &ImportContext<'_>,
+        values: &mut Vec<T>,
         mut value: impl FnMut(Sample) -> T,
-    ) -> Result<Vec<T>, ImportError> {
-        self.collect_lanes::<1, T>(domain, budget, context, |sample| [value(sample)])
+    ) -> Result<(), ImportError> {
+        self.collect_lanes::<1, T>(domain, values, |sample| [value(sample)])
     }
 
     pub(super) fn collect_lanes<const N: usize, T>(
         &self,
         domain: AttributeDomain,
-        budget: &DecodeBudget,
-        context: &ImportContext<'_>,
+        values: &mut Vec<T>,
         mut value: impl FnMut(Sample) -> [T; N],
-    ) -> Result<Vec<T>, ImportError> {
+    ) -> Result<(), ImportError> {
         let rows = match domain {
             AttributeDomain::Vertex => self.control_points.len(),
             AttributeDomain::Face => self.faces.len(),
@@ -62,9 +112,16 @@ impl Projection<'_> {
         let count = rows
             .checked_mul(N)
             .ok_or_else(|| crate::invalid("FBX attribute count overflow"))?;
-        let mut values = budget.array(count, "FBX projected attributes")?;
+        self.output
+            .reserve(values, count, "FBX projected attributes")?;
+        if !self.output.fills() {
+            return Ok(());
+        }
+        debug_assert!(values.is_empty() && values.capacity() >= count);
         let mut append = |sample| {
-            checkpoint(values.len() / N, context)?;
+            if (values.len() / N).is_multiple_of(1024) {
+                self.check_cancelled()?;
+            }
             values.extend(value(sample));
             Ok::<(), ImportError>(())
         };
@@ -94,6 +151,6 @@ impl Projection<'_> {
             }
             _ => unreachable!("only supported attribute domains are constructed"),
         }
-        Ok(values)
+        Ok(())
     }
 }

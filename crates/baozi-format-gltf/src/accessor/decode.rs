@@ -1,10 +1,10 @@
 use std::mem::size_of;
 
 use baozi_core::MorphDelta;
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportLimits, ImportMode};
+use baozi_import::{Diagnostic, ImportError, ImportLimits, ImportMode};
 
 use crate::budget::{DecodeBudget, decoded_array};
-use crate::resources::Resources;
+use crate::resources::{Buffers, DecodeContext};
 use crate::schema::{Document, item};
 
 use super::{Accessor, Component, Layout, Shape, Source, Span, bounds_mismatch, invalid};
@@ -62,11 +62,11 @@ impl SparseSpans {
 
     fn borrow<'a>(
         self,
-        resources: &'a Resources<'_>,
+        buffers: &'a Buffers<'_>,
         count: usize,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<SparseData<'a>, ImportError> {
-        let indices = self.indices.borrow(resources, ctx)?;
+        let indices = self.indices.borrow(buffers, ctx)?;
         let mut previous = None;
         for row in 0..self.count {
             if row.is_multiple_of(4096) {
@@ -82,7 +82,7 @@ impl SparseSpans {
             count: self.count,
             component: self.component,
             indices,
-            values: self.values.borrow(resources, ctx)?,
+            values: self.values.borrow(buffers, ctx)?,
         })
     }
 }
@@ -110,13 +110,13 @@ pub(crate) struct AccessorData<'a> {
 
 impl<'a> AccessorData<'a> {
     pub(crate) fn open(
-        document: &'a Document,
-        resources: &'a Resources<'_>,
+        buffers: &'a Buffers<'_>,
         index: usize,
         maximum: usize,
         vertex: bool,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Self, ImportError> {
+        let document = buffers.document();
         let accessor = item(&document.accessors, index, "accessor")?;
         ImportLimits::check_count("accessor elements", accessor.count, maximum)?;
         ctx.check_cancelled()?;
@@ -126,9 +126,9 @@ impl<'a> AccessorData<'a> {
         )?;
         let base = accessor.base_span(document, layout, vertex)?;
         let sparse = SparseSpans::new(document, accessor, layout)?
-            .map(|spans| spans.borrow(resources, accessor.count, ctx))
+            .map(|spans| spans.borrow(buffers, accessor.count, ctx))
             .transpose()?;
-        let base = base.map(|span| span.borrow(resources, ctx)).transpose()?;
+        let base = base.map(|span| span.borrow(buffers, ctx)).transpose()?;
         Ok(Self {
             accessor,
             index,
@@ -161,19 +161,19 @@ impl<'a> AccessorData<'a> {
     }
 
     pub(crate) fn from_packed(
-        document: &'a Document,
-        resources: &'a Resources<'_>,
+        buffers: &'a Buffers<'_>,
         index: usize,
         bytes: &'a [u8],
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Self, ImportError> {
+        let document = buffers.document();
         let accessor = item(&document.accessors, index, "Draco accessor")?;
         let (layout, divisor) = accessor.layout(index, true)?;
         if accessor.count.checked_mul(layout.stride) != Some(bytes.len()) {
             return Err(invalid("packed accessor length disagrees with its layout"));
         }
         let sparse = SparseSpans::new(document, accessor, layout)?
-            .map(|spans| spans.borrow(resources, accessor.count, ctx))
+            .map(|spans| spans.borrow(buffers, accessor.count, ctx))
             .transpose()?;
         Ok(Self {
             accessor,
@@ -191,7 +191,7 @@ impl<'a> AccessorData<'a> {
 
     pub(crate) fn for_each(
         &self,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
         emit: impl FnMut(usize, &[f64]) -> Result<(), ImportError>,
     ) -> Result<(), ImportError> {
         self.for_prefix(self.accessor.count, ctx, emit)
@@ -200,7 +200,7 @@ impl<'a> AccessorData<'a> {
     pub(crate) fn for_prefix(
         &self,
         count: usize,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
         emit: impl FnMut(usize, &[f64]) -> Result<(), ImportError>,
     ) -> Result<(), ImportError> {
         if count > self.accessor.count {
@@ -229,7 +229,7 @@ impl<'a> AccessorData<'a> {
         rows: impl Iterator<Item = Option<&'a [u8]>>,
         missing_zeros: bool,
         complete: bool,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
         mut emit: impl FnMut(usize, &[f64]) -> Result<(), ImportError>,
     ) -> Result<(), ImportError> {
         let check_bounds = complete && (self.base.is_some() || self.sparse.is_some());
@@ -275,7 +275,7 @@ impl<'a> AccessorData<'a> {
         &self,
         min: &[f64],
         max: &[f64],
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<(), ImportError> {
         let mut rounded = false;
         for (declared, observed) in [(&self.accessor.min, min), (&self.accessor.max, max)] {
@@ -319,7 +319,7 @@ impl<'a> AccessorData<'a> {
 
     pub(crate) fn floats<const N: usize>(
         &self,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
         budget: &DecodeBudget,
     ) -> Result<Vec<[f32; N]>, ImportError> {
         if N != self.accessor.shape.lanes() {
@@ -363,7 +363,7 @@ impl<'a> AccessorData<'a> {
 
     pub(crate) fn morph_delta(
         &self,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
         budget: &DecodeBudget,
     ) -> Result<MorphDelta, ImportError> {
         if self.accessor.shape != Shape::Vec3 {

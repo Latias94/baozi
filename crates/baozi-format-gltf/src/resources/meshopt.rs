@@ -1,4 +1,6 @@
-use std::{cell::OnceCell, collections::HashMap};
+use std::collections::HashMap;
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+use std::sync::{Mutex, PoisonError};
 
 use baozi_import::{ImportContext, ImportError, ImportErrorKind};
 use serde::Deserialize;
@@ -10,7 +12,7 @@ use crate::{
     schema::{Document, extension, item},
 };
 
-use super::{Resources, buffer_range};
+use super::{Buffers, DecodeContext, OnceCell, buffer_range};
 
 const NAME: &str = "EXT_meshopt_compression";
 
@@ -124,6 +126,8 @@ impl Views {
                     compression,
                     length: view.byte_length,
                     decoded: OnceCell::new(),
+                    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+                    decode_lock: Mutex::new(()),
                 },
             );
         }
@@ -139,21 +143,43 @@ pub(super) struct CompressedView {
     compression: Compression,
     length: usize,
     decoded: OnceCell<Vec<u8>>,
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    decode_lock: Mutex<()>,
 }
 
 impl CompressedView {
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub(super) fn resident_cost(&self, buffers: &Buffers<'_>) -> Option<u64> {
+        if self.decoded.get().is_some() {
+            Some(0)
+        } else {
+            buffers
+                .is_resident(self.compression.buffer)
+                .then_some(self.length as u64)
+        }
+    }
+
     pub(super) fn read(
         &self,
-        resources: &Resources<'_>,
-        ctx: &mut ImportContext<'_>,
+        buffers: &Buffers<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<&[u8], ImportError> {
         if let Some(decoded) = self.decoded.get() {
             return Ok(decoded);
         }
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        let _decode_lock = self
+            .decode_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if let Some(decoded) = self.decoded.get() {
+            return Ok(decoded);
+        }
         let compression = &self.compression;
-        let charge = ctx.reserve_bytes("glTF decoded bytes", self.length as u64)?;
+        let charge = ctx.reserve_decoded(self.length as u64)?;
         ctx.check_cancelled()?;
-        let source = resources.buffer_slice(
+        let source = buffers.buffer_slice(
             compression.buffer,
             compression.byte_offset.unwrap_or(0),
             compression.byte_length,

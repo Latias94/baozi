@@ -244,7 +244,8 @@ fn read_channel(
         ));
     }
     budget.check_array::<f64>(input.count())?;
-    let input_data = AccessorData::open(doc, resources, sampler.input, input.count(), false, ctx)?;
+    let input_data =
+        AccessorData::open(&resources.buffers, sampler.input, input.count(), false, ctx)?;
     let mut timestamps = budget.array(input.count(), "glTF animation timestamps")?;
     input_data.for_each(ctx, |_, row| {
         let time = row[0];
@@ -325,7 +326,7 @@ fn read_output<const N: usize>(
     }
     budget.check_array::<[f32; N]>(count)?;
     let values =
-        AccessorData::open(doc, resources, index, count, false, ctx)?.floats(ctx, budget)?;
+        AccessorData::open(&resources.buffers, index, count, false, ctx)?.floats(ctx, budget)?;
     Ok((values, component))
 }
 

@@ -238,6 +238,7 @@ dependencies = [
  "baozi-import",
  "base64",
  "flate2",
+ "rayon",
 ]
 
 [[package]]
@@ -248,6 +249,7 @@ dependencies = [
  "baozi-import",
  "base64",
  "bytemuck",
+ "rayon",
  "serde",
  "serde_json",
  "thiserror",
@@ -262,6 +264,7 @@ dependencies = [
  "baozi-import",
  "glam",
  "half",
+ "rayon",
 ]
 
 [[package]]
@@ -283,6 +286,7 @@ dependencies = [
  "image",
  "image-webp",
  "png",
+ "rayon",
  "rusty_dds",
  "zune-jpeg",
 ]
@@ -299,6 +303,7 @@ dependencies = [
  "memchr",
  "quick-xml",
  "rawzip",
+ "rayon",
  "thiserror",
  "tracing",
 ]

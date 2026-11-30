@@ -166,6 +166,15 @@ fn enforces_a_cumulative_limit_and_passes_the_remaining_allowance() {
     scene.images = vec![external("first.tga"), external("second.tga")];
     let originals = scene.images.clone();
     let limit = PNG.len() * 2 - 1;
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    let mut context = PassContext::default().with_thread_pool(&pool);
+    #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
+    let mut context = PassContext::default();
 
     let error = pass(move |request| {
         let ImageData::External { uri, .. } = request.source else {
@@ -180,7 +189,7 @@ fn enforces_a_cumulative_limit_and_passes_the_remaining_allowance() {
         Ok(Some(png()))
     })
     .with_max_output_bytes(limit)
-    .run(&mut scene, &mut PassContext::default())
+    .run(&mut scene, &mut context)
     .unwrap_err();
 
     assert!(

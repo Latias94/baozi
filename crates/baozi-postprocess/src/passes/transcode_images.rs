@@ -1,13 +1,28 @@
 use std::sync::Arc;
 
-use baozi_core::{ColorInterpretation, ImageData, Scene, TextureBinding, TextureRole};
+use baozi_core::{ColorInterpretation, Image, ImageData, Scene, TextureBinding, TextureRole};
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+use rayon::prelude::*;
 
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
 
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+const MAX_PARALLEL_TRANSCODES: usize = 4;
+
 /// A trusted, caller-supplied codec for preparing scene images.
 pub trait ImageTranscoder: Send + Sync {
+    /// Opts into concurrent, speculative calls when the pass is given a host thread pool.
+    ///
+    /// A call may use less than the remaining output budget and may be repeated or discarded.
+    /// Return an error if the replacement exceeds the supplied allowance. Do not use the
+    /// allowance to choose different output or skip an image, and do not rely on side effects.
+    /// The default keeps calls serial with the exact remaining allowance.
+    fn supports_parallel_transcode(&self) -> bool {
+        false
+    }
+
     /// Encodes a complete image or returns `Ok(None)` to keep the source payload.
     ///
     /// Poll [`ImageTranscodeRequest::check_cancelled`] during expensive work. Check the output
@@ -26,7 +41,7 @@ pub struct ImageTranscodeRequest<'a> {
     pub source: &'a ImageData,
     /// Interpretation of this image in material bindings.
     pub usage: ImageTextureUsage,
-    /// Maximum encoded bytes available for this replacement under the pass's remaining budget.
+    /// Maximum encoded bytes available for this call, at most the pass's remaining budget.
     pub max_output_bytes: usize,
     context: &'a PassContext<'a>,
 }
@@ -123,8 +138,9 @@ impl TranscodedImage {
 /// Replaces selected image payloads in place, preserving image IDs, metadata, and original URIs.
 ///
 /// Replacements are staged until all codec calls and output checks succeed. A codec can skip
-/// images already suitable for the destination. Use [`crate::Pipeline::with`] to run the pass
-/// before exporting the prepared scene.
+/// images already suitable for the destination. On native targets with the `parallel` feature,
+/// codecs that opt in can use the supplied host pool. Use [`crate::Pipeline::with`] to run
+/// the pass before exporting the prepared scene.
 pub struct TranscodeImages {
     transcoder: Arc<dyn ImageTranscoder>,
     max_output_bytes: usize,
@@ -144,6 +160,101 @@ impl TranscodeImages {
         self.max_output_bytes = max_output_bytes;
         self
     }
+
+    fn transcode(
+        &self,
+        image: &Image,
+        usage: ImageTextureUsage,
+        max_output_bytes: usize,
+        context: &PassContext<'_>,
+    ) -> Result<Option<TranscodedImage>, PostProcessError> {
+        context.check_cancelled()?;
+        let result = self.transcoder.transcode(ImageTranscodeRequest {
+            source: &image.data,
+            usage,
+            max_output_bytes,
+            context,
+        });
+        context.check_cancelled()?;
+        result
+    }
+
+    fn replacements(
+        &self,
+        images: &[Image],
+        usages: &[ImageTextureUsage],
+        context: &PassContext<'_>,
+    ) -> Result<Vec<(usize, TranscodedImage)>, PostProcessError> {
+        let mut remaining = self.max_output_bytes;
+        let mut replacements = Vec::new();
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if let Some(pool) = context
+            .thread_pool()
+            .filter(|_| self.transcoder.supports_parallel_transcode())
+        {
+            let width = images
+                .len()
+                .min(pool.current_num_threads())
+                .min(MAX_PARALLEL_TRANSCODES);
+            if width > 1 {
+                let mut ready = Vec::new();
+                ready.try_reserve_exact(width)?;
+                for (batch, (images, usages)) in
+                    images.chunks(width).zip(usages.chunks(width)).enumerate()
+                {
+                    context.check_cancelled()?;
+                    let first = batch * width;
+                    let allowance = remaining / images.len();
+                    let mut staged = 0;
+                    if images.len() > 1 && allowance != 0 {
+                        pool.install(|| {
+                            images
+                                .par_iter()
+                                .zip(usages)
+                                .map(|(image, &usage)| {
+                                    self.transcode(image, usage, allowance, context)
+                                })
+                                .collect_into_vec(&mut ready);
+                        });
+                        for (offset, result) in ready.drain(..).enumerate() {
+                            context.check_cancelled()?;
+                            let Ok(result) = result else { break };
+                            if result
+                                .as_ref()
+                                .is_some_and(|item| item.bytes.len() > allowance)
+                            {
+                                break;
+                            }
+                            stage_replacement(
+                                first + offset,
+                                result,
+                                &mut remaining,
+                                &mut replacements,
+                            )?;
+                            staged = offset + 1;
+                        }
+                    }
+                    for (offset, (image, &usage)) in
+                        images.iter().zip(usages).enumerate().skip(staged)
+                    {
+                        let result = self.transcode(image, usage, remaining, context)?;
+                        stage_replacement(
+                            first + offset,
+                            result,
+                            &mut remaining,
+                            &mut replacements,
+                        )?;
+                    }
+                }
+                return Ok(replacements);
+            }
+        }
+        for (index, (image, &usage)) in images.iter().zip(usages).enumerate() {
+            let result = self.transcode(image, usage, remaining, context)?;
+            stage_replacement(index, result, &mut remaining, &mut replacements)?;
+        }
+        Ok(replacements)
+    }
 }
 
 impl PostProcessPass for TranscodeImages {
@@ -156,36 +267,9 @@ impl PostProcessPass for TranscodeImages {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        let mut remaining = self.max_output_bytes;
-        let mut replacements = Vec::new();
         context.check_cancelled()?;
         let usages = ImageTextureUsage::collect(scene, context)?;
-        for (index, (image, usage)) in scene.images.iter().zip(usages).enumerate() {
-            context.check_cancelled()?;
-            let result = self.transcoder.transcode(ImageTranscodeRequest {
-                source: &image.data,
-                usage,
-                max_output_bytes: remaining,
-                context,
-            });
-            context.check_cancelled()?;
-            let Some(replacement) = result? else {
-                continue;
-            };
-            if replacement.bytes.is_empty() || !is_image_media_type(&replacement.media_type) {
-                return Err(PostProcessError::invalid(format!(
-                    "transcoded image {index} needs nonempty bytes and a valid image MIME type"
-                )));
-            }
-            remaining = remaining.checked_sub(replacement.bytes.len()).ok_or_else(|| {
-                PostProcessError::invalid(format!(
-                    "transcoded image {index} exceeds the remaining output budget of {remaining} bytes"
-                ))
-            })?;
-            replacements.try_reserve(1)?;
-            replacements.push((index, replacement));
-        }
-
+        let replacements = self.replacements(&scene.images, &usages, context)?;
         context.check_cancelled()?;
         for (index, TranscodedImage { bytes, media_type }) in replacements {
             let data = &mut scene.images[index].data;
@@ -202,6 +286,32 @@ impl PostProcessPass for TranscodeImages {
         }
         Ok(())
     }
+}
+
+fn stage_replacement(
+    index: usize,
+    replacement: Option<TranscodedImage>,
+    remaining: &mut usize,
+    replacements: &mut Vec<(usize, TranscodedImage)>,
+) -> Result<(), PostProcessError> {
+    let Some(replacement) = replacement else {
+        return Ok(());
+    };
+    if replacement.bytes.is_empty() || !is_image_media_type(&replacement.media_type) {
+        return Err(PostProcessError::invalid(format!(
+            "transcoded image {index} needs nonempty bytes and a valid image MIME type"
+        )));
+    }
+    *remaining = remaining
+        .checked_sub(replacement.bytes.len())
+        .ok_or_else(|| {
+            PostProcessError::invalid(format!(
+                "transcoded image {index} exceeds the remaining output budget of {remaining} bytes"
+            ))
+        })?;
+    replacements.try_reserve(1)?;
+    replacements.push((index, replacement));
+    Ok(())
 }
 
 fn is_image_media_type(media_type: &str) -> bool {

@@ -631,3 +631,59 @@ fn geometry_limits_charge_authored_and_duplicated_vertices_and_cancel_during_sub
         ImportErrorKind::Cancelled
     ));
 }
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[test]
+fn host_workers_poll_cancellation_during_projection() {
+    use std::sync::Arc;
+
+    use super::primvars::project_in_pool;
+    use super::{CHECK_INTERVAL, projection::Projection, subsets, topology::Topology};
+
+    let case = Importer::default().with_format(MeshCase(|context: &mut ImportContext<'_>| {
+        let budget = DecodeBudget::new(*context.limits(), context.budget());
+        let mesh = mesh();
+        let topology = Topology::read(&mesh, &budget, context)?;
+        let groups = subsets::read(&mesh, std::iter::empty(), &topology, &budget, context)?;
+        let points = [0; CHECK_INTERVAL + 1];
+        let projection = Projection::new(&topology, &groups[0], &points);
+        let domain = AttributeDomain::Vertex;
+        let mut values = projection.allocate(domain, &budget)?;
+        let pool = context.thread_pool().unwrap();
+        assert!(pool.current_thread_index().is_none());
+        let cancellation = context.cancellation();
+        let assert_host_worker = || {
+            assert!(pool.current_thread_index().is_some());
+            Ok(())
+        };
+        let project = || {
+            assert_host_worker()?;
+            let mut first = true;
+            projection.sample(
+                domain,
+                &mut values,
+                |site| {
+                    if std::mem::take(&mut first) {
+                        cancellation.cancel();
+                    }
+                    site.point
+                },
+                cancellation,
+            )
+        };
+        let error =
+            project_in_pool(pool, project, assert_host_worker, assert_host_worker).unwrap_err();
+        assert_eq!(values.len(), CHECK_INTERVAL);
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        Err(error)
+    }));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let options = case.options().clone().with_thread_pool(Arc::new(pool));
+    let error = case
+        .read_bytes_with("mesh.usda", b"", &options)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+}

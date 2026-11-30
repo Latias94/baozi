@@ -5,6 +5,9 @@ use baozi_format_fbx::FbxImporter;
 use baozi_import::{CustomPropertiesOptions, ImportErrorKind, ImportLimits, ImportMode, Importer};
 use flate2::{Compression, write::ZlibEncoder};
 
+#[path = "binary/ordered.rs"]
+mod ordered;
+
 const HEADER_LEN: usize = 27;
 const POSITIONS: [[f64; 3]; 3] = [
     [0.0, 0.0, 0.0],

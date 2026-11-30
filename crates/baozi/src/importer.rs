@@ -507,6 +507,10 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
         if options.progress().is_some() {
             context = context.with_progress(&progress);
         }
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if let Some(pool) = options.thread_pool() {
+            context = context.with_thread_pool(pool);
+        }
         let result =
             pipeline
                 .run_with(&mut report.scene, &mut context)

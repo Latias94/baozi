@@ -2,22 +2,69 @@
 mod meshopt;
 
 use std::borrow::Cow;
+#[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+use std::sync::OnceLock as OnceCell;
 
 use baozi_core::{Image, ImageData, Scene};
 use baozi_import::{
-    AssetHandle, AssetPath, DecodeBudget, Diagnostic, ImageLoadPolicy, ImportContext, ImportError,
-    ImportLimits, ImportMode, try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set,
-    util::uri,
+    AssetHandle, AssetPath, ByteReservation, DecodeBudget, Diagnostic, ImageLoadPolicy,
+    ImportContext, ImportError, ImportLimits, ImportMode, try_reserve, try_reserve_exact,
+    try_reserve_map, try_reserve_set, util::uri,
 };
 
+use crate::budget::DECODED_BYTES;
 use crate::schema::{Document, item};
 
 type Bytes = Arc<[u8]>;
 type UriData = (Bytes, Option<String>);
+
+pub(crate) trait DecodeContext {
+    fn mode(&self) -> ImportMode;
+    fn check_cancelled(&self) -> Result<(), ImportError>;
+    fn warn(&mut self, diagnostic: Diagnostic);
+    fn reserve_decoded(&self, length: u64) -> Result<ByteReservation, ImportError>;
+    fn load_buffer(&mut self, uri: &str, declared_length: usize) -> Result<Bytes, ImportError>;
+}
+
+impl DecodeContext for ImportContext<'_> {
+    fn mode(&self) -> ImportMode {
+        self.mode()
+    }
+
+    fn check_cancelled(&self) -> Result<(), ImportError> {
+        self.check_cancelled()
+    }
+
+    fn warn(&mut self, diagnostic: Diagnostic) {
+        self.warn(diagnostic);
+    }
+
+    fn reserve_decoded(&self, length: u64) -> Result<ByteReservation, ImportError> {
+        self.reserve_bytes(DECODED_BYTES, length)
+    }
+
+    fn load_buffer(&mut self, uri: &str, declared_length: usize) -> Result<Bytes, ImportError> {
+        let (bytes, path) = if is_data_uri(uri) {
+            (read_data_uri(uri, self, UriKind::Buffer)?.0, None)
+        } else {
+            let (path, bytes) = read_external_uri(uri, self, UriKind::Buffer)?;
+            (bytes, Some(path))
+        };
+        if bytes.len() < declared_length {
+            let error = ImportError::invalid_data("external buffer is shorter than declared");
+            return Err(match path {
+                Some(path) => error.with_asset_path(path),
+                None => error,
+            });
+        }
+        Ok(bytes)
+    }
+}
 
 pub(crate) struct ProjectedImages {
     pub(crate) ids: Vec<Option<u32>>,
@@ -25,10 +72,14 @@ pub(crate) struct ProjectedImages {
 }
 
 pub(crate) struct Resources<'a> {
+    pub(crate) buffers: Buffers<'a>,
+    budget: DecodeBudget,
+}
+
+pub(crate) struct Buffers<'a> {
     doc: &'a Document,
     bin: Option<&'a [u8]>,
     external: Vec<OnceCell<Bytes>>,
-    budget: DecodeBudget,
     #[cfg(feature = "meshopt")]
     compressed: meshopt::Views,
 }
@@ -57,13 +108,14 @@ impl<'a> Resources<'a> {
         try_reserve(&mut external, doc.buffers.len(), "glTF buffers")?;
         external.resize_with(doc.buffers.len(), OnceCell::new);
         Ok(Self {
-            doc,
-            bin,
-            external,
-            budget: DecodeBudget::new(*ctx.limits(), ctx.budget())
-                .with_resource("glTF decoded bytes"),
-            #[cfg(feature = "meshopt")]
-            compressed: meshopt::Views::new(doc, bin.is_some(), ctx)?,
+            buffers: Buffers {
+                doc,
+                bin,
+                external,
+                #[cfg(feature = "meshopt")]
+                compressed: meshopt::Views::new(doc, bin.is_some(), ctx)?,
+            },
+            budget: DecodeBudget::new(*ctx.limits(), ctx.budget()).with_resource(DECODED_BYTES),
         })
     }
 
@@ -76,78 +128,7 @@ impl<'a> Resources<'a> {
         index: usize,
         ctx: &mut ImportContext<'_>,
     ) -> Result<&[u8], ImportError> {
-        let view = item(&self.doc.buffer_views, index, "buffer view")?;
-        #[cfg(feature = "meshopt")]
-        if let Some(view) = self.compressed.get(index) {
-            return view.read(self, ctx);
-        }
-        self.buffer_slice(
-            view.buffer,
-            view.byte_offset.unwrap_or(0),
-            view.byte_length,
-            ctx,
-        )
-    }
-
-    pub(crate) fn has_view_backing(&self, index: usize) -> bool {
-        #[cfg(feature = "meshopt")]
-        if self.compressed.get(index).is_some() {
-            return true;
-        }
-        let Some(view) = self.doc.buffer_views.get(index) else {
-            return false;
-        };
-        self.doc.buffers.get(view.buffer).is_some_and(|buffer| {
-            (buffer.uri.is_some() || (view.buffer == 0 && self.bin.is_some()))
-                && buffer_range(
-                    view.byte_offset.unwrap_or(0),
-                    view.byte_length,
-                    buffer.byte_length,
-                )
-                .is_ok()
-        })
-    }
-
-    fn buffer_slice(
-        &self,
-        index: usize,
-        start: usize,
-        length: usize,
-        ctx: &mut ImportContext<'_>,
-    ) -> Result<&[u8], ImportError> {
-        let buffer = item(&self.doc.buffers, index, "buffer")?;
-        let range = buffer_range(start, length, buffer.byte_length)?;
-        let bytes = if let Some(uri) = &buffer.uri {
-            let cached = &self.external[index];
-            if cached.get().is_none() {
-                let (bytes, path) = if is_data_uri(uri) {
-                    (read_data_uri(uri, ctx, UriKind::Buffer)?.0, None)
-                } else {
-                    let (path, bytes) = read_external_uri(uri, ctx, UriKind::Buffer)?;
-                    (bytes, Some(path))
-                };
-                if bytes.len() < buffer.byte_length {
-                    let error =
-                        ImportError::invalid_data("external buffer is shorter than declared");
-                    return Err(match path {
-                        Some(path) => error.with_asset_path(path),
-                        None => error,
-                    });
-                }
-                let _ = cached.set(bytes);
-            }
-            cached
-                .get()
-                .expect("external buffer was initialized")
-                .as_ref()
-        } else {
-            self.bin.filter(|_| index == 0).ok_or_else(|| {
-                ImportError::invalid_data("buffer has neither a URI nor a GLB BIN chunk")
-            })?
-        };
-        bytes
-            .get(range)
-            .ok_or_else(|| ImportError::invalid_data("buffer view exceeds available bytes"))
+        self.buffers.view(index, ctx)
     }
 
     pub(crate) fn read_images(
@@ -156,19 +137,19 @@ impl<'a> Resources<'a> {
         thumbnail: Option<usize>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<ProjectedImages, ImportError> {
+        let doc = self.buffers.doc;
         let mut ranges = HashMap::<ImageView, Bytes>::new();
         let mut inline = HashMap::<&str, UriData>::new();
         let mut external = HashSet::new();
         let policy = ctx.image_load_policy();
         let selected_thumbnail = thumbnail.filter(|&source| {
-            let image = &self.doc.images[source];
+            let image = &doc.images[source];
             policy != ImageLoadPolicy::Skip
                 && (policy == ImageLoadPolicy::ExternalRefOnly
                     || image.buffer_view.is_some()
                     || image.uri.as_deref().is_some_and(is_data_uri))
         });
-        let ids =
-            crate::appearance::image_projection(scene, self.doc.images.len(), selected_thumbnail)?;
+        let ids = crate::appearance::image_projection(scene, doc.images.len(), selected_thumbnail)?;
         #[cfg(feature = "vrm")]
         if let Some((source, id)) =
             thumbnail.and_then(|source| Some((source, ids.get(source).copied().flatten()?)))
@@ -179,14 +160,14 @@ impl<'a> Resources<'a> {
         try_reserve(&mut scene.images, count, "glTF images")?;
         let mut external_paths = Vec::new();
         try_reserve(&mut external_paths, count, "glTF image paths")?;
-        for (image, id) in self.doc.images.iter().zip(&ids) {
+        for (image, id) in doc.images.iter().zip(&ids) {
             if id.is_none() {
                 continue;
             }
             ctx.check_cancelled()?;
             let (data, path) = match (&image.uri, image.buffer_view) {
                 (None, Some(index)) => {
-                    let view = item(&self.doc.buffer_views, index, "image buffer view")?;
+                    let view = item(&doc.buffer_views, index, "image buffer view")?;
                     if view.byte_stride.is_some() {
                         return Err(ImportError::invalid_data(
                             "image buffer view may not have a stride",
@@ -203,7 +184,7 @@ impl<'a> Resources<'a> {
                         view.byte_length,
                     );
                     #[cfg(feature = "meshopt")]
-                    let key = if self.compressed.get(index).is_some() {
+                    let key = if self.buffers.compressed.get(index).is_some() {
                         ImageView::Meshopt(index)
                     } else {
                         key
@@ -263,9 +244,7 @@ impl<'a> Resources<'a> {
             };
             let mut decoded = Image::new(data);
             decoded.name = image.name.clone();
-            decoded.metadata = self
-                .doc
-                .metadata(image.extras.as_deref(), image.extensions.as_ref())?;
+            decoded.metadata = doc.metadata(image.extras.as_deref(), image.extensions.as_ref())?;
             scene.images.push(decoded);
             external_paths.push(path);
         }
@@ -273,6 +252,98 @@ impl<'a> Resources<'a> {
             ids,
             external_paths,
         })
+    }
+}
+
+impl Buffers<'_> {
+    pub(crate) fn document(&self) -> &Document {
+        self.doc
+    }
+
+    pub(crate) fn view(
+        &self,
+        index: usize,
+        ctx: &mut impl DecodeContext,
+    ) -> Result<&[u8], ImportError> {
+        let view = item(&self.doc.buffer_views, index, "buffer view")?;
+        #[cfg(feature = "meshopt")]
+        if let Some(view) = self.compressed.get(index) {
+            return view.read(self, ctx);
+        }
+        self.buffer_slice(
+            view.buffer,
+            view.byte_offset.unwrap_or(0),
+            view.byte_length,
+            ctx,
+        )
+    }
+
+    pub(crate) fn has_view_backing(&self, index: usize) -> bool {
+        #[cfg(feature = "meshopt")]
+        if self.compressed.get(index).is_some() {
+            return true;
+        }
+        let Some(view) = self.doc.buffer_views.get(index) else {
+            return false;
+        };
+        self.doc.buffers.get(view.buffer).is_some_and(|buffer| {
+            (buffer.uri.is_some() || (view.buffer == 0 && self.bin.is_some()))
+                && buffer_range(
+                    view.byte_offset.unwrap_or(0),
+                    view.byte_length,
+                    buffer.byte_length,
+                )
+                .is_ok()
+        })
+    }
+
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub(crate) fn resident_view_cost(&self, index: usize) -> Option<u64> {
+        #[cfg(feature = "meshopt")]
+        if let Some(view) = self.compressed.get(index) {
+            return view.resident_cost(self);
+        }
+        self.is_resident(self.doc.buffer_views.get(index)?.buffer)
+            .then_some(0)
+    }
+
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    fn is_resident(&self, index: usize) -> bool {
+        self.doc.buffers.get(index).is_some_and(|buffer| {
+            if buffer.uri.is_some() {
+                self.external[index].get().is_some()
+            } else {
+                index == 0 && self.bin.is_some()
+            }
+        })
+    }
+
+    fn buffer_slice(
+        &self,
+        index: usize,
+        start: usize,
+        length: usize,
+        ctx: &mut impl DecodeContext,
+    ) -> Result<&[u8], ImportError> {
+        let buffer = item(&self.doc.buffers, index, "buffer")?;
+        let range = buffer_range(start, length, buffer.byte_length)?;
+        let bytes = if let Some(uri) = &buffer.uri {
+            let cached = &self.external[index];
+            match cached.get() {
+                Some(bytes) => bytes.as_ref(),
+                None => {
+                    let bytes = ctx.load_buffer(uri, buffer.byte_length)?;
+                    cached.get_or_init(|| bytes).as_ref()
+                }
+            }
+        } else {
+            self.bin.filter(|_| index == 0).ok_or_else(|| {
+                ImportError::invalid_data("buffer has neither a URI nor a GLB BIN chunk")
+            })?
+        };
+        bytes
+            .get(range)
+            .ok_or_else(|| ImportError::invalid_data("buffer view exceeds available bytes"))
     }
 }
 

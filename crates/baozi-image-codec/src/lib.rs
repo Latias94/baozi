@@ -184,6 +184,10 @@ impl TextureTranscoder {
 }
 
 impl ImageTranscoder for TextureTranscoder {
+    fn supports_parallel_transcode(&self) -> bool {
+        cfg!(all(feature = "parallel", not(target_family = "wasm")))
+    }
+
     fn transcode(
         &self,
         request: ImageTranscodeRequest<'_>,
@@ -251,6 +255,10 @@ impl PngTranscoder {
 }
 
 impl ImageTranscoder for PngTranscoder {
+    fn supports_parallel_transcode(&self) -> bool {
+        self.0.supports_parallel_transcode()
+    }
+
     fn transcode(
         &self,
         request: ImageTranscodeRequest<'_>,

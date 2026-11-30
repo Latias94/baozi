@@ -270,52 +270,72 @@ impl<'a> Layers<'a> {
         &self,
         projection: &Projection<'_>,
         primitive: &mut Primitive,
-        budget: &DecodeBudget,
-        context: &ImportContext<'_>,
     ) -> Result<(), ImportError> {
+        let output = projection.output;
+        let budget = output.budget();
         let normal = self.normals.first();
         let bitangent = self.primary_bitangent.map(|index| &self.bitangents[index]);
         let tangent = self.primary_tangent.map(|index| &self.tangents[index]);
-        let project_vector = |layer: &Vectors<'_, 3>| {
-            let domain = layer.mapping().domain();
-            let values = projection.collect(domain, budget, context, |sample| layer.at(sample))?;
-            Ok::<_, ImportError>(TypedAttribute::new(domain, values))
-        };
-        primitive.normals = normal.map(project_vector).transpose()?;
-        primitive.bitangents = bitangent.map(project_vector).transpose()?;
+        for (layer, target) in [
+            (normal, &mut primitive.normals),
+            (bitangent, &mut primitive.bitangents),
+        ] {
+            if let Some(layer) = layer {
+                let domain = layer.mapping().domain();
+                let target = target.get_or_insert_with(|| TypedAttribute::new(domain, Vec::new()));
+                projection.collect(domain, &mut target.values, |sample| layer.at(sample))?;
+            }
+        }
         if let Some(tangent) = tangent {
-            primitive.tangents = Some(project_tangents(
+            project_tangents(
                 tangent,
                 normal.zip(bitangent),
                 projection,
-                budget,
-                context,
-            )?);
+                &mut primitive.tangents,
+            )?;
         }
 
-        primitive.texcoords = budget.array(self.texcoords.len(), "FBX UV channels")?;
-        for layer in &self.texcoords {
-            context.check_cancelled()?;
+        output.reserve(
+            &mut primitive.texcoords,
+            self.texcoords.len(),
+            "FBX UV channels",
+        )?;
+        for (index, layer) in self.texcoords.iter().enumerate() {
+            projection.check_cancelled()?;
             let domain = layer.mapping().domain();
-            let values = projection.collect(domain, budget, context, |sample| layer.at(sample))?;
-            let mut channel = TexcoordChannel::new(domain, TexcoordValues::Vec2(values));
-            channel.name = layer
-                .name
-                .map(|name| attribute_name(name, None, budget))
-                .transpose()?;
-            primitive.texcoords.push(channel);
+            let channel = output.slot(&mut primitive.texcoords, index, |_| {
+                Ok(TexcoordChannel::new(
+                    domain,
+                    TexcoordValues::Vec2(Vec::new()),
+                ))
+            })?;
+            let TexcoordValues::Vec2(values) = &mut channel.values else {
+                unreachable!("FBX UV layers always have two lanes");
+            };
+            projection.collect(domain, values, |sample| layer.at(sample))?;
+            if let Some((name, budget)) = layer.name.zip(budget) {
+                channel.name = Some(attribute_name(name, None, budget)?);
+            }
         }
-        primitive.colors = budget.array(self.colors.len(), "FBX color channels")?;
-        for layer in &self.colors {
-            context.check_cancelled()?;
+        output.reserve(
+            &mut primitive.colors,
+            self.colors.len(),
+            "FBX color channels",
+        )?;
+        for (index, layer) in self.colors.iter().enumerate() {
+            projection.check_cancelled()?;
             let domain = layer.mapping().domain();
-            let values = projection.collect(domain, budget, context, |sample| layer.at(sample))?;
-            let mut channel = ColorChannel::new(domain, ColorInterpretation::LinearColor, values);
-            channel.name = layer
-                .name
-                .map(|name| attribute_name(name, None, budget))
-                .transpose()?;
-            primitive.colors.push(channel);
+            let channel = output.slot(&mut primitive.colors, index, |_| {
+                Ok(ColorChannel::new(
+                    domain,
+                    ColorInterpretation::LinearColor,
+                    Vec::new(),
+                ))
+            })?;
+            projection.collect(domain, &mut channel.values, |sample| layer.at(sample))?;
+            if let Some((name, budget)) = layer.name.zip(budget) {
+                channel.name = Some(attribute_name(name, None, budget)?);
+            }
         }
 
         let extra_vectors = self.normals.len() - usize::from(normal.is_some())
@@ -333,8 +353,12 @@ impl<'a> Layers<'a> {
             .iter()
             .filter(|(_, layer)| layer.is_some())
             .count();
-        primitive.custom_attributes =
-            budget.array(extra_vectors + extra_smoothing, "FBX custom attributes")?;
+        output.reserve(
+            &mut primitive.custom_attributes,
+            extra_vectors + extra_smoothing,
+            "FBX custom attributes",
+        )?;
+        let mut custom_index = 0;
         for (prefix, layers, primary) in [
             ("fbx.normal.", self.normals.as_slice(), normal.map(|_| 0)),
             (
@@ -349,57 +373,65 @@ impl<'a> Layers<'a> {
             ),
         ] {
             for (index, layer) in layers.iter().enumerate() {
-                context.check_cancelled()?;
+                projection.check_cancelled()?;
                 if Some(index) == primary {
                     continue;
                 }
-                let name = attribute_name(prefix, Some(layer.id), budget)?;
                 let domain = layer.mapping().domain();
-                let (lanes, values) = if layer.w.is_some() {
-                    let values =
-                        projection.collect_lanes::<4, _>(domain, budget, context, |sample| {
-                            let [x, y, z] = layer.at(sample);
-                            [x, y, z, layer.w_at(sample).unwrap_or(0.0)]
-                        })?;
-                    (4, values)
-                } else {
-                    (
-                        3,
-                        projection
-                            .collect_lanes(domain, budget, context, |sample| layer.at(sample))?,
-                    )
+                let lanes = if layer.w.is_some() { 4 } else { 3 };
+                let attribute =
+                    output.slot(&mut primitive.custom_attributes, custom_index, |budget| {
+                        let name = attribute_name(prefix, Some(layer.id), budget)?;
+                        Ok(CustomAttribute::new(
+                            name,
+                            domain,
+                            lanes,
+                            CustomAttributeData::F32(Vec::new()),
+                        ))
+                    })?;
+                custom_index += 1;
+                let CustomAttributeData::F32(values) = &mut attribute.data else {
+                    unreachable!("FBX custom vector values are floats");
                 };
-                primitive.custom_attributes.push(CustomAttribute::new(
-                    name,
-                    domain,
-                    lanes,
-                    CustomAttributeData::F32(values),
-                ));
+                if lanes == 4 {
+                    projection.collect_lanes::<4, _>(domain, values, |sample| {
+                        let [x, y, z] = layer.at(sample);
+                        [x, y, z, layer.w_at(sample).unwrap_or(0.0)]
+                    })?;
+                } else {
+                    projection.collect_lanes(domain, values, |sample| layer.at(sample))?;
+                }
             }
         }
         if let Some(layer) = &self.smoothing.face {
-            primitive.smoothing_groups = Some(projection.collect(
+            projection.collect(
                 AttributeDomain::Face,
-                budget,
-                context,
+                primitive.smoothing_groups.get_or_insert_with(Vec::new),
                 |sample| layer.at(sample).unwrap_or(0) as u32,
-            )?);
+            )?;
         }
         for (name, layer) in custom_smoothing
             .into_iter()
             .filter_map(|(name, layer)| layer.map(|layer| (name, layer)))
         {
             let domain = layer.mapping().domain();
-            let name = attribute_name(name, None, budget)?;
-            let values = projection.collect(domain, budget, context, |sample| {
+            let attribute =
+                output.slot(&mut primitive.custom_attributes, custom_index, |budget| {
+                    let name = attribute_name(name, None, budget)?;
+                    Ok(CustomAttribute::new(
+                        name,
+                        domain,
+                        1,
+                        CustomAttributeData::U32(Vec::new()),
+                    ))
+                })?;
+            custom_index += 1;
+            let CustomAttributeData::U32(values) = &mut attribute.data else {
+                unreachable!("FBX smoothing values are integers");
+            };
+            projection.collect(domain, values, |sample| {
                 layer.at(sample).unwrap_or(0) as u32
             })?;
-            primitive.custom_attributes.push(CustomAttribute::new(
-                name,
-                domain,
-                1,
-                CustomAttributeData::U32(values),
-            ));
         }
         Ok(())
     }
@@ -495,9 +527,8 @@ fn project_tangents(
     tangents: &Vectors<'_, 3>,
     axes: Option<(&Vectors<'_, 3>, &Vectors<'_, 3>)>,
     projection: &Projection<'_>,
-    budget: &DecodeBudget,
-    context: &ImportContext<'_>,
-) -> Result<TangentAttribute, ImportError> {
+    target: &mut Option<TangentAttribute>,
+) -> Result<(), ImportError> {
     let domain = if let Some((normals, bitangents)) = axes {
         let mut mappings = [tangents.mapping(), normals.mapping(), bitangents.mapping()]
             .into_iter()
@@ -512,8 +543,10 @@ fn project_tangents(
     } else {
         tangents.mapping().domain()
     };
+    let tangent = target
+        .get_or_insert_with(|| TangentAttribute::new(domain, Vec::new(), TangentBasis::Unknown));
     let mut signed = true;
-    let values = projection.collect(domain, budget, context, |sample| {
+    projection.collect(domain, &mut tangent.values, |sample| {
         let xyz = tangents.at(sample);
         let authored_w = tangents.w_at(sample);
         // Exporters may report an inconsistent W. Prefer the explicit tangent frame.
@@ -523,12 +556,12 @@ fn project_tangents(
         signed &= sign.is_some();
         [xyz[0], xyz[1], xyz[2], sign.or(authored_w).unwrap_or(0.0)]
     })?;
-    let basis = if signed && !values.is_empty() {
+    tangent.basis = if signed && !tangent.values.is_empty() {
         TangentBasis::SignInW
     } else {
         TangentBasis::Unknown
     };
-    Ok(TangentAttribute::new(domain, values, basis))
+    Ok(())
 }
 
 fn tangent_sign(normal: [f32; 3], tangent: [f32; 3], bitangent: [f32; 3]) -> Option<f32> {

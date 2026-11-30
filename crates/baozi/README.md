@@ -25,8 +25,11 @@ Enable `export` for GLB, glTF, STL, OBJ/MTL, and PLY encoding through `baozi::ex
 `format-3mf` alongside it for 3MF output. Writer and byte outputs work on WebAssembly.
 Enable `fs` alongside `export` for native file output.
 
-Enable `parallel` and supply a Rayon pool through `baozi::postprocess::PassContext::with_thread_pool`
-to run independent post-processing work in parallel. The calling thread still delivers progress.
+On native targets, enable `parallel` and share a host-owned Rayon pool through
+`ImportOptions::with_thread_pool` for independent FBX, USD, and glTF decoding and any post-processing
+attached to the importer. For a standalone pipeline, borrow the pool through
+`baozi::postprocess::PassContext::with_thread_pool`. The calling thread still delivers progress.
+Calls from a worker of a different Rayon pool fall back to serial work.
 
 Enable `eval` for animation sampling, skinning, morphs and GPU buffer packing through
 `baozi::eval`. A single `ScenePose` can be reused across animation frames. `eval-derive` adds

@@ -64,12 +64,33 @@ pub(crate) fn raw<'a>(
 pub(crate) fn raster(
     request: DecodeContext<'_>,
     dimensions: Dimensions,
-    bytes: Vec<u8>,
+    mut bytes: Vec<u8>,
     color: ColorType,
     alpha_only: bool,
     big_endian: bool,
 ) -> Result<Rgba<'static>, PostProcessError> {
     if color == ColorType::Rgba8 {
+        return Ok(Rgba {
+            dimensions,
+            bytes: Cow::Owned(bytes),
+        });
+    }
+    if color == ColorType::Rgb8 {
+        let size = dimensions.rgba_bytes();
+        bytes.try_reserve_exact(size - bytes.len())?;
+        bytes.resize(size, 0);
+        let row_texels = dimensions.width as usize;
+        for start in (0..dimensions.pixels).step_by(row_texels).rev() {
+            request.check_cancelled()?;
+            for index in (start..start + row_texels).rev() {
+                let source = index * 3;
+                let [red, green, blue] = bytes[source..][..3] else {
+                    unreachable!();
+                };
+                let target = index * 4;
+                bytes[target..][..4].copy_from_slice(&[red, green, blue, 255]);
+            }
+        }
         return Ok(Rgba {
             dimensions,
             bytes: Cow::Owned(bytes),
@@ -88,7 +109,6 @@ pub(crate) fn raster(
             (ColorType::L8, &[a]) if alpha_only => [0, 0, 0, a],
             (ColorType::L8, &[l]) => [l, l, l, 255],
             (ColorType::La8, &[l, a]) => [l, l, l, a],
-            (ColorType::Rgb8, &[r, g, b]) => [r, g, b, 255],
             (ColorType::L16, &[l0, l1]) => {
                 let l = sample([l0, l1]);
                 [l, l, l, 255]

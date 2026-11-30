@@ -172,7 +172,7 @@ pub(super) fn read_values(
     resources
         .budget()
         .check_array::<f32>(super::checked_product(count, pointer.components())?)?;
-    let data = AccessorData::open(doc, resources, index, count, false, ctx)?;
+    let data = AccessorData::open(&resources.buffers, index, count, false, ctx)?;
     match shape {
         Shape::Scalar => Ok(AnimationValues::Scalar(
             rows::<1>(&data, resources, pointer, stride, ctx)?.into_flattened(),

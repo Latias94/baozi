@@ -1,9 +1,9 @@
 use baozi_core::TopologyKind;
-use baozi_import::{ImportContext, ImportError};
+use baozi_import::ImportError;
 
 use crate::draco::{self, DracoAccessorRequest, DracoAttributeRequest, DracoDecodeRequest};
 use crate::integer::Integer;
-use crate::options::GltfOptions;
+use crate::resources::DecodeContext;
 use crate::schema::extension;
 
 use super::{MeshReader, RawPrimitive, Semantic};
@@ -13,7 +13,7 @@ impl MeshReader<'_, '_> {
         &self,
         raw: &RawPrimitive,
         topology: TopologyKind,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Option<draco::DracoDecodedPrimitive>, ImportError> {
         let Some(compression) =
             extension::<draco::Compression>(raw.extensions.as_ref(), draco::EXTENSION)?
@@ -59,25 +59,21 @@ impl MeshReader<'_, '_> {
                     &self.document.accessors[index],
                 ))
             });
-        let decoder = ctx
-            .option::<GltfOptions>()
-            .and_then(|options| options.draco_decoder.as_ref())
-            .cloned();
-        let Some(decoder) = decoder else {
+        let Some(decoder) = self.draco_decoder else {
             let listed = |names: &Option<Vec<String>>| {
                 names.iter().flatten().any(|name| name == draco::EXTENSION)
             };
             if listed(&self.document.extensions_required)
                 || !listed(&self.document.extensions_used)
                 || indices.is_some_and(|(_, accessor)| {
-                    !accessor.can_use_backing_data(compression.buffer_view, self.resources)
+                    !accessor.can_use_backing_data(compression.buffer_view, self.buffers)
                 })
             {
                 return Err(draco::missing_decoder());
             }
             for attribute in mapped_attributes {
                 let (_, _, _, accessor) = attribute?;
-                if !accessor.can_use_backing_data(compression.buffer_view, self.resources) {
+                if !accessor.can_use_backing_data(compression.buffer_view, self.buffers) {
                     return Err(draco::missing_decoder());
                 }
             }
@@ -100,8 +96,8 @@ impl MeshReader<'_, '_> {
             });
         }
         let max_output_bytes = draco::output_byte_len(&attributes, indices)?;
-        let decoded = ctx.reserve_bytes("glTF decoded bytes", max_output_bytes as u64)?;
-        let compressed = self.resources.view(compression.buffer_view, ctx)?;
+        let decoded = ctx.reserve_decoded(max_output_bytes as u64)?;
+        let compressed = self.buffers.view(compression.buffer_view, ctx)?;
         if compressed.is_empty() {
             return Err(ImportError::invalid_data("empty Draco buffer view"));
         }

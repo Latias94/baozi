@@ -1,23 +1,24 @@
 use std::ops::Range;
 
 use baozi_core::{Positions, Primitive, TopologyKind};
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
+use baozi_import::{CancellationToken, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
-use crate::{invalid, tree::FbxNode};
+use crate::{check_cancelled, invalid, tree::FbxNode};
 
 mod edges;
 mod layers;
 mod projection;
 
 use layers::Layers;
-use projection::Projection;
+use projection::{Output, Projection};
 
 const UNMAPPED: u32 = u32::MAX;
 
-pub(crate) struct Geometry {
+pub(crate) struct Geometry<'a> {
     pub(crate) parts: Vec<Part>,
     // Includes authored control points unused by any retained polygon.
     pub(crate) control_point_count: usize,
+    pub(crate) projection: Option<Prepared<'a>>,
 }
 
 pub(crate) struct Part {
@@ -28,11 +29,12 @@ pub(crate) struct Part {
     pub(crate) control_points: Vec<u32>,
 }
 
-pub(crate) fn mesh(
-    geometry: &FbxNode<'_>,
+pub(crate) fn mesh<'a>(
+    geometry: &'a FbxNode<'_>,
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
-) -> Result<Geometry, ImportError> {
+    deferred: bool,
+) -> Result<Geometry<'a>, ImportError> {
     let source = MeshSource::read(geometry, budget, context)?;
     let control_point_count = source.control_point_count();
     budget.count_geometry(0, source.polygon_vertices.len())?;
@@ -59,8 +61,13 @@ pub(crate) fn mesh(
         count += usize::from(!pair[0].same_part(pair[1]));
     }
     let mut parts = budget.array(count, "FBX material parts")?;
+    let output = if deferred {
+        Output::Prepare(budget)
+    } else {
+        Output::Serial(budget)
+    };
     if faces.is_empty() && control_point_count != 0 {
-        parts.push(source.part(&[], &layers, &mut [], budget, context)?);
+        parts.push(source.part(&[], &layers, &mut [], output, context)?);
     } else if !faces.is_empty() {
         let mut remap = budget.array(control_point_count, "FBX control-point remap")?;
         for point in 0..control_point_count {
@@ -79,7 +86,7 @@ pub(crate) fn mesh(
                     &faces[start..end],
                     &layers,
                     &mut remap,
-                    budget,
+                    output,
                     context,
                 )?);
                 start = end;
@@ -90,7 +97,54 @@ pub(crate) fn mesh(
     Ok(Geometry {
         parts,
         control_point_count,
+        projection: deferred.then_some(Prepared {
+            source,
+            layers,
+            faces,
+        }),
     })
+}
+
+pub(crate) struct Prepared<'a> {
+    source: MeshSource,
+    layers: Layers<'a>,
+    faces: Vec<Face>,
+}
+
+impl Prepared<'_> {
+    pub(crate) fn fill(
+        &self,
+        primitives: &mut [Primitive],
+        control_points: &[Vec<u32>],
+        token: &CancellationToken,
+    ) -> Result<(), ImportError> {
+        check_cancelled(token)?;
+        let mut groups = self.faces.chunk_by(|left, right| left.same_part(*right));
+        for (primitive, control_points) in primitives.iter_mut().zip(control_points) {
+            let corner_count = primitive.corner_count();
+            let Positions::F64(positions) = &mut primitive.positions else {
+                unreachable!("FBX mesh projection uses f64 positions");
+            };
+            debug_assert!(positions.is_empty() && positions.capacity() >= control_points.len());
+            for (row, &point) in control_points.iter().enumerate() {
+                if row.is_multiple_of(1024) {
+                    check_cancelled(token)?;
+                }
+                positions.push(self.source.position(point as usize));
+            }
+            let projection = Projection {
+                source: &self.source,
+                faces: groups.next().unwrap_or_default(),
+                control_points,
+                corner_count,
+                edges: self.layers.edges.as_ref(),
+                output: Output::Fill,
+                token,
+            };
+            self.layers.project(&projection, primitive)?;
+        }
+        check_cancelled(token)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -236,9 +290,12 @@ impl MeshSource {
         faces: &[Face],
         layers: &Layers<'_>,
         remap: &mut [u32],
-        budget: &DecodeBudget,
+        output: Output<'_>,
         context: &ImportContext<'_>,
     ) -> Result<Part, ImportError> {
+        let budget = output
+            .budget()
+            .expect("part construction requires a decode budget");
         let kind = faces.first().map_or(FaceKind::Surface, |face| face.kind);
         let mut vertex_count = 0;
         let mut corner_count = 0;
@@ -281,8 +338,10 @@ impl MeshSource {
                 checkpoint(indices.len(), context)?;
                 let point = self.point(corner);
                 let vertex = remap[point as usize];
-                if vertex as usize == positions.len() {
-                    positions.push(self.position(point as usize));
+                if vertex as usize == control_points.len() {
+                    if output.fills() {
+                        positions.push(self.position(point as usize));
+                    }
                     control_points.push(point);
                 }
                 indices.push(vertex);
@@ -292,7 +351,9 @@ impl MeshSource {
             // An empty polygon stream leaves the control points available without drawing points.
             for point in 0..vertex_count {
                 checkpoint(point, context)?;
-                positions.push(self.position(point));
+                if output.fills() {
+                    positions.push(self.position(point));
+                }
                 control_points.push(point as u32);
             }
         } else {
@@ -311,8 +372,10 @@ impl MeshSource {
             control_points: &control_points,
             corner_count,
             edges: layers.edges.as_ref(),
+            output,
+            token: context.cancellation(),
         };
-        layers.project(&projection, &mut primitive, budget, context)?;
+        layers.project(&projection, &mut primitive)?;
         Ok(Part {
             primitive,
             material_slot: faces.first().map_or(Some(0), |face| face.material_slot),

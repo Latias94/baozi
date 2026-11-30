@@ -14,6 +14,16 @@ pub(crate) const EXTENSION: &str = "KHR_draco_mesh_compression";
 /// This crate does not select a decoder. The `baozi` facade installs its optional
 /// Draco implementation when built with its `draco` feature.
 pub trait DracoDecoder: Send + Sync {
+    /// Returns whether this decoder accepts overlapping calls for independent primitives.
+    ///
+    /// The default preserves serial callback order even on a host pool. Opted-in
+    /// decoders must not rely on call order or change the import's shared cancellation
+    /// token. A synchronous call already in progress is not interrupted by an earlier
+    /// failure or cancellation.
+    fn supports_parallel_decode(&self) -> bool {
+        false
+    }
+
     /// Decodes one primitive and writes only the requested attributes and indices.
     ///
     /// The bitstream is untrusted. Before allocating output, the decoder must check
@@ -24,6 +34,9 @@ pub trait DracoDecoder: Send + Sync {
     /// The decoder must preserve the primitive's vertex and index order so that
     /// uncompressed attributes and morph targets still refer to the same vertices.
     /// The importer applies any sparse accessor overrides after decoding.
+    ///
+    /// With the `parallel` feature, a caller-provided pool, and
+    /// [`Self::supports_parallel_decode`], requests for independent primitives can overlap.
     fn decode(&self, request: DracoDecodeRequest<'_>)
     -> Result<DracoDecodedPrimitive, ImportError>;
 }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -42,16 +43,19 @@ pub(crate) fn webp(
         }
     }
     limits.pixel_bytes(dimensions, if opaque { 11 } else { 8 })?;
-    let rgb;
     let (pixels, color) = if opaque {
-        rgb = opaque_rgb(request, &rgba)?;
-        (rgb.as_slice(), ColorType::Rgb8)
+        (Cow::Owned(opaque_rgb(request, rgba)?), ColorType::Rgb8)
     } else {
-        (rgba.bytes.as_ref(), ColorType::Rgba8)
+        (rgba.bytes, ColorType::Rgba8)
     };
     request.check_cancelled()?;
-    let result =
-        WebPEncoder::new(&mut output).encode(pixels, dimensions.width, dimensions.height, color);
+    let result = WebPEncoder::new(&mut output).encode(
+        pixels.as_ref(),
+        dimensions.width,
+        dimensions.height,
+        color,
+    );
+    drop(pixels);
     request.check_cancelled()?;
     result.map_err(|error| PostProcessError::invalid(format!("cannot encode WebP: {error}")))?;
     Ok(TranscodedImage::new(Arc::from(output.bytes), "image/webp"))
@@ -59,7 +63,7 @@ pub(crate) fn webp(
 
 fn opaque_rgb(
     request: ImageTranscodeRequest<'_>,
-    rgba: &Rgba<'_>,
+    rgba: Rgba<'_>,
 ) -> Result<Vec<u8>, PostProcessError> {
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(rgba.dimensions.pixels * 3)?;

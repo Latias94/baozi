@@ -55,6 +55,10 @@ impl DracoMeshDecoder {
 }
 
 impl DracoDecoder for DracoMeshDecoder {
+    fn supports_parallel_decode(&self) -> bool {
+        true
+    }
+
     fn decode(
         &self,
         request: DracoDecodeRequest<'_>,

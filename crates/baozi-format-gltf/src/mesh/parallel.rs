@@ -1,0 +1,249 @@
+use std::mem::size_of;
+use std::sync::Arc;
+
+use baozi_core::{
+    ColorChannel, CustomAttribute, MaterialId, MaterialVariantId, MorphTargetDeltas, Primitive,
+    TexcoordChannel,
+};
+use baozi_import::{
+    ByteReservation, CancellationToken, Diagnostic, ImportContext, ImportError, ImportErrorKind,
+    ImportMode, SharedByteBudget,
+};
+use rayon::ThreadPool;
+use rayon::prelude::*;
+
+use crate::accessor::Accessor;
+use crate::budget::{DECODED_BYTES, DecodeBudget};
+use crate::draco::{self, Compression, DracoAttributeRequest};
+use crate::resources::{Buffers, DecodeContext};
+use crate::schema::extension;
+
+use super::{Integer, MeshDecode, RawPrimitive, Semantic, position};
+
+const MAX_BATCH: usize = 8;
+
+pub(super) fn read(
+    mesh: &MeshDecode<'_>,
+    mut primitives: &[RawPrimitive],
+    output: &mut Vec<Primitive>,
+    budget: &DecodeBudget,
+    ctx: &mut ImportContext<'_>,
+    pool: &ThreadPool,
+) -> Result<(), ImportError> {
+    let maximum = pool.current_num_threads().min(MAX_BATCH);
+    let limits = *ctx.limits();
+    let bytes = ctx.budget();
+    let mode = ctx.mode();
+    let cancellation = ctx.cancellation().clone();
+    while let Some((first, rest)) = primitives.split_first() {
+        ctx.check_cancelled()?;
+        let mut remaining = limits.max_total_bytes - bytes.used();
+        let mut width = 0;
+        for raw in primitives.iter().take(maximum) {
+            let Some(bound) = allocation_bound(mesh, raw, &cancellation) else {
+                break;
+            };
+            let Some(next) = remaining.checked_sub(bound) else {
+                break;
+            };
+            remaining = next;
+            width += 1;
+        }
+        if width < 2 {
+            output.push(mesh.primitive(first, budget, ctx)?);
+            primitives = rest;
+            continue;
+        }
+        let mut results: [_; MAX_BATCH] = std::array::from_fn(|_| None);
+        pool.install(|| {
+            primitives[..width]
+                .par_iter()
+                .zip(results[..width].par_iter_mut())
+                .find_map_first(|(raw, slot)| {
+                    let mut worker = Worker {
+                        bytes: &bytes,
+                        mode,
+                        cancellation: &cancellation,
+                        max_diagnostics: limits.max_diagnostics,
+                        diagnostics: Vec::new(),
+                    };
+                    let budget =
+                        DecodeBudget::new(limits, bytes.clone()).with_resource(DECODED_BYTES);
+                    let result = mesh.primitive(raw, &budget, &mut worker);
+                    let failed = result.is_err();
+                    *slot = Some((result, worker.diagnostics));
+                    failed.then_some(())
+                });
+        });
+        for result in results.into_iter().take(width) {
+            let (primitive, diagnostics) = result.expect("decoded prefix before the first error");
+            for diagnostic in diagnostics {
+                ctx.warn(diagnostic);
+            }
+            output.push(primitive?);
+        }
+        primitives = &primitives[width..];
+    }
+    Ok(())
+}
+
+struct Worker<'a> {
+    bytes: &'a SharedByteBudget,
+    mode: ImportMode,
+    cancellation: &'a CancellationToken,
+    max_diagnostics: usize,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl DecodeContext for Worker<'_> {
+    fn mode(&self) -> ImportMode {
+        self.mode
+    }
+
+    fn check_cancelled(&self) -> Result<(), ImportError> {
+        if self.cancellation.is_cancelled() {
+            return Err(ImportErrorKind::Cancelled.into());
+        }
+        Ok(())
+    }
+
+    fn warn(&mut self, diagnostic: Diagnostic) {
+        if self.diagnostics.len() < self.max_diagnostics {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    fn reserve_decoded(&self, length: u64) -> Result<ByteReservation, ImportError> {
+        self.check_cancelled()?;
+        self.bytes.reserve(DECODED_BYTES, length)
+    }
+
+    fn load_buffer(&mut self, _: &str, _: usize) -> Result<Arc<[u8]>, ImportError> {
+        Err(ImportError::invalid_data(
+            "parallel glTF decoding requires a resident buffer",
+        ))
+    }
+}
+
+fn allocation_bound(
+    mesh: &MeshDecode<'_>,
+    raw: &RawPrimitive,
+    cancellation: &CancellationToken,
+) -> Option<u64> {
+    let accessors = &mesh.document.accessors;
+    let vertices = accessors.get(position(raw).ok()?)?.count();
+    let has_draco = raw
+        .extensions
+        .as_ref()
+        .is_some_and(|extensions| extensions.contains_key(draco::EXTENSION));
+    let compression = if let Some(decoder) = &mesh.draco
+        && has_draco
+    {
+        if !decoder.supports_parallel_decode() {
+            return None;
+        }
+        extension::<Compression>(raw.extensions.as_ref(), draco::EXTENSION).ok()?
+    } else {
+        None
+    };
+    let mut bound = Bound {
+        bytes: 0,
+        buffers: mesh.buffers,
+    };
+    if let Some(compression) = &compression {
+        bound.view(compression.buffer_view)?;
+        bound.array::<DracoAttributeRequest<'_>>(compression.attributes.len())?;
+    }
+    let mut texcoord_slots = 0;
+    let mut has_joints = false;
+    for (name, &Integer(index)) in &raw.attributes {
+        if cancellation.is_cancelled() {
+            return None;
+        }
+        let accessor = accessors.get(index)?;
+        let packed = compression
+            .as_ref()
+            .is_some_and(|compression| compression.attributes.contains_key(name));
+        bound.accessor(accessor, index, packed)?;
+        match Semantic::vertex(name).ok()? {
+            Semantic::Position | Semantic::Normal => bound.array::<[f32; 3]>(vertices)?,
+            Semantic::Tangent => bound.array::<[f32; 4]>(vertices)?,
+            Semantic::Texcoord => {
+                let (_, set) = name.split_once('_')?;
+                let slots = set.parse::<usize>().ok()?.checked_add(1)?;
+                texcoord_slots = texcoord_slots.max(slots);
+            }
+            Semantic::Color => {
+                bound.array::<ColorChannel>(1)?;
+                bound.array::<[f32; 4]>(vertices)?;
+            }
+            Semantic::Custom => {
+                bound.array::<CustomAttribute>(1)?;
+                bound.array::<u32>(vertices.checked_mul(accessor.encoding().0.lanes())?)?;
+            }
+            Semantic::Joints => {
+                has_joints = true;
+                bound.array::<[u32; 4]>(vertices)?;
+            }
+            Semantic::Weights => bound.array::<[f32; 4]>(vertices)?,
+        }
+    }
+    bound.array::<TexcoordChannel>(texcoord_slots)?;
+    bound.array::<[f32; 2]>(texcoord_slots.checked_mul(vertices)?)?;
+    if has_joints {
+        bound.array::<u32>(vertices.checked_add(1)?)?;
+    }
+    if let Some(index) = raw.indices {
+        let accessor = accessors.get(index)?;
+        bound.accessor(accessor, index, compression.is_some())?;
+        bound.array::<u32>(accessor.count())?;
+    }
+    bound.array::<MorphTargetDeltas>(mesh.target_count)?;
+    for target in raw.targets.iter().flatten() {
+        for &Integer(index) in target.values() {
+            if cancellation.is_cancelled() {
+                return None;
+            }
+            bound.accessor(accessors.get(index)?, index, false)?;
+            bound.array::<(u32, [f32; 3])>(vertices)?;
+        }
+    }
+    if let Some(variants) = raw
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get(crate::variants::NAME))
+    {
+        bound.array::<(MaterialVariantId, MaterialId)>(variants.get().len())?;
+    }
+    Some(bound.bytes)
+}
+
+struct Bound<'a> {
+    bytes: u64,
+    buffers: &'a Buffers<'a>,
+}
+
+impl Bound<'_> {
+    fn accessor(&mut self, accessor: &Accessor, index: usize, packed: bool) -> Option<()> {
+        for view in accessor.view_indices(!packed) {
+            self.view(view)?;
+        }
+        if packed {
+            self.add(accessor.packed_byte_len(index).ok()? as u64)?;
+        }
+        Some(())
+    }
+
+    fn view(&mut self, view: usize) -> Option<()> {
+        self.add(self.buffers.resident_view_cost(view)?)
+    }
+
+    fn array<T>(&mut self, count: usize) -> Option<()> {
+        self.add((count as u64).checked_mul(size_of::<T>() as u64)?)
+    }
+
+    fn add(&mut self, bytes: u64) -> Option<()> {
+        self.bytes = self.bytes.checked_add(bytes)?;
+        Some(())
+    }
+}

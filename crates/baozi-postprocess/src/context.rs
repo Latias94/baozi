@@ -44,7 +44,7 @@ impl<'a> PostProcessProgress<'a> {
 /// A synchronous observer for [`PostProcessProgress`] events.
 pub type PostProcessProgressCallback<'a> = dyn Fn(PostProcessProgress<'_>) + Send + Sync + 'a;
 
-/// Maps captured scene IDs through completed built-in arena compactions.
+/// Maps captured scene IDs through recorded arena edits.
 ///
 /// Queries return `None` for an unchanged arena or an ID outside the captured input.
 /// `Some(None)` means the original entry was removed. `Some(Some(id))` gives the current ID.
@@ -136,10 +136,19 @@ impl<Id: Copy + Into<u32>> ArenaMap<Id> {
     }
 }
 
-pub(crate) enum ArenaEdit {
+/// An arena's mapping from IDs immediately before a pass edits it to their new IDs.
+///
+/// Include one slot for each pre-edit ID. Use `None` for a removal and the same target ID for
+/// entries merged together. IDs appended by the edit do not need their own slots.
+#[non_exhaustive]
+pub enum ArenaEdit {
+    /// New IDs for entries in `Scene::nodes`.
     Nodes(Vec<Option<NodeId>>),
+    /// New IDs for entries in `Scene::meshes`.
     Meshes(Vec<Option<MeshId>>),
+    /// New IDs for entries in `Scene::materials`.
     Materials(Vec<Option<MaterialId>>),
+    /// New IDs for entries in `Scene::images`.
     Images(Vec<Option<ImageId>>),
 }
 
@@ -151,7 +160,7 @@ pub struct PassContext<'a> {
     diagnostics: Vec<PostProcessDiagnostic>,
     max_diagnostics: usize,
     arena_remap: Option<ArenaRemap>,
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     thread_pool: Option<&'a rayon::ThreadPool>,
 }
 
@@ -165,7 +174,7 @@ impl<'a> PassContext<'a> {
             diagnostics: Vec::new(),
             max_diagnostics: 1024,
             arena_remap: None,
-            #[cfg(feature = "parallel")]
+            #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
             thread_pool: None,
         }
     }
@@ -194,7 +203,7 @@ impl<'a> PassContext<'a> {
     ///
     /// Compositions accumulate across passes run with this context, including through
     /// [`crate::Pipeline::run_with`]. Only entries present at the start of capture are queryable.
-    /// Capture covers completed built-in compactions, including those before a later pass fails.
+    /// Capture covers completed, recorded edits, including those before a later pass fails.
     pub fn with_arena_remap(mut self, scene: &Scene) -> Self {
         self.arena_remap = Some(ArenaRemap::new(scene));
         self
@@ -210,7 +219,11 @@ impl<'a> PassContext<'a> {
         self.arena_remap.take()
     }
 
-    pub(crate) fn record_arena_edit(&mut self, edit: ArenaEdit) {
+    /// Composes a completed arena edit with the existing capture, if enabled.
+    ///
+    /// Call after updating the scene and its references. Passes that remap an arena more than
+    /// once must record each mapping in the order it was applied.
+    pub fn record_arena_edit(&mut self, edit: ArenaEdit) {
         if let Some(remap) = &mut self.arena_remap {
             match edit {
                 ArenaEdit::Nodes(next) => remap.nodes.compose(next),
@@ -221,14 +234,26 @@ impl<'a> PassContext<'a> {
         }
     }
 
-    /// Borrows a host-owned Rayon pool for independent built-in geometry work.
+    /// Configures a borrowed host-owned Rayon pool for independent pass work.
     ///
     /// Without a pool, passes run serially. Small workloads can also run serially with a pool.
     /// Progress callbacks still run on the thread calling [`crate::Pipeline::run_with`].
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     pub fn with_thread_pool(mut self, pool: &'a rayon::ThreadPool) -> Self {
         self.thread_pool = Some(pool);
         self
+    }
+
+    /// Borrows the host pool, if supplied by the caller.
+    ///
+    /// Custom passes can run independent work inside this pool, then apply edits and emit
+    /// diagnostics in serial traversal order. Returns `None` without a pool or on a worker
+    /// of another Rayon pool, where a blocking handoff could execute unrelated queued work.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn thread_pool(&self) -> Option<&'a rayon::ThreadPool> {
+        self.thread_pool.filter(|pool| {
+            rayon::current_thread_index().is_none() || pool.current_thread_index().is_some()
+        })
     }
 
     /// Returns a cancellation error when either cancellation source has been signalled.
@@ -276,12 +301,7 @@ impl<'a> PassContext<'a> {
         self.diagnostics
     }
 
-    #[cfg(feature = "parallel")]
-    pub(crate) fn thread_pool(&self) -> Option<&'a rayon::ThreadPool> {
-        self.thread_pool
-    }
-
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     pub(crate) fn fork(&self) -> Self {
         Self {
             cancel: self.cancel,
@@ -294,14 +314,14 @@ impl<'a> PassContext<'a> {
         }
     }
 
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     pub(crate) fn merge_diagnostics(&mut self, diagnostics: Vec<PostProcessDiagnostic>) {
         let remaining = self.remaining_diagnostics();
         self.diagnostics
             .extend(diagnostics.into_iter().take(remaining));
     }
 
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     fn remaining_diagnostics(&self) -> usize {
         self.max_diagnostics.saturating_sub(self.diagnostics.len())
     }

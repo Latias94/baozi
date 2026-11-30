@@ -8,6 +8,21 @@ pixels share their existing storage. To prepare an entire scene, run `DecodeImag
 It replaces encoded images with `ImageData::Pixels`, preserves IDs and metadata, and leaves
 URI-only images alone. It does not open files or encode PNG.
 
+On native targets, enable `parallel` and supply a Rayon pool through
+`PassContext::with_thread_pool` to decode or transcode independent images. Each batch is limited
+to four images and to the pool size to bound overlapping scratch space. Both passes run serially
+without a supplied pool or on WebAssembly. They charge the aggregate replacement budget in image
+order and leave the scene unchanged on failure or cancellation.
+
+Overlapping image work can use more peak memory than a serial run. Use a smaller pool or
+omit it for image passes when memory is the tighter constraint.
+
+Speculative raw decodes divide the remaining budget among the batch as limits for pixel working
+memory. Speculative transcodes divide the budget for encoded output and still use the codec's
+per-image scratch limits. When a speculative allowance prevents completion, the pass discards the
+unprocessed batch results and replays them in source order with the original per-image limits and
+the exact remaining output budget.
+
 ```rust,no_run
 use baozi_core::{CancellationToken, Image};
 use baozi_image_codec::{DecodeLimits, DecodedImage, decode_image_rgba8};

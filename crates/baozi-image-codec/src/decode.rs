@@ -3,8 +3,13 @@ use std::sync::Arc;
 
 use baozi_core::{CancellationToken, Image, ImageData, PixelFormat, Scene};
 use baozi_postprocess::{PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass};
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+use rayon::prelude::*;
 
 use crate::{DecodeLimits, Rgba, dds, pixels, raster};
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+const MAX_PARALLEL_DECODES: usize = 4;
 
 /// A tightly packed, straight-alpha image in row-major RGBA8 order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +65,7 @@ pub fn decode_image_rgba8(
 ///
 /// Image IDs and metadata are preserved. Pixel data and external references are left
 /// alone. Unsupported data, a budget failure, or cancellation leaves all images unchanged.
+/// On native targets, the `parallel` feature can use a host pool supplied in [`PassContext`].
 #[derive(Debug, Clone)]
 pub struct DecodeImagesToRaw {
     limits: DecodeLimits,
@@ -94,6 +100,68 @@ impl DecodeImagesToRaw {
         self.max_output_bytes = max_output_bytes;
         self
     }
+
+    fn prepare_in_order<'image, T: Send>(
+        &self,
+        images: &'image [Image],
+        context: &PassContext<'_>,
+        prepare: impl Fn(&'image Image, DecodeLimits) -> Result<T, PostProcessError> + Sync,
+        mut stage: impl FnMut(usize, T, &mut usize) -> Result<(), PostProcessError>,
+    ) -> Result<(), PostProcessError> {
+        let mut remaining = self.max_output_bytes;
+        let prepare = |image, limits| {
+            context.check_cancelled()?;
+            prepare(image, limits)
+        };
+        context.check_cancelled()?;
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if let Some(pool) = context.thread_pool() {
+            let width = pool
+                .current_num_threads()
+                .min(images.len())
+                .min(MAX_PARALLEL_DECODES);
+            if width > 1 {
+                let mut ready = Vec::new();
+                ready.try_reserve_exact(width)?;
+                for (batch, chunk) in images.chunks(width).enumerate() {
+                    context.check_cancelled()?;
+                    let first = batch * width;
+                    let worker_limits = DecodeLimits {
+                        max_pixel_bytes: self.limits.max_pixel_bytes.min(remaining / chunk.len()),
+                        ..self.limits
+                    };
+                    let mut staged = 0;
+                    if chunk.len() > 1
+                        && worker_limits.max_pixel_bytes >= 2 * PixelFormat::Rgba8.bytes_per_pixel()
+                    {
+                        pool.install(|| {
+                            chunk
+                                .par_iter()
+                                .map(|image| prepare(image, worker_limits))
+                                .collect_into_vec(&mut ready);
+                        });
+                        for (offset, result) in ready.drain(..).enumerate() {
+                            context.check_cancelled()?;
+                            let result = match result {
+                                Err(_) if worker_limits != self.limits => break,
+                                result => result?,
+                            };
+                            stage(first + offset, result, &mut remaining)?;
+                            staged = offset + 1;
+                        }
+                    }
+                    for (offset, image) in chunk.iter().enumerate().skip(staged) {
+                        stage(first + offset, prepare(image, self.limits)?, &mut remaining)?;
+                    }
+                }
+                return Ok(());
+            }
+        }
+        for (index, image) in images.iter().enumerate() {
+            stage(index, prepare(image, self.limits)?, &mut remaining)?;
+        }
+        Ok(())
+    }
 }
 
 impl PostProcessPass for DecodeImagesToRaw {
@@ -106,26 +174,38 @@ impl PostProcessPass for DecodeImagesToRaw {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        let mut remaining = self.max_output_bytes;
         let mut replacements = Vec::new();
-        for (index, image) in scene.images.iter().enumerate() {
-            context.check_cancelled()?;
-            if !matches!(image.data, ImageData::Encoded { .. }) {
-                continue;
-            }
-            let image = decoded(
-                &image.data,
-                self.limits,
-                DecodeContext(&|| context.check_cancelled()),
-            )?;
-            remaining = remaining.checked_sub(image.bytes.len()).ok_or_else(|| {
-                PostProcessError::invalid(format!(
-                    "decoded image {index} exceeds the remaining output budget of {remaining} bytes"
-                ))
-            })?;
-            replacements.try_reserve(1)?;
-            replacements.push((index, image));
-        }
+        self.prepare_in_order(
+            &scene.images,
+            context,
+            |image, limits| {
+                if !matches!(image.data, ImageData::Encoded { .. }) {
+                    return Ok(None);
+                }
+                decoded_rgba(&image.data, limits, DecodeContext(&|| context.check_cancelled()))
+                    .map(Some)
+            },
+            |index, rgba, remaining| {
+                let Some(Rgba { dimensions, bytes }) = rgba else {
+                    return Ok(());
+                };
+                *remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| {
+                    PostProcessError::invalid(format!(
+                        "decoded image {index} exceeds the remaining output budget of {remaining} bytes"
+                    ))
+                })?;
+                replacements.try_reserve(1)?;
+                replacements.push((
+                    index,
+                    DecodedImage {
+                        width: dimensions.width,
+                        height: dimensions.height,
+                        bytes: Arc::from(bytes.as_ref()),
+                    },
+                ));
+                Ok(())
+            },
+        )?;
         context.check_cancelled()?;
         for (index, image) in replacements {
             scene.images[index].data = image.into();
@@ -148,13 +228,7 @@ fn decoded(
     limits: DecodeLimits,
     context: DecodeContext<'_>,
 ) -> Result<DecodedImage, PostProcessError> {
-    let Rgba { dimensions, bytes } = rgba(source, limits, context, false)?.ok_or_else(|| {
-        PostProcessError::invalid(match source {
-            ImageData::External { uri, .. } => format!("unresolved image reference {uri}"),
-            _ => "unsupported encoded image format".to_owned(),
-        })
-    })?;
-    context.check_cancelled()?;
+    let Rgba { dimensions, bytes } = decoded_rgba(source, limits, context)?;
     let bytes = match (bytes, source) {
         (
             Cow::Borrowed(_),
@@ -165,16 +239,31 @@ fn decoded(
             },
         ) => bytes.clone(),
         (Cow::Borrowed(bytes), _) => Arc::from(bytes),
-        (Cow::Owned(bytes), _) => {
-            limits.pixel_bytes(dimensions, 8)?;
-            Arc::from(bytes)
-        }
+        (Cow::Owned(bytes), _) => Arc::from(bytes),
     };
     Ok(DecodedImage {
         width: dimensions.width,
         height: dimensions.height,
         bytes,
     })
+}
+
+fn decoded_rgba<'a>(
+    source: &'a ImageData,
+    limits: DecodeLimits,
+    context: DecodeContext<'_>,
+) -> Result<Rgba<'a>, PostProcessError> {
+    let rgba = rgba(source, limits, context, false)?.ok_or_else(|| {
+        PostProcessError::invalid(match source {
+            ImageData::External { uri, .. } => format!("unresolved image reference {uri}"),
+            _ => "unsupported encoded image format".to_owned(),
+        })
+    })?;
+    context.check_cancelled()?;
+    if matches!(rgba.bytes, Cow::Owned(_)) {
+        limits.pixel_bytes(rgba.dimensions, 8)?;
+    }
+    Ok(rgba)
 }
 
 pub(crate) fn rgba<'a>(
@@ -217,5 +306,70 @@ pub(crate) fn rgba<'a>(
             pixels::raw(limits, context, dimensions, *format, bytes).map(Some)
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(all(test, feature = "parallel", not(target_family = "wasm")))]
+mod tests {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn active_preparations_use_bounded_host_workers_and_observe_cancellation() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        let token = CancellationToken::new();
+        let context = PassContext::default()
+            .with_cancellation(token.clone())
+            .with_thread_pool(&pool);
+        let images = ["first", "second", "idle", "idle", "later"].map(|label| {
+            let mut image = Image::new(ImageData::External {
+                uri: label.into(),
+                media_type: None,
+            });
+            image.name = Some(label.into());
+            image
+        });
+        let (started, wait_started) = mpsc::channel();
+        let (cancelled, wait_cancelled) = mpsc::channel();
+        let wait_started = Mutex::new(wait_started);
+        let wait_cancelled = Mutex::new(wait_cancelled);
+        let timeout = Duration::from_secs(10);
+
+        let pass = DecodeImagesToRaw::new().with_max_output_bytes(64);
+        let error = pass
+            .prepare_in_order(
+                &images,
+                &context,
+                |image, limits| {
+                    assert!(pool.current_thread_index().is_some());
+                    assert_eq!(limits.max_pixel_bytes, 16);
+                    match image.name.as_deref() {
+                        Some("first") => {
+                            started.send(()).unwrap();
+                            wait_cancelled
+                                .lock()
+                                .unwrap()
+                                .recv_timeout(timeout)
+                                .unwrap();
+                        }
+                        Some("second") => {
+                            wait_started.lock().unwrap().recv_timeout(timeout).unwrap();
+                            token.cancel();
+                            cancelled.send(()).unwrap();
+                        }
+                        Some("idle") => {}
+                        _ => panic!("started a later batch after cancellation"),
+                    }
+                    context.check_cancelled()
+                },
+                |_, (), _| panic!("staged a cancelled preparation"),
+            )
+            .unwrap_err();
+        assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
     }
 }

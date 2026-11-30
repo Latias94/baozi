@@ -261,14 +261,8 @@ impl GltfExtensionContext<'_, '_> {
         self.resources
             .budget()
             .check_array::<[f64; N]>(accessor.count())?;
-        let data = AccessorData::open(
-            self.doc,
-            self.resources,
-            index,
-            max_rows,
-            false,
-            self.import,
-        )?;
+        let data =
+            AccessorData::open(&self.resources.buffers, index, max_rows, false, self.import)?;
         let mut rows = self
             .resources
             .budget()

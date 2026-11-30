@@ -4,8 +4,8 @@
 
 use baozi_core::Scene;
 use baozi_import::{
-    AssetDependency, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
-    MatchConfidence, ProbeInput, SceneSummary,
+    AssetDependency, CancellationToken, DecodeBudget, FormatImporter, FormatInfo, ImportContext,
+    ImportError, ImportErrorKind, MatchConfidence, ProbeInput, SceneSummary,
 };
 
 mod animation;
@@ -100,6 +100,14 @@ fn decode_budget(context: &ImportContext<'_>) -> DecodeBudget {
 
 fn invalid(reason: impl std::fmt::Display) -> ImportError {
     ImportError::invalid_data(format!("FBX: {reason}"))
+}
+
+fn check_cancelled(token: &CancellationToken) -> Result<(), ImportError> {
+    if token.is_cancelled() {
+        Err(ImportErrorKind::Cancelled.into())
+    } else {
+        Ok(())
+    }
 }
 
 fn copy_string(text: &str, context: &ImportContext<'_>) -> Result<String, ImportError> {

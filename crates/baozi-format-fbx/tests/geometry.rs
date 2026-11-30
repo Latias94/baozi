@@ -164,6 +164,60 @@ fn polygons_and_attribute_domains_survive_material_splitting() {
     );
     assert_eq!(triangles.colors[0].domain, AttributeDomain::Vertex);
     assert_eq!(triangles.colors[0].values, [[0.5, 0.25, 1.0, 0.75]; 4]);
+
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    {
+        let geometry_start = input.find("    Geometry:").unwrap();
+        let model_start = input.find("    Model:").unwrap();
+        let mut additional =
+            input[geometry_start..model_start].replacen("Geometry: 1", "Geometry: 5", 1);
+        let end = additional.rfind("\n    }").unwrap();
+        additional.insert_str(
+            end,
+            r#"
+        LayerElementTangent: 2 {
+            MappingInformationType: "AllSame"
+            ReferenceInformationType: "Direct"
+            Tangents: *3 { a: 0,1,0 }
+            TangentsW: *1 { a: -1 }
+        }
+        LayerElementSmoothing: 1 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Smoothing: *10 { a: 1,0,1,0,1,0,1,0,1,0 }
+        }"#,
+        );
+        additional.push_str(
+            r#"    Geometry: 6, "Geometry::NoFaces", "Mesh" { Vertices: *3 { a: 1,2,3 } }
+"#,
+        );
+        let mut combined = input.clone();
+        combined.insert_str(model_start, &additional);
+        let connection_start = combined.find("    C: \"OO\",2,0").unwrap();
+        combined.insert_str(connection_start, "    C: \"OO\",5,2\n");
+        let options = baozi_import::ImportOptions::new().with_mode(ImportMode::Strict);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let serial = importer(ImportMode::Strict)
+            .with_options(options.clone())
+            .read_bytes("mesh.fbx", combined.as_bytes())
+            .unwrap();
+        let parallel = importer(ImportMode::Strict)
+            .with_options(options.with_thread_pool(std::sync::Arc::new(pool)))
+            .read_bytes("mesh.fbx", combined.as_bytes())
+            .unwrap();
+        assert_eq!(parallel.scene.meshes.len(), 3);
+        assert_eq!(
+            parallel.scene.meshes[1].primitives[0]
+                .custom_attributes
+                .len(),
+            2
+        );
+        assert_eq!(parallel.scene.meshes[2].primitives[0].corner_count(), 0);
+        assert_eq!(parallel, serial);
+    }
 }
 
 #[test]

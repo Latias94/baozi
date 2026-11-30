@@ -35,8 +35,8 @@ grid in meters. The SHA-256 fingerprint normalizes coordinate conventions, face 
 primitive grouping, and instancing. Compare assets with the same grid and surface tessellation.
 
 Enable the `parallel` feature and add `rayon = "1.11"` to the host's dependencies to supply a
-worker pool. Baozi uses the pool for independent work in space conversion, normal and tangent
-generation, vertex joining, mesh simplification, and vertex cache and fetch optimization.
+native worker pool. Baozi uses the pool for independent work in space conversion, normal and
+tangent generation, vertex joining, mesh simplification, and vertex cache and fetch optimization.
 
 ```rust
 use baozi_core::Scene;
@@ -50,6 +50,13 @@ Pipeline::max_quality().run_with(&mut scene, &mut context)?;
 ```
 
 Keep the pool for reuse across operations. Results and diagnostics follow serial visitation order.
-Operations without a supplied pool and workloads with little independent work use the serial path.
+Operations without a supplied pool, calls from a different Rayon pool, and workloads with little
+independent work use the serial path.
+
+Custom passes can borrow the same pool from `PassContext::thread_pool` and run in the
+`PassStage` selected by the pipeline. Check cancellation at bounded work intervals and emit
+diagnostics with `PassContext::warn_with_code` on the calling thread. With arena capture enabled,
+call `PassContext::record_arena_edit` after rewriting the arena and updating references. A later
+pass can use `PassContext::arena_remap` to look up original IDs across both custom and built-in edits.
 
 Licensed under MIT or Apache-2.0.

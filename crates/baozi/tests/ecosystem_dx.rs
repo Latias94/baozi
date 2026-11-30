@@ -189,3 +189,181 @@ fn public_plugins_share_the_import_edit_export_workflow() {
             .collect::<Vec<_>>()
     );
 }
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+mod parallel {
+    use super::*;
+    use baozi::postprocess::{ArenaEdit, PostProcessErrorKind};
+    use baozi::scene::{Material, MaterialId};
+    use baozi::{CancellationToken, ImportOptions};
+
+    struct CompactMaterials;
+
+    impl PostProcessPass for CompactMaterials {
+        fn name(&self) -> &'static str {
+            "compact_materials"
+        }
+
+        fn run(
+            &self,
+            scene: &mut Scene,
+            ctx: &mut PassContext<'_>,
+        ) -> Result<(), PostProcessError> {
+            ctx.check_cancelled()?;
+            scene.materials.remove(0);
+            scene.meshes[0].primitives[0].material = Some(MaterialId::new(0));
+            ctx.record_arena_edit(ArenaEdit::Materials(vec![None, Some(MaterialId::new(0))]));
+            ctx.warn_with_code(self.name(), "test.compacted", "unused material removed");
+            Ok(())
+        }
+    }
+
+    struct Audit(Arc<rayon::ThreadPool>, Option<CancellationToken>);
+
+    impl PostProcessPass for Audit {
+        fn name(&self) -> &'static str {
+            "audit_materials"
+        }
+
+        fn run(
+            &self,
+            scene: &mut Scene,
+            ctx: &mut PassContext<'_>,
+        ) -> Result<(), PostProcessError> {
+            ctx.check_cancelled()?;
+            let remap = ctx.arena_remap().unwrap();
+            assert_eq!(remap.material(MaterialId::new(0)), Some(None));
+            let kept = remap.material(MaterialId::new(1)).flatten().unwrap();
+            assert_eq!(scene.meshes[0].primitives[0].material, Some(kept));
+            let pool = ctx.thread_pool().unwrap();
+            assert!(std::ptr::eq(pool, self.0.as_ref()));
+            assert!(pool.install(rayon::current_thread_index).is_some());
+            if let Some(cancel) = &self.1 {
+                cancel.cancel();
+            }
+            ctx.check_cancelled()?;
+            ctx.warn_with_code(self.name(), "test.audited", "material mapping verified");
+            Ok(())
+        }
+    }
+
+    struct MaterialPoints;
+
+    impl FormatImporter for MaterialPoints {
+        fn info(&self) -> FormatInfo {
+            Points.info()
+        }
+
+        fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+            assert!(ctx.thread_pool().is_some());
+            let mut scene = Points.import(ctx)?;
+            scene.add_material(Material::default());
+            let kept = scene.add_material(Material::default());
+            scene.meshes[0].primitives[0].material = Some(kept);
+            Ok(scene)
+        }
+    }
+
+    #[test]
+    fn an_unrelated_rayon_worker_uses_serial_import_and_pass_work() {
+        struct SerialProbe;
+
+        impl FormatImporter for SerialProbe {
+            fn info(&self) -> FormatInfo {
+                Points.info()
+            }
+
+            fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+                assert!(ctx.thread_pool().is_none());
+                Points.import(ctx)
+            }
+        }
+
+        impl PostProcessPass for SerialProbe {
+            fn name(&self) -> &'static str {
+                "serial_probe"
+            }
+
+            fn run(
+                &self,
+                _: &mut Scene,
+                ctx: &mut PassContext<'_>,
+            ) -> Result<(), PostProcessError> {
+                assert!(ctx.thread_pool().is_none());
+                Ok(())
+            }
+        }
+
+        let foreign = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let host = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap(),
+        );
+        let options = ImportOptions::default().with_thread_pool(host);
+        assert!(options.thread_pool().is_some());
+        let importer = Importer::default()
+            .with_format(SerialProbe)
+            .with_postprocess(Pipeline::new().with(SerialProbe));
+        foreign
+            .install(|| importer.read_bytes_with("foreign.pts", b"PT\x01\x02\x03", &options))
+            .unwrap();
+    }
+
+    #[test]
+    fn custom_passes_share_the_host_pool_and_compose_remaps_in_stage_order() {
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap(),
+        );
+        let importer = Importer::default()
+            .with_format(MaterialPoints)
+            .with_postprocess(
+                Pipeline::new()
+                    .with(Audit(pool.clone(), None))
+                    .with_stage(PassStage::Topology, CompactMaterials),
+            );
+        let options = ImportOptions::default().with_thread_pool(pool.clone());
+        let report = importer
+            .read_bytes_with("points.pts", b"PT\x01\x02\x03", &options)
+            .unwrap();
+        assert_eq!(report.scene.materials.len(), 1);
+        let remap = report.postprocess_remap.as_ref().unwrap();
+        assert_eq!(remap.material(MaterialId::new(0)), Some(None));
+        assert_eq!(
+            remap.material(MaterialId::new(1)),
+            Some(Some(MaterialId::new(0)))
+        );
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .map(|item| item.code)
+                .collect::<Vec<_>>(),
+            ["points.units", "test.compacted", "test.audited"]
+        );
+
+        let cancel = CancellationToken::new();
+        let mut scene = report.scene;
+        scene.add_material(Material::default());
+        scene.meshes[0].primitives[0].material = Some(MaterialId::new(1));
+        let mut context = PassContext::default()
+            .with_thread_pool(&pool)
+            .with_cancellation(cancel.clone())
+            .with_arena_remap(&scene);
+        let error = Pipeline::new()
+            .with(Audit(pool.clone(), Some(cancel)))
+            .with_stage(PassStage::Topology, CompactMaterials)
+            .run_with(&mut scene, &mut context)
+            .unwrap_err();
+        assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
+        assert_eq!(context.diagnostics().len(), 1);
+        assert_eq!(context.diagnostics()[0].code, "test.compacted");
+    }
+}

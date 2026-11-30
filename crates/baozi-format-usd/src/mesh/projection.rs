@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
 use baozi_core::{AttributeDomain, Primitive, TopologyKind, TypedAttribute};
-use baozi_import::{DecodeBudget, ImportContext, ImportError};
+use baozi_import::{CancellationToken, DecodeBudget, ImportContext, ImportError, ImportErrorKind};
 
 use crate::{invalid, layer::push};
 
 use super::subsets::Group;
 use super::topology::Topology;
-use super::{checkpoint, filled, reserve_map_entry};
+use super::{CHECK_INTERVAL, checkpoint, filled, reserve_map_entry};
 
 const UNMAPPED: u32 = u32::MAX;
 
@@ -256,12 +256,15 @@ impl<'a> Projection<'a> {
         }
     }
 
-    pub(super) fn sample<T>(
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub(super) fn max_rows(&self) -> usize {
+        self.points.len().max(self.group.corners)
+    }
+
+    pub(super) fn allocate<T>(
         &self,
         domain: AttributeDomain,
-        mut sample: impl FnMut(Site) -> T,
         budget: &DecodeBudget,
-        context: &ImportContext<'_>,
     ) -> Result<Vec<T>, ImportError> {
         let len = match domain {
             AttributeDomain::Vertex => self.points.len(),
@@ -273,11 +276,20 @@ impl<'a> Projection<'a> {
                 ));
             }
         };
-        let mut values = budget.array(len, "OpenUSD projected attributes")?;
+        budget.array(len, "OpenUSD projected attributes")
+    }
+
+    pub(super) fn sample<T>(
+        &self,
+        domain: AttributeDomain,
+        values: &mut Vec<T>,
+        mut sample: impl FnMut(Site) -> T,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ImportError> {
         match domain {
             AttributeDomain::Vertex => {
                 for (index, &point) in self.points.iter().enumerate() {
-                    checkpoint(index, context)?;
+                    sample_checkpoint(index, cancellation)?;
                     values.push(sample(Site {
                         point: point as usize,
                         ..Site::default()
@@ -286,7 +298,7 @@ impl<'a> Projection<'a> {
             }
             AttributeDomain::Face => {
                 for (index, &face) in self.group.faces.iter().enumerate() {
-                    checkpoint(index, context)?;
+                    sample_checkpoint(index, cancellation)?;
                     values.push(sample(Site {
                         face,
                         ..Site::default()
@@ -296,7 +308,7 @@ impl<'a> Projection<'a> {
             AttributeDomain::Corner => {
                 for &face in &self.group.faces {
                     for corner in self.topology.corners(face) {
-                        checkpoint(values.len(), context)?;
+                        sample_checkpoint(values.len(), cancellation)?;
                         let point = self.topology.indices[corner] as usize;
                         values.push(sample(Site {
                             point,
@@ -312,26 +324,33 @@ impl<'a> Projection<'a> {
                 ));
             }
         }
-        Ok(values)
+        Ok(())
     }
 
-    pub(super) fn faceted_normals(
+    pub(super) fn allocate_faceted_normals(
         &self,
         budget: &DecodeBudget,
-        context: &ImportContext<'_>,
     ) -> Result<Option<TypedAttribute<[f32; 3]>>, ImportError> {
         if self.group.faces.is_empty() {
             return Ok(None);
         }
-        let mut normals = budget.array(self.group.faces.len(), "OpenUSD faceted normals")?;
+        let values = budget.array(self.group.faces.len(), "OpenUSD faceted normals")?;
+        Ok(Some(TypedAttribute::new(AttributeDomain::Face, values)))
+    }
+
+    pub(super) fn faceted_normals(
+        &self,
+        normals: &mut Vec<[f32; 3]>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ImportError> {
         for (row, &face) in self.group.faces.iter().enumerate() {
-            checkpoint(row, context)?;
+            sample_checkpoint(row, cancellation)?;
             let origin = self.point(self.topology.face(face).start);
             let mut normal = [0.0; 3];
             let mut previous = [0.0; 3];
             // The cyclic cross sum gives a polygon normal, including for concave faces.
             for (offset, corner) in self.topology.corners(face).enumerate() {
-                checkpoint(offset, context)?;
+                sample_checkpoint(offset, cancellation)?;
                 let [x, y, z] = self.point(corner);
                 let current = [x - origin[0], y - origin[1], z - origin[2]];
                 normal[0] += previous[1] * current[2] - previous[2] * current[1];
@@ -346,10 +365,17 @@ impl<'a> Projection<'a> {
                 [0.0; 3]
             });
         }
-        Ok(Some(TypedAttribute::new(AttributeDomain::Face, normals)))
+        Ok(())
     }
 
     fn point(&self, corner: usize) -> [f64; 3] {
         self.topology.points[self.topology.indices[corner] as usize].map(f64::from)
     }
+}
+
+fn sample_checkpoint(index: usize, cancellation: &CancellationToken) -> Result<(), ImportError> {
+    if index.is_multiple_of(CHECK_INTERVAL) && cancellation.is_cancelled() {
+        return Err(ImportErrorKind::Cancelled.into());
+    }
+    Ok(())
 }

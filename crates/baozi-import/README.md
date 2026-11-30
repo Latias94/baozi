@@ -21,6 +21,11 @@ let dependencies = importer.list_dependencies_bytes_with("asset", bytes, &option
 let report = importer.read_bytes_with("asset", bytes, &options)?;
 ```
 
+On native targets with the `parallel` feature, share an `Arc<rayon::ThreadPool>` via
+`ImportOptions::with_thread_pool`. A format plugin can borrow it with `ImportContext::thread_pool`
+for independent decode work. Keep admission, file access, progress, and diagnostic emission on the
+calling thread, and consume results in source order. Without a pool, or on WASM, use serial decoding.
+
 Implement `AssetIo` for application storage. `MemoryAssetIo` shares `Arc<[u8]>` payloads and
 `FsAssetIo` opens seekable files on native targets with the `fs` feature. The default filesystem
 policy resolves sidecars within the configured root. `Deny` disables sidecars and `Unrestricted`

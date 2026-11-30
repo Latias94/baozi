@@ -10,6 +10,15 @@ The importer also reads GPU instance transforms and material variants. Use `Gltf
 to select a source scene or supply a `DracoDecoder` implementation. The optional `vrm`
 feature adds VRM 1.0 `.vrm` assets, MToon surfaces, and typed avatar and SpringBone metadata.
 
+The optional `parallel` feature uses a caller-owned Rayon pool supplied through
+`ImportOptions::with_thread_pool`. It decodes resident primitives within a mesh in bounded
+batches, including meshopt views and Draco payloads. The importer appends results and
+diagnostics in source order. A third-party `DracoDecoder` stays serial unless it opts in
+through `supports_parallel_decode`. Cancellation cannot interrupt a synchronous Draco
+call already in progress. First access to a buffer URI is serial, as is work that cannot
+be safely admitted as a batch under the decoded byte limit. Imports without a pool and
+imports on WebAssembly are serial.
+
 Register custom names and host types with `GltfOptions::with_extension`. A `GltfImportExtension`
 can interpret its JSON payload, read budgeted binary data and resolve source IDs in the selected
 scene. Strict import checks declarations and host placement. The default mode tolerates selected

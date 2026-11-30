@@ -1,7 +1,10 @@
 use std::borrow::Cow;
 use std::mem::size_of;
 
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_exact};
+use baozi_import::{
+    ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_exact,
+    util::number::{parse_f64, parse_i64},
+};
 
 use crate::invalid;
 
@@ -37,6 +40,13 @@ pub(crate) enum Array<'a> {
     },
     Compressed {
         count: usize,
+    },
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    Encoded {
+        encoding: ArrayEncoding,
+        count: usize,
+        bytes: &'a [u8],
+        big_endian: bool,
     },
     Ascii {
         count: usize,
@@ -90,10 +100,10 @@ enum Number {
 
 impl Number {
     fn parse(value: &str) -> Option<Self> {
-        if let Ok(value) = value.parse() {
+        if let Ok(value) = parse_i64(value) {
             Some(Self::Integer(value))
         } else {
-            value.parse().ok().map(Self::Real)
+            parse_f64(value).ok().map(Self::Real)
         }
     }
 
@@ -159,6 +169,8 @@ impl<'a> FbxNode<'a> {
                 | Array::Binary { count, .. }
                 | Array::Compressed { count, .. },
             ) => *count,
+            #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+            Some(Array::Encoded { count, .. }) => *count,
             _ => self.properties.len(),
         }
     }
@@ -228,6 +240,10 @@ impl<'a> FbxNode<'a> {
             Some(Array::Compressed { .. }) => {
                 return Err(invalid("compressed array requires a full FBX parse"));
             }
+            #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+            Some(Array::Encoded { .. }) => {
+                return Err(invalid("compressed array requires a full FBX parse"));
+            }
             None => {
                 for value in &self.properties {
                     let number = Number::from_property(value).ok_or_else(|| {
@@ -286,14 +302,28 @@ pub(crate) fn reserve_one<T>(
     values: &mut Vec<T>,
     context: &ImportContext<'_>,
 ) -> Result<(), ImportError> {
+    reserve_row(
+        values,
+        |bytes| context.reserve_bytes(PARSED_ROWS, bytes),
+        ByteReservation::commit,
+    )
+}
+
+pub(crate) const PARSED_ROWS: &str = "FBX allocated rows";
+
+pub(crate) fn reserve_row<T, Charge>(
+    values: &mut Vec<T>,
+    reserve: impl FnOnce(u64) -> Result<Charge, ImportError>,
+    commit: impl FnOnce(Charge),
+) -> Result<(), ImportError> {
     if values.len() == values.capacity() {
         let additional = values.capacity().max(4);
         let bytes = additional
             .checked_mul(size_of::<T>())
             .ok_or_else(|| invalid("parsed element storage overflow"))?;
-        let charge = context.reserve_bytes("FBX allocated rows", bytes as u64)?;
-        try_reserve_exact(values, additional, "FBX allocated rows")?;
-        charge.commit();
+        let charge = reserve(bytes as u64)?;
+        try_reserve_exact(values, additional, PARSED_ROWS)?;
+        commit(charge);
     }
     Ok(())
 }

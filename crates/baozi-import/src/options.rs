@@ -69,7 +69,7 @@ impl CustomPropertiesOptions {
 
 /// Policy, resource limits, and typed settings for an import operation.
 ///
-/// Clones share the cancellation token, progress callback, and existing typed
+/// Clones share the cancellation token, progress callback, host pool, and existing typed
 /// values. Replacing a setting on a clone leaves the original options intact.
 #[derive(Clone, Default)]
 pub struct ImportOptions {
@@ -80,6 +80,8 @@ pub struct ImportOptions {
     cancellation: CancellationToken,
     progress: Option<Arc<ProgressCallback>>,
     options: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    thread_pool: Option<Arc<rayon::ThreadPool>>,
 }
 
 impl fmt::Debug for ImportOptions {
@@ -141,6 +143,23 @@ impl ImportOptions {
     /// Clones the shared callback so it can be retained or wrapped by a caller.
     pub fn shared_progress(&self) -> Option<Arc<ProgressCallback>> {
         self.progress.clone()
+    }
+
+    /// Borrows the host-owned pool for native parallel decoding, if configured.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn thread_pool(&self) -> Option<&rayon::ThreadPool> {
+        self.thread_pool.as_deref()
+    }
+
+    /// Shares a host-owned pool with formats that support native parallel decoding.
+    ///
+    /// No worker pool is created by default. Format plugins can retain serial execution
+    /// when there is insufficient independent work. Results, diagnostics, and progress
+    /// observers preserve source order.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub fn with_thread_pool(mut self, pool: Arc<rayon::ThreadPool>) -> Self {
+        self.thread_pool = Some(pool);
+        self
     }
 
     /// Sets the policy for handling recoverable format problems.

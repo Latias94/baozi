@@ -4,11 +4,12 @@ use baozi_core::{
     ColorChannel, ColorInterpretation, CustomAttribute, CustomAttributeData, TexcoordChannel,
     TexcoordValues,
 };
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportLimits, ImportMode, try_reserve};
+use baozi_import::{Diagnostic, ImportError, ImportLimits, ImportMode, try_reserve};
 
 use crate::accessor::{Accessor, AccessorData, Component, Shape};
 use crate::budget::{DecodeBudget, decoded_array};
 use crate::integer::Integer;
+use crate::resources::DecodeContext;
 use crate::schema::item;
 
 use super::{AttributeSet, Attributes, FLOAT_ROUNDING, MeshReader, VERTEX};
@@ -148,7 +149,7 @@ impl MeshReader<'_, '_> {
     pub(super) fn check_position_bounds(
         index: usize,
         accessor: &Accessor,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<(), ImportError> {
         if !accessor.has_bounds() {
             let message = format!("POSITION accessor {index} is missing min/max");
@@ -165,7 +166,7 @@ impl MeshReader<'_, '_> {
         name: Option<&str>,
         index: usize,
         semantic: Semantic,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<AccessorData<'_>, ImportError> {
         let morph = name.is_none();
         let accessor = self.vertex_accessor(index, semantic, morph)?;
@@ -173,28 +174,15 @@ impl MeshReader<'_, '_> {
             Self::check_position_bounds(index, accessor, ctx)?;
         }
         if let Some(data) = name.and_then(|name| self.draco.as_ref()?.attributes.get(name)) {
-            return AccessorData::from_packed(
-                self.document,
-                self.resources,
-                index,
-                &data.bytes,
-                ctx,
-            );
+            return AccessorData::from_packed(self.buffers, index, &data.bytes, ctx);
         }
-        AccessorData::open(
-            self.document,
-            self.resources,
-            index,
-            self.vertices,
-            true,
-            ctx,
-        )
+        AccessorData::open(self.buffers, index, self.vertices, true, ctx)
     }
 
     pub(super) fn texcoords(
         &self,
         sets: AttributeSet<'_>,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Vec<TexcoordChannel>, ImportError> {
         let Some(&(highest, _, _)) = sets.last() else {
             return Ok(Vec::new());
@@ -242,7 +230,7 @@ impl MeshReader<'_, '_> {
     pub(super) fn colors(
         &self,
         sets: AttributeSet<'_>,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Vec<ColorChannel>, ImportError> {
         let mut channels = self.budget.array(sets.len(), "color sets")?;
         for (set, name, index) in sets {
@@ -292,7 +280,7 @@ impl MeshReader<'_, '_> {
         name: &str,
         index: usize,
         semantic: Semantic,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Vec<[f32; N]>, ImportError> {
         let data = self.attribute(Some(name), index, semantic, ctx)?;
         let component = self.document.accessors[index].encoding().1;
@@ -345,7 +333,7 @@ impl MeshReader<'_, '_> {
         &self,
         name: &str,
         index: usize,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<CustomAttribute, ImportError> {
         let data = self.attribute(Some(name), index, Semantic::Custom, ctx)?;
         let (shape, component, normalized) = self.document.accessors[index].encoding();
@@ -382,7 +370,7 @@ fn flat_values<T>(
     data: &AccessorData<'_>,
     count: usize,
     budget: &DecodeBudget,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
     convert: impl Fn(f64) -> T,
 ) -> Result<Vec<T>, ImportError> {
     let mut values = budget.array(count, "custom attribute values")?;

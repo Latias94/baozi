@@ -1,9 +1,9 @@
 use baozi_core::{LogicalMesh, Primitive};
 
-#[cfg(feature = "parallel")]
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use rayon::prelude::*;
 
-#[cfg(feature = "parallel")]
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use super::vertex_map::reserved;
 use crate::{PassContext, PostProcessError};
 
@@ -46,7 +46,7 @@ pub(super) fn mesh_workers(
 }
 
 pub(super) fn workers(_context: &PassContext<'_>, _costs: impl Iterator<Item = usize>) -> usize {
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     if let Some(pool) = _context.thread_pool() {
         let threads = pool.current_num_threads();
         if threads == 1 {
@@ -76,7 +76,7 @@ pub(super) fn for_each<'a, T: Sync + 'a, Edit: Default + Send>(
     apply: impl Fn(&mut T, Edit),
 ) -> Result<(), PostProcessError> {
     let items = items.enumerate();
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     if let Some(pool) = context.thread_pool().filter(|_| _workers > 1) {
         let mut items = items;
         // Bound speculative replacements and scratch space by the size of the pool.

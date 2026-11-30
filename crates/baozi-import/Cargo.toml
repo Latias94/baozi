@@ -20,6 +20,7 @@ default = ["fs"]
 fs = []
 archive = ["dep:flate2", "dep:rawzip"]
 encoding_rs = ["dep:encoding_rs"]
+parallel = ["dep:rayon"]
 tracing = ["dep:tracing"]
 xml = ["dep:quick-xml"]
 
@@ -34,3 +35,6 @@ flate2 = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 rawzip = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = { workspace = true, optional = true }

@@ -4,6 +4,9 @@ mod dds;
 mod decode;
 #[path = "transcode/jpeg.rs"]
 mod jpeg;
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[path = "transcode/parallel.rs"]
+mod parallel;
 #[path = "transcode/webp.rs"]
 mod webp;
 

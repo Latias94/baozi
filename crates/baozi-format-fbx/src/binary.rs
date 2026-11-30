@@ -1,12 +1,19 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 
-use baozi_import::{ImportContext, ImportError, try_reserve_exact};
-use flate2::{Decompress, FlushDecompress, Status};
-
-use crate::invalid;
-use crate::tree::{
-    Array, ArrayEncoding, FbxNode, FbxProperty, Parsed, check_depth, check_version, push,
+use baozi_import::{
+    ByteReservation, CancellationToken, ImportContext, ImportError, SharedByteBudget,
+    try_reserve_exact,
 };
+use flate2::{Decompress, FlushDecompress, Status};
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+use rayon::prelude::*;
+
+use crate::tree::{
+    Array, ArrayEncoding, FbxNode, FbxProperty, PARSED_ROWS, Parsed, check_depth, check_version,
+    reserve_row,
+};
+use crate::{check_cancelled, invalid};
 
 pub(crate) const MAGIC: &[u8] = b"Kaydara FBX Binary  \0\x1A\0";
 const ENDIAN_OFFSET: usize = MAGIC.len() - 1;
@@ -20,7 +27,21 @@ pub(crate) fn parse<'a>(
     source: &'a [u8],
     context: &ImportContext<'_>,
 ) -> Result<Parsed<'a>, ImportError> {
-    parse_tree(source, context, true)
+    let budget = context.budget();
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    if let Some(pool) = context
+        .thread_pool()
+        .filter(|pool| pool.current_num_threads() > 1)
+    {
+        match parse_parallel(source, context, pool, &budget) {
+            Ok(parsed) => return Ok(parsed),
+            Err(error) if matches!(error.kind(), baozi_import::ImportErrorKind::Cancelled) => {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+    }
+    parse_tree(source, context, &budget, ArrayRead::Eager).map(AdmittedTree::commit)
 }
 
 /// Validates record and property spans without inflating compressed arrays.
@@ -28,42 +49,91 @@ pub(crate) fn parse_metadata<'a>(
     source: &'a [u8],
     context: &ImportContext<'_>,
 ) -> Result<Parsed<'a>, ImportError> {
-    parse_tree(source, context, false)
+    parse_tree(source, context, &context.budget(), ArrayRead::Metadata).map(AdmittedTree::commit)
+}
+
+#[derive(Clone, Copy)]
+enum ArrayRead {
+    Eager,
+    Metadata,
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    Deferred,
+}
+
+struct AdmittedTree<'a> {
+    parsed: Parsed<'a>,
+    reservation: ByteReservation,
+}
+
+impl<'a> AdmittedTree<'a> {
+    fn commit(self) -> Parsed<'a> {
+        self.reservation.commit();
+        self.parsed
+    }
 }
 
 fn parse_tree<'a>(
     source: &'a [u8],
     context: &ImportContext<'_>,
-    inflate_arrays: bool,
-) -> Result<Parsed<'a>, ImportError> {
+    budget: &SharedByteBudget,
+    arrays: ArrayRead,
+) -> Result<AdmittedTree<'a>, ImportError> {
     context.check_cancelled()?;
     if !has_magic(source) {
         return Err(invalid("invalid FBX binary signature"));
     }
+    let admission = RefCell::new(budget.reserve(PARSED_ROWS, 0)?);
     let mut reader = Reader {
         remaining: &source[MAGIC.len()..],
         offset: MAGIC.len(),
         wide: false,
         big_endian: source[ENDIAN_OFFSET] == 1,
-        inflate_arrays,
+        arrays,
+        admission: &admission,
     };
     let version = reader.u32()?;
     check_version(version)?;
     reader.wide = version >= 7500;
     // The root terminator separates the node tree from the exporter-specific footer.
     let nodes = reader.nodes(1, context)?;
-    Ok(Parsed { version, nodes })
+    Ok(AdmittedTree {
+        parsed: Parsed { version, nodes },
+        reservation: admission.into_inner(),
+    })
 }
 
-struct Reader<'a> {
+struct Reader<'a, 'b> {
     remaining: &'a [u8],
     offset: usize,
     wide: bool,
     big_endian: bool,
-    inflate_arrays: bool,
+    arrays: ArrayRead,
+    admission: &'b RefCell<ByteReservation>,
 }
 
-impl<'a> Reader<'a> {
+impl<'a> Reader<'a, '_> {
+    fn reserve(
+        &self,
+        resource: &'static str,
+        bytes: u64,
+        context: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        context.check_cancelled()?;
+        self.admission.borrow_mut().reserve_more(resource, bytes)
+    }
+
+    fn reserve_row<T>(
+        &self,
+        rows: &mut Vec<T>,
+        context: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        reserve_row(
+            rows,
+            |bytes| self.reserve(PARSED_ROWS, bytes, context),
+            |()| {},
+        )
+    }
+
     fn take(&mut self, length: usize) -> Result<&'a [u8], ImportError> {
         let (bytes, rest) = self
             .remaining
@@ -149,15 +219,12 @@ impl<'a> Reader<'a> {
                 }
                 children
             };
-            push(
-                &mut nodes,
-                FbxNode {
-                    name,
-                    properties,
-                    children,
-                },
-                context,
-            )?;
+            self.reserve_row(&mut nodes, context)?;
+            nodes.push(FbxNode {
+                name,
+                properties,
+                children,
+            });
         }
     }
 
@@ -174,7 +241,8 @@ impl<'a> Reader<'a> {
         for _ in 0..count {
             context.check_cancelled()?;
             let property = self.property(context)?;
-            push(&mut properties, property, context)?;
+            self.reserve_row(&mut properties, context)?;
+            properties.push(property);
         }
         if !self.remaining.is_empty() {
             return Err(invalid("FBX properties do not consume their declared span"));
@@ -235,8 +303,23 @@ impl<'a> Reader<'a> {
                     "FBX stored array length does not match its element count",
                 ));
             }
-            1 if !self.inflate_arrays => return Ok(Array::Compressed { count }),
-            1 => Cow::Owned(inflate(bytes, decoded_length, context)?),
+            1 => match self.arrays {
+                ArrayRead::Metadata => return Ok(Array::Compressed { count }),
+                ArrayRead::Eager => {
+                    self.reserve(INFLATED_BYTES, decoded_length, context)?;
+                    Cow::Owned(inflate(bytes, decoded_length, context.cancellation())?)
+                }
+                #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+                ArrayRead::Deferred => {
+                    self.reserve(INFLATED_BYTES, decoded_length, context)?;
+                    return Ok(Array::Encoded {
+                        encoding,
+                        count,
+                        bytes,
+                        big_endian,
+                    });
+                }
+            },
             _ => return Err(invalid("unsupported FBX array encoding")),
         };
         Ok(Array::Binary {
@@ -252,21 +335,70 @@ fn size(length: u64) -> Result<usize, ImportError> {
     usize::try_from(length).map_err(|_| invalid("FBX record length exceeds the address space"))
 }
 
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+fn parse_parallel<'a>(
+    source: &'a [u8],
+    context: &ImportContext<'_>,
+    pool: &rayon::ThreadPool,
+    budget: &SharedByteBudget,
+) -> Result<Parsed<'a>, ImportError> {
+    let mut pending = parse_tree(source, context, budget, ArrayRead::Deferred)?;
+    let token = context.cancellation();
+    pool.install(|| inflate_nodes(&mut pending.parsed.nodes, token))?;
+    Ok(pending.commit())
+}
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+fn inflate_nodes(nodes: &mut [FbxNode<'_>], token: &CancellationToken) -> Result<(), ImportError> {
+    check_cancelled(token)?;
+    let error = nodes.par_iter_mut().find_map_first(|node| {
+        node.properties
+            .par_iter_mut()
+            .find_map_first(|property| {
+                let FbxProperty::Array(array) = property else {
+                    return None;
+                };
+                let Array::Encoded {
+                    encoding,
+                    count,
+                    bytes,
+                    big_endian,
+                } = *array
+                else {
+                    return None;
+                };
+                match inflate(bytes, count as u64 * encoding.width() as u64, token) {
+                    Ok(output) => {
+                        *array = Array::Binary {
+                            encoding,
+                            count,
+                            bytes: Cow::Owned(output),
+                            big_endian,
+                        };
+                        None
+                    }
+                    Err(error) => Some(error),
+                }
+            })
+            .or_else(|| inflate_nodes(&mut node.children, token).err())
+    });
+    error.map_or(Ok(()), Err)
+}
+
 fn inflate(
     input: &[u8],
     decoded_length: u64,
-    context: &ImportContext<'_>,
+    token: &CancellationToken,
 ) -> Result<Vec<u8>, ImportError> {
     const CHUNK: usize = 8 * 1024;
 
-    let reservation = context.reserve_bytes(INFLATED_BYTES, decoded_length)?;
     let expected = size(decoded_length)?;
     let mut decoder = Decompress::new(true);
     let mut output = Vec::new();
     let mut block = [0; CHUNK];
 
     loop {
-        context.check_cancelled()?;
+        check_cancelled(token)?;
         let start = decoder.total_in() as usize;
         let end = start.saturating_add(CHUNK).min(input.len());
         let remaining = expected - output.len();
@@ -308,8 +440,7 @@ fn inflate(
         }
         output.extend_from_slice(&block[..written]);
         if status == Status::StreamEnd {
-            context.check_cancelled()?;
-            reservation.commit();
+            check_cancelled(token)?;
             return Ok(output);
         }
     }

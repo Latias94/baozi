@@ -78,10 +78,10 @@ impl Format {
         // TGA 1.0 has no magic number. Only explicit hints may select it without a footer.
         let extension = uri
             .filter(|uri| {
-                !(bytes.starts_with(b"BM") && !bmp_media_allowed)
-                    && !uri
+                (bmp_media_allowed || !bytes.starts_with(b"BM"))
+                    && uri
                         .get(..5)
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+                        .is_none_or(|prefix| !prefix.eq_ignore_ascii_case("data:"))
             })
             .and_then(|uri| uri.split(['?', '#']).next())
             .and_then(|path| path.rsplit_once('.').map(|(_, extension)| extension));
