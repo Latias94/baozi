@@ -104,9 +104,10 @@ values 6 and 7. Writer bit 3 selects ASCII (`1`) or binary (`0`) for PLY and STL
 encoding ignores control bit 3.
 
 The target checks placement-expanded geometry, deformation, and name bytes before export.
-It uses `export_to_sink_with` to cap retained bundle bytes at 1 MiB per file and 2 MiB total and
-checks that the report names the emitted sidecars. Strict exports also require an empty diagnostic
-list. Readback uses a fresh `MemoryAssetIo` with the same byte caps and allows up to 64 files.
+It uses `export_to_sink_with` to cap encoded assets at 1 MiB per file and retained payload
+capacity at 2 MiB total. It checks that the report names the emitted sidecars. Strict exports
+also require an empty diagnostic list. Readback uses a fresh `MemoryAssetIo` with the same
+byte caps and allows up to 64 files.
 Unsupported export features, invalid export data, and budget errors end the iteration. An export
 validation error fails the target. Every successful export within budget must pass Strict
 readback, with one STL exception. When Lenient export reports `stl.empty` and Strict readback

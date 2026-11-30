@@ -38,8 +38,14 @@ impl BoundedSink {
         let mut output = self.output.borrow_mut();
         let used = output.sidecar_bytes + output.primary.len();
         check_room(self.file_limit.min(self.total_limit - used), size)?;
+        let primary_capacity_limit = self.total_limit - output.sidecar_bytes - size;
+        if output.primary.capacity() > primary_capacity_limit {
+            output.primary.shrink_to_fit();
+            check_room(primary_capacity_limit, output.primary.capacity())?;
+        }
+        let bytes = bytes().into_boxed_slice().into_vec();
         output.sidecar_bytes += size;
-        output.sidecars.push((name, bytes()));
+        output.sidecars.push((name, bytes));
         Ok(())
     }
 }
@@ -84,6 +90,10 @@ impl Write for Primary {
             buffer
                 .try_reserve_exact(capacity - buffer.len())
                 .map_err(io::Error::other)?;
+            if buffer.capacity() > primary_limit {
+                *buffer = Vec::new();
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
         }
         buffer.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -185,5 +195,36 @@ mod tests {
         let assets = sink.into_assets("model.gltf");
         assert_eq!(assets.primary, b"ABC");
         assert_eq!(assets.sidecars, [("model.bin".into(), b"123".to_vec())]);
+    }
+
+    #[test]
+    fn reclaims_spare_payload_capacity_when_a_bundle_fills_the_budget() {
+        let sink = BoundedSink::new(12, 16);
+        let mut destination = &sink;
+        let mut primary = destination.open_asset("model.gltf").unwrap().unwrap();
+        primary.write_all(b"abcdef").unwrap();
+        primary.write_all(b"gh").unwrap();
+        assert!(sink.output.borrow().primary.capacity() > 8);
+
+        let mut sidecar = Vec::with_capacity(32);
+        sidecar.extend_from_slice(b"12345678");
+        destination
+            .write_owned_asset("model.bin".into(), sidecar)
+            .unwrap();
+        {
+            let output = sink.output.borrow();
+            assert_eq!(
+                output.primary.capacity() + output.sidecars[0].1.capacity(),
+                16
+            );
+        }
+
+        primary.commit().unwrap();
+        let assets = sink.into_assets("model.gltf");
+        assert_eq!(assets.primary, b"abcdefgh");
+        assert_eq!(
+            assets.sidecars,
+            [("model.bin".into(), b"12345678".to_vec())]
+        );
     }
 }
