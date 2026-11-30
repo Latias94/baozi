@@ -8,7 +8,7 @@ run in a dedicated Web Worker using the same staging flow. [Runnable memory exam
 ## Set up the browser crate
 
 Create a library with the following manifest and build it with `wasm-pack build --target web`.
-During Baozi development, use `path` in place of `version` to point at the local facade.
+Use a path dependency for the unreleased `0.1.0` API. Adjust the path to your Baozi checkout.
 
 ```toml
 [package]
@@ -20,7 +20,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-baozi = { version = "0.1", default-features = false, features = ["format-gltf", "export"] }
+baozi = { path = "../baozi/crates/baozi", default-features = false, features = ["format-gltf", "export"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -191,3 +191,35 @@ browser's memory budget, including the transient JS and WASM copies. Revoke any 
 viewer URLs after their loaders finish. `ExportMode::Strict` returns a format loss error if an
 authored feature cannot be written to the GLB.
 [Asset IO boundary](../security/parser-threat-model.md) · [Format support](../formats/support-matrix.md)
+
+## Optional browser features
+
+Keep `default-features = false` and add only the capabilities your viewer needs.
+
+| Baozi feature | Browser use |
+| --- | --- |
+| `draco` | Includes `format-gltf` and the Rust Draco 2.2 mesh decoder. It can read supported `KHR_draco_mesh_compression` assets. It does not encode Draco or support Draco point clouds. |
+| `binary-derive` | Enables `#[derive(BinaryRead)]` via `baozi::import::util::BinaryRead` for a custom format. The macro runs on the build host and the generated bounded reader runs in WASM. |
+| `image-codec` | Adds `DecodeImagesToRaw` for RGBA8 upload and `TextureTranscoder` for PNG, WebP, or KTX2 UASTC output. The codecs use in-memory payloads and do not fetch external images. |
+| `format-usd,export` | Imports the supported OpenUSD profile and writes USDA, USDC, or USDZ in memory. Use `export_to_bytes("model.usdz", &scene)` for a self-contained package or `export_to_memory("model.usdc", &scene)` for a standalone layer and its texture sidecars. Display still requires a viewer that understands the output. |
+| `archive` | Exposes a bounded `ZipAssetIo` backend for stored or DEFLATE-compressed assets already in memory. |
+
+With a separate texture loader, set `ImageLoadPolicy::ExternalRefOnly` to keep referenced
+images unopened by Baozi while still loading inline image payloads. Adjust the prefetch step
+too if you want to avoid downloading separate image files. Keep fetching buffers and any
+other dependencies required for the scene.
+
+Baozi's WASM paths do not require a native filesystem or a Rayon pool. The `parallel`
+feature uses a serial fallback on `wasm32-unknown-unknown`. Use separate Web Workers when
+you want concurrent viewer jobs. Check the combined CI compile profile from the Baozi checkout.
+
+```sh
+rustup target add --toolchain 1.88.0 wasm32-unknown-unknown
+cargo +1.88.0 check --locked -p baozi --no-default-features \
+  --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel \
+  --target wasm32-unknown-unknown
+```
+
+This checks the Rust feature graph and target build. It does not exercise browser fetch,
+renderer upload, or GPU support for the chosen texture encoding.
+[CI and portability](../contributing/ci.md)

@@ -35,6 +35,7 @@ On success, `inspect INPUT --json` writes one object with these fields.
 | `bounds` | `min` and `max` XYZ arrays, or `null` when bounds are unavailable. Bounds use authored positions in their base-pose placements, before skinning or morph evaluation. |
 | `counts` | `nodes`, `meshes`, `primitives`, `vertices`, `triangles`, `materials`, `images`, `skins`, `animations`, and `variants`. Mesh geometry is counted once per stored primitive. The triangle count includes strips and fans and counts a polygon with *n* corners as *n* − 2 triangles. Points and lines contribute zero triangles. |
 | `diagnostics` | An array of import diagnostics with `severity` (`info`, `warning`, or `error`), `code`, `message`, and `location`. |
+| `features` | Present with `--features`. A map from snake_case feature names to scene entities with a `kind` and, for arena entries, a numeric `id`. |
 | `quality` | Present with `--quality`. Surface counts, watertightness, boundary and non-manifold defects, degenerate and duplicate triangles, surface area, and signed volume. |
 
 A diagnostic's `location` is `null` when unavailable. Otherwise it is an object with `path`, one-based `line` and `column`, and a `byte_span` with zero-based `start` and exclusive `end`. Unavailable fields are `null`. The importer supplies the asset path, which can identify the input file, a companion resource, or a member of a container.
@@ -53,11 +54,13 @@ they are required. Discovery skips geometry decoding. Both commands accept `--st
 `--json`. JSON lists use the fields `index`, `name`, and `is_default` for scenes and `reference`,
 `resolved`, `kind`, and `required` for dependencies.
 
-`diff LEFT RIGHT` compares scene counts, space, bounds, primitive shapes, materials, and
-animations in scene order. With `--pose-at SEC` it also compares evaluated world-space positions
-and bounds at the selected time in the first animation, or at rest for an asset without a clip.
+`diff LEFT RIGHT` compares scene counts, space, bounds, oriented face connectivity, materials,
+and animations in scene order. With `--pose-at SEC` it also compares world-space positions,
+bounds, and oriented surface corners at the selected time in the first animation, or at rest for
+an asset without a clip. The pose comparison accounts for placement reflections.
 `--tolerance F32` sets the absolute numeric tolerance per component and defaults to `0.00001`.
-`--json` writes `equal` and `differences`, with `path`, `left`, and `right` for each difference.
+`--json` writes `equal`, `scope` (`summary`, `connectivity`, and `pose_at` if sampled), and
+`differences`, with `path`, `left`, and `right` for each difference.
 Reports include up to 64 entries and count further differences in `omitted_differences`.
 
 ## Convert
@@ -71,7 +74,7 @@ new companions and restore replaced ones.
 
 - `--space wgpu|vulkan|opengl|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
 - `--unit mm|cm|m|in` overrides the target length unit, including the unit selected by `--space`. An asset with unknown source units is labeled without rescaling its coordinates. Use `--unit m` or omit the option for glTF and GLB, which always store lengths in meters.
-- `--preset none|fast|quality|max` selects a postprocessing preset. `none` is the default, and the other values use `Pipeline::realtime_fast`, `Pipeline::realtime_quality`, and `Pipeline::max_quality`, respectively.
+- `--preset none|fast|quality|max|gpu` selects a postprocessing preset. `none` is the default. `fast`, `quality`, and `max` use the corresponding real-time and maximum-quality pipelines. `gpu` uses `Pipeline::for_gpu`, including position narrowing, vertex-domain attributes, a four-weight skin limit, and metallic-roughness material fitting. It defaults to glTF axes for glTF, GLB, and OpenUSD, native axes for 3MF, and wgpu space for other outputs. Explicit `--space` and `--unit` override the default where supported. The export loss policy applies after conditioning.
 - `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF.
 - `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence.
 - `--scene INDEX` imports a zero-based glTF, GLB, or VRM source scene.

@@ -103,14 +103,14 @@ values 0–7 select GLB, embedded glTF, glTF with a separate `.bin`, OBJ/MTL, PL
 values 6 and 7. Writer bit 3 selects ASCII (`1`) or binary (`0`) for PLY and STL. The extended
 encoding ignores control bit 3.
 
-The target uses `export_to_memory` with the selected options and checks that the report names the
-emitted sidecars. Strict exports also require an empty diagnostic list. Readback uses a fresh
-`MemoryAssetIo` that contains the primary and the emitted sidecars. It allows up to 64 files,
-1 MiB per file, and a 2 MiB total-byte budget. Unsupported export features, invalid export data,
-and readback limit errors end the iteration. An export validation error fails the target. Every
-successful export within budget must pass Strict readback, with one STL exception. When Lenient
-export reports `stl.empty` and Strict readback rejects the empty STL, Lenient readback must return
-an empty scene with the corresponding diagnostic.
+The target checks placement-expanded geometry, deformation, and name bytes before export.
+It uses `export_to_sink_with` to cap retained bundle bytes at 1 MiB per file and 2 MiB total and
+checks that the report names the emitted sidecars. Strict exports also require an empty diagnostic
+list. Readback uses a fresh `MemoryAssetIo` with the same byte caps and allows up to 64 files.
+Unsupported export features, invalid export data, and budget errors end the iteration. An export
+validation error fails the target. Every successful export within budget must pass Strict
+readback, with one STL exception. When Lenient export reports `stl.empty` and Strict readback
+rejects the empty STL, Lenient readback must return an empty scene with the corresponding diagnostic.
 
 ## Draco request frame
 
@@ -169,10 +169,10 @@ it exists. LibFuzzer writes newly found inputs to the first directory.
 cargo +nightly-2026-10-28 fuzz run --features fuzzing --sanitizer address edit_lifecycle <scratch-corpus> fuzz/corpus/edit_lifecycle -- -runs=256 -max_len=8196
 ```
 
-The weekly campaign runs FBX, COLLADA, OpenUSD, and export round-trip for 600 seconds each. Its
-input limits are 16,384 bytes for the three parsers and 16,389 bytes for round-trip, including its
-extended header. The other targets retain a 120-second campaign and an 8,196-byte maximum. The
-registry driver admits up to 4,107 bytes.
+The weekly campaign runs FBX, COLLADA, OpenUSD, Draco, and export round-trip for 600 seconds
+each. Its input limits are 16,384 bytes for the four decoders and 16,389 bytes for round-trip,
+including its extended header. The other targets retain a 120-second campaign and an 8,196-byte
+maximum. The registry driver admits up to 4,107 bytes.
 For a time-bounded run, replace `-runs=256` with `-max_total_time=1800`. A subsequent invocation
 with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,

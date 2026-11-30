@@ -1,8 +1,8 @@
 # Registry rehearsal and placeholder retirement
 
-[`registry-state.toml`](registry-state.toml) is a draft for `0.1.0`. On November 29, 2026,
-the crates.io sparse index listed only the noncanonical `baozi 0.0.1` artifact and no
-versions under the other thirteen package names. The checksum identifies the placeholder
+[`registry-state.toml`](registry-state.toml) is a draft for the 16-package `0.1.0` release.
+The November 29, 2026 snapshot records the noncanonical `baozi 0.0.1` artifact and marks
+the other fifteen package names absent. The checksum identifies the placeholder
 archive, not the mutable API response. An empty owner or publisher list in the draft is
 not approval and does not assert that no owner or configured publisher exists.
 
@@ -19,16 +19,17 @@ only a separate `yank` credential scoped to `baozi` and subject to its own TTL.
 
 ## Qualify the release candidate
 
-- [ ] Run the complete [CI matrix](../contributing/ci.md), including native file and GPU
-  tests on Linux, macOS and Windows. Build and verify the three CLI archives through a
+- [ ] Run the complete [CI matrix](../contributing/ci.md), including native file tests and
+  Linux software Vulkan. Record native GPU qualification on macOS and Windows separately.
+  Build and verify the three CLI archives through a
   `workflow_dispatch` run of the [CLI artifact workflow](../../.github/workflows/release.yml)
   without attaching assets to a release.
 - [ ] From a clean candidate checkout, run the locked package and publish dry runs in
   [release order](../contributing/release-policy.md). Use a fresh target directory to keep
   Cargo's temporary package registry isolated. Record archive SHA-256 hashes and test an
   independent consumer with `python3 scripts/check_packaged_consumer.py "$CARGO_TARGET_DIR/package"`.
-  This uses the extracted archives rather than the source workspace. A dry run does not test
-  authentication or upload availability.
+  This uses all 16 extracted archives rather than the source workspace. A dry run does not
+  test authentication or upload availability.
 - [ ] Freeze the source commit and tag. Bind the reviewed registry manifest to their exact
   identities. Keep the approved manifest in release control for that source commit rather
   than trying to put a commit's own hash into its tree.

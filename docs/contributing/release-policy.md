@@ -1,9 +1,11 @@
 # Release Policy
 
-The first canonical release is lockstep `0.1.0`. Every publishable package inherits the workspace
-version. Internal dependencies require that version without an exact `=` pin. The release unit
-includes the optional `baozi-eval-derive` and `baozi-image-codec` libraries and the `baozi-cli`
-package. Fuzz targets and workspace consumers are not published. [Workspace manifest](../../Cargo.toml)
+The first canonical release is planned as lockstep `0.1.0`. All 16 publishable packages inherit
+the workspace version. Internal dependencies require that version without an exact `=` pin.
+The release unit includes both derive crates (`baozi-eval-derive` and `baozi-binary-derive`),
+the optional `baozi-draco` and `baozi-image-codec` codecs, and `baozi-cli`. Fuzz targets,
+workspace consumers and the standalone Bevy adapter are not published.
+[Workspace manifest](../../Cargo.toml)
 
 ## Compatibility through `0.x`
 
@@ -17,7 +19,7 @@ package. Fuzz targets and workspace consumers are not published. [Workspace mani
 Review stability by tier. Publishing a dependency does not promote its parser internals, and
 opening a record for direct scene editing is different from committing to exhaustive matching
 on host-generated reports. Keep the documented C layouts of public math types. Library targets,
-including the derive crate, enforce `deny(missing_docs)`. Publishable entry points use
+including both derive crates, enforce `deny(missing_docs)`. Publishable entry points use
 `forbid(unsafe_code)`.
 [Versioning and tiers](../adr/0006-public-api-versioning-and-crate-stability-policy.md) ·
 [Public API contract](../adr/0050-ecosystem-extensibility-and-api-stability-contract.md)
@@ -26,8 +28,9 @@ Patch compatibility CI compares with the newest unyanked canonical baseline belo
 on the same minor line. Missing baselines or missing members of the baseline's release unit fail
 patch qualification. CI checks feature names and every feature's expansion, then uses
 `cargo-semver-checks` with all features and with default features for ordinary libraries.
-Rustdoc comparison does not cover standalone proc-macro behavior. CI checks that the published
-derive crate exists and builds the baseline's packaged vertex layout example against the candidate.
+Rustdoc comparison does not cover standalone proc-macro behavior. CI checks for both published
+derive crates and runs the baseline's packaged `engine_vertex_layout` and `retro_archive`
+examples against the candidate with separate feature sets.
 Minor releases use changelog and API review for intentional breaks. The `baozi 0.0.1` placeholder
 cannot be a baseline.
 
@@ -40,7 +43,7 @@ minimum supported Rust version (MSRV) with `1.88.0` on a native target and
 ```sh
 cargo +1.88.0 check --locked --workspace --all-targets --all-features
 cargo +1.88.0 check --locked -p baozi --no-default-features \
-  --features all-formats,postprocess,archive,export,eval-derive,image-codec \
+  --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel \
   --target wasm32-unknown-unknown
 cargo +1.88.0 check --locked -p baozi --no-default-features \
   --features parallel --target wasm32-unknown-unknown
@@ -51,21 +54,22 @@ Use CI's stable toolchain to package the closed set from a clean checkout. Start
 
 ```bash
 packages=(
-  -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-import -p baozi-postprocess
-  -p baozi-format-gltf -p baozi-format-3mf -p baozi-format-fbx
-  -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi-image-codec
-  -p baozi -p baozi-cli
+  -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-binary-derive -p baozi-import
+  -p baozi-postprocess -p baozi-format-gltf -p baozi-draco -p baozi-format-3mf
+  -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd
+  -p baozi-export -p baozi-image-codec -p baozi -p baozi-cli
 )
 export CARGO_TARGET_DIR="$(mktemp -d)"
 cargo package --locked --all-features "${packages[@]}"
 cargo publish --dry-run --locked --all-features "${packages[@]}"
+python3 scripts/check_packaged_consumer.py "$CARGO_TARGET_DIR/package"
 ```
 
-This order covers optional dependencies. Core and the derive crate are leaves, the model
-consumers and import infrastructure follow, then the format and processing adapters. Publish the
-facade after its supporting libraries and the dependent CLI after the facade. Check the archive
-contents, README and license files, then run an independent consumer against the extracted
-packages, not against the source checkout. Native CI and WASM checks remain separate gates.
+This order includes optional dependencies. `baozi-binary-derive` precedes `baozi-import`, and
+`baozi-format-gltf` precedes `baozi-draco`. Publish the facade after its supporting libraries and
+the dependent CLI last. The independent verification uses the 16 extracted archives, not the
+source checkout. Inspect the archive contents, READMEs and license files, and remove the fresh
+target directory after rehearsal. Native CI and WASM checks remain separate gates.
 [CI commands](ci.md) · [CLI usage](../../crates/baozi-cli/README.md)
 
 ## Publication

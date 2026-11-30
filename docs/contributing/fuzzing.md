@@ -1,16 +1,18 @@
 # Fuzzing
 
-The `fuzz/` directory is a separate Cargo workspace. It contains eight format targets and
-`registry_detection`, `edit_lifecycle`, `export_roundtrip`, and `draco_decode`. The format targets use bounded in-memory input and
-require every successful Strict import to succeed in Lenient mode, too. FBX, COLLADA, and OpenUSD
+The `fuzz/` directory is a separate Cargo workspace with 12 targets. Eight target format imports.
+The other four are `registry_detection`, `edit_lifecycle`, `export_roundtrip`, and `draco_decode`.
+The format targets use bounded in-memory input and require every successful Strict import to
+succeed in Lenient mode, too. FBX, COLLADA, and OpenUSD
 also run scene and dependency discovery with selectable in-memory reference policies. Their framed
 seeds supply relative textures and, for OpenUSD, an external layer. The lifecycle target
-exercises all 22 built-in pass flags with OBJ, PLY, glTF, and GLB inputs, including simplification,
+exercises every built-in pass flag with OBJ, PLY, glTF, and GLB inputs, including simplification,
 overdraw and vertex-fetch optimization, cancellation, and edit failure. It also samples poses and
 deforms imported geometry with `baozi-eval`. `export_roundtrip` selects import and export modes
 independently and reads GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ output from an
-in-memory asset bundle. It budgets repeated placements for flattening and OpenUSD writers, and
-also bounds the dense joint, weight, and morph arrays authored by OpenUSD.
+in-memory asset bundle. It preflights placement and name expansion as well as OpenUSD's dense
+joint, weight, and morph arrays. Its sink caps the primary and each sidecar at 1 MiB and
+the whole bundle at 2 MiB. These are harness limits, not a general exporter memory quota.
 `draco_decode` varies the compressed payload, accessor layout, and independent output and work
 budgets through the direct decoder API.
 The checked-in corpora also serve as deterministic regressions. The input protocols, readback
@@ -27,6 +29,8 @@ pass its filename to the corresponding target. Copy checked-in seeds to a scratc
 collecting generated inputs outside a scheduled run. Keep a minimized reproducer when a crash
 adds coverage the existing corpus lacks.
 
-The weekly Scheduled Fuzz workflow gives each of the three sidecar targets and `export_roundtrip`
-a 600-second AddressSanitizer campaign at its full input limit. It retains the corpus and logs for
-each target so a later manual run can resume that campaign.
+The weekly [Scheduled Fuzz workflow](../../.github/workflows/fuzz.yml) runs all 12 targets
+under AddressSanitizer. `fbx_import`, `collada_import`, `usd_import`, and `draco_decode` each
+get 600 seconds and a 16 KiB input limit. `export_roundtrip` also gets 600 seconds, with
+16 KiB plus five framing bytes. Other targets get 120 seconds and 8,196 bytes. The workflow
+retains each target's corpus and logs for 30 days. A manual run can resume a retained corpus.

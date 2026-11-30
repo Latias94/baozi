@@ -40,6 +40,10 @@ mode controls how each writer handles its representation losses.
 [Exporter options](../../crates/baozi-export/README.md)
 
 The `baozi` CLI exposes compression, glTF scene selection, resource placement, and import limits
-alongside its geometry processing presets. `list-scenes` and `list-deps` report the source
-structure before a full geometry import. `diff --pose-at` compares sampled poses, and
-`convert --bake-frame` writes a sampled static pose. [CLI usage](../../crates/baozi-cli/README.md)
+alongside its geometry processing presets. `inspect --features` reports feature use by scene
+entity, and `inspect --quality` reports topology and surface measurements. `list-scenes` and
+`list-deps` report the source structure before a full geometry import. `diff --pose-at` compares
+sampled poses, and `convert --bake-frame` writes a sampled static pose. `convert --preset gpu`
+conditions geometry in the target format's default space. `--loss-policy` controls export
+independently of the `--strict` import flag. WebP and KTX2 texture output require glTF or GLB.
+`--mipmaps` requires KTX2. [CLI usage](../../crates/baozi-cli/README.md)

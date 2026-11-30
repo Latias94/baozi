@@ -22,6 +22,7 @@ Neither mode waives resource limits or changes backend authorization.
 | `max_file_bytes` | 512 MiB | One admitted file or embedded resource. |
 | `max_total_bytes` | 1 GiB | Shared ledger for input and sidecar bytes and charged decoding, archive and listing work. |
 | `max_files` | 4,096 | Admitted files including the primary. Also bounds each directory listing and, separately, ZIP directory records. |
+| `max_asset_observation_bytes` | 16 MiB | Charged storage for distinct resolved paths and their outcomes, including missing files. |
 | `max_vertices` | 16,000,000 | Vertices across mesh primitives. |
 | `max_indices` | 48,000,000 | Explicit indices across primitives. Implicit indices do not spend this count. |
 | `max_meshes` | 65,536 | Logical meshes. |
@@ -49,6 +50,7 @@ is cooperative and cannot interrupt a blocked backend call.
 | FBX zlib | Declared array counts and widths bound decoded bytes and reserve them in the shared ledger. Chunked decoding polls cancellation and requires exact decoded length, complete framing and no trailing compressed bytes. |
 | USDC / LZ4 | The Crate reader checks section ranges and overlap, bounded table and path references, and value recursion. The LZ4 reader bounds declared expansion and scratch, checks each span and match offset, and requires exact output for fixed-size streams. |
 | XML | The shared 3MF and COLLADA reader accepts UTF-8 XML 1.0 and rejects DTDs. Only predefined and numeric character references are allowed. There is no external entity resolution. Both readers cap attributes at 256 per element and encoded attribute values at 64 KiB. COLLADA uses `max_depth` for XML depth and 3MF allows a minimum syntax depth of eight without increasing its scene limit. |
+| Plugin binary records | `BinaryReader` checks cursor ranges and can share the import's byte ledger, cancellation token and depth setting. Managed `BinaryRead` records can enforce magic, field constraints and explicit count ceilings. On error they roll back the cursor and charges from managed reads in the record. This does not roll back allocations, IO, or side effects managed by the plugin itself. |
 
 A network-backed `AssetIo` is a caller capability, not a built-in transport. Prefer a manifest of
 approved assets. If the backend fetches on demand, authorize the initial URL, every redirect and
@@ -57,13 +59,24 @@ not forward ambient credentials to sidecars. Same-origin checking alone is not a
 [Filesystem tests](../../crates/baozi-import/tests/import.rs) ·
 [URI policy](../../crates/baozi-import/src/path.rs) · [ZIP](../../crates/baozi-import/src/archive.rs) ·
 [XML](../../crates/baozi-import/src/util/xml.rs) ·
-[Crate compression](../../crates/baozi-format-usd/src/usdc/compression.rs)
+[Crate compression](../../crates/baozi-format-usd/src/usdc/compression.rs) ·
+[Binary record tests](../../crates/baozi-import/tests/binary_derive.rs)
+
+`ObservingAssetIo` delegates resolution and authorization to its wrapped backend. A trusted
+callback receives the bytes of a successful memory open or each successful nonempty stream
+read. An observation is not an admission or validation result. The wrapper does not read ahead,
+and a probe or seekable reader may see only part of the file or read ranges more than once.
+Use `with_read_events` to distinguish opens and offsets if you compute fingerprints. The caller
+owns callback time and memory, and must decide whether asset bytes may be logged or retained.
+The import report's path ledger, which includes `Missing` and `Failed`, is a separate record.
+[Observation tests](../../crates/baozi-import/tests/observations.rs)
 
 ## Import format boundaries
 
 | Format | Admission and expansion checks | Regression evidence |
 | --- | --- | --- |
 | glTF / GLB | Checks framing, buffer, view and accessor spans, strides and indices. Budgets implicit zeros, sparse data, meshopt views, skin, animation and instancing. Validates the whole node graph and rejects cycles, multiple parents and unsupported required extensions. | [Geometry and graph](../../crates/baozi-format-gltf/tests/gltf.rs), [decode quotas](../../crates/baozi-format-gltf/tests/decoded_limits.rs), [meshopt](../../crates/baozi-format-gltf/tests/meshopt.rs) |
+| Draco in glTF / GLB | Optional `baozi-draco` admits the Draco 2.2 triangle mesh profile, not point clouds or older bitstreams. Preflight checks bitstream sections, connectivity counts and attribute layouts before decoding. glTF budgets the accessor output and validates the returned layouts, counts and byte lengths. The built-in decoder charges temporary working bytes to the shared ledger and caps traversal work per primitive and across a facade import. A custom decoder is trusted code and must bound its own working memory and CPU use. | [Draco decoder tests](../../crates/baozi-draco/tests/decode.rs), [glTF decoder contract](../../crates/baozi-format-gltf/src/draco.rs) |
 | VRM 1.0 | Uses the glTF decoder with typed extension, version, index and scene projection checks. Validates constraint cycles, SpringBone shapes and links, and budgets VRM metadata. | [VRM tests](../../crates/baozi-format-gltf/tests/vrm.rs) |
 | 3MF | Uses ZIP and XML in an OPC namespace with internal relationships. Validates resource IDs and cycles. Parsed placements and expanded nodes are independently bounded. Parsed resource slots, property entries, attribute values and metadata have limits before projection. | [3MF tests](../../crates/baozi-format-3mf/tests/threemf.rs) |
 | OBJ / MTL | Checks indices and projected geometry and budgets copied group names. Caps line and continued-record lengths, names, and numeric tokens. MTL paths are relative to the OBJ and texture paths to the declaring MTL. | [OBJ](../../crates/baozi/tests/formats/obj.rs), [MTL](../../crates/baozi/tests/formats/mtl.rs) |
@@ -71,14 +84,30 @@ not forward ambient credentials to sidecars. Same-origin checking alone is not a
 | STL | Checks the binary facet span before decoding. Rejects truncated facets and non-finite coordinates. ASCII checks facet structure and accumulated geometry. Both count three vertices per facet without charging implicit indices. | [STL tests](../../crates/baozi/tests/formats/stl.rs) |
 | FBX 7.x | Bounds binary record spans and inflated arrays. ASCII validates array counts and numeric range. Both cap element depth. Scene projection checks cycles, synthesized nodes and split geometry. | [Binary](../../crates/baozi-format-fbx/tests/binary.rs), [ASCII](../../crates/baozi-format-fbx/tests/ascii.rs), [assembly](../../crates/baozi-format-fbx/tests/assembly.rs) |
 | COLLADA | Rejects duplicate IDs and invalid accessor ranges. Checks active-path cycles, scene occurrence counts and depth, and bounds repeated clip/channel work. A filesystem denial is not a missing-image recovery. | [Document](../../crates/baozi-format-collada/tests/document.rs), [appearance](../../crates/baozi-format-collada/tests/appearance.rs), [animation](../../crates/baozi-format-collada/tests/animation.rs) |
-| OpenUSD | Bounds USDA nesting and names, Crate value recursion and reference-layer composition. Checks active layer/prim cycles and expanded counts. USDZ requires stored, 64-byte-aligned file payloads and verified local-record coverage. The first file must be a supported layer. Package references cannot fall back to the host backend. | [USDA](../../crates/baozi-format-usd/src/usda/tests.rs), [Crate](../../crates/baozi-format-usd/src/usdc/tests.rs), [references](../../crates/baozi-format-usd/tests/usd.rs), [USDZ](../../crates/baozi-format-usd/tests/usdz.rs) |
+| OpenUSD | Bounds USDA nesting and names, Crate value recursion and reference-layer composition. Checks active layer/prim cycles and expanded counts. USDZ requires stored, 64-byte-aligned file payloads and verified local-record coverage. The first file must be a supported layer. Package references cannot fall back to the host backend. Static `PointInstancer` checks prototype scope, cycles, depth, placement arrays and expanded transform counts. UsdSkel blend shapes check sparse indices, offset and weight rows, and budget remaps across seams and material subsets. Animated instancers and blend-shape in-betweens are outside the profile. | [USDA](../../crates/baozi-format-usd/src/usda/tests.rs), [Crate](../../crates/baozi-format-usd/src/usdc/tests.rs), [references](../../crates/baozi-format-usd/tests/usd.rs), [USDZ](../../crates/baozi-format-usd/tests/usdz.rs), [instancing](../../crates/baozi-format-usd/tests/point_instancer.rs), [blend shapes](../../crates/baozi-format-usd/tests/blendshapes.rs) |
+
+## Parallel decoding
+
+`parallel` is opt-in and takes a host-owned Rayon pool through `ImportOptions::with_thread_pool`
+on native targets. The built-in paths batch independent FBX mesh or array work, glTF
+primitives and OpenUSD primvars. Work shares the applicable byte limits and cancellation
+token. The importer consumes results and diagnostics in source order. Where a batch cannot be
+admitted, decoding can continue serially. No pool is required on WASM. A pool is not a sandbox
+or a new quota for each worker. Concurrent jobs can overlap scratch storage, and cancellation
+is cooperative. Size the pool and the number of simultaneous imports for the host's memory
+and latency limits.
+[FBX ordered decode tests](../../crates/baozi-format-fbx/tests/binary/ordered.rs) ·
+[glTF parallel tests](../../crates/baozi-format-gltf/tests/parallel.rs) ·
+[OpenUSD parallel tests](../../crates/baozi-format-usd/tests/parallel.rs)
 
 ## Writer boundaries
 
 `Exporter` validates the scene first. Its loss mode is independent of import mode. `Strict`
 rejects representation losses, not every potentially unwanted asset. `Lenient` reports losses
 with a default cap of 1,024 diagnostics. There is no general export byte quota. Bound application
-scenes and output volume independently.
+scenes and output volume independently. Writers can allocate before the first sink write,
+so a byte-capped sink alone cannot bound working memory. Size limits for expanded placements,
+names, and dense deformation arrays belong at the application boundary as well.
 
 | Writer | Output checks | Regression evidence |
 | --- | --- | --- |
@@ -87,6 +116,7 @@ scenes and output volume independently.
 | PLY | Chooses representable scalar and list widths. Reports unsupported domains and does not turn explicitly empty surfaces into point geometry. | [PLY writer tests](../../crates/baozi-export/tests/ply.rs) |
 | STL | Validates output coordinates and facet counts. Reports or rejects F64 narrowing and unrepresentable appearance, names and hierarchy. | [STL writer tests](../../crates/baozi-export/tests/stl.rs) |
 | 3MF | Checks topology and property representation. Writes escaped XML, generated member names and package-local targets. Copies supported encoded PNG and JPEG textures without decoding. | [3MF writer tests](../../crates/baozi-export/tests/threemf/mod.rs) |
+| OpenUSD (`UsdExporter`) | Sanitizes stage identifiers, writes Crate 0.8.0 with checked section offsets and LZ4-compressed tables, and generates contained texture paths. USDZ writes an uncompressed ZIP with `scene.usdc` first, CRCs, checked ZIP32 sizes and 64-byte-aligned member payloads. The writer can buffer the layer and encoded root before writing. It stages only supported owned PNG or JPEG payloads and does not fetch external textures. | [USD writer tests](../../crates/baozi-export/tests/usd.rs), [Crate tests](../../crates/baozi-export/src/formats/usd/usdc/tests.rs), [USDZ layout tests](../../crates/baozi-export/src/formats/usd/usdz/tests.rs) |
 
 Memory and sink exports stage the bundle before returning or publishing. The driver rejects
 invalid sibling names and case-insensitive collisions. A direct `Write` can leave partial output.
@@ -101,15 +131,26 @@ destination or a confined transactional sink.
 
 ## Images and verification
 
-Encoded image bytes are not a bound on renderer allocations. Built-in writers check the parts
-of the encoded format needed for admission but do not perform a complete pixel decode. The
-optional `TextureTranscoder` caps recognized input size, dimensions, and source and converted pixel
-planes. PNG and JPEG inputs that pass framing checks are preserved by default without decoding
-the pixels. Disable passthrough to transcode supported embedded inputs. It never fetches unresolved
-images, and codec-internal transient buffers are separate from the pixel-plane cap.
+`max_image_bytes` does not bound renderer allocations. `ImageLoadPolicy::ExternalRefOnly` keeps
+referenced images unopened but still admits inline images. `Skip` omits images and their texture
+bindings. Neither policy changes authorization for buffers or other dependencies. Built-in
+writers check encoded framing as needed for their output profiles but do not fully decode pixels.
+
+The optional `image-codec` passes have their own per-image input, dimension and pixel-plane
+limits and aggregate replacement budgets. `DecodeImagesToRaw` makes RGBA8 replacements for
+supported encoded images and leaves authored pixels and unresolved references alone. The PNG
+target can pass through validated PNG/JPEG framing without validating compressed pixel data.
+`TextureTranscoder::webp()` accounts for encoder working planes and caps output at the sink,
+but the upstream encoder can allocate its compressed frame before calling that sink.
+`TextureTranscoder::ktx2_uastc()` checks block-aligned dimensions, mip layout and container
+size before allocating encoded output. KTX2 is an output target, not a raw decoder.
+The passes do not fetch external images and stage replacements before changing scene images.
+Codec-internal scratch is not fully captured by the pixel-plane cap. Cancellation cannot
+preempt a synchronous third-party codec call.
 [Image codec limits](../../crates/baozi-image-codec/README.md)
 
 CI runs deterministic regressions, parser and edit-lifecycle fuzzing, and in-memory round trips
-covering all five writers. Differential and GPU tests exercise representative supported inputs.
+covering all six writers. The separate Draco target exercises the decoder directly. Differential
+and GPU tests exercise representative supported inputs.
 Those checks do not establish an application backend's policy or prove the absence of defects.
 [CI](../contributing/ci.md) · [Fuzzing](../contributing/fuzzing.md)

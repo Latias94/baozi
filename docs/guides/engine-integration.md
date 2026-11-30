@@ -1,9 +1,11 @@
 # Prepare a mesh for wgpu and Bevy
 
 Use Baozi for asset preparation and pose sampling. Keep device objects, bind groups, materials,
-and render scheduling in the engine. `Pipeline::realtime_quality()` triangulates polygon faces,
-fills usable normals and tangents where the necessary data is present, and promotes face and
-corner attributes into vertex streams. Match coordinate conventions to the pipeline state.
+and render scheduling in the engine. `Pipeline::for_gpu` converts to the requested scene space,
+triangulates surfaces, narrows positions to F32, fills missing normals and tangents where the
+inputs permit, and promotes corner and face attributes into vertex streams without discarding
+seams. It limits skinning to four influences per vertex and normalizes nonempty rows.
+Match coordinate conventions and topology to the pipeline state.
 [Runnable packing example](../../crates/baozi/examples/engine_vertex_layout.rs)
 
 ```sh
@@ -17,9 +19,7 @@ use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi::{Importer, Pipeline, SceneSpace};
 
 let mut scene = Importer::default().read_bytes("actor.gltf", bytes)?.scene;
-Pipeline::realtime_quality()
-    .with_target_space(SceneSpace::WGPU)
-    .run(&mut scene)?;
+let diagnostics = Pipeline::for_gpu(SceneSpace::WGPU).run(&mut scene)?;
 let (instance, draw) = scene.mesh_instances_iter().next().expect("an authored draw");
 let evaluator = SceneEvaluator::new();
 let mut pose = ScenePose::default();
@@ -38,10 +38,40 @@ Reuse a `ScenePose` and an `EvaluatedPrimitive` across frames. Deformation retur
 directions and positions. Use an identity model transform when drawing those positions. The
 example assembles a temporary primitive from the sampled geometry and source UVs and indices. It
 reverses indices for reflected rigid placements. An engine can instead choose a draw pipeline
-with the matching front face. For GPU skinning, pack the original primitive's positions and
-authored influence streams, and upload the sampled joint palette with the engine's draw data.
-Choose the skinning space to match the evaluator's world-space palette.
+with the matching front face. For GPU skinning, pack the conditioned primitive's mesh-local
+positions and influence streams. Call `pose.skin_palette_for_instance(&scene, instance, &mut palette)`
+to fill a reusable `Vec<baozi::Mat4>` in skin joint order. The palette is mesh-local, so apply
+the sampled mesh-node world transform after skinning. For a batch, use the same palette and
+apply `mesh_world * placement_local` per draw. An unskinned instance has an empty palette.
+A skinned node with a noninvertible world transform returns an error. Use `skin_palette_world`
+when you need `joint_world * inverse_bind` without applying a model transform afterward.
 [Scene evaluation](../model/reading-animation.md)
+
+## Prepare materials and textures
+
+Read the diagnostics from the GPU preset. Its `ConvertMaterialsToMetallicRoughness` pass
+fits factors for specular-glossiness and legacy Phong-style materials. It does not bake
+textures, and non-equivalent bindings stay under their source roles with a diagnostic.
+Use `Scene::check_capabilities` with your renderer's feature allowlist for a separate
+compatibility check.
+
+For raw pixel upload, enable `image-codec` and append the decoding pass before running
+the pipeline.
+
+```rust,ignore
+use baozi::image_codec::DecodeImagesToRaw;
+
+let diagnostics = Pipeline::for_gpu(SceneSpace::WGPU)
+    .with(DecodeImagesToRaw::new())
+    .run(&mut scene)?;
+```
+
+`DecodeImagesToRaw` converts supported encoded images to straight-alpha RGBA8 without
+re-encoding them. It preserves image IDs, leaves existing pixel data as authored, and does
+not open unresolved image references. Use `Scene::resolve_texture_binding(&binding)` to
+borrow the texture, image, and optional sampler together. It returns `None` for invalid IDs.
+Use the binding's UV set, transform, swizzle, and color interpretation when sampling.
+[Image profiles and limits](../../crates/baozi-image-codec/README.md)
 
 ## Declare the vertex record
 
@@ -105,14 +135,27 @@ render_pass.draw_indexed(0..u32::try_from(packed.indices.len())?, 0, 0..1);
 ```
 
 Use persistent vertex buffers and `Queue::write_buffer` for geometry that changes every frame.
+Reuse CPU staging vectors with `pack_primitive_into` and `pack_indices_into`. Keep both
+index widths available if your uploads can switch between `u16` and `u32`.
 For strips, use the matching strip index format in the pipeline. `PackedIndices` reserves the
 all-ones index for strip restart. Triangle fans need lowering before rendering with wgpu.
 
 ## Upload with Bevy
 
-Use packed buffers in a custom render pipeline. To use Bevy's ordinary PBR components, construct
-a `Mesh` from the same prepared vertex streams and let Bevy choose its GPU layout. This example
-takes ownership of the evaluated streams. Its indices have already been adjusted for reflection.
+The standalone [`integrations/baozi-bevy`](../../integrations/baozi-bevy/README.md) adapter registers
+`BaoziPlugin` with Bevy 0.18.1 and loads supported models as native Bevy `Scene` assets through
+`AssetServer`. It uses the GPU preset and raw image decoding, resolves sidecars in the same asset
+source, and projects a subset of materials, skinning, and animation. The adapter is an unpublished
+path dependency in its own workspace, outside Baozi's Rust 1.88 release train.
+
+For a custom Bevy projection, use `Scene::canonical_node_paths()` to derive animation target
+identities. The returned keys are in `NodeId` order, escape `/`, `#`, and `%`, and distinguish
+duplicate or unnamed siblings. They are stable with the same named hierarchy and authored
+sibling order, not across arbitrary renames or reordering.
+
+Use packed buffers in a custom render pipeline. For Bevy's ordinary PBR components, construct
+a `Mesh` from the prepared vertex streams and let Bevy choose its GPU layout. This example takes
+ownership of the evaluated streams. Its indices have already been adjusted for reflection.
 
 ```rust,ignore
 use bevy::asset::RenderAssetUsages;
