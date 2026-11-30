@@ -1,5 +1,6 @@
 use std::{cmp::Ordering, collections::BinaryHeap, mem::size_of, str};
 
+use baozi_import::util::number::{parse_f64, parse_i64, parse_u64};
 use baozi_import::{ImportContext, ImportError, ImportLimits};
 use half::f16;
 
@@ -120,7 +121,7 @@ impl<'a> Parser<'a, '_, '_> {
         let unsigned = match literal {
             Literal::U8 => Some(text.parse::<u8>().map(u64::from)),
             Literal::U32 => Some(text.parse::<u32>().map(u64::from)),
-            Literal::U64 => Some(text.parse::<u64>()),
+            Literal::U64 => Some(parse_u64(text)),
             _ => None,
         };
         if let Some(unsigned) = unsigned {
@@ -128,9 +129,8 @@ impl<'a> Parser<'a, '_, '_> {
                 .map(Value::Unsigned)
                 .map_err(|_| token.invalid("USDA integer is outside the declared unsigned range"));
         }
-        let integer = text.parse::<i64>().ok();
         if literal == Literal::Generic {
-            if let Some(value) = integer {
+            if let Ok(value) = parse_i64(text) {
                 return Ok(Value::Integer(value));
             }
             if text
@@ -140,18 +140,19 @@ impl<'a> Parser<'a, '_, '_> {
                 return Err(token.invalid("USDA integer is outside the signed 64-bit layer range"));
             }
         }
-        let double = || {
-            text.parse::<f64>()
-                .map_err(|_| token.invalid("invalid USDA number"))
-        };
+        let double = || parse_f64(text).map_err(|_| token.invalid("invalid USDA number"));
         let number = match literal {
             Literal::Half | Literal::Float => {
+                let integer = if text == "-0" {
+                    None
+                } else if text.starts_with('-') {
+                    parse_i64(text).ok().map(|value| value as f32)
+                } else {
+                    parse_u64(text).ok().map(|value| value as f32)
+                };
                 let value = match integer {
-                    Some(value) if text != "-0" => value as f32,
-                    _ => match text.parse::<u64>() {
-                        Ok(value) => value as f32,
-                        Err(_) => double()? as f32,
-                    },
+                    Some(value) => value,
+                    None => double()? as f32,
                 };
                 // OpenUSD converts half literals through float. Overflow and underflow retain
                 // IEEE values for the same semantic checks as the binary layer reader.

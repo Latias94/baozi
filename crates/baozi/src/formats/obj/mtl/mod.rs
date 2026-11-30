@@ -8,6 +8,7 @@ use std::{
 };
 
 use baozi_core::{LegacyMaterial, Material, MaterialId, Scene, ShadingModel};
+use baozi_import::util::number::parse_f32;
 use baozi_import::{
     AssetPath, Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
     IoError, PathError, SourceLocation, try_reserve,
@@ -300,7 +301,7 @@ fn word(text: &str) -> (&str, &str) {
 }
 
 fn finite(value: &str) -> Option<f32> {
-    value.parse::<f32>().ok().filter(|value| value.is_finite())
+    parse_f32(value).ok().filter(|value| value.is_finite())
 }
 
 fn reserve_map<K: Eq + Hash, V>(

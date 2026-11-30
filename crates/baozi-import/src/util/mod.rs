@@ -1,6 +1,7 @@
 //! Shared parsing utilities for format importers.
 
 pub mod binary;
+pub mod number;
 pub mod text;
 pub mod uri;
 #[cfg(feature = "xml")]

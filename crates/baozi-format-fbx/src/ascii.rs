@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use baozi_import::util::number::{parse_f64, parse_i64};
 use baozi_import::{ImageLoadPolicy, ImportContext, ImportError};
 
 use crate::invalid;
@@ -202,7 +203,7 @@ impl<'a> Parser<'a, '_, '_> {
                         .map(FbxProperty::Real)
                         .ok_or_else(|| self.error("invalid ASCII real"))
                 } else {
-                    word.parse::<i64>()
+                    parse_i64(word)
                         .map(FbxProperty::Integer)
                         .map_err(|_| self.error("invalid ASCII integer"))
                 }
@@ -280,7 +281,7 @@ impl<'a> Parser<'a, '_, '_> {
             if actual == count {
                 return Err(self.error("ASCII array has more values than declared"));
             }
-            if value.parse::<i64>().is_err() && finite_real(value).is_none() {
+            if finite_real(value).is_none() {
                 return Err(self.error("invalid ASCII array value"));
             }
             actual += 1;
@@ -399,5 +400,5 @@ impl<'a> Parser<'a, '_, '_> {
 }
 
 fn finite_real(value: &str) -> Option<f64> {
-    value.parse::<f64>().ok().filter(|value| value.is_finite())
+    parse_f64(value).ok().filter(|value| value.is_finite())
 }

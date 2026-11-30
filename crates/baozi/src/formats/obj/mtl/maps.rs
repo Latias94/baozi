@@ -5,6 +5,7 @@ use baozi_core::{
     TextureAddressMode, TextureBinding, TextureChannel, TextureChannelSwizzle as Swizzle,
     TextureId, TextureRole, TextureTransform, Vec2,
 };
+use baozi_import::util::number::parse_f32;
 use baozi_import::{
     AssetHandle, AssetPath, DecodeBudget, ImageLoadPolicy, ImportContext, ImportError,
     ImportErrorKind, ImportLimits, ImportMode, try_reserve, try_reserve_set,
@@ -390,7 +391,7 @@ fn uv_tuple(value: &mut &str, default: f32) -> Option<[f32; 3]> {
     *value = rest;
     for component in &mut components[1..] {
         let (token, rest) = word(value);
-        let Ok(number) = token.parse::<f32>() else {
+        let Ok(number) = parse_f32(token) else {
             break;
         };
         if !number.is_finite() {

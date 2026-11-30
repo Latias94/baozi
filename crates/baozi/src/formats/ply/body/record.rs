@@ -1,4 +1,5 @@
 use baozi_core::{CustomAttributeData, Positions, Primitive, TexcoordChannel, TexcoordValues};
+use baozi_import::util::number::{parse_f32, parse_f64};
 use baozi_import::{ImportContext, ImportError, ImportMode, try_reserve};
 
 use super::super::header::{Field, Property, Scalar, Shape};
@@ -12,23 +13,17 @@ impl Row<'_, '_> {
             Self::Ascii(text) => {
                 let word = token(text, ctx)?
                     .ok_or_else(|| ImportError::invalid_data("missing PLY scalar"))?;
-                macro_rules! parse {
-                    ($ty:ty) => {
-                        word.parse::<$ty>()
-                            .map(f64::from)
-                            .map_err(|_| ImportError::invalid_data("invalid PLY scalar"))?
-                    };
-                }
                 match ty {
-                    Scalar::I8 => parse!(i8),
-                    Scalar::U8 => parse!(u8),
-                    Scalar::I16 => parse!(i16),
-                    Scalar::U16 => parse!(u16),
-                    Scalar::I32 => parse!(i32),
-                    Scalar::U32 => parse!(u32),
-                    Scalar::F32 => parse!(f32),
-                    Scalar::F64 => parse!(f64),
+                    Scalar::I8 => word.parse::<i8>().ok().map(f64::from),
+                    Scalar::U8 => word.parse::<u8>().ok().map(f64::from),
+                    Scalar::I16 => word.parse::<i16>().ok().map(f64::from),
+                    Scalar::U16 => word.parse::<u16>().ok().map(f64::from),
+                    Scalar::I32 => word.parse::<i32>().ok().map(f64::from),
+                    Scalar::U32 => word.parse::<u32>().ok().map(f64::from),
+                    Scalar::F32 => parse_f32(word).ok().map(f64::from),
+                    Scalar::F64 => parse_f64(word).ok(),
                 }
+                .ok_or_else(|| ImportError::invalid_data("invalid PLY scalar"))?
             }
             Self::Binary(body) => {
                 let reader = &mut body.reader;

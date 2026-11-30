@@ -3,6 +3,7 @@ use baozi_core::{
     MetadataMap, MetadataValue, PbrMetallicRoughness, Scene, ShadingModel, SheenFactors,
     TextureRole,
 };
+use baozi_import::util::number::parse_i64;
 use baozi_import::{
     AssetPath, Diagnostic, ImportContext, ImportError, try_reserve,
     util::text::{TextScanner, decode_text},
@@ -176,7 +177,7 @@ impl Definition {
                 }
             }
             "illum" => {
-                let Ok(model @ 0..=10) = value.parse::<i64>() else {
+                let Ok(model @ 0..=10) = parse_i64(value) else {
                     return source.issue(
                         ctx,
                         "obj.mtl_bad_illum",

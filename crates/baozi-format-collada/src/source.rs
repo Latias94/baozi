@@ -1,5 +1,6 @@
 //! Shared typed COLLADA source arrays and accessor rows.
 
+use baozi_import::util::number::parse_f64;
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
 use crate::{fragment, invalid, xml::Element};
@@ -175,8 +176,7 @@ pub(crate) fn read_with<'a>(
             let mut values = budget.array(array_count, "COLLADA float_array")?;
             for (index, token) in tokens.enumerate() {
                 checkpoint(index, ctx)?;
-                let value = token
-                    .parse::<f64>()
+                let value = parse_f64(token)
                     .ok()
                     .filter(|value| value.is_finite())
                     .ok_or_else(|| invalid("invalid or non-finite float in COLLADA float_array"))?;

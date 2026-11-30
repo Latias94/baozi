@@ -9,6 +9,7 @@ use baozi_core::{
     Primitive, Scene, TopologyKind, TypedAttribute,
 };
 use baozi_import::util::binary::BinaryReader;
+use baozi_import::util::number::parse_f32;
 use baozi_import::util::text::{TextLine, TextScanner, UTF8_BOM, decode_text};
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind,
@@ -440,7 +441,7 @@ fn read_ascii_vector(
     for component in &mut value {
         *component = words
             .next()
-            .and_then(|text| text.parse::<f32>().ok())
+            .and_then(|text| parse_f32(text).ok())
             .filter(|value| value.is_finite())
             .ok_or_else(invalid)?;
     }

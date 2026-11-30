@@ -1,5 +1,6 @@
 use baozi_core::{AuthoredTransform, Mat4, Quat, Vec3};
 use baozi_import::ImportError;
+use baozi_import::util::number::parse_f64;
 
 use crate::{invalid, xml::Element};
 
@@ -47,7 +48,7 @@ impl Transform {
         for value in &mut values[..kind.count()] {
             *value = tokens
                 .next()
-                .and_then(|value| value.parse::<f64>().ok())
+                .and_then(|value| parse_f64(value).ok())
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| {
                     invalid(format_args!(

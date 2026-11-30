@@ -4,6 +4,7 @@ use baozi_core::{
     LogicalMesh, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId, Scene,
     SceneSpace, TopologyKind,
 };
+use baozi_import::util::number::{parse_f32, parse_i64};
 use baozi_import::{
     AssetPath, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
     MatchConfidence, try_reserve, util::text::TextScanner,
@@ -149,7 +150,7 @@ fn index(token: &str, len: usize) -> Option<NonZeroU32> {
     if token.len() > MAX_NUMBER_BYTES {
         return None;
     }
-    let raw = token.parse::<i64>().ok()?;
+    let raw = parse_i64(token).ok()?;
     let resolved = if raw < 0 { len as i64 + raw + 1 } else { raw };
     let resolved = NonZeroU32::new(u32::try_from(resolved).ok()?)?;
     (resolved.get() as usize <= len).then_some(resolved)
@@ -162,7 +163,7 @@ fn components<const N: usize>(args: &str) -> Option<([f32; N], usize)> {
         if arg.len() > MAX_NUMBER_BYTES {
             return None;
         }
-        let value = arg.parse::<f32>().ok()?;
+        let value = parse_f32(arg).ok()?;
         if !value.is_finite() {
             return None;
         }
