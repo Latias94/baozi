@@ -96,6 +96,22 @@ fn assert_uncaptured(scene: &Scene) {
 }
 
 #[test]
+fn captured_text_normalizes_literal_line_endings_and_preserves_character_references() {
+    let text = "<keep_text>a\r\nb\rc<![CDATA[\r\nd\re]]>&#13;f</keep_text>";
+    let source = SOURCE.replace("<keep_text>second</keep_text>", text);
+    let options = options().with_option(CustomPropertiesOptions::CaptureAll);
+    let scene = importer()
+        .read_bytes_with(PATH, source.as_bytes(), &options)
+        .unwrap()
+        .scene;
+    assert_values(
+        properties(&scene.nodes[0].metadata, "DCC"),
+        "nested/keep_text",
+        &["  001 & <raw> é  ", "a\nb\nc\nd\ne\rf", "third"],
+    );
+}
+
+#[test]
 fn capture_is_disabled_by_default_and_empty_matches_spend_no_quota() {
     let options = options().with_limits(
         ImportLimits::default()

@@ -134,6 +134,7 @@ pub(crate) fn supports_extension(name: &str) -> bool {
 pub(crate) struct ExtensionInspection<'a> {
     pub unknown: HashSet<String>,
     pub present_supported: BTreeSet<String>,
+    pub has_draco_primitive: bool,
     pub invalid_hosts: Vec<String>,
     pub custom: Vec<PendingExtension<'a>>,
     pub misplaced_custom: HashSet<&'static str>,
@@ -546,6 +547,9 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                         entries.next_value::<de::IgnoredAny>()?;
                     } else {
                         entries.next_value_seed(self.child(entry_path))?;
+                        if matches!(extension, SupportedExtension::Draco) {
+                            self.inspection.has_draco_primitive = true;
+                        }
                         if matches!(extension, SupportedExtension::TextureTransform)
                             && let Some(GltfExtensionSite::TextureInfo {
                                 material,

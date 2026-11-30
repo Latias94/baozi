@@ -199,6 +199,40 @@ impl TryFrom<RawConstraint> for DecodedConstraint {
 
 pub(super) struct Constraints(BTreeMap<u32, (u32, MetadataValue)>);
 
+pub(super) fn validate_dependencies(
+    targets: impl ExactSizeIterator<Item = u32>,
+    source_of: impl Fn(u32) -> Option<u32>,
+    mut checkpoint: impl FnMut() -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    let count = targets.len();
+    let mut visited = HashMap::new();
+    visited
+        .try_reserve(count)
+        .map_err(|_| ImportErrorKind::Allocation {
+            resource: "VRM constraint dependencies",
+            additional: count,
+        })?;
+    for target in targets {
+        let mut current = target;
+        while let Some(source) = source_of(current) {
+            checkpoint()?;
+            match visited.entry(current) {
+                Entry::Vacant(entry) => {
+                    entry.insert(target);
+                }
+                Entry::Occupied(entry) if *entry.get() == target => {
+                    return Err(ImportError::invalid_data(format!(
+                        "{NAME}: constraint dependency cycle at node {current}"
+                    )));
+                }
+                Entry::Occupied(_) => break,
+            }
+            current = source;
+        }
+    }
+    Ok(())
+}
+
 impl Constraints {
     pub(super) fn read(
         doc: &Document,
@@ -227,32 +261,12 @@ impl Constraints {
             budget.charge_arrays(&[(1, size_of::<(u32, (u32, MetadataValue))>())])?;
             constraints.insert(target, (source, metadata));
         }
-        let mut visited = HashMap::new();
         budget.charge_arrays(&[(constraints.len(), size_of::<(u32, u32)>())])?;
-        visited
-            .try_reserve(constraints.len())
-            .map_err(|_| ImportErrorKind::Allocation {
-                resource: "VRM constraint dependencies",
-                additional: constraints.len(),
-            })?;
-        for &target in constraints.keys() {
-            let mut current = target;
-            while let Some(&(source, _)) = constraints.get(&current) {
-                ctx.check_cancelled()?;
-                match visited.entry(current) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(target);
-                    }
-                    Entry::Occupied(entry) if *entry.get() == target => {
-                        return Err(ImportError::invalid_data(format!(
-                            "{NAME}: constraint dependency cycle at node {current}"
-                        )));
-                    }
-                    Entry::Occupied(_) => break,
-                }
-                current = source;
-            }
-        }
+        validate_dependencies(
+            constraints.keys().copied(),
+            |target| constraints.get(&target).map(|&(source, _)| source),
+            || ctx.check_cancelled(),
+        )?;
         Ok(Self(constraints))
     }
 

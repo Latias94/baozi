@@ -322,7 +322,8 @@ fn decode_jpeg(
     allow_passthrough: bool,
 ) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let bytes = without_alignment_padding(bytes);
-    let (frame, scan_data) = jpeg_header(bytes, limits, request)?;
+    let mut metadata = jpeg::MetadataWork::default();
+    let (frame, scan_data) = jpeg_header(bytes, limits, request, &mut metadata)?;
     request.check_cancelled()?;
     if allow_passthrough && matches!(frame.components.len(), 1 | 3) {
         return Ok(None);
@@ -343,7 +344,8 @@ fn decode_jpeg(
     {
         return Err(Format::Jpeg.invalid("cannot decode subsampled sequential multi-scan JPEG"));
     }
-    jpeg::check_scan_markers(scan_data, request)?;
+    jpeg::check_scan_markers(scan_data, request, &mut metadata)?;
+    metadata.check()?;
     let dimensions = frame.dimensions;
     let options = DecoderOptions::default()
         .set_strict_mode(frame.layout == jpeg::ScanLayout::SeparateScans)
@@ -376,6 +378,7 @@ fn jpeg_header<'a>(
     bytes: &'a [u8],
     limits: DecodeLimits,
     request: DecodeContext<'_>,
+    metadata: &mut jpeg::MetadataWork,
 ) -> Result<(jpeg::Frame<'a>, &'a [u8]), PostProcessError> {
     let malformed = || Format::Jpeg.invalid("malformed header or missing complete first scan");
     let mut segments = bytes
@@ -398,6 +401,7 @@ fn jpeg_header<'a>(
             rest.first_chunk().copied().ok_or_else(malformed)?,
         ));
         let data = rest.get(2..length).ok_or_else(malformed)?;
+        metadata.record(marker, data);
         segments = &rest[length..];
         match marker {
             0xc0..=0xc2 => {

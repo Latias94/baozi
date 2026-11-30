@@ -11,7 +11,7 @@ use crate::budget::{ByteReservation, SharedByteBudget};
 use crate::control::check_cancelled;
 use crate::io::check_directory_count;
 use crate::observation::ObservationLedger;
-use crate::options::{ImportOption, ImportOptions};
+use crate::options::{FormatOptions, ImportOption, ImportOptions};
 use crate::util::alloc::{try_reserve_exact, try_reserve_map};
 use crate::{
     AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, FormatInfo,
@@ -26,6 +26,7 @@ pub(crate) const PROBE_BYTES: usize = 4096;
 /// Per-import resource access, diagnostics, options, and progress.
 pub struct ImportContext<'a> {
     options: &'a ImportOptions,
+    fallback_options: Option<&'a FormatOptions>,
     io: Option<&'a dyn AssetIo>,
     path: AssetPath,
     primary: Option<AssetHandle>,
@@ -92,6 +93,7 @@ impl<'a> ImportContext<'a> {
     ) -> Result<Self, ImportError> {
         let mut context = Self {
             options,
+            fallback_options: None,
             io,
             path: path.clone(),
             primary: None,
@@ -120,6 +122,10 @@ impl<'a> ImportContext<'a> {
         context.primary_len = length;
         context.primary_charge = length;
         Ok(context)
+    }
+
+    pub(crate) fn set_fallback_options(&mut self, options: &'a FormatOptions) {
+        self.fallback_options = Some(options);
     }
 
     /// Returns the primary asset's path.
@@ -320,9 +326,11 @@ impl<'a> ImportContext<'a> {
         self.options.image_load_policy()
     }
 
-    /// Returns the supplied typed format option, if present.
+    /// Returns a typed format option, preferring the current operation's options.
     pub fn option<T: ImportOption>(&self) -> Option<&T> {
-        self.options.option()
+        self.options
+            .option()
+            .or_else(|| self.fallback_options?.get())
     }
 
     /// Borrows the host-owned native worker pool, if configured for this import.

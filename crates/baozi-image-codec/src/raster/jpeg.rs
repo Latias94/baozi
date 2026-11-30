@@ -152,9 +152,42 @@ pub(super) fn check_adobe_transform(
     Ok(())
 }
 
+const EXTENDED_XMP: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+const MAX_XMP_SEGMENTS: usize = 32;
+const MAX_MARKERS_WITH_XMP: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct MetadataWork {
+    markers: usize,
+    xmp_segments: usize,
+}
+
+impl MetadataWork {
+    pub(super) fn record(&mut self, marker: u8, data: &[u8]) {
+        self.markers += 1;
+        if marker == 0xe1 && data.starts_with(EXTENDED_XMP) {
+            self.xmp_segments += 1;
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), PostProcessError> {
+        // The decoder revisits outstanding Extended XMP chunks at each header marker.
+        // Bound the repeat work and the retained segment bytes before entering it.
+        if self.xmp_segments > MAX_XMP_SEGMENTS
+            || (self.xmp_segments > 0 && self.markers > MAX_MARKERS_WITH_XMP)
+        {
+            return Err(
+                Format::Jpeg.invalid("extended XMP exceeds the pixel decoder's metadata limit")
+            );
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn check_scan_markers(
     mut data: &[u8],
     request: DecodeContext<'_>,
+    metadata: &mut MetadataWork,
 ) -> Result<(), PostProcessError> {
     const CHECKPOINT_BYTES: usize = 16 * 1024;
     let malformed = || Format::Jpeg.invalid("malformed marker in scan data");
@@ -181,6 +214,7 @@ pub(super) fn check_scan_markers(
             rest.first_chunk().copied().ok_or_else(malformed)?,
         ));
         let segment = rest.get(2..length).ok_or_else(malformed)?;
+        metadata.record(marker, segment);
         match marker {
             0xe0 if length == 6 => {
                 return Err(Format::Jpeg.invalid("unsupported APP0 segment length"));
@@ -199,6 +233,25 @@ pub(super) fn check_scan_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_xmp_limits_bound_fragment_bytes_and_marker_work() {
+        let mut metadata = MetadataWork::default();
+        for _ in 0..MAX_XMP_SEGMENTS {
+            metadata.record(0xe1, EXTENDED_XMP);
+        }
+        metadata.check().unwrap();
+        metadata.record(0xe1, EXTENDED_XMP);
+        assert!(metadata.check().is_err());
+
+        let mut metadata = MetadataWork::default();
+        for _ in 0..MAX_MARKERS_WITH_XMP {
+            metadata.record(0xfe, b"Comment");
+        }
+        metadata.check().unwrap();
+        metadata.record(0xe1, EXTENDED_XMP);
+        assert!(metadata.check().is_err());
+    }
 
     #[test]
     fn decoder_must_agree_with_preflight_before_progressive_pixel_decode() {

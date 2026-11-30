@@ -15,10 +15,7 @@ pub(crate) fn png(
     let result = stream_png(request, &mut output, rgba);
     request.check_cancelled()?;
     result?;
-    Ok(TranscodedImage::new(
-        SharedBytes::from(output.bytes),
-        "image/png",
-    ))
+    Ok(TranscodedImage::new(output.into_bytes(), "image/png"))
 }
 
 pub(crate) fn webp(
@@ -61,10 +58,7 @@ pub(crate) fn webp(
     drop(pixels);
     request.check_cancelled()?;
     result.map_err(|error| PostProcessError::invalid(format!("cannot encode WebP: {error}")))?;
-    Ok(TranscodedImage::new(
-        SharedBytes::from(output.bytes),
-        "image/webp",
-    ))
+    Ok(TranscodedImage::new(output.into_bytes(), "image/webp"))
 }
 
 fn opaque_rgb(
@@ -126,6 +120,11 @@ impl<'a> BoundedOutput<'a> {
             "{} exceeds the remaining output budget of {} bytes",
             self.format, self.request.max_output_bytes
         ))
+    }
+
+    fn into_bytes(self) -> SharedBytes {
+        // The batch output budget counts encoded lengths. Release unused encoder capacity.
+        self.bytes.into_boxed_slice().into()
     }
 }
 

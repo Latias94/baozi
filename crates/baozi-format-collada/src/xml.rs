@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use baozi_import::{
     ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind, SourceLocation,
-    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader, normalize_xml10_line_endings},
+    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader},
 };
 use quick_xml::{NsReader, events::Event as ProbeEvent};
 
@@ -203,10 +203,10 @@ impl<'a> Parser<'a> {
                 }
                 Event::Text(text) => {
                     if !self.stack.is_empty() || !text.trim().is_empty() {
-                        self.text(normalize_xml10_line_endings(text), context)?;
+                        self.text(text, context)?;
                     }
                 }
-                Event::CData(text) => self.text(normalize_xml10_line_endings(text), context)?,
+                Event::CData(text) => self.text(text, context)?,
                 Event::Reference(character) => {
                     self.append_entity(character.encode_utf8(&mut [0; 4]), context)?;
                 }
@@ -376,11 +376,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn text(
-        &mut self,
-        value: Cow<'a, str>,
-        context: &ImportContext<'_>,
-    ) -> Result<(), ImportError> {
+    fn text(&mut self, value: &'a str, context: &ImportContext<'_>) -> Result<(), ImportError> {
         let frame = self
             .stack
             .last()
@@ -389,11 +385,27 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         let text = &mut self.document.rows[frame.id as usize].text;
-        if text.is_empty() && matches!(&value, Cow::Borrowed(_)) {
-            *text = value;
-            return Ok(());
+        let Some((first, remainder)) = value.split_once('\r') else {
+            if text.is_empty() && matches!(text, Cow::Borrowed(_)) {
+                *text = Cow::Borrowed(value);
+                return Ok(());
+            }
+            return append(text, value, context);
+        };
+        if text.is_empty() && matches!(text, Cow::Borrowed(_)) {
+            *text = Cow::Borrowed(first);
+        } else {
+            append(text, first, context)?;
         }
-        append(text, &value, context)
+        // Normalize CRLF and CR directly into the budgeted document buffer.
+        for (index, chunk) in remainder.split('\r').enumerate() {
+            if index % 4096 == 0 {
+                context.check_cancelled()?;
+            }
+            append(text, "\n", context)?;
+            append(text, chunk.strip_prefix('\n').unwrap_or(chunk), context)?;
+        }
+        Ok(())
     }
 
     fn append_entity(

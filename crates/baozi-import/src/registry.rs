@@ -4,6 +4,7 @@ use std::fmt;
 use baozi_core::Scene;
 
 use crate::context::PROBE_BYTES;
+use crate::options::FormatOptions;
 use crate::{
     AssetDependency, AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken,
     Diagnostic, FormatImporter, FormatInfo, ImageLoadPolicy, ImportContext, ImportError,
@@ -160,6 +161,7 @@ impl ImportReport {
 pub struct Importer {
     registry: FormatRegistry,
     options: ImportOptions,
+    fallback_options: FormatOptions,
 }
 
 impl Importer {
@@ -282,6 +284,13 @@ impl Importer {
     /// Stores a default format setting, replacing an existing value of the same type.
     pub fn with_option<T: ImportOption>(mut self, option: T) -> Self {
         self.options = self.options.with_option(option);
+        self
+    }
+
+    /// Stores a format setting used whenever the operation does not supply that option type.
+    /// This fallback applies to calls with explicit options too.
+    pub fn with_fallback_option<T: ImportOption>(mut self, option: T) -> Self {
+        self.fallback_options.insert(option);
         self
     }
 
@@ -567,6 +576,7 @@ impl Importer {
         options: &'a ImportOptions,
     ) -> Result<(&'a dyn FormatImporter, ImportContext<'a>), ImportError> {
         let mut context = ImportContext::new(options, io, path, handle)?;
+        context.set_fallback_options(&self.fallback_options);
         let selection = (|| {
             context.report_progress("probe", Some(0.0))?;
             if let Some(id) = options.format_id() {

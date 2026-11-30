@@ -1,7 +1,7 @@
 #![cfg(feature = "vrm")]
 
 use baozi_core::{
-    ColorInterpretation, ImageData, ImageId, MaterialId, MetadataMap, MetadataValue, NodeId,
+    ColorInterpretation, ImageData, ImageId, MaterialId, MetadataMap, MetadataValue, NodeId, Scene,
     ShadingModel, TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
 };
 use baozi_format_gltf::{
@@ -738,6 +738,40 @@ fn from_scene_rejects_invalid_spring_bone_shapes_and_links() {
         };
         map_mut(&mut entries[0]).insert(field.into(), replacement);
         assert!(VrmMetadata::from_scene(&edited).is_none(), "{case}");
+    }
+}
+
+#[test]
+fn from_scene_rejects_cycles_in_edited_node_constraints() {
+    fn rotation(source: u64) -> MetadataValue {
+        MetadataValue::Map(MetadataMap::from([
+            ("specVersion".into(), MetadataValue::String("1.0".into())),
+            (
+                "constraint".into(),
+                MetadataValue::Map(MetadataMap::from([(
+                    "rotation".into(),
+                    MetadataValue::Map(MetadataMap::from([(
+                        "source".into(),
+                        MetadataValue::Uint(source),
+                    )])),
+                )])),
+            ),
+        ]))
+    }
+
+    let mut scene = Scene::new();
+    for source in [2, 0] {
+        scene.metadata.insert(
+            "vrm".into(),
+            MetadataValue::Map(MetadataMap::from([(
+                "nodeConstraints".into(),
+                MetadataValue::Map(MetadataMap::from([
+                    ("0".into(), rotation(1)),
+                    ("1".into(), rotation(source)),
+                ])),
+            )])),
+        );
+        assert_eq!(VrmMetadata::from_scene(&scene).is_some(), source == 2);
     }
 }
 

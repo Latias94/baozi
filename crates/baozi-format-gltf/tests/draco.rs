@@ -395,12 +395,16 @@ fn required_or_placeholder_draco_reports_the_missing_decoder() {
 fn configured_decoder_failure_does_not_silently_switch_to_fallback() {
     let mut document = document(false);
     add_fallback(&mut document);
-    let importer = with_decoder(|_| Err(ImportError::invalid_data("decoder rejected the stream")));
-    let error = read(&importer, &document).unwrap_err();
-    assert!(
-        error.to_string().contains("decoder rejected the stream"),
-        "{error}"
-    );
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let importer =
+            with_decoder(|_| Err(ImportError::invalid_data("decoder rejected the stream")))
+                .with_mode(mode);
+        let error = read(&importer, &document).unwrap_err();
+        assert!(
+            error.to_string().contains("decoder rejected the stream"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

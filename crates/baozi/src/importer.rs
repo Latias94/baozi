@@ -40,8 +40,13 @@ impl Default for Importer {
 impl Importer {
     /// Creates an importer with the supplied format registry.
     pub fn new(registry: FormatRegistry) -> Self {
+        let inner = baozi_import::Importer::new(registry);
+        #[cfg(feature = "draco")]
+        let inner = inner.with_fallback_option(crate::formats::gltf::DracoDecoderFactory::new(
+            crate::formats::default_draco,
+        ));
         Self {
-            inner: baozi_import::Importer::new(registry),
+            inner,
             #[cfg(feature = "postprocess")]
             pipeline: None,
         }

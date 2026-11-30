@@ -48,7 +48,7 @@ impl FormatImporter for Fixture {
 #[cfg(feature = "draco")]
 fn draco_feature_does_not_replace_a_caller_supplied_decoder() {
     use baozi::formats::gltf::{
-        DracoDecodeRequest, DracoDecodedPrimitive, DracoDecoder, GltfOptions,
+        DracoDecodeRequest, DracoDecodedPrimitive, DracoDecoder, GltfImporter, GltfOptions,
     };
 
     struct CustomDecoder;
@@ -80,6 +80,24 @@ fn draco_feature_does_not_replace_a_caller_supplied_decoder() {
     let importer = Importer::default().with_mode(ImportMode::Strict);
     let error = importer.read_bytes("model.gltf", input).unwrap_err();
     assert!(error.to_string().contains("Draco:"), "{error}");
+    let mut formats = FormatRegistry::new();
+    formats.register(GltfImporter::default()).unwrap();
+    let custom = Importer::new(formats);
+    let strict = ImportOptions::new().with_mode(ImportMode::Strict);
+    let error = custom
+        .read_bytes_with("model.gltf", input, &strict)
+        .unwrap_err();
+    assert!(error.to_string().contains("Draco:"), "{error}");
+    let mut optional: serde_json::Value = serde_json::from_slice(input).unwrap();
+    optional
+        .as_object_mut()
+        .unwrap()
+        .remove("extensionsRequired");
+    let optional = serde_json::to_vec(&optional).unwrap();
+    for importer in [&Importer::default(), &custom] {
+        let error = importer.read_bytes("model.gltf", &optional).unwrap_err();
+        assert!(error.to_string().contains("Draco:"), "{error}");
+    }
     let options =
         ImportOptions::new().with_option(GltfOptions::default().with_draco_decoder(CustomDecoder));
     let error = importer

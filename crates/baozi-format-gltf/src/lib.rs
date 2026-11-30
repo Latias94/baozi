@@ -55,12 +55,23 @@ use crate::{
     schema::{Document, ExtensionInspection, InspectionError, supports_extension},
 };
 
-type DracoFactory = fn(&ImportLimits) -> Arc<dyn DracoDecoder>;
+/// Import option that lazily provides a decoder when the plugin has no default of its own.
+#[derive(Debug, Clone, Copy)]
+pub struct DracoDecoderFactory(fn(&ImportLimits) -> Arc<dyn DracoDecoder>);
+
+impl baozi_import::ImportOption for DracoDecoderFactory {}
+
+impl DracoDecoderFactory {
+    /// Builds decoders from the limits of the active import. An explicit decoder takes precedence.
+    pub const fn new(factory: fn(&ImportLimits) -> Arc<dyn DracoDecoder>) -> Self {
+        Self(factory)
+    }
+}
 
 /// Imports glTF 2.0 documents and binary GLB containers.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GltfImporter {
-    default_draco: Option<DracoFactory>,
+    default_draco: Option<DracoDecoderFactory>,
 }
 
 impl GltfImporter {
@@ -68,7 +79,7 @@ impl GltfImporter {
     /// An explicitly configured decoder takes precedence.
     pub fn with_default_draco(factory: fn(&ImportLimits) -> Arc<dyn DracoDecoder>) -> Self {
         Self {
-            default_draco: Some(factory),
+            default_draco: Some(DracoDecoderFactory::new(factory)),
         }
     }
 }
@@ -144,7 +155,7 @@ impl FormatImporter for GltfImporter {
             serde_json::from_slice(json).map_err(|error| json_error(ctx, error))?;
         doc.pointer_hosts = std::mem::take(&mut inspection.pointer_hosts);
         doc.registered_extensions = extensions;
-        if inspection.present_supported.contains(draco::EXTENSION)
+        if inspection.has_draco_primitive
             || doc
                 .extensions_required
                 .iter()
@@ -154,7 +165,11 @@ impl FormatImporter for GltfImporter {
             doc.draco_decoder = ctx
                 .option::<GltfOptions>()
                 .and_then(|options| options.draco_decoder.clone())
-                .or_else(|| self.default_draco.map(|factory| factory(ctx.limits())));
+                .or_else(|| {
+                    self.default_draco
+                        .or_else(|| ctx.option::<DracoDecoderFactory>().copied())
+                        .map(|factory| (factory.0)(ctx.limits()))
+                });
         }
         ctx.check_cancelled()?;
         check_version(&doc.asset.version, doc.asset.min_version.as_deref())?;

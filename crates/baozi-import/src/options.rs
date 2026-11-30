@@ -20,6 +20,19 @@ use crate::{CancellationToken, ImportLimits, ImportMode, ProgressCallback, Progr
 /// ```
 pub trait ImportOption: Any + Send + Sync + 'static {}
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FormatOptions(HashMap<TypeId, Arc<dyn Any + Send + Sync>>);
+
+impl FormatOptions {
+    pub(crate) fn get<T: ImportOption>(&self) -> Option<&T> {
+        self.0.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    pub(crate) fn insert<T: ImportOption>(&mut self, option: T) {
+        self.0.insert(TypeId::of::<T>(), Arc::new(option));
+    }
+}
+
 /// Controls which authored image payloads built-in importers load.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -79,7 +92,7 @@ pub struct ImportOptions {
     limits: ImportLimits,
     cancellation: CancellationToken,
     progress: Option<Arc<ProgressCallback>>,
-    options: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    options: FormatOptions,
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     thread_pool: Option<Arc<rayon::ThreadPool>>,
 }
@@ -94,7 +107,7 @@ impl fmt::Debug for ImportOptions {
             .field("limits", &self.limits)
             .field("cancellation", &self.cancellation)
             .field("has_progress_callback", &self.progress.is_some())
-            .field("option_count", &self.options.len())
+            .field("option_count", &self.options.0.len())
             .finish()
     }
 }
@@ -132,7 +145,7 @@ impl ImportOptions {
 
     /// Retrieves the setting of type `T`, if configured.
     pub fn option<T: ImportOption>(&self) -> Option<&T> {
-        self.options.get(&TypeId::of::<T>())?.downcast_ref()
+        self.options.get()
     }
 
     /// Returns the configured progress callback, if any.
@@ -203,7 +216,7 @@ impl ImportOptions {
 
     /// Stores a format setting, replacing any previously configured value of the same type.
     pub fn with_option<T: ImportOption>(mut self, option: T) -> Self {
-        self.options.insert(TypeId::of::<T>(), Arc::new(option));
+        self.options.insert(option);
         self
     }
 

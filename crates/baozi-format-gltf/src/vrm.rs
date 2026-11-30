@@ -75,7 +75,7 @@ pub struct VrmAvatar {
 impl VrmMetadata {
     /// Reads VRM settings from the scene. Returns `None` for missing or invalid
     /// metadata, including unsupported spec versions, invalid SpringBone collider
-    /// shapes or links, and out-of-range projected IDs. Reuse the result for
+    /// shapes or links, cyclic node constraints, and out-of-range projected IDs. Reuse the result for
     /// bone and material queries until the scene's arena IDs change, then read
     /// it again.
     ///
@@ -119,6 +119,17 @@ impl VrmMetadata {
                 return None;
             }
         }
+        let constraints = &metadata.node_constraints;
+        constraints::validate_dependencies(
+            constraints.keys().copied(),
+            |target| {
+                constraints
+                    .get(&target)
+                    .map(|constraint| constraint.source.0)
+            },
+            || Ok(()),
+        )
+        .ok()?;
         (metadata.avatar.is_some()
             || metadata.spring_bone.is_some()
             || !metadata.node_constraints.is_empty())
