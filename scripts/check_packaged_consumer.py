@@ -84,6 +84,11 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
         for required in ("Cargo.toml", "Cargo.lock", "LICENSE-APACHE", "LICENSE-MIT", "README.md"):
             if not (extracted / required).is_file():
                 raise SystemExit(f"{base}: missing archive member {required}")
+        packaged = read_toml(extracted / "Cargo.toml")["package"]
+        if (packaged["name"], packaged["version"], packaged["rust-version"]) != (name, version, "1.88"):
+            raise SystemExit(f"{base}: unexpected packaged name, version or MSRV")
+        if packaged.get("metadata", {}).get("docs", {}).get("rs", {}).get("all-features") is not True:
+            raise SystemExit(f"{base}: docs.rs must build with all features")
         archives[name] = extracted
 
     overrides = "\n[patch.crates-io]\n" + "".join(
@@ -117,6 +122,10 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
     run = [*cargo, "run", "--locked", "--offline"]
     for example in EXAMPLES:
         subprocess.run([*run, "--example", example], cwd=consumer, check=True)
+    for name, magic in (("retro.glb", b"glTF"), ("retro.usdz", b"PK\x03\x04")):
+        with (consumer / name).open("rb") as asset:
+            if asset.read(len(magic)) != magic:
+                raise SystemExit(f"Packaged retro_archive produced an invalid {name} header")
 
     cli_run = [*run, "--bin", "baozi", "--"]
     help_text = subprocess.check_output([*cli_run, "--help"], cwd=cli)
@@ -124,13 +133,24 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
         raise SystemExit("Packaged CLI help did not list the inspect command")
     fixture = directory / "inspection fixture.obj"
     fixture.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="ascii")
-    report = json.loads(subprocess.check_output(
-        [*cli_run, "inspect", str(fixture), "--json"], cwd=cli,
-    ))
-    counts = report.get("counts", {})
-    if report.get("format") != "obj" or counts.get("vertices") != 3 or counts.get("triangles") != 1:
-        raise SystemExit(f"Packaged CLI returned an unexpected OBJ inspection: {report}")
-    print("Packaged CLI help and OBJ inspection passed.")
+    for name, path, extra in (
+        ("obj", fixture, ["--features", "--quality"]),
+        ("gltf", directory / "triangle.glb", ["--strict"]),
+        ("usd", directory / "triangle.usdz", ["--strict"]),
+    ):
+        if path != fixture:
+            subprocess.run(
+                [*cli_run, "convert", str(fixture), str(path), "--strict"], cwd=cli, check=True,
+            )
+        report = json.loads(subprocess.check_output(
+            [*cli_run, "inspect", str(path), "--json", *extra], cwd=cli,
+        ))
+        counts = report.get("counts", {})
+        if report.get("format") != name or counts.get("vertices") != 3 or counts.get("triangles") != 1:
+            raise SystemExit(f"Packaged CLI returned an unexpected {name} inspection: {report}")
+        if path == fixture and ("features" not in report or report.get("quality", {}).get("surface_area") != 0.5):
+            raise SystemExit(f"Packaged CLI did not report features and triangle quality: {report}")
+    print("Packaged CLI help, feature and quality inspection, and GLB/USDZ readback passed.")
 
 
 def main() -> None:

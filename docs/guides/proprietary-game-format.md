@@ -1,72 +1,104 @@
 # Import a proprietary game archive
 
-An archive adapter implements `AssetIo`, and a model plugin implements `FormatImporter`.
-Keeping them separate lets the same model plugin read from a ZIP, a memory cache, or a custom
-game archive. The example stages two small files in a `MemoryAssetIo` namespace and converts a
-GBK-named socket and a legacy texture into a self-contained GLB. [Runnable example](../../crates/baozi/examples/retro_archive.rs)
+An `AssetIo` backend exposes archive members as virtual files. A `FormatImporter` parses
+those files without knowing whether they come from a game archive, a ZIP, or memory. The
+example mounts a generated model and legacy texture in `MemoryAssetIo`, then writes two
+self-contained assets. [Runnable example](../../crates/baozi/examples/retro_archive.rs)
 
 ```sh
-cargo run -p baozi --no-default-features --features format-obj,format-gltf,export,image-codec --example retro_archive
-cargo run -p baozi --no-default-features --features format-obj,format-gltf,export,image-codec --example retro_archive -- dds
+cargo run -p baozi --no-default-features --features binary-derive,image-codec,format-gltf,format-usd,export --example retro_archive
+cargo run -p baozi --no-default-features --features binary-derive,image-codec,format-gltf,format-usd,export --example retro_archive -- dds --webp
 ```
 
-Both commands write `retro.glb` in the working directory. Run them in a scratch directory or
-remove the output before comparing the two inputs. The example enables `format-obj` for the
-facade's legacy encoding dependency. A standalone plugin can enable `baozi-import/encoding_rs`
-directly.
+Both commands write `retro.glb` and `retro.usdz` in the working directory, replacing any
+previous outputs. With no arguments, the input texture is TGA and both outputs use PNG.
+Pass `dds` to switch the input and `--webp` to use lossless WebP in the GLB only. The
+derive's GBK support comes from `binary-derive`; the example does not require the OBJ importer.
 
-## Expose the archive namespace
+## Discover and fingerprint archive members
 
-Give the model a path such as `bundle/model.rta` and expose texture members beneath
-`bundle/textures/`. With `baozi/archive`, a standard ZIP can use `ZipAssetIo`. A proprietary
-archive adapter can return shared bytes or seekable handles from `AssetIo::open`. Implement
-`list_dir` for direct children, and use `list_dir_bounded` if enumeration itself must reserve
-bytes before creating results. Normalize member paths and confine resolution to the archive.
-The plugin uses the same virtual paths for discovery and reads.
-[Asset IO API](../../crates/baozi-import/src/io.rs) · [ZIP backend](../../crates/baozi-import/src/archive.rs)
+Mount the model at `bundle/model.rta` and its texture under `bundle/textures/`. `RetroModel`
+resolves `textures` relative to the model, enumerates direct children with
+`ImportContext::list_dir`, and opens the first TGA or DDS entry with `read_relative`.
+`list_dir` accounts for listing size and entry limits without loading file contents.
+The example chooses by suffix because its record has no material path. A game format
+with an authored texture reference should use that reference.
 
-## Parse the model and attach its texture
+Wrap the backend in `ObservingAssetIo` to fingerprint the bytes the importer actually
+opens. For shared memory assets the callback receives the whole member once per open.
+The example prints a deterministic FNV-1a fingerprint for each opened path. Listing a
+directory does not fingerprint its unused children. `ImportReport::loaded_assets`
+separately reports the members successfully admitted by the importer.
 
-`RetroModel` checks the `RTA1` signature, reads an eight-byte NUL-padded name with
-`BinaryReader::read_fixed_cstr`, and decodes it as GBK with `decode_text_with`. The example format
-stores one triangle. The plugin checks the declared count and uses `read_vec_bounded` with the
-import's byte budget and cancellation token. For a larger format, validate each declared block
-before reserving its buffers and charge geometry totals through `DecodeBudget`.
+A production adapter can replace `MemoryAssetIo` with an index over archive members,
+returning shared bytes or seekable streams from `AssetIo::open`. Implement `list_dir`
+for direct children and `list_dir_bounded` if the adapter must apply the budget before
+allocating the listing. Confine reference resolution to the mounted namespace. If you
+return streams, `ObservingAssetIo::with_read_events` supplies offsets and open IDs so a
+fingerprint can account for partial and repeated reads.
+[Asset IO API](../../crates/baozi-import/src/io.rs)
 
-Resolve the `textures` directory relative to the model, enumerate it with `ImportContext::list_dir`,
-then read the selected member with `read_relative`. The fixture chooses the first `.tga` or `.dds`
-entry in sorted order. Production formats should use the material's actual reference. Attach the
-admitted bytes as `ImageData::Encoded` and point the material's `BaseColor` binding at the texture.
-Set `SceneSpace` from the model format's axis, winding, UV, and unit conventions.
-[Format onboarding](../contributing/format-onboarding.md)
-
-## Preserve sockets and export
-
-Mark a node referenced by application data with `baozi:pin`. Start a `PassContext` with
-`with_arena_remap(&scene)`, run the geometry pipeline, then use its `ArenaRemap` to rewrite the
-application's stored node IDs. A remap query of `None` means the arena did not change.
-`Some(None)` means the entry was removed.
-
-Run image conversion as a postprocess pass. The built-in PNG adapter reads only the bytes already
-in the scene. `TranscodeImages` stages replacements within its output budget and preserves the
-original image IDs and URIs. This lets texture bindings and remapped IDs travel together through
-the normal export pipeline.
+## Derive the binary record
 
 ```rust,ignore
-use baozi::image_codec::TextureTranscoder;
-use baozi::postprocess::PassContext;
-use baozi::{ExportMode, Exporter, Pipeline};
+use baozi::import::util::{BinaryRead, binary::BinaryReader};
 
-let mut context = PassContext::default().with_arena_remap(&scene);
-Pipeline::max_quality()
-    .with(TextureTranscoder::png().into_pass())
-    .run_with(&mut scene, &mut context)?;
-// Rewrite plugin-owned socket IDs using context.arena_remap() before writing.
-let (assets, _) = Exporter::default()
-    .with_mode(ExportMode::Strict)
-    .export_to_memory("retro.glb", &scene)?;
+const TRIANGLE_VERTICES: usize = 3;
+
+#[derive(BinaryRead)]
+#[baozi(magic = b"RTA1", endian = "le")]
+struct ModelRecord {
+    #[baozi(fixed_str = 8, encoding = "gbk")]
+    socket_name: String,
+    #[baozi(assert = usize::from(vertex_count) >= TRIANGLE_VERTICES)]
+    vertex_count: u8,
+    #[baozi(count = vertex_count, max = TRIANGLE_VERTICES)]
+    positions: Vec<[f32; 3]>,
+}
 ```
 
-The example test converts each image variant, reads the GLB in Strict mode, and checks the
-remapped socket and decoded PNG pixel. Add format-derived fixtures for production readers and
-exercise truncation, sidecar authorization, and exact budget boundaries through the same entry point.
+The assertion and the array ceiling together admit exactly one triangle. The fixed
+string consumes eight bytes, stops at the first NUL, and rejects invalid GBK. Create the
+reader with `BinaryReader::new(&source).with_budget(ctx.budget(), ctx.cancellation().clone())`
+so the derived reads share the import's byte budget and cancellation. Check for trailing
+bytes and apply `DecodeBudget::count_geometry` to enforce the caller's geometry limits
+as well as the record's own ceiling.
+
+Attach the admitted texture as `ImageData::Encoded` and bind it to the material's
+`BaseColor` role. Set `SceneSpace` from the format's axes, winding, UV origin, and units.
+[Format onboarding](../contributing/format-onboarding.md)
+
+## Keep the socket stable and prepare pixels
+
+Set `baozi:pin` to `true` on the socket node before optimizing the graph. The pin
+preserves the socket's local frame and ancestor path, even though the socket has no mesh.
+Capture the original key with `Scene::canonical_node_paths`, and enable
+`PassContext::with_arena_remap(&scene)` to follow its `NodeId` through compaction.
+`ArenaRemap::node` returns `None` when there is no recorded remap for the ID and
+`Some(None)` when the node was removed. In the example an unpinned placeholder disappears,
+but the remapped socket still has the key `/model/mount/座`. Use that key across reimports
+with the same named hierarchy and sibling order, instead of storing an arena index.
+
+`DecodeImagesToRaw` decodes TGA or DDS to RGBA8 in memory without encoding an intermediate
+PNG. The example runtime allows `RawImages` and `Metadata` as optional features.
+`Scene::check_capabilities` reports the legacy `EncodedImages` before the pass and
+accepts the scene after decoding. This check is an application policy, separate from
+the exporters' Strict checks.
+
+## Write Strict GLB and USDZ
+
+Both export paths start from the raw scene. The GLB path encodes PNG by default and
+sets `GltfCompression::Meshopt` in `ExportMode::Strict`. It requires
+`EXT_meshopt_compression` and preserves the named socket. With `--webp` it also requires
+`EXT_texture_webp` and does not embed a PNG fallback, so only choose it for a reader
+that supports both extensions.
+
+The USDZ path always encodes PNG. It consumes only the application `baozi:pin` marker
+after graph optimization because the Strict OpenUSD profile does not map that metadata.
+The socket and its hierarchy remain, but USD prim identifiers need not match the runtime
+canonical paths. The result has an aligned binary USD layer and texture in the package,
+with no external sidecars.
+
+The example tests open the outputs in Strict mode, verify that the GLB normal buffer is
+actually meshopt-compressed, and check the stored USDZ members and decoded texture pixel
+for both TGA and DDS input.

@@ -102,7 +102,7 @@ required-features = ["eval-derive", "format-obj", "postprocess"]
 
 [[example]]
 name = "retro_archive"
-required-features = ["binary-derive", "image-codec", "format-obj", "format-gltf", "format-usd", "export"]
+required-features = ["binary-derive", "image-codec", "format-gltf", "format-usd", "export"]
 test = true
 
 [[example]]
