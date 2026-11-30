@@ -151,7 +151,7 @@ impl<F> Read for ObservedStream<F> {
         if buffer.is_empty() {
             return Ok(0);
         }
-        let offset = match self.offset {
+        let offset = match self.offset.take() {
             Some(offset) => offset,
             None => self.stream.stream_position()?,
         };

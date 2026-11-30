@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use baozi_core::Scene;
 use baozi_import::io::ObservingAssetIo;
 use baozi_import::{
-    AssetHandle, AssetIo, AssetObservation, AssetPath, Diagnostic, FormatImporter, FormatInfo,
-    ImportContext, ImportError, ImportLimits, Importer, IoError, MatchConfidence, ObservedAsset,
-    ProbeInput,
+    AssetHandle, AssetIo, AssetObservation, AssetPath, AssetStream, Diagnostic, FormatImporter,
+    FormatInfo, ImportContext, ImportError, ImportLimits, Importer, IoError, MatchConfidence,
+    ObservedAsset, ProbeInput,
 };
 
 const FORMAT: FormatInfo = FormatInfo::new("observed", "Observed assets", &["asset"]);
@@ -192,4 +192,53 @@ fn streaming_reads_report_original_bytes_offsets_and_open_identity() {
         }
         assert_eq!(offset, expected.len());
     }
+}
+
+#[test]
+fn a_failed_read_invalidates_the_cached_observation_offset() {
+    struct MovingError(Cursor<&'static [u8]>);
+
+    impl Read for MovingError {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.0.position() == 1 {
+                self.0.set_position(3);
+                return Err(io::Error::other("backend moved before returning an error"));
+            }
+            self.0.read(buffer)
+        }
+    }
+
+    impl Seek for MovingError {
+        fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+            self.0.seek(target)
+        }
+    }
+
+    impl AssetStream for MovingError {}
+
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let io = ObservingAssetIo::with_read_events(
+        Backend(|_: &AssetPath| {
+            Ok(AssetHandle::Stream(Box::new(MovingError(Cursor::new(
+                b"abcd",
+            )))))
+        }),
+        {
+            let observations = observations.clone();
+            move |event| {
+                observations
+                    .lock()
+                    .unwrap()
+                    .push((event.offset, event.bytes[0]))
+            }
+        },
+    );
+    let AssetHandle::Stream(mut stream) = io.open(&path("data")).unwrap() else {
+        panic!("expected stream");
+    };
+    let mut byte = [0];
+    stream.read_exact(&mut byte).unwrap();
+    stream.read_exact(&mut byte).unwrap_err();
+    stream.read_exact(&mut byte).unwrap();
+    assert_eq!(*observations.lock().unwrap(), [(0, b'a'), (3, b'd')]);
 }
