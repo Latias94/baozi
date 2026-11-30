@@ -43,6 +43,9 @@ pub struct ObjMaterialOptions {
     /// gets a default Phong material when a library is missing. A missing texture retains
     /// its external image reference and missing asset observation.
     pub allow_missing_companions: bool,
+    /// In Strict mode, warn and use a default Phong material for an undefined `usemtl`
+    /// binding, including in an OBJ with no `mtllib`.
+    pub allow_undefined_materials: bool,
 }
 
 impl baozi_import::ImportOption for ObjMaterialOptions {}

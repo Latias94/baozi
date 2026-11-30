@@ -132,7 +132,9 @@ impl<'a> Materials<'a> {
         scene: &mut Scene,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        if ObjMaterialOptions::get(ctx).last_definition_wins {
+        let options = ObjMaterialOptions::get(ctx);
+        let allow_undefined_materials = self.missing_library || options.allow_undefined_materials;
+        if options.last_definition_wins {
             let mut pending = Vec::new();
             try_reserve(&mut pending, self.libraries.len(), "OBJ library order")?;
             pending.extend(
@@ -156,7 +158,7 @@ impl<'a> Materials<'a> {
                 definition.finish(name, &origin, ctx, scene, &mut textures)?
             } else {
                 let message = format!("undefined OBJ material '{name}'");
-                if ctx.mode() == ImportMode::Strict && !self.missing_library {
+                if ctx.mode() == ImportMode::Strict && !allow_undefined_materials {
                     return Err(location.error(message));
                 }
                 location.warn(ctx, "obj.material_missing", message);

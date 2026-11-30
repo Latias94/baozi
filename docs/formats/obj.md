@@ -12,6 +12,8 @@ list of filenames, and only when that path is not found. The loader reads textur
 actually used by geometry and resolves them relative to the MTL that declared them. It retains
 common Phong properties, `Ni`, roughness, metallic, sheen, clearcoat, anisotropy, and applicable
 texture bindings. Image data is available as encoded bytes or an external reference in the scene.
+MTL reflection `sharpness` accepts a number from 0 through 1000 and is stored as `obj:sharpness`
+floating-point metadata. Shading uses the existing material factors.
 
 Lenient mode reports absent optional libraries and textures, text recoding and incomplete corner
 channels. Strict mode rejects those deviations. Explicit external reference denial, paths outside
@@ -36,6 +38,9 @@ switches independently. Each defaults to `false`.
   a default Phong material. A missing texture retains its external image reference. A backend's
   missing file observations remain available when the diagnostic limit is zero. Malformed data,
   access errors, and imports requiring an absent I/O backend still fail in Strict mode.
+- `allow_undefined_materials` lets Strict mode warn at `usemtl` and use a default Phong material
+  when the referenced name is undefined, including when the OBJ declares no `mtllib`. Missing
+  library or texture files follow the `allow_missing_companions` policy.
 
 ## Export
 
