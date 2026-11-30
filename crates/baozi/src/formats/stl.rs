@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::str::SplitAsciiWhitespace;
 
 use baozi_core::{
-    AttributeDomain, LogicalMesh, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, Positions,
+    AlphaMode, AttributeDomain, BlendMode, ColorChannel, ColorInterpretation, LogicalMesh,
+    Material, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, PbrMetallicRoughness, Positions,
     Primitive, Scene, TopologyKind, TypedAttribute,
 };
 use baozi_import::util::binary::BinaryReader;
@@ -20,6 +21,8 @@ const HEADER_BYTES: usize = 80;
 const PREAMBLE_BYTES: usize = HEADER_BYTES + 4;
 const FACET_BYTES: usize = 50;
 const CHECKPOINT_BYTES: usize = 64 * 1024;
+const FACET_COLOR_FLAG: u16 = 0x8000;
+const WHITE: [f32; 4] = [1.0; 4];
 
 /// Reads binary and ASCII STL geometry.
 #[derive(Default, Debug, Clone, Copy)]
@@ -169,6 +172,8 @@ fn read_binary(
     facets.reserve(vertices, count)?;
     let mut reader = BinaryReader::new(&bytes[..end]);
     reader.skip(PREAMBLE_BYTES)?;
+    let mut has_facet_colors = false;
+    let mut has_fallback_facets = false;
     for face in 0..count {
         if face.is_multiple_of(CHECKPOINT_BYTES / FACET_BYTES) {
             ctx.report_progress(Some(reader.position() as f32 / end as f32), "stl-binary")?;
@@ -185,13 +190,86 @@ fn read_binary(
             }
         }
         let [normal, vertices @ ..] = vectors;
-        reader.skip(2)?;
+        let has_color = reader.read_u16_le()? & FACET_COLOR_FLAG != 0;
+        has_facet_colors |= has_color;
+        has_fallback_facets |= !has_color;
         facets.push(normal, vertices);
     }
     ctx.check_cancelled()?;
+
+    let object_color = binary_object_color(&bytes[..HEADER_BYTES]);
+    let fallback = object_color.unwrap_or(WHITE);
     let mut scene = Scene::default();
-    append_mesh(&mut scene, "<STL_BINARY>", facets)?;
+    let mut primitive = facets.into_primitive();
+    if has_facet_colors {
+        let (records, _) = bytes[PREAMBLE_BYTES..end].as_chunks::<FACET_BYTES>();
+        let colors = read_facet_colors(ctx, records, object_color)?;
+        try_reserve(&mut primitive.colors, 1, "STL color channels")?;
+        primitive.colors.push(colors);
+    }
+    if has_facet_colors || object_color.is_some() {
+        // The face stream already contains the fallback when explicit colors are present.
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+            base_color: if has_facet_colors { WHITE } else { fallback },
+            metallic: 0.0,
+            roughness: 1.0,
+        });
+        material.name = Some("STL Default Material".into());
+        if has_fallback_facets && fallback[3] < 1.0 {
+            material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+        }
+        try_reserve(&mut scene.materials, 1, "STL materials")?;
+        primitive.material = Some(scene.add_material(material));
+    }
+    append_mesh(&mut scene, "<STL_BINARY>", primitive)?;
     Ok(scene)
+}
+
+fn binary_object_color(header: &[u8]) -> Option<[f32; 4]> {
+    const TOKEN: &[u8] = b"COLOR=";
+    header.windows(TOKEN.len() + 4).find_map(|window| {
+        let rgba: [u8; 4] = window.strip_prefix(TOKEN)?.try_into().ok()?;
+        Some(rgba.map(|component| f32::from(component) / 255.0))
+    })
+}
+
+fn read_facet_colors(
+    ctx: &ImportContext<'_>,
+    records: &[[u8; FACET_BYTES]],
+    object_color: Option<[f32; 4]>,
+) -> Result<ColorChannel, ImportError> {
+    let fallback = object_color.unwrap_or(WHITE);
+    let materialise = object_color.is_some();
+    let mut colors = Vec::new();
+    try_reserve(&mut colors, records.len(), "STL facet colors")?;
+    for (face, record) in records.iter().enumerate() {
+        if face.is_multiple_of(CHECKPOINT_BYTES / FACET_BYTES) {
+            ctx.check_cancelled()?;
+        }
+        let [.., low, high] = *record;
+        let attribute = u16::from_le_bytes([low, high]);
+        colors.push(decode_facet_color(attribute, materialise).unwrap_or(fallback));
+    }
+    ctx.check_cancelled()?;
+    Ok(ColorChannel::new(
+        AttributeDomain::Face,
+        ColorInterpretation::LinearColor,
+        colors,
+    ))
+}
+
+fn decode_facet_color(attribute: u16, materialise: bool) -> Option<[f32; 4]> {
+    // Keep Baozi's set-bit validity rule in both channel orders.
+    if attribute & FACET_COLOR_FLAG == 0 {
+        return None;
+    }
+    let [low, green, high] =
+        [0_u32, 5, 10].map(|shift| f32::from((attribute >> shift) & 0x1f) * (1.0 / 31.0));
+    Some(if materialise {
+        [low, green, high, 1.0]
+    } else {
+        [high, green, low, 1.0]
+    })
 }
 
 fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, ImportError> {
@@ -276,7 +354,7 @@ fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, Import
                     .at(lines.line_location(ctx, opening)),
             );
         } else {
-            append_mesh(&mut scene, name, facets)?;
+            append_mesh(&mut scene, name, facets.into_primitive())?;
         }
     }
     if scene.meshes.is_empty() && (!has_complete_solid || ctx.mode() == ImportMode::Strict) {
@@ -473,9 +551,15 @@ impl Facets {
         self.positions.extend_from_slice(&vertices);
         self.normals.push(normal);
     }
+
+    fn into_primitive(self) -> Primitive {
+        let mut primitive = Primitive::new(TopologyKind::Triangles, Positions::F32(self.positions));
+        primitive.normals = Some(TypedAttribute::new(AttributeDomain::Face, self.normals));
+        primitive
+    }
 }
 
-fn append_mesh(scene: &mut Scene, name: &str, facets: Facets) -> Result<(), ImportError> {
+fn append_mesh(scene: &mut Scene, name: &str, primitive: Primitive) -> Result<(), ImportError> {
     let index = u32::try_from(scene.meshes.len())
         .map_err(|_| ImportError::invalid_data("STL mesh index overflow"))?;
     let node = NodeId(index);
@@ -485,11 +569,6 @@ fn append_mesh(scene: &mut Scene, name: &str, facets: Facets) -> Result<(), Impo
     try_reserve(&mut scene.meshes, 1, "STL meshes")?;
     try_reserve(&mut scene.mesh_instances, 1, "STL instances")?;
 
-    let mut primitive = Primitive::new(TopologyKind::Triangles, Positions::F32(facets.positions));
-    primitive.normals = Some(TypedAttribute {
-        domain: AttributeDomain::Face,
-        values: facets.normals,
-    });
     let mut mesh = LogicalMesh::new(vec![primitive]);
     mesh.name = owned_name(name)?;
     let mut root = Node::new();

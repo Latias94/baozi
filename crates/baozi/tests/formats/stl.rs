@@ -2,11 +2,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi::import::ImportErrorKind;
-use baozi::scene::{AttributeDomain, MeshId, MeshInstanceId, NodeId, TopologyKind};
+use baozi::scene::{
+    AlphaMode, AttributeDomain, BlendMode, ColorInterpretation, MaterialId, MeshId, MeshInstanceId,
+    NodeId, PbrMetallicRoughness, TopologyKind,
+};
 use baozi::{CancellationToken, ImportLimits, ImportMode, Importer, SceneSpace};
 
 const FACET: &str = "facet normal 2 -3 4\nouter loop\nvertex -0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n";
 const VERTICES: [[f32; 3]; 3] = [[-0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+const COLOR_HEADER: &[u8] = b"COLOR=\x20\x60\xc0\x80";
+const OBJECT_COLOR: [f32; 4] = [32.0 / 255.0, 96.0 / 255.0, 192.0 / 255.0, 128.0 / 255.0];
+const WHITE: [f32; 4] = [1.0; 4];
 
 fn solid(name: &str) -> String {
     format!("solid {name}\n{FACET}endsolid {name}\n")
@@ -39,6 +45,115 @@ fn binary(count: u32) -> Vec<u8> {
         bytes.extend([0, 0]);
     }
     bytes
+}
+
+fn binary_with_attributes(header_suffix: &[u8], attributes: &[u16]) -> Vec<u8> {
+    let mut bytes = binary(attributes.len().try_into().unwrap());
+    bytes[80 - header_suffix.len()..80].copy_from_slice(header_suffix);
+    for (record, attribute) in bytes[84..].chunks_exact_mut(50).zip(attributes) {
+        record[48..].copy_from_slice(&attribute.to_le_bytes());
+    }
+    bytes
+}
+
+fn assert_binary_appearance(
+    header_suffix: &[u8],
+    attributes: &[u16],
+    base_color: [f32; 4],
+    alpha_mode: AlphaMode,
+    face_colors: &[[f32; 4]],
+) {
+    let bytes = binary_with_attributes(header_suffix, attributes);
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("colored.stl", &bytes)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let scene = report.scene;
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(primitive.face_count(), attributes.len());
+    assert_eq!(primitive.material, Some(MaterialId(0)));
+    let [material] = scene.materials.as_slice() else {
+        panic!("expected one STL material");
+    };
+    assert_eq!(material.alpha_mode, alpha_mode);
+    assert_eq!(
+        material.pbr_metallic_roughness,
+        Some(PbrMetallicRoughness {
+            base_color,
+            metallic: 0.0,
+            roughness: 1.0,
+        })
+    );
+    if face_colors.is_empty() {
+        assert!(primitive.colors.is_empty());
+    } else {
+        let [channel] = primitive.colors.as_slice() else {
+            panic!("expected one STL color channel");
+        };
+        assert_eq!(channel.domain, AttributeDomain::Face);
+        assert_eq!(channel.color_space, ColorInterpretation::LinearColor);
+        assert_eq!(channel.values, face_colors);
+    }
+}
+
+#[test]
+fn binary_object_color_uses_a_rough_material_with_straight_alpha() {
+    assert_binary_appearance(
+        COLOR_HEADER,
+        &[0, 0x7fff],
+        OBJECT_COLOR,
+        AlphaMode::Blend(BlendMode::Alpha),
+        &[],
+    );
+}
+
+#[test]
+fn binary_facet_colors_follow_the_validity_flag_and_header_channel_order() {
+    let attributes = [0, 0x801f, 0x7fff, 0xffe0];
+    assert_binary_appearance(
+        COLOR_HEADER,
+        &attributes,
+        WHITE,
+        AlphaMode::Blend(BlendMode::Alpha),
+        &[
+            OBJECT_COLOR,
+            [1.0, 0.0, 0.0, 1.0],
+            OBJECT_COLOR,
+            [0.0, 1.0, 1.0, 1.0],
+        ],
+    );
+    assert_binary_appearance(
+        b"",
+        &attributes,
+        WHITE,
+        AlphaMode::Opaque,
+        &[WHITE, [0.0, 0.0, 1.0, 1.0], WHITE, [1.0, 1.0, 0.0, 1.0]],
+    );
+}
+
+#[test]
+fn binary_facet_color_can_override_the_header_with_opaque_black() {
+    assert_binary_appearance(
+        COLOR_HEADER,
+        &[0x8000],
+        WHITE,
+        AlphaMode::Opaque,
+        &[[0.0, 0.0, 0.0, 1.0]],
+    );
+}
+
+#[test]
+fn binary_ignores_unflagged_attributes_and_a_truncated_color_header() {
+    for header_suffix in [b"".as_slice(), b"COLOR=\x20\x60\xc0"] {
+        let bytes = binary_with_attributes(header_suffix, &[0, 0x7fff]);
+        let report = baozi::load_bytes("uncolored.stl", &bytes).unwrap();
+        assert!(report.diagnostics.is_empty());
+        assert!(report.scene.materials.is_empty());
+        let primitive = &report.scene.meshes[0].primitives[0];
+        assert!(primitive.material.is_none());
+        assert!(primitive.colors.is_empty());
+    }
 }
 
 #[test]
