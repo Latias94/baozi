@@ -393,7 +393,7 @@ mod tests {
             let mut scene = report.scene;
             assert_eq!(
                 scene.canonical_node_paths(),
-                ["/node#0", "/model", "/model/mount", SOCKET]
+                ["/#node-0", "/model", "/model/mount", SOCKET]
             );
             let gaps = scene.check_capabilities(&runtime_capabilities());
             let [encoded] = gaps.as_slice() else {
