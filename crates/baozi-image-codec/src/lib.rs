@@ -24,7 +24,7 @@ pub use decode::{DecodeImagesToRaw, DecodedImage, decode_image_rgba8};
 pub struct DecodeLimits {
     /// Maximum width or height. The default is 8192.
     pub max_dimension: u32,
-    /// Maximum combined bytes of the decoded and converted pixel planes and the WebP work planes.
+    /// Maximum live bytes of pixel planes and the JPEG or WebP decode work planes.
     /// The default is 128 MiB.
     pub max_pixel_bytes: usize,
     /// Maximum encoded source length accepted by the codec. The default is 128 MiB.
@@ -195,7 +195,7 @@ impl ImageTranscoder for TextureTranscoder {
         let Some(rgba) = decode::rgba(
             request.source,
             self.limits,
-            decode::DecodeContext(&|| request.check_cancelled()),
+            decode::DecodeContext::new(&|| request.check_cancelled()),
             self.target == TextureTarget::Png && self.native_passthrough,
         )?
         else {

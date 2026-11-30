@@ -8,8 +8,9 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 
 use crate::decode::DecodeContext;
-use crate::{DecodeLimits, Dimensions, Rgba, pixels, zeroed};
+use crate::{DecodeLimits, Rgba, pixels, zeroed};
 
+mod jpeg;
 mod webp;
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -171,7 +172,7 @@ fn decode_image(
     alpha: Alpha,
 ) -> Result<Rgba<'static>, PostProcessError> {
     let (width, height) = decoder.dimensions();
-    let dimensions = limits.dimensions(width, height)?;
+    let dimensions = request.dimensions(limits, width, height)?;
     let color = decoder.color_type();
     let bpp = usize::from(color.bytes_per_pixel());
     limits.pixel_bytes(
@@ -224,7 +225,7 @@ fn decode_png(
     decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(png::Transformations::EXPAND);
     let info = decoder.read_header_info().map_err(invalid)?;
-    let dimensions = limits.dimensions(info.width, info.height)?;
+    let dimensions = request.dimensions(limits, info.width, info.height)?;
     check_static_png(request, bytes)?;
     let mut reader = decoder.read_info().map_err(invalid)?;
     if allow_passthrough {
@@ -321,28 +322,28 @@ fn decode_jpeg(
     allow_passthrough: bool,
 ) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let bytes = without_alignment_padding(bytes);
-    let (dimensions, components) = jpeg_header(bytes, limits, request)?;
+    let frame = jpeg_header(bytes, limits, request)?;
     request.check_cancelled()?;
-    if allow_passthrough && matches!(components, 1 | 3) {
+    if allow_passthrough && matches!(frame.components.len(), 1 | 3) {
         return Ok(None);
     }
 
-    let (color, colorspace) = if components == 1 {
+    let (color, colorspace) = if frame.components.len() == 1 {
         (ColorType::L8, ColorSpace::Luma)
     } else {
         (ColorType::Rgb8, ColorSpace::RGB)
     };
+    let bpp = usize::from(color.bytes_per_pixel());
+    let len = frame.check_decode_budget(limits, bpp)?;
+    let dimensions = frame.dimensions;
     let options = DecoderOptions::default()
-        .set_strict_mode(false)
+        .set_strict_mode(frame.layout == jpeg::ScanLayout::SeparateScans)
         .set_max_width(limits.max_dimension as usize)
         .set_max_height(limits.max_dimension as usize)
         .jpeg_set_out_colorspace(colorspace);
     let invalid = |error| Format::Jpeg.invalid(error);
     let mut decoder = JpegDecoder::new_with_options(bytes, options);
     decoder.decode_headers().map_err(invalid)?;
-    let bpp = usize::from(color.bytes_per_pixel());
-    limits.pixel_bytes(dimensions, bpp + 4)?;
-    let len = dimensions.pixels * bpp;
     if decoder.get_output_colorspace() != Some(colorspace)
         || decoder.output_buffer_size() != Some(len)
     {
@@ -351,15 +352,16 @@ fn decode_jpeg(
     request.check_cancelled()?;
     let mut pixels = zeroed(len)?;
     decoder.decode_into(&mut pixels).map_err(invalid)?;
+    drop(decoder);
     request.check_cancelled()?;
     pixels::raster(request, dimensions, pixels, color, false, false).map(Some)
 }
 
-fn jpeg_header(
-    bytes: &[u8],
+fn jpeg_header<'a>(
+    bytes: &'a [u8],
     limits: DecodeLimits,
     request: DecodeContext<'_>,
-) -> Result<(Dimensions, usize), PostProcessError> {
+) -> Result<jpeg::Frame<'a>, PostProcessError> {
     let malformed = || Format::Jpeg.invalid("malformed header or missing complete first scan");
     let mut segments = bytes
         .strip_prefix(b"\xff\xd8")
@@ -389,7 +391,8 @@ fn jpeg_header(
                 if frame.is_some() || length != 8 + 3 * usize::from(components) {
                     return Err(malformed());
                 }
-                let dimensions = limits.dimensions(
+                let dimensions = request.dimensions(
+                    limits,
                     u16::from_be_bytes([w0, w1]).into(),
                     u16::from_be_bytes([h0, h1]).into(),
                 )?;
@@ -406,10 +409,11 @@ fn jpeg_header(
                 {
                     return Err(malformed());
                 }
-                frame = Some((dimensions, components));
+                frame = Some((dimensions, components, marker == 0xc2));
             }
             0xda => {
-                let (dimensions, components) = frame.filter(|_| has_dqt).ok_or_else(malformed)?;
+                let (dimensions, components, progressive) =
+                    frame.filter(|_| has_dqt).ok_or_else(malformed)?;
                 let (&count, scan) = data.split_first().ok_or_else(malformed)?;
                 let count = usize::from(count);
                 if count == 0
@@ -435,7 +439,17 @@ fn jpeg_header(
                 {
                     return Err(malformed());
                 }
-                return Ok((dimensions, components.len()));
+                return Ok(jpeg::Frame {
+                    dimensions,
+                    components,
+                    layout: if progressive {
+                        jpeg::ScanLayout::Progressive
+                    } else if count < components.len() {
+                        jpeg::ScanLayout::SeparateScans
+                    } else {
+                        jpeg::ScanLayout::Sequential
+                    },
+                });
             }
             // Define Quantization Table(s).
             0xdb => {
@@ -503,7 +517,7 @@ fn decode_tga(
     }
     let width = u16::from_le_bytes([header[12], header[13]]);
     let height = u16::from_le_bytes([header[14], header[15]]);
-    limits.dimensions(width.into(), height.into())?;
+    request.dimensions(limits, width.into(), height.into())?;
     let flip_vertical = color_map && header[17] & 0x20 == 0;
     if flip_vertical {
         // image 0.25.8 reverses indexed rows over the expanded buffer. Flip after expansion.

@@ -55,6 +55,8 @@ default. It checks static PNG chunk framing and critical CRCs, or JPEG segment f
 component fields, the first-scan header, and the end-of-image marker. Set
 `with_native_passthrough(false)` to encode every supported embedded input as PNG. JPEG passthrough
 does not decode entropy-coded data. JPEG decoding reads the encoded bytes from a borrowed slice.
+Sequential multi-scan JPEG layouts that change tables between scans may be kept as JPEG but
+return an error when decoded to pixels instead of producing partial pixels.
 
 KTX2 output uses uncompressed UASTC 4×4 blocks and tags the transfer function based on material
 usage. It resamples each nonaligned source axis to the next multiple of four without changing
@@ -96,9 +98,12 @@ R and RG respectively, with zero in absent color lanes. Signed BC4/5 maps `-1`, 
 alpha becomes 255 and declared premultiplied alpha, including DXT2/DXT4, is converted to straight
 alpha.
 
-`DecodeLimits` defaults to a maximum of 8192 pixels on either axis, 128 MiB for the source and
-converted pixel planes combined, and 128 MiB of encoded input per recognized image. The adapter
-checks dimensions and buffer-size arithmetic before pixel decode. For WebP, the cap includes
+`DecodeLimits` defaults to a maximum of 8192 pixels on either axis, 128 MiB for live pixel and
+decode work planes, and 128 MiB of encoded input per recognized image. Header inspection checks
+the extra RGBA8 copy needed to create shared pixels. Already shared RGBA8 data needs no copy.
+JPEG decoding accounts for MCU-aligned coefficient planes in progressive and multi-scan
+images and full-width coefficient and upsampling scratch for all layouts. The working allocations
+are released before color conversion. JPEG passthrough does not allocate these planes. For WebP, the cap includes
 the 16×16-macroblock-padded YUV planes and any temporary RGBA or alpha planes alongside the
 decoder output. The lossless decoder in `image-webp` 0.2.4, also used for compressed `ALPH`, retains
 the predictor and color transform maps and the color-index palette. The cap reserves both maps at

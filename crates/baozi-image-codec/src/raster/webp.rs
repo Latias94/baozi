@@ -64,7 +64,8 @@ pub(super) fn checked_payload<'a>(
                 }
                 has_alpha = flags & 0x10 != 0;
                 let le24 = |a, b, c| u32::from_le_bytes([a, b, c, 0]);
-                canvas = Some(limits.dimensions(le24(w0, w1, w2) + 1, le24(h0, h1, h2) + 1)?);
+                canvas =
+                    Some(request.dimensions(limits, le24(w0, w1, w2) + 1, le24(h0, h1, h2) + 1)?);
             }
             [b'A', b'L', b'P', b'H'] if has_alpha => {
                 alpha.get_or_insert(data);
@@ -100,7 +101,7 @@ pub(super) fn checked_payload<'a>(
                 if canvas.is_some_and(|canvas| (canvas.width, canvas.height) != (width, height)) {
                     return Err(Format::WebP.invalid("frame dimensions differ from the canvas"));
                 }
-                frame = Some((limits.dimensions(width, height)?, lossless));
+                frame = Some((request.dimensions(limits, width, height)?, lossless));
             }
             [b'A', b'N', b'I', b'M' | b'F'] => {
                 return Err(Format::WebP.invalid("animated WebP is unsupported"));

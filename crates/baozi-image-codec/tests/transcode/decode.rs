@@ -106,6 +106,20 @@ fn rgb_raster_expansion_preserves_both_rows_and_the_decode_limit() {
 }
 
 #[test]
+fn owned_rgba_budget_rejects_large_png_from_its_header() {
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x20\0\0\0\x10\0\x08\x06\0\0\0\xda\xc9\x6f\x0b";
+    let image = Image::new(encoded(png, Some("image/png"), None));
+    let error =
+        decode_image_rgba8(&image, DecodeLimits::default(), &CancellationToken::new()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("pixel memory limit of 134217728 bytes"),
+        "{error}"
+    );
+}
+
+#[test]
 fn already_packed_rgba_pixels_share_storage_and_honor_limits() {
     let bytes: Arc<[u8]> = Arc::from(TGA_PIXELS);
     let image = Image::new(ImageData::Pixels {

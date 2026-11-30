@@ -6,7 +6,7 @@ use baozi_postprocess::{PassContext, PostProcessError, PostProcessErrorKind, Pos
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use rayon::prelude::*;
 
-use crate::{DecodeLimits, Rgba, dds, pixels, raster};
+use crate::{DecodeLimits, Dimensions, Rgba, dds, pixels, raster};
 
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 const MAX_PARALLEL_DECODES: usize = 4;
@@ -51,7 +51,7 @@ pub fn decode_image_rgba8(
     decoded(
         &image.data,
         limits,
-        DecodeContext(&|| {
+        DecodeContext::new(&|| {
             if cancellation.is_cancelled() {
                 Err(PostProcessErrorKind::Cancelled.into())
             } else {
@@ -182,8 +182,12 @@ impl PostProcessPass for DecodeImagesToRaw {
                 if !matches!(image.data, ImageData::Encoded { .. }) {
                     return Ok(None);
                 }
-                decoded_rgba(&image.data, limits, DecodeContext(&|| context.check_cancelled()))
-                    .map(Some)
+                decoded_rgba(
+                    &image.data,
+                    limits,
+                    DecodeContext::new(&|| context.check_cancelled()),
+                )
+                .map(Some)
             },
             |index, rgba, remaining| {
                 let Some(Rgba { dimensions, bytes }) = rgba else {
@@ -215,11 +219,34 @@ impl PostProcessPass for DecodeImagesToRaw {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DecodeContext<'a>(pub(crate) &'a dyn Fn() -> Result<(), PostProcessError>);
+pub(crate) struct DecodeContext<'a> {
+    checkpoint: &'a dyn Fn() -> Result<(), PostProcessError>,
+    share_pixels: bool,
+}
 
-impl DecodeContext<'_> {
+impl<'a> DecodeContext<'a> {
+    pub(crate) fn new(checkpoint: &'a dyn Fn() -> Result<(), PostProcessError>) -> Self {
+        Self {
+            checkpoint,
+            share_pixels: false,
+        }
+    }
+
     pub(crate) fn check_cancelled(self) -> Result<(), PostProcessError> {
-        (self.0)()
+        (self.checkpoint)()
+    }
+
+    pub(crate) fn dimensions(
+        self,
+        limits: DecodeLimits,
+        width: u32,
+        height: u32,
+    ) -> Result<Dimensions, PostProcessError> {
+        let dimensions = limits.dimensions(width, height)?;
+        if self.share_pixels {
+            limits.pixel_bytes(dimensions, 2 * PixelFormat::Rgba8.bytes_per_pixel())?;
+        }
+        Ok(dimensions)
     }
 }
 
@@ -251,8 +278,15 @@ fn decoded(
 fn decoded_rgba<'a>(
     source: &'a ImageData,
     limits: DecodeLimits,
-    context: DecodeContext<'_>,
+    mut context: DecodeContext<'_>,
 ) -> Result<Rgba<'a>, PostProcessError> {
+    context.share_pixels = !matches!(
+        source,
+        ImageData::Pixels {
+            format: PixelFormat::Rgba8,
+            ..
+        }
+    );
     let rgba = rgba(source, limits, context, false)?.ok_or_else(|| {
         PostProcessError::invalid(match source {
             ImageData::External { uri, .. } => format!("unresolved image reference {uri}"),
@@ -260,9 +294,6 @@ fn decoded_rgba<'a>(
         })
     })?;
     context.check_cancelled()?;
-    if matches!(rgba.bytes, Cow::Owned(_)) {
-        limits.pixel_bytes(rgba.dimensions, 8)?;
-    }
     Ok(rgba)
 }
 
@@ -302,7 +333,7 @@ pub(crate) fn rgba<'a>(
             format,
             bytes,
         } => {
-            let dimensions = limits.dimensions(*width, *height)?;
+            let dimensions = context.dimensions(limits, *width, *height)?;
             pixels::raw(limits, context, dimensions, *format, bytes).map(Some)
         }
         _ => Ok(None),

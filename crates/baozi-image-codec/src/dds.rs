@@ -27,7 +27,7 @@ pub(crate) fn decode(
     {
         return Err(invalid("only a single 2D texture is supported"));
     }
-    let dimensions = limits.dimensions(dds.header.width, dds.header.height)?;
+    let dimensions = request.dimensions(limits, dds.header.width, dds.header.height)?;
     let levels = dds.get_num_mipmap_levels();
     if levels == 0 || levels > dimensions.width.max(dimensions.height).ilog2() + 1 {
         return Err(invalid("invalid mip level count"));
