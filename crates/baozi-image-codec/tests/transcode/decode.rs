@@ -85,7 +85,8 @@ fn rgb_raster_expansion_preserves_both_rows_and_the_decode_limit() {
         .unwrap();
     let image = Image::new(encoded(&bmp, Some("image/bmp"), None));
     let token = CancellationToken::new();
-    let mut limits = DecodeLimits::default().with_max_pixel_bytes(6 * 8);
+    // Include RGB decoder storage and the RGBA allocation if the vector grows by moving.
+    let mut limits = DecodeLimits::default().with_max_pixel_bytes(6 * (3 + 4));
     let decoded = decode_image_rgba8(&image, limits, &token).unwrap();
     assert_eq!((decoded.width, decoded.height), (3, 2));
     assert_eq!(
@@ -98,12 +99,13 @@ fn rgb_raster_expansion_preserves_both_rows_and_the_decode_limit() {
 
     limits.max_pixel_bytes -= 1;
     let error = decode_image_rgba8(&image, limits, &token).unwrap_err();
-    assert!(error.to_string().contains("pixel memory limit of 47 bytes"));
+    assert!(error.to_string().contains("pixel memory limit of 41 bytes"));
 }
 
 #[test]
 fn owned_rgba_budget_rejects_large_png_from_its_header() {
-    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x20\0\0\0\x10\0\x08\x06\0\0\0\xda\xc9\x6f\x0b";
+    // An 8192×4097 RGBA8 plane exceeds 128 MiB by one row.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x20\0\0\0\x10\x01\x08\x06\0\0\0\x11\x95\xbc\xae";
     let image = Image::new(encoded(png, Some("image/png"), None));
     let error =
         decode_image_rgba8(&image, DecodeLimits::default(), &CancellationToken::new()).unwrap_err();

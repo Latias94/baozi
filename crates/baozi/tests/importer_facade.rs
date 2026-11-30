@@ -161,6 +161,14 @@ fn report_maps_imported_material_ids_through_the_pipeline() {
     let original = importer.read_bytes("model.gltf", document).unwrap();
     assert!(original.postprocess_remap.is_none());
     assert_eq!(original.scene.materials.len(), 2);
+    assert_eq!(
+        material_source_index(&original.scene, MaterialId(0)),
+        Some(1)
+    );
+    assert_eq!(
+        material_source_index(&original.scene, MaterialId(1)),
+        Some(2)
+    );
 
     let report = importer
         .with_flags(PostProcessFlags::REMOVE_REDUNDANT_MATERIALS)
@@ -171,7 +179,7 @@ fn report_maps_imported_material_ids_through_the_pipeline() {
     assert_eq!(remap.material(MaterialId(1)), Some(Some(MaterialId(0))));
     assert_eq!(remap.material(MaterialId(2)), None);
     assert_eq!(report.scene.materials.len(), 1);
-    assert_eq!(material_source_index(&report.scene, MaterialId(0)), Some(1));
+    assert_eq!(material_source_index(&report.scene, MaterialId(0)), None);
     assert!(
         report.scene.meshes[0]
             .primitives
