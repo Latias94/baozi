@@ -257,6 +257,29 @@ fn encoder_rejection_discards_staged_bytes_without_publishing_sidecars() {
 }
 
 #[test]
+fn a_completion_callback_can_unwind_after_asset_publication() {
+    let sink = Sink::default();
+    let exporter = exporter(false).with_progress(|event| {
+        if event.stage == "complete" {
+            std::panic::panic_any("injected completion callback panic");
+        }
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        exporter.export_to_sink(PRIMARY, &Scene::default(), sink.clone())
+    }));
+    let panic = result.expect_err("the host must receive the completion callback panic");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"injected completion callback panic")
+    );
+    let state = sink.state.borrow();
+    assert_eq!(state.steps, STEPS);
+    assert_eq!(state.visible[PRIMARY], b"headbody");
+    assert_eq!(state.visible[FIRST], b"one");
+    assert_eq!(state.visible[SECOND], b"two");
+}
+
+#[test]
 fn staged_io_errors_preserve_the_cause_and_existing_primary() {
     for (step, after) in [
         (Step::Open, 1),

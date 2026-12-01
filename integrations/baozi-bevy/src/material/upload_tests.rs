@@ -20,22 +20,34 @@ const TEXEL: [u8; 4] = [64, 128, 192, 224];
 
 #[test]
 fn last_distinct_direct_upload_moves_the_original_rgba_vector() {
-    check_uploads(false);
+    check_uploads(false, PixelFormat::Rgba8);
 }
 
 #[test]
 fn direct_upload_copies_rgba_when_another_owner_keeps_the_original() {
-    check_uploads(true);
+    check_uploads(true, PixelFormat::Rgba8);
 }
 
-fn check_uploads(shared: bool) {
+#[test]
+fn deferred_rgb_upload_expands_to_opaque_rgba() {
+    check_uploads(false, PixelFormat::Rgb8);
+}
+
+fn check_uploads(shared: bool, format: PixelFormat) {
+    let direct_rgba = format == PixelFormat::Rgba8;
+    let input = if direct_rgba { &TEXEL[..] } else { &TEXEL[..3] };
+    let expected = if direct_rgba {
+        TEXEL
+    } else {
+        [64, 128, 192, 255]
+    };
     let mut pixels = Vec::with_capacity(4096);
-    pixels.extend_from_slice(&TEXEL);
+    pixels.extend_from_slice(input);
     let original = pixels.as_ptr().addr();
     let capacity = pixels.capacity();
     let pixels = SharedBytes::from(pixels);
     let other_owner = shared.then(|| pixels.clone());
-    let source = texture_scene(pixels);
+    let source = texture_scene(pixels, format);
 
     let dir = Dir::default();
     dir.insert_asset(Path::new("reuse.baozi-test"), Vec::new());
@@ -91,7 +103,7 @@ fn check_uploads(shared: bool) {
     );
     for upload in [early_color, early_data] {
         let pixels = upload.data.as_ref().unwrap();
-        assert_eq!(pixels.as_slice(), TEXEL);
+        assert_eq!(pixels.as_slice(), expected);
         assert_ne!(pixels.as_ptr().addr(), original);
     }
     let ImageSampler::Descriptor(sampling) = &final_color.sampler else {
@@ -99,12 +111,12 @@ fn check_uploads(shared: bool) {
     };
     assert_eq!(sampling.address_mode_u, ImageAddressMode::ClampToEdge);
     let uploaded = final_color.data.as_ref().unwrap();
-    assert_eq!(uploaded.as_slice(), TEXEL);
+    assert_eq!(uploaded.as_slice(), expected);
     if let Some(other_owner) = other_owner {
         assert_ne!(uploaded.as_ptr().addr(), original);
         assert_eq!(other_owner.as_ptr().addr(), original);
-        assert_eq!(other_owner.as_ref(), TEXEL);
-    } else {
+        assert_eq!(other_owner.as_ref(), input);
+    } else if direct_rgba {
         assert_eq!(uploaded.as_ptr().addr(), original);
         assert_eq!(uploaded.capacity(), capacity);
     }
@@ -121,12 +133,12 @@ fn check_uploads(shared: bool) {
     );
 }
 
-fn texture_scene(bytes: SharedBytes) -> Scene {
+fn texture_scene(bytes: SharedBytes, format: PixelFormat) -> Scene {
     let mut scene = Scene::default();
     scene.images.push(BaoziImage::new(ImageData::Pixels {
         width: 1,
         height: 1,
-        format: PixelFormat::Rgba8,
+        format,
         bytes,
     }));
     let mut sampling = Sampler::default();

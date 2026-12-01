@@ -99,7 +99,8 @@ fn project(
         .metadata
         .push(Field::new("defaultPrim", Value::Token("World".into())));
     let root = layer.add_prim(None, "World", "Xform");
-    let materials = write(&mut layer, root, scene, &scene.meshes, package, ctx)?;
+    let meshes = scene.meshes.iter().map(|mesh| (mesh, false));
+    let materials = write(&mut layer, root, scene, meshes, package, ctx)?;
     let mesh = layer.add_prim(Some(root), "Triangle", "Mesh");
     let prim = &mut layer.prims[mesh];
     prim.apply_schema("MaterialBindingAPI");

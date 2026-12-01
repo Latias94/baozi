@@ -155,6 +155,9 @@ pub(super) fn check_adobe_transform(
 }
 
 const EXTENDED_XMP: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const GAIN_MAP: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
+const IPTC: &[u8] = b"Photoshop 3.0\0";
 const MAX_XMP_SEGMENTS: usize = 32;
 const MAX_MARKERS_WITH_XMP: usize = 4096;
 const MAX_METADATA_WORK_BYTES: usize = 4 * 1024 * 1024;
@@ -165,27 +168,39 @@ pub(super) struct MetadataWork {
     markers: usize,
     xmp_segments: usize,
     retained_bytes: usize,
+    max_peek: usize,
 }
 
 impl MetadataWork {
     pub(super) fn record(&mut self, marker: u8, data: &[u8]) {
         self.markers += 1;
-        let retained = match marker {
+        let (retained, prefix_peek) = match marker {
             0xe1 => {
                 let extended = data.starts_with(EXTENDED_XMP);
                 self.xmp_segments += usize::from(extended);
-                extended
-                    || data.starts_with(b"Exif\0\0")
-                    || data.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
+                (
+                    extended || data.starts_with(b"Exif\0\0") || data.starts_with(XMP),
+                    EXTENDED_XMP.len(),
+                )
             }
-            0xe2 => {
+            0xe2 => (
                 data.starts_with(b"ICC_PROFILE\0")
-                    || data.starts_with(b"urn:iso:std:iso:ts:21496:-1\0")
-                    || data.starts_with(b"MPF\0")
-            }
-            0xed => data.starts_with(b"Photoshop 3.0\0"),
-            _ => false,
+                    || data.starts_with(GAIN_MAP)
+                    || data.starts_with(b"MPF\0"),
+                GAIN_MAP.len(),
+            ),
+            0xed => (data.starts_with(IPTC), IPTC.len()),
+            0xee => (false, 5),
+            _ => (false, 0),
         };
+        let peek = if retained {
+            data.len()
+        } else if marker == 0xee {
+            prefix_peek
+        } else {
+            prefix_peek.min(data.len())
+        };
+        self.max_peek = self.max_peek.max(peek);
         if retained {
             // Allow for the decoder's segment storage, XMP reassembly, and its owned info clone.
             const ENTRY_BYTES: usize = 64;
@@ -205,11 +220,19 @@ impl MetadataWork {
                 Format::Jpeg.invalid("extended XMP exceeds the pixel decoder's metadata limit")
             );
         }
-        if self.retained_bytes > MAX_METADATA_WORK_BYTES {
+        const PEEK_BUFFER_FACTOR: usize = 3;
+        let work = self
+            .max_peek
+            .checked_mul(PEEK_BUFFER_FACTOR)
+            .and_then(|peek_work| self.retained_bytes.checked_add(peek_work))
+            .ok_or_else(|| {
+                Format::Jpeg.invalid("retained metadata exceeds the pixel decoder's metadata limit")
+            })?;
+        if work > MAX_METADATA_WORK_BYTES {
             return Err(Format::Jpeg
                 .invalid("retained metadata exceeds the pixel decoder's metadata limit"));
         }
-        Ok(self.retained_bytes)
+        Ok(work)
     }
 }
 
@@ -303,12 +326,15 @@ mod tests {
         let mut data = [0; 4032];
         data[..12].copy_from_slice(b"ICC_PROFILE\0");
         let mut metadata = MetadataWork::default();
-        for _ in 0..512 {
+        for _ in 0..510 {
             metadata.record(0xe2, &data);
             metadata.record(0xfe, &data);
         }
-        assert_eq!(metadata.checked_bytes().unwrap(), 4 * 1024 * 1024);
-        metadata.record(0xed, b"Photoshop 3.0\0data");
+        assert_eq!(
+            metadata.checked_bytes().unwrap(),
+            510 * 8192 + 3 * data.len()
+        );
+        metadata.record(0xe2, &data);
         let error = metadata.checked_bytes().unwrap_err();
         assert!(error.to_string().contains("retained metadata exceeds"));
     }

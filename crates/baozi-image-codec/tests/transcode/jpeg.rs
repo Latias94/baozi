@@ -103,6 +103,7 @@ fn jpeg_metadata_before_and_after_first_scan_shares_the_decode_budget() {
     };
     for (marker, prefix) in [
         (0xe1, b"Exif\0\0".as_slice()),
+        (0xe1, b"http://ns.adobe.com/xap/1.0/\0"),
         (0xe2, b"ICC_PROFILE\0\x01\x01"),
         (0xe2, b"urn:iso:std:iso:ts:21496:-1\0"),
         (0xe2, b"MPF\0"),
@@ -113,7 +114,7 @@ fn jpeg_metadata_before_and_after_first_scan_shares_the_decode_budget() {
         let mut header_only = scene([encoded(&bytes, Some("image/jpeg"), None)]);
         let bounded = codec
             .clone()
-            .with_limits(DecodeLimits::default().with_max_pixel_bytes(3500));
+            .with_limits(DecodeLimits::default().with_max_pixel_bytes(6500));
         bounded
             .clone()
             .into_pass()
@@ -149,9 +150,68 @@ fn jpeg_preflights_multiscan_planes_and_padded_mcu_scratch() {
 }
 
 #[test]
+fn oversized_frame_is_rejected_before_a_second_scan_is_examined() {
+    let mut bytes = GRAYSCALE.to_vec();
+    let scan_end = bytes.len() - 2;
+    bytes.splice(
+        scan_end..scan_end,
+        *b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00",
+    );
+    assert_invalid(
+        encoded(&bytes, Some("image/jpeg"), None),
+        TextureTranscoder::png()
+            .with_native_passthrough(false)
+            .with_limits(DecodeLimits::default().with_max_pixel_bytes(64)),
+        "pixel memory limit",
+    );
+}
+
+#[test]
+fn sequential_jpegs_decode_restart_markers_and_separate_components() {
+    let restart = b"\xff\xc0\x00\x0b\x08\x00\x08\x00\x10\x01\x01\x11\x00\xff\xc4\x00\
+        \x14\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x09\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\xff\xdd\x00\x04\x00\x01\xff\
+        \xda\x00\x08\x01\x01\x00\x00\x3f\x00\x3f\xdf\xff\xd0\x3f\xdf\xff\xd9";
+    let separate = b"\xff\xc0\x00\x11\x08\x00\x08\x00\x10\x03\x01\x11\x00\x02\x11\x01\
+        \x03\x11\x01\xff\xc4\x00\x15\x00\x01\x01\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\xff\xc4\x00\x14\x10\x01\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x9b\xe3\xff\xc4\x00\x15\
+        \x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x08\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x02\x11\
+        \x00\x3f\x00\xbe\x07\xff\xc4\x00\x15\x01\x01\x01\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\xff\xc4\x00\x14\
+        \x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\xff\xda\x00\x08\x01\x03\x11\x00\x3f\x00\x87\xc7\xff\xd9";
+    for (scan, expected) in [
+        (restart.as_slice(), [96, 96, 96]),
+        (separate.as_slice(), [53, 101, 147]),
+    ] {
+        let bytes = jpeg_with_tables(scan);
+        let mut scene = scene([encoded(&bytes, Some("image/jpeg"), None)]);
+        TextureTranscoder::png()
+            .with_native_passthrough(false)
+            .into_pass()
+            .run(&mut scene, &mut PassContext::default())
+            .unwrap();
+        let (width, height, pixels) = rgba(&scene.images[0]);
+        assert_eq!((width, height, pixels.len()), (16, 8, 16 * 8 * 4));
+        assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| {
+            pixel[3] == 255
+                && pixel[..3]
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, reference)| actual.abs_diff(reference) <= 1)
+        }));
+    }
+}
+
+#[test]
 fn jpeg_subsampling_counts_wide_rows_and_progressive_planes() {
     for (scan, peak) in [(SUBSAMPLED_SCAN, 3456), (PROGRESSIVE_SCAN, 4000)] {
-        let bytes = subsampled_jpeg(scan);
+        let bytes = jpeg_with_tables(scan);
         let source = encoded(&bytes, Some("image/jpeg"), None);
         let codec = TextureTranscoder::png().with_native_passthrough(false);
         assert_invalid(
@@ -181,7 +241,7 @@ fn jpeg_subsampling_counts_wide_rows_and_progressive_planes() {
 
 #[test]
 fn jpeg_subsampled_separate_scans_do_not_silently_return_partial_pixels() {
-    let bytes = subsampled_jpeg(SEPARATE_SCAN);
+    let bytes = jpeg_with_tables(SEPARATE_SCAN);
     let source = encoded(&bytes, Some("image/jpeg"), None);
     let codec = TextureTranscoder::png().with_native_passthrough(false);
     assert_invalid(
@@ -198,7 +258,7 @@ fn jpeg_subsampled_separate_scans_do_not_silently_return_partial_pixels() {
     );
 }
 
-fn subsampled_jpeg(scan: &[u8]) -> Vec<u8> {
+fn jpeg_with_tables(scan: &[u8]) -> Vec<u8> {
     let mut bytes =
         b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00".to_vec();
     for table in [0, 1] {
@@ -279,7 +339,7 @@ fn adobe_cmyk_and_ycck_become_opaque_rgb_even_with_passthrough_enabled() {
     let coefficient_rows = 4 * 8 * 8 * size_of::<i16>();
     let limits = DecodeLimits::default()
         .with_max_dimension(9)
-        .with_max_pixel_bytes(coefficient_rows + 3 * 9 * 3);
+        .with_max_pixel_bytes(coefficient_rows + 3 * 9 * 3 + 3 * b"Adobe".len());
     for (kind, bytes, first, last) in [
         ("CMYK", CMYK, [192, 48, 96], [32, 128, 96]),
         ("YCCK", YCCK, [191, 48, 96], [33, 128, 97]),

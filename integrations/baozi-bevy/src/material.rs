@@ -39,21 +39,22 @@ impl MaterialAssets {
         context: &mut LoadContext<'_>,
     ) -> Result<(), BaoziLoadError> {
         // Keep the final distinct direct upload pending until every other upload has read the pixels.
-        let mut last_direct = vec![None; images.len()];
+        let mut last_direct = None;
         for (index, upload) in self.uploads.iter().enumerate() {
             if let ImageSource::Direct(image) = upload.key.source {
-                last_direct[image.index()] = Some(index);
+                last_direct.get_or_insert_with(|| vec![None; images.len()])[image.index()] =
+                    Some(index);
             }
         }
         for (index, upload) in self.uploads.iter().enumerate() {
             if let ImageSource::Direct(image) = upload.key.source
-                && last_direct[image.index()] == Some(index)
+                && last_direct.as_ref().and_then(|last| last[image.index()]) == Some(index)
             {
                 continue;
             }
             upload.write(index, upload.pixels(&images)?, samplers, context);
         }
-        for (image, index) in images.into_iter().zip(last_direct) {
+        for (image, index) in images.into_iter().zip(last_direct.into_iter().flatten()) {
             let Some(index) = index else { continue };
             let bytes = match image.data {
                 ImageData::Pixels {

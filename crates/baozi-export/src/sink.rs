@@ -57,12 +57,15 @@ pub trait ExportSink {
     fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
 
     /// Writes a named asset, letting the sink take ownership of the allocation.
+    /// Override [`Self::write_shared_asset`] as well to take ownership of shared sidecars.
     fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
         self.write_asset(&name, &bytes)
     }
 
     /// Writes a shared asset, letting the sink retain or borrow the allocation directly.
     /// The default borrows the bytes through [`Self::write_asset`].
+    /// An implementation that stores `Vec<u8>` can forward `bytes.into_vec()` to
+    /// [`Self::write_owned_asset`].
     fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
         self.write_asset(&name, &bytes)
     }

@@ -36,6 +36,10 @@ fn enabled_export_features_register_working_encoders() {
         #[cfg(feature = "export-usd")]
         ("triangle.usda", b"#usda 1.0\n"),
     ];
+    assert_eq!(
+        baozi::Exporter::default().registry().formats().count(),
+        formats.len()
+    );
     for &(name, signature) in formats {
         let (bytes, _) = baozi::export_bytes(name, &scene).unwrap();
         assert!(bytes.len() > signature.len());

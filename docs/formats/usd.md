@@ -91,7 +91,8 @@ The exporter writes mesh faces and material subsets, selected UsdPreviewSurface 
 cameras and supported lights, joint and blend shape deformation, and one timeline with
 linear or spherical interpolation. Losses such as unsupported topology, extra clips,
 nonlinear interpolation, or narrowing `point3f` and joint `half3` values reject in Strict
-mode and are diagnosed in Lenient mode.
+mode and are diagnosed in Lenient mode. Lenient omits faceless parts with points from skin or
+blend shape placements so their extra point rows cannot affect deformation on the surfaces.
 
 ## Verification
 

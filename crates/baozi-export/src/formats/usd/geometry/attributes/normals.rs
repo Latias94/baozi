@@ -168,7 +168,7 @@ mod tests {
             let mut layer = Layer::default();
             let prim = layer.add_prim(None, "Mesh", "Mesh");
             let mesh = LogicalMesh::new(vec![flat.clone(), fold.clone()]);
-            geometry::write(&mut layer, prim, &mesh, &[], false, &mut ctx).unwrap();
+            geometry::write(&mut layer, prim, &mesh, &[], false, false, &mut ctx).unwrap();
             let normals = layer.prims[prim]
                 .properties
                 .iter()

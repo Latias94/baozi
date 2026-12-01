@@ -26,7 +26,7 @@ fn project(
     let options = ExportOptions::new().with_mode(mode);
     let mut ctx = crate::ExportContext::new("geometry.usda", &options, false);
     let mesh = LogicalMesh::new(parts);
-    let result = write(layer, prim, &mesh, material_paths, false, &mut ctx);
+    let result = write(layer, prim, &mesh, material_paths, false, false, &mut ctx);
     let report = ctx.into_report(ExportFormatInfo::new("usd", "OpenUSD", &["usda"]));
     (
         result,

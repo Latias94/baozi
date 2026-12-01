@@ -143,7 +143,7 @@ impl Skeletons {
 fn surface_primitives(mesh: &LogicalMesh) -> impl Iterator<Item = &Primitive> {
     mesh.primitives
         .iter()
-        .filter(|part| geometry::supports(part) && part.face_count() != 0)
+        .filter(|part| geometry::is_surface(part))
 }
 
 impl Rig {

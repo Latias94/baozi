@@ -1,7 +1,9 @@
 use baozi_core::SharedBytes;
 use std::borrow::Cow;
 
-use baozi_core::{AuthoredTransform, Axis, Mat4, MeshInstanceId, Scene, SceneSpace, UvOrigin};
+use baozi_core::{
+    AuthoredTransform, Axis, Mat4, MeshInstance, MeshInstanceId, Scene, SceneSpace, UvOrigin,
+};
 use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostProcessPass as _};
 
 use crate::{ExportContext, ExportError, ExportErrorKind};
@@ -24,7 +26,7 @@ pub(super) fn build(
     package: bool,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Stage, ExportError> {
-    let placed = warn_source_losses(scene, ctx)?;
+    let uses = warn_source_losses(scene, ctx)?;
     let adapted = adapt(scene, ctx)?;
     let scene = adapted.as_ref();
     if !scene.metadata.is_empty() {
@@ -74,11 +76,14 @@ pub(super) fn build(
         ),
     ];
     let motion = Motion::new(scene, &mut layer, ctx)?;
-    let meshes = scene
-        .meshes
-        .iter()
-        .zip(placed)
-        .filter_map(|(mesh, placed)| placed.then_some(mesh));
+    let meshes = scene.meshes.iter().zip(uses).flat_map(|(mesh, usage)| {
+        [
+            usage.rigid.then_some((mesh, false)),
+            usage.deforming.then_some((mesh, true)),
+        ]
+        .into_iter()
+        .flatten()
+    });
     let materials = materials::write(&mut layer, root, scene, meshes, package, ctx)?;
     let mut project = Projection {
         scene,
@@ -199,6 +204,7 @@ impl Projection<'_> {
             mesh,
             self.material_paths,
             self.scene.space.uv_origin == Some(UvOrigin::TopLeft),
+            is_deforming(self.scene, value),
             ctx,
         )?;
         if !self.layer.prims[prim]
@@ -249,14 +255,29 @@ pub(super) fn xform_order<const COUNT: usize>(prim: &mut Prim, order: [&str; COU
     );
 }
 
+#[derive(Clone, Copy, Default)]
+struct MeshUse {
+    rigid: bool,
+    deforming: bool,
+}
+
+fn is_deforming(scene: &Scene, instance: &MeshInstance) -> bool {
+    instance.skin.is_some() || !scene[instance.mesh].morph_targets.is_empty()
+}
+
 fn warn_source_losses(
     scene: &Scene,
     ctx: &mut ExportContext<'_>,
-) -> Result<Vec<bool>, ExportError> {
-    let mut meshes = vec![false; scene.meshes.len()];
+) -> Result<Vec<MeshUse>, ExportError> {
+    let mut meshes = vec![MeshUse::default(); scene.meshes.len()];
     for instance in &scene.mesh_instances {
         ctx.check_cancelled()?;
-        meshes[instance.mesh.index()] = true;
+        let usage = &mut meshes[instance.mesh.index()];
+        if is_deforming(scene, instance) {
+            usage.deforming = true;
+        } else {
+            usage.rigid = true;
+        }
     }
     let mut cameras = vec![false; scene.cameras.len()];
     let mut lights = vec![false; scene.lights.len()];
@@ -269,20 +290,34 @@ fn warn_source_losses(
             lights[light.index()] = true;
         }
     }
-    for (referenced, code, entity) in [
-        (&meshes, "usd.unplaced_mesh", "mesh"),
-        (&cameras, "usd.unplaced_camera", "camera"),
-        (&lights, "usd.unplaced_light", "light"),
+    for (unplaced, code, entity) in [
+        (
+            meshes
+                .iter()
+                .position(|usage| !usage.rigid && !usage.deforming),
+            "usd.unplaced_mesh",
+            "mesh",
+        ),
+        (
+            cameras.iter().position(|&placed| !placed),
+            "usd.unplaced_camera",
+            "camera",
+        ),
+        (
+            lights.iter().position(|&placed| !placed),
+            "usd.unplaced_light",
+            "light",
+        ),
     ] {
-        if let Some(index) = referenced.iter().position(|placed| !placed) {
+        if let Some(index) = unplaced {
             ctx.warn_loss(
                 code,
                 format!("OpenUSD export omits unreferenced {entity} definitions (starting at ID {index})"),
             )?;
         }
     }
-    for (mesh, &placed) in scene.meshes.iter().zip(&meshes) {
-        if !placed {
+    for (mesh, usage) in scene.meshes.iter().zip(&meshes) {
+        if !usage.rigid && !usage.deforming {
             continue;
         }
         for primitive in &mesh.primitives {
@@ -294,6 +329,16 @@ fn warn_source_losses(
                         "the OpenUSD mesh profile omits {:?} topology",
                         primitive.topology
                     ),
+                )?;
+            } else if usage.deforming
+                && !geometry::is_surface(primitive)
+                && (!primitive.positions.is_empty()
+                    || primitive.bounds.is_some()
+                    || !primitive.metadata.is_empty())
+            {
+                ctx.warn_loss(
+                    "usd.faceless_deformation",
+                    "OpenUSD export omits primitives without faces from deforming meshes",
                 )?;
             }
         }

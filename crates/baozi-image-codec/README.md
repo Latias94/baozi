@@ -57,11 +57,12 @@ does not decode entropy-coded data. JPEG decoding reads the encoded bytes from a
 JPEG inputs with a declared APP0 segment length of six are rejected even in passthrough mode
 because the JPEG decoder does not preserve that segment boundary. Standard JFIF is unaffected.
 Subsampled sequential multi-scan inputs may be kept as JPEG but return an error when
-decoding to pixels. Progressive JPEG and standard interleaved JPEG can be decoded.
+decoding to pixels. Pixel decoding uses strict JPEG marker handling and reports malformed scans.
 Pixel decoding limits sequential images to one scan, separate component scans to the number
 of components, and progressive images to 100 scans. Retained APP1, APP2 and APP13 metadata
-has a 4 MiB work limit and counts toward the pixel memory budget. Extended XMP has additional
-fragment and marker limits. JPEG passthrough preserves metadata in the original bytes.
+and the decoder's metadata scratch share a 4 MiB work limit and count toward the pixel memory
+budget. Extended XMP has additional fragment and marker limits. JPEG passthrough preserves
+metadata in the original bytes.
 
 KTX2 output uses uncompressed UASTC 4×4 blocks and tags the transfer function based on material
 usage. It resamples each nonaligned source axis to the next multiple of four without changing

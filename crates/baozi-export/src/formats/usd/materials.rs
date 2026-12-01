@@ -29,7 +29,7 @@ pub(super) fn write<'scene>(
     layer: &mut Layer,
     root: usize,
     scene: &'scene Scene,
-    meshes: impl IntoIterator<Item = &'scene LogicalMesh>,
+    meshes: impl IntoIterator<Item = (&'scene LogicalMesh, bool)>,
     package: bool,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Materials, ExportError> {
@@ -91,7 +91,7 @@ pub(super) fn write<'scene>(
 
 fn texture_uv_sets<'scene>(
     scene: &'scene Scene,
-    meshes: impl IntoIterator<Item = &'scene LogicalMesh>,
+    meshes: impl IntoIterator<Item = (&'scene LogicalMesh, bool)>,
     ctx: &ExportContext<'_>,
 ) -> Result<Vec<Option<Vec<bool>>>, ExportError> {
     let mut sets: Vec<Option<Vec<bool>>> = vec![None; scene.materials.len()];
@@ -102,19 +102,23 @@ fn texture_uv_sets<'scene>(
     {
         return Ok(sets);
     }
-    for mesh in meshes {
+    for (mesh, deforming) in meshes {
         ctx.check_cancelled()?;
         let mut widths = None;
         for primitive in &mesh.primitives {
             ctx.check_cancelled()?;
             if let Some(id) = primitive.material
                 && !scene[id].bindings.is_empty()
-                && primitive.face_count() != 0
-                && geometry::supports(primitive)
+                && geometry::is_surface(primitive)
             {
                 let widths = match &mut widths {
                     Some(widths) => widths,
-                    slot => slot.insert(geometry::uv_widths(&mesh.primitives, ctx)?),
+                    slot => slot.insert(geometry::uv_widths(
+                        mesh.primitives
+                            .iter()
+                            .filter(|part| geometry::projects_primitive(part, deforming)),
+                        ctx,
+                    )?),
                 };
                 let count = primitive.texcoords.len();
                 let projected_2d = widths

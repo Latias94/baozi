@@ -35,6 +35,7 @@ pub(super) fn write(
     mesh: &LogicalMesh,
     material_paths: &[String],
     flip_v: bool,
+    deforming: bool,
     ctx: &mut ExportContext<'_>,
 ) -> Result<GeometryMap, ExportError> {
     ctx.check_cancelled()?;
@@ -43,7 +44,7 @@ pub(super) fn write(
     let mut sources = Vec::new();
     for (part_index, primitive) in mesh.primitives.iter().enumerate() {
         ctx.check_cancelled()?;
-        if !supports(primitive) {
+        if !projects_primitive(primitive, deforming) {
             continue;
         }
 
@@ -85,6 +86,18 @@ pub(super) fn supports(primitive: &Primitive) -> bool {
     )
 }
 
+pub(super) fn projects_primitive(primitive: &Primitive, deforming: bool) -> bool {
+    if deforming {
+        is_surface(primitive)
+    } else {
+        supports(primitive)
+    }
+}
+
+pub(super) fn is_surface(primitive: &Primitive) -> bool {
+    supports(primitive) && primitive.face_count() != 0
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum UvWidth {
     Two,
@@ -100,9 +113,6 @@ pub(super) fn uv_widths<'a>(
     let mut widths = Vec::new();
     for primitive in primitives {
         ctx.check_cancelled()?;
-        if !supports(primitive) {
-            continue;
-        }
         for (set, channel) in primitive.texcoords.iter().enumerate() {
             checkpoint(set, ctx)?;
             let width = match channel.values {

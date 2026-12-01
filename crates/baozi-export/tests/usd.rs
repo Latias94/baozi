@@ -448,7 +448,7 @@ fn omitted_and_faceless_primitives_do_not_trigger_deformation_losses_or_normal_o
     for (topology, vertices, expected_loss) in [
         (TopologyKind::Points, 1, "usd.topology"),
         (TopologyKind::Lines, 2, "usd.topology"),
-        (TopologyKind::Triangles, 1, "usd.tangent_frame"),
+        (TopologyKind::Triangles, 1, "usd.faceless_deformation"),
     ] {
         let mut scene = triangle_scene();
         let mesh = &mut scene.meshes[0];
@@ -500,6 +500,82 @@ fn omitted_and_faceless_primitives_do_not_trigger_deformation_losses_or_normal_o
         assert!(text.contains("pointIndices = [1]"), "{topology:?}");
         assert!(text.contains("offsets = [(2, 0, 0)]"), "{topology:?}");
         assert!(!text.contains("normalOffsets"), "{topology:?}");
+    }
+}
+
+#[test]
+fn faceless_parts_do_not_suppress_skinning_or_add_blend_shape_offsets() {
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+    for space in [SceneSpace::GLTF, SceneSpace::WGPU] {
+        let mut scene = triangle_scene();
+        scene.space = space;
+        let joint = scene.add_root_node(Node::new());
+        let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+        scene.mesh_instances[0].skin = Some(skin);
+        let mesh = &mut scene.meshes[0];
+        mesh.morph_targets.push(MorphTargetInfo::default());
+        mesh.default_morph_weights.push(1.0);
+        let surface = &mut mesh.primitives[0];
+        surface.influences = Some(InfluenceRows::new(
+            vec![0, 1, 2, 3],
+            vec![0; 3],
+            vec![1.0; 3],
+        ));
+        surface.normals = Some(TypedAttribute::new(
+            AttributeDomain::Vertex,
+            vec![[0.0, 0.0, 1.0]; 3],
+        ));
+        surface.morph_deltas.push(
+            MorphTargetDeltas::default()
+                .with_positions(Some(MorphDelta::Sparse {
+                    indices: vec![1],
+                    values: vec![[2.0, 0.0, 0.0]],
+                }))
+                .with_normals(Some(MorphDelta::Sparse {
+                    indices: vec![1],
+                    values: vec![[0.5, 0.0, 0.0]],
+                })),
+        );
+        let mut faceless = Primitive::new(TopologyKind::Triangles, vec![[10.0_f32; 3]].into());
+        faceless.indices = Some(Vec::new());
+        faceless.normals = Some(TypedAttribute::new(
+            AttributeDomain::Vertex,
+            vec![[0.0, 0.0, 1.0]],
+        ));
+        faceless.morph_deltas.push(
+            MorphTargetDeltas::default()
+                .with_positions(Some(MorphDelta::Dense(vec![[3.0, 4.0, 5.0]])))
+                .with_normals(Some(MorphDelta::Dense(vec![[0.0, 0.5, 0.0]]))),
+        );
+        mesh.primitives.push(faceless);
+
+        for name in OUTPUTS {
+            let mut bytes = Vec::new();
+            let error = strict
+                .export_to_writer(name, &scene, &mut bytes)
+                .unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "usd.faceless_deformation",
+                    ..
+                }
+            ));
+            assert!(bytes.is_empty(), "{name}");
+
+            let (assets, report) = lenient.export_to_memory(name, &scene).unwrap();
+            assert_eq!(report.diagnostics.len(), 1, "{name}");
+            assert_eq!(report.diagnostics[0].code, "usd.faceless_deformation");
+            let restored = readback(assets);
+            assert!(restored.mesh_instances[0].skin.is_some(), "{name}");
+            let part = &restored.meshes[0].primitives[0];
+            assert_eq!(part.positions.len(), 3, "{name}");
+            let evaluated = deformed(&restored, None);
+            let sign = if space == SceneSpace::WGPU { -1.0 } else { 1.0 };
+            assert_eq!(evaluated.positions[1], [sign * 3.0, 0.0, 0.0], "{name}");
+            assert!(sign * evaluated.normals().unwrap()[1][0] > 0.0, "{name}");
+        }
     }
 }
 
