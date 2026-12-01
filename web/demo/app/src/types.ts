@@ -220,29 +220,30 @@ export interface ExportConfig {
   strict: boolean;
 }
 
+export type LightingPreset = "dramatic" | "studio" | "warm" | "bright";
+
 export interface CuratedSample {
   id: string;
   label: string;
   file: string;
   tag: string;
   summary: string;
+  credit?: string;
+  license?: string;
+  lighting?: LightingPreset;
   defaultStrict?: boolean;
 }
 
-export const CURATED_SAMPLES: CuratedSample[] = [
+export const FALLBACK_SAMPLES: CuratedSample[] = [
   {
     id: "baozi-steamer",
-    label: "Baozi Steamer (GLB / Morph + Anim + Textures)",
+    label: "Baozi Steamer Mascot (GLB / Morph + Anim)",
     file: "baozi-steamer.glb",
-    tag: "GLB",
+    tag: "MORPH",
     summary: "Pleated Baozi in a bamboo steamer with PNG textures, orbit animation, and SteamPuff morph target.",
-  },
-  {
-    id: "articulated-arm",
-    label: "Articulated Arm (OpenUSD .usdz / Skinned)",
-    file: "articulated-arm.usdz",
-    tag: "USDZ",
-    summary: "64-byte-aligned OpenUSD package with UsdSkel 3-joint skinning, emissive ring, and skeletal animation.",
+    credit: "Baozi Project",
+    license: "MIT OR Apache-2.0",
+    lighting: "warm",
   },
   {
     id: "precision-gear",
@@ -250,27 +251,9 @@ export const CURATED_SAMPLES: CuratedSample[] = [
     file: "precision-gear.3mf",
     tag: "3MF",
     summary: "Manifold watertight mechanical spur gear showcasing CAD quality inspection and exact f64 volume.",
-  },
-  {
-    id: "textured-crystal",
-    label: "Quartz Cluster (ZIP / OBJ + MTL + PNG)",
-    file: "textured-crystal.zip",
-    tag: "ZIP+OBJ",
-    summary: "Multi-file ZIP archive unpacked via ZipAssetIo with relative MTL and PNG texture dependencies.",
-  },
-  {
-    id: "torus-spectrum",
-    label: "Trefoil Spectrum (PLY / Vertex Colors)",
-    file: "torus-spectrum.ply",
-    tag: "PLY",
-    summary: "Closed binary PLY torus knot with per-vertex colors, ideal for Meshlets and QEM LOD simplification.",
-  },
-  {
-    id: "animated-prism",
-    label: "Floating Prism (COLLADA .dae / Animated)",
-    file: "animated-prism.dae",
-    tag: "DAE",
-    summary: "Pure-Rust COLLADA 1.4.1 XML import with hierarchy, Phong materials, and rotation animation.",
+    credit: "Baozi Project",
+    license: "MIT OR Apache-2.0",
+    lighting: "bright",
   },
   {
     id: "diagnostic-stress",
@@ -278,6 +261,9 @@ export const CURATED_SAMPLES: CuratedSample[] = [
     file: "diagnostic-stress.obj",
     tag: "DIAG",
     summary: "Intentional missing MTL, open shell boundary, and degenerate/duplicate faces to test Strict vs Lenient.",
+    credit: "Baozi Project",
+    license: "MIT OR Apache-2.0",
+    lighting: "studio",
     defaultStrict: false,
   },
 ];

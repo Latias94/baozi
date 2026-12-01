@@ -1,0 +1,66 @@
+[
+  {
+    "id": "baozi-steamer",
+    "label": "Baozi Steamer Mascot (GLB / Morph + Anim)",
+    "file": "baozi-steamer.glb",
+    "tag": "GLB",
+    "summary": "Pleated Baozi in a bamboo steamer with PNG textures, orbit animation, and SteamPuff morph target.",
+    "credit": "Baozi Project",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "id": "articulated-arm",
+    "label": "Articulated Arm (OpenUSD .usdz / Skinned)",
+    "file": "articulated-arm.usdz",
+    "tag": "USDZ",
+    "summary": "64-byte-aligned OpenUSD package with UsdSkel 3-joint skinning and skeletal animation.",
+    "credit": "Baozi Project",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "id": "precision-gear",
+    "label": "16T Spur Gear (3MF / Watertight CAD)",
+    "file": "precision-gear.3mf",
+    "tag": "3MF",
+    "summary": "Manifold watertight mechanical spur gear showcasing CAD quality inspection and exact f64 volume.",
+    "credit": "Baozi Project",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "id": "textured-crystal",
+    "label": "Quartz Cluster (ZIP / OBJ + MTL + PNG)",
+    "file": "textured-crystal.zip",
+    "tag": "ZIP+OBJ",
+    "summary": "Multi-file ZIP archive unpacked via ZipAssetIo with relative MTL and PNG textures.",
+    "credit": "Baozi Project",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "id": "torus-spectrum",
+    "label": "Trefoil Spectrum (PLY / Vertex Colors)",
+    "file": "torus-spectrum.ply",
+    "tag": "PLY",
+    "summary": "Closed binary PLY torus knot with per-vertex colors, ideal for Meshlets and QEM LOD.",
+    "credit": "Baozi Project",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "id": "animated-prism",
+    "label": "Floating Prism (COLLADA .dae / Animated)",
+    "file": "animated-prism.dae",
+    "tag": "DAE",
+    "summary": "Pure-Rust COLLADA 1.4.1 XML import with hierarchy, Phong materials, and rotation animation.",
+    "credit": "Baozi Project",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "id": "diagnostic-stress",
+    "label": "Canopy Stress Test (OBJ / Strict vs Lenient)",
+    "file": "diagnostic-stress.obj",
+    "tag": "DIAG",
+    "summary": "Intentional missing MTL, open shell boundary, and degenerate/duplicate faces to test Strict vs Lenient.",
+    "credit": "Baozi Project",
+    "license": "MIT OR Apache-2.0",
+    "defaultStrict": false
+  }
+]

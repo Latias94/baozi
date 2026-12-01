@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import urllib.request
+import zipfile
 
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -14,11 +18,215 @@ SITE_DIR = WEB_DIR / "site"
 WASM_DIR = WEB_DIR / "demo" / "wasm"
 APP_DIR = WEB_DIR / "demo" / "app"
 DIST_DIR = WEB_DIR / "dist"
+CACHE_DIR = WEB_DIR / ".cache" / "showcase"
+
+KHRONOS_COMMIT = "e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea"
+KHRONOS_BASE = f"https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/{KHRONOS_COMMIT}"
+
+UPSTREAM_FILES: list[tuple[str, str, str]] = [
+    (
+        "Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb",
+        "damaged-helmet.glb",
+        "a1e3b04de97b11de564ce6e53b95f02954a297f0008183ac63a4f5974f6b32d8",
+    ),
+    (
+        "Models/DragonAttenuation/glTF-Binary/DragonAttenuation.glb",
+        "dragon-attenuation.glb",
+        "ec97df715d4207c0e39b60c329db43032872794df60e1279b7652314cf0a999e",
+    ),
+    (
+        "Models/ToyCar/glTF-Binary/ToyCar.glb",
+        "toy-car.glb",
+        "01a60862de55cd4b9f3acfab0b0def86451800f9c42467fcd61052c16cb9838c",
+    ),
+    (
+        "Models/Fox/glTF-Binary/Fox.glb",
+        "fox-animated.glb",
+        "d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7",
+    ),
+    (
+        "Models/CesiumMilkTruck/glTF-Draco/CesiumMilkTruck.gltf",
+        "milk-truck-draco/CesiumMilkTruck.gltf",
+        "f2ed3e8c0cf73bd73709fe7ff62b5d29afd49f48cdac6a59674291e6e40e503d",
+    ),
+    (
+        "Models/CesiumMilkTruck/glTF-Draco/CesiumMilkTruck_data.bin",
+        "milk-truck-draco/CesiumMilkTruck_data.bin",
+        "a9ec68ba84a345ccb5509c324a013b471c8d1ea96ac305a273c0d3332aacc373",
+    ),
+    (
+        "Models/CesiumMilkTruck/glTF-Draco/CesiumMilkTruck.jpg",
+        "milk-truck-draco/CesiumMilkTruck.jpg",
+        "5041b9dcdc5c1587648d829fee1f2e4df373befb29aaf15742d39f83d64e7e2e",
+    ),
+]
+
+SHOWCASE_MANIFEST = [
+    {
+        "id": "damaged-helmet",
+        "label": "Damaged Sci-Fi Helmet (GLB / Full PBR + Emissive)",
+        "file": "damaged-helmet.glb",
+        "tag": "PBR",
+        "summary": "Battle-damaged sci-fi helmet with albedo, normal, metallic-roughness, occlusion, and emissive maps.",
+        "credit": "theblueturtle_ / Khronos glTF-Sample-Assets",
+        "license": "CC-BY-4.0",
+        "lighting": "dramatic",
+    },
+    {
+        "id": "dragon-attenuation",
+        "label": "Translucent Dragon (GLB / Transmission + Volume)",
+        "file": "dragon-attenuation.glb",
+        "tag": "GLASS",
+        "summary": "Refractive dragon showcasing KHR_materials_transmission, volume attenuation, IOR, and dense Meshlets.",
+        "credit": "Stanford / Wayfair / Khronos glTF-Sample-Assets",
+        "license": "CC-BY-4.0",
+        "lighting": "studio",
+    },
+    {
+        "id": "toy-car",
+        "label": "Toy Car (GLB / Clearcoat + Sheen + Transmission)",
+        "file": "toy-car.glb",
+        "tag": "LOBE",
+        "summary": "Multi-lobe PBR showcase exercising Clearcoat, Sheen, Specular, and Transmission material audits.",
+        "credit": "Blender Foundation / Khronos glTF-Sample-Assets",
+        "license": "CC-BY-4.0",
+        "lighting": "warm",
+    },
+    {
+        "id": "fox-animated",
+        "label": "Animated Fox (GLB / Skinned + 3 Clips)",
+        "file": "fox-animated.glb",
+        "tag": "ANIM",
+        "summary": "Rigged character with Survey, Walk, and Run skeletal animation clips.",
+        "credit": "PixelMannen / Tomas Mariancik",
+        "license": "CC0-1.0",
+        "lighting": "warm",
+    },
+    {
+        "id": "milk-truck-draco",
+        "label": "Cesium Milk Truck (ZIP / Draco 2.2 Compressed)",
+        "file": "milk-truck-draco.zip",
+        "tag": "DRACO",
+        "summary": "Multi-file ZIP archive decoded via ZipAssetIo and Baozi's pure-Rust Draco 2.2 mesh decoder.",
+        "credit": "Cesium / Khronos glTF-Sample-Assets",
+        "license": "CC-BY-4.0",
+        "lighting": "studio",
+    },
+    {
+        "id": "damaged-helmet-usdz",
+        "label": "Damaged Helmet (OpenUSD .usdz / Baozi Exported)",
+        "file": "damaged-helmet.usdz",
+        "tag": "USDZ",
+        "summary": "64-byte-aligned OpenUSD package with full PBR textures round-tripped through Baozi's UsdExporter.",
+        "credit": "theblueturtle_ (converted via baozi UsdExporter)",
+        "license": "CC-BY-4.0",
+        "lighting": "dramatic",
+    },
+    {
+        "id": "fox-obj-zip",
+        "label": "Low-Poly Fox (ZIP / OBJ + MTL + PNG)",
+        "file": "fox-obj-bundle.zip",
+        "tag": "ZIP+OBJ",
+        "summary": "Multi-file OBJ + MTL + PNG archive unpacked in-browser via ZipAssetIo, ready for WebP/KTX2 transcoding.",
+        "credit": "PixelMannen (converted via baozi ObjExporter)",
+        "license": "CC0-1.0",
+        "lighting": "warm",
+    },
+    {
+        "id": "baozi-steamer",
+        "label": "Baozi Steamer Mascot (GLB / Morph Target)",
+        "file": "baozi-steamer.glb",
+        "tag": "MORPH",
+        "summary": "Pleated Baozi mascot with bamboo steamer, orbiting brass halo, and interactive SteamPuff morph slider.",
+        "credit": "Baozi Project",
+        "license": "MIT OR Apache-2.0",
+        "lighting": "warm",
+    },
+    {
+        "id": "precision-gear",
+        "label": "16T Spur Gear (3MF / Watertight CAD)",
+        "file": "precision-gear.3mf",
+        "tag": "3MF",
+        "summary": "Strictly watertight manifold CAD gear demonstrating double-precision surface area and signed volume.",
+        "credit": "Baozi Project",
+        "license": "MIT OR Apache-2.0",
+        "lighting": "bright",
+    },
+    {
+        "id": "diagnostic-stress",
+        "label": "Canopy Stress Test (OBJ / Strict vs Lenient)",
+        "file": "diagnostic-stress.obj",
+        "tag": "DIAG",
+        "summary": "Intentional missing MTL, open shell boundary, and degenerate/duplicate faces to test Strict vs Lenient.",
+        "credit": "Baozi Project",
+        "license": "MIT OR Apache-2.0",
+        "lighting": "studio",
+        "defaultStrict": False,
+    },
+]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
     print(f"+ ({cwd.relative_to(WEB_DIR.parent)}) {' '.join(cmd)}", flush=True)
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
+
+
+def fetch_upstream_showcase() -> None:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    for rel_url, rel_dest, expected_sha in UPSTREAM_FILES:
+        dest = CACHE_DIR / rel_dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_file() and sha256_file(dest) == expected_sha:
+            continue
+        url = f"{KHRONOS_BASE}/{rel_url}"
+        print(f"+ fetch {url}", flush=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "baozi-pages-builder"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = resp.read()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected_sha:
+            raise RuntimeError(
+                f"SHA-256 mismatch for {rel_dest}: expected {expected_sha}, got {actual}"
+            )
+        dest.write_bytes(data)
+
+
+def stage_showcase_samples(samples_dir: Path, locked: bool) -> None:
+    fetch_upstream_showcase()
+    for name in (
+        "damaged-helmet.glb",
+        "dragon-attenuation.glb",
+        "toy-car.glb",
+        "fox-animated.glb",
+    ):
+        shutil.copy2(CACHE_DIR / name, samples_dir / name)
+
+    # Pack Draco glTF + bin + texture as Stored ZIP for ZipAssetIo showcase.
+    draco_dir = CACHE_DIR / "milk-truck-draco"
+    draco_zip = samples_dir / "milk-truck-draco.zip"
+    with zipfile.ZipFile(draco_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+        for entry in sorted(draco_dir.iterdir()):
+            zf.write(entry, arcname=entry.name)
+
+    cmd = ["cargo", "run", "--features", "showcase-tools", "--bin", "prepare_showcase"]
+    if locked:
+        cmd.append("--locked")
+    cmd.extend(["--", str(CACHE_DIR), str(samples_dir)])
+    run(cmd, WASM_DIR)
+
+    manifest_path = samples_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(SHOWCASE_MANIFEST, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"Wrote {len(SHOWCASE_MANIFEST)} showcase entries to {manifest_path}")
 
 
 def build_wasm(locked: bool) -> None:
@@ -37,7 +245,7 @@ def build_app(install_ci: bool) -> None:
     run([npm, "run", "build"], APP_DIR)
 
 
-def assemble() -> None:
+def assemble(include_showcase: bool, locked: bool) -> None:
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
     DIST_DIR.mkdir(parents=True)
@@ -50,6 +258,8 @@ def assemble() -> None:
             shutil.copy2(entry, target)
 
     shutil.copytree(APP_DIR / "dist", DIST_DIR / "demo")
+    if include_showcase:
+        stage_showcase_samples(DIST_DIR / "demo" / "samples", locked=locked)
     (DIST_DIR / ".nojekyll").write_text("", encoding="utf-8")
     print(f"Assembled GitHub Pages artifact at {DIST_DIR}")
 
@@ -57,14 +267,15 @@ def assemble() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-wasm", action="store_true", help="Reuse existing web/demo/wasm/pkg")
-    parser.add_argument("--locked", action="store_true", help="Pass --locked to wasm-pack cargo build")
+    parser.add_argument("--offline", action="store_true", help="Skip fetching external Khronos showcase assets")
+    parser.add_argument("--locked", action="store_true", help="Pass --locked to cargo builds")
     parser.add_argument("--ci", action="store_true", help="Use npm ci before building the SPA")
     args = parser.parse_args()
 
     if not args.skip_wasm:
         build_wasm(locked=args.locked)
     build_app(install_ci=args.ci)
-    assemble()
+    assemble(include_showcase=not args.offline, locked=args.locked)
 
 
 if __name__ == "__main__":

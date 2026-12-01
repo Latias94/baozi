@@ -1,8 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type { ShadingMode } from "../types";
+import type { LightingPreset, ShadingMode } from "../types";
 
 export interface MorphHandle {
   name: string;
@@ -16,15 +15,94 @@ export interface ViewportAnimationState {
   morphs: MorphHandle[];
 }
 
+interface StudioLightRig {
+  keyColor: number;
+  keyIntensity: number;
+  rimColor: number;
+  rimIntensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  exposure: number;
+  shadowOpacity: number;
+  gridCenter: number;
+  gridLines: number;
+}
+
+const RIGS: Record<LightingPreset, StudioLightRig> = {
+  dramatic: {
+    keyColor: 0xfff3e0,
+    keyIntensity: 2.3,
+    rimColor: 0x6ce0ff,
+    rimIntensity: 1.25,
+    hemiSky: 0xc9dbf5,
+    hemiGround: 0x161b24,
+    hemiIntensity: 0.45,
+    exposure: 1.22,
+    shadowOpacity: 0.48,
+    gridCenter: 0x334257,
+    gridLines: 0x18202d,
+  },
+  studio: {
+    keyColor: 0xffffff,
+    keyIntensity: 2.1,
+    rimColor: 0xbce6ff,
+    rimIntensity: 0.9,
+    hemiSky: 0xe6effa,
+    hemiGround: 0x202735,
+    hemiIntensity: 0.65,
+    exposure: 1.18,
+    shadowOpacity: 0.36,
+    gridCenter: 0x3c4b62,
+    gridLines: 0x1f2837,
+  },
+  warm: {
+    keyColor: 0xffe9c7,
+    keyIntensity: 2.25,
+    rimColor: 0x99d0ec,
+    rimIntensity: 0.72,
+    hemiSky: 0xfaebd5,
+    hemiGround: 0x261f1b,
+    hemiIntensity: 0.62,
+    exposure: 1.16,
+    shadowOpacity: 0.4,
+    gridCenter: 0x524538,
+    gridLines: 0x28221d,
+  },
+  bright: {
+    keyColor: 0xffffff,
+    keyIntensity: 2.2,
+    rimColor: 0xd4e6ff,
+    rimIntensity: 0.65,
+    hemiSky: 0xffffff,
+    hemiGround: 0x9da8b8,
+    hemiIntensity: 0.85,
+    exposure: 1.06,
+    shadowOpacity: 0.24,
+    gridCenter: 0x8d9bb0,
+    gridLines: 0xbcc6d4,
+  },
+};
+
 export class StudioViewport {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private loader = new GLTFLoader();
+  private pmrem: THREE.PMREMGenerator;
+  private envTextures = new Map<LightingPreset, THREE.Texture>();
+  private activePreset: LightingPreset = "dramatic";
+
+  private keyLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private shadowPlane: THREE.Mesh;
+  private shadowMat: THREE.ShadowMaterial;
   private grid: THREE.GridHelper;
   private boxHelper: THREE.Box3Helper | null = null;
   private showBounds = false;
+  private showGrid = true;
 
   private modelRoot: THREE.Group | null = null;
   private meshletMesh: THREE.Mesh | null = null;
@@ -46,53 +124,79 @@ export class StudioViewport {
   private resizeObserver: ResizeObserver;
   private animFrameId = 0;
   private onAnimTick?: (time: number, duration: number) => void;
+  private onAutoRotateChange?: (enabled: boolean) => void;
 
-  constructor(private canvas: HTMLCanvasElement, onAnimTick?: (time: number, duration: number) => void) {
+  constructor(
+    private canvas: HTMLCanvasElement,
+    onAnimTick?: (time: number, duration: number) => void,
+    onAutoRotateChange?: (enabled: boolean) => void,
+  ) {
     this.onAnimTick = onAnimTick;
+    this.onAutoRotateChange = onAutoRotateChange;
+
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
-      alpha: false,
+      alpha: true,
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.22;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setClearColor(0x000000, 0);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0f141c);
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.pmrem.compileEquirectangularShader();
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = envTex;
-    pmrem.dispose();
+    this.keyLight = new THREE.DirectionalLight(0xfff3e0, 2.3);
+    this.keyLight.position.set(4, 7, 5);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.keyLight.shadow.radius = 4;
+    this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
 
-    const key = new THREE.DirectionalLight(0xfff6e8, 1.85);
-    key.position.set(4, 7, 5);
-    this.scene.add(key);
+    this.rimLight = new THREE.DirectionalLight(0x6ce0ff, 1.25);
+    this.rimLight.position.set(-5, 3, -5);
+    this.scene.add(this.rimLight);
 
-    const rim = new THREE.DirectionalLight(0x9ce2f2, 0.75);
-    rim.position.set(-5, 3, -5);
-    this.scene.add(rim);
+    this.hemiLight = new THREE.HemisphereLight(0xc9dbf5, 0x161b24, 0.45);
+    this.scene.add(this.hemiLight);
 
-    const hemi = new THREE.HemisphereLight(0xe4edf9, 0x222936, 0.65);
-    this.scene.add(hemi);
+    this.shadowMat = new THREE.ShadowMaterial({ opacity: 0.45, depthWrite: false });
+    this.shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.shadowMat);
+    this.shadowPlane.rotation.x = -Math.PI / 2;
+    this.shadowPlane.receiveShadow = true;
+    this.scene.add(this.shadowPlane);
 
-    this.grid = new THREE.GridHelper(10, 20, 0x334155, 0x1b2330);
+    this.grid = this.createGrid(RIGS.dramatic);
     this.scene.add(this.grid);
 
     const rect = canvas.parentElement?.getBoundingClientRect();
     const w = Math.max(1, rect?.width || 800);
     const h = Math.max(1, rect?.height || 600);
-    this.camera = new THREE.PerspectiveCamera(45, w / h, 0.01, 2000);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.01, 2000);
     this.camera.position.set(2.4, 1.8, 3.0);
     this.renderer.setSize(w, h, false);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
+    this.controls.autoRotate = true;
+    this.controls.autoRotateSpeed = 1.25;
     this.controls.target.set(0, 0.3, 0);
+    this.controls.addEventListener("start", () => {
+      if (this.controls.autoRotate) {
+        this.controls.autoRotate = false;
+        this.onAutoRotateChange?.(false);
+      }
+    });
     this.controls.update();
 
     this.normalMaterial = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide });
@@ -105,17 +209,77 @@ export class StudioViewport {
     });
     this.meshletMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.58,
+      roughness: 0.55,
       metalness: 0.08,
       flatShading: true,
       side: THREE.DoubleSide,
     });
+
+    this.setLightingPreset("dramatic");
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     if (canvas.parentElement) {
       this.resizeObserver.observe(canvas.parentElement);
     }
     this.loop();
+  }
+
+  private createGrid(rig: StudioLightRig): THREE.GridHelper {
+    const grid = new THREE.GridHelper(10, 24, rig.gridCenter, rig.gridLines);
+    const mats = Array.isArray(grid.material) ? grid.material : [grid.material];
+    for (const m of mats) {
+      m.transparent = true;
+      m.opacity = 0.45;
+    }
+    grid.visible = this.showGrid;
+    return grid;
+  }
+
+  private getStudioEnv(preset: LightingPreset): THREE.Texture {
+    const cached = this.envTextures.get(preset);
+    if (cached) return cached;
+    const envScene = buildLightformerStudio(preset);
+    const tex = this.pmrem.fromScene(envScene, 0.035).texture;
+    envScene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        (obj.material as THREE.Material).dispose();
+      }
+    });
+    this.envTextures.set(preset, tex);
+    return tex;
+  }
+
+  public setLightingPreset(preset: LightingPreset): void {
+    this.activePreset = preset;
+    const rig = RIGS[preset];
+    this.scene.environment = this.getStudioEnv(preset);
+    this.keyLight.color.setHex(rig.keyColor);
+    this.keyLight.intensity = rig.keyIntensity;
+    this.rimLight.color.setHex(rig.rimColor);
+    this.rimLight.intensity = rig.rimIntensity;
+    this.hemiLight.color.setHex(rig.hemiSky);
+    this.hemiLight.groundColor.setHex(rig.hemiGround);
+    this.hemiLight.intensity = rig.hemiIntensity;
+    this.renderer.toneMappingExposure = rig.exposure;
+    this.shadowMat.opacity = rig.shadowOpacity;
+
+    const prevPos = this.grid.position.clone();
+    const prevScale = this.grid.scale.clone();
+    this.scene.remove(this.grid);
+    this.grid.dispose();
+    this.grid = this.createGrid(rig);
+    this.grid.position.copy(prevPos);
+    this.grid.scale.copy(prevScale);
+    this.scene.add(this.grid);
+  }
+
+  public getLightingPreset(): LightingPreset {
+    return this.activePreset;
+  }
+
+  public setAutoRotate(enabled: boolean): void {
+    this.controls.autoRotate = enabled;
   }
 
   private resize(): void {
@@ -156,8 +320,9 @@ export class StudioViewport {
 
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
         this.originalMaterials.set(obj, obj.material);
-        // Ensure vertex-colored PLY meshes display colors brightly even with default glTF PBR.
         if (obj.geometry.getAttribute("color")) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           for (const mat of mats) {
@@ -195,7 +360,7 @@ export class StudioViewport {
       this.activeAction = null;
     }
 
-    this.rebuildBoundsAndGrid();
+    this.rebuildBoundsAndStage();
     if (!preserveCamera) {
       this.resetCamera();
     }
@@ -222,6 +387,8 @@ export class StudioViewport {
     geom.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(geom, this.meshletMaterial);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     this.scene.add(mesh);
     this.meshletMesh = mesh;
     if (this.modelRoot) {
@@ -261,6 +428,7 @@ export class StudioViewport {
   }
 
   public setGridVisible(visible: boolean): void {
+    this.showGrid = visible;
     this.grid.visible = visible;
   }
 
@@ -311,13 +479,13 @@ export class StudioViewport {
     const size = box.getSize(new THREE.Vector3());
     const radius = Math.max(size.length() * 0.5, 0.1);
     const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const dist = (radius / Math.sin(fovRad * 0.5)) * 1.15;
+    const dist = (radius / Math.sin(fovRad * 0.5)) * 1.12;
 
     this.camera.near = Math.max(radius * 0.002, 0.001);
     this.camera.far = Math.max(radius * 60, 100);
     this.camera.updateProjectionMatrix();
 
-    const dir = new THREE.Vector3(0.72, 0.48, 0.85).normalize();
+    const dir = new THREE.Vector3(0.55, 0.32, 0.92).normalize();
     this.camera.position.copy(center).addScaledVector(dir, dist);
     this.controls.target.copy(center);
     this.controls.minDistance = radius * 0.15;
@@ -332,7 +500,7 @@ export class StudioViewport {
     return box.isEmpty() ? null : box;
   }
 
-  private rebuildBoundsAndGrid(): void {
+  private rebuildBoundsAndStage(): void {
     if (this.boxHelper) {
       this.scene.remove(this.boxHelper);
       this.boxHelper.dispose();
@@ -340,11 +508,40 @@ export class StudioViewport {
     }
     const box = this.computeModelBox();
     if (!box) return;
+    const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z, 0.5);
-    const gridScale = Math.pow(2, Math.round(Math.log2(Math.max(maxDim * 2.5, 2))));
+    const radius = Math.max(size.length() * 0.5, 0.25);
+
+    const gridScale = Math.pow(2, Math.round(Math.log2(Math.max(maxDim * 2.6, 2))));
     this.grid.scale.setScalar(gridScale / 10);
-    this.grid.position.y = box.min.y;
+    this.grid.position.set(center.x, box.min.y - 0.002 * radius, center.z);
+
+    this.shadowPlane.position.set(center.x, box.min.y - 0.001 * radius, center.z);
+    this.shadowPlane.scale.setScalar(radius * 10);
+
+    // Fit directional key shadow camera tightly around the asset for razor-sharp soft shadows.
+    this.keyLight.target.position.copy(center);
+    this.keyLight.position.set(
+      center.x + radius * 1.9,
+      center.y + radius * 2.8,
+      center.z + radius * 2.1,
+    );
+    const cam = this.keyLight.shadow.camera;
+    const pad = radius * 1.85;
+    cam.left = -pad;
+    cam.right = pad;
+    cam.top = pad;
+    cam.bottom = -pad;
+    cam.near = radius * 0.2;
+    cam.far = radius * 9.0;
+    cam.updateProjectionMatrix();
+
+    this.rimLight.position.set(
+      center.x - radius * 2.5,
+      center.y + radius * 1.4,
+      center.z - radius * 2.2,
+    );
 
     this.boxHelper = new THREE.Box3Helper(box, 0xf0a848);
     this.boxHelper.visible = this.showBounds;
@@ -388,6 +585,12 @@ export class StudioViewport {
     cancelAnimationFrame(this.animFrameId);
     this.resizeObserver.disconnect();
     this.clearCurrentModel();
+    for (const tex of this.envTextures.values()) {
+      tex.dispose();
+    }
+    this.pmrem.dispose();
+    this.shadowPlane.geometry.dispose();
+    this.shadowMat.dispose();
     this.normalMaterial.dispose();
     this.uvCheckerMaterial.dispose();
     this.uvTexture.dispose();
@@ -395,6 +598,69 @@ export class StudioViewport {
     this.controls.dispose();
     this.renderer.dispose();
   }
+}
+
+/** Builds a high-dynamic-range Lightformer studio room for crisp PBR reflections. */
+function buildLightformerStudio(preset: LightingPreset): THREE.Scene {
+  const studio = new THREE.Scene();
+
+  const bg =
+    preset === "bright"
+      ? 0xdce3ed
+      : preset === "warm"
+        ? 0x1e1916
+        : preset === "studio"
+          ? 0x1c222d
+          : 0x0b0e14;
+  studio.background = new THREE.Color(bg);
+
+  const addPanel = (
+    colorHex: number,
+    intensity: number,
+    pos: [number, number, number],
+    scale: [number, number, number],
+    lookAt: [number, number, number] = [0, 0, 0],
+  ) => {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(colorHex).multiplyScalar(intensity),
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.scale.set(scale[0], scale[1], scale[2]);
+    mesh.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+    studio.add(mesh);
+  };
+
+  if (preset === "dramatic") {
+    // Overhead softbox + high-contrast cyan & warm amber rim lightbars
+    addPanel(0xffffff, 5.2, [0, 8, 2], [9, 6, 1]);
+    addPanel(0x55d8ff, 4.6, [-9, 2.5, -5], [4, 10, 1]);
+    addPanel(0xffb55a, 4.2, [9, 2, 4], [4, 9, 1]);
+    addPanel(0xdbe8ff, 2.2, [0, 1.5, 9], [10, 3, 1]);
+    addPanel(0x283448, 1.2, [0, -6, 0], [18, 18, 1]);
+  } else if (preset === "warm") {
+    addPanel(0xfff4e0, 4.6, [1, 8, 2], [11, 8, 1]);
+    addPanel(0xffcb85, 3.4, [8, 3, 5], [6, 8, 1]);
+    addPanel(0xa2d4f0, 2.5, [-9, 3, -4], [6, 8, 1]);
+    addPanel(0xfff1dc, 2.0, [-3, 1.5, 8], [7, 4, 1]);
+    addPanel(0x40342b, 1.1, [0, -6, 0], [18, 18, 1]);
+  } else if (preset === "bright") {
+    addPanel(0xffffff, 3.4, [0, 9, 0], [14, 14, 1]);
+    addPanel(0xf5f9ff, 2.6, [9, 3, 5], [10, 9, 1]);
+    addPanel(0xe6f0ff, 2.4, [-9, 3, 4], [10, 9, 1]);
+    addPanel(0xffffff, 2.2, [0, 2, -9], [12, 8, 1]);
+    addPanel(0xd0d8e4, 1.6, [0, -6, 0], [20, 20, 1]);
+  } else {
+    // Balanced neutral studio softboxes
+    addPanel(0xffffff, 4.8, [0, 8, 1], [11, 8, 1]);
+    addPanel(0xd8ecff, 3.2, [-9, 3, 3], [6, 9, 1]);
+    addPanel(0xfff2e0, 3.0, [9, 3, 4], [6, 9, 1]);
+    addPanel(0xb8d4f2, 2.4, [0, 2, -9], [10, 5, 1]);
+    addPanel(0x303846, 1.2, [0, -6, 0], [18, 18, 1]);
+  }
+
+  return studio;
 }
 
 function setWireframe(material: THREE.Material | THREE.Material[], enabled: boolean): void {

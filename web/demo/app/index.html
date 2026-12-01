@@ -25,6 +25,9 @@
             <button id="open-files-btn" class="btn-ghost" type="button" title="Open local files or ZIP">
               Open Files / ZIP
             </button>
+            <button id="open-url-btn" class="btn-ghost" type="button" title="Load a CORS-accessible 3D model URL">
+              Load URL
+            </button>
             <input
               id="file-input"
               type="file"
@@ -45,12 +48,23 @@
         </div>
       </header>
 
+      <div id="url-bar" class="url-bar" hidden>
+        <input
+          id="url-input"
+          type="url"
+          class="url-input"
+          placeholder="Paste a CORS-enabled .glb, .usdz, .fbx, .dae, .3mf, .obj, .ply, .stl, or .zip URL..."
+        />
+        <button id="url-load-btn" class="btn-primary" type="button">Load</button>
+        <button id="url-close-btn" class="btn-ghost" type="button">Close</button>
+      </div>
+
       <div id="progress-track" class="progress-track" hidden>
         <div id="progress-fill" class="progress-fill"></div>
       </div>
 
       <main class="workspace">
-        <section class="viewport-pane" id="drop-zone" aria-label="3D Viewport">
+        <section class="viewport-pane preset-dramatic" id="drop-zone" aria-label="3D Viewport">
           <canvas id="viewport-canvas"></canvas>
 
           <div class="viewport-toolbar">
@@ -61,16 +75,27 @@
               <button class="seg-btn" data-mode="uv" type="button">UV</button>
               <button class="seg-btn" data-mode="meshlets" type="button">Meshlets</button>
             </div>
-            <div class="seg-group">
-              <button class="seg-btn active" id="toggle-grid" type="button" title="Toggle ground grid">Grid</button>
-              <button class="seg-btn" id="toggle-bounds" type="button" title="Toggle bounding box">Bounds</button>
-              <button class="seg-btn" id="reset-camera" type="button" title="Reset camera framing (R)">Reset</button>
+            <div class="toolbar-right-controls">
+              <div class="seg-group" id="lighting-presets" role="group" aria-label="Studio lighting">
+                <button class="seg-btn active" data-light="dramatic" type="button">Dramatic</button>
+                <button class="seg-btn" data-light="studio" type="button">Studio</button>
+                <button class="seg-btn" data-light="warm" type="button">Warm</button>
+                <button class="seg-btn" data-light="bright" type="button">Bright</button>
+              </div>
+              <div class="seg-group">
+                <button class="seg-btn active" id="toggle-spin" type="button" title="Toggle turntable auto-rotate">Spin</button>
+                <button class="seg-btn active" id="toggle-grid" type="button" title="Toggle ground grid">Grid</button>
+                <button class="seg-btn" id="toggle-bounds" type="button" title="Toggle bounding box">Bounds</button>
+                <button class="seg-btn" id="reset-camera" type="button" title="Reset camera framing (R)">Reset</button>
+              </div>
             </div>
           </div>
 
           <div id="viewport-hud" class="viewport-hud">
             <span id="hud-format">Initializing WASM...</span>
           </div>
+
+          <div id="credit-badge" class="credit-badge" hidden></div>
 
           <div id="meshlet-hud" class="meshlet-hud" hidden></div>
 

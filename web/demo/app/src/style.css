@@ -243,8 +243,73 @@ code,
   position: relative;
   min-width: 0;
   min-height: 0;
-  background: #0d1117;
+  background: radial-gradient(ellipse at 50% 42%, #19202d 0%, #0b0e14 72%, #07090d 100%);
   overflow: hidden;
+  transition: background 0.25s ease;
+}
+
+.viewport-pane.preset-dramatic {
+  background: radial-gradient(ellipse at 52% 40%, #17202e 0%, #0a0d13 68%, #06080c 100%);
+}
+
+.viewport-pane.preset-studio {
+  background: radial-gradient(ellipse at 50% 42%, #232b38 0%, #11161f 70%, #0b0e14 100%);
+}
+
+.viewport-pane.preset-warm {
+  background: radial-gradient(ellipse at 50% 42%, #2a221d 0%, #14110f 70%, #0b0908 100%);
+}
+
+.viewport-pane.preset-bright {
+  background: radial-gradient(ellipse at 50% 38%, #eef3f8 0%, #cdd7e4 68%, #b3c0d1 100%);
+}
+
+.url-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #0f141d;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.url-input {
+  flex: 1;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.url-input:focus {
+  border-color: var(--amber);
+}
+
+.toolbar-right-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.credit-badge {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  background: rgba(18, 23, 33, 0.82);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11px;
+  color: #b4c2d8;
+  pointer-events: none;
 }
 
 #viewport-canvas {

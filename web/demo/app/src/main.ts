@@ -1,9 +1,11 @@
 import "./style.css";
 import {
-  CURATED_SAMPLES,
+  FALLBACK_SAMPLES,
+  type CuratedSample,
   type ExportConfig,
   type InputFileEntry,
   type InspectorTab,
+  type LightingPreset,
   type LoadConfig,
   type MeshletStatsDto,
   type PipelineConfig,
@@ -44,6 +46,7 @@ const defaultExportConfig = (): ExportConfig => ({
 
 const state: PanelState = {
   tab: "overview",
+  samples: FALLBACK_SAMPLES,
   inspection: null,
   lastElapsedMs: 0,
   loadConfig: defaultLoadConfig(),
@@ -64,21 +67,29 @@ let isScrubbing = false;
 let isAnimPlaying = true;
 let gridVisible = true;
 let boundsVisible = false;
+let autoRotate = true;
 
 const worker = new BaoziWorkerClient();
 
 const canvas = document.getElementById("viewport-canvas") as HTMLCanvasElement;
 const sampleSelect = document.getElementById("sample-select") as HTMLSelectElement;
 const openFilesBtn = document.getElementById("open-files-btn") as HTMLButtonElement;
+const openUrlBtn = document.getElementById("open-url-btn") as HTMLButtonElement;
+const urlBar = document.getElementById("url-bar") as HTMLElement;
+const urlInput = document.getElementById("url-input") as HTMLInputElement;
+const urlLoadBtn = document.getElementById("url-load-btn") as HTMLButtonElement;
+const urlCloseBtn = document.getElementById("url-close-btn") as HTMLButtonElement;
 const fileInput = document.getElementById("file-input") as HTMLInputElement;
 const inspectorBody = document.getElementById("inspector-body") as HTMLElement;
 const hudEl = document.getElementById("hud-format") as HTMLElement;
+const creditBadge = document.getElementById("credit-badge") as HTMLElement;
 const meshletHud = document.getElementById("meshlet-hud") as HTMLElement;
 const errorBanner = document.getElementById("error-banner") as HTMLElement;
 const progressTrack = document.getElementById("progress-track") as HTMLElement;
 const progressFill = document.getElementById("progress-fill") as HTMLElement;
 const dropZone = document.getElementById("drop-zone") as HTMLElement;
 const dropOverlay = document.getElementById("drop-overlay") as HTMLElement;
+const spinBtn = document.getElementById("toggle-spin") as HTMLButtonElement;
 
 const animDock = document.getElementById("anim-dock") as HTMLElement;
 const animPlayBtn = document.getElementById("anim-play-btn") as HTMLButtonElement;
@@ -87,17 +98,56 @@ const animScrubber = document.getElementById("anim-scrubber") as HTMLInputElemen
 const animTime = document.getElementById("anim-time") as HTMLElement;
 const morphRow = document.getElementById("morph-row") as HTMLElement;
 
-const viewport = new StudioViewport(canvas, (time, duration) => {
-  if (!isScrubbing && duration > 0) {
-    animScrubber.value = String((time % duration) / duration);
-    animTime.textContent = `${(time % duration).toFixed(2)} / ${duration.toFixed(2)}s`;
-  }
-});
+const viewport = new StudioViewport(
+  canvas,
+  (time, duration) => {
+    if (!isScrubbing && duration > 0) {
+      animScrubber.value = String((time % duration) / duration);
+      animTime.textContent = `${(time % duration).toFixed(2)} / ${duration.toFixed(2)}s`;
+    }
+  },
+  (enabled) => {
+    autoRotate = enabled;
+    spinBtn.classList.toggle("active", enabled);
+  },
+);
 
 function populateSampleSelect(): void {
-  sampleSelect.innerHTML = CURATED_SAMPLES.map(
-    (s) => `<option value="${s.id}">[${s.tag}] ${s.label}</option>`,
-  ).join("");
+  sampleSelect.innerHTML = state.samples
+    .map((s) => `<option value="${s.id}">[${s.tag}] ${s.label}</option>`)
+    .join("");
+}
+
+async function loadManifest(): Promise<void> {
+  try {
+    const res = await fetch("./samples/manifest.json", { cache: "no-cache" });
+    if (!res.ok) return;
+    const data = (await res.json()) as CuratedSample[];
+    if (Array.isArray(data) && data.length > 0) {
+      state.samples = data;
+    }
+  } catch {
+    // Keep offline fallback samples.
+  }
+}
+
+function setLightingPreset(preset: LightingPreset): void {
+  viewport.setLightingPreset(preset);
+  dropZone.classList.remove("preset-dramatic", "preset-studio", "preset-warm", "preset-bright");
+  dropZone.classList.add(`preset-${preset}`);
+  document.querySelectorAll<HTMLButtonElement>("#lighting-presets .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.light === preset);
+  });
+}
+
+function setCredit(credit?: string, license?: string): void {
+  if (!credit) {
+    creditBadge.hidden = true;
+    creditBadge.textContent = "";
+    return;
+  }
+  creditBadge.hidden = false;
+  creditBadge.textContent = license ? `${credit} (${license})` : credit;
 }
 
 function showProgress(fraction: number | null): void {
@@ -258,6 +308,45 @@ async function fetchSampleBytes(file: string): Promise<Uint8Array> {
   return new Uint8Array(await res.arrayBuffer());
 }
 
+async function loadFromRemoteUrl(rawUrl: string): Promise<void> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    showError("Invalid URL. Please enter a full https:// URL.");
+    return;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    showError("Only http:// and https:// URLs are supported.");
+    return;
+  }
+  clearError();
+  showProgress(0.12);
+  state.busyLabel = `Fetching ${parsed.pathname.split("/").pop() || "asset"}...`;
+  updateHud();
+  try {
+    const res = await fetch(parsed.href);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} fetching ${parsed.href}`);
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const filename = parsed.pathname.split("/").pop() || "remote.glb";
+    setCredit(`Remote URL: ${parsed.hostname}`, "External");
+    state.pipelineConfig = defaultPipelineConfig();
+    await runLoadBundle([{ name: filename, bytes: buf }], filename, false);
+    urlBar.hidden = true;
+  } catch (err) {
+    showError(
+      `Failed to fetch remote URL (ensure server allows CORS): ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    hideProgress();
+  }
+}
+
 async function runLoadBundle(
   files: InputFileEntry[],
   primaryHint: string | null,
@@ -391,11 +480,15 @@ async function activateMeshletOverlay(): Promise<void> {
 }
 
 async function loadCuratedSample(sampleId: string): Promise<void> {
-  const sample = CURATED_SAMPLES.find((s) => s.id === sampleId) ?? CURATED_SAMPLES[0];
+  const sample = state.samples.find((s) => s.id === sampleId) ?? state.samples[0];
   sampleSelect.value = sample.id;
   if (sample.defaultStrict !== undefined) {
     state.loadConfig = { ...state.loadConfig, strict: sample.defaultStrict };
   }
+  if (sample.lighting) {
+    setLightingPreset(sample.lighting);
+  }
+  setCredit(sample.credit, sample.license);
   state.pipelineConfig = defaultPipelineConfig();
   showProgress(0.08);
   try {
@@ -480,8 +573,27 @@ function wireEvents(): void {
     if (!fileInput.files || fileInput.files.length === 0) return;
     const files = await readFileList(fileInput.files);
     fileInput.value = "";
+    setCredit(undefined);
     state.pipelineConfig = defaultPipelineConfig();
     await runLoadBundle(files, null, false);
+  });
+
+  openUrlBtn.addEventListener("click", () => {
+    urlBar.hidden = !urlBar.hidden;
+    if (!urlBar.hidden) urlInput.focus();
+  });
+  urlCloseBtn.addEventListener("click", () => {
+    urlBar.hidden = true;
+  });
+  urlLoadBtn.addEventListener("click", () => {
+    void loadFromRemoteUrl(urlInput.value);
+  });
+  urlInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      void loadFromRemoteUrl(urlInput.value);
+    } else if (ev.key === "Escape") {
+      urlBar.hidden = true;
+    }
   });
 
   document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
@@ -503,6 +615,18 @@ function wireEvents(): void {
         viewport.setShadingMode(mode);
       }
     });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("#lighting-presets .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setLightingPreset(btn.dataset.light as LightingPreset);
+    });
+  });
+
+  spinBtn.addEventListener("click", () => {
+    autoRotate = !autoRotate;
+    spinBtn.classList.toggle("active", autoRotate);
+    viewport.setAutoRotate(autoRotate);
   });
 
   const gridBtn = document.getElementById("toggle-grid") as HTMLButtonElement;
@@ -569,6 +693,7 @@ function wireEvents(): void {
     if (!ev.dataTransfer) return;
     const files = await collectDroppedFiles(ev.dataTransfer);
     if (files.length > 0) {
+      setCredit(undefined);
       state.pipelineConfig = defaultPipelineConfig();
       await runLoadBundle(files, null, false);
     }
@@ -576,13 +701,20 @@ function wireEvents(): void {
 }
 
 async function bootstrap(): Promise<void> {
+  await loadManifest();
   populateSampleSelect();
   wireEvents();
   rerenderPanel();
   try {
     await worker.init();
     const params = new URLSearchParams(window.location.search);
-    const initialSample = params.get("sample") || CURATED_SAMPLES[0].id;
+    const remoteUrl = params.get("url");
+    if (remoteUrl) {
+      urlInput.value = remoteUrl;
+      await loadFromRemoteUrl(remoteUrl);
+      return;
+    }
+    const initialSample = params.get("sample") || state.samples[0].id;
     await loadCuratedSample(initialSample);
   } catch (err) {
     showError(`Failed to start Baozi WebAssembly runtime: ${err instanceof Error ? err.message : String(err)}`);
@@ -592,13 +724,13 @@ async function bootstrap(): Promise<void> {
 
 void bootstrap();
 
-// Expose tiny debug hook for automated browser smoke checks.
 (window as unknown as Record<string, unknown>).__baoziDemo = {
   getState: () => ({
     format: state.inspection?.format_id ?? null,
     triangles: state.inspection?.counts.triangles ?? 0,
     watertight: state.inspection?.quality?.is_watertight ?? null,
     shading: currentShading,
+    lighting: viewport.getLightingPreset(),
     tab: state.tab,
     bytes: state.inspection ? fmtBytes(state.inspection.budget.input_bytes) : null,
   }),

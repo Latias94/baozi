@@ -2,6 +2,7 @@
 /repo-ref
 /fuzz/target
 /fuzz/artifacts
+/web/.cache
 /web/dist
 /web/demo/wasm/target
 /web/demo/wasm/pkg

@@ -1,5 +1,5 @@
 import {
-  CURATED_SAMPLES,
+  type CuratedSample,
   type ExportConfig,
   type ExportResultMetaDto,
   type InspectorTab,
@@ -22,6 +22,7 @@ export interface PanelCallbacks {
 
 export interface PanelState {
   tab: InspectorTab;
+  samples: CuratedSample[];
   inspection: SceneInspectionDto | null;
   lastElapsedMs: number;
   loadConfig: LoadConfig;
@@ -616,7 +617,7 @@ function renderDiff(root: HTMLElement, state: PanelState, cb: PanelCallbacks): v
       </p>
       <div class="diff-controls">
         <select id="diff-sample-select" class="select-full">
-          ${CURATED_SAMPLES.map((s) => `<option value="${s.file}">${escapeHtml(s.label)}</option>`).join("")}
+          ${state.samples.map((s) => `<option value="${s.file}">${escapeHtml(s.label)}</option>`).join("")}
         </select>
         <div class="diff-actions">
           <button id="diff-sample-btn" class="btn-secondary" type="button">Compare Sample</button>

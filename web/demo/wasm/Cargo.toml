@@ -15,9 +15,15 @@ name = "gen_samples"
 path = "src/bin/gen_samples.rs"
 required-features = ["sample-gen"]
 
+[[bin]]
+name = "prepare_showcase"
+path = "src/bin/prepare_showcase.rs"
+required-features = ["showcase-tools"]
+
 [features]
 default = []
 sample-gen = ["dep:png"]
+showcase-tools = []
 
 [dependencies]
 baozi = { path = "../../../crates/baozi", default-features = false, features = [
