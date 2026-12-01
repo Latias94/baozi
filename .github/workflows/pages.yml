@@ -45,7 +45,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: web/.cache/showcase
-          key: showcase-khronos-e124e8d8-v1
+          key: showcase-khronos-e124e8d8-v2
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack
