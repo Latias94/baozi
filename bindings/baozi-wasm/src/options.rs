@@ -3,9 +3,11 @@ use std::marker::PhantomData;
 
 use baozi::eval::meshlets::MeshletConfig;
 use baozi::postprocess::{NormalizeAnchor, NormalizeMode, NormalizeScene};
-use baozi::{ExportMode, ImportLimits, ImportMode, Pipeline, PostProcessFlags};
+use baozi::{ExportMode, ImportLimits, ImportMode, Pipeline, PostProcessFlags, SceneSpace};
 use serde::de::{DeserializeOwned, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
+
+use crate::error::Failure;
 
 pub(crate) struct OptionObject<T>(pub T);
 
@@ -140,10 +142,11 @@ pub(crate) struct PipelineOptions {
     unify_vertices: bool,
     generate_bounds: bool,
     optimize_vertex_cache: bool,
+    target_space: Option<TargetSpace>,
 }
 
 impl PipelineOptions {
-    pub fn flags(self) -> PostProcessFlags {
+    pub fn pipeline(self) -> Option<Pipeline> {
         use PostProcessFlags as Flags;
         let mut flags = Flags::empty();
         flags.set(Flags::TRIANGULATE, self.triangulate);
@@ -153,7 +156,39 @@ impl PipelineOptions {
         flags.set(Flags::UNIFY_AND_JOIN_VERTICES, self.unify_vertices);
         flags.set(Flags::GENERATE_BOUNDS, self.generate_bounds);
         flags.set(Flags::OPTIMIZE_VERTEX_CACHE, self.optimize_vertex_cache);
-        flags
+        match self.target_space {
+            Some(space) => Some(Pipeline::from_flags(flags).with_target_space(space.into())),
+            None if flags.is_empty() => None,
+            None => Some(Pipeline::from_flags(flags)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TargetSpace {
+    Gltf,
+    Unity,
+    Unreal,
+    Blender,
+    Wgpu,
+    Vulkan,
+    Directx,
+    Opengl,
+}
+
+impl From<TargetSpace> for SceneSpace {
+    fn from(space: TargetSpace) -> Self {
+        match space {
+            TargetSpace::Gltf => Self::GLTF,
+            TargetSpace::Unity => Self::UNITY,
+            TargetSpace::Unreal => Self::UNREAL,
+            TargetSpace::Blender => Self::BLENDER,
+            TargetSpace::Wgpu => Self::WGPU,
+            TargetSpace::Vulkan => Self::VULKAN,
+            TargetSpace::Directx => Self::DIRECTX,
+            TargetSpace::Opengl => Self::OPENGL,
+        }
     }
 }
 
@@ -161,7 +196,7 @@ impl PipelineOptions {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct NormalizeOptions {
     anchor: Anchor,
-    target_extent: Option<f32>,
+    target_extent: Option<f64>,
     pub mode: FitMode,
 }
 
@@ -183,7 +218,11 @@ pub(crate) enum FitMode {
 }
 
 impl NormalizeOptions {
-    pub fn pipeline(self) -> Pipeline {
+    pub fn requires_fit(&self) -> bool {
+        !matches!(self.anchor, Anchor::None) || self.target_extent.is_some()
+    }
+
+    pub fn pipeline(self) -> Result<Pipeline, Failure> {
         let anchor = match self.anchor {
             Anchor::None => NormalizeAnchor::None,
             Anchor::Center => NormalizeAnchor::Center,
@@ -195,9 +234,15 @@ impl NormalizeOptions {
         };
         let mut pass = NormalizeScene::new(anchor).with_mode(mode);
         if let Some(extent) = self.target_extent {
-            pass = pass.with_target_extent(extent);
+            let narrowed = extent as f32;
+            if !extent.is_finite() || extent <= 0.0 || !narrowed.is_finite() || narrowed <= 0.0 {
+                return Err(Failure::options(
+                    "targetExtent must be a finite positive f32",
+                ));
+            }
+            pass = pass.with_target_extent(narrowed);
         }
-        Pipeline::new().with_normalization(pass)
+        Ok(Pipeline::new().with_normalization(pass))
     }
 }
 
@@ -206,7 +251,7 @@ impl NormalizeOptions {
 pub(crate) struct MeshletOptions {
     max_vertices: usize,
     max_triangles: usize,
-    cone_weight: f32,
+    cone_weight: f64,
 }
 
 impl Default for MeshletOptions {
@@ -215,17 +260,28 @@ impl Default for MeshletOptions {
         Self {
             max_vertices: config.max_vertices,
             max_triangles: config.max_triangles,
-            cone_weight: config.cone_weight,
+            cone_weight: f64::from(config.cone_weight),
         }
     }
 }
 
-impl From<MeshletOptions> for MeshletConfig {
-    fn from(options: MeshletOptions) -> Self {
-        Self::default()
+impl TryFrom<MeshletOptions> for MeshletConfig {
+    type Error = Failure;
+
+    fn try_from(options: MeshletOptions) -> Result<Self, Self::Error> {
+        if !(3..=256).contains(&options.max_vertices) {
+            return Err(Failure::options("maxVertices must be in 3..=256"));
+        }
+        if options.max_triangles == 0 || u32::try_from(options.max_triangles).is_err() {
+            return Err(Failure::options("maxTriangles must be in 1..=4294967295"));
+        }
+        if !(0.0..=1.0).contains(&options.cone_weight) {
+            return Err(Failure::options("coneWeight must be in 0..=1"));
+        }
+        Ok(Self::default()
             .with_max_vertices(options.max_vertices)
             .with_max_triangles(options.max_triangles)
-            .with_cone_weight(options.cone_weight)
+            .with_cone_weight(options.cone_weight as f32))
     }
 }
 
@@ -233,4 +289,68 @@ impl From<MeshletOptions> for MeshletConfig {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExportOptions {
     pub mode: Mode,
+    pub max_output_bytes: Option<u64>,
+}
+
+impl ExportOptions {
+    pub fn output_limit(&self, max_total_bytes: u64) -> Result<usize, Failure> {
+        let limit = self.max_output_bytes.unwrap_or(max_total_bytes);
+        if limit > max_total_bytes {
+            return Err(Failure::options(format!(
+                "maxOutputBytes must be no greater than {max_total_bytes}"
+            )));
+        }
+        Ok(limit.min(isize::MAX as u64) as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalization_requires_a_positive_representable_extent() {
+        for extent in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, 1e-100, 1e100] {
+            let options = NormalizeOptions {
+                target_extent: Some(extent),
+                ..NormalizeOptions::default()
+            };
+            assert!(options.pipeline().is_err(), "accepted extent {extent}");
+        }
+        let options = NormalizeOptions {
+            target_extent: Some(f64::from(f32::MAX)),
+            ..NormalizeOptions::default()
+        };
+        assert!(options.pipeline().is_ok());
+    }
+
+    #[test]
+    fn meshlet_config_validates_before_narrowing() {
+        let invalid = [
+            MeshletOptions {
+                max_vertices: 2,
+                ..MeshletOptions::default()
+            },
+            MeshletOptions {
+                max_vertices: 257,
+                ..MeshletOptions::default()
+            },
+            MeshletOptions {
+                max_triangles: 0,
+                ..MeshletOptions::default()
+            },
+            MeshletOptions {
+                cone_weight: 1.0 + f64::EPSILON,
+                ..MeshletOptions::default()
+            },
+            MeshletOptions {
+                cone_weight: f64::NAN,
+                ..MeshletOptions::default()
+            },
+        ];
+        for options in invalid {
+            assert!(MeshletConfig::try_from(options).is_err());
+        }
+        assert!(MeshletConfig::try_from(MeshletOptions::default()).is_ok());
+    }
 }

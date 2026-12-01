@@ -4,7 +4,8 @@ import bindings from "./wasm/nodejs/baozi_wasm.js";
 export * from "./index.js";
 
 /** Node initializes the module when it imports this entry point. */
-export function init(_input?: InitInput | Promise<InitInput>): Promise<void> {
+export function init(input?: InitInput | Promise<InitInput>): Promise<void> {
+  void Promise.resolve(input).catch(() => {});
   return Promise.resolve();
 }
 

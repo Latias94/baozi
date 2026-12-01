@@ -6,6 +6,7 @@ use baozi::{
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use crate::report::{Diagnostic, diagnostics};
 
@@ -60,7 +61,19 @@ create_exception!(
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    module.add("BaoziError", py.get_type::<BaoziError>())?;
+    let base = py.get_type::<BaoziError>();
+    let scope = PyDict::new(py);
+    py.run(
+        cr"def __init__(self, /, *args):
+    Exception.__init__(self, *args)
+    self.code = ''
+    self.diagnostics = []
+",
+        Some(&scope),
+        None,
+    )?;
+    base.setattr("__init__", scope.as_any().get_item("__init__")?)?;
+    module.add("BaoziError", base)?;
     module.add("BaoziImportError", py.get_type::<BaoziImportError>())?;
     module.add(
         "BaoziValidationError",
@@ -141,6 +154,35 @@ pub(crate) fn eval(py: Python<'_>, error: EvalError) -> PyErr {
         _ => BaoziEvalError::new_err(message),
     };
     details(py, exception, error.code(), Vec::new())
+}
+
+pub(crate) enum OutputDomain {
+    PostProcess,
+    Eval,
+}
+
+/// Reports final scene checks in the domain of the operation that produced the scene.
+pub(crate) fn output(
+    py: Python<'_>,
+    error: ImportError,
+    domain: OutputDomain,
+    mut rows: Vec<Diagnostic>,
+) -> PyErr {
+    rows.extend(diagnostics(error.diagnostics()));
+    let message = error.to_string();
+    let (prefix, operation_error): (_, fn(String) -> PyErr) = match domain {
+        OutputDomain::PostProcess => ("postprocess", BaoziPostProcessError::new_err),
+        OutputDomain::Eval => ("eval", BaoziEvalError::new_err),
+    };
+    let (suffix, exception) = match error.kind() {
+        ImportErrorKind::LimitExceeded { .. } => {
+            ("limit_exceeded", BaoziLimitExceededError::new_err(message))
+        }
+        ImportErrorKind::Validation(_) => ("validation", BaoziValidationError::new_err(message)),
+        ImportErrorKind::Allocation { .. } => ("allocation", operation_error(message)),
+        _ => ("invalid_data", operation_error(message)),
+    };
+    details(py, exception, &format!("{prefix}.{suffix}"), rows)
 }
 
 pub(crate) fn export(py: Python<'_>, error: ExportError) -> PyErr {

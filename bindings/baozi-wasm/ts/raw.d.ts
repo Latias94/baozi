@@ -4,6 +4,7 @@ import type {
   Diagnostic,
   ExportResult,
   ImportInfo,
+  MeshInfo,
   MeshletStreams,
   PrimitiveInfo,
   SceneSummary,
@@ -24,9 +25,11 @@ export interface RawScene {
   free(): void;
   importInfo(): ImportInfo;
   summary(): SceneSummary;
+  meshInfo(mesh: number): MeshInfo;
   primitiveInfo(mesh: number, primitive: number): PrimitiveInfo;
   positions(mesh: number, primitive: number): Float32Array | Float64Array;
   normals(mesh: number, primitive: number): Float32Array | null;
+  tangents(mesh: number, primitive: number): Float32Array | null;
   texcoords(mesh: number, primitive: number, set: number): Float32Array | null;
   indices(mesh: number, primitive: number): Uint32Array | null;
   polygonFaceSizes(mesh: number, primitive: number): Uint32Array | null;

@@ -277,6 +277,7 @@ export const FALLBACK_SAMPLES: CuratedSample[] = [
     summary: "Inspect the Hips and Wrist joint hierarchy and three frames of skeletal animation.",
     credit: "Baozi Project",
     license: "MIT OR Apache-2.0",
+    lighting: "studio",
   },
   {
     id: "hinge",
@@ -286,6 +287,7 @@ export const FALLBACK_SAMPLES: CuratedSample[] = [
     summary: "A box base and cylinder arm joined by a revolute hinge, with joint limits and arm inertia.",
     credit: "Baozi Project",
     license: "MIT OR Apache-2.0",
+    lighting: "studio",
   },
   {
     id: "arm",
@@ -295,6 +297,7 @@ export const FALLBACK_SAMPLES: CuratedSample[] = [
     summary: "A hinged capsule arm above a ground plane, with a side camera and directional light.",
     credit: "Baozi Project",
     license: "MIT OR Apache-2.0",
+    lighting: "studio",
   },
 ];
 

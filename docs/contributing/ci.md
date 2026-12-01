@@ -34,19 +34,34 @@ cargo +1.95.0 check --locked -p baozi --no-default-features --features parallel 
 
 Install the WASM target with `rustup target add --toolchain 1.95.0 wasm32-unknown-unknown`.
 
-The 13 fuzz targets have separate AddressSanitizer smoke jobs and a
-[scheduled campaign](../../.github/workflows/fuzz.yml). The smoke matrix includes
-`draco_decode` and `image_codec_transcode`, alongside format, registry, edit lifecycle,
-and export round-trip targets.
-[Fuzzing](fuzzing.md)
+The standalone Cargo workspaces use their own lockfiles. Run their native checks from the
+repository root with the following commands.
+
+```sh
+cargo test --locked --manifest-path fuzz/Cargo.toml
+cargo +1.97.1 nextest run --locked --manifest-path integrations/baozi-bevy/Cargo.toml \
+  --features bevy/debug_glam_assert
+cargo test --locked --manifest-path web/demo/wasm/Cargo.toml
+cargo test --locked --manifest-path bindings/baozi-wasm/Cargo.toml
+cargo test --locked --manifest-path bindings/baozi-python/Cargo.toml
+cargo deny --locked --all-features --config deny.toml --manifest-path bindings/baozi-wasm/Cargo.toml check
+cargo deny --locked --all-features --config deny.toml --manifest-path bindings/baozi-python/Cargo.toml check
+```
+
+The 16 fuzz targets have separate AddressSanitizer smoke jobs and a scheduled campaign.
+The matrix covers STL, OBJ, PLY, glTF, 3MF, FBX, COLLADA, USD, BVH, URDF, and MJCF imports,
+plus registry detection, edit lifecycle, export round-trips, Draco decoding, and image
+transcoding. [Scheduled Fuzz workflow](../../.github/workflows/fuzz.yml) · [Fuzzing](fuzzing.md)
 
 The Rust and wild-corpus jobs pin Python 3.13. The hygiene, package and registry tools use the
 standard-library `tomllib` and need at least Python 3.11. The standalone wild-corpus runner uses
-only the standard library and supports Python 3.9–3.13. The hygiene check covers Cargo version
-declarations, package licenses, source hygiene (including the Bevy adapter), and the SHA-256
-hashes and coverage of tracked fixture manifests. It also validates the draft registry manifest
-and placeholder digest. Stage new fixtures and their manifest entries before the local parity
-check.
+only the standard library and supports Python 3.9–3.13. Hygiene checks dependency declarations,
+package licenses, and Rust sources in the root and standalone workspaces. Both bindings must
+include a README and copies of the root licenses, and their Cargo and npm or Python metadata
+must match the root workspace version. The Python binding's Rust sources must be free of
+hand-written `unsafe`, and any explicit panic strategy must be `unwind`. The hygiene check also
+validates SHA-256 fixture manifests, the draft registry manifest, and the placeholder digest.
+Stage new fixtures and their manifest entries before the local parity check.
 
 The Rust job packages all 22 crates with Cargo and uses Rust 1.95.0 to run
 `engine_vertex_layout`, `retro_archive`, `wasm_memory_io`, and CLI smoke checks against the
@@ -55,9 +70,24 @@ On a patch release, compatibility CI checks the eligible registry baseline and r
 archived vertex-layout and binary-reader examples against the candidate in separate consumers.
 [Release policy](release-policy.md)
 
-The [Integrations workflow](../../.github/workflows/integrations.yml) formats, lints and tests
+The Integrations workflow formats, lints and tests
 the standalone Bevy workspace on relevant changes or by manual dispatch. Its headless asset
 loading and scene tests use a pinned Bevy version outside Baozi's core toolchain contract.
+[Integrations workflow](../../.github/workflows/integrations.yml)
+
+The Pages workflow runs the native tests in `web/demo/wasm` before building the WASM workbench
+and site. [Pages workflow](../../.github/workflows/pages.yml)
+
+The Bindings workflow runs on changes to the bindings, shared Rust sources, fuzz fixtures,
+root manifest, and license policy. It tests both packages on Rust 1.95.0 and stable and
+audits their locked dependency graphs with cargo-deny 0.20.2 and all features enabled.
+The npm job lints the native and WASM targets, builds all three WASM variants, runs Node 22
+smoke tests and the ES2022-only `npm run test:types` check, and dry-runs `npm pack`.
+The Python job lints the native and extension-module configurations, builds a release wheel,
+and runs pytest against the wheel installed in a fresh virtual environment on Python 3.9
+and 3.13. On Python 3.13, strict mypy and stubtest check the installed package's PEP 561
+typing. [Bindings workflow](../../.github/workflows/bindings.yml)
+
 The manually dispatched [Wild Asset Corpus workflow](../../.github/workflows/wild-corpus.yml)
 builds the CLI, scans pinned fixture roots and retains bounded JSON and Markdown reports.
 The scheduled [scale profile](../testing/scale-profile-policy.md) compares GLB bytes from serial

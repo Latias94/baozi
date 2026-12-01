@@ -1,5 +1,5 @@
 from os import PathLike
-from typing import Literal, final
+from typing import Literal, NoReturn, TypedDict, final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -25,6 +25,7 @@ __all__ = [
     "Node",
     "ObservedAsset",
     "Primitive",
+    "ReadOnlyBuffer",
     "Scene",
     "SourceLocation",
     "TexcoordInfo",
@@ -33,7 +34,7 @@ __all__ = [
 ]
 
 _Mode = Literal["lenient", "strict"]
-_Domain = Literal["vertex", "corner", "face"]
+_Domain = Literal["vertex", "corner", "face", "unknown"]
 _Float32Array = NDArray[np.float32]
 _Float64Array = NDArray[np.float64]
 _Uint32Array = NDArray[np.uint32]
@@ -56,6 +57,7 @@ def load_bytes(
 
 @final
 class Scene:
+    def __repr__(self) -> str: ...
     @property
     def meshes(self) -> list[Mesh]: ...
     @property
@@ -85,6 +87,7 @@ class Scene:
 
 @final
 class Bounds:
+    def __repr__(self) -> str: ...
     @property
     def min(self) -> tuple[float, float, float]: ...
     @property
@@ -92,6 +95,7 @@ class Bounds:
 
 @final
 class Mesh:
+    def __repr__(self) -> str: ...
     @property
     def id(self) -> int: ...
     @property
@@ -101,6 +105,7 @@ class Mesh:
 
 @final
 class Primitive:
+    def __repr__(self) -> str: ...
     @property
     def topology(self) -> str: ...
     @property
@@ -118,10 +123,23 @@ class Primitive:
     def texcoords(self, set: int = 0) -> _Float32Array | None: ...
     def indices(self) -> _Uint32Array | None: ...
 
+class _ArrayInterface(TypedDict):
+    shape: tuple[int] | tuple[int, int]
+    data: tuple[int, Literal[True]]
+    typestr: str
+    version: Literal[3]
+
+@final
+class ReadOnlyBuffer:
+    def __new__(cls, _forbidden: NoReturn, /) -> ReadOnlyBuffer: ...
+    @property
+    def __array_interface__(self) -> _ArrayInterface: ...
+
 @final
 class TexcoordInfo:
+    def __repr__(self) -> str: ...
     @property
-    def domain(self) -> _Domain | Literal["unknown"]: ...
+    def domain(self) -> _Domain: ...
     @property
     def components(self) -> Literal[2, 3]: ...
     @property
@@ -129,6 +147,7 @@ class TexcoordInfo:
 
 @final
 class Node:
+    def __repr__(self) -> str: ...
     @property
     def id(self) -> int: ...
     @property
@@ -144,6 +163,7 @@ class Node:
 
 @final
 class Material:
+    def __repr__(self) -> str: ...
     @property
     def id(self) -> int: ...
     @property
@@ -161,6 +181,7 @@ class Material:
 
 @final
 class Animation:
+    def __repr__(self) -> str: ...
     @property
     def id(self) -> int: ...
     @property
@@ -172,6 +193,7 @@ class Animation:
 
 @final
 class ImportReport:
+    def __repr__(self) -> str: ...
     @property
     def scene(self) -> Scene: ...
     @property
@@ -183,6 +205,7 @@ class ImportReport:
 
 @final
 class ExportReport:
+    def __repr__(self) -> str: ...
     @property
     def format(self) -> str: ...
     @property
@@ -192,6 +215,7 @@ class ExportReport:
 
 @final
 class Diagnostic:
+    def __repr__(self) -> str: ...
     @property
     def severity(self) -> Literal["info", "warning", "error"]: ...
     @property
@@ -203,6 +227,7 @@ class Diagnostic:
 
 @final
 class SourceLocation:
+    def __repr__(self) -> str: ...
     @property
     def path(self) -> str | None: ...
     @property
@@ -214,6 +239,7 @@ class SourceLocation:
 
 @final
 class ObservedAsset:
+    def __repr__(self) -> str: ...
     @property
     def path(self) -> str: ...
     @property
@@ -224,6 +250,7 @@ class ObservedAsset:
 class BaoziError(Exception):
     code: str
     diagnostics: list[Diagnostic]
+    def __init__(self, /, *args: object) -> None: ...
 
 class BaoziImportError(BaoziError): ...
 class BaoziValidationError(BaoziError): ...

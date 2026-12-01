@@ -239,6 +239,223 @@ fn mujoco_xml_is_selected_over_its_mesh_file_in_unpacked_and_zip_bundles() {
 }
 
 #[test]
+fn zip_xml_probe_does_not_spend_the_import_budget() {
+    let mut metadata = b"<metadata/>".to_vec();
+    metadata.resize(950_000, b' ');
+    let mut model = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec();
+    model.extend(b"# Padding to exercise the shared byte budget.\n".repeat(3500));
+    let archive = write_stored_zip(&[("metadata.xml", &metadata), ("triangle.obj", &model)]);
+    let cap = 2 * 1024 * 1024;
+    assert!(archive.len() + metadata.len() < cap);
+    assert!(archive.len() + model.len() < cap);
+    assert!(archive.len() + metadata.len() + model.len() > cap);
+
+    let mut session = WorkbenchSession::new();
+    let loaded = session
+        .load_files(
+            vec![("bundle.zip".into(), archive)],
+            None,
+            &LoadConfig {
+                max_total_mb: 2,
+                ..LoadConfig::default()
+            },
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(loaded.summary.inspection.primary_name, "triangle.obj");
+    assert_eq!(loaded.summary.inspection.counts.triangles, 1);
+}
+
+#[test]
+fn zip_xml_candidates_each_have_their_own_probe_budget() {
+    let mut metadata = b"<metadata/>".to_vec();
+    metadata.resize(700 * 1024, b' ');
+    let mut robot = br#"<mujoco><asset><mesh name="link" file="link.obj"/></asset><worldbody><geom type="mesh" mesh="link"/></worldbody></mujoco>"#.to_vec();
+    robot.resize(400 * 1024, b' ');
+    let triangle = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let archive = write_stored_zip(&[
+        ("a-info.xml", &metadata),
+        ("robot.xml", &robot),
+        ("link.obj", triangle),
+    ]);
+    let cap = 2 * 1024 * 1024;
+    assert!(archive.len() + metadata.len() < cap);
+    assert!(archive.len() + robot.len() + triangle.len() < cap);
+    assert!(archive.len() + metadata.len() + robot.len() > cap);
+
+    let loaded = WorkbenchSession::new()
+        .load_files(
+            vec![("bundle.zip".into(), archive)],
+            None,
+            &LoadConfig {
+                max_total_mb: 2,
+                ..LoadConfig::default()
+            },
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(loaded.summary.inspection.primary_name, "robot.xml");
+    assert_eq!(loaded.summary.inspection.format_id, "mjcf");
+}
+
+#[test]
+fn zip_reports_xml_probe_limits_if_no_robot_model_can_be_selected() {
+    let mut robot = b"<mujoco/>".to_vec();
+    robot.resize(1100 * 1024, b' ');
+    let triangle = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let mut session = WorkbenchSession::new();
+    let config = LoadConfig {
+        max_total_mb: 2,
+        ..LoadConfig::default()
+    };
+    let archive = write_stored_zip(&[("a-large.xml", &robot), ("link.obj", triangle)]);
+    let error = session
+        .load_files(
+            vec![("bundle.zip".into(), archive)],
+            None,
+            &config,
+            |_, _| {},
+        )
+        .err()
+        .expect("an unprobed XML entry could be the primary model");
+    assert!(error.contains("a-large.xml"), "{error}");
+    assert!(error.contains("ZIP total bytes limit exceeded"), "{error}");
+
+    let archive = write_stored_zip(&[
+        ("a-large.xml", &robot),
+        ("link.obj", triangle),
+        ("robot.xml", &sample_bytes("arm.mjcf")),
+    ]);
+    let loaded = session
+        .load_files(
+            vec![("bundle.zip".into(), archive)],
+            None,
+            &config,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(loaded.summary.inspection.primary_name, "robot.xml");
+}
+
+#[test]
+fn unpacked_unknown_extensions_fall_back_in_lexical_order() {
+    let loaded = WorkbenchSession::new()
+        .load_files(
+            vec![
+                ("notes.txt".into(), b"Model files are in assets/".to_vec()),
+                ("assets/hinge.xml".into(), sample_bytes("hinge.urdf")),
+            ],
+            None,
+            &LoadConfig::default(),
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(loaded.summary.inspection.primary_name, "assets/hinge.xml");
+    assert_eq!(loaded.summary.inspection.format_id, "urdf");
+}
+
+#[test]
+fn shallower_models_win_in_the_same_format_tier() {
+    let triangle = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".as_slice();
+    let files = [
+        ("a/nested.obj", triangle),
+        ("z-root.obj", triangle),
+        ("y-root.obj", triangle),
+    ];
+    let bundle = files
+        .iter()
+        .map(|(name, bytes)| (name.to_string(), bytes.to_vec()))
+        .collect();
+    let archive = vec![("bundle.zip".into(), write_stored_zip(&files))];
+    for inputs in [bundle, archive] {
+        let mut session = WorkbenchSession::new();
+        let loaded = session
+            .load_files(inputs.clone(), None, &LoadConfig::default(), |_, _| {})
+            .unwrap();
+        assert_eq!(loaded.summary.inspection.primary_name, "y-root.obj");
+        let hinted = session
+            .load_files(
+                inputs,
+                Some("a/nested.obj".into()),
+                &LoadConfig::default(),
+                |_, _| {},
+            )
+            .unwrap();
+        assert_eq!(hinted.summary.inspection.primary_name, "a/nested.obj");
+    }
+}
+
+#[test]
+fn gltf_exports_require_gltf_target_space() {
+    let scene = load_bytes("triangle.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+        .unwrap()
+        .scene;
+    let custom = PipelineConfig {
+        target_space: "unity".into(),
+        ..PipelineConfig::default()
+    };
+    for format in ["glb", "gltf"] {
+        let export = ExportConfig {
+            format: format.into(),
+            ..ExportConfig::default()
+        };
+        let error = export_scene(&scene, "triangle", &custom, &export)
+            .err()
+            .unwrap();
+        assert!(error.contains("use glTF conventions"));
+        assert!(export_scene(&scene, "triangle", &PipelineConfig::default(), &export).is_ok());
+    }
+    let obj = ExportConfig {
+        format: "obj".into(),
+        ..ExportConfig::default()
+    };
+    assert!(export_scene(&scene, "triangle", &custom, &obj).is_ok());
+}
+
+#[test]
+fn explicit_gltf_space_preserves_unknown_space_diagnostic() {
+    let mut session = WorkbenchSession::new();
+    session
+        .load_files(
+            vec![(
+                "triangle.obj".into(),
+                b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec(),
+            )],
+            None,
+            &LoadConfig::default(),
+            |_, _| {},
+        )
+        .unwrap();
+    for format in ["glb", "gltf"] {
+        for target_space in ["preserve", "gltf"] {
+            let pipe = PipelineConfig {
+                target_space: target_space.into(),
+                ..PipelineConfig::default()
+            };
+            let mut export = ExportConfig {
+                format: format.into(),
+                strict: true,
+                ..ExportConfig::default()
+            };
+            let error = session
+                .export(&pipe, &export)
+                .err()
+                .expect("strict export must report the unspecified OBJ space");
+            assert!(error.contains("gltf.unknown_space"), "{error}");
+            export.strict = false;
+            let lenient = session.export(&pipe, &export).unwrap();
+            assert!(
+                lenient
+                    .meta
+                    .diagnostics
+                    .iter()
+                    .any(|row| row.code == "gltf.unknown_space")
+            );
+        }
+    }
+}
+
+#[test]
 fn web_preset_uses_meshopt_and_routes_color_and_data_textures() {
     let color_scene = load_bytes("baozi-steamer.glb", &sample_bytes("baozi-steamer.glb"))
         .unwrap()
@@ -350,6 +567,17 @@ fn ktx2_export_wires_dimensions_mipmaps_and_supercompression() {
         );
     }
 
+    for size in [0, 1, 3] {
+        let error = session
+            .apply_pipeline(&PipelineConfig {
+                texture_target: "ktx2_uastc".into(),
+                max_texture_size: Some(size),
+                ..PipelineConfig::default()
+            })
+            .err()
+            .unwrap();
+        assert!(error.contains("at least 4 pixels"), "{error}");
+    }
     let preview = session
         .apply_pipeline(&PipelineConfig {
             texture_target: "ktx2_uastc".into(),

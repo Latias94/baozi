@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,6 +19,10 @@ BEVY_INTEGRATION = "integrations/baozi-bevy"
 WEB_DEMO = "web/demo/wasm"
 WASM_BINDING = "bindings/baozi-wasm"
 PYTHON_BINDING = "bindings/baozi-python"
+BINDING_BUILD_DIRS = {
+    WASM_BINDING: ("dist", "node_modules", "pkg", "target"),
+    PYTHON_BINDING: (".mypy_cache", ".pytest_cache", ".venv", "dist", "target"),
+}
 CHECKSUMS = {
     "crates/baozi-cli/tests/fixtures": (".",),
     "crates/baozi-format-usd": ("src/usdc/fixtures", "tests/fixtures"),
@@ -41,6 +46,12 @@ TEST_CFG = re.compile(r"(?m)^[ \t]*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 MODULE = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])")
 LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 LICENSE_FILE = re.compile(r"(?i)(?:^|[._-])(?:licen[cs]e|copying|unlicense|notice)(?:$|[._-])")
+BINDING_NOTICE_FILE = re.compile(
+    r"(?i)(?:^|[._ -])(?:licen[cs]es?|copying|unlicense|notices?|copyright|attribution)(?:$|[._ -])"
+)
+BINDING_NOTICE_NAME = "THIRD_PARTY_NOTICES.md"
+# The encoding_rs LICENSE-WHATWG text, excluding surrounding whitespace.
+WHATWG_NOTICE_SHA256 = "b1d6d97b0476a82862312e776bd4f2b902fb6c53e46f28166ccd2f63b17d4f8a"
 MAX_MODULE_LINES = 750
 
 
@@ -142,7 +153,7 @@ def production_lines(code: str) -> int:
 
 def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: bool):
     code = rust_code(text)
-    python_source = path.startswith(f"{PYTHON_BINDING}/src/")
+    python_source = path.startswith(f"{PYTHON_BINDING}/")
     if crate_root:
         lints = crate_lints(code)
         if not python_source and ("forbid", "unsafe_code") not in lints:
@@ -175,20 +186,85 @@ def cargo_packages(root: Path):
 
 
 def python_panic_errors(path: str, package: dict):
-    for name, profile in package.get("profile", {}).items():
-        if profile.get("panic") == "abort":
+    profiles = package.get("profile", {})
+    if not isinstance(profiles, dict):
+        return
+    for name, profile in profiles.items():
+        if isinstance(profile, dict) and profile.get("panic", "unwind") != "unwind":
             yield f"{path}: profile.{name} must unwind for the Python binding"
 
 
-def license_errors(directory: Path, root: Path):
+def binding_version_errors(directory: Path, member: str, package: dict, version: str):
+    mismatch = f"version must match workspace version ({version})"
+    if package["package"].get("version") != version:
+        yield f"{member}/Cargo.toml: {mismatch}"
+    filename = "package.json" if member == WASM_BINDING else "pyproject.toml"
+    path = directory / filename
+    try:
+        if member == WASM_BINDING:
+            fields = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            fields = manifest(path).get("project", {})
+    except (OSError, ValueError) as error:
+        yield f"{member}/{filename}: {error}"
+        return
+    if not isinstance(fields, dict) or fields.get("version") != version:
+        yield f"{member}/{filename}: {mismatch}"
+
+
+def package_files(directory: Path, build_dirs: tuple[str, ...]):
+    for folder, subdirectories, files in os.walk(directory):
+        folder = Path(folder)
+        if folder == directory:
+            subdirectories[:] = [name for name in subdirectories if name not in build_dirs]
+        for name in files:
+            path = folder / name
+            if path.is_file():
+                yield path
+
+
+def binding_notice_errors(path: Path, root: Path):
+    name = path.relative_to(root).as_posix()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        yield f"{name}: missing third-party notices"
+        return
+    except (OSError, UnicodeError) as error:
+        yield f"{name}: {error}"
+        return
+    if not text.strip():
+        yield f"{name}: third-party notices must be non-empty"
+        return
+    crate = re.search(r"(?ms)^## encoding_rs \S+\n(.*?)(?=^## |\Z)", text)
+    notice = crate and re.search(
+        r"(?ms)^--- LICENSE-WHATWG ---\n(.*?)(?=^--- |^~~~$|\Z)", crate[1],
+    )
+    if not notice or hashlib.sha256(notice[1].strip().encode("utf-8")).hexdigest() != WHATWG_NOTICE_SHA256:
+        yield f"{name}: must include the full encoding_rs LICENSE-WHATWG notice"
+
+
+def license_errors(directory: Path, root: Path, *, build_dirs: tuple[str, ...] = ()):
+    member = directory.relative_to(root).as_posix() if directory.is_relative_to(root) else None
+    if member in BINDING_BUILD_DIRS:
+        yield from binding_notice_errors(directory / BINDING_NOTICE_NAME, root)
+        allowed = {"LICENSE-APACHE", "LICENSE-MIT", BINDING_NOTICE_NAME}
+        for path in sorted(package_files(directory, build_dirs)):
+            relative = path.relative_to(directory)
+            if path.suffix.lower() == ".rs" or relative.as_posix() in allowed:
+                continue
+            if any(BINDING_NOTICE_FILE.search(part) for part in relative.parts):
+                yield f"{path.relative_to(root).as_posix()}: unexpected binding license or notice file"
+        return
+
     apache, mit = [
         " ".join((root / name).read_text(encoding="utf-8").split())
         for name in ("LICENSE-APACHE", "LICENSE-MIT")
     ]
     grant = "Permission is hereby granted"
     mit_grant = mit[mit.index(grant):]
-    for path in sorted(directory.rglob("*")):
-        if not path.is_file() or path.suffix.lower() == ".rs":
+    for path in sorted(package_files(directory, build_dirs)):
+        if path.suffix.lower() == ".rs":
             continue
         in_licenses = any(part.lower() in ("licenses", "licences")
                           for part in path.relative_to(directory).parts[:-1])
@@ -220,17 +296,24 @@ def check_packages() -> list[str]:
         name = file.relative_to(ROOT).as_posix()
         publish = metadata["publish"]
         publishable = publish is None or "crates-io" in publish
+        binding = member in BINDING_BUILD_DIRS
+        build_dirs = BINDING_BUILD_DIRS.get(member, ())
         errors.extend(pin_errors(name, package))
         for target in package.get("target", {}).values():
             errors.extend(pin_errors(name, target))
         if member == PYTHON_BINDING:
             errors.extend(python_panic_errors(name, package))
+        if binding:
+            errors.extend(binding_version_errors(
+                directory, member, package, workspace["package"]["version"],
+            ))
         if publishable:
             fields = package["package"]
             if fields.get("version") != {"workspace": True}:
                 errors.append(f"{name}: publishable package must inherit the workspace version")
             if fields.get("metadata", {}).get("docs", {}).get("rs", {}).get("all-features") is not True:
                 errors.append(f"{name}: docs.rs must build with all features")
+        if publishable or binding:
             if not (directory / "README.md").is_file():
                 errors.append(f"{member}: missing README.md")
             for license_name, expected in licenses.items():
@@ -239,8 +322,8 @@ def check_packages() -> list[str]:
                     errors.append(f"{member}: missing {license_name}")
                 elif license_path.read_bytes() != expected:
                     errors.append(f"{member}/{license_name}: must match the workspace license")
-            if directory.is_relative_to(ROOT / "crates"):
-                errors.extend(license_errors(directory, ROOT))
+            if binding or directory.is_relative_to(ROOT / "crates"):
+                errors.extend(license_errors(directory, ROOT, build_dirs=build_dirs))
         roots = {}
         for target in metadata["targets"]:
             library = not LIBRARY_KINDS.isdisjoint(target["kind"])
@@ -248,10 +331,16 @@ def check_packages() -> list[str]:
                 roots[Path(target["src_path"])] = library and (
                     publishable or member in (BEVY_INTEGRATION, WASM_BINDING)
                 )
-        sources = {
-            source for folder in ("src", "examples", "benches", "fuzz_targets")
-            for source in (directory / folder).rglob("*.rs")
-        }
+        if member == PYTHON_BINDING:
+            sources = {
+                source for source in package_files(directory, build_dirs)
+                if source.suffix.lower() == ".rs"
+            }
+        else:
+            sources = {
+                source for folder in ("src", "examples", "benches", "fuzz_targets")
+                for source in (directory / folder).rglob("*.rs")
+            }
         for source in sorted(sources | roots.keys()):
             errors.extend(rust_source_errors(
                 source.relative_to(ROOT).as_posix(),

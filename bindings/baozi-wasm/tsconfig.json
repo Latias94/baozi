@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "NodeNext",
-    "lib": ["ES2022", "WebWorker", "ESNext.Disposable"],
+    "lib": ["ES2022", "ESNext.Disposable"],
     "rootDir": "ts",
     "outDir": "dist",
     "declaration": true,

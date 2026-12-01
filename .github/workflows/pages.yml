@@ -1,6 +1,11 @@
 name: Deploy GitHub Pages
 
 on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "crates/**"
+      - ".github/workflows/pages.yml"
   push:
     branches: [main]
     paths:
@@ -11,11 +16,9 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'pull_request' && github.ref || 'pages' }}
   cancel-in-progress: true
 
 jobs:
@@ -23,6 +26,9 @@ jobs:
     name: Build landing page and /demo/ WASM workbench
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,6 +48,7 @@ jobs:
         with:
           workspaces: web/demo/wasm
       - name: Cache curated showcase source assets
+        if: github.event_name != 'pull_request'
         uses: actions/cache@v4
         with:
           path: web/.cache/showcase
@@ -51,15 +58,25 @@ jobs:
           tool: wasm-pack
       - name: Run native workbench engine tests
         run: cargo test --locked --manifest-path web/demo/wasm/Cargo.toml
+      - name: Typecheck and build the workbench on pull requests
+        if: github.event_name == 'pull_request'
+        run: python3 web/build_pages.py --locked --ci --offline
       - name: Build WASM bundle, /demo/ SPA, and / landing page
+        if: github.event_name != 'pull_request'
         run: python3 web/build_pages.py --locked --ci
       - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: web/dist
 
   deploy:
     name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request'
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

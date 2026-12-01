@@ -110,12 +110,153 @@ class DependencyTests(unittest.TestCase):
 
     def test_python_binding_profiles_must_unwind(self):
         path = f"{hygiene.PYTHON_BINDING}/Cargo.toml"
-        self.assertEqual(list(hygiene.python_panic_errors(path, {})), [])
-        unwind = {"profile": {"release": {"panic": "unwind"}}}
-        self.assertEqual(list(hygiene.python_panic_errors(path, unwind)), [])
-        abort = {"profile": {"shipping": {"panic": "abort"}}}
-        errors = list(hygiene.python_panic_errors(path, abort))
-        self.assertEqual(errors, [f"{path}: profile.shipping must unwind for the Python binding"])
+        for package in (
+            {},
+            {"profile": False},
+            {"profile": {"dev": {}, "release": {"panic": "unwind"}, "unexpected": True}},
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(list(hygiene.python_panic_errors(path, package)), [])
+        for panic in ("abort", "invalid", "", False, 1):
+            with self.subTest(panic=panic):
+                package = {"profile": {"shipping": {"panic": panic}}}
+                errors = list(hygiene.python_panic_errors(path, package))
+                self.assertEqual(errors, [f"{path}: profile.shipping must unwind for the Python binding"])
+
+
+class BindingPackageTests(unittest.TestCase):
+    bindings = (hygiene.WASM_BINDING, hygiene.PYTHON_BINDING)
+    version = "1.2.3"
+    notice_name = "THIRD_PARTY_NOTICES.md"
+
+    @classmethod
+    def setUpClass(cls):
+        text = (hygiene.ROOT / hygiene.WASM_BINDING / cls.notice_name).read_text(encoding="utf-8")
+        cls.notice = "## encoding_rs " + text.split("\n## encoding_rs ", 1)[1].split("\n## ", 1)[0]
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "Cargo.toml").write_text(
+            f'[workspace.package]\nversion = "{self.version}"\n', encoding="utf-8",
+        )
+        licenses = {
+            name: (hygiene.ROOT / name).read_bytes() for name in ("LICENSE-APACHE", "LICENSE-MIT")
+        }
+        for name, content in licenses.items():
+            (self.root / name).write_bytes(content)
+        self.write_binding_versions(self.version)
+        for binding in self.bindings:
+            directory = self.root / binding
+            (directory / "README.md").touch()
+            (directory / self.notice_name).write_text(self.notice, encoding="utf-8")
+            for name, content in licenses.items():
+                (directory / name).write_bytes(content)
+        packages = [
+            {"manifest_path": str(self.root / binding / "Cargo.toml"), "publish": [], "targets": []}
+            for binding in self.bindings
+        ]
+        self.enterContext(patch.object(hygiene, "ROOT", self.root))
+        self.enterContext(patch.object(hygiene, "cargo_packages", return_value=packages))
+
+    def write_binding_versions(self, version):
+        for binding in self.bindings:
+            directory = self.root / binding
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "Cargo.toml").write_text(
+                f'[workspace]\n[package]\nname = "{directory.name}"\nversion = "{version}"\npublish = false\n',
+                encoding="utf-8",
+            )
+        (self.root / hygiene.WASM_BINDING / "package.json").write_text(
+            f'{{"version": "{version}"}}\n', encoding="utf-8",
+        )
+        (self.root / hygiene.PYTHON_BINDING / "pyproject.toml").write_text(
+            f'[project]\nversion = "{version}"\n', encoding="utf-8",
+        )
+
+    def test_python_checks_rust_files_outside_cargo_source_directories(self):
+        paths = [f"{hygiene.PYTHON_BINDING}/{file}" for file in ("build.rs", "tests/ffi/unchecked.rs")]
+        for relative in paths:
+            source = self.root / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text("unsafe fn unchecked() {}\n", encoding="utf-8")
+        self.assertCountEqual(hygiene.check_packages(), [
+            f"{path}: hand-written unsafe is forbidden in the Python binding" for path in paths
+        ])
+
+    def test_bindings_require_readme_and_matching_workspace_licenses(self):
+        errors = []
+        for binding in self.bindings:
+            directory = self.root / binding
+            (directory / "README.md").unlink()
+            (directory / "LICENSE-MIT").unlink()
+            apache = directory / "LICENSE-APACHE"
+            apache.write_bytes(apache.read_bytes() + b"\n")
+            errors.extend([
+                f"{binding}: missing README.md",
+                f"{binding}: missing LICENSE-MIT",
+                f"{binding}/LICENSE-APACHE: must match the workspace license",
+            ])
+        self.assertCountEqual(hygiene.check_packages(), errors)
+
+    def test_bindings_require_the_full_encoding_rs_notice(self):
+        for binding in self.bindings:
+            path = self.root / binding / self.notice_name
+            for case in ("missing", "empty", "incomplete", "wrong section"):
+                with self.subTest(binding=binding, case=case):
+                    if case == "missing":
+                        path.unlink()
+                    else:
+                        text = {
+                            "empty": " \n",
+                            "incomplete": self.notice.replace("EVEN IF ADVISED", "IF ADVISED"),
+                            "wrong section": self.notice.replace("## encoding_rs", "## other_crate"),
+                        }[case]
+                        path.write_text(text, encoding="utf-8")
+                    errors = hygiene.check_packages()
+                    self.assertEqual(len(errors), 1, errors)
+                    [error] = errors
+                    self.assertIn(f"{binding}/{self.notice_name}", error)
+                    if case in ("incomplete", "wrong section"):
+                        self.assertIn("encoding_rs LICENSE-WHATWG", error)
+            path.write_text(self.notice, encoding="utf-8")
+        self.assertEqual(hygiene.check_packages(), [])
+
+    def test_bindings_reject_unexpected_license_and_notice_paths(self):
+        errors = []
+        for binding in self.bindings:
+            for relative, text in (
+                ("tests/licenses/TERMS.txt", "Third-party license\n"),
+                (f"tests/{self.notice_name}", self.notice),
+                ("tests/LICENSE-MIT", (self.root / "LICENSE-MIT").read_text(encoding="utf-8")),
+            ):
+                fixture = self.root / binding / relative
+                fixture.parent.mkdir(parents=True, exist_ok=True)
+                fixture.write_text(text, encoding="utf-8")
+                errors.append(f"{binding}/{relative}: unexpected binding license or notice file")
+        self.assertCountEqual(hygiene.check_packages(), errors)
+
+    def test_binding_versions_must_match_workspace_even_when_they_match_each_other(self):
+        self.write_binding_versions("1.2.4")
+        files = [
+            f"{hygiene.WASM_BINDING}/Cargo.toml",
+            f"{hygiene.WASM_BINDING}/package.json",
+            f"{hygiene.PYTHON_BINDING}/Cargo.toml",
+            f"{hygiene.PYTHON_BINDING}/pyproject.toml",
+        ]
+        self.assertCountEqual(hygiene.check_packages(), [
+            f"{file}: version must match workspace version ({self.version})" for file in files
+        ])
+
+    def test_generated_binding_files_are_excluded_from_source_policy(self):
+        for binding, path, content in (
+            (hygiene.WASM_BINDING, "node_modules/example/LICENSE", "Third-party license\n"),
+            (hygiene.PYTHON_BINDING, ".venv/example/LICENSE", "Third-party license\n"),
+            (hygiene.PYTHON_BINDING, "target/generated.rs", "unsafe fn generated() {}\n"),
+        ):
+            artifact = self.root / binding / path
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text(content, encoding="utf-8")
+        self.assertEqual(hygiene.check_packages(), [])
 
 
 class PackageLicenseTests(unittest.TestCase):

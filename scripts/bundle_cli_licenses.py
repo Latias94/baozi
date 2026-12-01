@@ -1,8 +1,9 @@
-"""Collect full license and notice texts for the locked native Baozi CLI build."""
+"""Collect full license and notice texts for the locked Baozi binaries."""
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable, Iterator
 import hashlib
 import json
 from pathlib import Path
@@ -63,10 +64,12 @@ def cargo_output(root: Path, *args: str) -> str:
     return subprocess.check_output(["cargo", *args], cwd=root, encoding="utf-8")
 
 
-def selected_dependencies(root: Path, target: str) -> list[dict]:
+def selected_dependencies(
+    root: Path, target: str, *, package_name: str = "baozi-cli", cargo_flags: tuple[str, ...] = (),
+) -> list[dict]:
     tree = cargo_output(
-        root, "tree", "--locked", "--package", "baozi-cli", "--target", target,
-        "--edges", "normal", "--prefix", "none", "--color", "never",
+        root, "tree", "--locked", "--package", package_name, "--target", target,
+        "--edges", "normal", "--prefix", "none", "--color", "never", *cargo_flags,
     )
     selected = []
     for line in tree.splitlines():
@@ -74,11 +77,12 @@ def selected_dependencies(root: Path, target: str) -> list[dict]:
         if not match:
             raise ValueError(f"unrecognized Cargo tree entry: {line!r}")
         selected.append(match.groups())
-    if not selected or selected[0][0] != "baozi-cli":
-        raise ValueError("Cargo tree did not report baozi-cli as its root")
+    if not selected or selected[0][0] != package_name:
+        raise ValueError(f"Cargo tree did not report {package_name} as its root")
 
+    platform = ("--filter-platform", target) if target != "all" else ()
     metadata = json.loads(cargo_output(
-        root, "metadata", "--locked", "--format-version", "1", "--filter-platform", target,
+        root, "metadata", "--locked", "--format-version", "1", *platform, *cargo_flags,
     ))
     packages = {}
     for package in metadata["packages"]:
@@ -136,6 +140,16 @@ def unpackaged_notices(name: str, version: str) -> list[str]:
         )
         return [mit_fallback, notice_section(f"LICENSE ({url})", BCDEC_RS_LICENSE)]
 
+    if (name, version) == ("draco-core", "2.5.1"):
+        url = (
+            "https://raw.githubusercontent.com/Filyus/draco-rust/"
+            "1de4055532db61eacf02c4af771f51a49ed0cc7b/LICENSE"
+        )
+        return [
+            "\nCargo package omits LICENSE. The Apache-2.0 terms for the Rust crate follow.\n",
+            notice_section(f"LICENSE ({url})", read_notice(ROOT, "LICENSE-APACHE")),
+        ]
+
     revision = OBJC_REVISIONS.get((name, version))
     if not revision:
         raise ValueError("no license text found in the packaged Cargo source")
@@ -181,6 +195,10 @@ def package_notices(package: dict) -> str:
         sections.append(f"Cargo license-file: {relative}\n")
         files.add(relative)
         has_license = True
+    if (name, version, package["source"]) == ("r-efi", "6.0.0", CRATES_IO):
+        # This package puts the full MIT terms and attribution in AUTHORS.
+        files.add("AUTHORS")
+        has_license = True
     for relative in sorted(files):
         sections.append(notice_section(relative, read_notice(root, relative)))
 
@@ -198,13 +216,36 @@ def notice_section(name: str, text: str) -> str:
     return f"\n--- {name} ---\n{text}" + ("" if text.endswith("\n") else "\n")
 
 
-def cli_license_notices(target: str, root: Path = ROOT) -> str:
-    sections = [f"Baozi CLI dependency licenses and notices\nTarget: {target}\n"]
-    for package in selected_dependencies(root, target):
+def dependency_notices(packages: Iterable[dict]) -> Iterator[str]:
+    for package in packages:
         try:
-            sections.append(package_notices(package))
+            yield package_notices(package)
         except (OSError, ValueError) as error:
             raise ValueError(f"{package['name']} {package['version']}: {error}") from error
+
+
+def cli_license_notices(target: str, root: Path = ROOT) -> str:
+    heading = f"Baozi CLI dependency licenses and notices\nTarget: {target}\n"
+    return "\n".join([heading, *dependency_notices(selected_dependencies(root, target))])
+
+
+def binding_license_notices(binding: str, root: Path = ROOT) -> str:
+    package = f"baozi-{binding}"
+    target = "wasm32-unknown-unknown" if binding == "wasm" else "all"
+    cargo_flags = ("--features", "extension-module") if binding == "python" else ()
+    dependencies = selected_dependencies(
+        root / "bindings" / package, target, package_name=package, cargo_flags=cargo_flags,
+    )
+    scope = f"`{target}`" if binding == "wasm" else "all Cargo targets with `extension-module` enabled"
+    sections = [
+        "# Third-Party Notices\n\n"
+        f"This file includes the license and notice texts of {package}'s locked third-party\n"
+        f"normal dependencies for {scope}.\n\n"
+        f"Regenerate with `python3.13 scripts/bundle_cli_licenses.py --binding {binding}`.\n"
+    ]
+    for entry in dependency_notices(dependency for dependency in dependencies if dependency["source"] is not None):
+        title, _, terms = entry.partition("\n")
+        sections.append(f"## {title}\n\n~~~text\n{terms}~~~\n")
     return "\n".join(sections)
 
 
@@ -213,8 +254,24 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("target", nargs="?", help="Cargo target triple used to build baozi-cli")
     parser.add_argument("output", nargs="?", type=Path, help="path for the generated license bundle")
     parser.add_argument("--target", dest="check_target", help="Cargo target triple to validate")
-    parser.add_argument("--check", action="store_true", help="validate the license bundle without writing it")
+    parser.add_argument("--binding", choices=("wasm", "python"), help="generate a binding's THIRD_PARTY_NOTICES.md")
+    parser.add_argument("--check", action="store_true", help="validate the license texts without writing them")
     args = parser.parse_args(argv)
+    if args.binding:
+        if args.target or args.output or args.check_target:
+            parser.error("--binding selects the Cargo target and output path")
+        path = ROOT / "bindings" / f"baozi-{args.binding}" / "THIRD_PARTY_NOTICES.md"
+        try:
+            notices = binding_license_notices(args.binding)
+            if args.check:
+                if path.read_text(encoding="utf-8") != notices:
+                    raise ValueError(f"{path.name} is out of date")
+                print(f"Verified baozi-{args.binding} dependency licenses")
+            else:
+                path.write_text(notices, encoding="utf-8", newline="\n")
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            raise SystemExit(f"could not bundle baozi-{args.binding} licenses: {error}") from error
+        return
     if args.check:
         if not args.check_target or args.target or args.output:
             parser.error("use --target TARGET --check to validate a license bundle")

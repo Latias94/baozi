@@ -9,7 +9,7 @@ import {
   type SceneDiffDto,
   type SceneInspectionDto,
 } from "../types";
-import { exportDefaults, isGltfExport } from "../export-settings";
+import { exportDefaults, exportSpaceError, isGltfExport } from "../export-settings";
 import { generateRustSnippet } from "./codegen";
 
 export interface PanelCallbacks {
@@ -465,7 +465,7 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
 
       <label class="field-row">
         <span>Target Space (--space)</span>
-        <select id="pipe-space" class="select-full">
+        <select id="pipe-space" class="select-full" aria-describedby="exp-space-error">
           ${[
             ["preserve", "Auto"],
             ["gltf", "glTF (Y-Up, RH, CCW, meters)"],
@@ -481,6 +481,7 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
             .join("")}
         </select>
       </label>
+      <p id="exp-space-error" class="muted-note" aria-live="polite" hidden></p>
 
       <div class="check-grid">
         <label><input id="pipe-tri" type="checkbox" ${p.triangulate ? "checked" : ""}/> Triangulate</label>
@@ -630,6 +631,7 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
   const compressionSelect = root.querySelector<HTMLSelectElement>("#exp-comp")!;
   const sizeError = root.querySelector<HTMLElement>("#exp-size-error")!;
   const textureError = root.querySelector<HTMLElement>("#exp-texture-error")!;
+  const spaceError = root.querySelector<HTMLElement>("#exp-space-error")!;
   const previewBtn = root.querySelector<HTMLButtonElement>("#pipe-apply-btn")!;
   const downloadBtn = root.querySelector<HTMLButtonElement>("#exp-download-btn")!;
   const copyBtn = root.querySelector<HTMLButtonElement>("#copy-rust-btn")!;
@@ -667,12 +669,14 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
     const ktx2 = nextPipe.texture_target === "ktx2_uastc";
     const requiresGltf = ktx2 || nextPipe.texture_target === "web" || nextPipe.texture_target === "webp";
     const incompatible = !gltf && requiresGltf;
+    const spaceMessage = exportSpaceError(nextPipe.target_space, nextExp.format);
 
     sizeInput.min = ktx2 ? "4" : "1";
     const invalidSize = !sizeInput.validity.valid ||
       (nextPipe.max_texture_size !== null && !Number.isInteger(nextPipe.max_texture_size));
     sizeInput.setAttribute("aria-invalid", String(invalidSize));
     textureSelect.setAttribute("aria-invalid", String(incompatible));
+    spaceSelect.setAttribute("aria-invalid", String(spaceMessage !== null));
     sizeError.hidden = !invalidSize;
     sizeError.textContent = invalidSize
       ? `Enter a whole number from ${sizeInput.min} to 4,294,967,295 pixels, or leave the field blank.${ktx2 ? " KTX2 requires at least 4 pixels." : ""}`
@@ -681,6 +685,8 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
     textureError.textContent = incompatible
       ? "Web, WebP, and KTX2 textures require glTF or GLB output. Choose another texture format to export."
       : "";
+    spaceError.hidden = spaceMessage === null;
+    spaceError.textContent = spaceMessage ?? "";
 
     state.pipelineConfig = {
       ...nextPipe,
@@ -699,7 +705,7 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
     mipSelect.options[0].textContent = `Auto (${defaults.ktx2Mipmaps ? "Full Mipmap Chain" : "Base Level Only"})`;
 
     previewBtn.disabled = invalidSize;
-    downloadBtn.disabled = invalidSize || incompatible;
+    downloadBtn.disabled = invalidSize || incompatible || spaceMessage !== null;
     copyBtn.disabled = downloadBtn.disabled;
     codeEl.textContent = downloadBtn.disabled
       ? "// Choose valid export settings to generate Rust code."

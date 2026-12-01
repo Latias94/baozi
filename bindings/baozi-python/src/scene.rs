@@ -3,19 +3,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use baozi::eval::{BakeOptions, SceneEvaluator, ScenePose};
-use baozi::postprocess::PostProcessDiagnostic;
 use baozi::scene::AnimationClipId;
 use baozi::{
     Aabb, EvalError, Exporter, ImportError, ImportLimits, PassContext, Pipeline, PostProcessError,
     Scene as CoreScene,
 };
+use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict};
 
 use crate::mesh::Mesh;
 use crate::report::{Diagnostic, ExportReport, diagnostics};
-use crate::{error, options};
+use crate::{error, options, repr_option};
 
 /// An owned snapshot of a validated scene. Scene edits return a new snapshot.
 #[pyclass(frozen, module = "baozi._baozi")]
@@ -41,21 +41,52 @@ impl Scene {
         }
     }
 
+    fn unchanged_snapshot(&self) -> Self {
+        Self::snapshot(Arc::clone(&self.inner), self.limits, Vec::new())
+    }
+
     fn process(&self, py: Python<'_>, pipeline: Pipeline) -> PyResult<Self> {
-        let scene = self.inner.as_ref();
         let limits = self.limits;
-        match py.detach(|| process(scene, pipeline, limits)) {
-            Ok((scene, rows)) => Ok(Self::new(scene, limits, diagnostics(&rows))),
-            Err(ProcessingFailure::Pass(error, rows)) => {
-                Err(error::postprocess(py, error, diagnostics(&rows)))
-            }
-            Err(ProcessingFailure::Limit(error)) => Err(error::import(py, error)),
+        let (result, rows) = py.detach(|| {
+            let mut scene = self.inner.as_ref().clone();
+            let mut context = PassContext::new().with_max_diagnostics(limits.max_diagnostics);
+            let result = pipeline
+                .run_with(&mut scene, &mut context)
+                .map_err(ProcessingFailure::Pass)
+                .and_then(|()| {
+                    limits
+                        .validate_scene(&scene)
+                        .map_err(ProcessingFailure::Output)
+                })
+                .map(|()| scene);
+            (result, context.into_diagnostics())
+        });
+        let rows = diagnostics(&rows);
+        match result {
+            Ok(scene) => Ok(Self::new(scene, limits, rows)),
+            Err(ProcessingFailure::Pass(error)) => Err(error::postprocess(py, error, rows)),
+            Err(ProcessingFailure::Output(error)) => Err(error::output(
+                py,
+                error,
+                error::OutputDomain::PostProcess,
+                rows,
+            )),
         }
     }
 }
 
 #[pymethods]
 impl Scene {
+    fn __repr__(&self) -> String {
+        format!(
+            "Scene(nodes={}, meshes={}, materials={}, animations={})",
+            self.inner.nodes.len(),
+            self.inner.meshes.len(),
+            self.inner.materials.len(),
+            self.inner.animations.len(),
+        )
+    }
+
     #[getter]
     fn meshes(&self, py: Python<'_>) -> PyResult<Vec<Py<Mesh>>> {
         let meshes = self.meshes.get_or_try_init(py, || -> PyResult<_> {
@@ -158,11 +189,7 @@ impl Scene {
     fn condition(&self, py: Python<'_>, pipeline: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let flags = options::pipeline_flags(pipeline)?;
         if flags.is_empty() {
-            return Ok(Self::snapshot(
-                Arc::clone(&self.inner),
-                self.limits,
-                Vec::new(),
-            ));
+            return Ok(self.unchanged_snapshot());
         }
         self.process(py, Pipeline::from_flags(flags))
     }
@@ -173,15 +200,22 @@ impl Scene {
         &self,
         py: Python<'_>,
         anchor: &str,
-        target_extent: Option<f32>,
+        target_extent: Option<f64>,
         mode: &str,
     ) -> PyResult<Self> {
-        let normalize = options::normalization(anchor, target_extent, mode)?;
+        let Some(normalize) = options::normalization(py, anchor, target_extent, mode)? else {
+            return Ok(self.unchanged_snapshot());
+        };
         self.process(py, Pipeline::new().with_normalization(normalize))
     }
 
     /// Evaluates an animation clip and returns a static scene at the requested time.
-    fn bake_frame(&self, py: Python<'_>, clip: i64, time_seconds: f64) -> PyResult<Self> {
+    fn bake_frame(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = clip_index)] clip: AnimationClipId,
+        time_seconds: f64,
+    ) -> PyResult<Self> {
         let scene = self.inner.as_ref();
         let limits = self.limits;
         match py.detach(|| {
@@ -193,7 +227,12 @@ impl Scene {
         }) {
             Ok(baked) => Ok(Self::new(baked, limits, Vec::new())),
             Err(BakeFailure::Eval(error)) => Err(error::eval(py, error)),
-            Err(BakeFailure::Validate(error)) => Err(error::import(py, error)),
+            Err(BakeFailure::Validate(error)) => Err(error::output(
+                py,
+                error,
+                error::OutputDomain::Eval,
+                Vec::new(),
+            )),
         }
     }
 
@@ -216,7 +255,10 @@ impl Scene {
                     .export_to_bytes(&name, scene)
             })
             .map_err(|err| error::export(py, err))?;
-        Ok(PyBytes::new(py, &bytes))
+        PyBytes::new_with(py, bytes.len(), |output| {
+            output.copy_from_slice(&bytes);
+            Ok(())
+        })
     }
 
     /// Writes a native file and any sidecars required by its format.
@@ -253,6 +295,13 @@ impl From<Aabb> for Bounds {
     }
 }
 
+#[pymethods]
+impl Bounds {
+    fn __repr__(&self) -> String {
+        format!("Bounds(min={:?}, max={:?})", self.min, self.max)
+    }
+}
+
 #[pyclass(frozen, module = "baozi._baozi", get_all)]
 pub(crate) struct Node {
     id: u32,
@@ -261,6 +310,18 @@ pub(crate) struct Node {
     children: Vec<u32>,
     meshes: Vec<u32>,
     local_transform: [[f32; 4]; 4],
+}
+
+#[pymethods]
+impl Node {
+    fn __repr__(&self) -> String {
+        format!(
+            "Node(id={}, name={}, parent={})",
+            self.id,
+            repr_option(self.name.as_deref()),
+            repr_option(self.parent),
+        )
+    }
 }
 
 #[pyclass(frozen, module = "baozi._baozi", get_all)]
@@ -274,6 +335,18 @@ pub(crate) struct Material {
     double_sided: bool,
 }
 
+#[pymethods]
+impl Material {
+    fn __repr__(&self) -> String {
+        format!(
+            "Material(id={}, name={}, shading_model={:?})",
+            self.id,
+            repr_option(self.name.as_deref()),
+            self.shading_model,
+        )
+    }
+}
+
 #[pyclass(frozen, module = "baozi._baozi", get_all)]
 pub(crate) struct Animation {
     id: u32,
@@ -282,9 +355,22 @@ pub(crate) struct Animation {
     channel_count: usize,
 }
 
+#[pymethods]
+impl Animation {
+    fn __repr__(&self) -> String {
+        format!(
+            "Animation(id={}, name={}, duration_seconds={:?}, channels={})",
+            self.id,
+            repr_option(self.name.as_deref()),
+            self.duration_seconds,
+            self.channel_count,
+        )
+    }
+}
+
 enum ProcessingFailure {
-    Pass(PostProcessError, Vec<PostProcessDiagnostic>),
-    Limit(ImportError),
+    Pass(PostProcessError),
+    Output(ImportError),
 }
 
 enum BakeFailure {
@@ -292,33 +378,23 @@ enum BakeFailure {
     Validate(ImportError),
 }
 
-fn process(
-    scene: &CoreScene,
-    pipeline: Pipeline,
-    limits: ImportLimits,
-) -> Result<(CoreScene, Vec<PostProcessDiagnostic>), ProcessingFailure> {
-    let mut scene = scene.clone();
-    let mut context = PassContext::new().with_max_diagnostics(limits.max_diagnostics);
-    let result = pipeline.run_with(&mut scene, &mut context);
-    let rows = context.into_diagnostics();
-    if let Err(error) = result {
-        return Err(ProcessingFailure::Pass(error, rows));
+fn clip_index(value: &Bound<'_, PyAny>) -> PyResult<AnimationClipId> {
+    match value.extract::<u32>() {
+        Ok(clip) => Ok(AnimationClipId(clip)),
+        Err(err) if err.is_instance_of::<PyOverflowError>(value.py()) => Err(error::eval(
+            value.py(),
+            EvalError::InvalidData("animation clip index is out of range"),
+        )),
+        Err(err) => Err(err),
     }
-    limits
-        .validate_scene(&scene)
-        .map_err(ProcessingFailure::Limit)?;
-    Ok((scene, rows))
 }
 
 fn bake(
     scene: &CoreScene,
-    clip: i64,
+    clip: AnimationClipId,
     time_seconds: f64,
     limits: ImportLimits,
 ) -> Result<CoreScene, EvalError> {
-    let clip = u32::try_from(clip)
-        .map(AnimationClipId)
-        .map_err(|_| EvalError::InvalidData("animation clip index is out of range"))?;
     let evaluator = SceneEvaluator::with_vrm_constraints(scene)?;
     let mut pose = ScenePose::default();
     evaluator.evaluate_clip(scene, clip, time_seconds, &mut pose)?;
@@ -327,4 +403,60 @@ fn bake(
     options.max_vertices = limits.max_vertices;
     options.max_indices = limits.max_indices;
     evaluator.bake_pose_with(scene, &pose, &options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noop_normalization_shares_core_scene_storage() {
+        Python::initialize();
+        Python::attach(|py| {
+            let scene = Scene::new(CoreScene::default(), ImportLimits::default(), Vec::new());
+            let result = scene.normalize(py, "none", None, "root_transform").unwrap();
+            assert!(Arc::ptr_eq(&scene.inner, &result.inner));
+        });
+    }
+
+    #[test]
+    fn validation_errors_keep_their_operation_codes() {
+        let mut scene = baozi::load_bytes(
+            "motion.bvh",
+            include_bytes!("../../../fuzz/corpus/bvh_import/motion.bvh"),
+        )
+        .unwrap()
+        .into_scene();
+        scene.space.unit_scale_to_meters = Some(0.0);
+        let scene = Scene::new(scene, ImportLimits::default(), Vec::new());
+
+        Python::initialize();
+        Python::attach(|py| {
+            let pipeline = PyDict::new(py);
+            pipeline.set_item("generate_bounds", true).unwrap();
+            let cases = [
+                (scene.validate(py).unwrap_err(), "scene.validation"),
+                (
+                    scene.condition(py, Some(&pipeline)).err().unwrap(),
+                    "postprocess.validation",
+                ),
+                (
+                    scene.bake_frame(py, AnimationClipId(0), 0.0).err().unwrap(),
+                    "eval.validation",
+                ),
+            ];
+            for (error, code) in cases {
+                assert!(error.is_instance_of::<error::BaoziValidationError>(py));
+                assert_eq!(
+                    error
+                        .value(py)
+                        .getattr("code")
+                        .unwrap()
+                        .extract::<String>()
+                        .unwrap(),
+                    code
+                );
+            }
+        });
+    }
 }

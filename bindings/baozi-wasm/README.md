@@ -28,7 +28,7 @@ Node.js 20+ selects the ready-to-use Node entry. `@baozi/wasm/node` selects it e
 
 ## Browsers and module workers
 
-`@baozi/wasm/web` and the browser default require `await init()` once per realm. Serve the WASM file alongside the generated glue or supply a URL, bytes, or compiled module to `init(input)`. With Vite, import the asset URL so it also resolves when dependencies are prebundled.
+`@baozi/wasm/web` and the browser default require `await init()` once per realm. Preserve the package's layout so the web glue can find the shared WASM file, or supply a URL, bytes, or compiled module to `init(input)`. With Vite, import the asset URL so it also resolves when dependencies are prebundled.
 
 ```js
 import { init, loadBytes } from "@baozi/wasm/web";
@@ -56,6 +56,10 @@ Call `scene.free()` when finished. On runtimes with `Symbol.dispose`, TypeScript
 
 Attribute, index, meshlet, and export arrays own their JavaScript buffers. They stay valid after further scene operations and after `free()`. A scene returned by `bakeFrame()` has an independent lifetime. Baozi failures are instances of `BaoziError` with `kind`, `code`, `message`, and `diagnostics` fields.
 
+`summary().meshPrimitiveCounts` lists the primitive count of each mesh in arena order. Use `meshInfo(mesh)` for the mesh name and count, and `primitiveInfo(mesh, primitive)` for topology and attribute domains. `tangents(mesh, primitive)` returns packed XYZW rows when a tangent channel is present. Pass `targetSpace` to the load or conditioning pipeline to convert scene conventions, then read `summary().space` for the resulting axes, winding, UV origin, and units.
+
+`exportBytes(name, { maxOutputBytes })` caps the returned data. The limit defaults to the scene's `maxTotalBytes` import limit and may be lowered for individual exports.
+
 ## Build from the checkout
 
-From `bindings/baozi-wasm`, run `npm ci`, `npm run typecheck`, `npm run build`, and `npm test`. Building requires Rust 1.95 or later with `wasm32-unknown-unknown` and `wasm-pack` 0.15+. Use `npm run build -- --offline` with cached Cargo dependencies and an installed or cached `wasm-bindgen` matching the crate lockfile. The Node smoke test reads assets from the repository's fuzz corpus. `npm pack` packages the assembled `dist` and this README.
+From `bindings/baozi-wasm`, run `npm ci`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run test:types`. Building requires Rust 1.95 or later with `wasm32-unknown-unknown` and `wasm-pack` 0.15+. Use `npm run build -- --offline` with cached Cargo dependencies and an installed or cached `wasm-bindgen` matching the crate lockfile. The smoke tests read assets from the repository's fuzz corpus. `npm pack` includes the assembled `dist` with one shared WASM binary, this README, and the licenses.

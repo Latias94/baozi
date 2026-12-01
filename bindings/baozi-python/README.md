@@ -1,6 +1,6 @@
 # Baozi for Python
 
-Baozi imports, conditions, evaluates, and exports 3D scenes from Python. It supports CPython 3.9 and later with NumPy 1.26 or later. Building the extension from source requires Rust 1.95 or later and maturin. The native module targets the CPython `abi3-py39` stable ABI.
+Baozi imports, conditions, evaluates, and exports 3D scenes from Python. PyPI releases are wheel-only. The wheels target the CPython `abi3-py39` stable ABI and require CPython 3.9 or later and NumPy 1.26 or later. A local source build uses the full repository checkout for the Rust workspace dependencies and requires Rust 1.95 or later and maturin.
 
 ## Load and process a scene
 
@@ -27,9 +27,9 @@ fitted.export_file(Path("model.usdz"))
 
 `load_file(path, *, mode="lenient", limits=None, pipeline=None)` accepts a string or `PathLike[str]` and resolves dependencies through the native filesystem relative to the model directory. `load_bytes(name, data, *, mode="lenient", limits=None, pipeline=None)` accepts `bytes` and uses `name` as a format hint. Use it for self-contained assets. A sidecar unavailable to `load_bytes` is observed as `failed`. A missing file resolved through `load_file` is observed as `missing`.
 
-The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, USD/USDZ, BVH, URDF, and MJCF within Baozi's format profiles. Both loaders return `ImportReport` with the `scene`, a format ID, `diagnostics`, and `observed_assets`. Each observation contains a path, status, and byte count when loaded. [Format profiles](../../docs/formats/support-matrix.md)
+The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, USD/USDZ, BVH, URDF, and MJCF within Baozi's format profiles. Both loaders return `ImportReport` with the `scene`, a format ID, `diagnostics`, and `observed_assets`. Each observation contains a path, status, and byte count when loaded. [Format profiles](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md)
 
-`ImportLimits` and `PipelineOptions` are typed dictionaries. Limit keys override the corresponding defaults. Pipeline keys enable the selected passes.
+`ImportLimits` and `PipelineOptions` are typed dictionaries. Integer limit values override the corresponding defaults. Pipeline keys enable the selected passes.
 
 - `ImportLimits` accepts `max_file_bytes`, `max_total_bytes`, `max_files`, `max_asset_observation_bytes`, `max_vertices`, `max_indices`, `max_meshes`, `max_nodes`, `max_depth`, `max_image_bytes`, `max_custom_properties`, `max_custom_property_bytes`, and `max_diagnostics`.
 - `PipelineOptions` accepts `triangulate`, `remove_degenerates`, `generate_normals`, `generate_tangents`, `unify_vertices`, `generate_bounds`, and `optimize_vertex_cache`.
@@ -57,11 +57,11 @@ Conditioning, normalization, and baking return independent scene snapshots. Exis
 
 Missing normals, missing or out-of-range UV sets, and unindexed primitives return `None` from their corresponding methods. Each UV set reports its domain, component count, and optional name in `texcoord_sets`.
 
-The first access to `mesh.primitives` snapshots the mesh's supported streams. Baozi copies source values into contiguous Rust vectors and transfers those allocations to NumPy. Each primitive array accessor then takes constant time and returns a read-only view over the cached data. Each view has independent array metadata and remains readable after the scene, mesh, and primitive objects are collected. Use `array.copy()` to obtain a writable array.
+Baozi loads NumPy when an array accessor first needs it. The first request for each available stream copies its values into an independent, contiguous Rust buffer with the GIL released. Subsequent calls return fresh read-only NumPy views over the same buffer in constant time. Each view has independent array metadata and keeps its buffer readable after the scene, mesh, and primitive objects are collected. Use `array.copy()` to obtain a writable array.
 
 ## Errors and typing
 
-`BaoziError` is the base for `BaoziImportError`, `BaoziValidationError`, `BaoziPostProcessError`, `BaoziEvalError`, `BaoziExportError`, `BaoziLimitExceededError`, and `BaoziCancelledError`. Exceptions raised by Baozi expose a machine-readable `code` and a list of `diagnostics`. Diagnostics have a severity, code, message, and optional `SourceLocation` with a path, line, column, and byte range. The import and export modes are `lenient` and `strict`.
+`BaoziError` is the base for `BaoziImportError`, `BaoziValidationError`, `BaoziPostProcessError`, `BaoziEvalError`, `BaoziExportError`, `BaoziLimitExceededError`, and `BaoziCancelledError`. Exceptions raised by Baozi expose a machine-readable `code` and a list of `diagnostics`. Directly constructed exceptions start with an empty code and their own empty diagnostic list. Diagnostics have a severity, code, message, and optional `SourceLocation` with a path, line, column, and byte range. The import and export modes are `lenient` and `strict`.
 
 The package includes PEP 561 type information. From an active virtual environment in this directory, build the extension and run the Python checks with the repository's corpus fixtures available.
 

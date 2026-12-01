@@ -143,8 +143,11 @@ fn run_pipeline_for_export(
         };
         Pipeline::realtime_quality().with_target_space(space)
     });
+    let gltf_output =
+        export.is_some_and(|settings| matches!(settings.format.as_str(), "glb" | "gltf"));
     match config.target_space.as_str() {
-        "gltf" => pipeline = pipeline.for_gltf(),
+        // The glTF exporter handles unspecified conventions under its loss policy.
+        "gltf" if !gltf_output => pipeline = pipeline.for_gltf(),
         "wgpu" => pipeline = pipeline.for_wgpu(),
         "vulkan" => pipeline = pipeline.for_vulkan(),
         "opengl" => pipeline = pipeline.for_opengl(),
@@ -242,6 +245,13 @@ fn texture_transcoder(
     web_preset: bool,
 ) -> Result<Option<TextureTranscoder>, String> {
     let gltf = export.is_some_and(|settings| matches!(settings.format.as_str(), "glb" | "gltf"));
+    let max_size = config.max_texture_size.or(web_preset.then_some(2048));
+    if config.texture_target == "ktx2_uastc" && max_size.is_some_and(|size| size < 4) {
+        return Err("maximum texture size for KTX2 must be at least 4 pixels".into());
+    }
+    if max_size == Some(0) {
+        return Err("maximum texture size must be positive".into());
+    }
     let target = match config.texture_target.as_str() {
         "auto" if web_preset && gltf => "web",
         // The standard preview GLB uses browser-native raster textures.
@@ -251,13 +261,6 @@ fn texture_transcoder(
     };
     if export.is_some() && !gltf && matches!(target, "webp" | "web" | "ktx2_uastc") {
         return Err("Web, WebP, and KTX2 texture output requires glTF or GLB".into());
-    }
-    let max_size = config.max_texture_size.or(web_preset.then_some(2048));
-    if max_size == Some(0) {
-        return Err("maximum texture size must be positive".into());
-    }
-    if target == "ktx2_uastc" && max_size.is_some_and(|size| size < 4) {
-        return Err("maximum texture size for KTX2 must be at least 4 pixels".into());
     }
     let transcoder = match target {
         "preserve" if max_size.is_none() => return Ok(None),
@@ -315,6 +318,14 @@ pub fn export_scene(
     pipe: &PipelineConfig,
     export: &ExportConfig,
 ) -> Result<ExportOutput, String> {
+    if matches!(export.format.as_str(), "glb" | "gltf")
+        && !matches!(pipe.target_space.as_str(), "preserve" | "gltf")
+    {
+        return Err(
+            "glTF and GLB outputs use glTF conventions. Choose Auto or glTF as the Target Space."
+                .into(),
+        );
+    }
     let (processed, pipeline_summary) = run_pipeline_for_export(original, pipe, Some(export))?;
     let mode = if export.strict {
         ExportMode::Strict

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import builtins
 import gc
 import json
 import struct
+import subprocess
 import sys
+import textwrap
 import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -15,9 +17,11 @@ import pytest
 from numpy.typing import ArrayLike, NDArray
 
 import baozi
+from baozi import _baozi
 
 CORPUS = Path(__file__).resolve().parents[3] / "fuzz" / "corpus"
 TRIANGLE = [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
+COLLINEAR_QUAD = b"v 2 0 0\nv 3 0 0\nv 4 0 0\nv 5 0 0\nf 1 2 3 4\n"
 
 UV_TRIANGLE = b'''#usda 1.0
 (
@@ -130,9 +134,30 @@ def assert_cached_stream(
     assert not first.flags.owndata
     assert not first.flags.writeable
     assert not second.flags.writeable
+    assert first.flags.aligned
+    assert first.dtype.isnative
     assert first is not second
     assert np.shares_memory(first, second)
     np.testing.assert_array_equal(first, target)
+
+    owner = first.base
+    assert isinstance(owner, _baozi.ReadOnlyBuffer)
+    assert owner is second.base
+    interface = owner.__array_interface__
+    pointer, readonly = interface["data"]
+    assert pointer > 0 and pointer % first.dtype.alignment == 0
+    assert readonly is True
+    assert interface["version"] == 3
+    assert interface["shape"] == target.shape
+    assert interface["typestr"] == target.dtype.str
+    interface["shape"] = (first.size,)
+    interface["typestr"] = "|u1"
+    assert owner.__array_interface__["shape"] == target.shape
+    assert owner.__array_interface__["typestr"] == target.dtype.str
+    assert not hasattr(owner, "release")
+    for attr, value in [("shape", (first.size,)), ("dtype", np.uint8), ("__array_interface__", {})]:
+        with pytest.raises(AttributeError):
+            setattr(owner, attr, value)
 
     with pytest.raises(ValueError):
         first.flat[0] = 0
@@ -225,6 +250,53 @@ def test_unindexed_stl_has_one_normal_per_face():
     assert_cached_stream(primitive.normals, [[0, 0, 1]], np.float32)
 
 
+def test_empty_geometry_streams_have_typed_readonly_storage():
+    scene = baozi.load_bytes("collinear.obj", COLLINEAR_QUAD).scene
+    conditioned = scene.condition({"triangulate": True, "unify_vertices": True})
+    [primitive] = conditioned.meshes[0].primitives
+    assert primitive.vertex_count == 0
+    assert primitive.corner_count == 0
+    for read, shape, dtype in [(primitive.positions, (0, 3), np.float32), (primitive.indices, (0,), np.uint32)]:
+        first, second = read(), read()
+        assert first is not second
+        assert first.shape == second.shape == shape
+        assert first.dtype == second.dtype == dtype
+        assert first.base is second.base
+        assert isinstance(first.base, _baozi.ReadOnlyBuffer)
+        pointer, readonly = first.base.__array_interface__["data"]
+        assert pointer > 0 and pointer % first.dtype.alignment == 0
+        assert readonly and first.flags.aligned and first.flags.c_contiguous
+        with pytest.raises(ValueError):
+            first.setflags(write=True)
+
+
+def test_concurrent_first_reads_of_shared_scene_and_mesh():
+    scene = baozi.load_bytes("triangle.usda", UV_TRIANGLE).scene
+    workers = 8
+    start, read_stream = threading.Barrier(workers), threading.Barrier(workers)
+
+    def read(_):
+        start.wait(timeout=10)
+        [mesh] = scene.meshes
+        [primitive] = mesh.primitives
+        read_stream.wait(timeout=10)
+        return mesh, primitive, primitive.positions(), primitive.indices()
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(read, range(workers)))
+
+    first_mesh, first_primitive, first_positions, first_indices = results[0]
+    assert len({id(positions) for _, _, positions, _ in results}) == workers
+    assert len({id(indices) for _, _, _, indices in results}) == workers
+    for mesh, primitive, positions, indices in results:
+        assert mesh is first_mesh and primitive is first_primitive
+        assert positions.base is first_positions.base
+        assert indices.base is first_indices.base
+        assert not positions.flags.writeable and not indices.flags.writeable
+        np.testing.assert_array_equal(positions, TRIANGLE)
+        np.testing.assert_array_equal(indices, [0, 1, 2])
+
+
 @pytest.mark.parametrize("mode", ["root_transform", "bake_geometry"])
 def test_conditioning_and_normalization_create_independent_scenes(mode):
     path = CORPUS / "obj_import/quad.obj"
@@ -262,6 +334,24 @@ def test_conditioning_and_normalization_create_independent_scenes(mode):
     assert np.shares_memory(original.positions(), original_positions)
 
 
+@pytest.mark.parametrize("extent", [0.0, -1.0, float("nan"), float("inf"), 1e300, 1e-300])
+def test_normalize_rejects_invalid_extents(extent):
+    scene = baozi.load_file(CORPUS / "obj_import/triangle.obj").scene
+    with pytest.raises(baozi.BaoziPostProcessError, match="target extent") as invalid:
+        scene.normalize(anchor="none", target_extent=extent)
+    assert invalid.value.code == "postprocess.invalid_data"
+    assert invalid.value.diagnostics == []
+
+
+def test_normalize_without_fit_accepts_an_animated_scene():
+    scene = baozi.load_file(CORPUS / "bvh_import/motion.bvh").scene
+    result = scene.normalize(anchor="none")
+    assert result is not scene
+    assert [node.local_transform for node in result.nodes] == [node.local_transform for node in scene.nodes]
+    assert [clip.id for clip in result.animations] == [0]
+    assert result.diagnostics == []
+
+
 def test_bvh_bakes_a_static_pose():
     scene = baozi.load_file(CORPUS / "bvh_import/motion.bvh", mode="strict").scene
     [clip] = scene.animations
@@ -279,6 +369,17 @@ def test_bvh_bakes_a_static_pose():
     baked.validate()
 
 
+@pytest.mark.parametrize("clip", [-1, 1 << 32, 1 << 100, -(1 << 100)])
+def test_bake_out_of_range_clip_is_an_eval_error(clip):
+    scene = baozi.load_file(CORPUS / "bvh_import/motion.bvh").scene
+    with pytest.raises(baozi.BaoziEvalError, match="clip index is out of range") as invalid:
+        scene.bake_frame(clip, 0.0)
+    assert invalid.value.code == "eval.invalid_data"
+    assert invalid.value.diagnostics == []
+    with pytest.raises(TypeError):
+        scene.bake_frame(0.5, 0.0)
+
+
 def test_skinned_baking_checks_the_node_limit_after_materialization():
     document = json.loads((CORPUS / "gltf_import/skinned_valid.gltf").read_bytes())
     document["nodes"][2]["translation"] = [1, 0, 0]
@@ -286,8 +387,38 @@ def test_skinned_baking_checks_the_node_limit_after_materialization():
     scene = baozi.load_bytes("moved-skin.gltf", data).scene
     assert len(scene.bake_frame(0, 0.0).nodes) == len(scene.nodes) + 1
     limited = baozi.load_bytes("moved-skin.gltf", data, limits={"max_nodes": len(scene.nodes)}).scene
-    with pytest.raises(baozi.BaoziLimitExceededError, match="nodes limit exceeded"):
+    with pytest.raises(baozi.BaoziLimitExceededError, match="nodes limit exceeded") as error:
         limited.bake_frame(0, 0.0)
+    assert error.value.code == "eval.limit_exceeded"
+    assert error.value.diagnostics == []
+
+
+def test_condition_limit_error_keeps_postprocess_diagnostics():
+    quad = (CORPUS / "obj_import/quad.obj").read_bytes()
+    collinear = COLLINEAR_QUAD.replace(b"f 1 2 3 4", b"f 5 6 7 8")
+    data = b"mtllib missing.mtl\n" + quad + b"f 1 2 3 4\nf 1 2 3 4\n" + collinear
+    pipeline = baozi.PipelineOptions(triangulate=True)
+    limits = baozi.ImportLimits(max_indices=16)
+    scene = baozi.load_bytes("quads.obj", data, limits=limits).scene
+    with pytest.raises(baozi.BaoziLimitExceededError, match="indices limit exceeded") as error:
+        scene.condition(pipeline)
+    assert error.value.code == "postprocess.limit_exceeded"
+    assert [row.code for row in error.value.diagnostics] == ["triangulate"]
+    assert scene.meshes[0].primitives[0].corner_count == 16
+
+    with pytest.raises(baozi.BaoziLimitExceededError, match="indices limit exceeded") as error:
+        baozi.load_bytes("quads.obj", data, limits=limits, pipeline=pipeline)
+    assert error.value.code == "import.limit_exceeded"
+    assert [row.code for row in error.value.diagnostics] == ["obj.mtl_unavailable", "triangulate"]
+
+
+def test_normalization_checks_limits_after_fitting():
+    scene = baozi.load_file(CORPUS / "obj_import/triangle.obj", limits={"max_nodes": 1}).scene
+    with pytest.raises(baozi.BaoziLimitExceededError, match="nodes limit exceeded") as error:
+        scene.normalize(target_extent=2.0)
+    assert error.value.code == "postprocess.limit_exceeded"
+    assert error.value.diagnostics == []
+    assert len(scene.nodes) == 1
 
 
 @pytest.mark.parametrize(
@@ -313,6 +444,26 @@ def test_export_and_strict_readback(name, format_id, magic, tmp_path):
         primitive = report.scene.meshes[0].primitives[0]
         assert primitive.vertex_count == primitive.corner_count == 3
         assert {tuple(row) for row in primitive.positions()} == {tuple(row) for row in TRIANGLE}
+
+
+def test_export_obj_with_material_sidecar(tmp_path):
+    source = tmp_path / "source.obj"
+    source.write_bytes((CORPUS / "obj_import/mtllib_missing.obj").read_bytes())
+    source.with_name("missing.mtl").write_text("newmtl default\nKd 1 0 0\n", encoding="ascii")
+    scene = baozi.load_file(source, mode="strict").scene
+    destination = tmp_path / "roundtrip.obj"
+    report = scene.export_file(destination)
+    assert report.format == "obj"
+    assert report.written_sidecars == ["roundtrip.mtl"]
+    assert destination.read_bytes().startswith(b"mtllib roundtrip.mtl\n")
+    assert destination.with_suffix(".mtl").read_bytes().startswith(b"newmtl default\n")
+    roundtrip = baozi.load_file(destination, mode="strict")
+    assert roundtrip.scene.materials[0].name == "default"
+    assert roundtrip.scene.meshes[0].primitives[0].material == 0
+    assert {asset.path for asset in roundtrip.observed_assets if asset.status == "loaded"} == {
+        "roundtrip.obj",
+        "roundtrip.mtl",
+    }
 
 
 def test_python_thread_progresses_during_native_import():
@@ -378,6 +529,42 @@ def test_structured_errors():
     assert issubclass(baozi.BaoziCancelledError, baozi.BaoziError)
 
 
+def test_import_validation_has_a_structured_error():
+    document = json.loads((CORPUS / "gltf_import/triangle_data_uri.gltf").read_bytes())
+    document["images"] = [{"uri": "data:image/png;base64,"}]
+    document["textures"] = [{"source": 0}]
+    document["materials"] = [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
+    document["meshes"][0]["primitives"][0]["material"] = 0
+    with pytest.raises(baozi.BaoziValidationError, match="invalid image 0") as invalid:
+        baozi.load_bytes("empty-texture.gltf", json.dumps(document).encode())
+    assert invalid.value.code == "import.validation"
+    assert isinstance(invalid.value.diagnostics, list)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "BaoziError",
+        "BaoziImportError",
+        "BaoziValidationError",
+        "BaoziPostProcessError",
+        "BaoziEvalError",
+        "BaoziExportError",
+        "BaoziLimitExceededError",
+        "BaoziCancelledError",
+    ],
+)
+def test_direct_native_exceptions_have_independent_defaults(name):
+    exception = getattr(_baozi, name)
+    assert exception is getattr(baozi, name)
+    first, second = exception("message", 42), exception()
+    assert isinstance(first, baozi.BaoziError)
+    assert first.args == ("message", 42)
+    assert first.code == second.code == ""
+    assert first.diagnostics == second.diagnostics == []
+    assert first.diagnostics is not second.diagnostics
+
+
 @pytest.mark.parametrize(
     ("options", "exception"),
     [
@@ -386,37 +573,175 @@ def test_structured_errors():
         ({"pipeline": {"triangulate": "yes"}}, TypeError),
         ({"pipeline": {"unknown_pass": True}}, ValueError),
         ({"limits": {"max_vertices": "many"}}, TypeError),
+        ({"limits": {"max_file_bytes": True}}, TypeError),
+        ({"limits": {"max_diagnostics": False}}, TypeError),
     ],
 )
 def test_invalid_import_options(options, exception):
     with pytest.raises(exception):
         baozi.load_file(CORPUS / "obj_import/triangle.obj", **options)
-def test_cached_index_layout_survives_metadata_edits_to_the_buffer_owner():
-    primitive = baozi.load_bytes("triangle.usda", UV_TRIANGLE).scene.meshes[0].primitives[0]
-    indices = primitive.indices()
-    owner = indices.base
-    if isinstance(owner, memoryview):
-        owner = owner.obj
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", "Setting the dtype on a NumPy array", DeprecationWarning)
-        owner.dtype = np.int32
-    assert primitive.indices().dtype == np.uint32
-    np.testing.assert_array_equal(indices, primitive.indices())
 
 
-def test_reentrant_numpy_import_cannot_lock_mesh_preparation(monkeypatch):
-    mesh = baozi.load_bytes("triangle.usda", UV_TRIANGLE).scene.meshes[0]
-    original_import = builtins.__import__
-    reentered = False
+def test_byte_import_rejects_boolean_limits():
+    with pytest.raises(TypeError, match="max_vertices"):
+        baozi.load_bytes("collinear.obj", COLLINEAR_QUAD, limits={"max_vertices": True})
 
-    def reenter(name, *args, **kwargs):
-        nonlocal reentered
-        if name == "numpy" and not reentered:
-            reentered = True
-            with pytest.raises(RuntimeError, match="reentrant mesh stream preparation"):
-                mesh.primitives
-        return original_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", reenter)
-    assert mesh.primitives[0].positions().shape == (3, 3)
-    assert reentered
+def test_concise_representations(tmp_path):
+    obj = baozi.load_file(CORPUS / "obj_import/mtllib_missing.obj")
+    warning = next(row for row in obj.diagnostics if row.code == "obj.mtl_unavailable")
+    uv_scene = baozi.load_bytes("triangle.usda", UV_TRIANGLE).scene
+    mesh = uv_scene.meshes[0]
+    primitive = mesh.primitives[0]
+    animation = baozi.load_file(CORPUS / "bvh_import/motion.bvh").scene.animations[0]
+    material = baozi.load_file(CORPUS / "gltf_import/skinned_valid.gltf").scene.materials[0]
+    export = obj.scene.export_file(tmp_path / "triangle.glb")
+    for value in (
+        obj, obj.observed_assets[0], warning, warning.location, uv_scene, uv_scene.nodes[0],
+        uv_scene.compute_bounds(), mesh, primitive, primitive.texcoord_sets[0], animation,
+        material, export,
+    ):
+        text = repr(value)
+        assert text.startswith(f"{type(value).__name__}(") and text.endswith(")")
+        assert " object at " not in text
+
+
+def run_in_fresh_interpreter(source):
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(source), UV_TRIANGLE.decode("ascii")],
+        check=True,
+        timeout=30,
+    )
+
+
+def test_numpy_import_is_lazy_retryable_reentrant_and_cached():
+    run_in_fresh_interpreter("""
+        import builtins
+        import sys
+
+        import pytest
+
+        original_import = builtins.__import__
+        attempts = []
+
+        def block(name, *args, **kwargs):
+            if name == "numpy":
+                attempts.append(name)
+                raise ModuleNotFoundError("numpy unavailable", name=name)
+            return original_import(name, *args, **kwargs)
+
+        builtins.__import__ = block
+        import baozi
+
+        data = sys.argv[1].encode("ascii")
+        mesh = baozi.load_bytes("triangle.usda", data).scene.meshes[0]
+        [primitive] = mesh.primitives
+        assert primitive.vertex_count == 3
+        assert primitive.texcoords(set=99) is None
+        assert attempts == []
+        with pytest.raises(ImportError, match="NumPy") as unavailable:
+            primitive.positions()
+        assert isinstance(unavailable.value.__cause__, ModuleNotFoundError)
+        assert attempts == ["numpy"]
+
+        reentered = False
+
+        def reenter(name, *args, **kwargs):
+            global reentered
+            if name == "numpy" and not reentered:
+                reentered = True
+                assert mesh.primitives[0] is primitive
+                with pytest.raises(ImportError, match="reentrant NumPy"):
+                    primitive.positions()
+            return original_import(name, *args, **kwargs)
+
+        builtins.__import__ = reenter
+        assert primitive.positions().shape == (3, 3)
+        assert reentered
+        import numpy
+
+        def broken(*args, **kwargs):
+            raise AssertionError("used numpy.asarray after it was replaced")
+
+        numpy.asarray = broken
+        builtins.__import__ = block
+        fresh = baozi.load_bytes("triangle.usda", data).scene.meshes[0].primitives[0]
+        assert fresh.positions().shape == (3, 3)
+        assert primitive.normals().shape == (3, 3)
+        assert attempts == ["numpy"]
+    """)
+
+
+def test_numpy_import_preserves_base_exceptions_and_can_retry():
+    run_in_fresh_interpreter("""
+        import builtins
+        import sys
+
+        import pytest
+
+        import baozi
+
+        primitive = baozi.load_bytes("triangle.usda", sys.argv[1].encode()).scene.meshes[0].primitives[0]
+        original_import = builtins.__import__
+        for failure in (KeyboardInterrupt("cancel NumPy import"), SystemExit(42)):
+            def interrupt(name, *args, **kwargs):
+                if name == "numpy":
+                    raise failure
+                return original_import(name, *args, **kwargs)
+
+            builtins.__import__ = interrupt
+            with pytest.raises(type(failure)) as caught:
+                primitive.positions()
+            assert caught.value is failure
+
+        builtins.__import__ = original_import
+        assert primitive.positions().shape == (3, 3)
+    """)
+
+
+def test_numpy_accessor_lookup_recovers_after_failures():
+    run_in_fresh_interpreter("""
+        import builtins
+        import sys
+
+        import numpy
+        import pytest
+
+        import baozi
+
+        primitive = baozi.load_bytes("triangle.usda", sys.argv[1].encode()).scene.meshes[0].primitives[0]
+        numpy.asarray = None
+        with pytest.raises(ImportError, match="numpy.asarray") as invalid:
+            primitive.positions()
+        assert isinstance(invalid.value.__cause__, TypeError)
+
+        original_getattr = numpy.__getattr__
+        del numpy.asarray
+
+        def broken(name):
+            if name == "asarray":
+                raise RuntimeError("asarray getter failed")
+            return original_getattr(name)
+
+        numpy.__getattr__ = broken
+        with pytest.raises(ImportError, match="numpy.asarray") as invalid:
+            primitive.positions()
+        assert isinstance(invalid.value.__cause__, RuntimeError)
+        numpy.__getattr__ = original_getattr
+
+        original_import = builtins.__import__
+
+        def block_fallback(name, *args, **kwargs):
+            if name in {"numpy._core.multiarray", "numpy.core.multiarray"}:
+                raise ModuleNotFoundError("NumPy fallback unavailable", name=name)
+            return original_import(name, *args, **kwargs)
+
+        builtins.__import__ = block_fallback
+        with pytest.raises(ImportError, match="numpy.asarray") as invalid:
+            primitive.positions()
+        assert isinstance(invalid.value.__cause__, ModuleNotFoundError)
+        builtins.__import__ = original_import
+
+        # A NumPy version may expose asarray through its multiarray implementation.
+        assert primitive.positions().shape == (3, 3)
+    """)

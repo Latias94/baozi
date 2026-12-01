@@ -10,7 +10,7 @@ use baozi::io::AssetHandle;
 use baozi::scene::Scene;
 use baozi::{
     AssetIo, AssetPath, CustomPropertiesOptions, ImportLimits, ImportMode, ImportOptions,
-    ImportReport, Importer, MemoryAssetIo, SharedBytes, ZipAssetIo,
+    ImportReport, Importer, IoError, MemoryAssetIo, SharedBytes, ZipAssetIo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -294,16 +294,23 @@ fn import_bundle(
     let importer = Importer::default();
     if files.len() == 1 && is_zip_archive(&files[0].0) {
         let (_, bytes) = files.into_iter().next().unwrap();
-        let zip = ZipAssetIo::from_bytes(SharedBytes::from(bytes), limits)
+        let archive = SharedBytes::from(bytes);
+        let zip = ZipAssetIo::from_bytes(archive.clone(), limits)
             .map_err(|err| format!("invalid ZIP archive: {err}"))?;
-        let mut entry_paths: Vec<String> = zip
+        let entry_paths: Vec<String> = zip
             .entries()
-            .map(|p| p.as_str().to_owned())
-            .filter(|p| !is_ignored_archive_entry(p))
+            .map(|path| path.as_str())
+            .filter(|path| !is_ignored_archive_entry(path))
+            .map(str::to_owned)
             .collect();
-        entry_paths.sort();
-        let chosen = select_primary(&zip, &entry_paths, primary_hint.as_deref())
-            .ok_or_else(|| "no supported 3D model found inside ZIP archive".to_owned())?;
+        let chosen = select_primary(&entry_paths, primary_hint.as_deref(), |path| {
+            // A probe can decompress and cache the whole entry. Give each candidate
+            // its own budget and leave the import's ZIP reader untouched.
+            let probe = ZipAssetIo::from_bytes(archive.clone(), limits)
+                .map_err(|err| format!("could not prepare ZIP XML probe for {path}: {err}"))?;
+            is_mujoco_xml(&probe, path)
+        })?
+        .ok_or_else(|| "no supported 3D model found inside ZIP archive".to_owned())?;
         let asset_path = AssetPath::new(&chosen)
             .map_err(|err| format!("invalid archive path {chosen}: {err}"))?;
         let report = importer
@@ -324,10 +331,12 @@ fn import_bundle(
         io.insert(asset_path, data);
         normalized_paths.push(norm);
     }
-    normalized_paths.sort();
-    let chosen = select_primary(&io, &normalized_paths, primary_hint.as_deref())
-        .or_else(|| normalized_paths.first().cloned())
-        .ok_or_else(|| "no loadable files found".to_owned())?;
+    normalized_paths.sort_unstable();
+    let chosen = select_primary(&normalized_paths, primary_hint.as_deref(), |path| {
+        is_mujoco_xml(&io, path)
+    })?
+    .or_else(|| normalized_paths.first().cloned())
+    .ok_or_else(|| "no loadable files found".to_owned())?;
     let asset_path =
         AssetPath::new(&chosen).map_err(|err| format!("invalid primary path {chosen}: {err}"))?;
     let report = importer
@@ -357,30 +366,46 @@ fn normalize_virtual_path(raw: &str) -> String {
         .to_owned()
 }
 
-fn select_primary(io: &dyn AssetIo, paths: &[String], hint: Option<&str>) -> Option<String> {
+fn select_primary(
+    paths: &[String],
+    hint: Option<&str>,
+    probe_xml: impl Fn(&str) -> Result<bool, String>,
+) -> Result<Option<String>, String> {
     if let Some(hint) = hint {
         let norm = normalize_virtual_path(hint);
         if let Some(found) = paths.iter().find(|p| *p == &norm) {
-            return Some(found.clone());
+            return Ok(Some(found.clone()));
         }
     }
     const PRIORITY_EXTS: &[&str] = &[
         "urdf", "mjcf", "bvh", "glb", "gltf", "vrm", "usdz", "usdc", "usda", "usd", "fbx", "dae",
         "3mf", "obj", "ply", "stl",
     ];
+    let mut candidates: Vec<_> = paths.iter().map(String::as_str).collect();
+    candidates.sort_unstable_by_key(|&path| (path.matches('/').count(), path));
     for ext in PRIORITY_EXTS {
-        if let Some(found) = paths.iter().find(|path| has_extension(path, ext)) {
-            return Some(found.clone());
+        if let Some(&found) = candidates.iter().find(|path| has_extension(path, ext)) {
+            return Ok(Some(found.to_owned()));
         }
         // MuJoCo's generic extension also appears in unrelated sidecars. Probe these
         // candidates before choosing geometry that could belong to the robot.
-        if *ext == "mjcf"
-            && let Some(found) = paths.iter().find(|path| is_mujoco_xml(io, path))
-        {
-            return Some(found.clone());
+        if *ext == "mjcf" {
+            let mut first_error = None;
+            for &path in candidates.iter().filter(|path| has_extension(path, "xml")) {
+                match probe_xml(path) {
+                    Ok(true) => return Ok(Some(path.to_owned())),
+                    Ok(false) => {}
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
+                }
+            }
+            if let Some(error) = first_error {
+                return Err(error);
+            }
         }
     }
-    None
+    Ok(None)
 }
 
 fn has_extension(path: &str, extension: &str) -> bool {
@@ -388,23 +413,22 @@ fn has_extension(path: &str, extension: &str) -> bool {
         .is_some_and(|(_, actual)| actual.eq_ignore_ascii_case(extension))
 }
 
-fn is_mujoco_xml(io: &dyn AssetIo, path: &str) -> bool {
-    if !has_extension(path, "xml") {
-        return false;
-    }
-    let Ok(path) = AssetPath::new(path) else {
-        return false;
-    };
-    // Both workbench backends return shared bytes. ZipAssetIo bounds decompression.
-    let Ok(AssetHandle::Bytes(bytes)) = io.open(&path) else {
-        return false;
+fn is_mujoco_xml(io: &dyn AssetIo, path: &str) -> Result<bool, String> {
+    let asset_path =
+        AssetPath::new(path).map_err(|err| format!("invalid XML path {path}: {err}"))?;
+    let bytes = match io.open(&asset_path) {
+        Ok(AssetHandle::Bytes(bytes)) => bytes,
+        Err(err @ IoError::LimitExceeded { .. }) => {
+            return Err(format!("could not probe XML model {path}: {err}"));
+        }
+        _ => return Ok(false),
     };
     let header = &bytes[..bytes.len().min(4096)];
-    MjcfImporter.can_read(&ProbeInput::new(
+    Ok(MjcfImporter.can_read(&ProbeInput::new(
         header,
         Some("xml"),
         Some(bytes.len() as u64),
-    )) == MatchConfidence::High
+    )) == MatchConfidence::High)
 }
 
 pub fn supported_formats_json() -> String {

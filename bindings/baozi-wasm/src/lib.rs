@@ -5,13 +5,14 @@
 use std::rc::Rc;
 
 mod error;
+mod export;
 mod options;
 mod report;
 mod scene;
 
+use baozi::ImportLimits;
 use baozi::eval::meshlets;
 use baozi::scene::{Positions, TexcoordValues};
-use baozi::{Exporter, ImportLimits, Pipeline};
 use js_sys::{Float32Array, Float64Array, Uint8Array, Uint32Array};
 use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
@@ -21,7 +22,7 @@ use self::options::{
     ExportOptions, FitMode, LoadOptions, MeshletOptions, NormalizeOptions, OptionObject,
     PipelineOptions,
 };
-use self::report::{Bounds, LoadInfo, PrimitiveInfo, SourceReport, Summary, diagnostics};
+use self::report::{Bounds, LoadInfo, MeshInfo, PrimitiveInfo, SourceReport, Summary, diagnostics};
 use self::scene::{SceneState, allocation, check_input, index, load};
 
 /// Owns one validated Baozi scene and its browser resource limits.
@@ -70,6 +71,12 @@ impl WasmScene {
         encode(&Summary::from(&self.state.scene))
     }
 
+    /// Returns the name and primitive count of a logical mesh.
+    #[wasm_bindgen(js_name = meshInfo)]
+    pub fn mesh_info(&self, mesh: f64) -> Result<JsValue, JsValue> {
+        encode(&MeshInfo::from(self.state.mesh(mesh)?))
+    }
+
     /// Returns topology, counts, and attribute domains for a primitive.
     #[wasm_bindgen(js_name = primitiveInfo)]
     pub fn primitive_info(&self, mesh: f64, primitive: f64) -> Result<JsValue, JsValue> {
@@ -93,6 +100,18 @@ impl WasmScene {
             .state
             .primitive(mesh, primitive)?
             .normals
+            .as_ref()
+            .map_or(JsValue::NULL, |channel| {
+                Float32Array::from(channel.values.as_flattened()).into()
+            }))
+    }
+
+    /// Copies packed XYZW tangents, returning null when the channel is absent.
+    pub fn tangents(&self, mesh: f64, primitive: f64) -> Result<JsValue, JsValue> {
+        Ok(self
+            .state
+            .primitive(mesh, primitive)?
+            .tangents
             .as_ref()
             .map_or(JsValue::NULL, |channel| {
                 Float32Array::from(channel.values.as_flattened()).into()
@@ -151,20 +170,23 @@ impl WasmScene {
     /// Applies the selected conditioning passes atomically and returns diagnostics.
     pub fn condition(&mut self, options: JsValue) -> Result<JsValue, JsValue> {
         let options: PipelineOptions = decode_options(options)?;
-        let flags = options.flags();
-        if flags.is_empty() {
+        let Some(pipeline) = options.pipeline() else {
             return encode(&[] as &[report::Diagnostic<'_>]);
-        }
-        let rows = self.state.condition(Pipeline::from_flags(flags))?;
+        };
+        let rows = self.state.condition(pipeline)?;
         encode(&diagnostics(&rows))
     }
 
     /// Fits the scene in place and returns diagnostics.
     pub fn normalize(&mut self, options: JsValue) -> Result<JsValue, JsValue> {
         let options: NormalizeOptions = decode_options(options)?;
-        self.state
-            .check_placement_work(matches!(options.mode, FitMode::BakeGeometry))?;
-        let rows = self.state.condition(options.pipeline())?;
+        let requires_fit = options.requires_fit();
+        let bake_geometry = matches!(options.mode, FitMode::BakeGeometry);
+        let pipeline = options.pipeline()?;
+        if requires_fit {
+            self.state.check_placement_work(bake_geometry)?;
+        }
+        let rows = self.state.condition(pipeline)?;
         encode(&diagnostics(&rows))
     }
 
@@ -186,8 +208,9 @@ impl WasmScene {
         options: JsValue,
     ) -> Result<JsValue, JsValue> {
         let options: MeshletOptions = decode_options(options)?;
+        let config = options.try_into()?;
         let source = self.state.primitive(mesh, primitive)?;
-        let built = meshlets::build_meshlets(source, options.into()).map_err(Failure::from)?;
+        let built = meshlets::build_meshlets(source, config).map_err(Failure::from)?;
 
         let ranges = collect_rows(built.meshlets.iter().map(|row| {
             [
@@ -216,11 +239,7 @@ impl WasmScene {
     #[wasm_bindgen(js_name = exportBytes)]
     pub fn export_bytes(&self, name: &str, options: JsValue) -> Result<JsValue, JsValue> {
         let options: ExportOptions = decode_options(options)?;
-        let (bytes, report) = Exporter::default()
-            .with_mode(options.mode.into())
-            .with_max_diagnostics(self.state.limits.max_diagnostics)
-            .export_to_bytes(name, &self.state.scene)
-            .map_err(Failure::from)?;
+        let (bytes, report) = export::export(&self.state, name, options)?;
         encode(&ExportResult {
             bytes: Uint8Array::from(bytes.as_slice()),
             format: report.format.id,
@@ -234,7 +253,7 @@ fn unsigned_rows(rows: Option<&[u32]>) -> JsValue {
 }
 
 fn decode_options<T: Default + DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
-    if value.is_null() || value.is_undefined() {
+    if value.is_undefined() {
         Ok(T::default())
     } else {
         Ok(serde_wasm_bindgen::from_value::<OptionObject<T>>(value)

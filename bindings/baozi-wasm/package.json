@@ -12,7 +12,15 @@
   "engines": {
     "node": ">=20"
   },
-  "files": ["dist"],
+  "keywords": ["3d", "asset-pipeline", "gltf", "mesh", "webassembly"],
+  "files": ["dist", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"],
+  "sideEffects": [
+    "./dist/bundler.js",
+    "./dist/node.js",
+    "./dist/wasm/bundler/baozi_wasm.js",
+    "./dist/wasm/nodejs/baozi_wasm.js",
+    "./dist/wasm/baozi_wasm_bg.wasm"
+  ],
   "exports": {
     ".": {
       "bundler": {
@@ -44,16 +52,17 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
     },
-    "./web/baozi_wasm_bg.wasm": "./dist/wasm/web/baozi_wasm_bg.wasm"
+    "./web/baozi_wasm_bg.wasm": "./dist/wasm/baozi_wasm_bg.wasm"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "test": "node --test test/smoke.mjs",
+    "test:types": "tsc --noEmit -p test/tsconfig.json",
     "prepack": "node scripts/build.mjs --check"
   },
   "devDependencies": {
-    "typescript": "5.9.3"
+    "typescript": "^5.9.3"
   },
   "publishConfig": {
     "access": "public"

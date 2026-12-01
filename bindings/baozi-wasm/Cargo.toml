@@ -14,8 +14,8 @@ resolver = "3"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-baozi = { path = "../../crates/baozi", default-features = false, features = [
-    "all-formats", "postprocess", "archive", "export", "eval", "image-codec", "draco",
+baozi = { path = "../../crates/baozi", version = "0.1.0", default-features = false, features = [
+    "all-formats", "postprocess", "archive", "export", "eval", "draco",
 ] }
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }

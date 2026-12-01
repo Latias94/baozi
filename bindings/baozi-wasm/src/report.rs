@@ -1,5 +1,11 @@
-use baozi::scene::{AttributeDomain, Primitive, TexcoordValues, TopologyKind};
-use baozi::{Aabb, AssetObservation, DiagnosticView, ImportReport, ObservedAsset, Scene, Severity};
+use baozi::scene::{
+    AttributeDomain, Axis, FrontFaceWinding, Handedness, LogicalMesh, Primitive, TexcoordValues,
+    TopologyKind, UvOrigin,
+};
+use baozi::{
+    Aabb, AssetObservation, DiagnosticView, ImportReport, ObservedAsset, Scene, SceneSpace,
+    Severity,
+};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -99,14 +105,17 @@ impl<'a> From<&'a SourceReport> for LoadInfo<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Summary<'a> {
     nodes: usize,
     meshes: usize,
+    mesh_primitive_counts: Vec<usize>,
     primitives: usize,
     materials: usize,
     vertices: usize,
     indices: usize,
     animations: Vec<Animation<'a>>,
+    space: Space,
 }
 
 #[derive(Serialize)]
@@ -121,6 +130,11 @@ impl<'a> From<&'a Scene> for Summary<'a> {
         let mut summary = Self {
             nodes: scene.nodes.len(),
             meshes: scene.meshes.len(),
+            mesh_primitive_counts: scene
+                .meshes
+                .iter()
+                .map(|mesh| mesh.primitives.len())
+                .collect(),
             primitives: 0,
             materials: scene.materials.len(),
             vertices: 0,
@@ -133,6 +147,7 @@ impl<'a> From<&'a Scene> for Summary<'a> {
                     duration_seconds: clip.duration,
                 })
                 .collect(),
+            space: scene.space.into(),
         };
         for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
             summary.primitives += 1;
@@ -145,12 +160,74 @@ impl<'a> From<&'a Scene> for Summary<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct Space {
+    handedness: Option<&'static str>,
+    up_axis: Option<&'static str>,
+    front_axis: Option<&'static str>,
+    unit_scale_to_meters: Option<f64>,
+    front_face_winding: Option<&'static str>,
+    uv_origin: Option<&'static str>,
+}
+
+impl From<SceneSpace> for Space {
+    fn from(space: SceneSpace) -> Self {
+        Self {
+            handedness: space.handedness.map(|value| match value {
+                Handedness::LeftHanded => "leftHanded",
+                Handedness::RightHanded => "rightHanded",
+            }),
+            up_axis: space.up_axis.map(axis),
+            front_axis: space.front_axis.map(axis),
+            unit_scale_to_meters: space.unit_scale_to_meters,
+            front_face_winding: space.front_face_winding.map(|value| match value {
+                FrontFaceWinding::Clockwise => "clockwise",
+                FrontFaceWinding::CounterClockwise => "counterClockwise",
+            }),
+            uv_origin: space.uv_origin.map(|value| match value {
+                UvOrigin::TopLeft => "topLeft",
+                UvOrigin::BottomLeft => "bottomLeft",
+            }),
+        }
+    }
+}
+
+fn axis(value: Axis) -> &'static str {
+    match value {
+        Axis::PosX => "posX",
+        Axis::NegX => "negX",
+        Axis::PosY => "posY",
+        Axis::NegY => "negY",
+        Axis::PosZ => "posZ",
+        Axis::NegZ => "negZ",
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeshInfo<'a> {
+    name: Option<&'a str>,
+    primitive_count: usize,
+}
+
+impl<'a> From<&'a LogicalMesh> for MeshInfo<'a> {
+    fn from(mesh: &'a LogicalMesh) -> Self {
+        Self {
+            name: mesh.name.as_deref(),
+            primitive_count: mesh.primitives.len(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PrimitiveInfo {
     topology: &'static str,
     material: Option<usize>,
     vertices: usize,
     corners: usize,
     normal_domain: Option<&'static str>,
+    has_tangents: bool,
+    tangent_domain: Option<&'static str>,
     texcoords: Vec<TexcoordInfo>,
 }
 
@@ -180,6 +257,11 @@ impl From<&Primitive> for PrimitiveInfo {
             corners: primitive.corner_count(),
             normal_domain: primitive
                 .normals
+                .as_ref()
+                .map(|channel| domain(channel.domain)),
+            has_tangents: primitive.tangents.is_some(),
+            tangent_domain: primitive
+                .tangents
                 .as_ref()
                 .map(|channel| domain(channel.domain)),
             texcoords: primitive

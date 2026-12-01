@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/bindings.yml"
       - "Cargo.toml"
+      - "deny.toml"
       - "LICENSE-APACHE"
       - "LICENSE-MIT"
       - "crates/**"
@@ -15,6 +16,7 @@ on:
     paths:
       - ".github/workflows/bindings.yml"
       - "Cargo.toml"
+      - "deny.toml"
       - "LICENSE-APACHE"
       - "LICENSE-MIT"
       - "crates/**"
@@ -37,9 +39,13 @@ env:
 
 jobs:
   wasm:
-    name: Standalone npm package
+    name: Standalone npm package (Rust ${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.95.0", stable]
     defaults:
       run:
         working-directory: bindings/baozi-wasm
@@ -49,7 +55,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.95.0
+          toolchain: ${{ matrix.toolchain }}
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
       - uses: actions/setup-node@v4
@@ -62,24 +68,50 @@ jobs:
           workspaces: bindings/baozi-wasm
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack
+          tool: wasm-pack,cargo-deny@0.20.2
+      - run: cargo deny --locked --all-features --config ../../deny.toml check
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run test:types
       - run: npm test
-      - run: npm pack --dry-run
+      - name: Verify the npm tarball contents
+        run: |
+          set -o pipefail
+          npm pack --dry-run --json | node -e '
+            const assert = require("node:assert/strict");
+            const { readFileSync } = require("node:fs");
+            const [pack] = JSON.parse(readFileSync(0, "utf8"));
+            const files = new Set(pack.files.map(({ path }) => path));
+            for (const path of [
+              "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md",
+              "dist/index.js", "dist/index.d.ts", "dist/bundler.js", "dist/web.js", "dist/node.js",
+              "dist/wasm/baozi_wasm_bg.wasm", "dist/wasm/baozi_wasm_bg.js",
+              ...["bundler", "web", "nodejs"].map(target => "dist/wasm/" + target + "/baozi_wasm.js"),
+            ]) {
+              assert(files.has(path), "Missing npm package file: " + path);
+            }
+            assert.equal([...files].filter(path => path.endsWith(".wasm")).length, 1);
+          '
 
   python:
-    name: Standalone Python package (${{ matrix.python }})
+    name: Standalone Python package (Python ${{ matrix.python }}, Rust ${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         python: ["3.9", "3.13"]
+        toolchain: ["1.95.0", stable]
+        include:
+          - python: "3.9"
+            numpy: "numpy>=1.26,<2"
+          - python: "3.13"
+            numpy: "numpy>=2,<3"
     defaults:
       run:
         working-directory: bindings/baozi-python
@@ -89,7 +121,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.95.0
+          toolchain: ${{ matrix.toolchain }}
           components: rustfmt, clippy
       - uses: actions/setup-python@v6
         with:
@@ -97,20 +129,59 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/baozi-python
+          key: python-${{ matrix.python }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
+      - run: cargo deny --locked --all-features --config ../../deny.toml check
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --lib --features extension-module -- -D warnings
       - run: cargo test --locked
-      - name: Develop and test the Python extension
+      - name: Build the release wheel
+        run: |
+          python -m pip install 'maturin>=1.9,<2'
+          python -m compileall -q python/baozi
+          maturin build --release --locked --out dist
+      - name: Verify the wheel contents and metadata
+        run: |
+          python - <<'PY'
+          from email.parser import BytesParser
+          from pathlib import Path
+          import re
+          from zipfile import ZipFile
+
+          (wheel,) = Path("dist").glob("*.whl")
+          assert "-cp39-abi3-" in wheel.name, wheel.name
+          with ZipFile(wheel) as archive:
+              files = set(archive.namelist())
+              bytecode = sorted(
+                  path for path in files
+                  if path.endswith((".pyc", ".pyo")) or "/__pycache__/" in path
+              )
+              assert not bytecode, f"Unexpected Python bytecode: {bytecode}"
+              (metadata_path,) = (path for path in files if path.endswith(".dist-info/METADATA"))
+              metadata = BytesParser().parsebytes(archive.read(metadata_path))
+              requirements = metadata.get_all("Requires-Dist", [])
+              assert any(re.match(r"^numpy(?:\s|[<>=!~;(]|$)", value, re.I)
+                         for value in requirements), requirements
+              licenses = metadata_path.removesuffix("METADATA") + "licenses/"
+              required = {"baozi/py.typed", "baozi/_baozi.pyi"}
+              required.update(licenses + name for name in ("LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"))
+              assert required <= files, f"Missing wheel files: {sorted(required - files)}"
+          PY
+      - name: Test the installed wheel
+        env:
+          NUMPY_REQUIREMENT: ${{ matrix.numpy }}
         run: |
           python -m venv .venv
           source .venv/bin/activate
-          python -m pip install 'maturin>=1.9,<2' 'numpy>=1.26' pytest
-          maturin develop --locked
+          python -m pip install "$NUMPY_REQUIREMENT" 'pytest>=8,<9' dist/*.whl
           python -m pytest
       - name: Verify the PEP 561 stubs
         if: matrix.python == '3.13'
         run: |
           source .venv/bin/activate
-          python -m pip install mypy
+          python -m pip install 'mypy>=1.15,<2'
           python -m mypy --strict tests/type_smoke.py
           python -m mypy.stubtest baozi

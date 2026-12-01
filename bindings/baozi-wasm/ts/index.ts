@@ -43,54 +43,72 @@ export class BaoziError extends Error {
 }
 
 export type Mode = "lenient" | "strict";
-export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
+
+type WasmModule = typeof globalThis extends {
+  WebAssembly: { Module: { prototype: infer Module } };
+} ? Module & object : never;
+
+/** A URL, request, response, buffer, or compiled WASM module accepted by the web initializer. */
+export type InitInput =
+  | string
+  | { readonly href: string }
+  | { readonly url: string; readonly method: string }
+  | { arrayBuffer(): Promise<ArrayBuffer> }
+  | ArrayBuffer
+  | ArrayBufferView
+  | WasmModule;
 
 export interface LoadOptions {
-  mode?: Mode;
-  limits?: ImportLimits;
-  pipeline?: PipelineOptions;
+  mode?: Mode | undefined;
+  limits?: ImportLimits | undefined;
+  pipeline?: PipelineOptions | undefined;
 }
 
 export interface ImportLimits {
-  maxFileBytes?: number;
-  maxTotalBytes?: number;
-  maxFiles?: number;
-  maxAssetObservationBytes?: number;
-  maxVertices?: number;
-  maxIndices?: number;
-  maxMeshes?: number;
-  maxNodes?: number;
-  maxDepth?: number;
-  maxImageBytes?: number;
-  maxCustomProperties?: number;
-  maxCustomPropertyBytes?: number;
-  maxDiagnostics?: number;
+  maxFileBytes?: number | undefined;
+  maxTotalBytes?: number | undefined;
+  maxFiles?: number | undefined;
+  maxAssetObservationBytes?: number | undefined;
+  maxVertices?: number | undefined;
+  maxIndices?: number | undefined;
+  maxMeshes?: number | undefined;
+  maxNodes?: number | undefined;
+  maxDepth?: number | undefined;
+  maxImageBytes?: number | undefined;
+  maxCustomProperties?: number | undefined;
+  maxCustomPropertyBytes?: number | undefined;
+  maxDiagnostics?: number | undefined;
 }
 
+export type TargetSpace = "gltf" | "unity" | "unreal" | "blender" | "wgpu" | "vulkan" | "directx" | "opengl";
+
 export interface PipelineOptions {
-  triangulate?: boolean;
-  removeDegenerates?: boolean;
-  generateNormals?: boolean;
-  generateTangents?: boolean;
-  unifyVertices?: boolean;
-  generateBounds?: boolean;
-  optimizeVertexCache?: boolean;
+  triangulate?: boolean | undefined;
+  removeDegenerates?: boolean | undefined;
+  generateNormals?: boolean | undefined;
+  generateTangents?: boolean | undefined;
+  unifyVertices?: boolean | undefined;
+  generateBounds?: boolean | undefined;
+  optimizeVertexCache?: boolean | undefined;
+  targetSpace?: TargetSpace | undefined;
 }
 
 export interface NormalizeOptions {
-  anchor?: "none" | "center" | "ground";
-  targetExtent?: number;
-  mode?: "rootTransform" | "bakeGeometry";
+  anchor?: "none" | "center" | "ground" | undefined;
+  targetExtent?: number | undefined;
+  mode?: "rootTransform" | "bakeGeometry" | undefined;
 }
 
 export interface MeshletOptions {
-  maxVertices?: number;
-  maxTriangles?: number;
-  coneWeight?: number;
+  maxVertices?: number | undefined;
+  maxTriangles?: number | undefined;
+  coneWeight?: number | undefined;
 }
 
 export interface ExportOptions {
-  mode?: Mode;
+  mode?: Mode | undefined;
+  /** Maximum encoded bytes. Defaults to the scene's import `maxTotalBytes` and cannot exceed it. */
+  maxOutputBytes?: number | undefined;
 }
 
 export interface ImportInfo {
@@ -112,11 +130,29 @@ export interface ImportResult extends ImportInfo {
 export interface SceneSummary {
   nodes: number;
   meshes: number;
+  meshPrimitiveCounts: number[];
   primitives: number;
   materials: number;
   vertices: number;
   indices: number;
   animations: AnimationInfo[];
+  space: SceneSpace;
+}
+
+export type CoordinateAxis = "posX" | "negX" | "posY" | "negY" | "posZ" | "negZ";
+
+export interface SceneSpace {
+  handedness: "leftHanded" | "rightHanded" | null;
+  upAxis: CoordinateAxis | null;
+  frontAxis: CoordinateAxis | null;
+  unitScaleToMeters: number | null;
+  frontFaceWinding: "clockwise" | "counterClockwise" | null;
+  uvOrigin: "topLeft" | "bottomLeft" | null;
+}
+
+export interface MeshInfo {
+  name: string | null;
+  primitiveCount: number;
 }
 
 export interface AnimationInfo {
@@ -125,13 +161,18 @@ export interface AnimationInfo {
 }
 
 export type AttributeDomain = "vertex" | "corner" | "face" | "unknown";
+export type Topology =
+  | "points" | "lines" | "lineLoop" | "lineStrip" | "triangles"
+  | "triangleStrip" | "triangleFan" | "polygons" | "unknown";
 
 export interface PrimitiveInfo {
-  topology: string;
+  topology: Topology;
   material: number | null;
   vertices: number;
   corners: number;
   normalDomain: AttributeDomain | null;
+  hasTangents: boolean;
+  tangentDomain: AttributeDomain | null;
   texcoords: TexcoordInfo[];
 }
 
@@ -163,11 +204,81 @@ export interface ExportResult {
 }
 
 const finalizers = typeof FinalizationRegistry === "function"
-  ? new FinalizationRegistry<RawScene>((scene) => scene.free())
+  ? new FinalizationRegistry<RawScene>((scene) => {
+    try { scene.free(); } catch { /* Finalization has no caller to report failures to. */ }
+  })
   : undefined;
 
 // Keep explicit free() available on runtimes that lack Symbol.dispose.
 const dispose: typeof Symbol.dispose = Symbol.dispose ?? Symbol("Symbol.dispose") as typeof Symbol.dispose;
+
+const Uint8View = Uint8Array;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8View.prototype) as object;
+const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)!.get!;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer")!.get!;
+const typedArrayOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset")!.get!;
+const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")!.get!;
+const typedArrayCopyWithin = Uint8View.prototype.copyWithin;
+
+function invalidOptions(message: string, cause?: unknown): BaoziError {
+  return new BaoziError("options", "options.invalid", message, [], { cause });
+}
+
+function inputView(data: unknown): Uint8Array {
+  try {
+    if (typedArrayTag.call(data) !== "Uint8Array") {
+      throw invalidOptions("loadBytes expects a Uint8Array.");
+    }
+    // Validate the backing buffer without copying any elements.
+    typedArrayCopyWithin.call(data, 0, 0, 0);
+    return new Uint8View(typedArrayBuffer.call(data), typedArrayOffset.call(data), typedArrayLength.call(data));
+  } catch (cause) {
+    if (cause instanceof BaoziError) throw cause;
+    throw invalidOptions("loadBytes expects a valid Uint8Array.", cause);
+  }
+}
+
+function requireNumber(value: unknown, label: string): void {
+  if (typeof value !== "number") throw invalidOptions(`${label} must be a number.`);
+}
+
+function requirePrimitiveIndices(mesh: unknown, primitive: unknown): void {
+  requireNumber(mesh, "mesh");
+  requireNumber(primitive, "primitive");
+}
+
+function copyOptions(value: unknown, label: string, load = false): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalidOptions(`${label} must be a plain object.`);
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
+    throw invalidOptions(`${label} must be a plain object.`);
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(value)) {
+    const item = (value as Record<string, unknown>)[key];
+    if (item === undefined) continue;
+    if (load && (key === "limits" || key === "pipeline")) {
+      copy[key] = copyOptions(item, key);
+    } else if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+      copy[key] = item;
+    } else {
+      throw invalidOptions(`${label}.${key} must be a string, number, or boolean.`);
+    }
+  }
+  return copy;
+}
+
+function snapshotOptions(options: unknown, load = false): Record<string, unknown> | undefined {
+  if (options === undefined) return undefined;
+  try {
+    return copyOptions(options, "options", load);
+  } catch (cause) {
+    if (cause instanceof BaoziError) throw cause;
+    throw invalidOptions("Could not read options.", cause);
+  }
+}
 
 function isRawError(error: unknown): error is RawError {
   return error instanceof Error && error.name === "BaoziError"
@@ -198,14 +309,16 @@ export class SceneHandle implements Disposable {
 
   /** @internal */
   static load(WasmScene: WasmSceneClass, name: string, data: Uint8Array, options?: LoadOptions): ImportResult {
-    if (typeof name !== "string" || !ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== "[object Uint8Array]") {
-      throw new BaoziError("options", "options.invalid", "loadBytes expects a filename and a Uint8Array.");
+    if (typeof name !== "string") {
+      throw invalidOptions("loadBytes expects a filename string.");
     }
-    const scene = new SceneHandle(callWasm(() => WasmScene.load(name, data, options)));
+    const snapshot = snapshotOptions(options, true);
+    const bytes = inputView(data);
+    const scene = new SceneHandle(callWasm(() => WasmScene.load(name, bytes, snapshot)));
     try {
       return { ...scene.importInfo(), scene };
     } catch (error) {
-      scene.free();
+      try { scene.free(); } catch { /* Preserve the import error. */ }
       throw error;
     }
   }
@@ -216,8 +329,11 @@ export class SceneHandle implements Disposable {
       return;
     }
     this.#scene = undefined;
-    finalizers?.unregister(this);
-    callWasm(() => scene.free());
+    try {
+      callWasm(() => scene.free());
+    } finally {
+      finalizers?.unregister(this);
+    }
   }
 
   [dispose](): void {
@@ -232,28 +348,46 @@ export class SceneHandle implements Disposable {
     return this.#withScene((scene) => scene.summary());
   }
 
+  meshInfo(mesh: number): MeshInfo {
+    requireNumber(mesh, "mesh");
+    return this.#withScene((scene) => scene.meshInfo(mesh));
+  }
+
   primitiveInfo(mesh: number, primitive: number): PrimitiveInfo {
+    requirePrimitiveIndices(mesh, primitive);
     return this.#withScene((scene) => scene.primitiveInfo(mesh, primitive));
   }
 
   /** Packed XYZ rows in the source precision. */
   positions(mesh: number, primitive: number): Float32Array | Float64Array {
+    requirePrimitiveIndices(mesh, primitive);
     return this.#withScene((scene) => scene.positions(mesh, primitive));
   }
 
   normals(mesh: number, primitive: number): Float32Array | null {
+    requirePrimitiveIndices(mesh, primitive);
     return this.#withScene((scene) => scene.normals(mesh, primitive));
   }
 
+  /** Packed XYZW tangents, or null if absent. */
+  tangents(mesh: number, primitive: number): Float32Array | null {
+    requirePrimitiveIndices(mesh, primitive);
+    return this.#withScene((scene) => scene.tangents(mesh, primitive));
+  }
+
   texcoords(mesh: number, primitive: number, set: number): Float32Array | null {
+    requirePrimitiveIndices(mesh, primitive);
+    requireNumber(set, "set");
     return this.#withScene((scene) => scene.texcoords(mesh, primitive, set));
   }
 
   indices(mesh: number, primitive: number): Uint32Array | null {
+    requirePrimitiveIndices(mesh, primitive);
     return this.#withScene((scene) => scene.indices(mesh, primitive));
   }
 
   polygonFaceSizes(mesh: number, primitive: number): Uint32Array | null {
+    requirePrimitiveIndices(mesh, primitive);
     return this.#withScene((scene) => scene.polygonFaceSizes(mesh, primitive));
   }
 
@@ -266,31 +400,48 @@ export class SceneHandle implements Disposable {
   }
 
   condition(options?: PipelineOptions): Diagnostic[] {
-    return this.#withScene((scene) => scene.condition(options));
+    this.#requireScene();
+    const snapshot = snapshotOptions(options);
+    return this.#withScene((scene) => scene.condition(snapshot));
   }
 
   normalize(options?: NormalizeOptions): Diagnostic[] {
-    return this.#withScene((scene) => scene.normalize(options));
+    this.#requireScene();
+    const snapshot = snapshotOptions(options);
+    return this.#withScene((scene) => scene.normalize(snapshot));
   }
 
   /** The baked scene has its own lifetime. */
   bakeFrame(clip: number, timeSeconds: number): SceneHandle {
+    requireNumber(clip, "clip");
+    requireNumber(timeSeconds, "timeSeconds");
     return new SceneHandle(this.#withScene((scene) => scene.bakeFrame(clip, timeSeconds)));
   }
 
   buildMeshlets(mesh: number, primitive: number, options?: MeshletOptions): MeshletStreams {
-    return this.#withScene((scene) => scene.buildMeshlets(mesh, primitive, options));
+    this.#requireScene();
+    requirePrimitiveIndices(mesh, primitive);
+    const snapshot = snapshotOptions(options);
+    return this.#withScene((scene) => scene.buildMeshlets(mesh, primitive, snapshot));
   }
 
   exportBytes(name: string, options?: ExportOptions): ExportResult {
-    return this.#withScene((scene) => scene.exportBytes(name, options));
+    this.#requireScene();
+    if (typeof name !== "string") throw invalidOptions("exportBytes expects a filename string.");
+    const snapshot = snapshotOptions(options);
+    return this.#withScene((scene) => scene.exportBytes(name, snapshot));
   }
 
-  #withScene<T>(operation: (scene: RawScene) => T): T {
+  #requireScene(): RawScene {
     const scene = this.#scene;
     if (scene === undefined) {
       throw new BaoziError("internal", "scene.disposed", "The scene has been disposed.");
     }
+    return scene;
+  }
+
+  #withScene<T>(operation: (scene: RawScene) => T): T {
+    const scene = this.#requireScene();
     return callWasm(() => operation(scene));
   }
 }

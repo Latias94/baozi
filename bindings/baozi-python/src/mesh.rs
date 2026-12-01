@@ -1,36 +1,14 @@
-use std::cell::Cell;
-use std::collections::TryReserveError;
 use std::sync::Arc;
 
 use baozi::Scene;
 use baozi::scene::{AttributeDomain, LogicalMesh, Positions, TexcoordValues, TopologyKind};
-use numpy::{Element, PyArray1, PyArrayMethods};
-use pyo3::exceptions::{PyMemoryError, PyNotImplementedError, PyOverflowError, PyRuntimeError};
+use pyo3::exceptions::{PyNotImplementedError, PyOverflowError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyList, PyMemoryView};
+use pyo3::types::PyList;
 
-thread_local! {
-    static PREPARING_STREAMS: Cell<bool> = const { Cell::new(false) };
-}
-
-struct StreamPreparation;
-
-impl StreamPreparation {
-    fn enter() -> PyResult<Self> {
-        if PREPARING_STREAMS.replace(true) {
-            Err(PyRuntimeError::new_err("reentrant mesh stream preparation"))
-        } else {
-            Ok(Self)
-        }
-    }
-}
-
-impl Drop for StreamPreparation {
-    fn drop(&mut self) {
-        PREPARING_STREAMS.set(false);
-    }
-}
+use crate::buffer::{ReadOnlyBuffer, array_view};
+use crate::repr_option;
 
 /// Shared mesh geometry in a scene, addressed by its zero-based ID.
 #[pyclass(frozen, module = "baozi._baozi")]
@@ -56,6 +34,15 @@ impl Mesh {
 
 #[pymethods]
 impl Mesh {
+    fn __repr__(&self) -> String {
+        format!(
+            "Mesh(id={}, name={}, primitives={})",
+            self.index,
+            repr_option(self.name()),
+            self.mesh().primitives.len(),
+        )
+    }
+
     #[getter]
     fn id(&self) -> usize {
         self.index
@@ -68,31 +55,21 @@ impl Mesh {
 
     #[getter]
     fn primitives<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let primitives = if let Some(primitives) = self.primitives.get(py) {
-            primitives
-        } else {
-            let _preparing = StreamPreparation::enter()?;
-            // Import hooks can call this accessor. Resolve NumPy before taking the cache lock.
-            numpy::get_array_module(py)?;
-            let asarray = py.import("numpy")?.getattr("asarray")?.unbind();
-            self.primitives.get_or_try_init(py, || {
-                (0..self.mesh().primitives.len())
-                    .map(|index| {
-                        let primitive = Primitive::new(
-                            py,
-                            Arc::clone(&self.scene),
-                            self.index,
-                            index,
-                            &asarray,
-                        )?;
-                        Py::new(py, primitive)
-                    })
-                    .collect::<PyResult<_>>()
-            })?
-        };
+        let primitives = self.primitives.get_or_try_init(py, || {
+            (0..self.mesh().primitives.len())
+                .map(|index| {
+                    Py::new(
+                        py,
+                        Primitive::new(Arc::clone(&self.scene), self.index, index),
+                    )
+                })
+                .collect::<PyResult<_>>()
+        })?;
         PyList::new(py, primitives.iter().map(|primitive| primitive.bind(py)))
     }
 }
+
+type StreamCache = PyOnceLock<Py<ReadOnlyBuffer>>;
 
 /// A drawable part of a mesh, with read-only NumPy views of its attribute streams.
 #[pyclass(frozen, module = "baozi._baozi")]
@@ -100,76 +77,52 @@ pub(crate) struct Primitive {
     scene: Arc<Scene>,
     mesh_index: usize,
     index: usize,
-    asarray: Py<PyAny>,
-    positions: Py<PyMemoryView>,
-    normals: Option<Py<PyMemoryView>>,
-    texcoords: Vec<Py<PyMemoryView>>,
-    indices: Option<Py<PyMemoryView>>,
+    positions: StreamCache,
+    normals: StreamCache,
+    texcoords: Vec<StreamCache>,
+    indices: StreamCache,
 }
 
 impl Primitive {
-    fn new(
-        py: Python<'_>,
-        scene: Arc<Scene>,
-        mesh_index: usize,
-        index: usize,
-        asarray: &Py<PyAny>,
-    ) -> PyResult<Self> {
-        let primitive = &scene.meshes[mesh_index].primitives[index];
-        let positions = match &primitive.positions {
-            Positions::F32(values) => snapshot_rows(py, values),
-            Positions::F64(values) => snapshot_rows(py, values),
-            _ => Err(PyNotImplementedError::new_err(
-                "unsupported position precision",
-            )),
-        }?;
-        let normals = primitive
-            .normals
-            .as_ref()
-            .map(|channel| snapshot_rows(py, &channel.values))
-            .transpose()?;
-        let texcoords = primitive
-            .texcoords
-            .iter()
-            .map(|channel| match &channel.values {
-                TexcoordValues::Vec2(values) => snapshot_rows(py, values),
-                TexcoordValues::Vec3(values) => snapshot_rows(py, values),
-                _ => Err(unsupported_texcoords()),
-            })
-            .collect::<PyResult<_>>()?;
-        let indices = primitive
-            .indices
-            .as_ref()
-            .map(|values| PyMemoryView::from(snapshot(py, values)?.as_any()).map(Bound::unbind))
-            .transpose()?;
-        Ok(Self {
+    fn new(scene: Arc<Scene>, mesh_index: usize, index: usize) -> Self {
+        let uv_count = scene.meshes[mesh_index].primitives[index].texcoords.len();
+        Self {
             scene,
             mesh_index,
             index,
-            asarray: asarray.clone_ref(py),
-            positions,
-            normals,
-            texcoords,
-            indices,
-        })
+            positions: PyOnceLock::new(),
+            normals: PyOnceLock::new(),
+            texcoords: (0..uv_count).map(|_| PyOnceLock::new()).collect(),
+            indices: PyOnceLock::new(),
+        }
     }
 
     fn primitive(&self) -> &baozi::scene::Primitive {
         &self.scene.meshes[self.mesh_index].primitives[self.index]
     }
 
-    fn array_view<'py>(
-        &self,
-        py: Python<'py>,
-        view: &Py<PyMemoryView>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        // The stored buffer keeps its original shape and dtype even if callers edit an ndarray.
-        self.asarray.bind(py).call1((view.bind(py),))
+    fn prepare_positions(&self, py: Python<'_>) -> PyResult<ReadOnlyBuffer> {
+        match &self.primitive().positions {
+            Positions::F32(values) => ReadOnlyBuffer::f32_rows(py, values),
+            Positions::F64(values) => ReadOnlyBuffer::f64_rows(py, values),
+            _ => Err(PyNotImplementedError::new_err(
+                "unsupported position precision",
+            )),
+        }
     }
 }
 
 #[pymethods]
 impl Primitive {
+    fn __repr__(&self) -> String {
+        format!(
+            "Primitive(topology={:?}, vertices={}, corners={})",
+            self.topology(),
+            self.vertex_count(),
+            self.corner_count(),
+        )
+    }
+
     #[getter]
     fn topology(&self) -> &'static str {
         match self.primitive().topology {
@@ -205,7 +158,7 @@ impl Primitive {
         self.primitive()
             .normals
             .as_ref()
-            .and_then(|normals| domain_name(normals.domain))
+            .map(|normals| domain_name(normals.domain))
     }
 
     #[getter]
@@ -220,7 +173,7 @@ impl Primitive {
                     _ => return Err(unsupported_texcoords()),
                 };
                 Ok(TexcoordInfo {
-                    domain: domain_name(channel.domain).unwrap_or("unknown"),
+                    domain: domain_name(channel.domain),
                     components,
                     name: channel.name.clone(),
                 })
@@ -230,14 +183,19 @@ impl Primitive {
 
     /// Returns a read-only view of the mesh-local positions in their original precision.
     fn positions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.array_view(py, &self.positions)
+        array_view(py, &self.positions, || self.prepare_positions(py))
     }
 
     /// Returns the normals in normal-domain order, if present.
     fn normals<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        self.normals
+        self.primitive()
+            .normals
             .as_ref()
-            .map(|array| self.array_view(py, array))
+            .map(|channel| {
+                array_view(py, &self.normals, || {
+                    ReadOnlyBuffer::f32_rows(py, &channel.values)
+                })
+            })
             .transpose()
     }
 
@@ -248,16 +206,25 @@ impl Primitive {
         py: Python<'py>,
         #[pyo3(from_py_with = texcoord_index)] set: Option<usize>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        set.and_then(|index| self.texcoords.get(index))
-            .map(|array| self.array_view(py, array))
-            .transpose()
+        let Some(index) = set.filter(|&index| index < self.texcoords.len()) else {
+            return Ok(None);
+        };
+        array_view(py, &self.texcoords[index], || {
+            match &self.primitive().texcoords[index].values {
+                TexcoordValues::Vec2(values) => ReadOnlyBuffer::f32_rows(py, values),
+                TexcoordValues::Vec3(values) => ReadOnlyBuffer::f32_rows(py, values),
+                _ => Err(unsupported_texcoords()),
+            }
+        })
+        .map(Some)
     }
 
     /// Returns the explicit corner-to-vertex indices, if present.
     fn indices<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        self.indices
-            .as_ref()
-            .map(|array| self.array_view(py, array))
+        self.primitive()
+            .indices
+            .as_deref()
+            .map(|values| array_view(py, &self.indices, || ReadOnlyBuffer::indices(py, values)))
             .transpose()
     }
 }
@@ -270,12 +237,24 @@ pub(crate) struct TexcoordInfo {
     name: Option<String>,
 }
 
-fn domain_name(domain: AttributeDomain) -> Option<&'static str> {
+#[pymethods]
+impl TexcoordInfo {
+    fn __repr__(&self) -> String {
+        format!(
+            "TexcoordInfo(domain={:?}, components={}, name={})",
+            self.domain,
+            self.components,
+            repr_option(self.name.as_deref()),
+        )
+    }
+}
+
+fn domain_name(domain: AttributeDomain) -> &'static str {
     match domain {
-        AttributeDomain::Vertex => Some("vertex"),
-        AttributeDomain::Corner => Some("corner"),
-        AttributeDomain::Face => Some("face"),
-        _ => None,
+        AttributeDomain::Vertex => "vertex",
+        AttributeDomain::Corner => "corner",
+        AttributeDomain::Face => "face",
+        _ => "unknown",
     }
 }
 
@@ -291,28 +270,57 @@ fn unsupported_texcoords() -> PyErr {
     PyNotImplementedError::new_err("unsupported texture coordinate component count")
 }
 
-fn snapshot_rows<T: Element + Copy, const N: usize>(
-    py: Python<'_>,
-    rows: &[[T; N]],
-) -> PyResult<Py<PyMemoryView>> {
-    let array = snapshot(py, rows.as_flattened())?.reshape([rows.len(), N])?;
-    PyMemoryView::from(array.as_any()).map(Bound::unbind)
-}
+#[cfg(test)]
+mod tests {
+    use baozi::scene::{TexcoordChannel, TypedAttribute};
 
-fn snapshot<'py, T: Element + Copy>(
-    py: Python<'py>,
-    values: &[T],
-) -> PyResult<Bound<'py, PyArray1<T>>> {
-    let data = py
-        .detach(|| {
-            let mut data = Vec::new();
-            data.try_reserve_exact(values.len())?;
-            data.extend_from_slice(values);
-            Ok::<_, TryReserveError>(data)
-        })
-        .map_err(|_| PyMemoryError::new_err("could not allocate mesh buffer snapshot"))?;
-    let array = PyArray1::from_vec(py, data);
-    // Set the flag on the base array before reshaping or creating views.
-    array.call_method1(pyo3::intern!(py, "setflags"), (false,))?;
-    Ok(array)
+    use super::*;
+
+    #[test]
+    fn stream_owner_keeps_bytes_after_the_core_scene_drops() {
+        Python::initialize();
+        Python::attach(|py| {
+            let mut geometry = baozi::scene::Primitive::new(
+                TopologyKind::Points,
+                Positions::F64(vec![[1.0, 2.0, 3.0]]),
+            );
+            geometry.normals = Some(TypedAttribute::new(
+                AttributeDomain::Vertex,
+                vec![[0.0, 0.0, 1.0]],
+            ));
+            geometry.texcoords.push(TexcoordChannel::new(
+                AttributeDomain::Vertex,
+                TexcoordValues::Vec2(vec![[0.0, 0.0]]),
+            ));
+            geometry.indices = Some(vec![0]);
+            let mut scene = Scene::default();
+            scene.add_mesh(LogicalMesh::new(vec![geometry]));
+            let scene = Arc::new(scene);
+            let weak = Arc::downgrade(&scene);
+
+            let owner = {
+                let mesh = Mesh::new(scene, 0);
+                let primitives = mesh.primitives(py).unwrap();
+                let value = primitives.get_item(0).unwrap();
+                let primitive = value.cast::<Primitive>().unwrap().get();
+                assert_eq!(primitive.texcoord_sets().unwrap().len(), 1);
+                assert!(primitive.positions.get(py).is_none());
+                assert!(primitive.normals.get(py).is_none());
+                assert!(primitive.texcoords.iter().all(|set| set.get(py).is_none()));
+                assert!(primitive.indices.get(py).is_none());
+                Py::new(py, primitive.prepare_positions(py).unwrap()).unwrap()
+            };
+
+            assert!(weak.upgrade().is_none());
+            let interface = owner.bind(py).getattr("__array_interface__").unwrap();
+            assert_eq!(
+                interface
+                    .get_item("shape")
+                    .unwrap()
+                    .extract::<(usize, usize)>()
+                    .unwrap(),
+                (1, 3)
+            );
+        });
+    }
 }

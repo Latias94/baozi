@@ -1,6 +1,7 @@
+from contextlib import redirect_stderr
 import gzip
 import hashlib
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import os
 import shutil
@@ -41,6 +42,31 @@ class LicenseCommandTests(unittest.TestCase):
             bundle_cli_licenses.main([self.target, "THIRD_PARTY_LICENSES.txt"])
         collect.assert_called_once_with(self.target)
         write_bundle.assert_called_once_with("notices", encoding="utf-8", newline="\n")
+
+    def test_invalid_cli_combinations_are_rejected_before_collecting_notices(self):
+        check = ["--target", self.target, "--check"]
+        write = [self.target, "THIRD_PARTY_LICENSES.txt"]
+        for args, message in (
+            ([], "provide the target triple and output path"),
+            (write[:1], "provide the target triple and output path"),
+            (check[:2], "provide the target triple and output path"),
+            (write + check[:2], "provide the target triple and output path"),
+            (["--check"], "use --target TARGET --check"),
+            (write + ["--check"], "use --target TARGET --check"),
+            (check + write, "use --target TARGET --check"),
+        ):
+            with (
+                self.subTest(args=args),
+                patch.object(bundle_cli_licenses, "cli_license_notices") as collect,
+                patch.object(Path, "write_text") as write_bundle,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    bundle_cli_licenses.main(args)
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+                collect.assert_not_called()
+                write_bundle.assert_not_called()
 
 
 class NativeArchiveTests(unittest.TestCase):

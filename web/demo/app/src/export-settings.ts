@@ -8,6 +8,16 @@ export function isUsdExport(format: ExportConfig["format"]): boolean {
   return format === "usdz" || format === "usda" || format === "usdc";
 }
 
+export function exportSpaceError(
+  space: PipelineConfig["target_space"],
+  format: ExportConfig["format"],
+): string | null {
+  if (isGltfExport(format) && space !== "preserve" && space !== "gltf") {
+    return "glTF and GLB outputs use glTF conventions. Choose Auto or glTF as the Target Space.";
+  }
+  return null;
+}
+
 export function exportDefaults(config: ExportConfig) {
   const web = config.preset === "web";
   const gltf = isGltfExport(config.format);

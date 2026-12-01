@@ -1,5 +1,9 @@
 //! Native Python bindings for the Baozi asset pipeline.
 
+#[cfg(panic = "abort")]
+compile_error!("baozi-python must be compiled with panic = \"unwind\"");
+
+mod buffer;
 mod error;
 mod mesh;
 mod options;
@@ -12,10 +16,15 @@ use baozi::{ImportError, ImportLimits};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
+use self::buffer::ReadOnlyBuffer;
 use self::mesh::{Mesh, Primitive, TexcoordInfo};
 use self::options::LoadOptions;
 use self::report::{Diagnostic, ExportReport, ImportReport, ObservedAsset, SourceLocation};
 use self::scene::{Animation, Bounds, Material, Node, Scene};
+
+fn repr_option(value: Option<impl std::fmt::Debug>) -> String {
+    value.map_or_else(|| "None".to_owned(), |value| format!("{value:?}"))
+}
 
 /// Loads a file and resolves related assets relative to its directory.
 #[pyfunction]
@@ -85,6 +94,7 @@ fn _baozi(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Mesh>()?;
     module.add_class::<Primitive>()?;
     module.add_class::<TexcoordInfo>()?;
+    module.add_class::<ReadOnlyBuffer>()?;
     module.add_function(wrap_pyfunction!(load_file, module)?)?;
     module.add_function(wrap_pyfunction!(load_bytes, module)?)?;
     Ok(())

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -29,6 +29,10 @@ from baozi import (
     load_bytes,
     load_file,
 )
+from baozi._baozi import ReadOnlyBuffer
+
+if TYPE_CHECKING:
+    ReadOnlyBuffer()  # type: ignore[call-arg]
 
 
 def smoke(path: Path, data: bytes) -> None:
@@ -63,13 +67,20 @@ def smoke(path: Path, data: bytes) -> None:
     for mesh in scene.meshes:
         assert_type(mesh.primitives, list[Primitive])
         for primitive in mesh.primitives:
-            assert_type(primitive.positions(), NDArray[np.float32] | NDArray[np.float64])
+            positions = assert_type(primitive.positions(), NDArray[np.float32] | NDArray[np.float64])
+            owner = positions.base
+            if isinstance(owner, ReadOnlyBuffer):
+                interface = owner.__array_interface__
+                assert_type(interface["data"], tuple[int, Literal[True]])
+                assert_type(interface["shape"], tuple[int] | tuple[int, int])
+                assert_type(interface["version"], Literal[3])
             assert_type(primitive.normals(), NDArray[np.float32] | None)
-            assert_type(primitive.normal_domain, Literal["vertex", "corner", "face"] | None)
+            assert_type(primitive.normal_domain, Literal["vertex", "corner", "face", "unknown"] | None)
             assert_type(primitive.texcoords(set=1), NDArray[np.float32] | None)
             assert_type(primitive.texcoord_sets, list[TexcoordInfo])
             for texcoord in primitive.texcoord_sets:
                 assert_type(texcoord.components, Literal[2, 3])
+                assert_type(texcoord.domain, Literal["vertex", "corner", "face", "unknown"])
             assert_type(primitive.indices(), NDArray[np.uint32] | None)
 
     bounds = assert_type(scene.compute_bounds(), Bounds | None)
@@ -77,6 +88,7 @@ def smoke(path: Path, data: bytes) -> None:
         assert_type(bounds.min, tuple[float, float, float])
         assert_type(bounds.max, tuple[float, float, float])
     assert_type(scene.inspect_features(), dict[str, list[str]])
+    assert_type(scene.__repr__(), str)
     scene.validate()
     assert_type(scene.condition(pipeline=pipeline), Scene)
     assert_type(scene.normalize(anchor="ground", mode="bake_geometry", target_extent=2.0), Scene)
@@ -88,3 +100,4 @@ def smoke(path: Path, data: bytes) -> None:
 def error_details(error: BaoziError) -> None:
     assert_type(error.code, str)
     assert_type(error.diagnostics, list[Diagnostic])
+    assert_type(BaoziError("message").diagnostics, list[Diagnostic])

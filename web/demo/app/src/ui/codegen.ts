@@ -15,7 +15,8 @@ export function generateRustSnippet(
   const gltf = isGltfExport(exp.format);
   const usd = isUsdExport(exp.format);
   const defaults = exportDefaults(exp);
-  const targetSpace = pipe.target_space === "preserve" ? defaults.targetSpace : pipe.target_space;
+  const useDefaultSpace = pipe.target_space === "preserve" || (gltf && pipe.target_space === "gltf");
+  const targetSpace = useDefaultSpace ? defaults.targetSpace : pipe.target_space;
   const textureTarget = pipe.texture_target === "auto" ? defaults.textureTarget : pipe.texture_target;
   const maxTextureSize = pipe.max_texture_size ?? defaults.maxTextureSize;
   const hasTexturePass = textureTarget !== "preserve" || maxTextureSize !== null;
@@ -23,9 +24,8 @@ export function generateRustSnippet(
   const simplify = pipe.simplify_ratio < 0.999;
 
   const flags: string[] = [];
-  const triangulate = pipe.triangulate || pipe.generate_tangents || pipe.optimize_gpu || simplify ||
-    (web && (gltf || exp.format === "3mf" || exp.format === "stl"));
-  if (triangulate) flags.push("TRIANGULATE");
+  const triangulate = pipe.triangulate || pipe.generate_tangents || pipe.optimize_gpu || simplify;
+  if (!web && triangulate) flags.push("TRIANGULATE");
   if (pipe.generate_normals) flags.push("GENERATE_NORMALS");
   if (pipe.generate_tangents) flags.push("GENERATE_TANGENTS");
   if (pipe.limit_bone_weights) flags.push("LIMIT_BONE_WEIGHTS");
@@ -64,7 +64,7 @@ export function generateRustSnippet(
   lines.push("    .with_max_vertices(8_000_000)");
   lines.push("    .with_max_indices(24_000_000);");
   lines.push("");
-  lines.push("let mut report = Importer::default()");
+  lines.push(`let ${hasPipe ? "mut " : ""}report = Importer::default()`);
   lines.push(`    .with_mode(ImportMode::${load.strict ? "Strict" : "Lenient"})`);
   lines.push("    .with_limits(limits)");
   if (load.capture_custom_properties) {

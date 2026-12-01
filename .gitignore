@@ -12,10 +12,13 @@
 /bindings/baozi-wasm/pkg*
 /bindings/baozi-wasm/dist
 /bindings/baozi-wasm/node_modules
+/bindings/baozi-wasm/*.tgz
 /bindings/baozi-python/target
+/bindings/baozi-python/dist
 /bindings/baozi-python/.venv
 /bindings/baozi-python/.pytest_cache
 /bindings/baozi-python/.mypy_cache
+/bindings/baozi-python/**/*.egg-info
 /bindings/baozi-python/**/*.so
 /bindings/baozi-python/**/*.pyd
 /bindings/baozi-python/**/*.whl
