@@ -32,6 +32,28 @@ Each cluster has a local index stream, an enclosing sphere, and a conservative b
 Use `quality::analyze_scene_quality` to measure authored surface defects, watertightness, area,
 and signed volume before animation or deformation.
 
+## Baking a static pose
+
+Use `bake_frame` to sample a clip and return a new static scene. It is also available as
+`baozi::eval::bake_frame` with the facade's `eval` feature.
+
+```rust
+use baozi_core::{AnimationClipId, Scene};
+
+fn first_frame(scene: &Scene) -> Result<Scene, baozi_eval::EvalError> {
+    baozi_eval::bake_frame(scene, AnimationClipId::new(0), 0.0)
+}
+```
+
+`SceneEvaluator::bake_rest` uses the authored pose, and `bake_pose` uses a pose sampled from
+the same scene. With `bake_pose_with`, set the `BakeOptions` mesh, vertex, and index limits
+to bound output geometry, and provide a `CancellationToken` to interrupt baking.
+
+Baking materializes TRS, skinning, and active morphs. It removes their animation data and
+leaves glTF animation-pointer properties at their authored values. With `vrm`, `bake_frame`
+also samples node constraints. Deformed normals and tangents need vertex-domain frames.
+The CLI splits vertices at affected seams before evaluating those directions.
+
 ## Deriving a vertex layout
 
 Enable `eval-derive` on `baozi` to use the derive from the facade. With a direct dependency on

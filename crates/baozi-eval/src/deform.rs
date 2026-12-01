@@ -1,12 +1,14 @@
-use std::ops::{AddAssign, Mul, Sub};
-
 use baozi_core::{
-    Aabb, AttributeDomain, AuthoredTransform, InfluenceRows, LogicalMesh, Mat4, MeshInstance,
-    MeshInstanceId, MorphDelta, MorphMode, MorphTargetDeltas, MorphTargetInfo, Positions,
-    Primitive, Scene, TangentBasis,
+    Aabb, AuthoredTransform, CancellationToken, InfluenceRows, LogicalMesh, Mat4, MeshInstance,
+    MeshInstanceId, Positions, Primitive, Scene,
 };
 
-use crate::{EvalError, SceneEvaluator, ScenePose};
+use crate::{EvalError, SceneEvaluator, ScenePose, check_cancelled, checkpoint};
+
+mod morphs;
+
+pub(crate) use morphs::Morphs;
+use morphs::prepare_frames;
 
 /// Reusable world-space vertex streams for one primitive placement.
 ///
@@ -132,7 +134,7 @@ impl SceneEvaluator {
             if locals.is_some_and(<[_]>::is_empty) {
                 continue;
             }
-            let instance = InstancePose::new(scene, pose, id, source)?;
+            let instance = InstancePose::new(scene, pose, id, source, None)?;
             for primitive in &instance.mesh.primitives {
                 if primitive.positions.is_empty() {
                     continue;
@@ -180,7 +182,7 @@ fn primitive_at<'a>(
         None if placement_index == 0 => None,
         None => return Err(EvalError::InvalidData("placement index is out of range")),
     };
-    let instance = InstancePose::new(scene, pose, id, source)?;
+    let instance = InstancePose::new(scene, pose, id, source, None)?;
     let primitive = instance
         .mesh
         .primitives
@@ -193,13 +195,15 @@ fn primitive_at<'a>(
     ))
 }
 
-fn deform(
+pub(crate) fn deform(
     primitive: &Primitive,
     placement: PlacedPrimitive<'_>,
     morphs: Morphs<'_>,
     with_frames: bool,
     out: &mut EvaluatedPrimitive,
 ) -> Result<(), EvalError> {
+    let cancellation = morphs.cancellation;
+    check_cancelled(cancellation)?;
     let rigid_normals = if with_frames {
         prepare_frames(primitive, morphs, out)?;
         Some(
@@ -236,6 +240,7 @@ fn deform(
     };
 
     for (vertex, position) in out.positions.iter_mut().enumerate() {
+        checkpoint(cancellation, vertex)?;
         let skin_matrix = placement.skin_matrix(vertex)?;
         let linear = skin_matrix.unwrap_or(placement.world);
         let local = wide_positions.map_or_else(|| position.map(f64::from), |wide| wide[vertex]);
@@ -265,23 +270,25 @@ fn deform(
         }
     }
     out.wide_positions.clear();
-    Ok(())
+    check_cancelled(cancellation)
 }
 
-struct InstancePose<'a> {
+pub(crate) struct InstancePose<'a> {
     mesh: &'a LogicalMesh,
     weights: &'a [f32],
     node_world: Mat4,
     inverse_skin_node: Option<Mat4>,
     palette: Option<&'a [Mat4]>,
+    cancellation: Option<&'a CancellationToken>,
 }
 
 impl<'a> InstancePose<'a> {
-    fn new(
+    pub(crate) fn new(
         scene: &'a Scene,
         pose: &'a ScenePose,
         id: MeshInstanceId,
         source: &MeshInstance,
+        cancellation: Option<&'a CancellationToken>,
     ) -> Result<Self, EvalError> {
         let mesh = scene.mesh(source.mesh).ok_or(EvalError::InvalidData(
             "mesh instance references an unknown mesh",
@@ -306,8 +313,11 @@ impl<'a> InstancePose<'a> {
                 "pose morph weight count does not match the mesh",
             ));
         }
-        if weights.iter().any(|weight| !weight.is_finite()) {
-            return Err(EvalError::NonFinite("morph weight"));
+        for chunk in weights.chunks(4096) {
+            check_cancelled(cancellation)?;
+            if chunk.iter().any(|weight| !weight.is_finite()) {
+                return Err(EvalError::NonFinite("morph weight"));
+            }
         }
         let palette = if let Some(skin_id) = source.skin {
             let skin = scene.skin(skin_id).ok_or(EvalError::InvalidData(
@@ -321,7 +331,8 @@ impl<'a> InstancePose<'a> {
                     "pose palette does not match the skin",
                 ));
             }
-            for &matrix in palette {
+            for (index, &matrix) in palette.iter().enumerate() {
+                checkpoint(cancellation, index)?;
                 checked_affine(matrix, "skin palette transform")?;
             }
             Some(palette)
@@ -339,23 +350,20 @@ impl<'a> InstancePose<'a> {
             node_world,
             inverse_skin_node,
             palette,
+            cancellation,
         })
     }
 
-    fn morphs(&self, primitive: &'a Primitive) -> Result<Morphs<'a>, EvalError> {
-        if primitive.morph_deltas.len() != self.weights.len() {
-            return Err(EvalError::InvalidData(
-                "primitive morph target count does not match the mesh",
-            ));
-        }
-        Ok(Morphs {
-            targets: &self.mesh.morph_targets,
-            weights: self.weights,
-            deltas: &primitive.morph_deltas,
-        })
+    pub(crate) fn morphs(&self, primitive: &'a Primitive) -> Result<Morphs<'a>, EvalError> {
+        Morphs::new(
+            primitive,
+            &self.mesh.morph_targets,
+            self.weights,
+            self.cancellation,
+        )
     }
 
-    fn place(
+    pub(crate) fn place(
         &self,
         primitive: &'a Primitive,
         local: Option<AuthoredTransform>,
@@ -388,6 +396,7 @@ impl<'a> InstancePose<'a> {
             world,
             skin,
             skin_placement,
+            cancellation: self.cancellation,
         })
     }
 
@@ -418,13 +427,23 @@ impl<'a> InstancePose<'a> {
     }
 }
 
-struct PlacedPrimitive<'a> {
+pub(crate) struct PlacedPrimitive<'a> {
     world: Mat4,
     skin: Option<(&'a [Mat4], &'a InfluenceRows)>,
     skin_placement: Option<Mat4>,
+    cancellation: Option<&'a CancellationToken>,
 }
 
-impl PlacedPrimitive<'_> {
+impl<'a> PlacedPrimitive<'a> {
+    pub(crate) fn identity(cancellation: Option<&'a CancellationToken>) -> Self {
+        Self {
+            world: Mat4::IDENTITY,
+            skin: None,
+            skin_placement: None,
+            cancellation,
+        }
+    }
+
     fn skin_matrix(&self, vertex: usize) -> Result<Option<Mat4>, EvalError> {
         let Some((palette, rows)) = self.skin else {
             return Ok(None);
@@ -434,7 +453,8 @@ impl PlacedPrimitive<'_> {
             .ok_or(EvalError::InvalidData("invalid skin influence row range"))?;
         let mut columns = [[0.0_f64; 4]; 4];
         let mut active = false;
-        for (&joint, &weight) in joints.iter().zip(weights) {
+        for (index, (&joint, &weight)) in joints.iter().zip(weights).enumerate() {
+            checkpoint(self.cancellation, index)?;
             let matrix = palette.get(joint as usize).ok_or(EvalError::InvalidData(
                 "skin influence joint index is out of range",
             ))?;
@@ -463,190 +483,6 @@ impl PlacedPrimitive<'_> {
             self.skin_placement.map_or(blend, |place| place * blend),
         ))
     }
-}
-
-#[derive(Clone, Copy)]
-struct Morphs<'a> {
-    targets: &'a [MorphTargetInfo],
-    weights: &'a [f32],
-    deltas: &'a [MorphTargetDeltas],
-}
-
-impl Morphs<'_> {
-    fn positions<'a, T>(
-        &self,
-        base: &'a [[T; 3]],
-        scratch: &'a mut Vec<[T; 3]>,
-    ) -> Result<&'a [[T; 3]], EvalError>
-    where
-        T: Copy + From<f32> + AddAssign + Sub<Output = T> + Mul<Output = T>,
-    {
-        if self
-            .deltas
-            .iter()
-            .zip(self.weights)
-            .any(|(delta, &weight)| weight != 0.0 && delta.positions.is_some())
-        {
-            self.copy_positions(base, scratch)?;
-            Ok(scratch)
-        } else {
-            Ok(base)
-        }
-    }
-
-    fn copy_positions<T>(&self, base: &[[T; 3]], out: &mut Vec<[T; 3]>) -> Result<(), EvalError>
-    where
-        T: Copy + From<f32> + AddAssign + Sub<Output = T> + Mul<Output = T>,
-    {
-        out.clear();
-        out.try_reserve(base.len())?;
-        out.extend_from_slice(base);
-        self.apply(
-            out,
-            |target| target.positions.as_ref(),
-            |vertex| base[vertex],
-        )
-    }
-
-    fn apply<T, const N: usize>(
-        &self,
-        fields: &mut [[T; N]],
-        delta_for: impl Fn(&MorphTargetDeltas) -> Option<&MorphDelta>,
-        base: impl Fn(usize) -> [T; 3],
-    ) -> Result<(), EvalError>
-    where
-        T: Copy + From<f32> + AddAssign + Sub<Output = T> + Mul<Output = T>,
-    {
-        let vertex_count = fields.len();
-        for ((target, &weight), info) in self.deltas.iter().zip(self.weights).zip(self.targets) {
-            if weight == 0.0 {
-                continue;
-            }
-            let Some(delta) = delta_for(target) else {
-                continue;
-            };
-            let absolute = match info.mode {
-                MorphMode::Relative => false,
-                MorphMode::Absolute => true,
-                _ => return Err(EvalError::Unsupported("morph target mode")),
-            };
-            let weight = T::from(weight);
-            let mut apply = |index: usize, delta: [f32; 3]| {
-                let origin = if absolute {
-                    base(index)
-                } else {
-                    [T::from(0.0); 3]
-                };
-                for (value, (delta, origin)) in fields[index][..3]
-                    .iter_mut()
-                    .zip(delta.into_iter().zip(origin))
-                {
-                    *value += weight * (T::from(delta) - origin);
-                }
-            };
-            match delta {
-                MorphDelta::Dense(values) if values.len() == vertex_count => {
-                    for (index, &value) in values.iter().enumerate() {
-                        apply(index, value);
-                    }
-                }
-                MorphDelta::Sparse { indices, values }
-                    if indices.len() == values.len()
-                        && indices
-                            .last()
-                            .is_none_or(|&last| (last as usize) < vertex_count)
-                        && indices.windows(2).all(|pair| pair[0] < pair[1]) =>
-                {
-                    for (&index, &value) in indices.iter().zip(values) {
-                        apply(index as usize, value);
-                    }
-                }
-                MorphDelta::Dense(_) | MorphDelta::Sparse { .. } => {
-                    return Err(EvalError::InvalidData("invalid morph delta layout"));
-                }
-                _ => return Err(EvalError::Unsupported("morph delta encoding")),
-            }
-        }
-        Ok(())
-    }
-}
-
-fn prepare_frames(
-    primitive: &Primitive,
-    morphs: Morphs<'_>,
-    out: &mut EvaluatedPrimitive,
-) -> Result<(), EvalError> {
-    let vertex_count = primitive.positions.len();
-    let normals = primitive.normals.as_ref();
-    if normals.is_some_and(|normals| normals.domain != AttributeDomain::Vertex) {
-        return Err(EvalError::Unsupported(
-            "deformation requires vertex-domain normals",
-        ));
-    }
-    let vertex_tangents = primitive
-        .tangents
-        .as_ref()
-        .filter(|tangents| tangents.domain == AttributeDomain::Vertex);
-    if primitive.morph_deltas.iter().any(|target| {
-        (target.normals.is_some() && normals.is_none())
-            || (target.tangents.is_some() && vertex_tangents.is_none())
-    }) {
-        return Err(EvalError::InvalidData(
-            "morph delta is missing its base vertex attribute",
-        ));
-    }
-    out.has_normals = normals.is_some();
-    if let Some(base) = normals {
-        let values = copy_stream(&mut out.normals, &base.values, vertex_count)?;
-        morphs.apply(
-            values,
-            |target| target.normals.as_ref(),
-            |vertex| base.values[vertex],
-        )?;
-    } else {
-        out.normals.clear();
-    }
-    let tangents = vertex_tangents.filter(|tangents| {
-        normals.is_some()
-            && matches!(
-                tangents.basis,
-                TangentBasis::SignInW | TangentBasis::MikkTSpace(_)
-            )
-    });
-    out.has_tangents = tangents.is_some();
-    if let Some(base) = tangents {
-        let values = copy_stream(&mut out.tangents, &base.values, vertex_count)?;
-        if values.iter().any(|value| !matches!(value[3], -1.0 | 1.0)) {
-            return Err(EvalError::InvalidData("invalid tangent handedness sign"));
-        }
-        morphs.apply(
-            values,
-            |target| target.tangents.as_ref(),
-            |vertex| {
-                let [direction @ .., _] = base.values[vertex];
-                direction
-            },
-        )?;
-    } else {
-        out.tangents.clear();
-    }
-    Ok(())
-}
-
-fn copy_stream<'a, T: Copy>(
-    out: &'a mut Vec<T>,
-    source: &[T],
-    vertex_count: usize,
-) -> Result<&'a mut [T], EvalError> {
-    if source.len() != vertex_count {
-        return Err(EvalError::InvalidData(
-            "vertex attribute count does not match positions",
-        ));
-    }
-    out.clear();
-    out.try_reserve(source.len())?;
-    out.extend_from_slice(source);
-    Ok(out)
 }
 
 fn checked_affine(matrix: Mat4, name: &'static str) -> Result<Mat4, EvalError> {

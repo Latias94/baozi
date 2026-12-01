@@ -296,6 +296,10 @@ impl<'a> PassContext<'a> {
         }
     }
 
+    pub(crate) fn cancellation(&self) -> Option<&CancellationToken> {
+        self.cancellation.as_ref()
+    }
+
     /// Records a warning with the pass name as its diagnostic code.
     pub fn warn(&mut self, pass: &'static str, message: impl Into<String>) {
         self.warn_with_code(pass, pass, message);

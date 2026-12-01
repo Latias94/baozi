@@ -1,9 +1,10 @@
 use baozi::{
-    Mat4, Scene,
+    Mat4, Scene, Vec3,
+    eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose},
     postprocess::{PostProcessDiagnostic, PostProcessErrorKind},
     scene::{
-        AttributeDomain, FrontFaceWinding, Handedness, ImageData, Primitive, TangentBasis,
-        TexcoordValues, TextureRole, TopologyKind,
+        AnimationClipId, AttributeDomain, FrontFaceWinding, Handedness, ImageData, Primitive,
+        TangentBasis, TexcoordValues, TextureRole, TopologyKind,
     },
 };
 
@@ -396,6 +397,74 @@ fn pre_execution_cancellation_preserves_each_original_scene() {
         let result = run.triangulation.or(run.normals).or(run.conversion);
         assert_cancelled(&result);
         assert_eq!(run.scene, source_scene(seed));
+    }
+}
+
+#[test]
+fn grounds_and_bakes_static_geometry_without_moving_the_original_on_cancel() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/normalize_ground.bin");
+    let report = run(seed).unwrap();
+    assert!(edited(&report.normalization).is_empty());
+    let bounds = report.scene.compute_bounds().unwrap();
+    assert_eq!(bounds.min, Vec3::new(-0.5, 0.0, 0.0));
+    assert_eq!(bounds.max, Vec3::new(0.5, 0.5, 0.0));
+    let worlds = report.scene.compute_world_transforms();
+    let placements: Vec<_> = report.scene.placements(&worlds).collect();
+    assert_eq!(placements.len(), 1);
+    assert_eq!(placements[0].transform, Mat4::IDENTITY);
+    let mut cancelled = *seed;
+    cancelled[3] = 1;
+    let report = run(&cancelled).unwrap();
+    assert_cancelled(&report.normalization);
+    assert_eq!(report.scene, source_scene(seed));
+}
+
+#[test]
+fn normalized_animated_scene_bakes_its_skin_and_morphs_at_the_selected_time() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/normalize_bake_frame.bin");
+    let mut just_normalize = *seed;
+    just_normalize[1] &= !0x40;
+    let staged = run(&just_normalize).unwrap();
+    assert!(edited(&staged.normalization).is_empty());
+    assert_eq!(staged.scene.roots.len(), 1);
+    assert_eq!(staged.scene.compute_bounds().unwrap().max_extent(), 1.0);
+    let clip = AnimationClipId::new(0);
+    let time = staged.scene[clip].duration * 0.37;
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::default();
+    evaluator
+        .evaluate_clip(&staged.scene, clip, time, &mut pose)
+        .unwrap();
+    let mut expected = EvaluatedPrimitive::default();
+    evaluator
+        .deform_primitive(
+            &staged.scene,
+            &pose,
+            baozi::scene::MeshInstanceId(0),
+            0,
+            &mut expected,
+        )
+        .unwrap();
+
+    let report = run(seed).unwrap();
+    assert!(report.baking.unwrap().is_ok());
+    assert!(report.scene.animations.is_empty());
+    assert!(report.scene.skins.is_empty());
+    let instance = &report.scene.mesh_instances[0];
+    let primitive = &report.scene[instance.mesh].primitives[0];
+    let worlds = report.scene.compute_world_transforms();
+    let placement = report.scene.placements(&worlds).next().unwrap();
+    assert_eq!(primitive.positions.len(), expected.positions.len());
+    let baked_corner = placement
+        .transform
+        .transform_point3(primitive.positions.get_f32(2).into());
+    // Vertex 2 receives 25% of the animated joint offset and a 0.435-weight morph.
+    assert!((baked_corner - Vec3::new(0.5, 0.5925, 0.2175)).length() < 1e-5);
+    for (index, expected) in expected.positions.into_iter().enumerate() {
+        let actual = placement
+            .transform
+            .transform_point3(primitive.positions.get_f32(index).into());
+        assert!((actual - Vec3::from_array(expected)).length() < 1e-5);
     }
 }
 

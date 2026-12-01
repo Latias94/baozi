@@ -1,6 +1,6 @@
 use baozi_core::{
-    Axis, FrontFaceWinding, Handedness, Material, Primitive, Scene, SceneSpace, TextureRole,
-    UvOrigin,
+    Axis, Camera, FrontFaceWinding, Handedness, Light, Material, Primitive, Scene, SceneSpace,
+    TextureRole, UvOrigin,
 };
 
 mod animation;
@@ -8,7 +8,7 @@ mod geometry;
 mod node;
 
 use geometry::flip_primitive_uvs;
-pub(super) use geometry::{map_positions, reverse_winding};
+pub(super) use geometry::{map_positions, map_rows, reverse_winding};
 
 use super::ordered;
 use crate::{PassContext, PostProcessError, PostProcessPass};
@@ -127,7 +127,7 @@ impl PostProcessPass for ConvertSpace {
                     "animation pointer values retained without space conversion",
                 );
             }
-            map.convert_optics(scene, ctx)?;
+            map.convert_optics(&mut scene.cameras, &mut scene.lights, ctx)?;
         } else if flip_uv {
             animation::warn_unconverted_texture_animation(scene, ctx, self.name())?;
         }
@@ -214,6 +214,19 @@ impl PostProcessPass for FlipUVs {
 pub(super) fn invert_cross_sign(space: SceneSpace) -> bool {
     (space.handedness == Some(Handedness::LeftHanded))
         ^ (space.front_face_winding == Some(FrontFaceWinding::Clockwise))
+}
+
+pub(super) fn scale_optics(
+    scale: f64,
+    cameras: &mut [Camera],
+    lights: &mut [Light],
+    ctx: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    SpaceMap {
+        basis: Basis::IDENTITY,
+        units: scale,
+    }
+    .convert_optics(cameras, lights, ctx)
 }
 
 fn differs<T: PartialEq>(source: Option<T>, target: Option<T>) -> bool {

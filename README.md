@@ -3,6 +3,22 @@
 Baozi loads 3D models into an owned Rust `Scene`. Load files or bytes with the built-in formats,
 compose geometry passes, and export the scene to a file or an application-provided sink.
 
+**[Open the Browser Workbench](https://frankorz.com/baozi/demo/)** ·
+**[Read the documentation](https://frankorz.com/baozi/)**
+
+## Live Browser Workbench (WASM)
+
+[![Baozi Workbench showing a textured sci-fi helmet and its scene inspector](docs/assets/workbench.webp)](https://frankorz.com/baozi/demo/)
+
+Open a local file or ZIP to inspect scene data, try geometry and texture passes, compare assets,
+and download an export. The pure-Rust Baozi engine runs in a WebAssembly worker and handles
+import, validation, processing, and export in the browser. Three.js draws the preview in the
+WebGL viewport. Screenshot model by theblueturtle_, licensed CC BY 4.0.
+[Damaged Helmet sample and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet) ·
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## Quick start
+
 Baozi is preparing its first canonical release, `0.1.0`. To try the current API, clone this
 repository and add the facade as a path dependency. The registry placeholder `0.0.1` does not
 expose this API.
@@ -36,11 +52,11 @@ them, or `ImageLoadPolicy::Skip` to omit images and their bindings for geometry-
 
 | Format | Cargo feature | Data retained |
 | --- | --- | --- |
-| glTF 2.0 / GLB | `format-gltf` | Meshes, material extensions, textures, animation, skins, morphs, cameras, lights |
-| VRM 1.0 | `format-vrm` | Humanoid and expression bindings, SpringBone, node constraints, and MToon |
+| glTF 2.0 / GLB | `format-gltf` | Meshes, textures, animation and skinning, PBR including `KHR_materials_dispersion` and `KHR_materials_diffuse_transmission`, and `KHR_xmp_json_ld` |
+| VRM 0.x / 1.0 | `format-vrm` | Humanoid and expression bindings, SpringBone, node constraints, and MToon |
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII meshes, pivots, materials, skinning, blend shapes, and animation |
 | COLLADA 1.4 / 1.5 | `format-collada` | F64 meshes, shared node instances, skinning, position morphs, and animation |
-| OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8.0, and USDZ with meshes, supported Preview Surface and MaterialX graphs, static point instancing, skeletal animation, and blend shapes |
+| OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8–0.11, and USDZ with bounded LIVRPS, implicit shapes, Preview Surface and MaterialX, point instances, and UsdSkel |
 | Biovision Hierarchy | `format-bvh` | Joint hierarchies, end sites, and translation and ordered rotation motion tracks |
 | URDF | `format-urdf` | Robot links and joints, visual and collision meshes, and inertial metadata |
 | MJCF | `format-mjcf` | MuJoCo bodies, defaults, asset includes, geoms, joint metadata, lights, and cameras |
@@ -73,6 +89,23 @@ passes. Standalone passes take a pool through `PassContext::with_thread_pool` wh
 `Pipeline::run_with`. With no pool or on WASM, work runs serially.
 [Post-processing usage](crates/baozi-postprocess/README.md)
 
+## Benchmark highlights
+
+On an M4 Pro, the million-triangle runs produced the same GLB bytes before and after
+the memory changes. Earlier results are single samples. The release candidate uses
+the median of three runs.
+
+| Workload | Before | Release candidate |
+| --- | ---: | ---: |
+| USDA import peak RSS | 473.5 MiB | 84.0 MiB |
+| PLY full serial pipeline peak RSS | 560.0 MiB | 216.1 MiB |
+| Binary STL full serial pipeline peak RSS | 449.4 MiB | 237.4 MiB |
+| CesiumMan UASTC texture payload, without / with Zstd | 1,398,528 bytes | 282,547 bytes |
+
+The texture row compares settings on the release candidate with the same UASTC mip chain.
+The geometry profile also produced byte-identical GLBs with one and eight threads.
+[Method, FBX comparators, and Web preset results](docs/testing/benchmarks.md#december-1-release-candidate)
+
 ## Export and convert
 
 Enable the `export` Cargo feature to use `baozi::export::Exporter` with all six writers. Choose
@@ -94,10 +127,13 @@ Run the `baozi` CLI from a source checkout to inspect, validate, compare, or con
 cargo run --locked -p baozi-cli -- inspect model.gltf --json --features --quality
 cargo run --locked -p baozi-cli -- validate model.gltf --strict
 cargo run --locked -p baozi-cli -- convert model.obj model.glb --preset gpu
+cargo run --locked -p baozi-cli -- convert model.gltf web.glb --preset web --center --normalize-extent 2
 ```
 
 `convert --strict` controls import validation. Set `--loss-policy strict` separately when the
-output must represent the input scene without a reported loss.
+output must represent the input scene without a reported loss. `--ground` aligns the
+model's lower bound with the ground plane in its declared up direction. Choose either
+`--center` or `--ground`, and combine it with `--normalize-extent` as needed.
 
 [CLI usage](crates/baozi-cli/README.md)
 
@@ -116,9 +152,20 @@ Use `Importer::with_option(CustomPropertiesOptions::CaptureAll)` to retain autho
 properties from FBX, OpenUSD, and COLLADA. `PrefixAllowlist` limits capture to the requested
 source prefixes. `ImportLimits` bounds retained property count and bytes across the import.
 
-Optional `eval-derive` adds derived GPU vertex layouts. `image-codec` decodes supported images
-to RGBA8 and encodes PNG, lossless WebP, or KTX2 UASTC for glTF. The standalone
-[Bevy adapter](integrations/baozi-bevy/README.md) loads Baozi models as Bevy 0.20 scene assets.
+Add `NormalizeScene::unit_box()` with `Pipeline::with_normalization` to center a scene
+and set its longest extent to one scene unit while keeping animation and skin data in
+place. With `eval`, `baozi::eval::bake_frame(&scene, clip, time_seconds)` produces a
+static scene from a sampled animation clip.
+[Post-processing API](crates/baozi-postprocess/README.md) · [Pose baking API](crates/baozi-eval/README.md)
+
+Optional `eval-derive` adds derived GPU vertex layouts. The
+[minimal wgpu example](tools/consumers/render-wgpu/examples/minimal_wgpu.rs) imports,
+normalizes, and packs an OBJ triangle, then runs an offscreen indexed draw and writes a PNG.
+`image-codec` decodes supported images to RGBA8 and encodes PNG, JPEG, lossless WebP,
+or KTX2 UASTC with optional Zstandard mip
+supercompression for glTF. The CLI's `--preset web` configures meshopt and texture resizing.
+The standalone [Bevy adapter](integrations/baozi-bevy/README.md) loads Baozi models as Bevy
+0.20 scene assets.
 [Engine integration](docs/guides/engine-integration.md) ·
 [Browser viewer](docs/guides/wasm-browser-viewer.md) · [Game archive plugin](docs/guides/proprietary-game-format.md)
 
@@ -131,8 +178,10 @@ companion texture into GLB and USDZ.
 [Format onboarding](docs/contributing/format-onboarding.md) · [Custom plugin example](crates/baozi/examples/custom_format.rs)
 
 The core workspace targets Rust 1.95 and the 2024 edition. The 22 publishable packages share
-one version. Format readers and writers can be used as standalone plugins or through the
-`baozi` facade. Once `0.1.0` ships, patches preserve compatibility within a `0.x` minor line.
+one version. The scene model, import contracts, and post-processing are separate from the
+format plugins, evaluation, codecs, and export writers. Applications can select individual
+crates or use the `baozi` facade. Once `0.1.0` ships, patches preserve compatibility within a
+`0.x` minor line.
 [Roadmap](docs/roadmap.md) · [Release policy](docs/contributing/release-policy.md)
 
 Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

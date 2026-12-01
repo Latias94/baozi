@@ -1,6 +1,7 @@
 # Format Support
 
-[Standards and clause-level gaps](standards-compliance.md) · [Tool comparison](comparison.md)
+[Standards and clause-level gaps](standards-compliance.md) · [Tool comparison](comparison.md) ·
+[Scale and texture benchmarks](../testing/benchmarks.md)
 
 All import profiles in the `0.1.0` candidate are enabled by `all-formats`, included by default
 in `baozi`. These are bounded runtime profiles, not complete implementations of every source
@@ -54,12 +55,21 @@ application metadata in the scene model.
 The `baozi` CLI exposes compression, glTF scene selection, resource placement, and import limits
 alongside its geometry processing presets. `inspect --features` reports feature use by scene
 entity, and `inspect --quality` reports topology and surface measurements. `list-scenes` and
-`list-deps` report the source structure before a full geometry import. `diff --pose-at` compares
-sampled poses, and `convert --bake-frame` writes a sampled static pose. `convert --preset gpu`
+`list-deps` report the source structure before a full geometry import. `convert --preset gpu`
 conditions geometry in the target format's default space. `--loss-policy` controls export
 independently of the `--strict` import flag. [CLI usage](../../crates/baozi-cli/README.md)
 
-## E2 texture delivery
+## Scene preparation
+
+| Operation | Library behavior | CLI behavior |
+| --- | --- | --- |
+| Center, ground, or scale | `Scene::fit_transform` computes the transform from base-pose mesh bounds. `NormalizeScene` adds a shared root transform by default and adjusts declared units inversely to preserve physical size. Authored camera and light distances follow the fit. `NormalizeMode::BakeGeometry` flattens eligible static placements. | `convert --center`, `--ground`, and `--normalize-extent` apply a root transform. The extent is in meters for glTF and GLB and in scene units for other outputs. Grounding uses the native `+Z` up by default for 3MF. |
+| Sample a static frame | `baozi::eval::bake_frame` samples a clip and bakes the evaluated pose into a static scene. `SceneEvaluator` also exposes pose and rest baking with configurable output limits. | `diff --pose-at` compares sampled poses. `convert --bake-frame` writes a sampled static pose. |
+
+[Normalization tests](../../crates/baozi-postprocess/tests/normalize.rs) ·
+[Pose baking tests](../../crates/baozi-eval/tests/bake.rs)
+
+## Texture delivery
 
 The facade's `image-codec` feature enables the texture pass. It is separate from import
 format features and the writer. Library callers choose a `TextureTranscoder` target.
@@ -78,4 +88,4 @@ The CLI ships with the codec enabled and resolves its preset and flags before co
 `--mipmaps` and `--ktx2-supercompression` require KTX2. Set `--mipmaps false`
 to turn off the mip chain when selecting KTX2 with the Web preset. A target runtime
 needs support for any required Meshopt, WebP or Basis KTX2 extension used by the output.
-[Texture standards and evidence](standards-compliance.md#other-formats-and-texture-standards)
+[Texture standards and evidence](standards-compliance.md#draco-ktx2-and-raster-texture-delivery)

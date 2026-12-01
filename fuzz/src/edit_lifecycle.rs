@@ -3,12 +3,14 @@
 use std::{mem, sync::OnceLock};
 
 use baozi::{
-    CancellationToken, ImportLimits, Importer, Pipeline, PostProcessFlags, Scene, SceneSpace,
-    eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose},
+    CancellationToken, EvalError, ImportLimits, Importer, Pipeline, PostProcessFlags, Scene,
+    SceneSpace,
+    eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose, bake_frame},
     formats::{gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter},
     postprocess::{
-        GenerateNormals, NormalMode, OptimizeGraph, PassContext, PostProcessDiagnostic,
-        PostProcessError, PostProcessErrorKind, RemoveRedundantMaterials, Triangulate,
+        GenerateNormals, NormalMode, NormalizeMode, NormalizeScene, OptimizeGraph, PassContext,
+        PostProcessDiagnostic, PostProcessError, PostProcessErrorKind, RemoveRedundantMaterials,
+        Triangulate,
     },
     scene::{AnimationClipId, AnimationTarget, Handedness, Material, Node, TopologyKind},
 };
@@ -50,6 +52,8 @@ pub struct LifecycleRun {
     pub normals: Option<EditResult>,
     pub preparation: Option<EditResult>,
     pub conversion: Option<EditResult>,
+    pub normalization: Option<EditResult>,
+    pub baking: Option<Result<(), EvalError>>,
 }
 
 pub fn run(data: &[u8]) -> Option<LifecycleRun> {
@@ -107,6 +111,8 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
             normals: None,
             preparation: Some(result),
             conversion: None,
+            normalization: None,
+            baking: None,
         });
     }
 
@@ -191,12 +197,50 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
         ));
     }
 
+    let normalization = (operations & 0x20 != 0 && fits_placement_budget(&scene)).then(|| {
+        let pass = if policy & 0x10 == 0 {
+            NormalizeScene::unit_box()
+        } else {
+            NormalizeScene::ground().with_target_extent(1.0)
+        };
+        let pass = if policy & 0x20 == 0 {
+            pass
+        } else {
+            pass.with_mode(NormalizeMode::BakeGeometry)
+        };
+        edit(
+            &mut scene,
+            Pipeline::new().with_normalization(pass),
+            None,
+            None,
+            cancel == 1,
+        )
+    });
+    let baking = if operations & 0x40 != 0 && fits_placement_budget(&scene) {
+        scene
+            .animations
+            .first()
+            .map(|clip| clip.duration * 0.37)
+            .map(|time| {
+                let baked = bake_frame(&scene, AnimationClipId::new(0), time)?;
+                assert!(baked.animations.is_empty());
+                assert!(baked.skins.is_empty());
+                baked.validate().expect("a baked scene must stay valid");
+                assert_scene_reads(&baked);
+                scene = baked;
+                Ok(())
+            })
+    } else {
+        None
+    };
     Some(LifecycleRun {
         scene,
         triangulation,
         normals,
         preparation,
         conversion,
+        normalization,
+        baking,
     })
 }
 
@@ -318,11 +362,20 @@ fn fits_edit_budget(scene: &Scene) -> bool {
     let mut streams = 0;
     let mut custom_scalars = 0;
     for p in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+        let morph_streams = p.morph_deltas.iter().map(|delta| {
+            usize::from(delta.positions.is_some())
+                + usize::from(delta.normals.is_some())
+                + usize::from(delta.tangents.is_some())
+        });
         let primitive_streams = 1
             + usize::from(p.normals.is_some())
+            + usize::from(p.tangents.is_some())
+            + usize::from(p.bitangents.is_some())
+            + usize::from(p.influences.is_some())
             + p.texcoords.len()
             + p.colors.len()
-            + p.custom_attributes.len();
+            + p.custom_attributes.len()
+            + morph_streams.sum::<usize>();
         if primitive_streams > 16 {
             return false;
         }
@@ -335,6 +388,22 @@ fn fits_edit_budget(scene: &Scene) -> bool {
             .sum::<usize>();
     }
     faces <= 64 && streams <= 64 && custom_scalars <= 8_192
+}
+
+fn fits_placement_budget(scene: &Scene) -> bool {
+    let (mut placements, mut vertices, mut corners) = (0usize, 0usize, 0usize);
+    for instance in &scene.mesh_instances {
+        let copies = instance.instance_transforms.as_ref().map_or(1, Vec::len);
+        placements = placements.saturating_add(copies);
+        for primitive in &scene[instance.mesh].primitives {
+            vertices = vertices.saturating_add(copies.saturating_mul(primitive.positions.len()));
+            corners = corners.saturating_add(copies.saturating_mul(primitive.corner_count()));
+        }
+        if placements > 32 || vertices > 1024 || corners > 4096 {
+            return false;
+        }
+    }
+    true
 }
 
 fn assert_evaluation(scene: &Scene) {

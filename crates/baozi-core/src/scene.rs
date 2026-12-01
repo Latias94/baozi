@@ -1,18 +1,20 @@
 use std::ops::{Deref, Index, IndexMut};
 
 use crate::{
-    Aabb, AnimationClip, AnimationClipId, AuthoredTransform, Camera, CameraId, Image, ImageId,
-    Light, LightId, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MaterialVariantId,
-    MeshId, MeshInstance, MeshInstanceId, MetadataMap, Node, NodeId, Sampler, SamplerId,
-    SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError, validate::check_id,
+    AnimationClip, AnimationClipId, AuthoredTransform, Camera, CameraId, CancellationToken, Image,
+    ImageId, Light, LightId, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
+    MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, Node, NodeId, Sampler,
+    SamplerId, SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError, validate::check_id,
     vrm::VrmData,
 };
 
 mod append;
 mod extract;
+mod fit;
 mod queries;
 
 pub use append::SceneAppendMap;
+pub use fit::{NormalizeAnchor, SceneFitError};
 pub use queries::ResolvedTexture;
 
 /// An editable 3D scene with typed IDs into its entity arenas.
@@ -418,30 +420,89 @@ impl Scene {
         output: &mut WorldTransforms,
         scratch: &mut WorldTransformScratch,
     ) {
+        self.try_compute_world_transforms_into(locals, output, scratch, None, None)
+            .expect("could not reserve world transform buffers");
+    }
+
+    fn try_compute_world_transforms_into(
+        &self,
+        locals: &[AuthoredTransform],
+        output: &mut WorldTransforms,
+        scratch: &mut WorldTransformScratch,
+        fitted_parent: Option<Mat4>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), SceneFitError> {
         let worlds = &mut output.0;
         worlds.clear();
+        worlds.try_reserve_exact(self.nodes.len())?;
         worlds.resize(self.nodes.len(), Mat4::IDENTITY);
+        self.walk_world_nodes(
+            scratch,
+            fitted_parent.is_some(),
+            cancellation,
+            |id, parent, node| {
+                let local = locals
+                    .get(id.index())
+                    .copied()
+                    .unwrap_or(node.transform)
+                    .to_matrix();
+                let parent_world = parent
+                    .map(|parent| worlds[parent.index()])
+                    .or(fitted_parent);
+                let world = parent_world.map_or(local, |parent| parent * local);
+                if fitted_parent.is_some() && (!world.is_affine() || !world.is_finite()) {
+                    return Err(SceneFitError::Unrepresentable);
+                }
+                worlds[id.index()] = world;
+                Ok(())
+            },
+        )
+    }
+
+    fn walk_world_nodes(
+        &self,
+        scratch: &mut WorldTransformScratch,
+        strict: bool,
+        cancellation: Option<&CancellationToken>,
+        mut visit: impl FnMut(NodeId, Option<NodeId>, &Node) -> Result<(), SceneFitError>,
+    ) -> Result<(), SceneFitError> {
         scratch.visited.clear();
+        scratch.visited.try_reserve_exact(self.nodes.len())?;
         scratch.visited.resize(self.nodes.len(), false);
         scratch.pending.clear();
+        scratch.pending.try_reserve_exact(self.roots.len())?;
         scratch
             .pending
             .extend(self.roots.iter().rev().map(|&id| (id, None)));
+        let mut steps = 0;
         while let Some((id, parent)) = scratch.pending.pop() {
-            let Some(node) = self.node(id) else { continue };
+            fit::checkpoint(cancellation, steps)?;
+            steps += 1;
+            let Some(node) = self.node(id) else {
+                if strict {
+                    return Err(SceneFitError::Unrepresentable);
+                }
+                continue;
+            };
             if std::mem::replace(&mut scratch.visited[id.index()], true) {
+                if strict {
+                    return Err(SceneFitError::Unrepresentable);
+                }
                 continue;
             }
-            let local = locals
-                .get(id.index())
-                .copied()
-                .unwrap_or(node.transform)
-                .to_matrix();
-            worlds[id.index()] = parent.map_or(local, |parent| worlds[parent.index()] * local);
+            if strict && node.parent != parent {
+                return Err(SceneFitError::Unrepresentable);
+            }
+            visit(id, parent, node)?;
+            scratch.pending.try_reserve(node.children.len())?;
             scratch
                 .pending
                 .extend(node.children.iter().rev().map(|&child| (child, Some(id))));
         }
+        if strict && steps != self.nodes.len() {
+            return Err(SceneFitError::Unrepresentable);
+        }
+        Ok(())
     }
 
     /// Iterates over placements in mesh-instance order, then local transform order.
@@ -510,26 +571,6 @@ impl Scene {
             )
     }
 
-    /// Computes the bounds of authored positions in their base-pose placements.
-    /// A scene without mesh instance records uses mesh-local positions. Explicitly empty placement
-    /// lists contribute no geometry. Skinning and morph evaluation are independent of this query.
-    /// Returns `None` for empty geometry, any non-finite transformed position, or bounds outside
-    /// the finite `f32` range.
-    pub fn compute_bounds(&self) -> Option<Aabb> {
-        let mut extrema = None;
-        if self.mesh_instances.is_empty() {
-            for mesh in &self.meshes {
-                extend_bounds(&mut extrema, mesh, Mat4::IDENTITY)?;
-            }
-        } else {
-            let worlds = self.compute_world_transforms();
-            for placement in self.placements(&worlds) {
-                extend_bounds(&mut extrema, &self[placement.mesh], placement.transform)?;
-            }
-        }
-        extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max))
-    }
-
     /// Runs [`Self::validate`] and consumes the scene to produce a read-only wrapper on success.
     ///
     /// To continue editing a validated scene, recover it with [`Validated::into_inner`].
@@ -537,27 +578,6 @@ impl Scene {
         self.validate()?;
         Ok(Validated(self))
     }
-}
-
-fn extend_bounds(
-    extrema: &mut Option<([f64; 3], [f64; 3])>,
-    mesh: &LogicalMesh,
-    world: Mat4,
-) -> Option<()> {
-    for primitive in &mesh.primitives {
-        for vertex in 0..primitive.positions.len() {
-            let point = world.transform_point3_f64(primitive.positions.get_f64(vertex));
-            if !point.iter().all(|value| value.is_finite()) {
-                return None;
-            }
-            let (min, max) = extrema.get_or_insert((point, point));
-            for lane in 0..3 {
-                min[lane] = min[lane].min(point[lane]);
-                max[lane] = max[lane].max(point[lane]);
-            }
-        }
-    }
-    Some(())
 }
 
 /// Read-only proof that the contained scene passed structural validation.

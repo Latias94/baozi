@@ -1,4 +1,6 @@
-use baozi_core::{AuthoredTransform, Axis, CameraProjection, LightKind, LocalAxes, Mat4, Scene};
+use baozi_core::{
+    AuthoredTransform, Axis, Camera, CameraProjection, Light, LightKind, LocalAxes, Mat4,
+};
 
 use super::{Basis, SpaceMap, signed_axis};
 use crate::{PassContext, PostProcessError};
@@ -42,11 +44,12 @@ impl SpaceMap {
 
     pub(super) fn convert_optics(
         &self,
-        scene: &mut Scene,
+        cameras: &mut [Camera],
+        lights: &mut [Light],
         ctx: &PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         let length = |value: f32| (f64::from(value) * self.units) as f32;
-        for camera in &mut scene.cameras {
+        for camera in cameras {
             ctx.check_cancelled()?;
             let source = camera.projection;
             match &mut camera.projection {
@@ -74,7 +77,7 @@ impl SpaceMap {
             }
             camera.local_axes = self.basis.local_axes(camera.local_axes);
         }
-        for light in &mut scene.lights {
+        for light in lights {
             ctx.check_cancelled()?;
             let (kind, attenuation) = (light.kind, light.attenuation);
             match &mut light.kind {

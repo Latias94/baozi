@@ -14,6 +14,10 @@ pub enum EvalError {
     NonFinite(&'static str),
     /// A buffer could not reserve enough capacity.
     Allocation,
+    /// An operation observed a cancellation request.
+    Cancelled,
+    /// Evaluation would exceed the limit for the named resource.
+    LimitExceeded(&'static str),
     /// A Baozi scene invariant was violated.
     Validation(Box<ValidationError>),
 }
@@ -26,6 +30,8 @@ impl EvalError {
             Self::Unsupported(_) => "eval.unsupported",
             Self::NonFinite(_) => "eval.non_finite",
             Self::Allocation => "eval.allocation",
+            Self::Cancelled => "eval.cancelled",
+            Self::LimitExceeded(_) => "eval.limit_exceeded",
             Self::Validation(_) => "eval.validation",
         }
     }
@@ -38,6 +44,8 @@ impl fmt::Display for EvalError {
             Self::Unsupported(message) => write!(formatter, "unsupported evaluation: {message}"),
             Self::NonFinite(message) => write!(formatter, "non-finite evaluated {message}"),
             Self::Allocation => formatter.write_str("could not allocate an evaluation buffer"),
+            Self::Cancelled => formatter.write_str("pose baking cancelled"),
+            Self::LimitExceeded(resource) => write!(formatter, "{resource} limit exceeded"),
             Self::Validation(error) => error.fmt(formatter),
         }
     }

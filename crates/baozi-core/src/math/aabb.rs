@@ -71,6 +71,12 @@ impl Aabb {
         self.max - self.min
     }
 
+    /// Returns the longest side of a valid box. A width outside `f32` is infinite.
+    pub fn max_extent(self) -> f32 {
+        let Vec3 { x, y, z } = self.extents();
+        x.max(y).max(z)
+    }
+
     /// Returns a finite enclosing box when both endpoints fit in `f32`.
     pub fn try_from_f64_extrema(min: [f64; 3], max: [f64; 3]) -> Option<Self> {
         let bounds = Self::from_f64_extrema(min, max);

@@ -162,7 +162,6 @@ impl ScenePose {
         &mut self.locals
     }
 
-    #[cfg(feature = "vrm")]
     pub(crate) fn check_scene_match(&self, scene: &Scene) -> Result<(), EvalError> {
         if self.sampled_arenas != Some(scene_arenas(scene))
             || self.locals.len() != scene.nodes.len()

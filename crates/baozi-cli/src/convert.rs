@@ -8,8 +8,11 @@ use baozi::export::formats::gltf::{GltfBufferLayout, GltfCompression, GltfImageL
 use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
 use baozi::export::{ExportMode, Exporter, SidecarPolicy};
 use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
-use baozi::postprocess::{PassContext, PostProcessProgress};
-use baozi::{CancellationToken, ImportLimits, SceneSpace};
+use baozi::postprocess::{
+    NormalizeAnchor, NormalizeScene, PassContext, PostProcessError, PostProcessPass,
+    PostProcessProgress,
+};
+use baozi::{CancellationToken, ImportLimits, Scene, SceneSpace};
 use clap::{Args, ValueEnum};
 
 use self::presets::{Compression, Preset, PresetOptions, Supercompression, TextureFormat};
@@ -30,6 +33,15 @@ pub(crate) struct Convert {
     /// Target length unit. glTF and GLB use meters.
     #[arg(long, value_enum)]
     unit: Option<Unit>,
+    /// Move the center of the base-pose bounds to the origin.
+    #[arg(long, conflicts_with = "ground")]
+    center: bool,
+    /// Center across the ground plane and place the lowest side on it along the scene's up axis.
+    #[arg(long)]
+    ground: bool,
+    /// Resize the longest side of the base-pose bounds in scene units.
+    #[arg(long, value_name = "EXTENT", value_parser = positive_extent, allow_negative_numbers = true)]
+    normalize_extent: Option<f32>,
     /// Geometry and texture processing preset.
     #[arg(long, value_enum, default_value_t = Preset::None)]
     preset: Preset,
@@ -235,6 +247,22 @@ impl Convert {
         self.writes("gltf") || self.writes("glb")
     }
 
+    fn normalization(&self) -> Option<NormalizeCoordinates> {
+        let anchor = if self.center {
+            NormalizeAnchor::Center
+        } else if self.ground {
+            NormalizeAnchor::GroundOnUpAxis
+        } else {
+            NormalizeAnchor::None
+        };
+        let pass = NormalizeScene::new(anchor);
+        if let Some(extent) = self.normalize_extent {
+            Some(NormalizeCoordinates(pass.with_target_extent(extent)))
+        } else {
+            (anchor != NormalizeAnchor::None).then_some(NormalizeCoordinates(pass))
+        }
+    }
+
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
         let options = PresetOptions::resolve(self);
         if options.gltf_output {
@@ -353,6 +381,26 @@ impl Convert {
     }
 }
 
+struct NormalizeCoordinates(NormalizeScene);
+
+impl PostProcessPass for NormalizeCoordinates {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    fn run(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<(), PostProcessError> {
+        // The CLI requests a resize in the output coordinate units.
+        let unit = scene.space.unit_scale_to_meters.take();
+        let result = self.0.run(scene, context);
+        scene.space.unit_scale_to_meters = unit;
+        result
+    }
+}
+
 fn progress(operation: &str, stage: &str, fraction: Option<f32>) {
     let stderr = io::stderr();
     let mut writer = stderr.lock();
@@ -365,6 +413,14 @@ fn progress(operation: &str, stage: &str, fraction: Option<f32>) {
     } else {
         let _ = writeln!(writer, "progress: {operation} {stage}");
     }
+}
+
+fn positive_extent(value: &str) -> Result<f32, &'static str> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|extent| extent.is_finite() && *extent > 0.0)
+        .ok_or("expected a finite positive extent")
 }
 
 fn simplify_ratio(value: &str) -> Result<f32, &'static str> {

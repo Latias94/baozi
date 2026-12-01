@@ -1,5 +1,57 @@
 # Multi-Format Scale Benchmarks
 
+## December 1 release candidate
+
+The profile ran against `0b713eb5` on an Apple M4 Pro with macOS 27.2.1 arm64 and
+Rust 1.95.0. The harness ran three fresh processes per mode across seven formats and
+three sizes (100,000, 500,000, and 1,000,000 triangles). The pooled path used eight
+threads. All 63 serial and pooled GLB pairs were byte-identical. The tables show medians.
+
+### Import and conditioning at one million triangles
+
+| Format | Import ms | Import RSS MiB | Max quality ms, serial / pooled | Meshopt export ms, serial | Full RSS MiB, serial / pooled |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| glTF (GLB) | 14.9 | 35.4 | 546.7 / 237.5 | 28.5 | 92.7 / 98.8 |
+| FBX | 131.4 | 53.7 | 541.1 / 218.5 | 29.0 | 110.7 / 109.6 |
+| COLLADA | 42.3 | 49.9 | 536.3 / 218.7 | 29.2 | 103.3 / 105.3 |
+| USDA | 171.4 | 84.0 | 423.0 / 202.0 | 38.4 | 108.7 / 119.2 |
+| OBJ | 143.8 | 67.1 | 662.3 / 233.4 | 29.0 | 130.2 / 132.2 |
+| PLY | 33.3 | 44.8 | 598.3 / 531.2 | 27.9 | 216.1 / 265.6 |
+| STL | 44.4 | 98.4 | 523.2 / 454.9 | 36.4 | 237.4 / 274.2 |
+
+The same machine and Rust toolchain recorded one pre-compaction sample with the workspace
+split applied. At one million triangles, USDA import peak RSS was 473.5 MiB in that sample
+and 84.0 MiB in this run. The full serial PLY pipeline went from 560.0 to 216.1 MiB and
+binary STL from 449.4 to 237.4 MiB. Each input digest and compressed GLB digest matched its
+baseline. The three baseline values are single observations.
+
+### ASCII FBX probe at one million triangles
+
+| Tool | Import ms | Whole-process wall ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: |
+| Baozi | 131.4 | — | 53.7 |
+| Assimp 6.0.5 `info -r` | 167.5 | 232.6 | 729.2 |
+| ufbx at `5955c5c0b042`, oracle | — | 75.3 | 36.7 |
+
+Assimp reports its own import time and prints scene statistics. The ufbx wall time also
+includes its bounds scan and cleanup. Each RSS value is a process peak. The gltfpack
+geometry and texture measurements below are from the earlier profiles.
+
+### Texture payloads and delivered GLB size
+
+Each pinned sample was converted three times per profile and read back in Strict mode.
+Each profile produced identical bytes across its three runs. The UASTC columns use
+the same full mip chain, with Zstd applied per mip. The Web preset emits JPEG on these
+opaque-color samples and applies meshopt to the geometry. These settings give different
+texture representations and reconstruction quality.
+
+| Sample | UASTC image / GLB bytes | UASTC + Zstd image / GLB bytes | Web preset image / GLB bytes |
+| --- | ---: | ---: | ---: |
+| BoxTextured (256 × 256, 9 mips) | 87,760 / 90,040 | 17,294 / 19,576 | 9,421 / 12,388 |
+| CesiumMan (1024 × 1024, 11 mips) | 1,398,528 / 1,686,052 | 282,547 / 569,948 | 125,487 / 370,648 |
+
+## November 28 scale profile
+
 Measured on November 28, 2026 against Baozi `10b2d2fd42ac0bbaa06efe3f63ed839b59b9f2e4`
 with the scale harness added and no importer, conditioning, or encoder changes. The host was
 an Apple M4 Pro (10 performance and 4 efficiency cores, 48 GiB), macOS 27.2.1 arm64,
@@ -228,7 +280,7 @@ WebP encoding saved 12.0 MiB and 10.0 MiB of pooled RSS in paired runs. Overlapp
 working sets still increase peak RSS compared with serial. Two workers offer a smaller
 increase here. Omit the pool for image passes when the serial peak is the memory ceiling.
 
-### Texture sizes
+### November 30 texture sizes
 
 The pinned Khronos `BoxTextured` and `CesiumMan` fixtures have one 256×256 and one 1024×1024
 texture, respectively. Baozi uses `convert --texture-format webp` or
@@ -244,26 +296,25 @@ and libwebp 1.6.0 (`991170bbab3e6afc74666d124f3f1dc7be942cd0`). The comparison u
 | CesiumMan | WebP | 362,444 / 62,586 | 649,836 / 216,592 |
 | CesiumMan | UASTC KTX2 | 1,398,528 / 264,630 | 1,686,052 / 418,644 |
 
-Baozi's WebP is lossless (`VP8L`) and gltfpack's is lossy (`VP8`). Both KTX2 files have
-full mip chains. The tested gltfpack adds Zstandard supercompression and Baozi does not.
-These are size observations, not quality-matched comparisons. The GLB sizes also include
-each tool's own geometry and metadata representation.
+Baozi used lossless WebP (`VP8L`) and gltfpack used lossy WebP (`VP8`). Both KTX2 files have
+full mip chains. In this historical run gltfpack used Zstandard supercompression and Baozi
+wrote plain UASTC. The GLB sizes include each tool's geometry and metadata representations.
 
 ## Reproduce
 
-Run from the workspace root. Use a new artifact directory for each run.
+Run from the workspace root. For the December 1 profile, set `ARTIFACT_ROOT` to a new
+artifact directory and `UFBX_ORACLE` to the compiled oracle.
 
 ```sh
 /opt/homebrew/bin/python3.13 scripts/run_scale_profile.py \
-  --threads 4 --artifact-root target/scale-artifacts/local-m4 \
-  --assimp /opt/homebrew/bin/assimp \
-  --ufbx-oracle /tmp/baozi-ufbx-oracle \
-  --gltfpack /tmp/baozi-gltfpack-build/gltfpack
+  --threads 8 --repeats 3 --triangles 100000 500000 1000000 \
+  --artifact-root "$ARTIFACT_ROOT" --assimp "$(command -v assimp)" \
+  --ufbx-oracle "$UFBX_ORACLE"
 ```
 
-For the November 30 cohort, use `--threads 8 --repeats 3 --triangles 100000 500000 1000000`
-and pass the baseline run's `report.json` with `--baseline` on the updated run. Do not
-compare reports from different thread counts or input digests.
+For cohort comparisons, pass the earlier run's `report.json` with `--baseline`. Do not
+compare reports from different thread counts or input digests. Use `--threads 4` and
+`--gltfpack "$GLTFPACK"` for the November 28 comparator settings.
 
 To build the pinned oracle elsewhere, set `UFBX` to the checkout at the revision above
 and compile the existing conformance oracle. For `gltfpack`, use the named meshoptimizer
@@ -271,7 +322,22 @@ revision and build the CMake `gltfpack` target in Release mode with `MESHOPT_BUI
 
 ```sh
 cc -O2 -I "$UFBX" tools/consumers/fbx-conformance/tests/oracle.c \
-  "$UFBX/ufbx.c" -lm -o /tmp/baozi-ufbx-oracle
+  "$UFBX/ufbx.c" -lm -o "$UFBX_ORACLE"
+```
+
+For texture sizes, build the CLI and repeat these commands with the pinned
+`BoxTextured` and `CesiumMan` glTF inputs from the
+[consumer fixtures](../../tools/consumers/assets/fixtures/README.md).
+The embedded image's `bufferView.byteLength` is the payload size.
+
+```sh
+cargo +1.95.0 build --locked --release -p baozi-cli
+target/release/baozi convert "$SOURCE_GLTF" "$ARTIFACT_ROOT/uastc.glb" \
+  --texture-format ktx2 --ktx2-supercompression none --mipmaps
+target/release/baozi convert "$SOURCE_GLTF" "$ARTIFACT_ROOT/uastc-zstd.glb" \
+  --texture-format ktx2 --ktx2-supercompression zstd --mipmaps
+target/release/baozi convert "$SOURCE_GLTF" "$ARTIFACT_ROOT/web.glb" --preset web
+target/release/baozi inspect "$ARTIFACT_ROOT/web.glb" --strict
 ```
 
 Comparators are optional and not installed by the schedule. `report.json` contains the raw

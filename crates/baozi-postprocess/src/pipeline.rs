@@ -5,11 +5,11 @@ use baozi_core::{Scene, SceneSpace};
 use crate::{
     BakeTextureTransforms, ConvertMaterialsToMetallicRoughness, ConvertSpace, FixInfacingNormals,
     FlipUVs, GenerateBakedTextureTangents, GenerateBounds, GenerateNormals, GenerateTangents,
-    LimitBoneWeights, NarrowPositionsToF32, NormalMode, OptimizeGraph, OptimizeMeshes,
-    OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch, PassContext, PostProcessDiagnostic,
-    PostProcessError, PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials,
-    SanitizeInvalidData, SimplifyMesh, SplitByBoneCount, SplitLargeMeshes, Triangulate,
-    UnifyAndJoinVertices,
+    LimitBoneWeights, NarrowPositionsToF32, NormalMode, NormalizeScene, OptimizeGraph,
+    OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch, PassContext,
+    PostProcessDiagnostic, PostProcessError, PreTransformVertices, RemoveDegenerates,
+    RemoveRedundantMaterials, SanitizeInvalidData, SimplifyMesh, SplitByBoneCount,
+    SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -203,6 +203,13 @@ impl Pipeline {
     pub fn with_stage(mut self, stage: PassStage, pass: impl PostProcessPass + 'static) -> Self {
         self.passes.push((Placement::Stage(stage), Box::new(pass)));
         self
+    }
+
+    /// Fits the scene at the end of [`PassStage::SpaceAndTransform`].
+    ///
+    /// Normalization uses the space established by any preceding coordinate conversion.
+    pub fn with_normalization(self, pass: NormalizeScene) -> Self {
+        self.with_stage(PassStage::SpaceAndTransform, pass)
     }
 
     /// Inserts a pass immediately before the slot of a built-in pass.

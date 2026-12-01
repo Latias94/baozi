@@ -13,6 +13,19 @@ the resulting world-space positions, normals, and signed tangents, material inpu
 scene, and indices packed into 16 or 32 bits. The renderer submits indexed triangles with depth
 testing to wgpu and reads back linear color (`RGBA16Float`) and a `R32Uint` draw ID attachment.
 
+## Minimal indexed draw
+
+[`minimal_wgpu.rs`](examples/minimal_wgpu.rs) imports an inline OBJ triangle,
+normalizes it to a unit box and packs it with a derived vertex layout. It draws
+offscreen, checks foreground and background pixels, and writes a 256 × 256 PNG.
+
+```console
+cargo run --locked -p baozi-render-wgpu --example minimal_wgpu
+```
+
+The default output is `target/minimal_wgpu.png`. Set `BAOZI_WGPU_OUTPUT` to
+choose a different file in an existing directory.
+
 ## Render an asset
 
 Run the workspace binary from the repository root. The example renders the pinned

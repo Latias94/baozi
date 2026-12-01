@@ -91,7 +91,7 @@ pub(in crate::passes) fn map_positions(
     Ok(())
 }
 
-fn map_rows<T: Copy>(
+pub(in crate::passes) fn map_rows<T: Copy>(
     values: &mut [T],
     ctx: &PassContext<'_>,
     mut map: impl FnMut(T) -> Result<T, PostProcessError>,

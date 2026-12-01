@@ -21,6 +21,14 @@ nodes, and merges compatible adjacent triangle draws. Use `with_max_bones` and
 `with_max_mesh_vertices` to match renderer limits. Run individual passes to configure options
 such as retaining named nodes or keeping unused materials and their resources.
 
+Use `Pipeline::with_normalization(NormalizeScene::unit_box())` to center and fit the longest
+side to one scene unit after coordinate conversion. `NormalizeScene::ground()` respects the
+scene's up axis. The default mode adds a common TRS root and preserves animation, skin, camera,
+and light references. Both modes preserve physical dimensions by updating declared meters per
+scene unit and scaling authored camera and light distances with the geometry. Animation pointer
+values keep their authored numbers. `NormalizeMode::BakeGeometry` writes fitted static
+placements into geometry.
+
 Request a level of detail with `Pipeline::with_simplify_ratio`. The simplifier runs
 after cleanup and before normal and tangent generation. Enable `OPTIMIZE_OVERDRAW`
 and `OPTIMIZE_VERTEX_FETCH` to reorder opaque triangle clusters within the cache

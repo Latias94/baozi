@@ -1,13 +1,13 @@
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 
 use baozi_core::{
-    Aabb, AnimationTarget, Mat4, MeshId, MeshInstanceId, Node, NodeId, NormalTransform, Primitive,
-    Scene, TangentBasis, Vec3,
+    Aabb, AnimationTarget, LogicalMesh, Mat4, MeshId, MeshInstanceId, Node, NodeId,
+    NormalTransform, Primitive, Scene, TangentBasis, Vec3,
 };
 
 use super::normals::{to_f32, unit};
 use super::scene_references::{is_pinned, vrm_nodes};
-use super::space::{map_positions, reverse_winding};
+use super::space::{map_positions, map_rows, reverse_winding};
 use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
@@ -37,27 +37,14 @@ impl PostProcessPass for PreTransformVertices {
             return Ok(());
         };
         let worlds = scene.compute_world_transforms();
-        let deformable: Vec<_> = scene
-            .meshes
-            .iter()
-            .map(|mesh| {
-                !mesh.morph_targets.is_empty()
-                    || !mesh.default_morph_weights.is_empty()
-                    || mesh
-                        .primitives
-                        .iter()
-                        .any(|p| p.influences.is_some() || !p.morph_deltas.is_empty())
-            })
-            .collect();
+        let deformable = deformable_meshes(scene, ctx)?;
 
         let arena_index = |index| {
             u32::try_from(index)
                 .map_err(|_| PostProcessError::invalid("scene arena exceeds u32 indices"))
         };
-        let mut retained = filled(scene.meshes.len(), false)?;
         let mut placements = filled(scene.mesh_instances.len(), None)?;
-        let mut by_transform = HashMap::new();
-        let mut variants = Vec::new();
+        let mut meshes = BakedMeshes::new(scene.meshes.len())?;
         for (index, instance) in scene.mesh_instances.iter().enumerate() {
             ctx.check_cancelled()?;
             let mesh = scene
@@ -74,51 +61,27 @@ impl PostProcessPass for PreTransformVertices {
                 || instance.instance_transforms.is_some()
                 || deformable[original]
             {
-                retained[original] = true;
+                meshes.retain(instance.mesh);
                 continue;
             }
 
-            let key = (
-                instance.mesh,
-                world.columns.map(|column| column.map(f32::to_bits)),
-            );
-            let variant = match by_transform.entry(key) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    let Some(transform) = BakeTransform::new(world) else {
-                        ctx.warn(self.name(), format!("mesh instance {index} has no finite, invertible affine world transform"));
-                        retained[original] = true;
-                        continue;
-                    };
-                    let mut mesh = mesh.clone();
-                    for primitive in &mut mesh.primitives {
-                        ctx.check_cancelled()?;
-                        transform.primitive(primitive, ctx)?;
-                    }
-                    variants.push((instance.mesh, mesh));
-                    *entry.insert(variants.len() - 1)
-                }
+            let Some(variant) = meshes.stage(instance.mesh, mesh, world, false, ctx)? else {
+                ctx.warn(
+                    self.name(),
+                    format!(
+                        "mesh instance {index} has no finite, invertible affine world transform"
+                    ),
+                );
+                meshes.retain(instance.mesh);
+                continue;
             };
             placements[index] = Some(variant);
         }
-        if variants.is_empty() {
+        if meshes.variants.is_empty() {
             return Ok(());
         }
 
-        // Reuse the original mesh ID when every placement uses baked geometry. A mesh
-        // still used by a preserved instance keeps its original vertex data and ID.
-        let mut mesh_count = scene.meshes.len();
-        let mut mesh_ids = reserved(variants.len())?;
-        for (source, _) in &variants {
-            let id = if std::mem::replace(&mut retained[source.index()], true) {
-                let id = MeshId(arena_index(mesh_count)?);
-                mesh_count += 1;
-                id
-            } else {
-                *source
-            };
-            mesh_ids.push(id);
-        }
+        let mesh_ids = meshes.prepare_ids(scene, ctx)?;
         let root = NodeId(arena_index(scene.nodes.len())?);
         let mut baked_instances = Vec::new();
         for (index, placement) in placements.iter().enumerate() {
@@ -126,20 +89,11 @@ impl PostProcessPass for PreTransformVertices {
                 baked_instances.push(MeshInstanceId(arena_index(index)?));
             }
         }
-        scene.meshes.try_reserve(mesh_count - scene.meshes.len())?;
         scene.nodes.try_reserve(1)?;
         scene.roots.try_reserve(1)?;
         ctx.check_cancelled()?;
 
-        for ((source, mut mesh), id) in variants.into_iter().zip(&mesh_ids) {
-            if *id == source {
-                scene[*id] = mesh;
-            } else {
-                scene[source].source_index = None;
-                mesh.source_index = None;
-                scene.meshes.push(mesh);
-            }
-        }
+        meshes.commit(scene, &mesh_ids);
         for node in &mut scene.nodes {
             node.mesh_instances
                 .retain(|id| placements.get(id.index()).is_none_or(Option::is_none));
@@ -157,7 +111,119 @@ impl PostProcessPass for PreTransformVertices {
     }
 }
 
-fn protected_nodes(
+type BakeKey = (MeshId, [[u32; 4]; 4]);
+
+pub(super) struct BakedMeshes {
+    retained: Vec<bool>,
+    by_transform: HashMap<BakeKey, usize>,
+    variants: Vec<(MeshId, LogicalMesh)>,
+}
+
+impl BakedMeshes {
+    pub(super) fn new(mesh_count: usize) -> Result<Self, PostProcessError> {
+        Ok(Self {
+            retained: filled(mesh_count, false)?,
+            by_transform: HashMap::new(),
+            variants: Vec::new(),
+        })
+    }
+
+    pub(super) fn retain(&mut self, mesh: MeshId) {
+        self.retained[mesh.index()] = true;
+    }
+
+    pub(super) fn stage(
+        &mut self,
+        id: MeshId,
+        mesh: &LogicalMesh,
+        world: Mat4,
+        allow_singular: bool,
+        ctx: &PassContext<'_>,
+    ) -> Result<Option<usize>, PostProcessError> {
+        let key = (id, world.columns.map(|column| column.map(f32::to_bits)));
+        if let Some(&variant) = self.by_transform.get(&key) {
+            return Ok(Some(variant));
+        }
+        let Some(transform) = BakeTransform::new(world, allow_singular) else {
+            return Ok(None);
+        };
+
+        self.variants.try_reserve(1)?;
+        self.by_transform.try_reserve(1)?;
+        ctx.check_cancelled()?;
+        let mut mesh = mesh.clone();
+        for primitive in &mut mesh.primitives {
+            ctx.check_cancelled()?;
+            transform.primitive(primitive, ctx)?;
+        }
+        let variant = self.variants.len();
+        self.variants.push((id, mesh));
+        self.by_transform.insert(key, variant);
+        Ok(Some(variant))
+    }
+
+    pub(super) fn prepare_ids(
+        &mut self,
+        scene: &mut Scene,
+        ctx: &PassContext<'_>,
+    ) -> Result<Vec<MeshId>, PostProcessError> {
+        let mut mesh_ids = reserved(self.variants.len())?;
+        let mut next = scene.meshes.len();
+        for (index, (source, _)) in self.variants.iter().enumerate() {
+            checkpoint(Some(ctx), index)?;
+            let id = if std::mem::replace(&mut self.retained[source.index()], true) {
+                let id = MeshId::try_from(next)
+                    .map_err(|_| PostProcessError::invalid("scene arena exceeds u32 indices"))?;
+                next = next
+                    .checked_add(1)
+                    .ok_or_else(|| PostProcessError::invalid("mesh arena size overflows"))?;
+                id
+            } else {
+                *source
+            };
+            mesh_ids.push(id);
+        }
+        scene.meshes.try_reserve_exact(next - scene.meshes.len())?;
+        Ok(mesh_ids)
+    }
+
+    pub(super) fn commit(self, scene: &mut Scene, ids: &[MeshId]) {
+        for ((source, mut mesh), &id) in self.variants.into_iter().zip(ids) {
+            if id == source {
+                scene[id] = mesh;
+            } else {
+                scene[source].source_index = None;
+                mesh.source_index = None;
+                scene.meshes.push(mesh);
+            }
+        }
+    }
+}
+
+pub(super) fn deformable_meshes(
+    scene: &Scene,
+    ctx: &PassContext<'_>,
+) -> Result<Vec<bool>, PostProcessError> {
+    let mut deformable = reserved(scene.meshes.len())?;
+    for (index, mesh) in scene.meshes.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        let mut needs_deformation =
+            !mesh.morph_targets.is_empty() || !mesh.default_morph_weights.is_empty();
+        if !needs_deformation {
+            for (index, primitive) in mesh.primitives.iter().enumerate() {
+                checkpoint(Some(ctx), index)?;
+                if primitive.influences.is_some() || !primitive.morph_deltas.is_empty() {
+                    needs_deformation = true;
+                    break;
+                }
+            }
+        }
+        deformable.push(needs_deformation);
+    }
+    Ok(deformable)
+}
+
+pub(super) fn protected_nodes(
     scene: &Scene,
     ctx: &PassContext<'_>,
 ) -> Result<Option<Vec<bool>>, PostProcessError> {
@@ -213,13 +279,13 @@ struct BakeTransform {
 }
 
 impl BakeTransform {
-    fn new(world: Mat4) -> Option<Self> {
+    fn new(world: Mat4, allow_singular: bool) -> Option<Self> {
         if !world.is_affine() || !world.is_finite() {
             return None;
         }
         let [a, b, c, _] = world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
         let normal = world.normal_transform()?;
-        if normal.is_singular() {
+        if !allow_singular && normal.is_singular() {
             return None;
         }
         Some(Self {
@@ -250,28 +316,26 @@ impl BakeTransform {
         primitive.bounds = extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max));
 
         if let Some(normals) = &mut primitive.normals {
-            for normal in &mut normals.values {
-                *normal = self
+            map_rows(&mut normals.values, ctx, |normal| {
+                Ok(self
                     .normal
-                    .transform((*normal).into())
+                    .transform(normal.into())
                     .unwrap_or(Vec3::ZERO)
-                    .into();
-            }
+                    .into())
+            })?;
         }
         if let Some(tangents) = &mut primitive.tangents {
             let reverse_sign =
                 self.normal.is_reflected() && tangents.basis != TangentBasis::Unknown;
-            for [x, y, z, w] in &mut tangents.values {
-                [*x, *y, *z] = unit_direction(self.linear, [*x, *y, *z]);
-                if reverse_sign {
-                    *w = -*w;
-                }
-            }
+            map_rows(&mut tangents.values, ctx, |[x, y, z, w]| {
+                let [x, y, z] = unit_direction(self.linear, [x, y, z]);
+                Ok([x, y, z, if reverse_sign { -w } else { w }])
+            })?;
         }
         if let Some(bitangents) = &mut primitive.bitangents {
-            for bitangent in &mut bitangents.values {
-                *bitangent = unit_direction(self.linear, *bitangent);
-            }
+            map_rows(&mut bitangents.values, ctx, |bitangent| {
+                Ok(unit_direction(self.linear, bitangent))
+            })?;
         }
         if self.normal.is_reflected() {
             reverse_winding(primitive, ctx)?;

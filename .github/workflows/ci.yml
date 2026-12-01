@@ -62,6 +62,12 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: python3 -m unittest discover -s scripts/tests
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Render the minimal wgpu example
+        run: cargo run --locked -p baozi-render-wgpu --example minimal_wgpu
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+          BAOZI_WGPU_OUTPUT: ${{ runner.temp }}/minimal_wgpu.png
+          WGPU_BACKEND: vulkan
       - run: cargo nextest run --locked --workspace --all-features
         env:
           XDG_RUNTIME_DIR: ${{ runner.temp }}

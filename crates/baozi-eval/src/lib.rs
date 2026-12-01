@@ -6,6 +6,7 @@
 extern crate self as baozi_eval;
 
 mod animation;
+mod bake;
 #[cfg(feature = "vrm")]
 mod constraints;
 mod deform;
@@ -18,6 +19,7 @@ mod spatial;
 #[cfg(feature = "vrm")]
 mod spring_bone;
 
+pub use bake::{BakeErrorDetail, BakeOptions, bake_frame};
 pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};
 #[cfg(feature = "derive")]
 pub use baozi_eval_derive::VertexLayout;
@@ -31,3 +33,20 @@ pub use spring_bone::VrmSpringBoneSolver;
 #[cfg(all(doctest, feature = "derive"))]
 #[doc = include_str!("../tests/vertex_layout_derive_ui.md")]
 mod vertex_layout_derive_ui {}
+
+fn check_cancelled(token: Option<&baozi_core::CancellationToken>) -> Result<(), EvalError> {
+    if token.is_some_and(baozi_core::CancellationToken::is_cancelled) {
+        return Err(EvalError::Cancelled);
+    }
+    Ok(())
+}
+
+fn checkpoint(
+    token: Option<&baozi_core::CancellationToken>,
+    index: usize,
+) -> Result<(), EvalError> {
+    if index & 4095 == 4095 {
+        check_cancelled(token)?;
+    }
+    Ok(())
+}

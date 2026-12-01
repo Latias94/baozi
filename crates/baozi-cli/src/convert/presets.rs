@@ -1,6 +1,6 @@
 use baozi::export::formats::gltf::GltfCompression;
 use baozi::image_codec::{DecodeLimits, Ktx2Supercompression, TextureTranscoder};
-use baozi::postprocess::SimplifyMesh;
+use baozi::postprocess::{PassStage, SimplifyMesh};
 use baozi::{ImportLimits, Pipeline, PostProcessFlags as Flags, SceneSpace};
 use clap::ValueEnum;
 
@@ -129,6 +129,7 @@ impl PresetOptions {
 
     pub(super) fn pipeline(&self, args: &Convert, limits: ImportLimits) -> Option<Pipeline> {
         let default_space = self.default_space(args);
+        let normalization = args.normalization();
         let mut target_space = args
             .space
             .filter(|_| !self.gltf_output)
@@ -139,6 +140,13 @@ impl PresetOptions {
             target_space
                 .get_or_insert(default_space)
                 .unit_scale_to_meters = Some(unit.meters());
+        } else if self.gltf_output && args.normalize_extent.is_some() {
+            target_space
+                .get_or_insert(default_space)
+                .unit_scale_to_meters = SceneSpace::GLTF.unit_scale_to_meters;
+        }
+        if args.ground && args.space.is_none() && args.writes("3mf") {
+            target_space.get_or_insert(default_space).up_axis = SceneSpace::BLENDER.up_axis;
         }
         let mut flags = Flags::empty();
         flags.set(Flags::FLIP_UVS, args.flip_uvs);
@@ -161,7 +169,12 @@ impl PresetOptions {
 
         let transcoder = self.transcoder(limits);
         let mut pipeline = match args.preset {
-            Preset::None if flags.is_empty() && target_space.is_none() && transcoder.is_none() => {
+            Preset::None
+                if flags.is_empty()
+                    && target_space.is_none()
+                    && transcoder.is_none()
+                    && normalization.is_none() =>
+            {
                 return None;
             }
             Preset::None => Pipeline::new(),
@@ -188,6 +201,9 @@ impl PresetOptions {
         }
         if let Some(space) = target_space {
             pipeline = pipeline.with_target_space(space);
+        }
+        if let Some(normalization) = normalization {
+            pipeline = pipeline.with_stage(PassStage::SpaceAndTransform, normalization);
         }
         if let Some(transcoder) = transcoder {
             const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
