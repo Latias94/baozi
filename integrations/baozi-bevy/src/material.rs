@@ -1,8 +1,7 @@
-use baozi::SharedBytes;
 use std::collections::HashMap;
 
 use baozi::{
-    CancellationToken, ImportLimits, Scene,
+    CancellationToken, ImportLimits, Scene, SharedBytes,
     image_codec::{DecodeLimits, decode_image_rgba8},
     scene::{
         AlphaMode as BaoziAlphaMode, BlendMode, ColorInterpretation, Image as BaoziImage,
@@ -25,11 +24,48 @@ use crate::{BaoziLoadError, labeled};
 pub(crate) struct MaterialAssets {
     authored: Vec<Handle<StandardMaterial>>,
     fallback: Handle<StandardMaterial>,
+    uploads: Vec<ImageUpload>,
 }
 
 impl MaterialAssets {
     pub(crate) fn get(&self, id: Option<MaterialId>) -> &Handle<StandardMaterial> {
         id.map_or(&self.fallback, |id| &self.authored[id.index()])
+    }
+
+    pub(crate) fn finish_images(
+        self,
+        images: Vec<BaoziImage>,
+        samplers: &[Sampler],
+        context: &mut LoadContext<'_>,
+    ) -> Result<(), BaoziLoadError> {
+        // Keep the final distinct direct upload pending until every other upload has read the pixels.
+        let mut last_direct = vec![None; images.len()];
+        for (index, upload) in self.uploads.iter().enumerate() {
+            if let ImageSource::Direct(image) = upload.key.source {
+                last_direct[image.index()] = Some(index);
+            }
+        }
+        for (index, upload) in self.uploads.iter().enumerate() {
+            if let ImageSource::Direct(image) = upload.key.source
+                && last_direct[image.index()] == Some(index)
+            {
+                continue;
+            }
+            upload.write(index, upload.pixels(&images)?, samplers, context);
+        }
+        for (image, index) in images.into_iter().zip(last_direct) {
+            let Some(index) = index else { continue };
+            let bytes = match image.data {
+                ImageData::Pixels {
+                    format: PixelFormat::Rgba8,
+                    bytes,
+                    ..
+                } => bytes,
+                _ => rgba8(&image)?,
+            };
+            self.uploads[index].write(index, bytes.into_vec(), samplers, context);
+        }
+        Ok(())
     }
 }
 
@@ -38,12 +74,7 @@ pub(crate) fn project(
     context: &mut LoadContext<'_>,
     limits: &ImportLimits,
 ) -> Result<MaterialAssets, BaoziLoadError> {
-    let mut images = Images {
-        source,
-        cache: HashMap::new(),
-        bytes: 0,
-        limit: limits.max_image_bytes,
-    };
+    let mut images = ImagePlan::new(source, limits.max_image_bytes);
     let mut authored = Vec::with_capacity(source.materials.len());
     for (index, material) in source.materials.iter().enumerate() {
         let value = material_asset(material, &mut images, context)?;
@@ -56,12 +87,13 @@ pub(crate) fn project(
             "MaterialDefault".into(),
             StandardMaterial::default(),
         ),
+        uploads: images.uploads,
     })
 }
 
 fn material_asset<'a>(
     material: &'a Material,
-    images: &mut Images<'a>,
+    images: &mut ImagePlan<'a>,
     context: &mut LoadContext<'_>,
 ) -> Result<StandardMaterial, BaoziLoadError> {
     let factors = material.pbr_metallic_roughness.unwrap_or_default();
@@ -329,17 +361,19 @@ fn unorm8(value: f32) -> u8 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum ImageKey {
-    Single {
-        image: ImageId,
-        sampler: Option<SamplerId>,
-        srgb: bool,
-        rewrite: Option<Rewrite>,
-    },
+struct ImageKey {
+    source: ImageSource,
+    sampler: Option<SamplerId>,
+    srgb: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ImageSource {
+    Direct(ImageId),
+    Rewritten(ImageId, Rewrite),
     Packed {
         metallic: Option<ScalarSample>,
         roughness: Option<ScalarSample>,
-        sampler: Option<SamplerId>,
     },
 }
 
@@ -367,7 +401,6 @@ impl ScalarSample {
 #[derive(Clone, Copy)]
 struct TextureInput<'a> {
     binding: &'a TextureBinding,
-    image: &'a BaoziImage,
     image_id: ImageId,
     sampler: Option<&'a Sampler>,
     sampler_id: Option<SamplerId>,
@@ -376,35 +409,11 @@ struct TextureInput<'a> {
 }
 
 impl TextureInput<'_> {
-    fn rgba8(self) -> Result<SharedBytes, BaoziLoadError> {
-        if let ImageData::Pixels {
-            format: PixelFormat::Rgba8,
-            bytes,
-            ..
-        } = &self.image.data
-        {
-            return Ok(bytes.clone());
-        }
-        decode_image_rgba8(
-            self.image,
-            DecodeLimits::default(),
-            &CancellationToken::new(),
-        )
-        .map(|decoded| decoded.bytes)
-        .map_err(|error| {
-            BaoziLoadError::Projection(format!("could not expand pixel data: {error}"))
-        })
-    }
-
-    fn sampler(self) -> ImageSamplerDescriptor {
-        sampler(self.sampler.unwrap_or(&Sampler::default()))
-    }
-
     fn can_pack_with(self, other: Self) -> bool {
         self.extent == other.extent
             && self.binding.uv_set == other.binding.uv_set
             && self.transform == other.transform
-            && self.sampler() == other.sampler()
+            && sampler(self.sampler) == sampler(other.sampler)
     }
 
     fn channel(self) -> UvChannel {
@@ -416,14 +425,25 @@ impl TextureInput<'_> {
     }
 }
 
-struct Images<'a> {
+struct ImagePlan<'a> {
     source: &'a Scene,
     cache: HashMap<ImageKey, Handle<Image>>,
+    uploads: Vec<ImageUpload>,
     bytes: u64,
     limit: u64,
 }
 
-impl<'a> Images<'a> {
+impl<'a> ImagePlan<'a> {
+    fn new(source: &'a Scene, limit: u64) -> Self {
+        Self {
+            source,
+            cache: HashMap::new(),
+            uploads: Vec::new(),
+            bytes: 0,
+            limit,
+        }
+    }
+
     fn resolve(
         &self,
         material: &Material,
@@ -463,7 +483,6 @@ impl<'a> Images<'a> {
         };
         Ok(Some(TextureInput {
             binding,
-            image: resolved.image,
             image_id: resolved.texture.image,
             sampler: resolved.sampler,
             sampler_id: resolved.texture.sampler,
@@ -482,30 +501,16 @@ impl<'a> Images<'a> {
         slot: Slot,
         context: &mut LoadContext<'_>,
     ) -> Result<Handle<Image>, BaoziLoadError> {
-        let srgb = input.binding.color_interpretation == ColorInterpretation::SrgbColor;
-        let rewrite = slot.rewrite(input.binding);
-        let key = ImageKey::Single {
-            image: input.image_id,
+        let source = match slot.rewrite(input.binding) {
+            Some(rewrite) => ImageSource::Rewritten(input.image_id, rewrite),
+            None => ImageSource::Direct(input.image_id),
+        };
+        let key = ImageKey {
+            source,
             sampler: input.sampler_id,
-            srgb,
-            rewrite,
+            srgb: input.binding.color_interpretation == ColorInterpretation::SrgbColor,
         };
-        if let Some(handle) = self.cache.get(&key) {
-            return Ok(handle.clone());
-        }
-        self.charge(input.extent)?;
-        let bytes = input.rgba8()?;
-        let data = if let Some(rewrite) = rewrite {
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|&pixel| rewrite.pixel(pixel, srgb))
-                .collect()
-        } else {
-            bytes.into_vec()
-        };
-        Ok(self.upload(input, key, srgb, data, context))
+        self.request(key, input.extent, context)
     }
 
     fn pack(
@@ -515,75 +520,131 @@ impl<'a> Images<'a> {
         roughness: Option<TextureInput<'a>>,
         context: &mut LoadContext<'_>,
     ) -> Result<Handle<Image>, BaoziLoadError> {
-        let key = ImageKey::Packed {
-            metallic: metallic.map(ScalarSample::new),
-            roughness: roughness.map(ScalarSample::new),
+        let key = ImageKey {
+            source: ImageSource::Packed {
+                metallic: metallic.map(ScalarSample::new),
+                roughness: roughness.map(ScalarSample::new),
+            },
             sampler: first.sampler_id,
+            srgb: false,
         };
+        self.request(key, first.extent, context)
+    }
+
+    fn request(
+        &mut self,
+        key: ImageKey,
+        extent: Extent3d,
+        context: &mut LoadContext<'_>,
+    ) -> Result<Handle<Image>, BaoziLoadError> {
         if let Some(handle) = self.cache.get(&key) {
             return Ok(handle.clone());
         }
-        let size = self.charge(first.extent)?;
-        let source = |input: Option<TextureInput<'_>>| -> Result<_, BaoziLoadError> {
-            input
-                .map(|input| Ok((ScalarSample::new(input), input.rgba8()?)))
-                .transpose()
-        };
-        let metallic = source(metallic)?;
-        let roughness = source(roughness)?;
-        let sample = |input: &Option<(ScalarSample, SharedBytes)>, index| {
-            input.as_ref().map_or(255, |(map, pixels)| {
-                map.pixel(pixels.as_chunks::<4>().0[index])
-            })
-        };
-        let data = (0..size / 4)
-            .flat_map(|index| {
-                [
-                    255,
-                    sample(&roughness, index),
-                    sample(&metallic, index),
-                    255,
-                ]
-            })
-            .collect();
-        Ok(self.upload(first, key, false, data, context))
-    }
-
-    fn charge(&mut self, extent: Extent3d) -> Result<usize, BaoziLoadError> {
         let size = (u64::from(extent.width) * u64::from(extent.height)).saturating_mul(4);
         self.bytes = self.bytes.saturating_add(size);
         ImportLimits::check_bytes("Bevy material texture bytes", self.bytes, self.limit)?;
-        usize::try_from(size)
-            .map_err(|_| BaoziLoadError::Projection("material texture size exceeds usize".into()))
+        let size = usize::try_from(size).map_err(|_| {
+            BaoziLoadError::Projection("material texture size exceeds usize".into())
+        })?;
+        let handle = context.get_label_handle(texture_label(self.uploads.len()));
+        self.uploads.push(ImageUpload { key, extent, size });
+        self.cache.insert(key, handle.clone());
+        Ok(handle)
+    }
+}
+
+struct ImageUpload {
+    key: ImageKey,
+    extent: Extent3d,
+    size: usize,
+}
+
+impl ImageUpload {
+    fn pixels(&self, images: &[BaoziImage]) -> Result<Vec<u8>, BaoziLoadError> {
+        let decode = |image: ImageId| rgba8(&images[image.index()]);
+        match self.key.source {
+            ImageSource::Direct(image) => Ok(decode(image)?.into_vec()),
+            ImageSource::Rewritten(image, rewrite) => Ok(decode(image)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&pixel| rewrite.pixel(pixel, self.key.srgb))
+                .collect()),
+            ImageSource::Packed {
+                metallic,
+                roughness,
+            } => {
+                let map = |sample: Option<ScalarSample>| -> Result<_, BaoziLoadError> {
+                    sample
+                        .map(|sample| Ok((sample, decode(sample.image)?)))
+                        .transpose()
+                };
+                let metallic = map(metallic)?;
+                let roughness = map(roughness)?;
+                let sample = |input: &Option<(ScalarSample, SharedBytes)>, index| {
+                    input.as_ref().map_or(255, |(map, pixels)| {
+                        map.pixel(pixels.as_chunks::<4>().0[index])
+                    })
+                };
+                Ok((0..self.size / 4)
+                    .flat_map(|index| {
+                        [
+                            255,
+                            sample(&roughness, index),
+                            sample(&metallic, index),
+                            255,
+                        ]
+                    })
+                    .collect())
+            }
+        }
     }
 
-    fn upload(
-        &mut self,
-        input: TextureInput<'a>,
-        key: ImageKey,
-        srgb: bool,
+    fn write(
+        &self,
+        index: usize,
         data: Vec<u8>,
+        samplers: &[Sampler],
         context: &mut LoadContext<'_>,
-    ) -> Handle<Image> {
+    ) {
         let mut image = Image::new(
-            input.extent,
+            self.extent,
             TextureDimension::D2,
             data,
-            if srgb {
+            if self.key.srgb {
                 TextureFormat::Rgba8UnormSrgb
             } else {
                 TextureFormat::Rgba8Unorm
             },
             RenderAssetUsages::default(),
         );
-        image.sampler = ImageSampler::Descriptor(input.sampler());
-        let handle = labeled(context, format!("Texture{}", self.cache.len()), image);
-        self.cache.insert(key, handle.clone());
-        handle
+        let sampling = self.key.sampler.map(|id| &samplers[id.index()]);
+        image.sampler = ImageSampler::Descriptor(sampler(sampling));
+        context.add_labeled_asset(texture_label(index), image);
     }
 }
 
-fn sampler(sampler: &Sampler) -> ImageSamplerDescriptor {
+fn texture_label(index: usize) -> String {
+    format!("Texture{index}")
+}
+
+fn rgba8(image: &BaoziImage) -> Result<SharedBytes, BaoziLoadError> {
+    if let ImageData::Pixels {
+        format: PixelFormat::Rgba8,
+        bytes,
+        ..
+    } = &image.data
+    {
+        return Ok(bytes.clone());
+    }
+    decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new())
+        .map(|decoded| decoded.bytes)
+        .map_err(|error| {
+            BaoziLoadError::Projection(format!("could not expand pixel data: {error}"))
+        })
+}
+
+fn sampler(sampler: Option<&Sampler>) -> ImageSamplerDescriptor {
     let address = |mode| match mode {
         TextureAddressMode::Repeat => ImageAddressMode::Repeat,
         TextureAddressMode::MirroredRepeat => ImageAddressMode::MirrorRepeat,
@@ -593,6 +654,8 @@ fn sampler(sampler: &Sampler) -> ImageSamplerDescriptor {
         TexelFilter::Nearest => ImageFilterMode::Nearest,
         _ => ImageFilterMode::Linear,
     };
+    let default_sampler = Sampler::default();
+    let sampler = sampler.unwrap_or(&default_sampler);
     ImageSamplerDescriptor {
         address_mode_u: address(sampler.address_u),
         address_mode_v: address(sampler.address_v),
@@ -682,12 +745,7 @@ mod tests {
             }
             material.bindings.push(binding);
         }
-        let images = Images {
-            source: &scene,
-            cache: HashMap::new(),
-            bytes: 0,
-            limit: 8,
-        };
+        let images = ImagePlan::new(&scene, 8);
         let mut common = None;
         for binding in &material.bindings {
             let input = images
@@ -695,7 +753,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
             common = Some(input.transform);
-            assert_eq!(input.rgba8().unwrap().as_ref(), [64, 128, 192, 255]);
+            assert_eq!(
+                rgba8(&scene.images[input.image_id.index()])
+                    .unwrap()
+                    .as_ref(),
+                [64, 128, 192, 255]
+            );
         }
     }
 
@@ -746,3 +809,7 @@ mod tests {
         assert!(log.contains("Height texture: not projected"));
     }
 }
+
+#[cfg(test)]
+#[path = "material/upload_tests.rs"]
+mod upload_tests;

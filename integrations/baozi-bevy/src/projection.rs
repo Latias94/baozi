@@ -37,6 +37,7 @@ pub(crate) fn scene(
             .entity_mut(graph.root)
             .insert((AnimationPlayer::default(), AnimationGraphHandle(handle)));
     }
+    materials.finish_images(source.images, &source.samplers, context)?;
     Ok(WorldAsset::new(world))
 }
 
