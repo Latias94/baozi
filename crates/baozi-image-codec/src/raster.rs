@@ -335,7 +335,8 @@ fn decode_jpeg(
         (ColorType::Rgb8, ColorSpace::RGB)
     };
     let bpp = usize::from(color.bytes_per_pixel());
-    let len = frame.check_decode_budget(limits, bpp)?;
+    jpeg::check_scan_markers(scan_data, &frame, request, &mut metadata)?;
+    let len = frame.check_decode_budget(limits, bpp, metadata.checked_bytes()?)?;
     if frame.layout == jpeg::ScanLayout::SeparateScans
         && frame
             .components
@@ -344,13 +345,12 @@ fn decode_jpeg(
     {
         return Err(Format::Jpeg.invalid("cannot decode subsampled sequential multi-scan JPEG"));
     }
-    jpeg::check_scan_markers(scan_data, request, &mut metadata)?;
-    metadata.check()?;
     let dimensions = frame.dimensions;
     let options = DecoderOptions::default()
         .set_strict_mode(frame.layout == jpeg::ScanLayout::SeparateScans)
         .set_max_width(limits.max_dimension as usize)
         .set_max_height(limits.max_dimension as usize)
+        .jpeg_set_max_scans(jpeg::MAX_PROGRESSIVE_SCANS)
         .jpeg_set_out_colorspace(colorspace);
     let invalid = |error| Format::Jpeg.invalid(error);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);

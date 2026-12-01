@@ -24,7 +24,7 @@ pub use decode::{DecodeImagesToRaw, DecodedImage, decode_image_rgba8};
 pub struct DecodeLimits {
     /// Maximum width or height. The default is 8192.
     pub max_dimension: u32,
-    /// Maximum live bytes of pixel planes and the JPEG or WebP decode work planes.
+    /// Maximum live bytes of pixel planes and budgeted JPEG or WebP decoder work.
     /// The default is 128 MiB.
     pub max_pixel_bytes: usize,
     /// Maximum encoded source length accepted by the codec. The default is 128 MiB.
@@ -70,7 +70,7 @@ impl DecodeLimits {
         self
     }
 
-    /// Sets the maximum live bytes of pixels and codec work planes.
+    /// Sets the maximum live bytes of pixels and budgeted decoder work.
     #[must_use]
     pub const fn with_max_pixel_bytes(mut self, maximum: usize) -> Self {
         self.max_pixel_bytes = maximum;

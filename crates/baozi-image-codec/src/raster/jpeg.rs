@@ -52,6 +52,7 @@ impl Frame<'_> {
         &self,
         limits: DecodeLimits,
         output_bpp: usize,
+        metadata_bytes: usize,
     ) -> Result<usize, PostProcessError> {
         const BLOCK_SIDE: usize = 8;
         const BLOCK_BYTES: usize = BLOCK_SIDE * BLOCK_SIDE * size_of::<i16>();
@@ -113,6 +114,7 @@ impl Frame<'_> {
         let decode_peak = planes
             .checked_add(row_samples * size_of::<i16>())
             .and_then(|bytes| bytes.checked_add(output))
+            .and_then(|bytes| bytes.checked_add(metadata_bytes))
             .ok_or_else(|| limits.pixel_limit())?;
         let conversion_peak = limits.pixel_bytes(self.dimensions, output_bpp + 4)?;
         limits.check_pixel_bytes(decode_peak.max(conversion_peak))?;
@@ -155,22 +157,45 @@ pub(super) fn check_adobe_transform(
 const EXTENDED_XMP: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 const MAX_XMP_SEGMENTS: usize = 32;
 const MAX_MARKERS_WITH_XMP: usize = 4096;
+const MAX_METADATA_WORK_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_PROGRESSIVE_SCANS: usize = 100;
 
 #[derive(Default)]
 pub(super) struct MetadataWork {
     markers: usize,
     xmp_segments: usize,
+    retained_bytes: usize,
 }
 
 impl MetadataWork {
     pub(super) fn record(&mut self, marker: u8, data: &[u8]) {
         self.markers += 1;
-        if marker == 0xe1 && data.starts_with(EXTENDED_XMP) {
-            self.xmp_segments += 1;
+        let retained = match marker {
+            0xe1 => {
+                let extended = data.starts_with(EXTENDED_XMP);
+                self.xmp_segments += usize::from(extended);
+                extended
+                    || data.starts_with(b"Exif\0\0")
+                    || data.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
+            }
+            0xe2 => {
+                data.starts_with(b"ICC_PROFILE\0")
+                    || data.starts_with(b"urn:iso:std:iso:ts:21496:-1\0")
+                    || data.starts_with(b"MPF\0")
+            }
+            0xed => data.starts_with(b"Photoshop 3.0\0"),
+            _ => false,
+        };
+        if retained {
+            // Allow for the decoder's segment storage, XMP reassembly, and its owned info clone.
+            const ENTRY_BYTES: usize = 64;
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_add(2 * (data.len() + ENTRY_BYTES));
         }
     }
 
-    pub(super) fn check(&self) -> Result<(), PostProcessError> {
+    pub(super) fn checked_bytes(&self) -> Result<usize, PostProcessError> {
         // The decoder revisits outstanding Extended XMP chunks at each header marker.
         // Bound the repeat work and the retained segment bytes before entering it.
         if self.xmp_segments > MAX_XMP_SEGMENTS
@@ -180,17 +205,27 @@ impl MetadataWork {
                 Format::Jpeg.invalid("extended XMP exceeds the pixel decoder's metadata limit")
             );
         }
-        Ok(())
+        if self.retained_bytes > MAX_METADATA_WORK_BYTES {
+            return Err(Format::Jpeg
+                .invalid("retained metadata exceeds the pixel decoder's metadata limit"));
+        }
+        Ok(self.retained_bytes)
     }
 }
 
 pub(super) fn check_scan_markers(
     mut data: &[u8],
+    frame: &Frame<'_>,
     request: DecodeContext<'_>,
     metadata: &mut MetadataWork,
 ) -> Result<(), PostProcessError> {
     const CHECKPOINT_BYTES: usize = 16 * 1024;
     let malformed = || Format::Jpeg.invalid("malformed marker in scan data");
+    let mut remaining_scans = match frame.layout {
+        ScanLayout::Sequential => 0,
+        ScanLayout::SeparateScans => frame.components.len() - 1,
+        ScanLayout::Progressive => MAX_PROGRESSIVE_SCANS - 1,
+    };
     while !data.is_empty() {
         request.check_cancelled()?;
         let window = data.get(..CHECKPOINT_BYTES).unwrap_or(data);
@@ -222,7 +257,12 @@ pub(super) fn check_scan_markers(
             0xee if segment.starts_with(b"Adobe") => {
                 return Err(Format::Jpeg.invalid("Adobe color transform must precede scan data"));
             }
-            0xc4 | 0xda | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
+            0xda => {
+                remaining_scans = remaining_scans.checked_sub(1).ok_or_else(|| {
+                    Format::Jpeg.invalid("scan count exceeds the limit for this frame layout")
+                })?;
+            }
+            0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
             _ => return Err(malformed()),
         }
         data = &rest[length..];
@@ -235,22 +275,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scan_marker_budget_counts_only_actual_start_of_scan_markers() {
+        const SCAN: &[u8] = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00";
+        for (layout, additional) in [
+            (ScanLayout::Sequential, 0),
+            (ScanLayout::SeparateScans, 2),
+            (ScanLayout::Progressive, 99),
+        ] {
+            let frame = Frame {
+                dimensions: DecodeLimits::default().dimensions(8, 8).unwrap(),
+                components: &[[1, 0x11, 0], [2, 0x11, 0], [3, 0x11, 0]],
+                layout,
+            };
+            let request = DecodeContext::new(&|| Ok(()));
+            let mut scans = b"\xff\x00\xda\xff\xd0\xff\xfe\x00\x04\xff\xda".to_vec();
+            scans.extend(SCAN.repeat(additional));
+            check_scan_markers(&scans, &frame, request, &mut MetadataWork::default()).unwrap();
+            scans.extend(SCAN);
+            let error = check_scan_markers(&scans, &frame, request, &mut MetadataWork::default())
+                .unwrap_err();
+            assert!(error.to_string().contains("scan count exceeds"));
+        }
+    }
+
+    #[test]
+    fn retained_metadata_has_a_fixed_work_limit() {
+        let mut data = [0; 4032];
+        data[..12].copy_from_slice(b"ICC_PROFILE\0");
+        let mut metadata = MetadataWork::default();
+        for _ in 0..512 {
+            metadata.record(0xe2, &data);
+            metadata.record(0xfe, &data);
+        }
+        assert_eq!(metadata.checked_bytes().unwrap(), 4 * 1024 * 1024);
+        metadata.record(0xed, b"Photoshop 3.0\0data");
+        let error = metadata.checked_bytes().unwrap_err();
+        assert!(error.to_string().contains("retained metadata exceeds"));
+    }
+
+    #[test]
     fn extended_xmp_limits_bound_fragment_bytes_and_marker_work() {
         let mut metadata = MetadataWork::default();
         for _ in 0..MAX_XMP_SEGMENTS {
             metadata.record(0xe1, EXTENDED_XMP);
         }
-        metadata.check().unwrap();
+        metadata.checked_bytes().unwrap();
         metadata.record(0xe1, EXTENDED_XMP);
-        assert!(metadata.check().is_err());
+        assert!(metadata.checked_bytes().is_err());
 
         let mut metadata = MetadataWork::default();
         for _ in 0..MAX_MARKERS_WITH_XMP {
             metadata.record(0xfe, b"Comment");
         }
-        metadata.check().unwrap();
+        metadata.checked_bytes().unwrap();
         metadata.record(0xe1, EXTENDED_XMP);
-        assert!(metadata.check().is_err());
+        assert!(metadata.checked_bytes().is_err());
     }
 
     #[test]
@@ -289,7 +368,7 @@ mod tests {
             components: &[[1, 0x22, 0], [2, 0x11, 0], [3, 0x11, 0]],
             layout: ScanLayout::Progressive,
         };
-        let error = frame.check_decode_budget(limits, 3).unwrap_err();
+        let error = frame.check_decode_budget(limits, 3, 0).unwrap_err();
         assert!(error.to_string().contains("block alignment range"));
     }
 

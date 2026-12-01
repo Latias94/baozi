@@ -17,21 +17,36 @@ fn adobe_rgb_jpeg_decodes_without_color_conversion() {
           \xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
           \xff\xda\x00\x0c\x03R\x00G\x00B\x00\x00\x3f\x00\x9a\x70\x9c\x98\x7f\xff\xd9",
     );
-    let mut scene = scene([encoded(&bytes, Some("image/jpeg"), None)]);
-    TextureTranscoder::png()
-        .with_native_passthrough(false)
-        .into_pass()
-        .run(&mut scene, &mut PassContext::default())
-        .unwrap();
-    let (width, height, pixels) = rgba(&scene.images[0]);
-    assert_eq!((width, height), (8, 8));
-    assert!(
-        pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|&pixel| pixel == [53, 101, 147, 255])
-    );
+    let marker = |marker| {
+        bytes
+            .windows(2)
+            .position(|pair| pair == [0xff, marker])
+            .unwrap()
+    };
+    let (frame, scan) = (marker(0xc0), marker(0xda));
+    for ids in [*b"RGB", [1, 2, 3]] {
+        let mut bytes = bytes.clone();
+        // Numeric IDs exercise the decoder's three-component Adobe transform fallback.
+        for (index, id) in ids.into_iter().enumerate() {
+            bytes[frame + 10 + index * 3] = id;
+            bytes[scan + 5 + index * 2] = id;
+        }
+        let mut scene = scene([encoded(&bytes, Some("image/jpeg"), None)]);
+        TextureTranscoder::png()
+            .with_native_passthrough(false)
+            .into_pass()
+            .run(&mut scene, &mut PassContext::default())
+            .unwrap();
+        let (width, height, pixels) = rgba(&scene.images[0]);
+        assert_eq!((width, height), (8, 8));
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&pixel| pixel == [53, 101, 147, 255])
+        );
+    }
 }
 
 #[test]
@@ -55,6 +70,62 @@ fn grayscale_progressive_jpeg_rejects_mismatched_adobe_color_transform() {
             source.clone(),
             TextureTranscoder::png().with_native_passthrough(passthrough),
             "Adobe color transform does not match component count",
+        );
+    }
+}
+
+#[test]
+fn sequential_jpeg_pixel_decode_rejects_a_second_scan() {
+    let mut bytes = GRAYSCALE.to_vec();
+    let start = bytes
+        .windows(2)
+        .position(|pair| pair == b"\xff\xda")
+        .unwrap();
+    let scan = bytes[start..bytes.len() - 2].to_vec();
+    bytes.splice(bytes.len() - 2..bytes.len() - 2, scan);
+    assert_invalid(
+        encoded(&bytes, Some("image/jpeg"), None),
+        TextureTranscoder::png().with_native_passthrough(false),
+        "scan count exceeds",
+    );
+}
+
+#[test]
+fn jpeg_metadata_before_and_after_first_scan_shares_the_decode_budget() {
+    let codec = TextureTranscoder::png().with_native_passthrough(false);
+    let segment = |marker: u8, prefix: &[u8]| {
+        const LENGTH: u16 = 1024;
+        let mut bytes = vec![0xff, marker];
+        bytes.extend(LENGTH.to_be_bytes());
+        bytes.extend(prefix);
+        bytes.resize(usize::from(LENGTH) + 2, 0);
+        bytes
+    };
+    for (marker, prefix) in [
+        (0xe1, b"Exif\0\0".as_slice()),
+        (0xe2, b"ICC_PROFILE\0\x01\x01"),
+        (0xe2, b"urn:iso:std:iso:ts:21496:-1\0"),
+        (0xe2, b"MPF\0"),
+        (0xed, b"Photoshop 3.0\0"),
+    ] {
+        let mut bytes = GRAYSCALE.to_vec();
+        bytes.splice(2..2, segment(marker, prefix));
+        let mut header_only = scene([encoded(&bytes, Some("image/jpeg"), None)]);
+        let bounded = codec
+            .clone()
+            .with_limits(DecodeLimits::default().with_max_pixel_bytes(3500));
+        bounded
+            .clone()
+            .into_pass()
+            .run(&mut header_only, &mut PassContext::default())
+            .unwrap();
+
+        let end = bytes.len() - 2;
+        bytes.splice(end..end, segment(marker, prefix));
+        assert_invalid(
+            encoded(&bytes, Some("image/jpeg"), None),
+            bounded,
+            "pixel memory limit",
         );
     }
 }
