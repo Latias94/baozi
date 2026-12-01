@@ -1,8 +1,8 @@
 # Registry rehearsal and placeholder retirement
 
-[`registry-state.toml`](registry-state.toml) is a draft for the 16-package `0.1.0` release.
+[`registry-state.toml`](registry-state.toml) is a draft for the 20-package `0.1.0` release.
 The November 29, 2026 snapshot records the noncanonical `baozi 0.0.1` artifact and marks
-the other fifteen package names absent. The checksum identifies the placeholder
+the other nineteen package names absent. The checksum identifies the placeholder
 archive, not the mutable API response. An empty owner or publisher list in the draft is
 not approval and does not assert that no owner or configured publisher exists.
 

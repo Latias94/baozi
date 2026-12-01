@@ -54,15 +54,16 @@ pub(crate) struct ObservationLedger {
 }
 
 impl ObservationLedger {
-    pub(crate) fn begin(&mut self, path: &AssetPath, limit: u64) -> Result<usize, ImportError> {
+    /// Returns the row index and whether a new row was inserted.
+    pub(crate) fn begin(
+        &mut self,
+        path: &AssetPath,
+        limit: u64,
+    ) -> Result<(usize, bool), ImportError> {
         if let Some(&index) = self.index.get(path) {
-            return Ok(index);
+            return Ok((index, false));
         }
-        let row_bytes = (size_of::<ObservedAsset>() + size_of::<(AssetPath, usize)>()) as u64;
-        let bytes = self
-            .bytes
-            .saturating_add(row_bytes)
-            .saturating_add((path.as_str().len() as u64).saturating_mul(2));
+        let bytes = self.bytes.saturating_add(row_bytes(path));
         ImportLimits::check_bytes("asset observation bytes", bytes, limit)?;
         try_reserve(&mut self.rows, 1, "asset observations")?;
         try_reserve_map(&mut self.index, 1, "asset observation index")?;
@@ -71,7 +72,15 @@ impl ObservationLedger {
         self.rows
             .push(ObservedAsset::new(path.clone(), AssetObservation::Failed));
         self.bytes = bytes;
-        Ok(index)
+        Ok((index, true))
+    }
+
+    pub(crate) fn discard_new(&mut self, index: usize) {
+        // Opening is synchronous. A newly staged observation is still the last row.
+        debug_assert_eq!(index + 1, self.rows.len());
+        let row = self.rows.pop().expect("new observation is present");
+        self.index.remove(&row.path);
+        self.bytes -= row_bytes(&row.path);
     }
 
     pub(crate) fn record(&mut self, index: usize, status: AssetObservation) {
@@ -83,8 +92,8 @@ impl ObservationLedger {
         }
     }
 
-    pub(crate) fn status(&self, index: usize) -> AssetObservation {
-        self.rows[index].status
+    pub(crate) fn status(&self, path: &AssetPath) -> Option<AssetObservation> {
+        self.index.get(path).map(|&index| self.rows[index].status)
     }
 
     pub(crate) fn replace_status(&mut self, path: &AssetPath, status: AssetObservation) {
@@ -96,4 +105,9 @@ impl ObservationLedger {
     pub(crate) fn finish(self) -> Vec<ObservedAsset> {
         self.rows
     }
+}
+
+fn row_bytes(path: &AssetPath) -> u64 {
+    let overhead = (size_of::<ObservedAsset>() + size_of::<(AssetPath, usize)>()) as u64;
+    overhead.saturating_add((path.as_str().len() as u64).saturating_mul(2))
 }

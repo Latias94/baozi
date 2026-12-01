@@ -1,7 +1,9 @@
 mod avatar;
 mod spring;
 
-use baozi_core::vrm::{VrmAimAxis, VrmConstraintKind, VrmNodeConstraintBinding, VrmRollAxis};
+use baozi_core::vrm::{
+    VrmAimAxis, VrmConstraintKind, VrmNodeConstraintBinding, VrmRollAxis, VrmSpecVersion,
+};
 use baozi_core::{MetadataMap, Scene};
 use baozi_export::{ExportContext, ExportError};
 use serde_json::{Map, Value};
@@ -17,10 +19,20 @@ pub(super) fn write(
     scene: &Scene,
     graph: &mut Graph,
 ) -> Result<(), ExportError> {
-    let Some(vrm) = scene.vrm.as_deref() else {
+    let Some(vrm) = scene.vrm.as_deref().filter(|vrm| !vrm.is_empty()) else {
         return Ok(());
     };
+    let is_v1 = vrm.spec_version == VrmSpecVersion::V1;
     let mut detached = Map::new();
+    if !is_v1 {
+        builder.ctx.warn_loss(
+            "gltf.vrm_version",
+            "this VRM payload requires extras because only VRM 1.0 can be emitted as glTF extensions",
+        )?;
+        if vrm.spec_version == VrmSpecVersion::V0 {
+            field(&mut detached, "specVersion", "0.x");
+        }
+    }
     if let Some(avatar) = &vrm.avatar {
         let ids = avatar::OutputIds {
             scene,
@@ -34,39 +46,46 @@ pub(super) fn write(
             images: &builder.image_ids,
         };
         let (payload, missing) = avatar::write(builder.ctx, avatar, &ids)?;
-        let payload = clean_payload(builder, payload, AVATAR)?;
-        if avatar.spec_version == "1.0" && avatar.humanoid.is_some() && avatar.meta.is_some() {
-            if missing {
-                builder.ctx.warn_loss(
-                    "gltf.vrm_avatar_reference",
-                    "omitted VRM thumbnail, expression, or first-person references missing from the exported scene",
-                )?;
-            }
-            builder.root_extension(AVATAR, payload);
-        } else {
-            builder.ctx.warn_loss(
-                "gltf.vrm_avatar",
-                "VRM avatar data could not be emitted with a complete humanoid profile",
-            )?;
+        if !is_v1 {
             detached.insert("avatar".into(), payload);
+        } else {
+            let payload = clean_payload(builder, payload, AVATAR)?;
+            if avatar.humanoid.is_some() && avatar.meta.is_some() {
+                if missing {
+                    builder.ctx.warn_loss(
+                        "gltf.vrm_avatar_reference",
+                        "omitted VRM thumbnail, expression, or first-person references missing from the exported scene",
+                    )?;
+                }
+                builder.root_extension(AVATAR, payload);
+            } else {
+                builder.ctx.warn_loss(
+                    "gltf.vrm_avatar",
+                    "VRM avatar data could not be emitted with a complete humanoid profile",
+                )?;
+                detached.insert("avatar".into(), payload);
+            }
         }
     }
     if let Some(spring) = &vrm.spring_bone {
         let payload = spring::write(builder.ctx, spring)?;
-        let payload = clean_payload(builder, payload, SPRING)?;
-        if spring.spec_version == "1.0" {
+        if is_v1 {
+            let payload = clean_payload(builder, payload, SPRING)?;
             builder.root_extension(SPRING, payload);
         } else {
-            builder.ctx.warn_loss(
-                "gltf.vrm_spring",
-                "unsupported VRM spring extension version",
-            )?;
             detached.insert("springBone".into(), payload);
         }
     }
+    let mut detached_constraints = Vec::new();
     for binding in &vrm.node_constraints {
-        let payload = constraint(builder.ctx, binding)?;
-        let payload = clean_payload(builder, payload, CONSTRAINT)?;
+        let mut payload = constraint(builder.ctx, binding)?;
+        if !is_v1 {
+            field(&mut payload, "node", binding.node.index());
+            detached_constraints.push(Value::Object(payload));
+            continue;
+        }
+        field(&mut payload, "specVersion", "1.0");
+        let payload = clean_payload(builder, Value::Object(payload), CONSTRAINT)?;
         // Graph construction emits the source nodes first in scene arena order.
         if let Some(node) = graph.nodes.get_mut(binding.node.index()) {
             builder.extend(CONSTRAINT);
@@ -78,6 +97,11 @@ pub(super) fn write(
             )?;
         }
     }
+    optional(
+        &mut detached,
+        "nodeConstraints",
+        (!detached_constraints.is_empty()).then_some(detached_constraints),
+    );
     if !detached.is_empty() {
         object_extras(&mut builder.root).insert("baoziVrmMetadata".into(), Value::Object(detached));
     }
@@ -87,7 +111,7 @@ pub(super) fn write(
 fn constraint(
     ctx: &mut ExportContext<'_>,
     binding: &VrmNodeConstraintBinding,
-) -> Result<Value, ExportError> {
+) -> Result<Map<String, Value>, ExportError> {
     let value = &binding.constraint;
     let mut parameters = object(ctx, &value.metadata)?;
     field(&mut parameters, "source", value.source.index());
@@ -144,9 +168,8 @@ fn constraint(
     }
     field(&mut choice, kind, Value::Object(parameters));
     let mut output = object(ctx, &binding.metadata)?;
-    field(&mut output, "specVersion", "1.0");
     field(&mut output, "constraint", Value::Object(choice));
-    Ok(Value::Object(output))
+    Ok(output)
 }
 
 fn object(

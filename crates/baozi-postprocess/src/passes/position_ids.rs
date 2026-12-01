@@ -14,8 +14,16 @@ pub(super) trait RowIndex: Copy + Default + Hash + Ord + TryFrom<usize> {
 
     fn index(self) -> usize;
 
+    // A CSR exclusive end can equal Self::NONE.
     fn from_row(row: usize) -> Result<Self, PostProcessError> {
         Self::try_from(row).map_err(|_| PostProcessError::invalid("mesh row index overflow"))
+    }
+
+    fn from_id(row: usize) -> Result<Self, PostProcessError> {
+        match Self::try_from(row) {
+            Ok(id) if id != Self::NONE => Ok(id),
+            _ => Err(PostProcessError::invalid("mesh row index overflow")),
+        }
     }
 }
 
@@ -120,7 +128,7 @@ impl<Id: RowIndex> PositionInterner<Id> {
         if let Some(&id) = self.ids.get(&key) {
             return Ok(id);
         }
-        let id = Id::from_row(self.ids.len())?;
+        let id = Id::from_id(self.ids.len())?;
         self.ids.try_reserve(1)?;
         self.ids.insert(key, id);
         Ok(id)

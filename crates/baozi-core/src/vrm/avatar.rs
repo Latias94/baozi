@@ -137,7 +137,7 @@ pub struct VrmMeshAnnotation {
 }
 
 /// Camera visibility policy for a first-person mesh annotation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmMeshAnnotationKind {
@@ -176,7 +176,7 @@ pub struct VrmLookAt {
 }
 
 /// Destination controlled by a VRM LookAt mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmLookAtKind {
@@ -247,7 +247,7 @@ pub struct VrmExpression {
 }
 
 /// How an expression affects the weights of a procedural expression category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmExpressionOverride {
@@ -293,7 +293,7 @@ pub struct VrmMaterialColorBind {
 }
 
 /// Material color channel controlled by an expression.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmMaterialColorKind {
@@ -400,7 +400,12 @@ impl VrmAvatar {
             .flat_map(|expression| &expression.morph_target_binds)
     }
 
-    pub(crate) fn retain_morph_targets(&mut self, scene: &Scene) {
+    pub(crate) fn retain_mesh_references(&mut self, scene: &Scene) {
+        if let Some(first_person) = &mut self.first_person {
+            first_person
+                .mesh_annotations
+                .retain(|annotation| !scene[annotation.node].mesh_instances.is_empty());
+        }
         for expression in self.expression_values_mut() {
             expression
                 .morph_target_binds

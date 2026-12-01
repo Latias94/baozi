@@ -425,8 +425,12 @@ fn xml_compression_levels_preserve_package_contents() {
     )]);
     let write = |exporter: Exporter| exporter.export_to_bytes("part.3mf", &scene).unwrap().0;
     let default = write(exporter(ExportMode::Strict));
-    let configured =
-        |level| write(exporter(ExportMode::Strict).with_option(ThreeMfExportOptions::new(level)));
+    let configured = |level| {
+        write(
+            exporter(ExportMode::Strict)
+                .with_option(ThreeMfExportOptions::default().with_compression(level)),
+        )
+    };
     assert_eq!(configured(ThreeMfCompression::Fast), default);
 
     let model = model_xml(&default);

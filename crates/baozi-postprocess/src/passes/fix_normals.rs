@@ -193,7 +193,7 @@ fn closed_shells<Id: RowIndex>(
             parent if parent.index() < face => parents[parent.index()],
             _ if !closed[face] => Id::NONE,
             _ => {
-                let shell = Id::from_row(bounds.len())?;
+                let shell = Id::from_id(bounds.len())?;
                 bounds.try_reserve(1)?;
                 bounds.push([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]);
                 shell
@@ -254,7 +254,7 @@ fn shell_positions<Id: RowIndex>(
         for (local, (vertex, position)) in vertices.into_iter().zip(positions).enumerate() {
             ids.assign(start + local, vertex, position, &mut interner)?;
         }
-        *parent = Id::from_row(face)?;
+        *parent = Id::from_id(face)?;
     }
     Ok(ids)
 }

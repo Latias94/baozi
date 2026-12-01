@@ -53,6 +53,12 @@ impl ThreeMfExportOptions {
     pub const fn new(compression: ThreeMfCompression) -> Self {
         Self { compression }
     }
+
+    /// Sets the compression level for XML parts of the package.
+    pub const fn with_compression(mut self, compression: ThreeMfCompression) -> Self {
+        self.compression = compression;
+        self
+    }
 }
 
 impl ExportOption for ThreeMfExportOptions {}

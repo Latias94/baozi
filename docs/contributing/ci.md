@@ -10,6 +10,7 @@ including the CLI and filesystem sidecar cases. GPU tests on other backends are 
 | Feature gate | Coverage |
 | --- | --- |
 | Minimal packages | `baozi`, `baozi-core`, `baozi-image-codec`, `baozi-draco`, `baozi-import`, `baozi-format-gltf`, `baozi-eval`, and `baozi-export` without defaults. `baozi-import` also runs separately with only `xml` or only `binary-derive`. |
+| Standalone format crates | `baozi-format-mesh` compiles without defaults and runs tests with each of `stl`, `obj`, and `ply` enabled individually. `baozi-export-gltf` runs without defaults. |
 | Isolated facade | Each `format-*` and `export-*` feature, plus `draco`, `archive`, `fs`, `postprocess`, `fingerprint`, `parallel`, `export`, `eval`, `eval-derive`, `binary-derive`, `image-codec`, `tracing`, `mint`, `glam`, `bytemuck`, and `serde`, without defaults. |
 | Facade combinations | `format-obj,postprocess`, `export,format-vrm`, `format-usd,export`, and `parallel` with each of `format-fbx`, `format-gltf`, `format-usd`, and `image-codec`. |
 | WASM compile checks | The combined facade profile below on stable and Rust 1.95.0. On Rust 1.95.0, also check bare `baozi-eval`, `baozi-import` with `xml`, and the facade with only `parallel`. These are compile checks, not browser tests. |

@@ -1,10 +1,13 @@
 use std::io::{self, Cursor};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi_core::{NodeId, Scene};
+use baozi_import::io::ObservingAssetIo;
 use baozi_import::{
-    AssetHandle, AssetIo, AssetObservation, AssetPath, Diagnostic, FormatImporter, FormatInfo,
-    ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportOption,
-    ImportOptions, Importer, IoError, MatchConfidence, MemoryAssetIo, ObservedAsset, ProbeInput,
+    AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic,
+    FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind, ImportLimits,
+    ImportMode, ImportOption, ImportOptions, Importer, IoError, MatchConfidence, MemoryAssetIo,
+    ObservedAsset, PathError, ProbeInput,
 };
 
 const BUNDLE: FormatInfo = FormatInfo::new("bundle", "Bundle", &["bundle"]);
@@ -47,6 +50,14 @@ fn loaded(name: &str, byte_len: u64) -> ObservedAsset {
     ObservedAsset::new(path(name), AssetObservation::Loaded { byte_len })
 }
 
+struct OpenAssets<F>(F);
+
+impl<F: Fn(&AssetPath) -> Result<AssetHandle, IoError> + Send + Sync> AssetIo for OpenAssets<F> {
+    fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+        self.0(path)
+    }
+}
+
 const STREAMED_MESH: &[u8] = &[b'M'; 4097];
 
 struct StreamedAssets;
@@ -62,10 +73,10 @@ impl AssetIo for StreamedAssets {
     }
 
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
-        let reference = if reference == "mesh-alias" {
-            "parts/mesh.DAT"
-        } else {
-            reference
+        let reference = match reference {
+            "mesh-alias" => "parts/mesh.DAT",
+            "paint.bin" => reference,
+            _ => return Err(IoError::ExternalDenied),
         };
         Ok(origin.resolve_from_file(reference)?)
     }
@@ -134,6 +145,89 @@ fn nested_relative_probes_and_rewinds_the_child_with_inherited_options() {
             loaded("robot/parts/paint.bin", 5),
         ]
     );
+}
+
+#[test]
+fn default_resolved_admission_enforces_the_resolver_and_requires_an_exact_match() {
+    struct SameOrigin {
+        assets: MemoryAssetIo,
+        child_checks: AtomicUsize,
+    }
+
+    impl AssetIo for SameOrigin {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            self.assets.open(path)
+        }
+
+        fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
+            let reference = match reference {
+                "https://assets.example/alias.part" => "child.part",
+                "https://assets.example/child.part"
+                    if self.child_checks.fetch_add(1, Ordering::Relaxed) != 0 =>
+                {
+                    return Err(IoError::ExternalDenied);
+                }
+                reference => reference,
+            };
+            Ok(origin.resolve_uri_same_origin(reference)?)
+        }
+    }
+
+    let root = "https://assets.example/root.bundle";
+    let child = "https://assets.example/child.part";
+    let alias = "https://assets.example/alias.part";
+    let external = "https://external.example/child.part";
+    let io = ObservingAssetIo::new(
+        SameOrigin {
+            assets: memory(&[(root, b"r"), (child, b"c"), (alias, b"a"), (external, b"e")]),
+            child_checks: AtomicUsize::new(0),
+        },
+        {
+            let child_opens = AtomicUsize::new(0);
+            move |asset, _| {
+                if asset.as_str() == child {
+                    assert_eq!(child_opens.fetch_add(1, Ordering::Relaxed), 0);
+                } else {
+                    assert_eq!(asset.as_str(), root);
+                }
+            }
+        },
+    );
+    let error = bundle(move |ctx| {
+        let error = ctx.import_nested(&path(external)).unwrap_err();
+        assert!(matches!(
+            error.io_error(),
+            Some(IoError::Path(PathError::CrossOrigin))
+        ));
+        let error = ctx.import_nested(&path(alias)).unwrap_err();
+        assert!(matches!(error.io_error(), Some(IoError::ExternalDenied)));
+        ctx.import_nested(&path(child))?;
+        ctx.import_nested(&path(child))
+    })
+    .with_format(Plugin(PART, |_: &mut ImportContext<'_>| Ok(Scene::new())))
+    .read_asset(&io, &path(root))
+    .unwrap_err();
+    assert!(matches!(error.io_error(), Some(IoError::ExternalDenied)));
+    assert_eq!(error.asset_path(), Some(&path(child)));
+    assert_eq!(error.observed_assets(), [loaded(root, 1), loaded(child, 1)]);
+}
+
+#[test]
+fn memory_nested_import_accepts_resolved_paths_in_its_namespace() {
+    for (root, child) in [
+        ("models/root.bundle", "parts/child.part"),
+        (
+            "https://assets.example/root.bundle",
+            "https://external.example/child.part",
+        ),
+    ] {
+        let io = memory(&[(root, b"r"), (child, b"c")]);
+        let report = bundle(move |ctx| ctx.import_nested(&path(child)))
+            .with_format(Plugin(PART, |_: &mut ImportContext<'_>| Ok(Scene::new())))
+            .read_asset(&io, &path(root))
+            .unwrap();
+        assert_eq!(report.observed_assets, [loaded(root, 1), loaded(child, 1)]);
+    }
 }
 
 fn reference_bundle(ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
@@ -349,28 +443,142 @@ fn failed_child_validation_preserves_evidence_and_admissions() {
 
 #[test]
 fn failed_repeat_import_keeps_the_previously_loaded_dependency() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let attempts = AtomicUsize::new(0);
-    let io = memory(&[("root.bundle", b"r"), ("child.part", b"c")]);
-    let report = bundle(|ctx| {
-        let scene = ctx.import_nested_relative("child.part")?;
-        let error = ctx.import_nested_relative("child.part").unwrap_err();
-        assert_eq!(error.asset_path(), Some(&path("child.part")));
-        Ok(scene)
-    })
-    .with_format(Plugin(PART, move |_: &mut ImportContext<'_>| {
-        if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
-            Ok(Scene::new())
+    for (propagate, missing) in [(false, false), (true, false), (true, true)] {
+        let io = changing_part((!missing).then_some(b"replacement".as_slice()));
+        let result = bundle(move |ctx| {
+            if ctx.source_path().as_str() == "root.bundle" {
+                return ctx.import_nested_relative("container.bundle");
+            }
+            let scene = ctx.import_nested_relative("child.part")?;
+            let error = ctx.import_nested_relative("child.part").unwrap_err();
+            assert_eq!(error.asset_path(), Some(&path("child.part")));
+            if missing {
+                assert!(error.is_not_found());
+            } else {
+                assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+            }
+            if propagate { Err(error) } else { Ok(scene) }
+        })
+        .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
+            if ctx.read_primary()?.as_ref() == b"c" {
+                Ok(Scene::new())
+            } else {
+                Err(ImportError::invalid_data("part could no longer be decoded"))
+            }
+        }))
+        .read_asset(&io, &path("root.bundle"));
+        let mut expected = [
+            loaded("root.bundle", 1),
+            loaded("container.bundle", 1),
+            loaded("child.part", 1),
+        ];
+        if propagate {
+            expected[1].status = AssetObservation::Failed;
+            let error = result.unwrap_err();
+            assert_eq!(error.asset_path(), Some(&path("child.part")));
+            assert_eq!(error.observed_assets(), expected);
         } else {
-            Err(ImportError::invalid_data("part could no longer be decoded"))
+            assert_eq!(result.unwrap().observed_assets, expected);
         }
+    }
+}
+
+#[test]
+fn a_propagated_repeat_error_preserves_each_previously_loaded_nested_path() {
+    let io = changing_part(Some(b"replacement"));
+    let error = bundle(|ctx| {
+        if ctx.source_path().as_str() == "container.bundle" {
+            return ctx.import_nested_relative("child.part");
+        }
+        ctx.import_nested_relative("container.bundle")?;
+        ctx.import_nested_relative("container.bundle")
+    })
+    .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
+        if ctx.read_primary()?.as_ref() != b"c" {
+            return Err(ImportError::invalid_data("part could no longer be decoded"));
+        }
+        Ok(Scene::new())
     }))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap_err();
+    assert_eq!(error.asset_path(), Some(&path("child.part")));
+    assert_eq!(
+        error.observed_assets(),
+        [
+            loaded("root.bundle", 1),
+            loaded("container.bundle", 1),
+            loaded("child.part", 1)
+        ]
+    );
+}
+
+fn changing_part(replacement: Option<&'static [u8]>) -> impl AssetIo {
+    let attempts = AtomicUsize::new(0);
+    OpenAssets(move |asset: &AssetPath| {
+        let bytes: Option<&[u8]> = match asset.as_str() {
+            "root.bundle" | "container.bundle" => Some(b"b"),
+            "child.part" if attempts.fetch_add(1, Ordering::Relaxed) == 0 => Some(b"c"),
+            "child.part" => replacement,
+            _ => None,
+        };
+        let bytes = bytes.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        Ok(AssetHandle::Bytes(bytes.into()))
+    })
+}
+
+#[test]
+fn a_cancelled_repeat_import_keeps_the_original_loaded_length() {
+    let io = changing_part(Some(b"replacement"));
+    let error = bundle(|ctx| {
+        ctx.import_nested_relative("child.part")?;
+        ctx.import_nested_relative("child.part")
+    })
+    .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
+        if ctx.read_primary()?.as_ref() == b"replacement" {
+            ctx.cancellation().cancel();
+        }
+        Ok(Scene::new())
+    }))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    assert_eq!(
+        error.observed_assets(),
+        [loaded("root.bundle", 1), loaded("child.part", 1)]
+    );
+}
+
+#[test]
+fn cancelled_opens_preserve_observations_without_adding_failed_rows() {
+    let assets = memory(&[("root.bundle", b"r"), ("child.part", b"c")]);
+    let attempts = AtomicUsize::new(0);
+    let io = OpenAssets(|asset: &AssetPath| match asset.as_str() {
+        "missing.part" if attempts.fetch_add(1, Ordering::Relaxed) == 0 => assets.open(asset),
+        "missing.part" | "cancelled.part" => Err(IoError::Cancelled),
+        _ => assets.open(asset),
+    });
+    let report = bundle(|ctx| {
+        assert!(
+            ctx.import_nested_relative("missing.part")
+                .unwrap_err()
+                .is_not_found()
+        );
+        for name in ["missing.part", "cancelled.part"] {
+            let error = ctx.import_nested_relative(name).unwrap_err();
+            assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        }
+        ctx.import_nested_relative("child.part")
+    })
+    .with_format(Plugin(PART, |_: &mut ImportContext<'_>| Ok(Scene::new())))
     .read_asset(&io, &path("root.bundle"))
     .unwrap();
     assert_eq!(
         report.observed_assets,
-        [loaded("root.bundle", 1), loaded("child.part", 1)]
+        [
+            loaded("root.bundle", 1),
+            ObservedAsset::new(path("missing.part"), AssetObservation::Missing),
+            loaded("child.part", 1),
+        ]
     );
 }
 
@@ -453,13 +661,22 @@ fn nested_import_requires_an_asset_backend() {
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 #[test]
-fn resolved_nested_paths_respect_the_backend_reference_policy() {
+fn filesystem_resolved_paths_use_the_backend_root_and_reference_policy() {
     use baozi_import::{ExternalRefPolicy, FsAssetIo};
 
-    let io = FsAssetIo::new(env!("CARGO_MANIFEST_DIR")).with_policy(ExternalRefPolicy::Deny);
-    let error = bundle(|ctx| ctx.import_nested(&path("README.md")))
+    let io = FsAssetIo::new(env!("CARGO_MANIFEST_DIR"));
+    let root = path("src/lib.rs");
+    let importer = bundle(|ctx| ctx.import_nested(&path("README.md")))
         .with_format_id(BUNDLE.id)
-        .read_asset(&io, &path("Cargo.toml"))
+        .with_format(Plugin(
+            FormatInfo::new("notes", "Notes", &["md"]),
+            |_: &mut ImportContext<'_>| Ok(Scene::new()),
+        ));
+    let report = importer.read_asset(&io, &root).unwrap();
+    assert_eq!(report.loaded_assets().nth(1), Some(&path("README.md")));
+
+    let error = importer
+        .read_asset(&io.with_policy(ExternalRefPolicy::Deny), &root)
         .unwrap_err();
     assert!(matches!(error.io_error(), Some(IoError::ExternalDenied)));
 }
@@ -515,7 +732,21 @@ fn a_valid_child_must_fit_scene_limits_before_the_parent_can_use_it() {
 
 #[test]
 fn child_cancellation_is_observed_before_returning_to_the_parent() {
-    let io = memory(&[("root.bundle", b"r"), ("child.part", b"c")]);
+    let cancellation = CancellationToken::new();
+    let child_reads = AtomicUsize::new(0);
+    let cancel_on_read = cancellation.clone();
+    let io = ObservingAssetIo::new(
+        OpenAssets(|asset: &AssetPath| match asset.as_str() {
+            "root.bundle" => Ok(AssetHandle::Bytes(b"r".as_slice().into())),
+            "child.part" => Ok(AssetHandle::Stream(Box::new(Cursor::new(b"c")))),
+            _ => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+        }),
+        move |asset, _| {
+            if asset.as_str() == "child.part" && child_reads.fetch_add(1, Ordering::Relaxed) == 1 {
+                cancel_on_read.cancel();
+            }
+        },
+    );
     let error = bundle(|ctx| {
         let error = ctx.import_nested_relative("child.part").unwrap_err();
         assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
@@ -527,9 +758,11 @@ fn child_cancellation_is_observed_before_returning_to_the_parent() {
     })
     .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
         ctx.warn(Diagnostic::warning("part.started", "before cancellation"));
-        ctx.cancellation().cancel();
+        let error = ctx.read_primary().unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
         Err(ImportError::invalid_data("the parser stopped"))
     }))
+    .with_cancellation(cancellation)
     .read_asset(&io, &path("root.bundle"))
     .unwrap_err();
     assert!(matches!(error.kind(), ImportErrorKind::Cancelled));

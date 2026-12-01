@@ -2,7 +2,9 @@ use baozi_core::{
     AttributeDomain, LogicalMesh, Material, MaterialId, Positions, Primitive, Scene, SceneSpace,
     TopologyKind, TypedAttribute,
 };
-use baozi_postprocess::{GenerateNormals, NormalMode, Pipeline, PostProcessErrorKind};
+use baozi_postprocess::{
+    GenerateNormals, NormalMode, PassContext, Pipeline, PostProcessErrorKind, PostProcessPass,
+};
 
 fn material_split(extent: f64, groups: [Option<u32>; 2]) -> Scene {
     let primitives = [
@@ -45,6 +47,42 @@ fn corner_normals(primitive: &Primitive) -> &[[f32; 3]] {
     let normals = primitive.normals.as_ref().unwrap();
     assert_eq!(normals.domain, AttributeDomain::Corner);
     &normals.values
+}
+
+#[test]
+fn smooth_normal_generation_ignores_an_unreferenced_nan_vertex() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F64(vec![
+            [0., 0., 0.],
+            [f64::NAN, 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+        ]),
+    );
+    primitive.indices = Some(vec![0, 2, 3, 0, 4, 2]);
+    let mut scene = Scene {
+        meshes: vec![LogicalMesh::new(vec![primitive])],
+        space: SceneSpace::GLTF,
+        ..Default::default()
+    };
+
+    // Exercise the pass before whole-scene validation checks every position.
+    GenerateNormals::new(NormalMode::Smooth {
+        max_angle_radians: 95.0_f32.to_radians(),
+    })
+    .run(&mut scene, &mut PassContext::default())
+    .unwrap();
+
+    let primitive = &scene.meshes[0].primitives[0];
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    let shared = [0., diagonal, diagonal];
+    assert_eq!(
+        corner_normals(primitive),
+        &[shared, shared, [0., 0., 1.], shared, [0., 1., 0.], shared]
+    );
+    assert!(primitive.positions.get_f64(1)[0].is_nan());
 }
 
 #[test]

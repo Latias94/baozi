@@ -60,6 +60,13 @@ impl FsAssetIo {
         self
     }
 
+    fn validate_reference_origin(&self, origin: &AssetPath) -> Result<(), IoError> {
+        if self.policy == ExternalRefPolicy::Deny {
+            return Err(IoError::ExternalDenied);
+        }
+        self.validate_path(origin)
+    }
+
     fn validate_path(&self, path: &AssetPath) -> Result<(), IoError> {
         if self.policy != ExternalRefPolicy::Unrestricted {
             return validate_confined_path(path);
@@ -103,10 +110,7 @@ impl AssetIo for FsAssetIo {
     }
 
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
-        if self.policy == ExternalRefPolicy::Deny {
-            return Err(IoError::ExternalDenied);
-        }
-        self.validate_path(origin)?;
+        self.validate_reference_origin(origin)?;
         let path = match origin.resolve_from_file(reference) {
             Ok(path) => path,
             Err(PathError::Escape) if self.policy == ExternalRefPolicy::Unrestricted => {
@@ -126,10 +130,7 @@ impl AssetIo for FsAssetIo {
         origin: &AssetPath,
         path: &AssetPath,
     ) -> Result<(), IoError> {
-        if self.policy == ExternalRefPolicy::Deny {
-            return Err(IoError::ExternalDenied);
-        }
-        self.validate_path(origin)?;
+        self.validate_reference_origin(origin)?;
         self.validate_path(path)
     }
 

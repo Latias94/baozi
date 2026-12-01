@@ -180,6 +180,7 @@ const _: () = assert!(std::mem::size_of::<ImportError>() <= 24);
 struct FailureContext {
     location: Option<SourceLocation>,
     asset_path: Option<AssetPath>,
+    preserved_nested_observation: Option<AssetPath>,
     primary: Option<AssetPath>,
     format: Option<FormatInfo>,
     observed_assets: Vec<ObservedAsset>,
@@ -281,6 +282,18 @@ impl ImportError {
     pub fn with_asset_path(mut self, path: AssetPath) -> Self {
         self.context_mut().asset_path = Some(path);
         self
+    }
+
+    pub(crate) fn with_preserved_nested_observation(mut self, path: &AssetPath) -> Self {
+        self.context_mut().preserved_nested_observation = Some(path.clone());
+        self
+    }
+
+    pub(crate) fn preserves_nested_observation(&self, path: &AssetPath) -> bool {
+        self.context
+            .as_ref()
+            .and_then(|context| context.preserved_nested_observation.as_ref())
+            == Some(path)
     }
 
     /// Attaches the enclosing import's report to a failure without replacing its cause.

@@ -237,10 +237,10 @@ pub(crate) fn material_binding<'a>(
         checkpoint(row, context)?;
         if property.name.starts_with("material:binding:")
             && contributes_paths(property, "targetPaths")
-            && property.value.as_ref().is_some_and(|value| {
-                !matches!(value, Value::None)
-                    && !matches!(value, Value::Array(targets) if targets.is_empty())
-            })
+            && property
+                .value
+                .as_ref()
+                .is_some_and(|value| !matches!(value, Value::None) && !value.is_empty_sequence())
         {
             recover(
                 prim,
@@ -264,8 +264,8 @@ pub(crate) fn material_binding<'a>(
         .as_ref()
         .or_else(|| field(&property.fields, "targetPaths"));
     let target = match value {
+        Some(value) if value.is_empty_sequence() => return Ok(None),
         Some(Value::Array(targets)) => match targets.as_slice() {
-            [] => return Ok(None),
             [target @ Value::Path(_)] => Some(target),
             _ => value,
         },

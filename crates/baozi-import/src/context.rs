@@ -113,7 +113,7 @@ impl<'a> ImportContext<'a> {
             observations: ObservationLedger::default(),
         };
         let admitted = (|| {
-            let observation = context.observe(path)?;
+            let (observation, _) = context.observe(path)?;
             let (handle, length) = context.bound(path, handle)?;
             let charge = context.reserve_bytes("total bytes", length)?;
             try_reserve_exact(&mut context.active_paths, 1, "nested asset paths")?;
@@ -183,8 +183,10 @@ impl<'a> ImportContext<'a> {
             .inspect_err(|error| {
                 self.byte_budget
                     .release(std::mem::take(&mut self.primary_charge));
-                self.observations
-                    .replace_status(&self.path, AssetObservation::from_error(error));
+                if !matches!(error.kind(), ImportErrorKind::Cancelled) {
+                    self.observations
+                        .replace_status(&self.path, AssetObservation::from_error(error));
+                }
             })?;
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
         self.observations.replace_status(
@@ -491,12 +493,14 @@ impl<'a> ImportContext<'a> {
             ImportErrorKind::Asset { .. } | ImportErrorKind::InvalidData { .. }
         ) {
             let path = error.asset_path().unwrap_or(&self.path);
-            self.observations
-                .replace_status(path, AssetObservation::from_error(error));
+            if path == &self.path || !error.preserves_nested_observation(path) {
+                self.observations
+                    .replace_status(path, AssetObservation::from_error(error));
+            }
         }
     }
 
-    fn observe(&mut self, path: &AssetPath) -> Result<usize, ImportError> {
+    fn observe(&mut self, path: &AssetPath) -> Result<(usize, bool), ImportError> {
         self.observations
             .begin(path, self.options.limits().max_asset_observation_bytes)
             .map_err(|error| error.with_asset_path(path.clone()))
@@ -528,7 +532,7 @@ impl<'a> ImportContext<'a> {
     ) -> Result<(AssetPath, AssetHandle), ImportError> {
         self.check_cancelled()?;
         let path = self.resolve_reference(origin, reference)?;
-        let observation = self.observe(&path)?;
+        let (observation, _) = self.observe(&path)?;
         let io = self.io.ok_or_else(|| {
             ImportError::reference(origin, reference, IoError::NoBackend)
                 .with_asset_path(path.clone())

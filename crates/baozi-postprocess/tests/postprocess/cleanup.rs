@@ -201,6 +201,91 @@ fn tetrahedron_positions(offset: f32) -> [[f32; 3]; 4] {
 }
 
 #[test]
+fn infacing_repair_flips_a_sparsely_indexed_inward_shell() {
+    const FIRST_VERTEX: u32 = 16;
+    let mut positions = vec![[2.; 3]; FIRST_VERTEX as usize];
+    positions.extend(tetrahedron_positions(0.));
+    let positions = Positions::F32(positions);
+    let mut primitive = Primitive::new(TopologyKind::Triangles, positions.clone());
+    let shifted = |face: [u32; 3]| face.map(|index| index + FIRST_VERTEX);
+    primitive.indices = Some(
+        INWARD_TETRAHEDRON
+            .map(shifted)
+            .into_iter()
+            .flatten()
+            .collect(),
+    );
+    let mut scene = scene_with(primitive);
+
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut scene)
+        .unwrap();
+
+    let repaired = &scene.meshes[0].primitives[0];
+    assert_eq!(repaired.positions, positions);
+    assert_eq!(
+        repaired.indices.as_deref().unwrap(),
+        OUTWARD_TETRAHEDRON.map(shifted).as_flattened()
+    );
+}
+
+#[test]
+fn infacing_repair_leaves_an_all_collinear_primitive_unchanged() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![
+            [-2., 0., 0.],
+            [-1., 0., 0.],
+            [1., 0., 0.],
+            [2., 0., 0.],
+        ]),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 1, 2, 3]);
+    primitive.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Face,
+        values: vec![[0., 0., -1.], [0., 1., 0.]],
+    });
+    let mut scene = scene_with(primitive.clone());
+
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut scene)
+        .unwrap();
+
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
+}
+
+#[test]
+fn infacing_repair_matches_signed_zero_across_a_seam_edge() {
+    let mut positions = tetrahedron_positions(0.).to_vec();
+    positions.extend([[-0., 0., 0.], [1., -0., 0.]]);
+    let mut primitive = Primitive::new(TopologyKind::Triangles, Positions::F32(positions));
+    let mut inward = INWARD_TETRAHEDRON;
+    inward[0] = [4, 5, 2];
+    primitive.indices = Some(inward.into_iter().flatten().collect());
+    let mut scene = scene_with(primitive);
+
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut scene)
+        .unwrap();
+
+    let repaired = &scene.meshes[0].primitives[0];
+    let mut outward = OUTWARD_TETRAHEDRON;
+    outward[0] = [4, 2, 5];
+    assert_eq!(repaired.indices.as_deref().unwrap(), outward.as_flattened());
+    assert_eq!(
+        repaired.positions.get_f32(4)[0].to_bits(),
+        (-0.0_f32).to_bits()
+    );
+    assert_eq!(
+        repaired.positions.get_f32(5)[1].to_bits(),
+        (-0.0_f32).to_bits()
+    );
+}
+
+#[test]
 fn infacing_repair_flips_only_the_inward_closed_shell() {
     let [base, side_y, side_x, diagonal] = OUTWARD_TETRAHEDRON;
     let inconsistent = [INWARD_TETRAHEDRON[0], side_y, side_x, diagonal];

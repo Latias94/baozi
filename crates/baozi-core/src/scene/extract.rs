@@ -1,6 +1,6 @@
 use crate::{
     AnimationClip, AnimationTarget, LogicalMesh, MeshInstance, Node, NodeId, ValidationError,
-    validate::check_id,
+    validate::check_id, vrm::VrmSpringBone,
 };
 
 use super::{
@@ -19,9 +19,12 @@ impl Scene {
     /// can also change if a sibling group loses members.
     ///
     /// VRM data is projected onto the retained arenas. An avatar that loses an authored
-    /// required humanoid bone is omitted. Optional bones and other entries with omitted
-    /// references are filtered individually. Spring chains missing a joint are omitted.
-    /// Expression morph binds require a retained mesh instance with the referenced target.
+    /// required humanoid bone is omitted. A retained avatar keeps its thumbnail image.
+    /// Optional bones and other entries with omitted references are filtered individually.
+    /// Spring chains missing a joint or their authored center are omitted. Empty spring bone
+    /// sections without metadata and VRM data with no remaining sections are omitted.
+    /// First-person annotations and expression morph binds require a retained mesh instance,
+    /// and morph binds also require the referenced target.
     ///
     /// Application metadata on the scene and retained entities is copied as stored.
     /// Application-defined IDs in metadata are not remapped.
@@ -66,6 +69,13 @@ impl Scene {
                     retain_ancestors(self, &mut selection.nodes, Some(joint));
                 }
             }
+        }
+        if let Some(thumbnail) = self
+            .vrm
+            .as_ref()
+            .and_then(|vrm| vrm.retained_thumbnail(|node| selection.nodes[node.index()]))
+        {
+            selection.images[thumbnail.index()] = true;
         }
         Ok((selection, visible))
     }
@@ -347,12 +357,18 @@ impl Selection {
             };
         }
         SceneRemap::Extract(&ids).rebase(&mut scene)?;
-        if !animations_only {
-            let mut vrm = scene.vrm.take();
-            if let Some(avatar) = vrm.as_mut().and_then(|vrm| vrm.avatar.as_mut()) {
-                avatar.retain_morph_targets(&scene);
+        if !animations_only && let Some(mut vrm) = scene.vrm.take() {
+            if let Some(avatar) = &mut vrm.avatar {
+                avatar.retain_mesh_references(&scene);
             }
-            scene.vrm = vrm;
+            if vrm
+                .spring_bone
+                .as_ref()
+                .is_some_and(VrmSpringBone::is_empty)
+            {
+                vrm.spring_bone = None;
+            }
+            scene.vrm = (!vrm.is_empty()).then_some(vrm);
         }
         scene.validate()?;
         Ok(scene)

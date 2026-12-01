@@ -1,6 +1,6 @@
 //! Export dispatch and the format plugins selected by facade features.
 
-use std::ops::{Deref, DerefMut};
+use std::io::Write;
 
 use crate::Scene;
 
@@ -86,9 +86,54 @@ impl Exporter {
         Self(baozi_export::Exporter::new(registry))
     }
 
+    /// Borrows the configured export registry.
+    pub fn registry(&self) -> &ExportRegistry {
+        self.0.registry()
+    }
+
+    /// Borrows the registry for plugin registration or replacement.
+    pub fn registry_mut(&mut self) -> &mut ExportRegistry {
+        self.0.registry_mut()
+    }
+
+    /// Registers an additional encoder.
+    pub fn register(&mut self, exporter: impl FormatExporter) -> Result<(), ExportError> {
+        self.0.register(exporter)
+    }
+
     /// Adds a plugin or replaces the plugin registered under the same format ID.
     pub fn with_format(self, exporter: impl FormatExporter) -> Self {
         Self(self.0.with_format(exporter))
+    }
+
+    /// Returns the default options used by exports without a per-call override.
+    pub fn options(&self) -> &ExportOptions {
+        self.0.options()
+    }
+
+    /// Returns the default loss policy.
+    pub fn mode(&self) -> ExportMode {
+        self.0.mode()
+    }
+
+    /// Returns the default maximum number of retained diagnostics per export.
+    pub fn max_diagnostics(&self) -> usize {
+        self.0.max_diagnostics()
+    }
+
+    /// Returns the default encoder ID, if one is configured.
+    pub fn format_id(&self) -> Option<&str> {
+        self.0.format_id()
+    }
+
+    /// Returns the configured default option of type `T`, if present.
+    pub fn option<T: ExportOption>(&self) -> Option<&T> {
+        self.0.option()
+    }
+
+    /// Returns the token used for cancellation with the default export options.
+    pub fn cancellation(&self) -> &CancellationToken {
+        self.0.cancellation()
     }
 
     /// Sets the options for exports that supply no per-call options.
@@ -133,19 +178,110 @@ impl Exporter {
     ) -> Self {
         Self(self.0.with_progress(callback))
     }
-}
 
-impl Deref for Exporter {
-    type Target = baozi_export::Exporter;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
+    /// Writes a single asset. A late encoding, cancellation, or I/O error can leave a partial stream.
+    pub fn export_to_writer(
+        &self,
+        name: &str,
+        scene: &Scene,
+        writer: impl Write,
+    ) -> Result<ExportReport, ExportError> {
+        self.0.export_to_writer(name, scene, writer)
     }
-}
 
-impl DerefMut for Exporter {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+    /// Writes a single asset using the supplied export options.
+    pub fn export_to_writer_with(
+        &self,
+        name: &str,
+        scene: &Scene,
+        writer: impl Write,
+        options: &ExportOptions,
+    ) -> Result<ExportReport, ExportError> {
+        self.0.export_to_writer_with(name, scene, writer, options)
+    }
+
+    /// Returns a self-contained asset and its diagnostics.
+    pub fn export_to_bytes(
+        &self,
+        name: &str,
+        scene: &Scene,
+    ) -> Result<(Vec<u8>, ExportReport), ExportError> {
+        self.0.export_to_bytes(name, scene)
+    }
+
+    /// Returns a self-contained asset using the supplied export options.
+    pub fn export_to_bytes_with(
+        &self,
+        name: &str,
+        scene: &Scene,
+        options: &ExportOptions,
+    ) -> Result<(Vec<u8>, ExportReport), ExportError> {
+        self.0.export_to_bytes_with(name, scene, options)
+    }
+
+    /// Returns an owned primary asset, its sidecars, and the export report.
+    pub fn export_to_memory(
+        &self,
+        name: &str,
+        scene: &Scene,
+    ) -> Result<(ExportedAssets, ExportReport), ExportError> {
+        self.0.export_to_memory(name, scene)
+    }
+
+    /// Returns an owned asset bundle using the supplied export options.
+    pub fn export_to_memory_with(
+        &self,
+        name: &str,
+        scene: &Scene,
+        options: &ExportOptions,
+    ) -> Result<(ExportedAssets, ExportReport), ExportError> {
+        self.0.export_to_memory_with(name, scene, options)
+    }
+
+    /// Publishes assets to a sink, with the primary asset written last.
+    ///
+    /// See [`baozi_export::Exporter::export_to_sink`] for staging and cancellation behavior.
+    pub fn export_to_sink(
+        &self,
+        name: &str,
+        scene: &Scene,
+        sink: impl ExportSink,
+    ) -> Result<ExportReport, ExportError> {
+        self.0.export_to_sink(name, scene, sink)
+    }
+
+    /// Publishes assets to a sink using the supplied export options.
+    pub fn export_to_sink_with(
+        &self,
+        name: &str,
+        scene: &Scene,
+        sink: impl ExportSink,
+        options: &ExportOptions,
+    ) -> Result<ExportReport, ExportError> {
+        self.0.export_to_sink_with(name, scene, sink, options)
+    }
+
+    /// Writes the primary asset and its sidecars to a native directory.
+    ///
+    /// See [`baozi_export::Exporter::export_to_file`] for publication and rollback behavior.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn export_to_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        scene: &Scene,
+    ) -> Result<ExportReport, ExportError> {
+        self.0.export_to_file(path, scene)
+    }
+
+    /// Writes native files using the supplied export options.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn export_to_file_with(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        scene: &Scene,
+        options: &ExportOptions,
+    ) -> Result<ExportReport, ExportError> {
+        self.0.export_to_file_with(path, scene, options)
     }
 }
 

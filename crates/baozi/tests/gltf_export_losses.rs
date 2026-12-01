@@ -1,6 +1,7 @@
 #![cfg(all(feature = "export", feature = "format-vrm"))]
 
 use baozi::export::{ExportErrorKind, ExportMode, Exporter};
+use baozi_core::vrm::VrmSpecVersion;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     Camera, Light, LightId, LightKind, LogicalMesh, Mat4, MaterialVariant, MeshId, MeshInstance,
@@ -260,6 +261,72 @@ fn lenient_vrm_omits_null_fields_and_reports_nested_extensions() {
     importer(ImportMode::Strict)
         .read_bytes("avatar.gltf", &bytes)
         .unwrap();
+}
+
+#[test]
+fn vrm_v0_detaches_avatar_springs_and_constraints() {
+    let source = br#"{
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"children": [1]}, {"extensions": {"VRMC_node_constraint": {
+            "specVersion": "1.0", "constraint": {"rotation": {"source": 0}}
+        }}}],
+        "extensionsUsed": ["VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"],
+        "extensions": {
+            "VRMC_vrm": {"specVersion": "1.0", "meta": {"name": "Avatar"},
+                         "humanoid": {"humanBones": {"hips": {"node": 0}}}},
+            "VRMC_springBone": {"specVersion": "1.0", "springs": [{"joints": [{"node": 1}]}]}
+        }
+    }"#;
+    let mut scene = importer(ImportMode::Lenient)
+        .read_bytes("avatar.gltf", source)
+        .unwrap()
+        .scene;
+    scene.vrm.as_mut().unwrap().spec_version = VrmSpecVersion::V0;
+
+    assert_strict_loss(&scene, "gltf.vrm_version");
+    let (bytes, report) = Exporter::default()
+        .export_to_bytes("avatar.gltf", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1, "{report:?}");
+    assert_eq!(report.diagnostics[0].code, "gltf.vrm_version");
+
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(doc.get("extensionsUsed").is_none());
+    assert!(doc.get("extensions").is_none());
+    assert!(doc["nodes"][1].get("extensions").is_none());
+    let detached = &doc["extras"]["baoziVrmMetadata"];
+    assert_eq!(detached["specVersion"], "0.x");
+    assert_eq!(detached["avatar"]["meta"]["name"], "Avatar");
+    assert_eq!(detached["springBone"]["springs"][0]["joints"][0]["node"], 1);
+    assert_eq!(
+        detached["nodeConstraints"],
+        json!([{"node": 1, "constraint": {"rotation": {"source": 0}}}])
+    );
+    assert!(
+        importer(ImportMode::Strict)
+            .read_bytes("avatar.gltf", &bytes)
+            .unwrap()
+            .scene
+            .vrm
+            .is_none()
+    );
+}
+
+#[test]
+fn gltf_preserves_document_metadata_named_vrm_with_a_projection_key() {
+    let mut scene = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::default()
+    };
+    scene.metadata.insert(
+        "vrm".into(),
+        MetadataValue::Map([("projection".into(), MetadataValue::Bool(true))].into()),
+    );
+    let (bytes, _) = Exporter::default()
+        .export_to_bytes("scene.gltf", &scene)
+        .unwrap();
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["extras"]["vrm"], json!({"projection": true}));
 }
 
 #[test]

@@ -321,7 +321,6 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 ("extras" | "asset.extras", _)
                 | ("gltf.scene", MetadataValue::Map(_))
                 | ("asset.generator" | "asset.copyright", MetadataValue::String(_)) => false,
-                ("vrm", MetadataValue::Map(entries)) if entries.contains_key("projection") => false,
                 _ => {
                     !extension_metadata_key(key.strip_prefix("asset.").unwrap_or(key))
                         && !self.extensions.defers_extras(key)

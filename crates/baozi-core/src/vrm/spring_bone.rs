@@ -152,6 +152,13 @@ impl VrmSpringBone {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.colliders.is_empty()
+            && self.collider_groups.is_empty()
+            && self.springs.is_empty()
+            && self.metadata.is_empty()
+    }
+
     /// Enumerates collider, center, and joint nodes, which may contain repeated IDs.
     pub fn referenced_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.colliders
@@ -211,7 +218,11 @@ impl VrmSpringBone {
             {
                 return false;
             }
-            spring.center = spring.center.and_then(&mut nodes);
+            if let Some(center) = &mut spring.center
+                && !remap_id(center, &mut nodes)
+            {
+                return false;
+            }
             remap_indices(&mut spring.collider_groups, &group_map);
             true
         });

@@ -62,7 +62,7 @@ fn smooth_local<Id: RowIndex>(
                 if has_direction(area) {
                     for corner in 3 * face..3 * face + 3 {
                         let position = vertices.at(corner, primitive.vertex_index(corner));
-                        emit(1, position, Id::from_row(corner)?)?;
+                        emit(1, position, Id::from_id(corner)?)?;
                     }
                 }
             }
@@ -124,7 +124,7 @@ fn smooth_shared<Id: RowIndex, P: Borrow<Primitive>>(
     };
     let buckets = CornerBuckets::build(None, ctx, |emit| {
         for (part, (groups, faces)) in shared_faces.iter().enumerate() {
-            let part = Id::from_row(part)?;
+            let part = Id::from_id(part)?;
             visit_grouped(groups, faces, ctx, |group, position, corner| {
                 emit(group, position, [part, corner])
             })?;
@@ -168,7 +168,7 @@ fn grouped_faces<Id: RowIndex>(
             *id = interner.intern(primitive.positions.get_f64(vertex))?;
         }
         faces.try_reserve(1)?;
-        faces.push((Id::from_row(start)?, ids));
+        faces.push((Id::from_id(start)?, ids));
     }
     Ok(faces)
 }
@@ -184,7 +184,7 @@ fn visit_grouped<Id: RowIndex>(
         let start = start.index();
         let group = groups[start / 3];
         for (local, position) in positions.into_iter().enumerate() {
-            emit(group, position, Id::from_row(start + local)?)?;
+            emit(group, position, Id::from_id(start + local)?)?;
         }
     }
     Ok(())
@@ -216,7 +216,7 @@ impl<Id: RowIndex, Corner: Copy + Default> CornerBuckets<Id, Corner> {
             } else if let Some(&bucket) = groups.get(&(group, position)) {
                 bucket
             } else {
-                let bucket = Id::from_row(offsets.len() - 1)?;
+                let bucket = Id::from_id(offsets.len() - 1)?;
                 groups.try_reserve(1)?;
                 offsets.try_reserve(1)?;
                 groups.insert((group, position), bucket);

@@ -20,19 +20,20 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 
 ## Export
 
-Enable `baozi/export` or use `baozi-export` directly. Export mode is configured independently of
-import mode. All writers validate the scene before encoding it. Strict rejects representation
-losses, and Lenient returns diagnostics for the changes it applies. The facade offers individual
-`export-*` features for each writer. [Standalone exporter features](../../crates/baozi-export/README.md)
+Enable `baozi/export` for all facade writers or an individual `export-*` feature for one writer.
+For standalone use, register the exporter with `baozi_export::ExportRegistry`. Export mode is
+configured independently of import mode. All writers validate the scene before encoding it.
+Strict rejects representation losses, and Lenient reports them as diagnostics.
+[Standalone exporter setup](../../crates/baozi-export/README.md)
 
-| Output | Encoding and scene data |
-| --- | --- |
-| GLB / glTF | GLB 2.0, JSON with an embedded buffer, or JSON with a sibling `.bin`. Supports uncompressed, quantized, and meshopt-compressed geometry, plus embedded and separate PNG, JPEG, WebP, and Basis KTX2 images. |
-| OBJ / MTL | Polygon, line and point geometry, corner streams and smoothing groups. A file or sink can receive MTL and image sidecars. |
-| PLY | Binary little-endian or ASCII 1.0 with double coordinates, polygons, colors and custom scalar properties. |
-| STL | Binary or ASCII F32 triangles and facet normals. Lenient triangulates polygon fans and reports geometry or attribute loss. |
-| 3MF | Self-contained 3MF package with shared triangles, component and build transforms, base materials, corner colors, and PNG/JPEG textures. |
-| OpenUSD | USDA 1.0, USDC Crate 0.8, or 64-byte-aligned USDZ with polygon meshes, material subsets, Preview Surface, PNG/JPEG textures, cameras, skeletal skinning, blend shapes, and keyframe animation. |
+| Output | Standalone writer | Encoding and scene data |
+| --- | --- | --- |
+| GLB / glTF | [`baozi-export-gltf`](../../crates/baozi-export-gltf/README.md) | GLB 2.0, JSON with an embedded buffer, or JSON with a sibling `.bin`. Supports uncompressed, quantized, and meshopt-compressed geometry, plus embedded and separate PNG, JPEG, WebP, and Basis KTX2 images. |
+| OBJ / MTL | `baozi-export` with `format-obj` | Polygon, line and point geometry, corner streams and smoothing groups. A file or sink can receive MTL and image sidecars. |
+| PLY | `baozi-export` with `format-ply` | Binary little-endian or ASCII 1.0 with double coordinates, polygons, colors and custom scalar properties. |
+| STL | `baozi-export` with `format-stl` | Binary or ASCII F32 triangles and facet normals. Lenient triangulates polygon fans and reports geometry or attribute loss. |
+| 3MF | [`baozi-export-3mf`](../../crates/baozi-export-3mf/README.md) | Self-contained 3MF package with shared triangles, component and build transforms, base materials, corner colors, and PNG/JPEG textures. |
+| OpenUSD | [`baozi-export-usd`](../../crates/baozi-export-usd/README.md) | USDA 1.0, USDC Crate 0.8, or 64-byte-aligned USDZ with polygon meshes, material subsets, Preview Surface, PNG/JPEG textures, cameras, skeletal skinning, blend shapes, and keyframe animation. |
 
 3MF and VRM 1.0 scenes can be converted to GLB. GLB retains supported VRM payloads and MToon
 extensions. Importing a feature does not imply that every writer can preserve it. The output

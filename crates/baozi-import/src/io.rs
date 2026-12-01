@@ -71,15 +71,20 @@ pub trait AssetIo: Send + Sync {
 
     /// Checks a nested asset path already resolved in this backend's namespace.
     ///
-    /// Override when referenced assets have stricter access rules than primary assets.
-    /// The default applies the same policy used by [`Self::open`]. Callers resolving an
-    /// authored reference should still use [`Self::resolve`] before opening it.
+    /// The default uses [`Self::resolve`] with `path.as_str()` and returns
+    /// [`IoError::ExternalDenied`] if the result differs.
+    /// Override to enforce the reference policy directly when resolved paths cannot round-trip
+    /// through the resolver. Authored references use [`Self::resolve`] for admission.
     fn check_resolved_reference(
         &self,
-        _origin: &AssetPath,
-        _path: &AssetPath,
+        origin: &AssetPath,
+        path: &AssetPath,
     ) -> Result<(), IoError> {
-        Ok(())
+        if self.resolve(origin, path.as_str())? == *path {
+            Ok(())
+        } else {
+            Err(IoError::ExternalDenied)
+        }
     }
 
     /// Lists distinct direct children in ascending path order, including directories.
@@ -198,6 +203,15 @@ impl AssetIo for MemoryAssetIo {
         } else {
             Ok(origin.resolve_from_file(reference)?)
         }
+    }
+
+    fn check_resolved_reference(
+        &self,
+        _origin: &AssetPath,
+        _path: &AssetPath,
+    ) -> Result<(), IoError> {
+        // References can address the entire in-memory namespace.
+        Ok(())
     }
 
     fn list_dir(&self, dir: &AssetPath) -> Result<Vec<AssetPath>, IoError> {

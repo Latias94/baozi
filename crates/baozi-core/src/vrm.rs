@@ -17,7 +17,7 @@ pub use constraints::*;
 pub use spring_bone::*;
 
 /// VRM specification generation of the authored asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmSpecVersion {
@@ -91,14 +91,33 @@ impl VrmData {
         self.avatar.iter().flat_map(VrmAvatar::referenced_images)
     }
 
+    pub(crate) fn retained_thumbnail(
+        &self,
+        mut keeps_node: impl FnMut(NodeId) -> bool,
+    ) -> Option<ImageId> {
+        let thumbnail = self.avatar.as_ref()?.meta.as_ref()?.thumbnail_image?;
+        self.required_humanoid_bones()
+            .iter()
+            .all(|name| self.human_bone(name).is_none_or(&mut keeps_node))
+            .then_some(thumbnail)
+    }
+
+    fn required_humanoid_bones(&self) -> &'static [&'static str] {
+        if self.spec_version == VrmSpecVersion::V1 {
+            VrmHumanoid::REQUIRED_V1_BONES
+        } else {
+            &[]
+        }
+    }
+
     /// Maps typed references from an old scene or source index space into a new scene.
     ///
     /// Each reference is mapped from its original ID. Pass `Some` for an arena with
-    /// unchanged IDs. Return `None` for an omitted entity. This clears omitted thumbnails
-    /// and spring centers, removes individual optional bone bindings, mesh annotations,
-    /// expression binds, and colliders with omitted references, and drops constraints missing either
-    /// endpoint. A spring missing a joint is removed as a whole. Collider group indices
-    /// and links into the collider table are compacted, and emptied groups are removed.
+    /// unchanged IDs. Return `None` for an omitted entity. Thumbnails, optional bone bindings,
+    /// mesh annotations, expression binds, and colliders are removed when their references
+    /// are omitted. A constraint requires both endpoints. A spring requires every joint and
+    /// its center when authored. Collider group indices and links into the collider table
+    /// are compacted, and emptied groups are removed.
     /// The avatar is omitted if remapping removes an authored bone required by VRM 1.0.
     /// Avatar settings and metadata on retained objects are preserved, including expressions
     /// with no remaining bindings. Unmodeled members in metadata are copied as authored.
@@ -120,11 +139,7 @@ impl VrmData {
         if let Some(spring_bone) = &mut self.spring_bone {
             spring_bone.remap_nodes(&mut nodes)?;
         }
-        let required_bones = if self.spec_version == VrmSpecVersion::V1 {
-            VrmHumanoid::REQUIRED_V1_BONES
-        } else {
-            &[][..]
-        };
+        let required_bones = self.required_humanoid_bones();
         if let Some(avatar) = &mut self.avatar
             && !avatar.remap_references(&mut nodes, materials, images, required_bones)
         {

@@ -451,6 +451,15 @@ impl AssetIo for ZipAssetIo {
             })
     }
 
+    fn check_resolved_reference(
+        &self,
+        origin: &AssetPath,
+        path: &AssetPath,
+    ) -> Result<(), IoError> {
+        validate_relative(origin.as_str())?;
+        validate_relative(path.as_str())
+    }
+
     fn list_dir(&self, dir: &AssetPath) -> Result<Vec<AssetPath>, IoError> {
         self.list_dir_bounded(
             dir,
@@ -906,6 +915,7 @@ mod tests {
         assert_eq!(open_bytes(&archive, &origin).as_ref(), b"model");
         let path = archive.resolve(&origin, r"..\images\color.bin").unwrap();
         assert_eq!(path.as_str(), "images/color.bin");
+        archive.check_resolved_reference(&origin, &path).unwrap();
         let bytes = open_bytes(&archive, &path);
         assert_eq!(bytes.as_ref(), b"texture");
         assert!(SharedBytes::ptr_eq(&bytes, &open_bytes(&archive, &path)));
@@ -940,6 +950,10 @@ mod tests {
                     .is_err(),
                 "{path:?}"
             );
+            if let Ok(path) = AssetPath::new(path) {
+                assert!(archive.check_resolved_reference(&origin, &path).is_err());
+                assert!(archive.check_resolved_reference(&path, &origin).is_err());
+            }
         }
         assert!(matches!(
             archive.resolve(&origin, "../../outside.bin"),

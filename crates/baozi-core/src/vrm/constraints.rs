@@ -66,7 +66,7 @@ impl VrmNodeConstraintBinding {
 }
 
 /// Ways a VRM node's rotation can be constrained by another node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmConstraintKind {
@@ -79,7 +79,7 @@ pub enum VrmConstraintKind {
 }
 
 /// Axis in the constrained node's rest frame about which a roll constraint transfers twist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmRollAxis {
@@ -92,7 +92,7 @@ pub enum VrmRollAxis {
 }
 
 /// Signed local axis of the constrained node that points toward the source in an aim constraint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum VrmAimAxis {

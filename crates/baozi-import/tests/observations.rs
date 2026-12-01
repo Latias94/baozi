@@ -8,7 +8,7 @@ use baozi_import::io::ObservingAssetIo;
 use baozi_import::{
     AssetHandle, AssetIo, AssetObservation, AssetPath, AssetStream, Diagnostic, FormatImporter,
     FormatInfo, ImportContext, ImportError, ImportLimits, Importer, IoError, MatchConfidence,
-    ObservedAsset, ProbeInput,
+    ObservedAsset, ProbeInput, SourceLocation,
 };
 
 const FORMAT: FormatInfo = FormatInfo::new("observed", "Observed assets", &["asset"]);
@@ -83,6 +83,36 @@ fn failures_preserve_the_format_diagnostics_and_first_seen_asset_order() {
         ]
     );
     assert!(std::mem::size_of::<ImportError>() <= 24);
+}
+
+#[test]
+fn a_propagated_sidecar_parse_error_marks_the_loaded_sidecar_failed() {
+    let io = Backend(|asset: &AssetPath| match asset.as_str() {
+        "models/model.asset" => Ok(AssetHandle::Bytes(b"model".as_slice().into())),
+        "models/materials.mtl" => Ok(AssetHandle::Bytes(b"broken mtl".as_slice().into())),
+        _ => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+    });
+    let root = path("models/model.asset");
+    let sidecar = path("models/materials.mtl");
+    let error = Importer::default()
+        .with_format(Plugin(|ctx: &mut ImportContext<'_>| {
+            let (path, bytes) = ctx.read_relative(&ctx.source_path().clone(), "materials.mtl")?;
+            assert_eq!(bytes.as_ref(), b"broken mtl");
+            Err(ImportError::invalid_at(
+                "malformed material",
+                SourceLocation::new(path),
+            ))
+        }))
+        .read_asset(&io, &root)
+        .unwrap_err();
+    assert_eq!(error.asset_path(), Some(&sidecar));
+    assert_eq!(
+        error.observed_assets(),
+        [
+            ObservedAsset::new(root, AssetObservation::Loaded { byte_len: 5 }),
+            ObservedAsset::new(sidecar, AssetObservation::Failed),
+        ]
+    );
 }
 
 #[test]

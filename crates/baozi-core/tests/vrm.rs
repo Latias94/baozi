@@ -80,9 +80,14 @@ fn avatar_scene(name: &str) -> Scene {
         ("hips".into(), VrmHumanBone::new(hips)),
         ("head".into(), VrmHumanBone::new(head)),
     ])));
+    let mut head_annotation = VrmMeshAnnotation::new(head, VrmMeshAnnotationKind::ThirdPersonOnly);
+    head_annotation
+        .metadata
+        .insert("extras".into(), MetadataValue::Null);
     avatar.first_person = Some(VrmFirstPerson::new(vec![
         VrmMeshAnnotation::new(omitted, VrmMeshAnnotationKind::Auto),
-        VrmMeshAnnotation::new(head, VrmMeshAnnotationKind::ThirdPersonOnly),
+        head_annotation,
+        VrmMeshAnnotation::new(hips, VrmMeshAnnotationKind::Both),
     ]));
     avatar.expressions = Some(expressions);
 
@@ -241,6 +246,15 @@ fn incompatible_vrm_versions_leave_the_destination_intact() {
 #[test]
 fn subtree_projects_optional_entries_and_preserves_opaque_metadata_on_survivors() {
     let mut scene = avatar_scene("Avatar");
+    let vrm = scene.vrm.as_mut().unwrap();
+    let spring_bone = vrm.spring_bone.as_mut().unwrap();
+    let mut retained_spring = spring_bone.springs[1].clone();
+    retained_spring.center = Some(NodeId(1));
+    retained_spring
+        .metadata
+        .insert("extras".into(), MetadataValue::Null);
+    spring_bone.springs.push(retained_spring);
+
     let legacy_shaped = MetadataValue::Map(MetadataMap::from([(
         "projection".into(),
         MetadataValue::Uint(65),
@@ -267,6 +281,7 @@ fn subtree_projects_optional_entries_and_preserves_opaque_metadata_on_survivors(
     let annotations = &avatar.first_person.as_ref().unwrap().mesh_annotations;
     assert_eq!(annotations.len(), 1);
     assert_eq!(annotations[0].node, NodeId(1));
+    assert_eq!(annotations[0].metadata["extras"], MetadataValue::Null);
     let happy = happy_expression(vrm);
     assert_eq!(happy.morph_target_binds.len(), 1);
     assert_eq!(happy.morph_target_binds[0].node, NodeId(1));
@@ -299,8 +314,9 @@ fn subtree_projects_optional_entries_and_preserves_opaque_metadata_on_survivors(
     assert_eq!(spring.collider_groups[1].colliders, [0]);
     assert_eq!(spring.springs.len(), 1);
     assert_eq!(spring.springs[0].collider_groups, [1, 0]);
-    assert_eq!(spring.springs[0].center, None);
+    assert_eq!(spring.springs[0].center, Some(NodeId(0)));
     assert_eq!(spring.springs[0].joints[1].node, NodeId(2));
+    assert_eq!(spring.springs[0].metadata["extras"], MetadataValue::Null);
     assert_eq!(vrm.node_constraints.len(), 1);
     let binding = &vrm.node_constraints[0];
     assert_eq!(
@@ -311,6 +327,68 @@ fn subtree_projects_optional_entries_and_preserves_opaque_metadata_on_survivors(
         binding.constraint.metadata["extras"],
         MetadataValue::String("operation".into())
     );
+}
+
+#[test]
+fn subtree_retains_a_standalone_thumbnail_when_the_avatar_survives() {
+    let mut scene = avatar_scene("Avatar");
+    let thumbnail = Image::new(ImageData::External {
+        uri: "thumbnail.png".into(),
+        media_type: None,
+    });
+    let thumbnail_id = scene.add_image(thumbnail.clone());
+    scene
+        .vrm
+        .as_mut()
+        .unwrap()
+        .avatar
+        .as_mut()
+        .unwrap()
+        .meta
+        .as_mut()
+        .unwrap()
+        .thumbnail_image = Some(thumbnail_id);
+
+    let projected = scene.extract_subtree(NodeId(2)).unwrap();
+    assert_eq!(projected.images.len(), 2);
+    assert_eq!(projected[ImageId(1)], thumbnail);
+    assert_eq!(
+        projected.vrm.as_ref().unwrap().referenced_images().next(),
+        Some(ImageId(1))
+    );
+
+    let without_avatar = scene.extract_subtree(NodeId(0)).unwrap();
+    assert!(!without_avatar.images.contains(&thumbnail));
+    assert_eq!(scene.into_subtree(NodeId(2)).unwrap(), projected);
+}
+
+#[test]
+fn subtree_prunes_empty_vrm_sections_and_preserves_spring_bone_metadata() {
+    let mut scene = Scene::new();
+    let excluded = scene.add_root_node(Node::new());
+    let root = scene.add_root_node(Node::new());
+    let mut spring_bone = VrmSpringBone::new("1.0");
+    spring_bone
+        .springs
+        .push(VrmSpring::new(vec![VrmSpringJoint::new(excluded)]));
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.spring_bone = Some(spring_bone);
+    scene.vrm = Some(Box::new(vrm));
+
+    assert!(scene.extract_subtree(root).unwrap().vrm.is_none());
+
+    scene.vrm.as_mut().unwrap().avatar = Some(VrmAvatar::new("1.0"));
+    let projected = scene.extract_subtree(root).unwrap();
+    assert!(projected.vrm.unwrap().spring_bone.is_none());
+
+    let spring_bone = scene.vrm.as_mut().unwrap().spring_bone.as_mut().unwrap();
+    spring_bone
+        .metadata
+        .insert("extras".into(), MetadataValue::Null);
+    let projected = scene.into_subtree(root).unwrap();
+    let spring_bone = projected.vrm.unwrap().spring_bone.unwrap();
+    assert!(spring_bone.springs.is_empty());
+    assert_eq!(spring_bone.metadata["extras"], MetadataValue::Null);
 }
 
 #[test]
