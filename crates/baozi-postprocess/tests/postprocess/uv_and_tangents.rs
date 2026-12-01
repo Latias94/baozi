@@ -38,6 +38,7 @@ fn uv_origin_changes_warn_about_retained_texture_transform_animation_values() {
         assert_eq!(scene.animations, source.animations);
         let diagnostics = context.into_diagnostics();
         assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "space.uv_animation_pointer");
         assert!(
             diagnostics[0]
                 .message

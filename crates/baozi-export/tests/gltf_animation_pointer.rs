@@ -356,6 +356,12 @@ fn uv_origin_conversion_does_not_silently_export_stale_pointer_samples() {
             .iter()
             .any(|item| item.code == "gltf.animation_pointer")
     );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|item| item.code != "gltf.adaptation")
+    );
     let doc: Value = serde_json::from_slice(&bytes).unwrap();
     let channels = doc["animations"][0]["channels"].as_array().unwrap();
     assert_eq!(channels.len(), 1);

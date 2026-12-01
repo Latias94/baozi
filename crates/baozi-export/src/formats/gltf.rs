@@ -277,7 +277,10 @@ fn adapt_scene<'a>(
     ctx.check_cancelled()?;
     converted.validate().map_err(ExportErrorKind::Validation)?;
     for diagnostic in passes.into_diagnostics() {
-        ctx.warn_loss("gltf.adaptation", diagnostic.message)?;
+        // Animation projection reports unavailable UV value conversions per channel.
+        if diagnostic.code != "space.uv_animation_pointer" {
+            ctx.warn_loss("gltf.adaptation", diagnostic.message)?;
+        }
     }
     Ok(Cow::Owned(converted))
 }

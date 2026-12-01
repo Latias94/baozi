@@ -14,8 +14,9 @@ pub(super) fn warn_unconverted_texture_animation(
             && GltfAnimationPointer::parse(path)
                 .is_some_and(|pointer| pointer.parent_path().ends_with("/KHR_texture_transform"))
         {
-            ctx.warn(
+            ctx.warn_with_code(
                 pass,
+                "space.uv_animation_pointer",
                 "texture transform animation pointer values retained without UV conversion",
             );
             break;
