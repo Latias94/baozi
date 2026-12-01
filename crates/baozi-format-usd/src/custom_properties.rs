@@ -6,7 +6,7 @@ use baozi_import::{CustomPropertiesOptions, DecodeBudget, ImportContext, ImportE
 
 use crate::{
     invalid,
-    layer::{Prim, Property, Value, field},
+    layer::{Array, Prim, Property, Row, Value, field},
     mesh,
     xform::checkpoint,
 };
@@ -133,42 +133,54 @@ fn consumed(prim: &Prim<'_>, property: &Property<'_>) -> bool {
 enum Atom<'a, 'data> {
     Inline(MetadataValue),
     Text(&'a str),
-    WideTuple(&'a [Value<'data>]),
+    WideTuple(Array<'a, 'data>),
 }
 
 impl<'a, 'data> Atom<'a, 'data> {
-    fn read(value: &'a Value<'data>) -> Option<Self> {
+    fn read(value: Row<'a, 'data>) -> Option<Self> {
         Some(match value {
-            Value::Bool(value) => Self::Inline(MetadataValue::Bool(*value)),
-            Value::Integer(value) => Self::Inline(MetadataValue::Int(*value)),
-            Value::Unsigned(value) => Self::Inline(MetadataValue::Uint(*value)),
-            Value::Float(value) if value.is_finite() => Self::Inline(MetadataValue::Float(*value)),
-            Value::Text(text) => Self::Text(text),
-            Value::Tuple(values) if (2..=4).contains(&values.len()) => {
-                let mut narrow = [0.0; 4];
-                let mut exact = true;
-                for (index, value) in values.iter().enumerate() {
-                    match value {
-                        Value::Float(value) if value.is_finite() => {
-                            narrow[index] = *value as f32;
-                            exact &= f64::from(narrow[index]) == *value;
-                        }
-                        Value::Integer(_) => exact = false,
-                        _ => return None,
-                    }
-                }
-                if exact {
-                    let [x, y, z, w] = narrow;
-                    Self::Inline(match values.len() {
-                        2 => MetadataValue::Vec2([x, y]),
-                        3 => MetadataValue::Vec3([x, y, z]),
-                        _ => MetadataValue::Vec4([x, y, z, w]),
-                    })
-                } else {
-                    Self::WideTuple(values)
-                }
+            Row::Generic(Value::Bool(value)) => Self::Inline(MetadataValue::Bool(*value)),
+            Row::Integer(value) | Row::Generic(&Value::Integer(value)) => {
+                Self::Inline(MetadataValue::Int(value))
             }
+            Row::Generic(Value::Unsigned(value)) => Self::Inline(MetadataValue::Uint(*value)),
+            Row::Float(value) | Row::Generic(&Value::Float(value)) if value.is_finite() => {
+                Self::Inline(MetadataValue::Float(value))
+            }
+            Row::Generic(Value::Text(text)) => Self::Text(text),
+            Row::Generic(Value::Tuple(_)) | Row::VecF32(_) | Row::VecF64(_) => {
+                return Self::tuple(value.components()?);
+            }
+            // Matrices contain nested tuples, which are outside custom-property capture.
             _ => return None,
+        })
+    }
+
+    fn tuple(values: Array<'a, 'data>) -> Option<Self> {
+        if !(2..=4).contains(&values.len()) {
+            return None;
+        }
+        let mut narrow = [0.0; 4];
+        let mut exact = true;
+        for (out, value) in narrow.iter_mut().zip(values.iter()) {
+            match value {
+                Row::Float(value) | Row::Generic(&Value::Float(value)) if value.is_finite() => {
+                    *out = value as f32;
+                    exact &= f64::from(*out) == value;
+                }
+                Row::Integer(_) | Row::Generic(Value::Integer(_)) => exact = false,
+                _ => return None,
+            }
+        }
+        let [x, y, z, w] = narrow;
+        Some(if exact {
+            Self::Inline(match values.len() {
+                2 => MetadataValue::Vec2([x, y]),
+                3 => MetadataValue::Vec3([x, y, z]),
+                _ => MetadataValue::Vec4([x, y, z, w]),
+            })
+        } else {
+            Self::WideTuple(values)
         })
     }
 
@@ -190,8 +202,8 @@ impl<'a, 'data> Atom<'a, 'data> {
 }
 
 fn payload_bytes(value: &Value<'_>, ctx: &ImportContext<'_>) -> Result<Option<usize>, ImportError> {
-    let Value::Array(values) = value else {
-        return Ok(Atom::read(value).map(|atom| atom.bytes()));
+    let Some(values) = value.array() else {
+        return Ok(Atom::read(value.into()).map(|atom| atom.bytes()));
     };
     let mut bytes = values
         .len()
@@ -208,17 +220,17 @@ fn payload_bytes(value: &Value<'_>, ctx: &ImportContext<'_>) -> Result<Option<us
 }
 
 fn project(value: &Value<'_>, ctx: &ImportContext<'_>) -> Result<MetadataValue, ImportError> {
-    if let Value::Array(values) = value {
+    if let Some(values) = value.array() {
         project_array(values, ctx)
     } else {
-        Atom::read(value)
+        Atom::read(value.into())
             .ok_or_else(|| invalid("unsupported value in OpenUSD custom property"))?
             .project(ctx)
     }
 }
 
 fn project_array(
-    values: &[Value<'_>],
+    values: Array<'_, '_>,
     ctx: &ImportContext<'_>,
 ) -> Result<MetadataValue, ImportError> {
     let mut array = Vec::new();

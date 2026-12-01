@@ -1,21 +1,22 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
-use crate::layer::{Prim, Value};
+use crate::layer::{Array, Prim, Value};
 
 use super::{array, checkpoint, index, invalid, recover, tuple, value};
 
-pub(super) struct Topology {
-    pub(super) points: Vec<[f32; 3]>,
+pub(super) struct Topology<'a> {
+    pub(super) points: Cow<'a, [[f32; 3]]>,
     pub(super) indices: Vec<u32>,
     face_ends: Vec<usize>,
     reverse_winding: bool,
 }
 
-impl Topology {
+impl<'a> Topology<'a> {
     pub(super) fn read(
-        prim: &Prim<'_>,
+        prim: &'a Prim<'_>,
         budget: &DecodeBudget,
         context: &mut ImportContext<'_>,
     ) -> Result<Self, ImportError> {
@@ -60,17 +61,29 @@ impl Topology {
             ));
         }
 
-        let mut point_values = budget.array(points.len(), "OpenUSD points")?;
-        for (point, value) in points.iter().enumerate() {
-            checkpoint(point, context)?;
-            point_values.push(tuple(value).ok_or_else(|| {
-                invalid(
-                    prim,
-                    format_args!("point {point} needs three finite float components"),
-                    context,
-                )
-            })?);
-        }
+        let point_error = |point| {
+            invalid(
+                prim,
+                format_args!("point {point} needs three finite float components"),
+                context,
+            )
+        };
+        let point_values = if let Array::Vec3f(points) = points {
+            for (point, components) in points.iter().enumerate() {
+                checkpoint(point, context)?;
+                if !components.iter().all(|value| value.is_finite()) {
+                    return Err(point_error(point));
+                }
+            }
+            Cow::Borrowed(points)
+        } else {
+            let mut decoded = budget.array(points.len(), "OpenUSD points")?;
+            for (point, value) in points.iter().enumerate() {
+                checkpoint(point, context)?;
+                decoded.push(tuple(value).ok_or_else(|| point_error(point))?);
+            }
+            Cow::Owned(decoded)
+        };
         let mut point_indices = budget.array(indices.len(), "OpenUSD corner point indices")?;
         for (corner, value) in indices.iter().enumerate() {
             checkpoint(corner, context)?;

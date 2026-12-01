@@ -4,18 +4,20 @@ use glam::{DMat3, DMat4, DQuat, DVec3};
 
 use crate::{
     invalid,
-    layer::{Prim, Value, paths, push},
+    layer::{Array, Prim, Row, Value, paths, push},
     xform,
 };
 
 fn array<'a, 'data>(
     prim: &'a Prim<'data>,
     name: &str,
-) -> Result<Option<&'a [Value<'data>]>, ImportError> {
+) -> Result<Option<Array<'a, 'data>>, ImportError> {
     match prim.value(name) {
         None | Some(Value::None) => Ok(None),
-        Some(Value::Array(items)) => Ok(Some(items)),
-        _ => Err(invalid(format_args!("{name} must be an array"))),
+        Some(value) => value
+            .array()
+            .map(Some)
+            .ok_or_else(|| invalid(format_args!("{name} must be an array"))),
     }
 }
 
@@ -73,7 +75,7 @@ pub(super) fn decode(
     }
     let mut groups = budget.array(count, "OpenUSD point instance groups")?;
     groups.resize_with(count, Vec::new);
-    for (row, (index, position)) in indices.iter().zip(positions).enumerate() {
+    for (row, (index, position)) in indices.iter().zip(positions.iter()).enumerate() {
         xform::checkpoint(row, ctx)?;
         let slot = index
             .integer()
@@ -81,18 +83,18 @@ pub(super) fn decode(
             .filter(|&value| value < count)
             .ok_or_else(|| invalid(format_args!("protoIndices entry {row} is out of range")))?;
         let id = match ids {
-            Some(ids) => id_value(&ids[row], "ids")?,
+            Some(ids) => id_value(ids.at(row), "ids")?,
             None => {
                 i64::try_from(row).map_err(|_| invalid("point instance ordinal exceeds i64"))?
             }
         };
         let translation = DVec3::from_array(xform::tuple(position)?);
         let scale = scales
-            .map(|values| xform::tuple(&values[row]).map(DVec3::from_array))
+            .map(|values| xform::tuple(values.at(row)).map(DVec3::from_array))
             .transpose()?
             .unwrap_or(DVec3::ONE);
         let orientation = orientations
-            .map(|values| xform::tuple(&values[row]))
+            .map(|values| xform::tuple(values.at(row)))
             .transpose()?
             .unwrap_or([1.0, 0.0, 0.0, 0.0]);
         if !invisible.contains_key(&id) {
@@ -106,7 +108,7 @@ pub(super) fn decode(
     Ok(groups)
 }
 
-fn id_value(value: &Value<'_>, name: &str) -> Result<i64, ImportError> {
+fn id_value(value: Row<'_, '_>, name: &str) -> Result<i64, ImportError> {
     value
         .integer()
         .ok_or_else(|| invalid(format_args!("{name} must contain signed 64-bit integers")))

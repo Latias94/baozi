@@ -14,7 +14,7 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 use crate::layer::{Field, Layer, ListOp, Name, Prim, Property, Specifier, Value, push};
 
 use self::lexer::{Kind, Lexer, Token};
-use self::value::Literal;
+use self::value::ValueShape;
 use self::variants::Selection;
 
 const MAX_PRIM_DEPTH: usize = 256;
@@ -230,7 +230,7 @@ impl<'a> Parser<'a, '_, '_> {
             (self.lex.text(base)?, None)
         };
         let suffix_name = suffix.map(|suffix| self.lex.raw(suffix));
-        let literal = Literal::for_type(&type_name);
+        let shape = ValueShape::for_type(&type_name);
         if operation.is_some()
             && !(relationship && suffix.is_none() || suffix_name == Some(b"connect"))
         {
@@ -241,7 +241,7 @@ impl<'a> Parser<'a, '_, '_> {
         let value = if suffix.is_some() || self.token.kind == Kind::Punct(b'=') {
             self.expect(b'=')?;
             Some(match suffix_name {
-                Some(b"timeSamples") if !relationship => self.samples(literal)?,
+                Some(b"timeSamples") if !relationship => self.samples(shape)?,
                 Some(b"connect") if !relationship => self.paths()?,
                 Some(b"default") if relationship => self.path_value()?,
                 Some(b"spline") if !relationship => {
@@ -253,7 +253,7 @@ impl<'a> Parser<'a, '_, '_> {
                         .invalid("unsupported USDA property suffix"));
                 }
                 None if relationship => self.paths()?,
-                None => self.value(literal, 0)?,
+                None => self.value(shape, 0)?,
             })
         } else if relationship && self.token.kind == Kind::Punct(b'[') {
             return Err(self
@@ -328,8 +328,8 @@ impl<'a> Parser<'a, '_, '_> {
             b"prefixSubstitutions" | b"suffixSubstitutions" => {
                 self.mapping(|parser| parser.string().map(Value::Text))?
             }
-            b"active" | b"hidden" | b"instanceable" => self.value(Literal::Boolean, 0)?,
-            _ => self.value(Literal::Generic, 0)?,
+            b"active" | b"hidden" | b"instanceable" => self.value(ValueShape::BOOLEAN, 0)?,
+            _ => self.value(ValueShape::GENERIC, 0)?,
         };
         Ok(Field {
             name: self.lex.text(key)?,

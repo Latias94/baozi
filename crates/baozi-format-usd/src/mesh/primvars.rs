@@ -8,7 +8,7 @@ use baozi_import::{CancellationToken, DecodeBudget, ImportContext, ImportError, 
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use rayon::{ThreadPool, prelude::*};
 
-use crate::layer::{Prim, Property, Value, field, push};
+use crate::layer::{Array, Prim, Property, Value, field, push};
 
 use super::projection::{Projection, Site};
 use super::topology::Topology;
@@ -44,7 +44,7 @@ impl Interpolation {
         }
     }
 
-    fn length(self, topology: &Topology) -> usize {
+    fn length(self, topology: &Topology<'_>) -> usize {
         match self {
             Self::Constant => 1,
             Self::Vertex => topology.points.len(),
@@ -83,7 +83,7 @@ impl<const N: usize> Primvar<N> {
         opinion: &Opinion<'_, 'data>,
         indices: Option<&Opinion<'_, 'data>>,
         default: Interpolation,
-        topology: &Topology,
+        topology: &Topology<'_>,
         budget: &DecodeBudget,
         context: &mut ImportContext<'_>,
     ) -> Result<Option<Self>, ImportError> {
@@ -106,23 +106,19 @@ impl<const N: usize> Primvar<N> {
             }
             let unassigned =
                 field(&property.fields, "unauthoredValuesIndex").and_then(Value::integer);
-            let values = match values {
-                Value::Array(values) => values.as_slice(),
-                value
-                    if interpolation == Interpolation::Constant
-                        && !property.type_name.ends_with("[]") =>
-                {
-                    std::slice::from_ref(value)
-                }
-                _ => {
-                    return Err(ImportError::invalid_data(
-                        "expected an array of attribute values",
-                    ));
-                }
-            };
+            let values = values
+                .array()
+                .or_else(|| {
+                    (interpolation == Interpolation::Constant
+                        && !property.type_name.ends_with("[]"))
+                    .then(|| Array::Generic(std::slice::from_ref(values)))
+                })
+                .ok_or_else(|| {
+                    ImportError::invalid_data("expected an array of attribute values")
+                })?;
             let expected = interpolation.length(topology);
-            let indices = match indices {
-                Some(Value::Array(indices)) if indices.len() == expected => {
+            let indices = match (indices, indices.and_then(Value::array)) {
+                (_, Some(indices)) if indices.len() == expected => {
                     let mut decoded = budget.array(expected, "OpenUSD primvar indices")?;
                     for (row, value) in indices.iter().enumerate() {
                         checkpoint(row, context)?;
@@ -137,7 +133,7 @@ impl<const N: usize> Primvar<N> {
                     }
                     Some(decoded)
                 }
-                None if values.len() == expected => None,
+                (None, _) if values.len() == expected => None,
                 _ => {
                     return Err(ImportError::invalid_data(format!(
                         "interpolation requires {expected} elements"
@@ -247,7 +243,7 @@ struct PrimvarOpinions<'a, 'data> {
 impl<'a> Primvars<'a> {
     pub(super) fn read(
         prim: &'a Prim<'_>,
-        topology: &Topology,
+        topology: &Topology<'_>,
         budget: &DecodeBudget,
         context: &mut ImportContext<'_>,
     ) -> Result<Self, ImportError> {

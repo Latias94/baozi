@@ -4,7 +4,10 @@ use std::mem::size_of;
 use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{DecodeBudget, ImportError};
 
+mod array;
 pub(crate) mod paths;
+
+pub(crate) use array::{Array, Row};
 
 pub(crate) type Name<'a> = Cow<'a, str>;
 
@@ -64,6 +67,13 @@ pub(crate) struct Reference<'a> {
     pub(crate) scale: f64,
 }
 
+impl<'a> Reference<'a> {
+    pub(crate) fn into_value(self, budget: &DecodeBudget) -> Result<Value<'a>, ImportError> {
+        budget.charge_arrays(&[(1, size_of::<Self>())])?;
+        Ok(Value::Reference(Box::new(self)))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Value<'a> {
     None,
@@ -75,10 +85,21 @@ pub(crate) enum Value<'a> {
     Path(Name<'a>),
     Asset(Name<'a>),
     Array(Vec<Value<'a>>),
+    I32Array(Vec<i32>),
+    I64Array(Vec<i64>),
+    F32Array(Vec<f32>),
+    F64Array(Vec<f64>),
+    Vec2fArray(Vec<[f32; 2]>),
+    Vec3fArray(Vec<[f32; 3]>),
+    Vec4fArray(Vec<[f32; 4]>),
+    Vec3dArray(Vec<[f64; 3]>),
+    Mat4dArray(Vec<[f64; 16]>),
     Tuple(Vec<Value<'a>>),
     Dictionary(Vec<(Value<'a>, Value<'a>)>),
-    Reference(Reference<'a>),
+    Reference(Box<Reference<'a>>),
 }
+
+const _: () = assert!(std::mem::size_of::<Value<'_>>() <= 32);
 
 impl<'a> Prim<'a> {
     pub(crate) fn property(&self, name: &str) -> Option<&Property<'a>> {
@@ -117,6 +138,7 @@ impl Value<'_> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn sequence(&self) -> Option<&[Self]> {
         match self {
             Self::Array(values) | Self::Tuple(values) => Some(values),

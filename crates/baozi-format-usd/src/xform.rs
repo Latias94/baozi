@@ -11,7 +11,7 @@ use glam::{DMat4, DQuat, DVec3};
 
 use crate::{
     invalid,
-    layer::{Prim, Value, push},
+    layer::{Prim, Row, Value, push},
 };
 
 pub(crate) struct Transform {
@@ -272,7 +272,7 @@ pub(crate) fn read(
         return Ok(transform);
     };
     let order = order
-        .sequence()
+        .rows()
         .ok_or_else(|| invalid("xformOpOrder must be an array"))?;
     let count = prim
         .properties
@@ -387,42 +387,58 @@ pub(crate) fn to_scene_matrix(value: DMat4) -> Result<Mat4, ImportError> {
     }
 }
 
-pub(crate) fn matrix(value: &Value<'_>) -> Result<DMat4, ImportError> {
-    let rows = value
-        .sequence()
-        .ok_or_else(|| invalid("expected a matrix tuple"))?;
-    let [a, b, c, d] = rows else {
-        return Err(invalid("expected four matrix rows"));
-    };
+pub(crate) fn matrix<'a, 'data: 'a>(
+    value: impl Into<Row<'a, 'data>>,
+) -> Result<DMat4, ImportError> {
+    let value = value.into();
     // USD row-vector matrices become column-vector matrices by transposition.
+    if let Row::Mat4d(values) = value {
+        if !values.iter().copied().all(f64::is_finite) {
+            return Err(invalid("expected a finite numeric value"));
+        }
+        return Ok(DMat4::from_cols_array(values));
+    }
+    let rows = value
+        .components()
+        .ok_or_else(|| invalid("expected a matrix tuple"))?;
+    if rows.len() != 4 {
+        return Err(invalid("expected four matrix rows"));
+    }
     Ok(DMat4::from_cols_array_2d(&[
-        tuple(a)?,
-        tuple(b)?,
-        tuple(c)?,
-        tuple(d)?,
+        tuple(rows.at(0))?,
+        tuple(rows.at(1))?,
+        tuple(rows.at(2))?,
+        tuple(rows.at(3))?,
     ]))
 }
 
-pub(crate) fn scalar(value: &Value<'_>) -> Result<f64, ImportError> {
+pub(crate) fn scalar<'a, 'data: 'a>(value: impl Into<Row<'a, 'data>>) -> Result<f64, ImportError> {
     value
+        .into()
         .number()
         .filter(|value| value.is_finite())
         .ok_or_else(|| invalid("expected a finite numeric value"))
 }
 
-pub(crate) fn tuple<const N: usize>(value: &Value<'_>) -> Result<[f64; N], ImportError> {
+pub(crate) fn tuple<'a, 'data: 'a, const N: usize>(
+    value: impl Into<Row<'a, 'data>>,
+) -> Result<[f64; N], ImportError> {
     let entries = value
-        .sequence()
+        .into()
+        .components()
         .filter(|entries| entries.len() == N)
         .ok_or_else(|| invalid(format_args!("expected a tuple with {N} numeric components")))?;
     let mut out = [0.0; N];
-    for (component, value) in out.iter_mut().zip(entries) {
+    for (component, value) in out.iter_mut().zip(entries.iter()) {
         *component = scalar(value)?;
     }
     Ok(out)
 }
 
-pub(crate) fn orientation(value: &Value<'_>, invert: bool) -> Result<DQuat, ImportError> {
+pub(crate) fn orientation<'a, 'data: 'a>(
+    value: impl Into<Row<'a, 'data>>,
+    invert: bool,
+) -> Result<DQuat, ImportError> {
     let [w, x, y, z] = tuple(value)?;
     let peak = [w, x, y, z].into_iter().map(f64::abs).fold(0.0, f64::max);
     if peak == 0.0 {

@@ -8,10 +8,10 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::layer::{Name, Value};
 
-use super::compression::integers;
 use super::structure::Tables;
 use super::{Reader, checkpoint, hash_bytes, invalid, owned_name, size};
 
+mod arrays;
 mod fields;
 
 const STRING: u8 = 10;
@@ -35,7 +35,6 @@ const COMPRESSED: u64 = 1 << 61;
 const RESERVED: u64 = 0x1f << 56;
 const PAYLOAD_MASK: u64 = (1 << 48) - 1;
 const BOOT: u64 = 88;
-const MIN_COMPRESSED_ARRAY: usize = 16;
 const MAX_VALUE_DEPTH: usize = 128;
 
 #[derive(Clone, Copy)]
@@ -288,109 +287,6 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
         Ok(Value::Tuple(matrix))
     }
 
-    fn array(&self, rep: Rep, shape: Option<Shape>) -> Result<Value<'a>, ImportError> {
-        if rep.payload() == 0 {
-            return Ok(Value::Array(Vec::new()));
-        }
-        let mut reader = self.tables.value_reader(rep.payload())?;
-        if let Some(shape) = shape {
-            if rep.is_compressed() {
-                let count = reader.count()?;
-                if count >= MIN_COMPRESSED_ARRAY {
-                    return self.compressed_array(&mut reader, shape, count);
-                }
-                return self.raw_elements(&mut reader, shape, count);
-            }
-            return self.raw_array(&mut reader, shape);
-        }
-        self.indexed_array(&mut reader, rep.kind())
-    }
-
-    fn raw_array(&self, reader: &mut Reader<'_>, shape: Shape) -> Result<Value<'a>, ImportError> {
-        let count = reader.count()?;
-        self.raw_elements(reader, shape, count)
-    }
-
-    fn raw_elements(
-        &self,
-        reader: &mut Reader<'_>,
-        shape: Shape,
-        count: usize,
-    ) -> Result<Value<'a>, ImportError> {
-        let mut rows = Reader::new(reader.take(size(count, shape.width())?)?);
-        let mut output = self.budget.array(count, "USDC array values")?;
-        for i in 0..count {
-            checkpoint(self.ctx, i)?;
-            output.push(self.element(shape, &mut rows)?);
-        }
-        Ok(Value::Array(output))
-    }
-
-    fn compressed_array(
-        &self,
-        reader: &mut Reader<'_>,
-        shape: Shape,
-        count: usize,
-    ) -> Result<Value<'a>, ImportError> {
-        let Shape::Scalar(number) = shape else {
-            return Err(invalid("USDC compound array cannot be compressed"));
-        };
-        match number {
-            Number::Int | Number::UInt => {
-                let rows = integers::<u32>(reader, count, self.ctx)?;
-                self.map_array(&rows.rows, |&n| {
-                    Ok(if number == Number::Int {
-                        Value::Integer(i64::from(n as i32))
-                    } else {
-                        Value::Unsigned(u64::from(n))
-                    })
-                })
-            }
-            Number::Long | Number::ULong => {
-                let rows = integers::<u64>(reader, count, self.ctx)?;
-                self.map_array(&rows.rows, |&n| {
-                    Ok(if number == Number::Long {
-                        Value::Integer(n as i64)
-                    } else {
-                        Value::Unsigned(n)
-                    })
-                })
-            }
-            Number::Half | Number::Float | Number::Double => match reader.u8()? {
-                b'i' => {
-                    let rows = integers::<u32>(reader, count, self.ctx)?;
-                    self.map_array(&rows.rows, |&n| Ok(number.widen_integer(n as i32)))
-                }
-                b't' => {
-                    let palette_count = reader.u32()? as usize;
-                    let palette = reader.take(size(palette_count, number.width())?)?;
-                    let rows = integers::<u32>(reader, count, self.ctx)?;
-                    self.map_array(&rows.rows, |&n| {
-                        if n as usize >= palette_count {
-                            return Err(invalid("USDC float palette index out of bounds"));
-                        }
-                        number.read(&mut Reader::new(&palette[n as usize * number.width()..]))
-                    })
-                }
-                _ => Err(invalid("invalid USDC float compression code")),
-            },
-            _ => Err(invalid("unsupported USDC compressed array type")),
-        }
-    }
-
-    fn map_array<T>(
-        &self,
-        rows: &[T],
-        mut map: impl FnMut(&T) -> Result<Value<'a>, ImportError>,
-    ) -> Result<Value<'a>, ImportError> {
-        let mut output = self.budget.array(rows.len(), "USDC array values")?;
-        for (i, row) in rows.iter().enumerate() {
-            checkpoint(self.ctx, i)?;
-            output.push(map(row)?);
-        }
-        Ok(Value::Array(output))
-    }
-
     fn indexed_array(&self, reader: &mut Reader<'_>, kind: u8) -> Result<Value<'a>, ImportError> {
         let count = reader.count()?;
         let mut rows = Reader::new(reader.take(size(count, 4)?)?);
@@ -495,18 +391,16 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
         reader.forward()?;
         let count = reader.count()?;
         let mut reps = Reader::new(reader.take(size(count, 8)?)?);
-        let Value::Array(times) = self.decode(times, 0)? else {
-            return Err(invalid("invalid USDC time-code array"));
-        };
+        let times = self.decode(times, 0)?;
+        let times = times
+            .as_f64_slice()
+            .ok_or_else(|| invalid("invalid USDC time-code array"))?;
         if count != times.len() {
             return Err(invalid("USDC time and value counts differ"));
         }
         let mut samples = self.budget.array(count, "USDC time samples")?;
         let mut previous = f64::NEG_INFINITY;
-        for time in times {
-            let Value::Float(next) = time else {
-                return Err(invalid("invalid USDC time code"));
-            };
+        for &next in times {
             if !next.is_finite() || next <= previous {
                 return Err(invalid(
                     "USDC time codes must be finite and strictly increasing",
@@ -514,7 +408,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             }
             previous = next;
             let sample = self.attribute(Rep::read(&mut reps, self.end)?, declared)?;
-            samples.push((time, sample));
+            samples.push((Value::Float(next), sample));
         }
         Ok(Value::Dictionary(samples))
     }
@@ -656,8 +550,8 @@ impl Number {
             Self::Long => Value::Integer(reader.u64()? as i64),
             Self::ULong => Value::Unsigned(reader.u64()?),
             Self::Half => Value::Float(half(reader.u16()?)),
-            Self::Float => Value::Float(f64::from(f32::from_bits(reader.u32()?))),
-            Self::Double => Value::Float(f64::from_bits(reader.u64()?)),
+            Self::Float => Value::Float(f64::from(read_float(reader)?)),
+            Self::Double => Value::Float(read_double(reader)?),
         })
     }
 
@@ -672,6 +566,14 @@ impl Number {
             _ => Value::Integer(i64::from(value)),
         }
     }
+}
+
+fn read_float(reader: &mut Reader<'_>) -> Result<f32, ImportError> {
+    Ok(f32::from_bits(reader.u32()?))
+}
+
+fn read_double(reader: &mut Reader<'_>) -> Result<f64, ImportError> {
+    Ok(f64::from_bits(reader.u64()?))
 }
 
 fn half(bits: u16) -> f64 {

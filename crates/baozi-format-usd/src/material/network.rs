@@ -5,7 +5,7 @@ use baozi_import::{ImportContext, ImportError, ImportLimits, SourceLocation};
 use glam::{DAffine2, DVec2};
 
 use crate::Files;
-use crate::layer::{ListOp, Prim, Property, Specifier, Value, field};
+use crate::layer::{ListOp, Prim, Property, Row, Specifier, Value, field};
 use crate::stage::Index;
 use crate::xform;
 
@@ -318,13 +318,14 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
             .map_or(Ok(default), |value| self.vector(node, name, value))
     }
 
-    pub(super) fn number(
+    pub(super) fn number<'value, 'source: 'value>(
         &self,
         node: usize,
         name: &str,
-        value: &Value<'_>,
+        value: impl Into<Row<'value, 'source>>,
     ) -> Result<f32, ImportError> {
         value
+            .into()
             .number()
             .map(|value| value as f32)
             .filter(|value| value.is_finite())
@@ -338,13 +339,13 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
         value: &Value<'_>,
     ) -> Result<[f32; N], ImportError> {
         let values = value
-            .sequence()
+            .rows()
             .filter(|values| values.len() == N)
             .ok_or_else(|| {
                 self.invalid(node, name, format_args!("expected {N} shader components"))
             })?;
         let mut output = [0.0; N];
-        for (number, value) in output.iter_mut().zip(values) {
+        for (number, value) in output.iter_mut().zip(values.iter()) {
             *number = self.number(node, name, value)?;
         }
         Ok(output)

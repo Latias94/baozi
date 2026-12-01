@@ -18,6 +18,7 @@ mod optimize_graph;
 mod optimize_meshes;
 mod ordered;
 mod overdraw;
+mod position_ids;
 mod pretransform;
 mod redundant_materials;
 mod sanitize;

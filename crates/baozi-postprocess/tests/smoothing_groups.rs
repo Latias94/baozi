@@ -157,6 +157,78 @@ fn opposite_faces_cancel_across_differently_scaled_primitives() {
 }
 
 #[test]
+fn a_primitive_can_have_local_and_shared_groups_at_the_same_position() {
+    let mut scene = material_split(1.0, [Some(7), Some(7)]);
+    let left = &mut scene.meshes[0].primitives[0];
+    let Positions::F64(positions) = &mut left.positions else {
+        unreachable!();
+    };
+    positions.extend([
+        [-0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 2.0],
+        [1.0, 0.0, 0.0],
+    ]);
+    left.smoothing_groups = Some(vec![7, 9, 9]);
+    let Positions::F64(positions) = &mut scene.meshes[0].primitives[1].positions else {
+        unreachable!();
+    };
+    positions[0][0] = -0.0;
+
+    generate(&mut scene, 95.0, false);
+
+    let primitives = &scene.meshes[0].primitives;
+    let left = corner_normals(&primitives[0]);
+    let right = corner_normals(&primitives[1]);
+    assert_eq!(left[0], right[0]);
+    assert_eq!(left[3], left[6]);
+    assert!(left[0][1] > left[0][2] && left[0][2] > 0.0 && left[0][0] == 0.0);
+    assert!(left[3][1] > left[3][0] && left[3][0] > 0.0 && left[3][2] == 0.0);
+}
+
+#[test]
+fn cancelling_directions_preserve_the_small_area_contribution() {
+    let origin = [0.0; 3];
+    let x = [1.0, 0.0, 0.0];
+    let y = [0.0, 1.0, 0.0];
+    let small = 2.0_f64.powi(-30);
+    let positions = [
+        [origin, x, y],
+        [origin, [small, 0.0, 0.0], [0.0, small, -small]],
+        [origin, y, x],
+        [origin, x, y],
+        [origin, y, x],
+    ];
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F64(
+            positions
+                .into_iter()
+                .flatten()
+                .chain([[1.0e30; 3]])
+                .collect(),
+        ),
+    );
+    primitive.indices = Some((0..15).collect());
+    primitive.smoothing_groups = Some(vec![7; 5]);
+    let mut scene = Scene {
+        meshes: vec![LogicalMesh::new(vec![primitive])],
+        space: SceneSpace::GLTF,
+        ..Scene::default()
+    };
+
+    generate(&mut scene, 180.0, false);
+
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    let normals = corner_normals(&scene.meshes[0].primitives[0]);
+    for normal in normals.iter().step_by(3) {
+        assert_eq!(*normal, [0.0, diagonal, diagonal]);
+    }
+}
+
+#[test]
 fn identical_directions_still_validate_groups_and_report_degenerate_faces() {
     let mut scene = material_split(1., [Some(7), None]);
     scene.meshes[0].primitives.truncate(1);

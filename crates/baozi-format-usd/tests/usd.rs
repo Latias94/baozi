@@ -65,6 +65,43 @@ fn all_encodings_preserve_mesh_primvars_and_authored_time_codes() {
 }
 
 #[test]
+fn malformed_optional_array_rows_keep_strict_and_lenient_projection_behavior() {
+    for rows in [
+        "[(0, 0), true, (0, 1)]",
+        "[(0, 0), (1, 0, 0), (0, 1)]",
+        "[(0, 0), (nan, 0), (0, 1)]",
+    ] {
+        let source = format!(
+            r#"#usda 1.0
+def Mesh "Triangle" {{
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    uniform token subdivisionScheme = "none"
+    texCoord2f[] primvars:st = {rows} (interpolation = "vertex")
+}}
+"#
+        );
+        let strict = importer(ImportMode::Strict)
+            .read_bytes("rows.usda", source.as_bytes())
+            .unwrap_err();
+        assert!(
+            strict
+                .to_string()
+                .contains("needs 2 finite float components")
+        );
+        let lenient = importer(ImportMode::Lenient)
+            .read_bytes("rows.usda", source.as_bytes())
+            .unwrap();
+        assert_eq!(lenient.diagnostics.len(), 1);
+        assert_eq!(lenient.diagnostics[0].code, "usd.primvar");
+        let primitive = &lenient.scene.meshes[0].primitives[0];
+        assert!(primitive.texcoords.is_empty());
+        assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
+    }
+}
+
+#[test]
 fn all_encodings_preserve_skeletal_motion_and_geometry_bind() {
     let scene = import_all(&[
         ("skin.usda", include_bytes!("fixtures/animated_skin.usda")),

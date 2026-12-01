@@ -37,7 +37,7 @@ impl<'a> Group<'a> {
 pub(super) fn read<'a, 'data>(
     prim: &'a Prim<'data>,
     subsets: impl Iterator<Item = &'a Prim<'data>>,
-    topology: &Topology,
+    topology: &Topology<'_>,
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
 ) -> Result<Vec<Group<'a>>, ImportError> {

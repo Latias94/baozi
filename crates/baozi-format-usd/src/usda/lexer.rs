@@ -38,6 +38,7 @@ impl Token {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Lexer<'a, 'b, 'ctx> {
     bytes: &'a [u8],
     at: usize,

@@ -143,7 +143,7 @@ fn supported_xform(
         return Ok(true);
     };
     let order = order
-        .sequence()
+        .rows()
         .ok_or_else(|| invalid("xformOpOrder must be an array"))?;
     let (mut authored, _bytes) = paths::lookup(prim.properties.len(), ctx)?;
     for (i, property) in prim.properties.iter().enumerate() {

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::mem::size_of;
 
 use baozi_core::Scene;
 use baozi_import::{
@@ -116,7 +117,7 @@ class "Schema" {}
         assert!(matches!(&samples[1], (Value::Float(12.5), Value::Tuple(items)) if items[2].number() == Some(2.0)));
         assert!(matches!(samples[2], (Value::Float(24.0), Value::None)));
         let mesh = &layer.prims[1];
-        assert_eq!(mesh.value("points").unwrap().sequence().unwrap().len(), 3);
+        assert_eq!(mesh.value("points").and_then(Value::as_vec3f_slice).unwrap().len(), 3);
         let uv = mesh.property("primvars:st").unwrap();
         assert!(matches!(uv.type_name, Cow::Borrowed("texCoord2f[]")));
         assert_eq!(field(&uv.fields, "interpolation").and_then(Value::text), Some("vertex"));
@@ -236,24 +237,18 @@ def "Precision"
 "#;
     parse(text, &ImportOptions::default(), |layer| {
         let prim = &layer.prims[0];
-        let points = prim.value("points").unwrap().sequence().unwrap()[0]
-            .sequence()
-            .unwrap();
-        assert_eq!(points[0].number(), Some(0.10000000149011612));
-        assert!(matches!(points[1], Value::Float(16777216.0)));
-        assert_eq!(points[2].number().unwrap().to_bits(), (-0.0f64).to_bits());
+        let [x, y, z] = prim
+            .value("points")
+            .and_then(Value::as_vec3f_slice)
+            .unwrap()[0];
+        assert_eq!(f64::from(x), 0.10000000149011612);
+        assert_eq!(y, 16777216.0);
+        assert_eq!(z.to_bits(), (-0.0f32).to_bits());
         let Some(Value::Dictionary(samples)) = prim.value("scales.timeSamples") else {
             panic!("missing half samples");
         };
-        let scale = samples[0].1.sequence().unwrap()[0].sequence().unwrap();
-        assert!(matches!(
-            scale,
-            [
-                Value::Float(1.0),
-                Value::Float(1.0009765625),
-                Value::Float(5.960464477539063e-8)
-            ]
-        ));
+        let scale = samples[0].1.as_vec3f_slice().unwrap()[0].map(f64::from);
+        assert_eq!(scale, [1.0, 1.0009765625, 5.960464477539063e-8]);
         assert_eq!(
             prim.value("rotation").unwrap().sequence().unwrap()[0].number(),
             Some(0.333251953125)
@@ -280,6 +275,134 @@ def "Precision"
         );
     })
     .unwrap();
+}
+
+#[test]
+fn packs_declared_array_shapes_and_preserves_generic_fallbacks() {
+    let text = br#"#usda 1.0
+(
+    customLayerData = {
+        int [ ] ints = [-2147483648, 2147483647]
+        matrix4d[] matrices = [((1, 2, 3, 4), (5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16))]
+    }
+)
+def Scope "Values" {
+    int64[] wide = [-9223372036854775808, +9223372036854775807]
+    float[] single = [0.1, -inf]
+    double[] doublePrecision = [0.1]
+    texCoord2f[] uv = [(0.5, 1,)]
+    quatf[] rotations = [(1, 2, 3, 4)]
+    color3d[] colors = [(0.1, 0.25, 0.5)]
+    int[] empty = []
+    int[] mixed = [1, 2, 3, 4, true]
+    int[] wideInt = [2147483648]
+    float3[] wrongWidth = [(1, 2), (3, 4, 5)]
+}
+"#;
+    parse(text, &ImportOptions::default(), |layer| {
+        let Some(Value::Dictionary(data)) = field(&layer.fields, "customLayerData") else {
+            panic!("missing customLayerData");
+        };
+        assert_eq!(data[0].1.as_i32_slice().unwrap(), [i32::MIN, i32::MAX]);
+        assert_eq!(
+            data[1].1.as_mat4d_slice().unwrap(),
+            [std::array::from_fn(|index| (index + 1) as f64)]
+        );
+        let prim = &layer.prims[0];
+        let get = |name| prim.value(name).unwrap();
+        assert_eq!(get("wide").as_i64_slice().unwrap(), [i64::MIN, i64::MAX]);
+        assert_eq!(
+            get("single").as_f32_slice().unwrap(),
+            [0.1, f32::NEG_INFINITY]
+        );
+        assert_eq!(get("doublePrecision").as_f64_slice().unwrap(), [0.1]);
+        assert_eq!(get("uv").as_vec2f_slice().unwrap(), [[0.5, 1.0]]);
+        assert_eq!(
+            get("rotations").as_vec4f_slice().unwrap(),
+            [[1.0, 2.0, 3.0, 4.0]]
+        );
+        assert_eq!(get("colors").as_vec3d_slice().unwrap(), [[0.1, 0.25, 0.5]]);
+        assert!(get("empty").as_i32_slice().unwrap().is_empty());
+        assert!(
+            Value::Array(Vec::new())
+                .as_mat4d_slice()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            get("mixed").sequence().unwrap()[4],
+            Value::Bool(true)
+        ));
+        assert_eq!(
+            get("wideInt").sequence().unwrap()[0].integer(),
+            Some(2147483648)
+        );
+        assert_eq!(
+            get("wrongWidth").sequence().unwrap()[0]
+                .sequence()
+                .unwrap()
+                .len(),
+            2
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn commits_only_retained_array_bytes_after_growth_and_fallback() {
+    let source = format!(
+        "#usda 1.0\ndef Scope \"Root\" {{ int[] packed = [{}0]; int[] mixed = [1,2,3,4,true] }}",
+        "0,".repeat(1024),
+    );
+    run(
+        source.as_bytes(),
+        &ImportOptions::default(),
+        |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
+            let before = ctx.budget().used();
+            let layer = read(bytes, budget, ctx)?;
+            let prim = &layer.prims[0];
+            let Some(Value::I32Array(packed)) = prim.value("packed") else {
+                panic!("missing packed array");
+            };
+            let Some(Value::Array(mixed)) = prim.value("mixed") else {
+                panic!("missing mixed array");
+            };
+            assert_eq!(packed.len(), 1025);
+            assert_eq!(packed.capacity(), packed.len());
+            let expected = layer.prims.capacity() * size_of::<crate::layer::Prim<'_>>()
+                + prim.properties.capacity() * size_of::<crate::layer::Property<'_>>()
+                + packed.capacity() * size_of::<i32>()
+                + mixed.capacity() * size_of::<Value<'_>>();
+            assert_eq!(ctx.budget().used() - before, expected as u64);
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    let prim_bytes = 4 * size_of::<crate::layer::Prim<'_>>() as u64;
+    let array_bytes = 9 * size_of::<i32>() as u64;
+    let options = ImportOptions::default().with_limits(
+        ImportLimits::default()
+            .with_max_total_bytes(source.len() as u64 + prim_bytes + array_bytes),
+    );
+    let error = run(
+        source.as_bytes(),
+        &options,
+        move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
+            let before = ctx.budget().used();
+            let error = read(bytes, budget, ctx).unwrap_err();
+            assert_eq!(ctx.budget().used() - before, prim_bytes);
+            Err(error)
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "OpenUSD decoded bytes",
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -396,6 +519,7 @@ fn rejects_malformed_text_at_a_source_span() {
         b"#usda 1.0\n/* missing end",
         b"#usda 1.0\ndef Xform \"broken\" { string a = \"\"\"missing end }",
         b"#usda 1.0\ndef Mesh \"broken\" { int[] a = [1 2] }",
+        b"#usda 1.0\ndef Scope \"broken\" { int64[] a = [-9223372036854775809] }",
         b"#usda 1.0\ndef Xform \"broken\" { double x = 1e+ }",
         b"#usda 1.0\ndef Xform \"broken\" { rel a = </Broken[> }",
         b"#usda 1.0\ndef Xform \"broken\" { double x.timeSamples = { nan: 0 } }",

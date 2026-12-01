@@ -105,10 +105,16 @@ fn reads_double_backed_timecode_values_in_crate_08() {
                 let values = Values::new(&tables, body.len(), budget, ctx);
                 let double = (1u64 << 62) | (9 << 48) | u64::from(2.5f32.to_bits());
                 let rep = Rep::read(&mut Reader::new(&double.to_le_bytes()), body.len())?;
-                assert!(matches!(values.attribute(rep, "timecode")?, Value::Float(2.5)));
+                assert!(matches!(
+                    values.attribute(rep, "timecode")?,
+                    Value::Float(2.5)
+                ));
                 let array = (1u64 << 63) | (9 << 48);
                 let rep = Rep::read(&mut Reader::new(&array.to_le_bytes()), body.len())?;
-                assert!(matches!(values.attribute(rep, "timecode[]")?, Value::Array(items) if items.is_empty()));
+                assert_eq!(
+                    values.attribute(rep, "timecode[]")?.as_f64_slice(),
+                    Some(&[][..])
+                );
                 assert!(values.attribute(rep, "timecode").is_err());
                 Ok(())
             },
@@ -131,7 +137,7 @@ def "Values" {
         let prim = &layer.prims[0];
         assert!(matches!(prim.value("count"), Some(Value::Integer(1))));
         assert!(matches!(prim.value("clock"), Some(Value::Float(1.0))));
-        let items = numbers(prim.value("times").unwrap());
+        let items = prim.value("times").unwrap().as_f64_slice().unwrap();
         assert_eq!(&items[..3], &[0.5, 100.0, f64::INFINITY]);
         assert!(items[3].is_nan() && items[3].is_sign_negative());
         assert_eq!(items[4].to_bits(), (-0.0f64).to_bits());
@@ -301,14 +307,22 @@ fn pixar_static_mesh_preserves_the_namespace_and_typed_values() {
             (&*mesh.name, &*mesh.type_name, mesh.parent),
             ("Quad", "Mesh", Some(0))
         );
-        assert_eq!(numbers(mesh.value("faceVertexCounts").unwrap()), [4.]);
         assert_eq!(
-            numbers(mesh.value("faceVertexIndices").unwrap()),
-            [0., 1., 2., 3.]
+            mesh.value("faceVertexCounts")
+                .unwrap()
+                .as_i32_slice()
+                .unwrap(),
+            [4]
         );
-        let points = mesh.value("points").unwrap().sequence().unwrap();
         assert_eq!(
-            points.iter().map(numbers).collect::<Vec<_>>(),
+            mesh.value("faceVertexIndices")
+                .unwrap()
+                .as_i32_slice()
+                .unwrap(),
+            [0, 1, 2, 3]
+        );
+        assert_eq!(
+            mesh.value("points").unwrap().as_vec3f_slice().unwrap(),
             [[0., 0., 0.], [2., 0., 0.], [2., 1., 0.], [0., 1., 0.]]
         );
         let uv = mesh.property("primvars:st").unwrap();
@@ -317,7 +331,7 @@ fn pixar_static_mesh_preserves_the_namespace_and_typed_values() {
             Some("faceVarying")
         );
         assert_eq!(
-            numbers(&uv.value.as_ref().unwrap().sequence().unwrap()[2]),
+            uv.value.as_ref().unwrap().as_vec2f_slice().unwrap()[2],
             [1., 1.]
         );
     })
@@ -333,10 +347,10 @@ fn authored_skin_keeps_typed_bind_matrices_joint_array_and_motion() {
         assert_eq!(skeleton.type_name, "Skeleton");
         let bind = skeleton.property("bindTransforms").unwrap();
         assert_eq!(bind.type_name, "matrix4d[]");
-        let bind = bind.value.as_ref().unwrap().sequence().unwrap();
+        let bind = bind.value.as_ref().unwrap().as_mat4d_slice().unwrap();
         assert_eq!(bind.len(), 2);
-        assert_eq!(numbers(&bind[0].sequence().unwrap()[3]), [0., 0., 0., 1.]);
-        assert_eq!(numbers(&bind[1].sequence().unwrap()[3]), [1., 0., 0., 1.]);
+        assert_eq!(bind[0][12..], [0., 0., 0., 1.]);
+        assert_eq!(bind[1][12..], [1., 0., 0., 1.]);
         assert!(matches!(
             skeleton.value("joints").and_then(Value::sequence),
             Some([Value::Text(root), Value::Text(child)]) if root == "Root" && child == "Root/Child"
@@ -351,19 +365,20 @@ fn authored_skin_keeps_typed_bind_matrices_joint_array_and_motion() {
             panic!("expected two motion samples");
         };
         assert_eq!((start.number(), end.number()), (Some(10.), Some(30.)));
-        assert_eq!(numbers(&first.sequence().unwrap()[0]), [1., 0., 0.]);
-        assert_eq!(numbers(&last.sequence().unwrap()[0]), [1., 0.75, 0.]);
-        for (attribute, type_name, expected) in [
-            ("rotations", "quatf[]", &[1., 0., 0., 0.][..]),
-            ("scales", "half3[]", &[1., 1., 1.][..]),
-        ] {
-            let property = motion.property(attribute).unwrap();
-            assert_eq!(property.type_name, type_name);
-            let [value] = property.value.as_ref().unwrap().sequence().unwrap() else {
-                panic!("expected one authored {attribute} value");
-            };
-            assert_eq!(numbers(value), expected);
-        }
+        assert_eq!(first.as_vec3f_slice().unwrap()[0], [1., 0., 0.]);
+        assert_eq!(last.as_vec3f_slice().unwrap()[0], [1., 0.75, 0.]);
+        let rotations = motion.property("rotations").unwrap();
+        assert_eq!(rotations.type_name, "quatf[]");
+        assert_eq!(
+            rotations.value.as_ref().unwrap().as_vec4f_slice().unwrap(),
+            [[1., 0., 0., 0.]]
+        );
+        let scales = motion.property("scales").unwrap();
+        assert_eq!(scales.type_name, "half3[]");
+        assert_eq!(
+            scales.value.as_ref().unwrap().as_vec3f_slice().unwrap(),
+            [[1., 1., 1.]]
+        );
 
         let skeleton_binding = named("Rig").property("skel:skeleton").unwrap();
         assert_eq!(skeleton_binding.type_name, "rel");
@@ -380,11 +395,17 @@ fn authored_skin_keeps_typed_bind_matrices_joint_array_and_motion() {
         );
         let mesh = named("Panel");
         assert_eq!(
-            numbers(mesh.value("faceVertexIndices").unwrap()),
-            [0., 2., 1.]
+            mesh.value("faceVertexIndices")
+                .unwrap()
+                .as_i32_slice()
+                .unwrap(),
+            [0, 2, 1]
         );
         let weights = mesh.property("primvars:skel:jointWeights").unwrap();
-        assert_eq!(numbers(weights.value.as_ref().unwrap()), [1.]);
+        assert_eq!(
+            weights.value.as_ref().unwrap().as_f32_slice().unwrap(),
+            [1.]
+        );
         assert_eq!(
             field(&weights.fields, "elementSize").and_then(Value::number),
             Some(1.)
@@ -635,4 +656,258 @@ fn disjoint_authored_variant_precedes_local_opinions_and_overlap_stays_visible()
     importer
         .read_bytes("variants.usda", include_bytes!("fixtures/variants.usda"))
         .unwrap();
+}
+
+#[cfg(test)]
+mod packed_arrays {
+    use super::*;
+
+    #[track_caller]
+    fn check_crate_array(
+        kind: u64,
+        declared: &'static str,
+        compressed: bool,
+        count: u64,
+        payload: Vec<u8>,
+        check: impl Fn(&Value<'_>) + Send + Sync + 'static,
+    ) {
+        probe_crate_array(
+            kind,
+            declared,
+            compressed,
+            count,
+            payload,
+            move |value, _| {
+                check(&value.unwrap());
+            },
+        );
+    }
+
+    #[track_caller]
+    fn probe_crate_array(
+        kind: u64,
+        declared: &'static str,
+        compressed: bool,
+        count: u64,
+        payload: Vec<u8>,
+        check: impl Fn(Result<Value<'_>, ImportError>, u64) + Send + Sync + 'static,
+    ) {
+        Importer::new(FormatRegistry::new())
+            .with_format(Probe(
+                move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
+                    let (sections, body) = Sections::read(bytes, ctx)?;
+                    let mut body = body.to_vec();
+                    let offset = body.len() as u64;
+                    body.extend_from_slice(&count.to_le_bytes());
+                    body.extend_from_slice(&payload);
+                    let tables = Tables::read(sections, &body, ctx)?;
+                    let values = Values::new(&tables, body.len(), budget, ctx);
+                    let bits = (1u64 << 63) | (u64::from(compressed) << 61) | (kind << 48) | offset;
+                    let rep = Rep::read(&mut Reader::new(&bits.to_le_bytes()), body.len())?;
+                    let before = ctx.budget().used();
+                    let value = values.attribute(rep, declared);
+                    check(value, ctx.budget().used() - before);
+                    Ok(())
+                },
+            ))
+            .read_bytes("array.usdc", STATIC)
+            .unwrap();
+    }
+
+    fn compressed_rows<const N: usize>(first: [u8; N], second: [u8; N]) -> Vec<u8> {
+        // Sixteen deltas. The first two are full-width, and the remaining fourteen use common zero.
+        let mut literal = vec![0; N];
+        literal.extend([0x0f, 0, 0, 0]);
+        literal.extend(first);
+        literal.extend(second);
+        // TfFastCompression chunk count zero followed by the literal-only LZ4 block.
+        let mut payload = ((literal.len() + 3) as u64).to_le_bytes().to_vec();
+        payload.extend([0, 0xf0, u8::try_from(literal.len() - 15).unwrap()]);
+        payload.extend(literal);
+        payload
+    }
+
+    fn float_palette<const N: usize>(entries: [[u8; N]; 2]) -> Vec<u8> {
+        let mut payload = vec![b't'];
+        payload.extend(2u32.to_le_bytes());
+        payload.extend(entries.into_iter().flatten());
+        payload.extend(compressed_rows(1u32.to_le_bytes(), (-1i32).to_le_bytes()));
+        payload
+    }
+
+    #[test]
+    fn packed_crate_array_charges_only_successful_output() {
+        let entries = [0.5f32, -0.25].map(f32::to_le_bytes);
+        probe_crate_array(
+            8,
+            "float[]",
+            true,
+            16,
+            float_palette(entries),
+            |value, charged| {
+                assert_eq!(value.unwrap().as_f32_slice().unwrap().len(), 16);
+                assert_eq!(charged, (16 * size_of::<f32>()) as u64);
+            },
+        );
+
+        // The second index is outside the one-entry palette, after one valid row.
+        let mut invalid = vec![b't'];
+        invalid.extend(1u32.to_le_bytes());
+        invalid.extend(entries[0]);
+        invalid.extend(compressed_rows(0u32.to_le_bytes(), 1u32.to_le_bytes()));
+        probe_crate_array(8, "float[]", true, 16, invalid, |value, charged| {
+            let error = value.unwrap_err();
+            assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+            assert!(error.to_string().contains("palette index out of bounds"));
+            assert_eq!(charged, 0);
+        });
+    }
+
+    #[test]
+    fn packed_crate_integers_preserve_signed_bits_in_raw_and_compressed_arrays() {
+        let int = [i32::MIN, i32::MAX];
+        let long = [i64::MIN, i64::MAX];
+        check_crate_array(
+            3,
+            "int[]",
+            true,
+            2,
+            int.map(i32::to_le_bytes).concat(),
+            |value| {
+                // Arrays below the compression threshold carry raw values even with the flag set.
+                assert_eq!(value.as_i32_slice().unwrap(), [i32::MIN, i32::MAX]);
+            },
+        );
+        check_crate_array(
+            5,
+            "int64[]",
+            false,
+            2,
+            long.map(i64::to_le_bytes).concat(),
+            |value| {
+                assert_eq!(value.as_i64_slice().unwrap(), [i64::MIN, i64::MAX]);
+            },
+        );
+
+        let data = compressed_rows(i32::MIN.to_le_bytes(), (-1i32).to_le_bytes());
+        check_crate_array(3, "int[]", true, 16, data, |value| {
+            let (first, rest) = value.as_i32_slice().unwrap().split_first().unwrap();
+            assert_eq!((*first, rest), (i32::MIN, &[i32::MAX; 15][..]));
+        });
+        let data = compressed_rows(i64::MIN.to_le_bytes(), (-1i64).to_le_bytes());
+        check_crate_array(5, "int64[]", true, 16, data, |value| {
+            let (first, rest) = value.as_i64_slice().unwrap().split_first().unwrap();
+            assert_eq!((*first, rest), (i64::MIN, &[i64::MAX; 15][..]));
+        });
+    }
+
+    #[test]
+    fn packed_crate_floats_keep_integer_precision_and_palette_values() {
+        let mut integers = vec![b'i'];
+        integers.extend(compressed_rows(
+            i32::MIN.to_le_bytes(),
+            (-1i32).to_le_bytes(),
+        ));
+        for (kind, declared) in [(7, "half[]"), (9, "double[]")] {
+            check_crate_array(kind, declared, true, 16, integers.clone(), |value| {
+                let (first, rest) = value.as_f64_slice().unwrap().split_first().unwrap();
+                assert_eq!(
+                    (*first, rest),
+                    (-2_147_483_648.0, &[2_147_483_647.0; 15][..])
+                );
+            });
+        }
+        check_crate_array(8, "float[]", true, 16, integers, |value| {
+            let (first, rest) = value.as_f32_slice().unwrap().split_first().unwrap();
+            assert_eq!(
+                (*first, rest),
+                (-2_147_483_648.0, &[2_147_483_648.0; 15][..])
+            );
+        });
+
+        let half = [0x8000u16, 0x0001].map(u16::to_le_bytes);
+        let float = [-0.0f32, f32::INFINITY].map(|n| n.to_bits().to_le_bytes());
+        let double = [-0.0f64, 1.0 + f64::EPSILON].map(|n| n.to_bits().to_le_bytes());
+        for compressed in [false, true] {
+            let count = if compressed { 16 } else { 2 };
+            let first_index = usize::from(!compressed);
+            let zero_index = usize::from(compressed);
+            check_crate_array(
+                7,
+                "half[]",
+                compressed,
+                count,
+                if compressed {
+                    float_palette(half)
+                } else {
+                    half.concat()
+                },
+                move |value| {
+                    let rows = value.as_f32_slice().unwrap();
+                    assert_eq!(rows[zero_index].to_bits(), (-0.0f32).to_bits());
+                    assert_eq!(rows[first_index], 1.0 / 16_777_216.0);
+                },
+            );
+            check_crate_array(
+                8,
+                "float[]",
+                compressed,
+                count,
+                if compressed {
+                    float_palette(float)
+                } else {
+                    float.concat()
+                },
+                move |value| {
+                    let rows = value.as_f32_slice().unwrap();
+                    assert_eq!(rows[zero_index].to_bits(), (-0.0f32).to_bits());
+                    assert_eq!(rows[first_index], f32::INFINITY);
+                },
+            );
+            check_crate_array(
+                9,
+                "double[]",
+                compressed,
+                count,
+                if compressed {
+                    float_palette(double)
+                } else {
+                    double.concat()
+                },
+                move |value| {
+                    let rows = value.as_f64_slice().unwrap();
+                    assert_eq!(rows[zero_index].to_bits(), (-0.0f64).to_bits());
+                    assert_eq!(rows[first_index], 1.0 + f64::EPSILON);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn packed_crate_vectors_and_quaternions_keep_lane_order() {
+        let float = [1.0f32, -2.0, 3.0, -4.0]
+            .map(|n| n.to_bits().to_le_bytes())
+            .concat();
+        let half = [0x3c00u16, 0xc000, 0x4200, 0xc400]
+            .map(u16::to_le_bytes)
+            .concat();
+        let double = [1.0 + f64::EPSILON, 2.0, 3.0]
+            .map(|n| n.to_bits().to_le_bytes())
+            .concat();
+
+        check_crate_array(28, "float4[]", false, 1, float.clone(), |value| {
+            assert_eq!(value.as_vec4f_slice().unwrap(), [[1., -2., 3., -4.]]);
+        });
+        for (kind, declared, payload) in [(17, "quatf[]", float), (18, "quath[]", half)] {
+            check_crate_array(kind, declared, false, 1, payload, |value| {
+                assert_eq!(value.as_vec4f_slice().unwrap(), [[-4., 1., -2., 3.]]);
+            });
+        }
+        check_crate_array(23, "double3[]", false, 1, double, |value| {
+            assert_eq!(
+                value.as_vec3d_slice().unwrap(),
+                [[1. + f64::EPSILON, 2., 3.]]
+            );
+        });
+    }
 }

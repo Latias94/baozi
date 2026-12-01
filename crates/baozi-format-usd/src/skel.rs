@@ -7,7 +7,7 @@ use glam::{DAffine3, DMat4, DVec4};
 
 use crate::{
     copy_text, invalid,
-    layer::{ListOp, Prim, Specifier, Value, field, push},
+    layer::{Array, ListOp, Prim, Row, Specifier, Value, field, push},
     mesh::Geometry,
     stage::{Index, Timeline, add_node},
     xform::{checkpoint, matrix, to_scene_matrix},
@@ -245,7 +245,7 @@ impl Rig {
         )?;
         let mut by_name = reserved(joints.len(), "OpenUSD joint name lookup")?;
         let mut inverse_binds = reserved(joints.len(), "OpenUSD inverse bind transforms")?;
-        for (i, (joint, transform)) in joints.iter().zip(bind).enumerate() {
+        for (i, (joint, transform)) in joints.iter().zip(bind.iter()).enumerate() {
             checkpoint(i, ctx)?;
             validate_joint_path(token(joint)?, ctx)?;
             let transform = affine(transform)?;
@@ -262,11 +262,11 @@ impl Rig {
             inverse_binds.push(inverse);
             by_name.push(i);
         }
-        by_name.sort_unstable_by_key(|&i| joint_name(&joints[i]));
+        by_name.sort_unstable_by_key(|&i| joint_name(joints.at(i)));
         ctx.check_cancelled()?;
         if by_name
             .windows(2)
-            .any(|pair| joint_name(&joints[pair[0]]) == joint_name(&joints[pair[1]]))
+            .any(|pair| joint_name(joints.at(pair[0])) == joint_name(joints.at(pair[1])))
         {
             return Err(invalid(format_args!(
                 "duplicate joint path on {}",
@@ -296,13 +296,13 @@ impl Rig {
                 None => root,
             };
             let label = labels
-                .map(|labels| match &labels[i] {
-                    Value::Text(value) => Ok(value.as_ref()),
+                .map(|labels| match labels.at(i) {
+                    Row::Generic(Value::Text(value)) => Ok(value.as_ref()),
                     _ => Err(invalid("jointNames entries must be text")),
                 })
                 .transpose()?
                 .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
-            let rest = rest.map(|rest| affine(&rest[i])).transpose()?;
+            let rest = rest.map(|rest| affine(rest.at(i))).transpose()?;
             let rest_transform = rest
                 .map(|rest| to_scene_matrix(DMat4::from(rest)).map(AuthoredTransform::Matrix))
                 .transpose()?;
@@ -375,7 +375,7 @@ impl Rig {
 
 #[derive(Clone, Copy)]
 struct JointOrder<'a, 'data> {
-    names: &'a [Value<'data>],
+    names: Array<'a, 'data>,
     sorted: &'a [usize],
 }
 
@@ -386,7 +386,7 @@ impl JointOrder<'_, '_> {
 
     fn find(self, path: &str) -> Option<usize> {
         self.sorted
-            .binary_search_by(|&row| joint_name(&self.names[row]).cmp(path))
+            .binary_search_by(|&row| joint_name(self.names.at(row)).cmp(path))
             .ok()
             .map(|row| self.sorted[row])
     }
@@ -525,19 +525,19 @@ fn validate_joint_path(path: &str, ctx: &ImportContext<'_>) -> Result<(), Import
     Ok(())
 }
 
-fn joint_name<'a>(value: &'a Value<'_>) -> &'a str {
+fn joint_name<'a>(value: Row<'a, '_>) -> &'a str {
     // The skeleton's token list was checked before building its lookup.
     value.text().expect("validated joint name")
 }
 
-fn token<'a>(value: &'a Value<'_>) -> Result<&'a str, ImportError> {
+fn token<'a>(value: Row<'a, '_>) -> Result<&'a str, ImportError> {
     match value {
-        Value::Text(text) if !text.is_empty() => Ok(text),
+        Row::Generic(Value::Text(text)) if !text.is_empty() => Ok(text),
         _ => Err(invalid("expected a nonempty skeletal token")),
     }
 }
 
-fn check_joint_count(rows: &[Value<'_>], count: usize, name: &str) -> Result<(), ImportError> {
+fn check_joint_count(rows: Array<'_, '_>, count: usize, name: &str) -> Result<(), ImportError> {
     if rows.len() == count {
         Ok(())
     } else {
@@ -548,7 +548,7 @@ fn check_joint_count(rows: &[Value<'_>], count: usize, name: &str) -> Result<(),
 fn required_array<'a, 'data>(
     prim: &'a Prim<'data>,
     name: &str,
-) -> Result<&'a [Value<'data>], ImportError> {
+) -> Result<Array<'a, 'data>, ImportError> {
     optional_array(prim, name)?
         .ok_or_else(|| invalid(format_args!("{} is missing {name}", prim.name)))
 }
@@ -556,11 +556,13 @@ fn required_array<'a, 'data>(
 fn optional_array<'a, 'data>(
     prim: &'a Prim<'data>,
     name: &str,
-) -> Result<Option<&'a [Value<'data>]>, ImportError> {
+) -> Result<Option<Array<'a, 'data>>, ImportError> {
     match prim.value(name) {
         None | Some(Value::None) => Ok(None),
-        Some(Value::Array(array)) => Ok(Some(array)),
-        _ => Err(invalid(format_args!("{name} must be an array"))),
+        Some(value) => value
+            .array()
+            .map(Some)
+            .ok_or_else(|| invalid(format_args!("{name} must be an array"))),
     }
 }
 
@@ -568,7 +570,7 @@ fn has_value(value: &Value<'_>) -> bool {
     match value {
         Value::None => false,
         Value::Dictionary(values) => !values.is_empty(),
-        _ => value.sequence().is_none_or(|array| !array.is_empty()),
+        _ => !value.is_empty_sequence(),
     }
 }
 
@@ -580,7 +582,7 @@ fn inactive(index: &Index<'_, '_>, row: usize) -> bool {
     })
 }
 
-fn affine(value: &Value<'_>) -> Result<DAffine3, ImportError> {
+fn affine<'a, 'data: 'a>(value: impl Into<Row<'a, 'data>>) -> Result<DAffine3, ImportError> {
     let matrix = matrix(value)?;
     if matrix.row(3) != DVec4::W {
         return Err(invalid("skeletal transform must be affine"));

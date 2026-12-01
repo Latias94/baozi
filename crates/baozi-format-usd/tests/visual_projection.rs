@@ -290,6 +290,29 @@ def "Mount" (references = @camera.usda@</Lens>) {
 }
 
 #[test]
+fn authored_clipping_planes_keep_the_camera_projection_diagnostic() {
+    let source = br#"#usda 1.0
+def Camera "Lens" {
+    float4[] clippingPlanes = [(1, 0, 0, 0)]
+}
+"#;
+
+    let error = importer(ImportMode::Strict)
+        .read_bytes("clipping.usda", source)
+        .unwrap_err();
+    assert!(error.to_string().contains("custom clipping planes"));
+
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("clipping.usda", source)
+        .unwrap();
+    assert_eq!(report.scene.cameras.len(), 1);
+    let [diagnostic] = report.diagnostics.as_slice() else {
+        panic!("expected one camera projection diagnostic");
+    };
+    assert_eq!(diagnostic.code, "usd.camera_projection");
+}
+
+#[test]
 fn authored_and_schema_visual_defaults_match_in_text_and_crate() {
     let text = include_bytes!("fixtures/visual_defaults.usda");
     let crate_ = include_bytes!("fixtures/visual_defaults.usdc");

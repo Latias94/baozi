@@ -634,7 +634,7 @@ impl Projection<'_> {
 }
 
 fn has_items(value: &Value<'_>) -> bool {
-    !matches!(value, Value::None) && value.sequence().is_none_or(|items| !items.is_empty())
+    !matches!(value, Value::None) && !value.is_empty_sequence()
 }
 
 fn authored_samples(value: &Value<'_>) -> bool {

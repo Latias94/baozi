@@ -6,7 +6,7 @@ use baozi_core::LogicalMesh;
 use baozi_import::util::alloc::try_reserve_map;
 use baozi_import::{DecodeBudget, ImportContext, ImportError, SourceLocation};
 
-use crate::layer::{ListOp, Prim, Property, Value};
+use crate::layer::{Array, ListOp, Prim, Property, Row, Value};
 
 mod primvars;
 mod projection;
@@ -238,32 +238,31 @@ fn contributes_paths(property: &Property<'_>, field_name: &str) -> bool {
     })
 }
 
-fn array<'a, 'data>(value: Option<&'a Value<'data>>) -> Option<&'a [Value<'data>]> {
+fn array<'a, 'data>(value: Option<&'a Value<'data>>) -> Option<Array<'a, 'data>> {
     match value {
-        Some(Value::Array(values)) => Some(values),
-        None => Some(&[]),
-        _ => None,
+        Some(value) => value.array(),
+        None => Some(Array::default()),
     }
 }
 
-fn tuple<const N: usize>(value: &Value<'_>) -> Option<[f32; N]> {
-    let values = value.sequence()?;
+fn tuple<const N: usize>(value: Row<'_, '_>) -> Option<[f32; N]> {
+    let values = value.components()?;
     if values.len() != N {
         return None;
     }
     let mut output = [0.0; N];
-    for (out, value) in output.iter_mut().zip(values) {
+    for (out, value) in output.iter_mut().zip(values.iter()) {
         *out = scalar(value)?;
     }
     Some(output)
 }
 
-fn scalar(value: &Value<'_>) -> Option<f32> {
+fn scalar(value: Row<'_, '_>) -> Option<f32> {
     let value = value.number()? as f32;
     value.is_finite().then_some(value)
 }
 
-fn index(value: &Value<'_>, len: usize) -> Option<usize> {
+fn index(value: Row<'_, '_>, len: usize) -> Option<usize> {
     let value = usize::try_from(value.integer()?).ok()?;
     (value < len).then_some(value)
 }

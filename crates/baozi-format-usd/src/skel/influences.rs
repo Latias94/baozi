@@ -3,7 +3,7 @@ use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError};
 
 use crate::{
     invalid,
-    layer::{Value, field},
+    layer::{Array, Row, Value, field},
     mesh::Geometry,
     stage::Index,
     xform::{checkpoint, scalar},
@@ -117,7 +117,7 @@ impl<'a, 'data> Binding<'a, 'data> {
             let indices = self.indices.row(point)?;
             let weights = self.weights.row(point)?;
             let mut sum = 0.0_f64;
-            for (lane, (joint, weight)) in indices.iter().zip(weights).enumerate() {
+            for (lane, (joint, weight)) in indices.zip(weights).enumerate() {
                 checkpoint(lane, ctx)?;
                 let joint = remap.lookup(joint)?;
                 let weight = scalar(weight)? as f32;
@@ -193,8 +193,8 @@ impl<'a, 'data> Binding<'a, 'data> {
 }
 
 struct Rows<'a, 'data> {
-    values: &'a [Value<'data>],
-    selectors: Option<&'a [Value<'data>]>,
+    values: Array<'a, 'data>,
+    selectors: Option<Array<'a, 'data>>,
     width: usize,
     constant: bool,
 }
@@ -235,7 +235,7 @@ impl<'a, 'data> Rows<'a, 'data> {
                 .filter(|&width| width > 0)
                 .ok_or_else(|| invalid(format_args!("invalid {name} elementSize at {path}")))?,
         };
-        let Value::Array(values) = value else {
+        let Some(values) = value.array() else {
             return Err(invalid(format_args!("{name} at {path} must be an array")));
         };
         if values.len() % width != 0 {
@@ -245,12 +245,9 @@ impl<'a, 'data> Rows<'a, 'data> {
         }
         let selectors = match prim.value(indices_name) {
             None | Some(Value::None) => None,
-            Some(Value::Array(values)) => Some(values.as_slice()),
-            _ => {
-                return Err(invalid(format_args!(
-                    "{indices_name} at {path} must be an array"
-                )));
-            }
+            Some(value) => Some(value.array().ok_or_else(|| {
+                invalid(format_args!("{indices_name} at {path} must be an array"))
+            })?),
         };
         Ok(Some(Self {
             values,
@@ -262,13 +259,13 @@ impl<'a, 'data> Rows<'a, 'data> {
 
     fn len(&self) -> usize {
         self.selectors
-            .map_or(self.values.len() / self.width, <[_]>::len)
+            .map_or(self.values.len() / self.width, Array::len)
     }
 
-    fn row(&self, point: usize) -> Result<&[Value<'data>], ImportError> {
+    fn row(&self, point: usize) -> Result<impl Iterator<Item = Row<'a, 'data>>, ImportError> {
         let table_row = if let Some(selectors) = self.selectors {
             index(
-                &selectors[point],
+                selectors.at(point),
                 self.values.len() / self.width,
                 "joint primvar",
             )?
@@ -276,7 +273,7 @@ impl<'a, 'data> Rows<'a, 'data> {
             point
         };
         let start = table_row * self.width;
-        Ok(&self.values[start..start + self.width])
+        Ok((start..start + self.width).map(|cell| self.values.at(cell)))
     }
 }
 
@@ -296,8 +293,9 @@ impl JointRemap {
     ) -> Result<Self, ImportError> {
         let tokens = match authored {
             None | Some(Value::None) => return Ok(Self::SkeletonOrder(order.len())),
-            Some(Value::Array(tokens)) => tokens,
-            _ => return Err(invalid("skel:joints must be a token array")),
+            Some(value) => value
+                .array()
+                .ok_or_else(|| invalid("skel:joints must be a token array"))?,
         };
         let (mut joints, bytes) = scratch(tokens.len(), "OpenUSD mesh joint order", ctx)?;
         for (i, name) in tokens.iter().enumerate() {
@@ -316,7 +314,7 @@ impl JointRemap {
         })
     }
 
-    fn lookup(&self, joint: &Value<'_>) -> Result<u32, ImportError> {
+    fn lookup(&self, joint: Row<'_, '_>) -> Result<u32, ImportError> {
         match self {
             Self::SkeletonOrder(len) => Ok(index(joint, *len, "joint influence")? as u32),
             Self::MeshOrder { joints, .. } => {
@@ -409,7 +407,7 @@ fn binding_motion_loss(
     )
 }
 
-fn index(value: &Value<'_>, length: usize, label: &str) -> Result<usize, ImportError> {
+fn index(value: Row<'_, '_>, length: usize, label: &str) -> Result<usize, ImportError> {
     value
         .integer()
         .and_then(|index| usize::try_from(index).ok())

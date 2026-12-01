@@ -2,7 +2,8 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{AttributeDomain, MorphDelta, Primitive, Scene, TangentBasis, TopologyKind};
 
-use super::normals::{PositionFrame, attribute_row, dot, max_abs, sub, unit, vector_key};
+use super::normals::{PositionFrame, attribute_row, dot, max_abs, sub, unit};
+use super::position_ids::{PositionIds, PositionInterner, RowIndex};
 use super::space::invert_cross_sign;
 use super::topology::{
     checked_vertex, checkpoint, collinear, finite_position, replace_faces, validate_topology,
@@ -31,15 +32,18 @@ impl PostProcessPass for FixInfacingNormals {
             if primitive.topology != TopologyKind::Triangles || primitive.corner_count() == 0 {
                 continue;
             }
-            let repairs = shell_repairs(primitive, invert_cross, ctx)?;
+            let max_rows = primitive.positions.len().max(primitive.face_count());
+            let repairs = if u32::try_from(max_rows).is_ok() {
+                shell_repairs::<u32>(primitive, invert_cross, ctx)?
+            } else {
+                shell_repairs::<usize>(primitive, invert_cross, ctx)?
+            };
             apply_repairs(primitive, &repairs, ctx)?;
         }
         ctx.check_cancelled()
     }
 }
 
-type Edge = ([u64; 3], [u64; 3]);
-const NO_SHELL: usize = usize::MAX;
 const INVALID_EDGE: i8 = 2;
 
 #[derive(Clone, Copy, Default)]
@@ -71,12 +75,12 @@ struct Shell {
     alignment: SignedSum,
 }
 
-fn shell_repairs(
+fn shell_repairs<Id: RowIndex>(
     primitive: &Primitive,
     invert_cross: bool,
     ctx: &PassContext<'_>,
 ) -> Result<Vec<Repair>, PostProcessError> {
-    let (face_shells, mut shells) = closed_shells(primitive, ctx)?;
+    let (face_shells, mut shells) = closed_shells::<Id>(primitive, ctx)?;
     if shells.is_empty() {
         return Ok(Vec::new());
     }
@@ -86,7 +90,7 @@ fn shell_repairs(
     }
     for (face, &shell) in face_shells.iter().enumerate() {
         checkpoint(Some(ctx), face)?;
-        let Some(shell) = shells.get_mut(shell) else {
+        let Some(shell) = shells.get_mut(shell.index()) else {
             continue;
         };
         let area = shell.frame.face_area(primitive, face, invert_cross);
@@ -123,30 +127,31 @@ fn shell_repairs(
     let mut repairs = reserved(face_shells.len())?;
     for (face, shell) in face_shells.into_iter().enumerate() {
         checkpoint(Some(ctx), face)?;
-        repairs.push(decisions.get(shell).copied().unwrap_or_default());
+        repairs.push(decisions.get(shell.index()).copied().unwrap_or_default());
     }
     Ok(repairs)
 }
 
-fn closed_shells(
+fn closed_shells<Id: RowIndex>(
     primitive: &Primitive,
     ctx: &PassContext<'_>,
-) -> Result<(Vec<usize>, Vec<Shell>), PostProcessError> {
+) -> Result<(Vec<Id>, Vec<Shell>), PostProcessError> {
     validate_topology(primitive, Some(ctx))?;
-    let mut edges = HashMap::<Edge, (usize, i8)>::new();
-    let mut parents = filled(primitive.face_count(), NO_SHELL)?;
-    for face in 0..primitive.face_count() {
+    let mut parents = filled(primitive.face_count(), Id::NONE)?;
+    let Some(position_ids) = shell_positions(primitive, &mut parents, ctx)? else {
+        return Ok((parents, Vec::new()));
+    };
+    let mut edges = HashMap::<(Id, Id), (Id, i8)>::new();
+    for face in 0..parents.len() {
         checkpoint(Some(ctx), face)?;
-        let mut positions = [[0.0; 3]; 3];
-        for (local, position) in positions.iter_mut().enumerate() {
-            *position = finite_position(primitive, checked_vertex(primitive, 3 * face + local)?)?;
-        }
-        let [a, b, c] = positions;
-        if collinear(a, b, c) {
+        let face_id = parents[face];
+        if face_id == Id::NONE {
             continue;
         }
-        parents[face] = face;
-        let [a, b, c] = positions.map(vector_key);
+        let [a, b, c] = std::array::from_fn(|local| {
+            let corner = 3 * face + local;
+            position_ids.at(corner, primitive.vertex_index(corner))
+        });
 
         // Each geometric edge must have two incident faces traversing it oppositely.
         // Match in position space so unindexed and seam-split shells work as well.
@@ -159,23 +164,24 @@ fn closed_shells(
             };
             match edges.entry(key) {
                 Entry::Vacant(edge) => {
-                    edge.insert((face, direction));
+                    edge.insert((face_id, direction));
                 }
                 Entry::Occupied(mut edge) => {
                     let (adjacent, side) = edge.get_mut();
                     *side = if *side == -direction { 0 } else { INVALID_EDGE };
                     let adjacent_root = root(&mut parents, *adjacent);
-                    let face_root = root(&mut parents, face);
-                    parents[face_root.max(adjacent_root)] = face_root.min(adjacent_root);
+                    let face_root = root(&mut parents, face_id);
+                    parents[face_root.max(adjacent_root).index()] = face_root.min(adjacent_root);
                 }
             }
         }
     }
+    drop(position_ids);
     let mut closed = filled(parents.len(), true)?;
     for (index, (face, side)) in edges.into_values().enumerate() {
         checkpoint(Some(ctx), index)?;
         if side != 0 {
-            closed[root(&mut parents, face)] = false;
+            closed[root(&mut parents, face).index()] = false;
         }
     }
 
@@ -183,18 +189,18 @@ fn closed_shells(
     for face in 0..parents.len() {
         checkpoint(Some(ctx), face)?;
         let shell = match parents[face] {
-            NO_SHELL => NO_SHELL,
-            parent if parent < face => parents[parent],
-            _ if !closed[face] => NO_SHELL,
+            parent if parent == Id::NONE => Id::NONE,
+            parent if parent.index() < face => parents[parent.index()],
+            _ if !closed[face] => Id::NONE,
             _ => {
-                let shell = bounds.len();
+                let shell = Id::from_row(bounds.len())?;
                 bounds.try_reserve(1)?;
                 bounds.push([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]);
                 shell
             }
         };
         parents[face] = shell;
-        if let Some([min, max]) = bounds.get_mut(shell) {
+        if let Some([min, max]) = bounds.get_mut(shell.index()) {
             for corner in 3 * face..3 * face + 3 {
                 let point = primitive.positions.get_f64(primitive.vertex_index(corner));
                 for (axis, value) in point.into_iter().enumerate() {
@@ -221,10 +227,43 @@ fn closed_shells(
     Ok((parents, shells))
 }
 
-fn root(parents: &mut [usize], mut face: usize) -> usize {
-    while parents[face] != face {
-        parents[face] = parents[parents[face]];
-        face = parents[face];
+fn shell_positions<Id: RowIndex>(
+    primitive: &Primitive,
+    parents: &mut [Id],
+    ctx: &PassContext<'_>,
+) -> Result<Option<PositionIds<Id>>, PostProcessError> {
+    let mut interner = PositionInterner::new();
+    let mut ids = None;
+    for (face, parent) in parents.iter_mut().enumerate() {
+        checkpoint(Some(ctx), face)?;
+        let start = 3 * face;
+        let mut vertices = [0; 3];
+        let mut positions = [[0.0; 3]; 3];
+        for (local, (vertex, position)) in vertices.iter_mut().zip(&mut positions).enumerate() {
+            *vertex = checked_vertex(primitive, start + local)?;
+            *position = finite_position(primitive, *vertex)?;
+        }
+        let [a, b, c] = positions;
+        if collinear(a, b, c) {
+            continue;
+        }
+        let ids = match &mut ids {
+            Some(ids) => ids,
+            slot @ None => slot.insert(PositionIds::unassigned(primitive)?),
+        };
+        for (local, (vertex, position)) in vertices.into_iter().zip(positions).enumerate() {
+            ids.assign(start + local, vertex, position, &mut interner)?;
+        }
+        *parent = Id::from_row(face)?;
+    }
+    Ok(ids)
+}
+
+fn root<Id: RowIndex>(parents: &mut [Id], mut face: Id) -> Id {
+    while parents[face.index()] != face {
+        let parent = parents[parents[face.index()].index()];
+        parents[face.index()] = parent;
+        face = parent;
     }
     face
 }

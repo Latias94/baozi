@@ -2,7 +2,7 @@ use baozi_import::{ImportContext, ImportError, ImportLimits, ImportMode};
 
 use crate::{
     Files, copy_text, decode, invalid, is_layer_path,
-    layer::{ListOp, Prim, Reference, Value, push},
+    layer::{ListOp, Prim, Value, push},
 };
 
 use super::{Index, Projection, Scope, ScopeHost, has_items, time_code_rate};
@@ -128,15 +128,14 @@ pub(super) fn arc<'a>(
             Some(&field.value)
         };
         let target = match item {
-            Some(Value::Reference(Reference {
-                asset,
-                target,
-                offset,
-                scale,
-            })) if *offset == 0.0 && *scale == 1.0 => Some(ArcTarget {
-                asset: asset.as_deref(),
-                target: target.as_deref(),
-            }),
+            Some(Value::Reference(reference))
+                if reference.offset == 0.0 && reference.scale == 1.0 =>
+            {
+                Some(ArcTarget {
+                    asset: reference.asset.as_deref(),
+                    target: reference.target.as_deref(),
+                })
+            }
             Some(Value::Asset(asset)) => Some(ArcTarget {
                 asset: Some(asset),
                 target: None,

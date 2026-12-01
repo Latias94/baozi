@@ -13,6 +13,8 @@ pub(super) const FALLBACK_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];
 
 #[path = "normals_api.rs"]
 mod api;
+#[path = "normals_buckets.rs"]
+mod buckets;
 
 /// How generated normals are shared across triangle faces.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -201,7 +203,6 @@ impl GenerateNormals {
             AttributeDomain::Face
         };
         let mut pending = Vec::new();
-        let mut shared_corners = Vec::new();
         for (index, part) in primitives.enumerate() {
             ctx.check_cancelled()?;
             let primitive = part.borrow();
@@ -232,42 +233,37 @@ impl GenerateNormals {
                 };
                 frame.face_area(primitive, face, invert_cross)
             })?;
-            let shared_start = shared_corners.len();
+            let mut has_shared = false;
             if let Some(min_dot) = min_dot {
                 let groups = checked_smoothing_groups(primitive, output.areas.len())?;
-                if uses_shared_groups || output.directions_differ {
-                    let mut corners = Vec::new();
-                    if !uses_shared_groups {
-                        corners.try_reserve_exact(output.normals.values.len())?;
-                    }
-                    collect_corners(primitive, &output.areas, groups, ctx, |group, rows| {
-                        if uses_shared_groups && is_shared(&group) {
-                            shared_corners.try_reserve(3)?;
-                            shared_corners.extend(rows.map(|row| SmoothCorner {
-                                group: row.group,
-                                position: row.position,
-                                direction: row.direction,
-                                corner: (pending.len(), row.corner),
-                            }));
-                        } else {
-                            corners.try_reserve(3)?;
-                            corners.extend(rows);
+                let mut has_local = !uses_shared_groups;
+                if let Some(groups) = face_groups {
+                    for (face, (&group, &area)) in groups.iter().zip(&output.areas).enumerate() {
+                        checkpoint(Some(ctx), face)?;
+                        if group != 0 && buckets::has_direction(area) {
+                            if is_shared(&group) {
+                                has_shared = true;
+                            } else {
+                                has_local = true;
+                            }
+                            if has_shared && has_local {
+                                break;
+                            }
                         }
-                        Ok(())
-                    })?;
-                    smooth_corners(
-                        &mut corners,
+                    }
+                }
+                if has_local && output.directions_differ {
+                    buckets::local(
+                        primitive,
                         &mut output,
+                        groups,
+                        |group| !uses_shared_groups || !is_shared(&group),
                         min_dot,
                         ctx,
-                        |output, corner| output.areas[corner / 3].0,
-                        |output, corner| (output, corner),
                     )?;
                 }
             }
-            if shared_corners.len() == shared_start {
-                self.write_normals(output, ctx, |normals| emit(index, part, normals))?;
-            } else {
+            if has_shared {
                 pending.try_reserve(1)?;
                 pending.push(PendingNormals {
                     index,
@@ -275,21 +271,15 @@ impl GenerateNormals {
                     output,
                     area_exponent: 2 * exponent,
                 });
+            } else {
+                self.write_normals(output, ctx, |normals| emit(index, part, normals))?;
             }
         }
 
-        if let Some(min_dot) = min_dot {
-            smooth_corners(
-                &mut shared_corners,
-                &mut pending,
-                min_dot,
-                ctx,
-                |pending, (index, corner)| {
-                    let part = &pending[index];
-                    ScaledArea::new(part.output.areas[corner / 3].0, part.area_exponent)
-                },
-                |pending, (part, corner)| (&mut pending[part].output, corner),
-            )?;
+        if let (Some(min_dot), Some(owners)) = (min_dot, owners)
+            && !pending.is_empty()
+        {
+            buckets::shared(&mut pending, owners, min_dot, ctx)?;
         }
         for part in pending {
             self.write_normals(part.output, ctx, |normals| {
@@ -377,12 +367,11 @@ impl PostProcessPass for GenerateNormals {
 }
 
 type NormalAttribute = TypedAttribute<[f32; 3]>;
-type FaceArea = ([f64; 3], Option<[f64; 3]>);
 type GroupOwners = HashMap<u32, Option<usize>>;
 
 struct NormalOutput {
     normals: NormalAttribute,
-    areas: Vec<FaceArea>,
+    areas: Vec<[f64; 3]>,
     directions_differ: bool,
     degenerate: usize,
     cancelled_sums: usize,
@@ -418,7 +407,7 @@ fn face_normals(
         degenerate += usize::from(direction.is_none());
         if smooth {
             values.extend([normal; 3]);
-            areas.push((area, direction));
+            areas.push(area);
             directions_differ = directions_differ
                 || direction.is_some_and(|direction| {
                     *first_direction.get_or_insert(direction) != direction
@@ -436,14 +425,6 @@ fn face_normals(
     })
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct SmoothCorner<Corner = usize> {
-    group: u32,
-    position: [u64; 3],
-    direction: [u64; 3],
-    corner: Corner,
-}
-
 fn checked_smoothing_groups(
     primitive: &Primitive,
     face_count: usize,
@@ -455,88 +436,6 @@ fn checked_smoothing_groups(
         ));
     }
     Ok(groups)
-}
-
-fn collect_corners(
-    primitive: &Primitive,
-    areas: &[FaceArea],
-    groups: Option<&[u32]>,
-    ctx: &PassContext<'_>,
-    mut add_face: impl FnMut(u32, [SmoothCorner; 3]) -> Result<(), PostProcessError>,
-) -> Result<(), PostProcessError> {
-    for (face, &(_, direction)) in areas.iter().enumerate() {
-        checkpoint(Some(ctx), face)?;
-        let group = groups.map_or(1, |groups| groups[face]);
-        if let (Some(direction), 1..) = (direction, group) {
-            let direction = vector_key(direction);
-            add_face(
-                group,
-                std::array::from_fn(|local| {
-                    let corner = 3 * face + local;
-                    SmoothCorner {
-                        group,
-                        position: vector_key(
-                            primitive.positions.get_f64(primitive.vertex_index(corner)),
-                        ),
-                        direction,
-                        corner,
-                    }
-                }),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn smooth_corners<Corner: Copy + Ord, Area: AreaSum, Output>(
-    corners: &mut [SmoothCorner<Corner>],
-    output: &mut Output,
-    min_dot: f64,
-    ctx: &PassContext<'_>,
-    area_for: impl Fn(&Output, Corner) -> Area,
-    output_at: impl Fn(&mut Output, Corner) -> (&mut NormalOutput, usize),
-) -> Result<(), PostProcessError> {
-    corners.sort_unstable();
-    let mut directions = Vec::new();
-    for bucket in
-        corners.chunk_by(|left, right| left.group == right.group && left.position == right.position)
-    {
-        ctx.check_cancelled()?;
-        if bucket[0].direction == bucket[bucket.len() - 1].direction {
-            continue;
-        }
-        directions.clear();
-        // Aggregate identical directions before testing the crease. Duplicate triangles
-        // contribute their full area and share one angle test per distinct direction.
-        for rows in bucket.chunk_by(|left, right| left.direction == right.direction) {
-            let mut sum = Area::default();
-            for (index, row) in rows.iter().enumerate() {
-                checkpoint(Some(ctx), index)?;
-                sum.add(area_for(output, row.corner));
-            }
-            directions.try_reserve(1)?;
-            directions.push((rows, rows[0].direction.map(f64::from_bits), sum));
-        }
-        for &(rows, direction, _) in &directions {
-            let mut sum = Area::default();
-            for (index, &(_, candidate, area)) in directions.iter().enumerate() {
-                checkpoint(Some(ctx), index)?;
-                if dot(direction, candidate) >= min_dot {
-                    sum.add(area);
-                }
-            }
-            let normal = unit(sum.vector()).map(to_f32);
-            let cancelled = usize::from(normal.is_none());
-            let normal = normal.unwrap_or(FALLBACK_NORMAL);
-            for (index, row) in rows.iter().enumerate() {
-                checkpoint(Some(ctx), index)?;
-                let (output, corner) = output_at(output, row.corner);
-                output.cancelled_sums += cancelled;
-                output.normals.values[corner] = normal;
-            }
-        }
-    }
-    Ok(())
 }
 
 trait AreaSum: Copy + Default {
@@ -668,10 +567,6 @@ pub(super) fn attribute_row(
         AttributeDomain::Face => corner / 3,
         _ => return Err(PostProcessError::invalid("unsupported attribute domain")),
     })
-}
-
-pub(super) fn vector_key(vector: [f64; 3]) -> [u64; 3] {
-    vector.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
 }
 
 pub(super) fn max_abs(vector: [f64; 3]) -> f64 {

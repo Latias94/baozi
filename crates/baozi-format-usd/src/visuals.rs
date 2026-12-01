@@ -34,7 +34,7 @@ pub(crate) fn camera(
         || number(prim, "verticalApertureOffset", 0.0)? != 0.0
         || prim
             .value("clippingPlanes")
-            .and_then(Value::sequence)
+            .and_then(Value::rows)
             .is_some_and(|planes| !planes.is_empty())
     {
         ctx.recover(

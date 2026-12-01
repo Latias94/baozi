@@ -7,7 +7,7 @@ use glam::{DAffine3, DMat4};
 
 use crate::{
     invalid,
-    layer::{Prim, Value},
+    layer::{Array, Prim, Row, Value},
     stage::{Index, Timeline},
     xform::{checkpoint, orientation, scalar, tuple, vec3},
 };
@@ -181,11 +181,11 @@ impl<'a, 'data> Animation<'a, 'data> {
 #[derive(Clone, Copy)]
 struct Frame<'a, 'data> {
     time: f64,
-    values: &'a [Value<'data>],
+    values: Array<'a, 'data>,
 }
 
 struct Track<'a, 'data> {
-    default: Option<&'a [Value<'data>]>,
+    default: Option<Array<'a, 'data>>,
     samples: Vec<Frame<'a, 'data>>,
     _sample_bytes: ByteReservation,
 }
@@ -198,7 +198,7 @@ impl<'a, 'data> Track<'a, 'data> {
         (width, order): (usize, &str),
         ctx: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
-        let check_count = |values: &[Value<'_>], name: &str| {
+        let check_count = |values: Array<'_, '_>, name: &str| {
             if values.len() == width {
                 Ok(())
             } else {
@@ -223,7 +223,7 @@ impl<'a, 'data> Track<'a, 'data> {
         for (i, (time, value)) in authored.iter().enumerate() {
             checkpoint(i, ctx)?;
             let time = scalar(time)?;
-            let Value::Array(values) = value else {
+            let Some(values) = value.array() else {
                 return Err(invalid(format_args!(
                     "{samples_name} values must be arrays"
                 )));
@@ -247,15 +247,17 @@ impl<'a, 'data> Track<'a, 'data> {
         })
     }
 
-    fn default_at(&self, column: usize) -> &Value<'data> {
-        &self.default.expect("authored default transforms")[column]
+    fn default_at(&self, column: usize) -> Row<'a, 'data> {
+        self.default
+            .expect("authored default transforms")
+            .at(column)
     }
 
     fn values<const N: usize>(
         &self,
         column: usize,
         constant_time: Option<f64>,
-        read: impl Fn(&Value<'data>) -> Result<[f32; N], ImportError>,
+        read: impl Fn(Row<'a, 'data>) -> Result<[f32; N], ImportError>,
         budget: &DecodeBudget,
         ctx: &ImportContext<'_>,
     ) -> Result<Option<Samples<N>>, ImportError> {
@@ -278,7 +280,7 @@ impl<'a, 'data> Track<'a, 'data> {
             for (i, frame) in self.samples.iter().enumerate() {
                 checkpoint(i, ctx)?;
                 times.push(frame.time);
-                values.push(read(&frame.values[column])?);
+                values.push(read(frame.values.at(column))?);
             }
         }
         Ok(Some(Samples { times, values }))
@@ -337,7 +339,7 @@ impl<'a> Weights<'a> {
                 index.path(row)
             )));
         }
-        let decode = |values: &[Value<'_>], weights: &mut Vec<f32>| {
+        let decode = |values: Array<'_, '_>, weights: &mut Vec<f32>| {
             for (column, value) in values.iter().enumerate() {
                 checkpoint(column, ctx)?;
                 let weight = scalar(value)? as f32;
@@ -538,11 +540,11 @@ fn rest_trs(rest: DAffine3) -> Option<AuthoredTransform> {
     })
 }
 
-fn vector(value: &Value<'_>) -> Result<[f32; 3], ImportError> {
+fn vector(value: Row<'_, '_>) -> Result<[f32; 3], ImportError> {
     Ok(vec3(tuple(value)?)?.to_array())
 }
 
-fn quaternion(value: &Value<'_>) -> Result<[f32; 4], ImportError> {
+fn quaternion(value: Row<'_, '_>) -> Result<[f32; 4], ImportError> {
     Ok(orientation(value, false)?
         .to_array()
         .map(|value| value as f32))

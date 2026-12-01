@@ -33,9 +33,7 @@ impl Selection {
                 ("variantSets" | "variants", _) => return Ok(None),
                 ("references" | "payload" | "inherits" | "specializes" | "relocates", _) => {
                     // Other authored composition on this prim can change its effective namespace.
-                    if !matches!(field.value, Value::None)
-                        && field.value.sequence().is_none_or(|items| !items.is_empty())
-                    {
+                    if !matches!(field.value, Value::None) && !field.value.is_empty_sequence() {
                         return Ok(None);
                     }
                     continue;

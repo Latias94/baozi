@@ -12,7 +12,7 @@ use super::{CHECK_INTERVAL, checkpoint, filled, reserve_map_entry};
 const UNMAPPED: u32 = u32::MAX;
 
 pub(super) struct Projector<'a> {
-    topology: &'a Topology,
+    topology: &'a Topology<'a>,
     remap: Option<Vec<u32>>,
     // Topology already charged the authored points to the vertex quota.
     precounted_points: usize,
@@ -21,7 +21,7 @@ pub(super) struct Projector<'a> {
 
 impl<'a> Projector<'a> {
     pub(super) fn new(
-        topology: &'a Topology,
+        topology: &'a Topology<'a>,
         split: bool,
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
@@ -242,13 +242,13 @@ pub(super) struct Site {
 }
 
 pub(super) struct Projection<'a> {
-    topology: &'a Topology,
+    topology: &'a Topology<'a>,
     group: &'a Group<'a>,
     points: &'a [u32],
 }
 
 impl<'a> Projection<'a> {
-    pub(super) fn new(topology: &'a Topology, group: &'a Group<'a>, points: &'a [u32]) -> Self {
+    pub(super) fn new(topology: &'a Topology<'a>, group: &'a Group<'a>, points: &'a [u32]) -> Self {
         Self {
             topology,
             group,

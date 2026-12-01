@@ -3,7 +3,7 @@ use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError};
 
 use crate::{
     copy_text, invalid,
-    layer::{ListOp, Specifier, Value, field, push},
+    layer::{Array, ListOp, Specifier, Value, field, push},
     mesh::Geometry,
     stage::Index,
     xform::{checkpoint, tuple, vec3},
@@ -160,9 +160,9 @@ type OffsetRows = Vec<[f32; 3]>;
 struct Shape<'a, 'data> {
     token: &'a str,
     name: &'a str,
-    indices: Option<&'a [Value<'data>]>,
-    positions: &'a [Value<'data>],
-    normals: Option<&'a [Value<'data>]>,
+    indices: Option<Array<'a, 'data>>,
+    positions: Array<'a, 'data>,
+    normals: Option<Array<'a, 'data>>,
 }
 
 impl<'a, 'data> Shape<'a, 'data> {
@@ -218,7 +218,7 @@ impl<'a, 'data> Shape<'a, 'data> {
         point_count: usize,
         ctx: &ImportContext<'_>,
     ) -> Result<(SparseRows, ByteReservation), ImportError> {
-        let expected = self.indices.map_or(point_count, <[Value<'_>]>::len);
+        let expected = self.indices.map_or(point_count, Array::len);
         if self.positions.len() != expected
             || self
                 .normals
@@ -299,7 +299,7 @@ fn targets<'a, 'data>(
 }
 
 fn decode_offsets(
-    values: &[Value<'_>],
+    values: Array<'_, '_>,
     ctx: &ImportContext<'_>,
 ) -> Result<(OffsetRows, ByteReservation), ImportError> {
     let (mut offsets, charge) = scratch(values.len(), "OpenUSD blend shape offsets", ctx)?;

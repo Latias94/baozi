@@ -171,12 +171,15 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
                 .map(layer_offset)
                 .transpose()?
                 .unwrap_or((0., 1.));
-            arcs.push(Value::Reference(Reference {
-                asset: Some(asset),
-                target: None,
-                offset,
-                scale,
-            }));
+            arcs.push(
+                Reference {
+                    asset: Some(asset),
+                    target: None,
+                    offset,
+                    scale,
+                }
+                .into_value(self.budget)?,
+            );
         }
         Ok(Value::Array(arcs))
     }
@@ -215,12 +218,13 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
         if custom_data && reader.count()? != 0 {
             return Err(invalid("USDC reference custom data is unsupported"));
         }
-        Ok(Value::Reference(Reference {
+        Reference {
             asset: (!asset.is_empty()).then_some(asset),
             target: (!target.is_empty()).then_some(target),
             offset,
             scale,
-        }))
+        }
+        .into_value(self.budget)
     }
 }
 

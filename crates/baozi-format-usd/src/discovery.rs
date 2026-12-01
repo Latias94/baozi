@@ -51,7 +51,7 @@ pub(crate) fn dependencies(
     let mut found = Vec::new();
     for (index, value) in values.enumerate() {
         checkpoint(index, ctx)?;
-        push(&mut pending, value, budget)?;
+        push_dependency_value(&mut pending, value, budget)?;
         let mut count = 0;
         while let Some(value) = pending.pop() {
             checkpoint(count, ctx)?;
@@ -64,13 +64,15 @@ pub(crate) fn dependencies(
                     }
                 }
                 Value::Array(items) | Value::Tuple(items) => {
-                    for item in items {
-                        push(&mut pending, item, budget)?;
+                    for (row, item) in items.iter().enumerate() {
+                        checkpoint(row, ctx)?;
+                        push_dependency_value(&mut pending, item, budget)?;
                     }
                 }
                 Value::Dictionary(items) => {
-                    for (_, item) in items {
-                        push(&mut pending, item, budget)?;
+                    for (row, (_, item)) in items.iter().enumerate() {
+                        checkpoint(row, ctx)?;
+                        push_dependency_value(&mut pending, item, budget)?;
                     }
                 }
                 _ => {}
@@ -157,4 +159,22 @@ pub(crate) fn dependencies(
         ));
     }
     Ok(result)
+}
+
+fn push_dependency_value<'a, 'data>(
+    pending: &mut Vec<&'a Value<'data>>,
+    value: &'a Value<'data>,
+    budget: &DecodeBudget,
+) -> Result<(), ImportError> {
+    if matches!(
+        value,
+        Value::Asset(_)
+            | Value::Reference(_)
+            | Value::Array(_)
+            | Value::Tuple(_)
+            | Value::Dictionary(_)
+    ) {
+        push(pending, value, budget)?;
+    }
+    Ok(())
 }

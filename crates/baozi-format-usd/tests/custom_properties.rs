@@ -66,7 +66,14 @@ fn custom_properties_and_unconsumed_primvars_use_their_authored_types() {
             MetadataValue::Bool(true),
         ])
     );
-    assert!(mesh.contains_key("primvars:studio:custom"));
+    assert_eq!(
+        mesh["primvars:studio:custom"],
+        MetadataValue::Array(vec![
+            MetadataValue::Float(1.0),
+            MetadataValue::Float(2.0),
+            MetadataValue::Float(3.0),
+        ])
+    );
     assert_eq!(
         scene.meshes[0].primitives[0].texcoords,
         plain.meshes[0].primitives[0].texcoords
@@ -77,6 +84,69 @@ fn custom_properties_and_unconsumed_primvars_use_their_authored_types() {
         material["studio:finish"],
         MetadataValue::String("eggshell".into())
     );
+}
+
+#[test]
+fn packed_custom_arrays_preserve_signed_values_and_wide_float_components() {
+    let source = br#"#usda 1.0
+def Xform "Root" {
+    custom int[] narrow = [-2147483648, 2147483647]
+    custom int64[] wide = [-9223372036854775808, 9223372036854775807]
+    custom float[] rounded = [0.1]
+    custom double3[] triples = [(0.1, 2, 3), (0.25, 0.5, 0.75)]
+    custom quatf[] rotations = [(1, 2, 3, 4)]
+    custom float[] nonfinite = [0, nan]
+    custom matrix4d[] matrices = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+}
+"#;
+    let importer = Importer::default()
+        .with_format(UsdImporter)
+        .with_mode(ImportMode::Strict);
+    let options = importer
+        .options()
+        .clone()
+        .with_option(CustomPropertiesOptions::CaptureAll);
+    let scene = importer
+        .read_bytes_with("packed.usda", source, &options)
+        .unwrap()
+        .scene;
+    let properties = read_properties(&scene[scene.roots[0]].metadata);
+    let array = MetadataValue::Array;
+    assert_eq!(
+        properties["narrow"],
+        array(vec![
+            MetadataValue::Int(i64::from(i32::MIN)),
+            MetadataValue::Int(i64::from(i32::MAX))
+        ])
+    );
+    assert_eq!(
+        properties["wide"],
+        array(vec![
+            MetadataValue::Int(i64::MIN),
+            MetadataValue::Int(i64::MAX)
+        ])
+    );
+    assert_eq!(
+        properties["rounded"],
+        array(vec![MetadataValue::Float(f64::from(0.1f32))])
+    );
+    assert_eq!(
+        properties["triples"],
+        array(vec![
+            array(vec![
+                MetadataValue::Float(0.1),
+                MetadataValue::Float(2.0),
+                MetadataValue::Float(3.0)
+            ]),
+            MetadataValue::Vec3([0.25, 0.5, 0.75]),
+        ])
+    );
+    assert_eq!(
+        properties["rotations"],
+        array(vec![MetadataValue::Vec4([1.0, 2.0, 3.0, 4.0])])
+    );
+    assert!(!properties.contains_key("nonfinite"));
+    assert!(!properties.contains_key("matrices"));
 }
 
 #[test]
