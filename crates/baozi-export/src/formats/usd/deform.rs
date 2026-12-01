@@ -1,7 +1,7 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{LogicalMesh, Mat4, MeshInstanceId, NodeId, Primitive, Scene, Skin, SkinId};
-use glam::DMat4;
+use glam::{DAffine3, DMat4};
 use half::f16;
 
 use crate::{ExportContext, ExportError};
@@ -175,15 +175,15 @@ impl Rig {
         {
             check_row(ordinal, ctx)?;
             let slot = rig.indices[&node];
-            let matrix = DMat4::from_cols_array(&matrix_values(inverse_bind));
-            if matrix.determinant() == 0.0 {
+            let affine = DAffine3::from_mat4(DMat4::from_cols_array(&matrix_values(inverse_bind)));
+            if affine.matrix3.determinant() == 0.0 {
                 ctx.warn_loss(
                     "usd.singular_bind",
                     "OpenUSD requires invertible bind matrices; omitting this skin",
                 )?;
                 return Ok(None);
             }
-            let inverted = matrix.inverse();
+            let inverted = DMat4::from(affine.inverse());
             if !inverted.is_finite() {
                 ctx.warn_loss(
                     "usd.singular_bind",

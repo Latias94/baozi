@@ -994,3 +994,48 @@ fn a_generic_usd_extension_accepts_layers_but_not_packages() {
         assert!(bytes.is_empty());
     }
 }
+
+#[test]
+fn rotated_scaled_inverse_bind_matrices_roundtrip_as_exact_affine_usd_transforms() {
+    let mut scene = triangle_scene();
+    let joint = scene
+        .add_child_node(scene.roots[0], {
+            let mut node = Node::new();
+            node.name = Some("Joint0".into());
+            node
+        })
+        .unwrap();
+    // Arbitrary rotated, non-uniformly scaled, translated affine matrix whose general 4x4
+    // cofactor inverse drifts from exact [0, 0, 0, 1] in the homogeneous row.
+    let inverse_bind = Mat4::from_trs(
+        Vec3::new(1.37, -2.81, 0.93),
+        Quat::from_xyzw(0.271, -0.493, 0.618, 0.549),
+        Vec3::new(0.73, 1.41, 0.89),
+    );
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![inverse_bind]));
+    scene.mesh_instances[0].skin = Some(skin);
+    scene.meshes[0].primitives[0].normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; 3],
+    ));
+    scene.meshes[0].primitives[0].influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    for name in OUTPUTS {
+        let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+        assert!(report.diagnostics.is_empty(), "{name}");
+        let restored = readback(assets);
+        assert_eq!(restored.skins.len(), 1, "{name}");
+        let actual = deformed(&restored, None).positions;
+        let expected = deformed(&scene, None).positions;
+        for (actual, expected) in actual.iter().flatten().zip(expected.iter().flatten()) {
+            assert!(
+                (actual - expected).abs() <= 1e-4,
+                "{name}: {actual} vs {expected}"
+            );
+        }
+    }
+}
