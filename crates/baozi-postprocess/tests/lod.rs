@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use baozi_core::{
-    AttributeDomain, Image, ImageData, InfluenceRows, LogicalMesh, Mat4, Material, Node, Positions,
-    Primitive, Scene, Skin, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole,
-    TopologyKind,
+    AttributeDomain, Image, ImageData, InfluenceRows, LogicalMesh, Mat4, Material,
+    MorphTargetDeltas, MorphTargetInfo, Node, Positions, Primitive, Scene, Skin, TexcoordChannel,
+    TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind,
+    vrm::{VrmAvatar, VrmData, VrmExpression, VrmExpressions, VrmMorphTargetBind, VrmSpecVersion},
 };
 use baozi_postprocess::{
     CancellationToken, LodLevelSpec, PassContext, PostProcessErrorKind, build_lod_chain,
@@ -79,7 +80,7 @@ fn level_targets_are_relative_to_the_original_scene() {
 
 #[test]
 fn achieved_ratio_counts_unchanged_surface_primitives_and_excludes_lines() {
-    let strip = Primitive::new(
+    let mut strip = Primitive::new(
         TopologyKind::TriangleStrip,
         vec![
             [0.0, 0.0, 0.0],
@@ -89,9 +90,27 @@ fn achieved_ratio_counts_unchanged_surface_primitives_and_excludes_lines() {
         ]
         .into(),
     );
-    let lines = Primitive::new(TopologyKind::Lines, strip.positions.clone());
+    let mut lines = Primitive::new(TopologyKind::Lines, strip.positions.clone());
+    strip.morph_deltas.push(MorphTargetDeltas::default());
+    lines.morph_deltas.push(MorphTargetDeltas::default());
     let mut scene = scene_with(vec![grid(8, 0.0)]);
-    let other = scene.add_mesh(LogicalMesh::new(vec![strip, lines]));
+    let mut morph_mesh = LogicalMesh::new(vec![strip, lines]);
+    morph_mesh.morph_targets.push(MorphTargetInfo::default());
+    morph_mesh.default_morph_weights.push(0.0);
+    let other = scene.add_mesh(morph_mesh);
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, other).unwrap();
+    let mut expression = VrmExpression::default();
+    expression
+        .morph_target_binds
+        .push(VrmMorphTargetBind::new(node, 0, 1.0));
+    let mut expressions = VrmExpressions::default();
+    expressions.preset.insert("happy".into(), expression);
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.expressions = Some(expressions);
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.avatar = Some(avatar);
+    scene.vrm = Some(Box::new(vrm));
     let chain = build_lod_chain(
         &scene,
         &[level(0.5, None, true)],
@@ -101,6 +120,7 @@ fn achieved_ratio_counts_unchanged_surface_primitives_and_excludes_lines() {
 
     let output = &chain[1];
     assert_eq!(output.scene[other], scene[other]);
+    assert_eq!(output.scene.vrm, scene.vrm);
     assert_eq!(output.scene.meshes[0].primitives[0].face_count(), 64);
     assert_eq!(output.achieved_ratio, 66.0 / 130.0);
 }

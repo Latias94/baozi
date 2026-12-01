@@ -83,7 +83,11 @@ impl ObservationLedger {
         }
     }
 
-    pub(crate) fn record_invalid(&mut self, path: &AssetPath, status: AssetObservation) {
+    pub(crate) fn status(&self, index: usize) -> AssetObservation {
+        self.rows[index].status
+    }
+
+    pub(crate) fn replace_status(&mut self, path: &AssetPath, status: AssetObservation) {
         if let Some(&index) = self.index.get(path) {
             self.rows[index].status = status;
         }

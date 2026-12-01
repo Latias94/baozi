@@ -28,7 +28,7 @@ only a separate `yank` credential scoped to `baozi` and subject to its own TTL.
   [release order](../contributing/release-policy.md). Use a fresh target directory to keep
   Cargo's temporary package registry isolated. Record archive SHA-256 hashes and test an
   independent consumer with `python3 scripts/check_packaged_consumer.py "$CARGO_TARGET_DIR/package"`.
-  This uses all 16 extracted archives rather than the source workspace. A dry run does not
+  This uses all 20 extracted archives. A dry run does not
   test authentication or upload availability.
 - [ ] Freeze the source commit and tag. Bind the reviewed registry manifest to their exact
   identities. Keep the approved manifest in release control for that source commit rather

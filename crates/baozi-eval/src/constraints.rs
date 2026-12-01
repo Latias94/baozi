@@ -1,10 +1,12 @@
-//! Evaluates VRM node constraints using the importer's source-to-scene node projection.
+//! Evaluates VRM node constraints bound to scene nodes.
 
-use baozi_core::{AuthoredTransform, Mat4, NodeId, Scene, SceneSpace, Vec3};
+use baozi_core::{
+    AuthoredTransform, Mat4, NodeId, Scene, SceneSpace, Vec3,
+    vrm::{VrmAimAxis, VrmConstraintKind, VrmRollAxis},
+};
 
 use crate::EvalError;
 
-mod metadata;
 mod rotation;
 
 #[derive(Debug, Clone, Copy)]
@@ -12,6 +14,29 @@ enum Kind {
     Roll(Vec3),
     Aim(Vec3),
     Rotation,
+}
+
+impl TryFrom<VrmConstraintKind> for Kind {
+    type Error = EvalError;
+
+    fn try_from(kind: VrmConstraintKind) -> Result<Self, Self::Error> {
+        const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+        const Y: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+        const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+        Ok(match kind {
+            VrmConstraintKind::Roll(VrmRollAxis::X) => Self::Roll(X),
+            VrmConstraintKind::Roll(VrmRollAxis::Y) => Self::Roll(Y),
+            VrmConstraintKind::Roll(VrmRollAxis::Z) => Self::Roll(Z),
+            VrmConstraintKind::Aim(VrmAimAxis::PositiveX) => Self::Aim(X),
+            VrmConstraintKind::Aim(VrmAimAxis::NegativeX) => Self::Aim(-X),
+            VrmConstraintKind::Aim(VrmAimAxis::PositiveY) => Self::Aim(Y),
+            VrmConstraintKind::Aim(VrmAimAxis::NegativeY) => Self::Aim(-Y),
+            VrmConstraintKind::Aim(VrmAimAxis::PositiveZ) => Self::Aim(Z),
+            VrmConstraintKind::Aim(VrmAimAxis::NegativeZ) => Self::Aim(-Z),
+            VrmConstraintKind::Rotation => Self::Rotation,
+            _ => return Err(EvalError::Unsupported("VRM node constraint kind")),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,9 +62,55 @@ pub(crate) struct VrmConstraints {
 
 impl VrmConstraints {
     pub(crate) fn from_scene(scene: &Scene) -> Result<Option<Self>, EvalError> {
-        let Some(constraints) = metadata::read(scene)? else {
+        let Some(vrm) = scene
+            .vrm
+            .as_deref()
+            .filter(|vrm| !vrm.node_constraints.is_empty())
+        else {
             return Ok(None);
         };
+        let mut nodes = Vec::new();
+        nodes.try_reserve_exact(scene.nodes.len())?;
+        nodes.resize(scene.nodes.len(), NodeSteps::default());
+        let mut constraints = Vec::new();
+        constraints.try_reserve_exact(vrm.node_constraints.len())?;
+        for binding in &vrm.node_constraints {
+            let target = binding.node;
+            let source = binding.constraint.source;
+            let weight = binding.constraint.weight;
+            let target_steps = nodes.get_mut(target.index()).ok_or(EvalError::InvalidData(
+                "VRM constraint target is out of range",
+            ))?;
+            if scene.node(source).is_none() {
+                return Err(EvalError::InvalidData(
+                    "VRM constraint source is out of range",
+                ));
+            }
+            if target == source {
+                return Err(EvalError::InvalidData(
+                    "VRM constraint dependency cycle: a node constrains itself",
+                ));
+            }
+            if target_steps.constraint.is_some() {
+                return Err(EvalError::InvalidData("VRM node has multiple constraints"));
+            }
+            if !weight.is_finite() {
+                return Err(EvalError::NonFinite("VRM constraint weight"));
+            }
+            if !(0.0..=1.0).contains(&weight) {
+                return Err(EvalError::InvalidData(
+                    "VRM constraint weight is outside [0, 1]",
+                ));
+            }
+            let kind = Kind::try_from(binding.constraint.kind)?;
+            target_steps.constraint = Some(constraints.len());
+            constraints.push(Constraint {
+                target,
+                source,
+                kind,
+                weight,
+            });
+        }
         check_space(scene.space)?;
         let mut parents = Vec::new();
         parents.try_reserve_exact(scene.nodes.len())?;
@@ -54,7 +125,7 @@ impl VrmConstraints {
             }
             parents.push(node.parent);
         }
-        let order = schedule(&parents, &constraints)?;
+        let order = schedule(&parents, &constraints, &mut nodes)?;
         Ok(Some(Self {
             parents,
             constraints,
@@ -194,14 +265,8 @@ struct NodeSteps {
 fn schedule(
     parents: &[Option<NodeId>],
     constraints: &[Constraint],
+    nodes: &mut [NodeSteps],
 ) -> Result<Vec<Step>, EvalError> {
-    let mut nodes = Vec::new();
-    nodes.try_reserve_exact(parents.len())?;
-    nodes.resize(parents.len(), NodeSteps::default());
-    for (index, constraint) in constraints.iter().enumerate() {
-        nodes[constraint.target.index()].constraint = Some(index);
-    }
-
     let mut pending = Vec::new();
     let mut order = Vec::new();
     order.try_reserve(constraints.len())?;

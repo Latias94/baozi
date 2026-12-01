@@ -1,4 +1,4 @@
-use baozi::export::formats::{GltfBuffer, GltfCompression, UsdEncoding, UsdOptions};
+use baozi::export::formats::{GltfBufferLayout, GltfCompression, UsdEncoding, UsdExportOptions};
 use baozi::export::{ExportMode, ExportOptions, Exporter};
 use baozi::image_codec::{DecodeLimits, TextureTranscoder};
 use baozi::postprocess::{PassContext, Pipeline, PostProcessFlags, SimplifyMesh};
@@ -276,7 +276,7 @@ pub fn export_scene(
                 "model/gltf+json".to_owned(),
                 ExportOptions::default()
                     .with_mode(mode)
-                    .with_option(GltfBuffer::Embedded)
+                    .with_option(GltfBufferLayout::Embedded)
                     .with_option(compression),
             )
         }
@@ -285,21 +285,21 @@ pub fn export_scene(
             "model/vnd.usdz+zip".to_owned(),
             ExportOptions::default()
                 .with_mode(mode)
-                .with_option(UsdOptions::new(UsdEncoding::Usdz)),
+                .with_option(UsdExportOptions::new(UsdEncoding::Usdz)),
         ),
         "usda" => (
             format!("{clean_stem}.usda"),
             "text/plain;charset=utf-8".to_owned(),
             ExportOptions::default()
                 .with_mode(mode)
-                .with_option(UsdOptions::new(UsdEncoding::Usda)),
+                .with_option(UsdExportOptions::new(UsdEncoding::Usda)),
         ),
         "usdc" => (
             format!("{clean_stem}.usdc"),
             "application/octet-stream".to_owned(),
             ExportOptions::default()
                 .with_mode(mode)
-                .with_option(UsdOptions::new(UsdEncoding::Usdc)),
+                .with_option(UsdExportOptions::new(UsdEncoding::Usdc)),
         ),
         "obj" => (
             format!("{clean_stem}.obj"),

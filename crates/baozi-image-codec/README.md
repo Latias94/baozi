@@ -123,5 +123,5 @@ output budget at the sink. KTX2 checks its complete container size before alloca
 Cancellation is polled at available stage, row, block-row and output boundaries. Third-party
 pixel decode and WebP entropy encoding run synchronously before returning control.
 
-The crate targets Rust 1.88 and `wasm32-unknown-unknown`. It uses the Rust `image`, `image-webp`,
+The crate targets Rust 1.95 and `wasm32-unknown-unknown`. It uses the Rust `image`, `image-webp`,
 `png`, `zune-jpeg`, and `rusty_dds` dependencies without an external encoder or decoder.

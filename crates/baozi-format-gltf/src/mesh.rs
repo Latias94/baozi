@@ -43,12 +43,15 @@ pub(crate) struct RawMesh {
 
 #[cfg(feature = "vrm")]
 impl RawMesh {
-    pub(crate) fn morph_target_count(&self) -> usize {
-        self.primitives
-            .iter()
-            .filter_map(|primitive| primitive.targets.as_ref().map(Vec::len))
-            .max()
-            .unwrap_or_default()
+    pub(crate) fn morph_target_count(&self, ctx: &ImportContext<'_>) -> Result<usize, ImportError> {
+        let mut count = 0;
+        for primitive in &self.primitives {
+            ctx.check_cancelled()?;
+            if let Some(targets) = &primitive.targets {
+                count = count.max(targets.len());
+            }
+        }
+        Ok(count)
     }
 }
 

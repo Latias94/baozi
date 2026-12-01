@@ -21,8 +21,8 @@ Deformed positions and directions use scene coordinates. Use `deform_primitive_a
 an individual placement of an instanced mesh. Use `deform_positions_at` for position-only
 queries, including on meshes with face or corner normals. The `pack` module interleaves
 vertex-domain attributes and chooses 16- or 32-bit indices. Enable the `vrm` feature and
-construct a `SceneEvaluator` with `with_vrm_constraints` to apply the imported VRM node
-constraints in their authored coordinate basis.
+construct a `SceneEvaluator` with `with_vrm_constraints` to apply the typed node constraints
+in `Scene::vrm` in their authored coordinate basis.
 
 `SceneEvaluator::evaluate_pointers_at` samples supported glTF material, texture, light, and camera
 properties independently of node poses. It returns typed paths and values without editing the scene.

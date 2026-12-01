@@ -37,9 +37,6 @@ pub use provenance::{
     material_source_index, mesh_source_index, node_source_index, skin_source_index,
     unique_animation_name,
 };
-#[cfg(feature = "vrm")]
-pub use vrm::VrmMetadata;
-
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -220,17 +217,22 @@ impl FormatImporter for GltfImporter {
             project_animations,
         )?;
         #[cfg(feature = "vrm")]
-        let thumbnail = vrm::read_metadata(
+        let vrm = vrm::read(
             &doc,
             &graph.nodes,
             &appearance.material_ids,
-            &mut scene,
             resources.budget(),
             ctx,
         )?;
+        #[cfg(feature = "vrm")]
+        let thumbnail = vrm.as_ref().and_then(|vrm| vrm.thumbnail_source);
         #[cfg(not(feature = "vrm"))]
         let thumbnail = None;
         let images = resources.read_images(&mut scene, thumbnail, ctx)?;
+        #[cfg(feature = "vrm")]
+        if let Some(vrm) = vrm {
+            vrm.attach(&images.ids, &mut scene);
+        }
         appearance.validate_images(&mut scene, &images.external_paths, ctx)?;
         let projection = extensions::Projection {
             graph: &graph,

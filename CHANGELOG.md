@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-Baozi 0.1.0 is the first canonical release of the Rust-native 3D asset library. The 16 release packages share one version and require Rust 1.88. The `baozi 0.0.1` package on crates.io is a noncanonical placeholder.
+Baozi 0.1.0 is the first canonical release of the Rust-native 3D asset library. The 20 release packages share one version and require Rust 1.95. The `baozi 0.0.1` package on crates.io is a noncanonical placeholder.
 
 ### Import and inspect
 

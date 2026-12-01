@@ -1,4 +1,4 @@
-use baozi::formats::gltf::{GltfOptions, GltfSceneSelection, VrmMetadata};
+use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
 use baozi::{ImportOptions, Importer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -18,8 +18,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(scenes[1].index)),
     );
     let report = importer.read_bytes_with("avatar.asset", document, &options)?;
-    if let Some(vrm) = VrmMetadata::from_scene(&report.scene)
-        && let Some(hips) = vrm.human_bone("hips")
+    if let Some(hips) = report
+        .scene
+        .vrm
+        .as_deref()
+        .and_then(|vrm| vrm.human_bone("hips"))
     {
         println!("Avatar hips reference node {hips}");
     }

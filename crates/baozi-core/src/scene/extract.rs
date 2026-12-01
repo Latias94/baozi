@@ -5,7 +5,7 @@ use crate::{
 
 use super::{
     Scene,
-    append::{SceneExtractMap, SceneRemap, check_remappable_references},
+    append::{SceneExtractMap, SceneRemap, check_remappable_animations},
 };
 
 impl Scene {
@@ -18,13 +18,18 @@ impl Scene {
     /// Entity arenas are compacted in source order, so IDs can change. Canonical node paths
     /// can also change if a sibling group loses members.
     ///
+    /// VRM data is projected onto the retained arenas. An avatar that loses an authored
+    /// required humanoid bone is omitted. Optional bones and other entries with omitted
+    /// references are filtered individually. Spring chains missing a joint are omitted.
+    /// Expression morph binds require a retained mesh instance with the referenced target.
+    ///
     /// Application metadata on the scene and retained entities is copied as stored.
     /// Application-defined IDs in metadata are not remapped.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid root, invalid scene data, opaque pointer animation, or
-    /// scene-level VRM index data. Both the input and the extracted scene are validated.
+    /// Returns an error for an invalid root, invalid scene data, or opaque pointer animation.
+    /// Both the input and the extracted scene are validated.
     pub fn extract_subtree(&self, root: NodeId) -> Result<Self, ValidationError> {
         let (selection, visible) = self.subtree_selection(root)?;
         selection.project(ProjectSource::Borrowed(self), Some(&visible))
@@ -43,7 +48,7 @@ impl Scene {
     fn subtree_selection(&self, root: NodeId) -> Result<(Selection, Vec<bool>), ValidationError> {
         check_id("node", root.0, self.nodes.len())?;
         self.validate()?;
-        check_remappable_references(self)?;
+        check_remappable_animations(self)?;
 
         let mut visible = vec![false; self.nodes.len()];
         let mut pending = vec![root];
@@ -68,16 +73,17 @@ impl Scene {
     /// Extracts the complete hierarchy, skins, and clips into a scene without render payloads.
     ///
     /// The hierarchy and its node IDs are preserved. Meshes and mesh instances targeted by
-    /// morph animation retain their bindings, target definitions, and rest weights as
+    /// morph animation or VRM expressions retain their bindings, target definitions, and rest weights as
     /// lightweight descriptors. They have no primitives or repeated placement transforms.
     /// Their mesh and instance IDs can change when the arenas are compacted.
-    /// Unanimated instances, appearance resources, cameras, and lights are omitted.
+    /// Other instances, appearance resources, cameras, and lights are omitted. VRM thumbnails
+    /// and material bindings are omitted along with their appearance resources.
     /// Application metadata on the scene and retained entities is copied without remapping.
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid scene data, opaque pointer animation, or scene-level VRM
-    /// index data. Both the input and the extracted scene are validated.
+    /// Returns an error for invalid scene data or opaque pointer animation. Both the input
+    /// and the extracted scene are validated.
     pub fn extract_animations(&self) -> Result<Self, ValidationError> {
         self.animation_selection()?
             .project(ProjectSource::Borrowed(self), None)
@@ -95,18 +101,29 @@ impl Scene {
 
     fn animation_selection(&self) -> Result<Selection, ValidationError> {
         self.validate()?;
-        check_remappable_references(self)?;
+        check_remappable_animations(self)?;
 
         let mut selection = Selection::new(self);
         selection.nodes.fill(true);
         selection.skins.fill(true);
-        for channel in self.animations.iter().flat_map(|clip| &clip.channels) {
-            if let AnimationTarget::MeshInstanceMorphWeights(instance)
-            | AnimationTarget::SparseMorphWeight { instance, .. } = channel.target
-            {
-                selection.mesh_instances[instance.index()] = true;
-                selection.meshes[self[instance].mesh.index()] = true;
-            }
+        let animated_instances = self
+            .animations
+            .iter()
+            .flat_map(|clip| &clip.channels)
+            .filter_map(|channel| match channel.target {
+                AnimationTarget::MeshInstanceMorphWeights(instance)
+                | AnimationTarget::SparseMorphWeight { instance, .. } => Some(instance),
+                _ => None,
+            });
+        let expression_instances = self
+            .vrm
+            .iter()
+            .flat_map(|vrm| &vrm.avatar)
+            .flat_map(crate::vrm::VrmAvatar::morph_target_binds)
+            .flat_map(|bind| bind.target_instances(self));
+        for instance in animated_instances.chain(expression_instances) {
+            selection.mesh_instances[instance.index()] = true;
+            selection.meshes[self[instance].mesh.index()] = true;
         }
         Ok(selection)
     }
@@ -226,6 +243,7 @@ impl Selection {
                 .filter(|root| self.nodes[root.index()])
                 .collect(),
             metadata: take_field!(metadata),
+            vrm: take_field!(vrm),
             ..Scene::default()
         };
         let mut ids = SceneExtractMap::default();
@@ -329,6 +347,13 @@ impl Selection {
             };
         }
         SceneRemap::Extract(&ids).rebase(&mut scene)?;
+        if !animations_only {
+            let mut vrm = scene.vrm.take();
+            if let Some(avatar) = vrm.as_mut().and_then(|vrm| vrm.avatar.as_mut()) {
+                avatar.retain_morph_targets(&scene);
+            }
+            scene.vrm = vrm;
+        }
         scene.validate()?;
         Ok(scene)
     }

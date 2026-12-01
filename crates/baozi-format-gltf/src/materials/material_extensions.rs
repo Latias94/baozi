@@ -293,11 +293,10 @@ fn read_mtoon(
     use baozi_core::ToonFactors;
 
     const NAME: &str = "VRMC_materials_mtoon";
-    let Some((raw, metadata)) = crate::vrm::read_payload::<RawMtoon>(
+    let Some((raw, metadata, mut scratch)) = crate::vrm::read_payload::<RawMtoon>(
         extensions,
         NAME,
         &textures.doc.registered_extensions,
-        textures.budget,
         ctx,
     )?
     else {
@@ -328,6 +327,7 @@ fn read_mtoon(
             (UvAnimationMask, raw.uv_animation_mask_texture.as_ref()),
         ],
     )?;
+    scratch.retain_all_metadata();
     material.metadata.insert(NAME.into(), metadata);
     Ok(())
 }

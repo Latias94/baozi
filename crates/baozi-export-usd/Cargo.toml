@@ -1,0 +1,33 @@
+[package]
+name = "baozi-export-usd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-export-usd"
+authors.workspace = true
+description = "OpenUSD layer and USDZ package exporter for Baozi"
+readme = "README.md"
+keywords = ["3d", "usd", "usdz", "export"]
+categories = ["graphics", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+baozi-core.workspace = true
+baozi-export.workspace = true
+baozi-postprocess.workspace = true
+glam.workspace = true
+half = { version = "2", default-features = false }
+rawzip.workspace = true
+
+[dev-dependencies]
+baozi-eval.workspace = true
+baozi-format-usd.workspace = true
+baozi-import = { workspace = true, features = ["archive"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+baozi-export = { workspace = true, features = ["fs"] }
+tempfile = "3"

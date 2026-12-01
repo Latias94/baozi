@@ -38,15 +38,27 @@ impl FormatExporter for Override {
     }
 }
 
-#[cfg(all(feature = "format-gltf", feature = "format-obj"))]
 #[test]
 fn builder_transfers_extension_ownership_without_removing_the_previous_encoders() {
-    let options = ExportOptions::new().with_format_id("gltf");
+    let options = ExportOptions::new().with_format_id("bundle");
     let scene = Scene::default();
-    let mut exporter = Exporter::default();
+    let mut registry = ExportRegistry::new();
+    registry
+        .register(Override {
+            id: "bundle",
+            extensions: &["bin", "json"],
+        })
+        .unwrap();
+    registry
+        .register(Override {
+            id: "text",
+            extensions: &["txt"],
+        })
+        .unwrap();
+    let mut exporter = Exporter::new(registry);
     let error = exporter.register(Override {
         id: "mine",
-        extensions: &["GLTF", "obj"],
+        extensions: &["JSON", "txt"],
     });
     assert!(matches!(
         error.unwrap_err().kind(),
@@ -54,36 +66,37 @@ fn builder_transfers_extension_ownership_without_removing_the_previous_encoders(
     ));
     let exporter = exporter.with_format(Override {
         id: "mine",
-        extensions: &["GLTF", "obj"],
+        extensions: &["JSON", "txt"],
     });
-    for name in ["model.gltf", "model.OBJ"] {
+    for name in ["model.json", "model.TXT"] {
         let (bytes, report) = exporter.export_to_bytes(name, &scene).unwrap();
         assert_eq!(bytes, b"mine");
         assert_eq!(report.format.id, "mine");
     }
-    let (bytes, report) = exporter.export_to_bytes("model.glb", &scene).unwrap();
-    assert!(bytes.starts_with(b"glTF"));
-    assert_eq!(report.format.id, "gltf");
-    let (_, report) = exporter
-        .export_to_bytes_with("model.gltf", &scene, &options)
+    let (bytes, report) = exporter.export_to_bytes("model.bin", &scene).unwrap();
+    assert_eq!(bytes, b"bundle");
+    assert_eq!(report.format.id, "bundle");
+    let (bytes, report) = exporter
+        .export_to_bytes_with("model.json", &scene, &options)
         .unwrap();
-    assert_eq!(report.format.id, "gltf");
-    assert!(exporter.registry().get("obj").is_some());
+    assert_eq!(bytes, b"bundle");
+    assert_eq!(report.format.id, "bundle");
+    assert!(exporter.registry().get("text").is_some());
 
     let mut exporter = exporter
         .with_format(Override {
             id: "other",
-            extensions: &["obj"],
+            extensions: &["txt"],
         })
         .with_format(Override {
             id: "mine",
-            extensions: &["gltf", "OBJ"],
+            extensions: &["json", "TXT"],
         });
-    let (bytes, _) = exporter.export_to_bytes("model.obj", &scene).unwrap();
+    let (bytes, _) = exporter.export_to_bytes("model.txt", &scene).unwrap();
     assert_eq!(bytes, b"mine");
     assert!(exporter.registry_mut().unregister("mine").is_some());
     assert!(exporter.registry().get("other").is_some());
-    let error = exporter.export_to_bytes("model.obj", &scene).unwrap_err();
+    let error = exporter.export_to_bytes("model.txt", &scene).unwrap_err();
     assert!(matches!(error.kind(), ExportErrorKind::UnknownFormat(_)));
 }
 
@@ -442,12 +455,18 @@ fn cancellation_at_file_publication_preserves_the_existing_primary() {
 #[test]
 fn default_registry_has_only_enabled_plugins() {
     let exporter = Exporter::default();
-    for (id, enabled) in [
-        ("gltf", cfg!(feature = "format-gltf")),
+    let expected: Vec<_> = [
+        ("stl", cfg!(feature = "format-stl")),
         ("obj", cfg!(feature = "format-obj")),
         ("ply", cfg!(feature = "format-ply")),
-        ("stl", cfg!(feature = "format-stl")),
-    ] {
-        assert_eq!(exporter.registry().get(id).is_some(), enabled, "{id}");
-    }
+    ]
+    .into_iter()
+    .filter_map(|(id, enabled)| enabled.then_some(id))
+    .collect();
+    let registered: Vec<_> = exporter
+        .registry()
+        .formats()
+        .map(|format| format.id)
+        .collect();
+    assert_eq!(registered, expected);
 }

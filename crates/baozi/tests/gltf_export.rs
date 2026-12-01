@@ -4,6 +4,14 @@ use baozi_core::SharedBytes;
 use std::collections::BTreeMap;
 use std::io::Write;
 
+use baozi::export::formats::{
+    GltfBufferLayout, GltfExportExtension, GltfExportExtensionContext, GltfExportExtensions,
+    GltfExtensionTarget, GltfImageLayout,
+};
+use baozi::export::{
+    ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportOption,
+    ExportOptions, ExportRegistry, Exporter, FormatExporter,
+};
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AnisotropyFactors, AttributeDomain, AuthoredTransform, Camera, ColorChannel,
@@ -17,17 +25,9 @@ use baozi_core::{
 };
 #[cfg(feature = "format-vrm")]
 use baozi_core::{ShadingModel, ToonFactors};
-use baozi_export::formats::{
-    GltfBuffer, GltfExportExtension, GltfExportExtensionContext, GltfExportExtensions,
-    GltfExtensionTarget, GltfImageStorage,
-};
-use baozi_export::{
-    ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportOption,
-    ExportOptions, ExportRegistry, Exporter, FormatExporter,
-};
 use baozi_format_gltf::GltfImporter;
 #[cfg(feature = "format-vrm")]
-use baozi_format_gltf::{GltfOptions, GltfSceneSelection, VrmMetadata};
+use baozi_format_gltf::{GltfOptions, GltfSceneSelection};
 use baozi_import::{AssetPath, FormatRegistry, ImportMode, Importer, MemoryAssetIo};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -417,7 +417,7 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
     assert_eq!(without_source_indices(imported.scene).meshes, scene.meshes);
 
     let error = exporter
-        .with_option(GltfBuffer::Separate)
+        .with_option(GltfBufferLayout::Separate)
         .export_to_bytes("model.gltf", &scene)
         .unwrap_err();
     assert!(matches!(
@@ -936,7 +936,7 @@ fn flattening_a_large_translation_promotes_ply_and_reports_stl_rounding() {
         scale: Vec3::ONE,
     };
     let (ply, report) = exporter()
-        .with_option(baozi_export::formats::ply::PlyEncoding::Ascii)
+        .with_option(baozi::export::formats::ply::PlyEncoding::Ascii)
         .export_to_bytes("translated.ply", &scene)
         .unwrap();
     assert!(report.diagnostics.is_empty());
@@ -1337,7 +1337,7 @@ fn textured_triangle(bytes: &[u8], media_type: &str) -> Scene {
 
 #[test]
 fn gltf_separate_modern_textures_round_trip_strict() {
-    let exporter = exporter().with_option(GltfImageStorage::SeparateFiles);
+    let exporter = exporter().with_option(GltfImageLayout::SeparateFiles);
     for (extension, suffix, fixture) in MODERN_TEXTURES {
         let bytes = STANDARD.decode(fixture).unwrap();
         let media_type = format!("image/{suffix}");
@@ -1509,7 +1509,78 @@ fn gltf_optional_modern_texture_preserves_core_fallback_and_skips_sidecar() {
 
 #[cfg(feature = "format-vrm")]
 #[test]
-fn vrm_projection_rebases_original_node_material_and_image_indices() {
+fn vrm_expression_and_visibility_bindings_follow_generated_mesh_nodes() {
+    use baozi_core::vrm::{
+        VrmAvatar, VrmData, VrmExpression, VrmExpressions, VrmFirstPerson, VrmHumanBone,
+        VrmHumanoid, VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta, VrmMorphTargetBind,
+        VrmSpecVersion,
+    };
+
+    let mut scene = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::new()
+    };
+    let head = scene.add_root_node(Node::new());
+    let static_mesh = scene.add_mesh(LogicalMesh::new(vec![primitive()]));
+    scene.add_mesh_instance(head, static_mesh).unwrap();
+    let mut morph = primitive();
+    morph.morph_deltas.push(MorphTargetDeltas::default());
+    let mut mesh = LogicalMesh::new(vec![morph]);
+    mesh.morph_targets.push(MorphTargetInfo::default());
+    mesh.default_morph_weights.push(0.0);
+    let animated_mesh = scene.add_mesh(mesh);
+    scene.add_mesh_instance(head, animated_mesh).unwrap();
+    scene.add_mesh_instance(head, animated_mesh).unwrap();
+
+    let mut meta = VrmMeta::default();
+    meta.name = Some("Avatar".into());
+    meta.authors.push("Baozi".into());
+    meta.license_url = Some("https://vrm.dev/licenses/1.0/".into());
+    let mut expression = VrmExpression::default();
+    expression
+        .morph_target_binds
+        .push(VrmMorphTargetBind::new(head, 0, 0.5));
+    let mut expressions = VrmExpressions::default();
+    expressions.preset.insert("happy".into(), expression);
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.meta = Some(meta);
+    avatar.humanoid = Some(VrmHumanoid::new(BTreeMap::from([(
+        "head".into(),
+        VrmHumanBone::new(head),
+    )])));
+    avatar.expressions = Some(expressions);
+    avatar.first_person = Some(VrmFirstPerson::new(vec![VrmMeshAnnotation::new(
+        head,
+        VrmMeshAnnotationKind::ThirdPersonOnly,
+    )]));
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.avatar = Some(avatar);
+    scene.vrm = Some(Box::new(vrm));
+
+    let (glb, _) = exporter().export_to_bytes("avatar.glb", &scene).unwrap();
+    let document = assert_glb(&glb);
+    let avatar = &document["extensions"]["VRMC_vrm"];
+    assert_eq!(
+        avatar.pointer("/expressions/preset/happy/morphTargetBinds"),
+        Some(&json!([
+            {"node": 1, "index": 0, "weight": 0.5},
+            {"node": 2, "index": 0, "weight": 0.5}
+        ]))
+    );
+    assert_eq!(
+        avatar.pointer("/firstPerson/meshAnnotations"),
+        Some(&json!([
+            {"node": 0, "type": "thirdPersonOnly"},
+            {"node": 1, "type": "thirdPersonOnly"},
+            {"node": 2, "type": "thirdPersonOnly"}
+        ]))
+    );
+    importer().read_bytes("avatar.glb", &glb).unwrap();
+}
+
+#[cfg(feature = "format-vrm")]
+#[test]
+fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC";
     let document = json!({
         "asset": {"version": "2.0"},
@@ -1545,11 +1616,11 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
             "VRMC_vrm": {
                 "specVersion": "1.0",
                 "meta": {"name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/", "thumbnailImage": 2},
-                "humanoid": {"humanBones": {"hips": {"node": 2}, "head": {"node": 3}}},
+                "humanoid": {"humanBones": {"hips": {"node": 2}, "head": {"node": 3}, "tail": {"node": 3}}},
                 "expressions": {"preset": {"happy": {
                     "morphTargetBinds": [{"node": 3, "index": 0, "weight": 0.5}],
                     "materialColorBinds": [{"material": 1, "type": "color", "targetValue": [0.25, 0.5, 0.75, 1.0]}]
-                }}}
+                }, "smile": {"morphTargetBinds": [{"node": 3, "index": 0, "weight": 0.25}]}}}
             },
             "VRMC_springBone": {"specVersion": "1.0", "springs": [{"name": "Tip", "center": 2, "joints": [{"node": 3}]}]}
         }
@@ -1581,11 +1652,19 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
     );
     assert_eq!(avatar.pointer("/meta/thumbnailImage"), Some(&json!(1)));
     assert_eq!(
+        avatar.pointer("/humanoid/humanBones/tail/node"),
+        Some(&json!(1))
+    );
+    assert_eq!(
         avatar.pointer("/expressions/preset/happy/materialColorBinds/0/material"),
         Some(&json!(0))
     );
     assert_eq!(
         avatar.pointer("/expressions/preset/happy/morphTargetBinds/0/node"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        avatar.pointer("/expressions/preset/smile/morphTargetBinds/0/node"),
         Some(&json!(1))
     );
     assert_eq!(
@@ -1598,8 +1677,9 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
     );
     khronos("avatar.glb", &glb);
     let copy = importer().read_bytes("avatar.glb", &glb).unwrap().scene;
-    let vrm = VrmMetadata::from_scene(&copy).unwrap();
+    let vrm = copy.vrm.as_deref().unwrap();
     assert_eq!(vrm.human_bone("head"), Some(NodeId(1)));
+    assert_eq!(vrm.human_bone("tail"), Some(NodeId(1)));
     let thumbnail = vrm
         .avatar
         .as_ref()
@@ -1609,7 +1689,7 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
         .unwrap()
         .thumbnail_image
         .unwrap();
-    assert_eq!(vrm.image_id(thumbnail), Some(ImageId(1)));
+    assert_eq!(thumbnail, ImageId(1));
     assert_eq!(copy.materials[0].toon, scene.materials[0].toon);
     assert_eq!(copy.materials[0].emissive_strength, 2.0);
     let (ImageData::Encoded { bytes: source, .. }, ImageData::Encoded { bytes: result, .. }) =

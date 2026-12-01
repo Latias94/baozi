@@ -150,12 +150,6 @@ impl<'a> Resources<'a> {
                     || image.uri.as_deref().is_some_and(is_data_uri))
         });
         let ids = crate::appearance::image_projection(scene, doc.images.len(), selected_thumbnail)?;
-        #[cfg(feature = "vrm")]
-        if let Some((source, id)) =
-            thumbnail.and_then(|source| Some((source, ids.get(source).copied().flatten()?)))
-        {
-            crate::vrm::project_thumbnail_image(scene, source, id as usize, &self.budget)?;
-        }
         let count = ids.iter().flatten().count();
         try_reserve(&mut scene.images, count, "glTF images")?;
         let mut external_paths = Vec::new();

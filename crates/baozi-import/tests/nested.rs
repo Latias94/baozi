@@ -1,0 +1,541 @@
+use std::io::{self, Cursor};
+
+use baozi_core::{NodeId, Scene};
+use baozi_import::{
+    AssetHandle, AssetIo, AssetObservation, AssetPath, Diagnostic, FormatImporter, FormatInfo,
+    ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportOption,
+    ImportOptions, Importer, IoError, MatchConfidence, MemoryAssetIo, ObservedAsset, ProbeInput,
+};
+
+const BUNDLE: FormatInfo = FormatInfo::new("bundle", "Bundle", &["bundle"]);
+const PART: FormatInfo = FormatInfo::new("part", "Part", &["part"]);
+
+struct Plugin<F>(FormatInfo, F);
+
+impl<F> FormatImporter for Plugin<F>
+where
+    F: Fn(&mut ImportContext<'_>) -> Result<Scene, ImportError> + Send + Sync + 'static,
+{
+    fn info(&self) -> FormatInfo {
+        self.0
+    }
+
+    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        self.1(ctx)
+    }
+}
+
+fn bundle(
+    import: impl Fn(&mut ImportContext<'_>) -> Result<Scene, ImportError> + Send + Sync + 'static,
+) -> Importer {
+    Importer::default().with_format(Plugin(BUNDLE, import))
+}
+
+fn path(name: &str) -> AssetPath {
+    AssetPath::new(name).unwrap()
+}
+
+fn memory(assets: &[(&str, &[u8])]) -> MemoryAssetIo {
+    let mut io = MemoryAssetIo::new();
+    for &(name, bytes) in assets {
+        io.insert(path(name), bytes);
+    }
+    io
+}
+
+fn loaded(name: &str, byte_len: u64) -> ObservedAsset {
+    ObservedAsset::new(path(name), AssetObservation::Loaded { byte_len })
+}
+
+const STREAMED_MESH: &[u8] = &[b'M'; 4097];
+
+struct StreamedAssets;
+
+impl AssetIo for StreamedAssets {
+    fn open(&self, asset: &AssetPath) -> Result<AssetHandle, IoError> {
+        match asset.as_str() {
+            "robot/model" => Ok(AssetHandle::Bytes(b"robot".as_slice().into())),
+            "robot/parts/mesh.DAT" => Ok(AssetHandle::Stream(Box::new(Cursor::new(STREAMED_MESH)))),
+            "robot/parts/paint.bin" => Ok(AssetHandle::Bytes(b"paint".as_slice().into())),
+            _ => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+        }
+    }
+
+    fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
+        let reference = if reference == "mesh-alias" {
+            "parts/mesh.DAT"
+        } else {
+            reference
+        };
+        Ok(origin.resolve_from_file(reference)?)
+    }
+}
+
+struct MeshName(&'static str);
+
+impl ImportOption for MeshName {}
+
+struct StreamedMesh;
+
+impl FormatImporter for StreamedMesh {
+    fn info(&self) -> FormatInfo {
+        PART
+    }
+
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        if probe.header == &STREAMED_MESH[..4096]
+            && probe.total_len == Some(4097)
+            && probe.extension_hint == Some("dat")
+        {
+            MatchConfidence::High
+        } else {
+            MatchConfidence::None
+        }
+    }
+
+    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        assert_eq!(ctx.source_path().as_str(), "robot/parts/mesh.DAT");
+        assert_eq!(ctx.primary_len(), 4097);
+        assert!(ctx.primary_shared_bytes().is_none());
+        assert_eq!(ctx.read_primary()?.as_ref(), STREAMED_MESH);
+        let origin = ctx.source_path().clone();
+        assert_eq!(
+            ctx.read_relative(&origin, "paint.bin")?.1.as_ref(),
+            b"paint"
+        );
+        assert_eq!(ctx.mode(), ImportMode::Strict);
+        let mut scene = Scene::new();
+        scene.name = Some(ctx.option::<MeshName>().unwrap().0.to_owned());
+        Ok(scene)
+    }
+}
+
+#[test]
+fn nested_relative_probes_and_rewinds_the_child_with_inherited_options() {
+    let report = bundle(|ctx| ctx.import_nested_relative("mesh-alias"))
+        .with_format(StreamedMesh)
+        .with_format_id(BUNDLE.id)
+        .with_fallback_option(MeshName("decoded mesh"))
+        .with_mode(ImportMode::Strict)
+        .with_limits(
+            ImportLimits::default()
+                .with_max_files(3)
+                .with_max_total_bytes(4107),
+        )
+        .read_asset(&StreamedAssets, &path("robot/model"))
+        .unwrap();
+    assert_eq!(report.format, BUNDLE);
+    assert_eq!(report.scene.name.as_deref(), Some("decoded mesh"));
+    assert_eq!(
+        report.observed_assets,
+        [
+            loaded("robot/model", 5),
+            loaded("robot/parts/mesh.DAT", 4097),
+            loaded("robot/parts/paint.bin", 5),
+        ]
+    );
+}
+
+fn reference_bundle(ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+    let bytes = ctx.read_primary()?;
+    if bytes.is_empty() {
+        Ok(Scene::new())
+    } else {
+        ctx.import_nested_relative(std::str::from_utf8(&bytes).unwrap())
+    }
+}
+
+#[test]
+fn nested_import_rejects_an_active_ancestor_path() {
+    let io = memory(&[
+        ("root.bundle", b"parts/child.bundle"),
+        ("parts/child.bundle", b".././root.bundle"),
+    ]);
+    let error = bundle(reference_bundle)
+        .read_asset(&io, &path("root.bundle"))
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::InvalidData { message, .. } if message == "cyclic nested asset reference"
+    ));
+    assert_eq!(
+        error.observed_assets(),
+        [
+            loaded("root.bundle", 18),
+            ObservedAsset::new(path("parts/child.bundle"), AssetObservation::Failed),
+        ]
+    );
+}
+
+#[test]
+fn nested_depth_respects_both_the_configured_limit_and_the_hard_cap() {
+    for (configured, allowed) in [(0, 0), (2, 2), (100, 32)] {
+        let mut io = MemoryAssetIo::new();
+        for depth in 0..allowed {
+            io.insert(
+                path(&format!("{depth}.bundle")),
+                format!("{}.bundle", depth + 1).into_bytes(),
+            );
+        }
+        let last = path(&format!("{allowed}.bundle"));
+        io.insert(last.clone(), b"".as_slice());
+        let importer = bundle(reference_bundle)
+            .with_limits(ImportLimits::default().with_max_depth(configured));
+        let root = path("0.bundle");
+        assert_eq!(
+            importer
+                .read_asset(&io, &root)
+                .unwrap()
+                .loaded_assets()
+                .count(),
+            allowed + 1
+        );
+
+        io.insert(last, b"extra.bundle".as_slice());
+        let error = importer.read_asset(&io, &root).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { resource: "nested import depth", maximum, actual }
+                if *maximum == allowed as u64 && *actual == (allowed + 1) as u64
+        ));
+        assert_eq!(error.observed_assets().len(), allowed + 1);
+    }
+}
+
+#[test]
+fn nested_byte_budget_includes_the_root_sources_and_decoded_allocations() {
+    let io = memory(&[
+        ("root.bundle", b"r"),
+        ("first.part", b"ab"),
+        ("second.part", b"cd"),
+    ]);
+    let importer = bundle(|ctx| {
+        ctx.reserve_bytes("bundle decoded bytes", 1)?.commit();
+        ctx.import_nested(&path("first.part"))?;
+        ctx.import_nested(&path("second.part"))?;
+        assert_eq!(ctx.budget().used(), 9);
+        Ok(Scene::new())
+    })
+    .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
+        if ctx.source_path().as_str() == "first.part" {
+            ctx.reserve_bytes("part decoded bytes", 3)?.commit();
+        }
+        Ok(Scene::new())
+    }));
+    let root = path("root.bundle");
+    for (limit, requested, label) in [(6, 7, "part decoded bytes"), (8, 9, "total bytes")] {
+        let error = importer
+            .read_asset_with(
+                &io,
+                &root,
+                &ImportOptions::new()
+                    .with_limits(ImportLimits::default().with_max_total_bytes(limit)),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { resource, maximum, actual }
+                if *resource == label && *maximum == limit && *actual == requested
+        ));
+    }
+    importer
+        .with_limits(ImportLimits::default().with_max_total_bytes(9))
+        .read_asset(&io, &root)
+        .unwrap();
+}
+
+#[test]
+fn nested_file_admission_uses_the_root_and_parent_sidecar_count() {
+    let io = memory(&[
+        ("root.bundle", b"r"),
+        ("settings.bin", b"s"),
+        ("child.part", b"c"),
+        ("textures.bin", b"t"),
+    ]);
+    let error = bundle(|ctx| {
+        let origin = ctx.source_path().clone();
+        ctx.read_relative(&origin, "settings.bin")?;
+        ctx.import_nested_relative("child.part")
+    })
+    .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
+        let origin = ctx.source_path().clone();
+        ctx.read_relative(&origin, "textures.bin")?;
+        Ok(Scene::new())
+    }))
+    .with_limits(ImportLimits::default().with_max_files(3))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "files",
+            maximum: 3,
+            actual: 4
+        }
+    ));
+    assert_eq!(error.asset_path(), Some(&path("textures.bin")));
+}
+
+#[test]
+fn failed_child_validation_preserves_evidence_and_admissions() {
+    let io = memory(&[
+        ("root.bundle", b"r"),
+        ("broken.part", b"xx"),
+        ("child.bin", b"s"),
+        ("next.part", b"n"),
+    ]);
+    let report = bundle(|ctx| {
+        ctx.warn(Diagnostic::warning("bundle.before", "before the child"));
+        let error = ctx.import_nested_relative("broken.part").unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Validation(_)));
+        assert_eq!(error.asset_path(), Some(&path("broken.part")));
+        assert_eq!(ctx.budget().used(), 4);
+        ctx.import_nested_relative("next.part")?;
+        let error = ctx.import_nested_relative("next.part").unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "files",
+                maximum: 4,
+                actual: 5
+            }
+        ));
+        ctx.warn(Diagnostic::warning("bundle.after", "after the children"));
+        Ok(Scene::new())
+    })
+    .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
+        let origin = ctx.source_path().clone();
+        let mut scene = Scene::new();
+        if origin.as_str() == "broken.part" {
+            ctx.read_relative(&origin, "child.bin")?;
+            assert!(
+                ctx.read_relative(&origin, "missing.bin")
+                    .unwrap_err()
+                    .is_not_found()
+            );
+            ctx.warn(Diagnostic::warning("part.broken", "broken child"));
+            scene.roots.push(NodeId::new(0));
+        } else {
+            ctx.warn(Diagnostic::warning("part.next", "next child"));
+        }
+        Ok(scene)
+    }))
+    .with_limits(
+        ImportLimits::default()
+            .with_max_files(4)
+            .with_max_diagnostics(3),
+    )
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap();
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .map(|item| item.code)
+            .collect::<Vec<_>>(),
+        ["bundle.before", "part.broken", "part.next"]
+    );
+    assert_eq!(
+        report.observed_assets,
+        [
+            loaded("root.bundle", 1),
+            ObservedAsset::new(path("broken.part"), AssetObservation::Failed),
+            loaded("child.bin", 1),
+            ObservedAsset::new(path("missing.bin"), AssetObservation::Missing),
+            loaded("next.part", 1),
+        ]
+    );
+}
+
+#[test]
+fn failed_repeat_import_keeps_the_previously_loaded_dependency() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = AtomicUsize::new(0);
+    let io = memory(&[("root.bundle", b"r"), ("child.part", b"c")]);
+    let report = bundle(|ctx| {
+        let scene = ctx.import_nested_relative("child.part")?;
+        let error = ctx.import_nested_relative("child.part").unwrap_err();
+        assert_eq!(error.asset_path(), Some(&path("child.part")));
+        Ok(scene)
+    })
+    .with_format(Plugin(PART, move |_: &mut ImportContext<'_>| {
+        if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+            Ok(Scene::new())
+        } else {
+            Err(ImportError::invalid_data("part could no longer be decoded"))
+        }
+    }))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap();
+    assert_eq!(
+        report.observed_assets,
+        [loaded("root.bundle", 1), loaded("child.part", 1)]
+    );
+}
+
+#[test]
+fn missing_and_rejected_children_leave_room_for_a_later_child() {
+    let io = memory(&[
+        ("root.bundle", b"r"),
+        ("large.part", b"xx"),
+        ("small.part", b"s"),
+    ]);
+    let importer = bundle(|ctx| {
+        assert!(
+            ctx.import_nested_relative("missing.part")
+                .unwrap_err()
+                .is_not_found()
+        );
+        let error = ctx.import_nested_relative("large.part").unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { .. }
+        ));
+        let scene = ctx.import_nested_relative("small.part")?;
+        assert_eq!(ctx.budget().used(), 2);
+        Ok(scene)
+    })
+    .with_format(Plugin(PART, |_: &mut ImportContext<'_>| Ok(Scene::new())));
+    for (max_file_bytes, max_total_bytes) in [(1, 3), (3, 2)] {
+        let limits = ImportLimits::default()
+            .with_max_files(2)
+            .with_max_file_bytes(max_file_bytes)
+            .with_max_total_bytes(max_total_bytes);
+        let report = importer
+            .read_asset_with(
+                &io,
+                &path("root.bundle"),
+                &ImportOptions::new().with_limits(limits),
+            )
+            .unwrap();
+        assert_eq!(
+            report.observed_assets,
+            [
+                loaded("root.bundle", 1),
+                ObservedAsset::new(path("missing.part"), AssetObservation::Missing),
+                ObservedAsset::new(path("large.part"), AssetObservation::Failed),
+                loaded("small.part", 1),
+            ]
+        );
+    }
+}
+
+#[test]
+fn unregistered_nested_format_is_reported_at_the_child_path() {
+    let io = memory(&[("root.bundle", b"r"), ("child.unknown", b"child")]);
+    let error = bundle(|ctx| ctx.import_nested_relative("child.unknown"))
+        .read_asset(&io, &path("root.bundle"))
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::UnknownFormat(asset) if asset == &path("child.unknown")
+    ));
+    assert_eq!(error.format(), Some(BUNDLE));
+    assert_eq!(error.asset_path(), Some(&path("child.unknown")));
+    assert_eq!(
+        error.observed_assets(),
+        [
+            loaded("root.bundle", 1),
+            ObservedAsset::new(path("child.unknown"), AssetObservation::Failed),
+        ]
+    );
+}
+
+#[test]
+fn nested_import_requires_an_asset_backend() {
+    let error = bundle(|ctx| ctx.import_nested_relative("child.part"))
+        .read_bytes("root.bundle", b"r")
+        .unwrap_err();
+    assert!(matches!(error.io_error(), Some(IoError::NoBackend)));
+    assert_eq!(error.asset_path(), Some(&path("child.part")));
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn resolved_nested_paths_respect_the_backend_reference_policy() {
+    use baozi_import::{ExternalRefPolicy, FsAssetIo};
+
+    let io = FsAssetIo::new(env!("CARGO_MANIFEST_DIR")).with_policy(ExternalRefPolicy::Deny);
+    let error = bundle(|ctx| ctx.import_nested(&path("README.md")))
+        .with_format_id(BUNDLE.id)
+        .read_asset(&io, &path("Cargo.toml"))
+        .unwrap_err();
+    assert!(matches!(error.io_error(), Some(IoError::ExternalDenied)));
+}
+
+#[test]
+fn child_completion_leaves_outer_progress_open_until_parent_validation() {
+    use std::sync::{Arc, Mutex};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let io = memory(&[("root.bundle", b"r"), ("child.part", b"c")]);
+    let recorded = events.clone();
+    let error = bundle(|ctx| {
+        let mut scene = ctx.import_nested_relative("child.part")?;
+        scene.roots.push(NodeId::new(0));
+        Ok(scene)
+    })
+    .with_format(Plugin(PART, |_: &mut ImportContext<'_>| Ok(Scene::new())))
+    .with_progress(move |event| recorded.lock().unwrap().push(event.stage.to_owned()))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Validation(_)));
+    let stages = events.lock().unwrap();
+    assert_eq!(stages.last().map(String::as_str), Some("nested_complete"));
+    assert!(stages.iter().all(|stage| stage != "complete"));
+}
+
+#[test]
+fn a_valid_child_must_fit_scene_limits_before_the_parent_can_use_it() {
+    let io = memory(&[("root.bundle", b"r"), ("child.part", b"c")]);
+    bundle(|ctx| {
+        let error = ctx.import_nested_relative("child.part").unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "nodes",
+                maximum: 1,
+                actual: 2
+            }
+        ));
+        assert_eq!(error.asset_path(), Some(&path("child.part")));
+        Ok(Scene::new())
+    })
+    .with_format(Plugin(PART, |_: &mut ImportContext<'_>| {
+        let mut scene = Scene::new();
+        scene.add_root_node(baozi_core::Node::new());
+        scene.add_root_node(baozi_core::Node::new());
+        Ok(scene)
+    }))
+    .with_limits(ImportLimits::default().with_max_nodes(1))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap();
+}
+
+#[test]
+fn child_cancellation_is_observed_before_returning_to_the_parent() {
+    let io = memory(&[("root.bundle", b"r"), ("child.part", b"c")]);
+    let error = bundle(|ctx| {
+        let error = ctx.import_nested_relative("child.part").unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        let error = ctx
+            .import_nested_relative("../../outside.part")
+            .unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        Ok(Scene::new())
+    })
+    .with_format(Plugin(PART, |ctx: &mut ImportContext<'_>| {
+        ctx.warn(Diagnostic::warning("part.started", "before cancellation"));
+        ctx.cancellation().cancel();
+        Err(ImportError::invalid_data("the parser stopped"))
+    }))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    assert_eq!(error.diagnostics()[0].code, "part.started");
+    assert_eq!(
+        error.observed_assets(),
+        [loaded("root.bundle", 1), loaded("child.part", 1)]
+    );
+}

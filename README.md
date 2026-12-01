@@ -125,8 +125,9 @@ The `binary-derive` feature adds checked binary record readers for format plugin
 companion texture into GLB and USDZ.
 [Format onboarding](docs/contributing/format-onboarding.md) · [Custom plugin example](crates/baozi/examples/custom_format.rs)
 
-The core workspace targets Rust 1.88 and the 2024 edition. The 16 publishable packages share
-one version. Once `0.1.0` ships, patches preserve compatibility within a `0.x` minor line.
+The core workspace targets Rust 1.95 and the 2024 edition. The 20 publishable packages share
+one version. Format readers and writers can be used as standalone plugins or through the
+`baozi` facade. Once `0.1.0` ships, patches preserve compatibility within a `0.x` minor line.
 [Roadmap](docs/roadmap.md) · [Release policy](docs/contributing/release-policy.md)
 
 Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

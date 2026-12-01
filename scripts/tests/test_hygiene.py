@@ -70,11 +70,14 @@ class RustSourceTests(unittest.TestCase):
             with self.subTest(length=len(source)):
                 self.assertTrue(any("production lines" in error for error in self.errors(source)))
 
-    def test_module_exceptions_have_numeric_ceilings(self):
-        path = "tools/consumers/example/src/lib.rs"
-        with patch.dict(hygiene.LARGE_MODULES, {path: (752, "private host")}, clear=True):
-            self.assertEqual(list(hygiene.rust_source_errors(path, "\n" * 752, False, False)), [])
-            self.assertTrue(list(hygiene.rust_source_errors(path, "\n" * 753, False, False)))
+    def test_private_consumers_and_draco_respect_their_ceilings(self):
+        for path, limit in (
+            ("tools/consumers/example/src/lib.rs", 750),
+            ("crates/baozi-draco/src/lib.rs", 550),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(list(hygiene.rust_source_errors(path, "\n" * limit, False, False)), [])
+                self.assertTrue(list(hygiene.rust_source_errors(path, "\n" * (limit + 1), False, False)))
 
 
 class DependencyTests(unittest.TestCase):

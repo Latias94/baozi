@@ -1,9 +1,9 @@
 #![cfg(all(feature = "export", feature = "format-gltf"))]
 
-use baozi_core::{ImageData, ImageId, MetadataValue};
-use baozi_export::{
-    ExportErrorKind, ExportMode, ExportOptions, Exporter, formats::GltfImageStorage,
+use baozi::export::{
+    ExportErrorKind, ExportMode, ExportOptions, Exporter, formats::GltfImageLayout,
 };
+use baozi_core::{ImageData, ImageId, MetadataValue};
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{FormatRegistry, ImportMode, Importer};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -209,8 +209,8 @@ fn modern_texture_headers_and_mime_are_checked_in_both_directions() {
 
             scene.images[0].data = encoded_image(mime, bytes);
             for storage in [
-                GltfImageStorage::EmbeddedInBuffer,
-                GltfImageStorage::SeparateFiles,
+                GltfImageLayout::EmbeddedInBuffer,
+                GltfImageLayout::SeparateFiles,
             ] {
                 let error = exporter
                     .export_to_memory_with(

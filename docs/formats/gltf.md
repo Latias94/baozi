@@ -72,13 +72,15 @@ implicit all-zero accessor needs explicit zero `min` and `max` values.
 
 Enable `baozi/format-vrm` (included in `all-formats`) or standalone `baozi-format-gltf/vrm`
 for VRM 1.0 GLB avatars. MToon materials are represented as toon factors and texture
-bindings. `VrmMetadata::from_scene` exposes the avatar profile, SpringBone payload,
-and authored node constraints. The metadata stores source coordinates and indices.
-Use `node_id`, `material_id` and `image_id` to resolve references in the imported scene. Built-in
-optimization passes update these mappings when they compact the arenas. Embedded thumbnails
-can be retained without opening a new external dependency. Required extensions report an error when the selected
-scene omits their node or material references. `baozi-eval` can apply the node constraints in
-their authored basis. SpringBone simulation belongs to the consumer.
+bindings. `Scene::vrm` holds the avatar profile, SpringBone settings, and authored node
+constraints. Their references are typed scene IDs. Scene editing and optimization remap
+those IDs when they compact the arenas. Embedded thumbnails can be retained without
+opening a new external dependency. Required extensions report an error when the selected
+scene omits their node or material references. Optional VRM references outside the selected
+scene are filtered with a diagnostic. Import and export accept partial authored humanoid maps.
+Scene selection and subtree extraction clear the avatar profile if they remove an authored
+bone required by VRM 1.0. `baozi-eval` can apply the node constraints in their authored basis.
+SpringBone simulation belongs to the consumer.
 
 ## Export
 
@@ -94,7 +96,7 @@ Supported scene data includes skins with normalized joint sets, dense and sparse
 animation interpolation modes, cameras, punctual lights, PBR materials, variants, GPU instances,
 encoded PNG, JPEG, WebP, and Basis KTX2 images, extras, and supported VRM extensions. Strict reports unsupported
 representation as an error, including F64 position narrowing and animation features without a
-glTF 2.0 mapping. [Exporter options](../../crates/baozi-export/README.md)
+glTF 2.0 mapping. [Exporter options](../../crates/baozi-export-gltf/README.md)
 
 ## Validation
 

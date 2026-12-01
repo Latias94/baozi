@@ -5,6 +5,7 @@ use crate::{
     Light, LightId, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MaterialVariantId,
     MeshId, MeshInstance, MeshInstanceId, MetadataMap, Node, NodeId, Sampler, SamplerId,
     SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError, validate::check_id,
+    vrm::VrmData,
 };
 
 mod append;
@@ -18,7 +19,7 @@ pub use queries::ResolvedTexture;
 ///
 /// IDs are zero-based indices within this scene. Appending entities or editing them in
 /// place preserves existing IDs. If you remove or reorder entries, update every reference
-/// to the affected IDs, including hierarchy links, attachments, and animation targets.
+/// to the affected IDs, including hierarchy links, attachments, animation targets, and VRM data.
 /// The `add_*` methods return IDs, and the typed lookup methods return `None` for
 /// out-of-range IDs. Indexing with an out-of-range ID panics.
 ///
@@ -95,6 +96,9 @@ pub struct Scene {
     pub animations: Vec<AnimationClip>,
     /// Scene-level application or source metadata.
     pub metadata: MetadataMap,
+    /// Avatar, spring bone, and node constraint data with typed references into this scene.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub vrm: Option<Box<VrmData>>,
 }
 
 macro_rules! arena {

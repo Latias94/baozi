@@ -3,9 +3,9 @@ use baozi_core::{
 };
 
 use super::scene_references::{
-    VrmProjectionRemap, animated_node_subtrees, has_opaque_pointer_animation, is_pinned,
-    remap_vrm_projection, transform_target, vrm_ids,
+    animated_node_subtrees, has_opaque_pointer_animation, is_pinned, transform_target, vrm_nodes,
 };
+use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
@@ -51,7 +51,7 @@ impl PostProcessPass for OptimizeGraph {
         let plan = GraphPlan::build(scene, &protected, &dynamic, ctx)?;
         ctx.check_cancelled()?;
         if let Some(plan) = plan {
-            ctx.record_arena_edit(ArenaEdit::Nodes(plan.apply(scene)));
+            ctx.record_arena_edit(ArenaEdit::Nodes(plan.apply(scene)?));
         }
         Ok(())
     }
@@ -106,11 +106,11 @@ fn protected_nodes(
             protect_path(Some(NodeId(index as u32)))?;
         }
     }
-    for id in vrm_ids(&scene.metadata, "nodes")
-        .map(NodeId)
-        .filter(|id| id.index() < scene.nodes.len())
-    {
-        protect_path(Some(id))?;
+    for (index, node) in vrm_nodes(scene).enumerate() {
+        checkpoint(Some(ctx), index)?;
+        if node.index() < scene.nodes.len() {
+            protect_path(Some(node))?;
+        }
     }
 
     for (keep, node) in protected.iter_mut().zip(&scene.nodes) {
@@ -265,7 +265,7 @@ impl GraphPlan {
         }))
     }
 
-    fn apply(self, scene: &mut Scene) -> Vec<Option<NodeId>> {
+    fn apply(self, scene: &mut Scene) -> Result<Vec<Option<NodeId>>, ValidationError> {
         let Self {
             nodes,
             mut roots,
@@ -273,6 +273,9 @@ impl GraphPlan {
             baked_placements,
             remap,
         } = self;
+        if let Some(vrm) = &mut scene.vrm {
+            vrm.remap_references(|id| remap.get(id.index()).copied().flatten(), Some, Some)?;
+        }
         let new_id = |old: NodeId| remap[old.index()].expect("node survived planning");
         let mut nodes = nodes.into_iter();
         scene.nodes.retain_mut(|node| {
@@ -318,8 +321,7 @@ impl GraphPlan {
                 *node = new_id(*node);
             }
         }
-        remap_vrm_projection(&mut scene.metadata, VrmProjectionRemap::Nodes(&remap));
-        remap
+        Ok(remap)
     }
 }
 

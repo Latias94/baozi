@@ -1,3 +1,7 @@
+use baozi_core::vrm::{
+    VrmAvatar, VrmConstraintKind, VrmData, VrmHumanBone, VrmHumanoid, VrmNodeConstraint,
+    VrmNodeConstraintBinding, VrmSpecVersion, VrmSpring, VrmSpringBone, VrmSpringJoint,
+};
 use baozi_core::*;
 use baozi_postprocess::{
     OptimizeGraph, PassContext, Pipeline, PostProcessErrorKind, PostProcessPass,
@@ -85,13 +89,6 @@ fn channel(target: AnimationTarget, values: AnimationValues) -> AnimationChannel
         channel.extrapolation = AnimationExtrapolation::SourceDefault;
         channel
     }
-}
-
-fn map(value: &MetadataValue) -> &MetadataMap {
-    let MetadataValue::Map(map) = value else {
-        panic!("expected a metadata map");
-    };
-    map
 }
 
 #[test]
@@ -272,6 +269,8 @@ fn keeps_referenced_nodes_and_remaps_all_node_ids_with_their_parent_spaces() {
     let light = add_node(&mut scene, Some(root), translate(15.0));
     let vrm_parent = add_node(&mut scene, Some(root), translate(17.0));
     let vrm_node = add_node(&mut scene, Some(vrm_parent), translate(18.0));
+    let vrm_source = add_node(&mut scene, Some(root), translate(20.0));
+    let vrm_joint = add_node(&mut scene, Some(root), translate(21.0));
 
     scene.skins.push({
         let mut skin = Skin::new(vec![joint], vec![translate(-3.0).to_matrix()]);
@@ -312,29 +311,25 @@ fn keeps_referenced_nodes_and_remaps_all_node_ids_with_their_parent_spaces() {
         ];
         clip
     });
-    let avatar = MetadataValue::Map(MetadataMap::from([(
-        "sourceNode".into(),
-        MetadataValue::Uint(99),
-    )]));
-    let materials = MetadataValue::Map(MetadataMap::new());
-    let projection = MetadataMap::from([
-        (
-            "nodes".into(),
-            MetadataValue::Map(MetadataMap::from([
-                ("99".into(), MetadataValue::Uint(u64::from(vrm_node.0))),
-                ("7".into(), MetadataValue::Int(0)),
-                ("8".into(), MetadataValue::Uint(u64::MAX)),
-            ])),
-        ),
-        ("materials".into(), materials.clone()),
-    ]);
-    scene.metadata.insert(
-        "vrm".into(),
-        MetadataValue::Map(MetadataMap::from([
-            ("avatar".into(), avatar.clone()),
-            ("projection".into(), MetadataValue::Map(projection)),
-        ])),
-    );
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.humanoid = Some(VrmHumanoid::new(
+        [("hips".into(), VrmHumanBone::new(vrm_node))].into(),
+    ));
+    avatar
+        .metadata
+        .insert("sourceNode".into(), MetadataValue::Uint(99));
+    let mut springs = VrmSpringBone::new("1.0");
+    springs
+        .springs
+        .push(VrmSpring::new(vec![VrmSpringJoint::new(vrm_joint)]));
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.avatar = Some(avatar);
+    vrm.spring_bone = Some(springs);
+    vrm.node_constraints.push(VrmNodeConstraintBinding::new(
+        vrm_node,
+        VrmNodeConstraint::new(vrm_source, 1.0, VrmConstraintKind::Rotation),
+    ));
+    scene.vrm = Some(Box::new(vrm));
     let original = scene.clone();
     let bounds = original.compute_bounds().unwrap();
 
@@ -370,19 +365,56 @@ fn keeps_referenced_nodes_and_remaps_all_node_ids_with_their_parent_spaces() {
         order: EulerOrder::Zxy,
     };
     assert_eq!(scene.animations, [expected_clip]);
-    let vrm = map(&scene.metadata["vrm"]);
-    let projection = map(&vrm["projection"]);
-    assert_eq!(vrm["avatar"], avatar);
-    assert_eq!(projection["materials"], materials);
+    let vrm = scene.vrm.as_deref().unwrap();
+    assert_eq!(vrm.human_bone("hips"), Some(shift(vrm_node)));
     assert_eq!(
-        map(&projection["nodes"])["99"],
-        MetadataValue::Uint(u64::from(shift(vrm_node).0))
+        vrm.avatar.as_ref().unwrap().metadata["sourceNode"],
+        MetadataValue::Uint(99)
+    );
+    assert_eq!(
+        vrm.node_constraints,
+        [VrmNodeConstraintBinding::new(
+            shift(vrm_node),
+            VrmNodeConstraint::new(shift(vrm_source), 1.0, VrmConstraintKind::Rotation),
+        )]
+    );
+    assert_eq!(
+        vrm.spring_bone.as_ref().unwrap().springs[0].joints[0].node,
+        shift(vrm_joint)
     );
     assert_eq!(
         scene.compute_world_transforms().as_slice(),
         &original.compute_world_transforms()[1..]
     );
     assert_eq!(scene.compute_bounds(), Some(bounds));
+}
+
+#[test]
+fn graph_compaction_drops_out_of_range_optional_vrm_bindings() {
+    let mut scene = Scene::new();
+    scene.add_root_node(Node::new());
+    let kept = scene.add_root_node(Node::new());
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.humanoid = Some(VrmHumanoid::new(
+        [
+            ("hips".into(), VrmHumanBone::new(kept)),
+            ("leftEye".into(), VrmHumanBone::new(NodeId(u32::MAX))),
+        ]
+        .into(),
+    ));
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.avatar = Some(avatar);
+    scene.vrm = Some(Box::new(vrm));
+
+    OptimizeGraph::default()
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    assert_eq!(scene.roots, [NodeId(0)]);
+    let vrm = scene.vrm.as_deref().unwrap();
+    assert_eq!(vrm.human_bone("hips"), Some(NodeId(0)));
+    assert_eq!(vrm.human_bone("leftEye"), None);
+    scene.validate().unwrap();
 }
 
 #[test]

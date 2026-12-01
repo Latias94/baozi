@@ -18,9 +18,9 @@ related:
   - docs/adr/0027-gltf-backend-ownership-and-replacement-policy.md
 evidence:
   - docs/architecture/parser-tool-audit-checklist.md
-  - crates/baozi/src/formats/stl.rs
-  - crates/baozi/src/formats/obj/mod.rs
-  - crates/baozi/src/formats/ply/mod.rs
+  - crates/baozi-format-mesh/src/stl.rs
+  - crates/baozi-format-mesh/src/obj/mod.rs
+  - crates/baozi-format-mesh/src/ply/mod.rs
   - crates/baozi-format-gltf/src/lib.rs
 ---
 

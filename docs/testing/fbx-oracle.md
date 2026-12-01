@@ -82,7 +82,7 @@ done
     shasum -a 256 *.json fixtures/*.fbx > SHA256SUMS
     shasum -a 256 -c SHA256SUMS
 )
-cargo +1.88.0 nextest run --locked -p baozi-fbx-conformance-consumer
+cargo +1.95.0 nextest run --locked -p baozi-fbx-conformance-consumer
 ```
 
 The workspace hygiene check verifies the tracked reference inventory against `SHA256SUMS`.

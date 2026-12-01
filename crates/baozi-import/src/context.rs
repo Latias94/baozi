@@ -1,3 +1,4 @@
+mod nested;
 mod stream;
 
 use baozi_core::SharedBytes;
@@ -15,8 +16,8 @@ use crate::options::{FormatOptions, ImportOption, ImportOptions};
 use crate::util::alloc::{try_reserve_exact, try_reserve_map};
 use crate::{
     AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, FormatInfo,
-    ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode, IoError,
-    ObservedAsset, ProgressEvent, SourceLocation,
+    FormatRegistry, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    IoError, ObservedAsset, ProgressEvent, SourceLocation,
 };
 
 use stream::{BoundedStream, buffer_stream, read_exact, seek_asset};
@@ -28,7 +29,10 @@ pub struct ImportContext<'a> {
     options: &'a ImportOptions,
     fallback_options: Option<&'a FormatOptions>,
     io: Option<&'a dyn AssetIo>,
+    registry: Option<&'a FormatRegistry>,
     path: AssetPath,
+    nest_depth: usize,
+    active_paths: Vec<AssetPath>,
     primary: Option<AssetHandle>,
     primary_len: u64,
     primary_charge: u64,
@@ -95,7 +99,10 @@ impl<'a> ImportContext<'a> {
             options,
             fallback_options: None,
             io,
+            registry: None,
             path: path.clone(),
+            nest_depth: 0,
+            active_paths: Vec::new(),
             primary: None,
             primary_len: 0,
             primary_charge: 0,
@@ -108,7 +115,10 @@ impl<'a> ImportContext<'a> {
         let admitted = (|| {
             let observation = context.observe(path)?;
             let (handle, length) = context.bound(path, handle)?;
-            context.reserve_bytes("total bytes", length)?.commit();
+            let charge = context.reserve_bytes("total bytes", length)?;
+            try_reserve_exact(&mut context.active_paths, 1, "nested asset paths")?;
+            context.active_paths.push(path.clone());
+            charge.commit();
             context
                 .observations
                 .record(observation, AssetObservation::Loaded { byte_len: length });
@@ -124,8 +134,13 @@ impl<'a> ImportContext<'a> {
         Ok(context)
     }
 
-    pub(crate) fn set_fallback_options(&mut self, options: &'a FormatOptions) {
-        self.fallback_options = Some(options);
+    pub(crate) fn set_host(
+        &mut self,
+        registry: &'a FormatRegistry,
+        fallback_options: &'a FormatOptions,
+    ) {
+        self.registry = Some(registry);
+        self.fallback_options = Some(fallback_options);
     }
 
     /// Returns the primary asset's path.
@@ -169,11 +184,11 @@ impl<'a> ImportContext<'a> {
                 self.byte_budget
                     .release(std::mem::take(&mut self.primary_charge));
                 self.observations
-                    .record_invalid(&self.path, AssetObservation::from_error(error));
+                    .replace_status(&self.path, AssetObservation::from_error(error));
             })?;
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
-        self.observations.record(
-            0,
+        self.observations.replace_status(
+            &self.path,
             AssetObservation::Loaded {
                 byte_len: bytes.len() as u64,
             },
@@ -359,7 +374,7 @@ impl<'a> ImportContext<'a> {
     /// the failure. Paths not already in the import's observation ledger are ignored.
     pub fn mark_asset_failed(&mut self, path: &AssetPath) {
         self.observations
-            .record_invalid(path, AssetObservation::Failed);
+            .replace_status(path, AssetObservation::Failed);
     }
 
     /// Reports a recoverable format issue as invalid data in Strict mode or a warning in Lenient mode.
@@ -461,20 +476,24 @@ impl<'a> ImportContext<'a> {
         error: ImportError,
         format: Option<FormatInfo>,
     ) -> ImportError {
-        if matches!(
-            error.kind(),
-            ImportErrorKind::Asset { .. } | ImportErrorKind::InvalidData { .. }
-        ) {
-            let path = error.asset_path().unwrap_or(&self.path);
-            self.observations
-                .record_invalid(path, AssetObservation::from_error(&error));
-        }
+        self.record_error(&error);
         error.with_import_context(
             format,
             Some(self.path),
             self.observations.finish(),
             self.diagnostics,
         )
+    }
+
+    fn record_error(&mut self, error: &ImportError) {
+        if matches!(
+            error.kind(),
+            ImportErrorKind::Asset { .. } | ImportErrorKind::InvalidData { .. }
+        ) {
+            let path = error.asset_path().unwrap_or(&self.path);
+            self.observations
+                .replace_status(path, AssetObservation::from_error(error));
+        }
     }
 
     fn observe(&mut self, path: &AssetPath) -> Result<usize, ImportError> {
@@ -542,14 +561,12 @@ impl<'a> ImportContext<'a> {
         let files = if admitted.is_some() {
             self.files
         } else {
-            let files = self.files.saturating_add(1);
-            ImportLimits::check_count("files", files, self.limits().max_files)
-                .map_err(|error| error.with_asset_path(path.clone()))?;
+            let files = self.next_file_count(&path)?;
             try_reserve_map(&mut self.cache, 1, "asset cache")?;
             files
         };
         let accounted = admitted.unwrap_or(0);
-        match self.load_relative(io, &path, accounted, access, check) {
+        match self.load_asset(io, &path, accounted, access, check) {
             Ok((handle, length)) => {
                 if admitted.is_none() {
                     self.files = files;
@@ -586,6 +603,21 @@ impl<'a> ImportContext<'a> {
         }
     }
 
+    fn next_file_count(&self, path: &AssetPath) -> Result<usize, ImportError> {
+        let maximum = self.limits().max_files;
+        self.files
+            .checked_add(1)
+            .filter(|&files| files <= maximum)
+            .ok_or_else(|| {
+                ImportError::limit_exceeded(
+                    "files",
+                    (self.files as u64).saturating_add(1),
+                    maximum as u64,
+                )
+                .with_asset_path(path.clone())
+            })
+    }
+
     fn relative_primary(
         &mut self,
         io: &dyn AssetIo,
@@ -601,7 +633,7 @@ impl<'a> ImportContext<'a> {
             };
         }
         let (handle, length) = self
-            .load_relative(io, path, self.primary_charge, access, check)
+            .load_asset(io, path, self.primary_charge, access, check)
             .map_err(RelativeLoadError::into_inner)?;
         self.primary_len = length;
         self.primary_charge = self.primary_charge.max(length);
@@ -611,7 +643,7 @@ impl<'a> ImportContext<'a> {
         Ok(handle)
     }
 
-    fn load_relative(
+    fn load_asset(
         &self,
         io: &dyn AssetIo,
         path: &AssetPath,

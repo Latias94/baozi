@@ -2,7 +2,7 @@
 
 Baozi is a Rust-native library for loading 3D assets and preparing them for tools and engines.
 Its first canonical release, `0.1.0`, establishes the owned scene model, format plugin contracts,
-and lockstep versioning for the 16 publishable packages. The format support matrix describes the
+and lockstep versioning for the Rust crates. The format support matrix describes the
 runtime profiles and the release policy defines the qualification and publication gates.
 [Format support](formats/support-matrix.md) · [Release policy](contributing/release-policy.md)
 

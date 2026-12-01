@@ -15,6 +15,7 @@ import check_registry_state
 
 ROOT = Path(__file__).resolve().parents[1]
 BEVY_INTEGRATION = "integrations/baozi-bevy"
+WEB_DEMO = "web/demo/wasm"
 CHECKSUMS = {
     "crates/baozi-cli/tests/fixtures": (".",),
     "crates/baozi-format-usd": ("src/usdc/fixtures", "tests/fixtures"),
@@ -39,10 +40,6 @@ MODULE = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])")
 LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 LICENSE_FILE = re.compile(r"(?i)(?:^|[._-])(?:licen[cs]e|copying|unlicense|notice)(?:$|[._-])")
 MAX_MODULE_LINES = 750
-LARGE_MODULES = {
-    "tools/consumers/assets/src/comparison.rs": (810, "private cross-importer comparison protocol"),
-    "tools/consumers/render-wgpu/src/renderer.rs": (874, "private render pass and indexed readback"),
-}
 
 
 def manifest(path: Path) -> dict:
@@ -155,14 +152,14 @@ def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: boo
     if has_hidden_docs(code):
         yield f"{path}: hidden public APIs are not allowed"
     length = production_lines(code)
-    default_limit = 550 if path.startswith("crates/baozi-draco/src/") else MAX_MODULE_LINES
-    limit, _ = LARGE_MODULES.get(path, (default_limit, "default module budget"))
+    limit = 550 if path.startswith("crates/baozi-draco/") else MAX_MODULE_LINES
     if length > limit:
         yield f"{path}: {length} production lines exceeds the {limit}-line ceiling"
 
 
 def cargo_packages(root: Path):
-    for file in ("Cargo.toml", "fuzz/Cargo.toml", f"{BEVY_INTEGRATION}/Cargo.toml"):
+    for file in ("Cargo.toml", "fuzz/Cargo.toml", f"{BEVY_INTEGRATION}/Cargo.toml",
+                 f"{WEB_DEMO}/Cargo.toml"):
         data = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
              "--manifest-path", file],
@@ -236,7 +233,11 @@ def check_packages() -> list[str]:
             library = not LIBRARY_KINDS.isdisjoint(target["kind"])
             if library or "bin" in target["kind"]:
                 roots[Path(target["src_path"])] = library and (publishable or bevy_integration)
-        for source in sorted(set((directory / "src").rglob("*.rs")) | roots.keys()):
+        sources = {
+            source for folder in ("src", "examples", "benches", "fuzz_targets")
+            for source in (directory / folder).rglob("*.rs")
+        }
+        for source in sorted(sources | roots.keys()):
             errors.extend(rust_source_errors(
                 source.relative_to(ROOT).as_posix(),
                 source.read_text(encoding="utf-8"),

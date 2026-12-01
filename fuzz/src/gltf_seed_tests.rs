@@ -54,8 +54,6 @@ fn compressed_index_sequence_seed_decodes_filters_and_strip_winding() {
 
 #[test]
 fn extension_seeds_keep_placements_variants_and_vrm_references() {
-    use baozi::formats::gltf::VrmMetadata;
-
     let instances = read_gltf(
         include_bytes!("../corpus/gltf_import/instancing.gltf"),
         ImportMode::Strict,
@@ -101,13 +99,13 @@ fn extension_seeds_keep_placements_variants_and_vrm_references() {
         ImportMode::Strict,
     )
     .unwrap();
-    let vrm = VrmMetadata::from_scene(&avatar.scene).unwrap();
+    let vrm = avatar.scene.vrm.as_deref().unwrap();
     assert_eq!(vrm.human_bone("head"), Some(NodeId(1)));
     assert_eq!(
-        vrm.spring_bone.unwrap().springs[0].joints[0].drag_force,
+        vrm.spring_bone.as_ref().unwrap().springs[0].joints[0].drag_force,
         0.5
     );
-    let expressions = vrm.avatar.unwrap().expressions.unwrap();
+    let expressions = vrm.avatar.as_ref().unwrap().expressions.as_ref().unwrap();
     assert_eq!(
         expressions.custom["extensions"].morph_target_binds[0].weight,
         0.5

@@ -1,3 +1,6 @@
+use baozi_core::vrm::{
+    VrmAvatar, VrmData, VrmExpression, VrmExpressions, VrmMorphTargetBind, VrmSpecVersion,
+};
 use baozi_core::*;
 use baozi_postprocess::{Pipeline, PostProcessErrorKind, SplitByBoneCount};
 
@@ -350,14 +353,17 @@ fn shares_split_geometry_across_skins_and_fans_out_morph_channels() {
             scale: Vec3::ONE,
         },
     ]);
-    let vrm = MetadataValue::Map(MetadataMap::from([(
-        "projection".into(),
-        MetadataValue::Map(MetadataMap::from([(
-            "nodes".into(),
-            MetadataValue::Map(MetadataMap::from([("19".into(), MetadataValue::Uint(7))])),
-        )])),
-    )]));
-    scene.metadata.insert("vrm".into(), vrm.clone());
+    let mut expression = VrmExpression::default();
+    expression
+        .morph_target_binds
+        .push(VrmMorphTargetBind::new(second_node, 1, 0.75));
+    let mut expressions = VrmExpressions::default();
+    expressions.preset.insert("happy".into(), expression);
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.expressions = Some(expressions);
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.avatar = Some(avatar);
+    scene.vrm = Some(Box::new(vrm));
     let grouped = {
         let mut channel = AnimationChannel::new(
             AnimationTarget::MeshInstanceMorphWeights(a),
@@ -402,7 +408,7 @@ fn shares_split_geometry_across_skins_and_fans_out_morph_channels() {
     assert_eq!(scene.meshes.len(), 4);
     assert_eq!(scene.skins.len(), 6);
     assert_eq!(scene.mesh_instances.len(), 7);
-    assert_eq!(scene.metadata["vrm"], vrm);
+    assert_eq!(scene.vrm, before.vrm);
     assert_eq!(scene.nodes.len(), before.nodes.len());
     assert_eq!(scene.roots, before.roots);
     assert_eq!(scene[first_node].children, before[first_node].children);

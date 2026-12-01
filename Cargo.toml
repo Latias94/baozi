@@ -8,6 +8,7 @@ members = [
     "crates/baozi-import",
     "crates/baozi-binary-derive",
     "crates/baozi-postprocess",
+    "crates/baozi-format-mesh",
     "crates/baozi-format-gltf",
     "crates/baozi-draco",
     "crates/baozi-format-3mf",
@@ -15,6 +16,9 @@ members = [
     "crates/baozi-format-collada",
     "crates/baozi-format-usd",
     "crates/baozi-export",
+    "crates/baozi-export-gltf",
+    "crates/baozi-export-usd",
+    "crates/baozi-export-3mf",
     "crates/baozi",
     "crates/baozi-cli",
     "tools/consumers/gltf-conformance",
@@ -28,7 +32,7 @@ exclude = ["fuzz", "integrations/baozi-bevy", "web/demo/wasm"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Latias94/baozi"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
@@ -36,6 +40,7 @@ authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 [workspace.dependencies]
 baozi = { path = "crates/baozi", version = "0.1.0", default-features = false }
 baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0", default-features = false }
+baozi-format-mesh = { path = "crates/baozi-format-mesh", version = "0.1.0", default-features = false }
 baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
 baozi-draco = { path = "crates/baozi-draco", version = "0.1.0" }
 baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.0" }
@@ -43,6 +48,9 @@ baozi-format-fbx = { path = "crates/baozi-format-fbx", version = "0.1.0" }
 baozi-format-collada = { path = "crates/baozi-format-collada", version = "0.1.0" }
 baozi-format-usd = { path = "crates/baozi-format-usd", version = "0.1.0" }
 baozi-export = { path = "crates/baozi-export", version = "0.1.0", default-features = false }
+baozi-export-gltf = { path = "crates/baozi-export-gltf", version = "0.1.0", default-features = false }
+baozi-export-usd = { path = "crates/baozi-export-usd", version = "0.1.0" }
+baozi-export-3mf = { path = "crates/baozi-export-3mf", version = "0.1.0" }
 criterion = { version = "0.8", default-features = false }
 baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
 baozi-eval = { path = "crates/baozi-eval", version = "0.1.0", default-features = false }

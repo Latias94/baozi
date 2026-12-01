@@ -63,14 +63,15 @@ structured errors for denied references or paths that escape the virtual root in
 | Byte | Meaning |
 | --- | --- |
 | `0` | Bit 7 selects glTF/GLB. Otherwise bit 0 selects OBJ (`0`) or PLY (`1`). For direct masks, bits 1–5 supply flag bits 19–23, and bits 4–5 also vary the simplification ratio. Without a flagged pipeline, bits 1–6 select a primitive ordinal modulo the primitive count. |
-| `1` | Bit 7 selects one flagged or preset pipeline. Otherwise bits 0–2 request triangulation, normals, and conversion, in order, and bit 3 combines the first two across the scene. |
+| `1` | Bit 7 selects one flagged or preset pipeline. Otherwise bits 0–2 request triangulation, normals, and conversion, bit 3 combines the first two across the scene, and bit 4 exercises typed VRM scene editing. |
 | `2` | For a flagged pipeline, bit 7 selects presets. Otherwise bits 0–6 are flag bits 7–13 and byte 1 supplies flag bits 0–6. Without a flagged pipeline, the low bits select flat normals, overwrite, reflected centimeters, and unknown source conventions. |
 | `3` | The low two bits choose pre-cancellation. Bits 3–7 supply flag bits 14–18 for a direct flag mask. Higher bits also vary mesh splitting and bone limits. |
 | `4..` | Unmodified source-file bytes. |
 
 Presets include fast, quality, and max-quality preparation with optional crease-angle tuning and
 every engine space builder. The flag mask can select any of the 24 built-in flags.
-The lifecycle runs at most three pipeline calls. Import and edit admission cap the scene at
+The VRM path appends the scene after a spare node and material, extracts a subtree, and compacts
+the graph and appearance arenas. The lifecycle runs at most four pipeline calls. Import and edit admission cap the input scene at
 four meshes, eight primitives, 128 vertices, 64 faces, 512 corners, 16 attribute streams per
 primitive, 64 total streams and 8,192 custom attribute scalars. Every successful result is
 structurally validated, including outputs that grow during triangulation or mesh splitting.
@@ -166,7 +167,7 @@ Refresh the standalone lockfile after dependency changes, then run the seed suit
 twelve fuzz binaries from the repository root.
 
 ```text
-cargo +1.88.0 test --locked --manifest-path fuzz/Cargo.toml
+cargo +1.95.0 test --locked --manifest-path fuzz/Cargo.toml
 cargo +nightly-2026-10-28 fuzz check --features fuzzing
 ```
 

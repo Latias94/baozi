@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use baozi::formats::gltf::VrmMetadata;
 use baozi::scene::{AttributeDomain, Scene, SceneSpace, ShadingModel, TopologyKind};
 use baozi::{ImportMode, Importer, Pipeline};
 
@@ -56,7 +55,7 @@ fn gpu_preset_preserves_vrm_projection_and_morph_targets() {
         .read_bytes("avatar.vrm", &bytes)
         .unwrap();
     assert_gpu_geometry(&report.scene, "avatar.vrm");
-    assert!(VrmMetadata::from_scene(&report.scene).is_some());
+    assert!(report.scene.vrm.is_some());
     assert!(!report.scene.meshes[0].morph_targets.is_empty());
 }
 

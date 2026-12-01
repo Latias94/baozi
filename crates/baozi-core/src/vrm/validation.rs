@@ -1,0 +1,284 @@
+use std::collections::HashMap;
+
+use crate::{
+    NodeId, Scene, ValidationError,
+    validate::{check_finite, check_id},
+};
+
+use super::{
+    VrmAvatar, VrmConstraintKind, VrmData, VrmNodeConstraint, VrmSpecVersion, VrmSpringBone,
+};
+
+impl VrmData {
+    pub(crate) fn validate(&self, scene: &Scene) -> Result<(), ValidationError> {
+        for node in self.referenced_nodes() {
+            check_id("VRM node", node.0, scene.nodes.len())?;
+        }
+        for material in self.referenced_materials() {
+            check_id("VRM material", material.0, scene.materials.len())?;
+        }
+        for image in self.referenced_images() {
+            check_id("VRM image", image.0, scene.images.len())?;
+        }
+        if let Some(avatar) = &self.avatar {
+            self.check_extension_version(&avatar.spec_version)?;
+            validate_avatar(scene, avatar)?;
+        }
+        if let Some(spring_bone) = &self.spring_bone {
+            self.check_extension_version(&spring_bone.spec_version)?;
+            validate_spring_bone(spring_bone)?;
+        }
+        self.validate_constraints(scene)
+    }
+
+    fn check_extension_version(&self, version: &str) -> Result<(), ValidationError> {
+        if self.spec_version == VrmSpecVersion::V1 && version != "1.0" {
+            return Err(ValidationError::InvalidVrm(
+                "unsupported VRM 1.0 extension version",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_constraints(&self, scene: &Scene) -> Result<(), ValidationError> {
+        if self.node_constraints.is_empty() {
+            return Ok(());
+        }
+        let mut constraints = HashMap::new();
+        constraints
+            .try_reserve(self.node_constraints.len())
+            .map_err(|_| ValidationError::AllocationFailed("VRM constraint targets"))?;
+        for binding in &self.node_constraints {
+            let constraint = &binding.constraint;
+            check_finite("VRM constraint weight", constraint.weight.is_finite())?;
+            if !(0.0..=1.0).contains(&constraint.weight) {
+                return Err(ValidationError::InvalidVrm(
+                    "constraint weight must be in [0, 1]",
+                ));
+            }
+            if binding.node == constraint.source {
+                return Err(ValidationError::VrmConstraintDependencyCycle(binding.node));
+            }
+            if constraints.insert(binding.node, constraint).is_some() {
+                return Err(ValidationError::DuplicateVrmConstraint(binding.node));
+            }
+        }
+        let mut visited = HashMap::new();
+        visited
+            .try_reserve(constraints.len())
+            .map_err(|_| ValidationError::AllocationFailed("VRM constraint dependencies"))?;
+        let mut pending = Vec::new();
+        for binding in &self.node_constraints {
+            pending
+                .try_reserve(1)
+                .map_err(|_| ValidationError::AllocationFailed("VRM constraint traversal"))?;
+            pending.push(Walk::Enter(Dependency::Rotation(binding.node)));
+            while let Some(walk) = pending.pop() {
+                let step = match walk {
+                    Walk::Enter(step) => step,
+                    Walk::Finish(step) => {
+                        visited.insert(step, true);
+                        continue;
+                    }
+                };
+                match visited.get(&step) {
+                    Some(true) => continue,
+                    Some(false) => {
+                        return Err(ValidationError::VrmConstraintDependencyCycle(step.node()));
+                    }
+                    None => {}
+                }
+                visited.try_reserve(1).map_err(|_| {
+                    ValidationError::AllocationFailed("VRM constraint dependencies")
+                })?;
+                visited.insert(step, false);
+                pending
+                    .try_reserve(3)
+                    .map_err(|_| ValidationError::AllocationFailed("VRM constraint traversal"))?;
+                pending.push(Walk::Finish(step));
+                pending.extend(
+                    step.dependencies(scene, &constraints)
+                        .into_iter()
+                        .flatten()
+                        .map(Walk::Enter),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Dependency {
+    Rotation(NodeId),
+    World(NodeId),
+}
+
+impl Dependency {
+    fn node(self) -> NodeId {
+        match self {
+            Self::Rotation(node) | Self::World(node) => node,
+        }
+    }
+
+    fn dependencies(
+        self,
+        scene: &Scene,
+        constraints: &HashMap<NodeId, &VrmNodeConstraint>,
+    ) -> [Option<Self>; 2] {
+        let parent_world = scene[self.node()].parent.map(Self::World);
+        let rotation = |node| {
+            constraints
+                .contains_key(&node)
+                .then_some(Self::Rotation(node))
+        };
+        match self {
+            Self::Rotation(target) => {
+                let constraint = constraints[&target];
+                // Aim reads world matrices. Roll and rotation read the driver's local rotation.
+                match constraint.kind {
+                    VrmConstraintKind::Aim(_) => {
+                        [Some(Self::World(constraint.source)), parent_world]
+                    }
+                    VrmConstraintKind::Roll(_) | VrmConstraintKind::Rotation => {
+                        [rotation(constraint.source), None]
+                    }
+                }
+            }
+            Self::World(node) => [rotation(node), parent_world],
+        }
+    }
+}
+
+enum Walk {
+    Enter(Dependency),
+    Finish(Dependency),
+}
+
+fn validate_avatar(scene: &Scene, avatar: &VrmAvatar) -> Result<(), ValidationError> {
+    if let Some(look_at) = &avatar.look_at {
+        check_finite(
+            "VRM look-at offset",
+            look_at
+                .offset_from_head_bone
+                .iter()
+                .flatten()
+                .all(|value| value.is_finite()),
+        )?;
+        for range in [
+            &look_at.range_map_horizontal_inner,
+            &look_at.range_map_horizontal_outer,
+            &look_at.range_map_vertical_down,
+            &look_at.range_map_vertical_up,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            check_finite(
+                "VRM look-at range",
+                range
+                    .input_max_value
+                    .into_iter()
+                    .chain(range.output_scale)
+                    .all(f32::is_finite),
+            )?;
+        }
+    }
+    let mut morph_target_counts = HashMap::new();
+    for expression in avatar.expression_values() {
+        for bind in &expression.morph_target_binds {
+            check_finite("VRM morph target weight", bind.weight.is_finite())?;
+            let target_count = if let Some(&count) = morph_target_counts.get(&bind.node) {
+                count
+            } else {
+                let count = scene
+                    .node(bind.node)
+                    .into_iter()
+                    .flat_map(|node| &node.mesh_instances)
+                    .filter_map(|&id| scene.mesh_instance(id))
+                    .filter_map(|instance| scene.mesh(instance.mesh))
+                    .map(|mesh| mesh.morph_targets.len())
+                    .max()
+                    .unwrap_or_default();
+                morph_target_counts
+                    .try_reserve(1)
+                    .map_err(|_| ValidationError::AllocationFailed("VRM morph target counts"))?;
+                morph_target_counts.insert(bind.node, count);
+                count
+            };
+            if bind.index as usize >= target_count {
+                return Err(ValidationError::InvalidVrm(
+                    "VRM morph target index is out of range for the node's meshes",
+                ));
+            }
+        }
+        for bind in &expression.material_color_binds {
+            check_finite(
+                "VRM material color",
+                bind.target_value.into_iter().all(f32::is_finite),
+            )?;
+        }
+        for bind in &expression.texture_transform_binds {
+            check_finite(
+                "VRM texture transform",
+                bind.scale
+                    .into_iter()
+                    .chain(bind.offset)
+                    .all(f32::is_finite),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_spring_bone(spring_bone: &VrmSpringBone) -> Result<(), ValidationError> {
+    spring_bone.validate_links()?;
+    for collider in &spring_bone.colliders {
+        let (radius, offset, tail) = match (&collider.shape.sphere, &collider.shape.capsule) {
+            (Some(sphere), None) => (sphere.radius, sphere.offset, None),
+            (None, Some(capsule)) => (capsule.radius, capsule.offset, Some(capsule.tail)),
+            _ => {
+                return Err(ValidationError::InvalidVrm(
+                    "collider must have one sphere or capsule",
+                ));
+            }
+        };
+        check_finite(
+            "VRM collider parameters",
+            radius.is_finite()
+                && offset
+                    .into_iter()
+                    .chain(tail.into_iter().flatten())
+                    .all(f32::is_finite),
+        )?;
+        if radius < 0.0 {
+            return Err(ValidationError::InvalidVrm(
+                "collider radius must be nonnegative",
+            ));
+        }
+    }
+    for joint in spring_bone.springs.iter().flat_map(|spring| &spring.joints) {
+        check_finite(
+            "VRM spring joint parameters",
+            [
+                joint.hit_radius,
+                joint.stiffness,
+                joint.gravity_power,
+                joint.drag_force,
+            ]
+            .into_iter()
+            .chain(joint.gravity_dir)
+            .all(f32::is_finite),
+        )?;
+        if joint.hit_radius < 0.0
+            || joint.stiffness < 0.0
+            || joint.gravity_power < 0.0
+            || !(0.0..=1.0).contains(&joint.drag_force)
+        {
+            return Err(ValidationError::InvalidVrm(
+                "spring joint parameter out of range",
+            ));
+        }
+    }
+    Ok(())
+}

@@ -268,6 +268,7 @@ fn populated_scene() -> Scene {
                 )])),
             ]),
         )]),
+        vrm: None,
     }
 }
 

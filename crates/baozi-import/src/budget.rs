@@ -109,14 +109,28 @@ pub struct ByteReservation {
 impl ByteReservation {
     /// Charges more bytes to this reservation on the same shared budget.
     ///
-    /// On failure the existing charge is unchanged. Dropping an uncommitted guard
-    /// releases its full charge, including any bytes added here.
+    /// On failure the existing charge is unchanged. Dropping the guard releases
+    /// its uncommitted bytes.
     pub fn reserve_more(&mut self, resource: &'static str, length: u64) -> Result<(), ImportError> {
         self.budget
             .charge_io(resource, length)
             .map_err(import_limit)?;
         self.length += length;
         Ok(())
+    }
+
+    /// Keeps part of this reservation charged for the lifetime of the shared budget.
+    /// The shared budget already counts these bytes, so this only reduces the rollback amount.
+    ///
+    /// Returns `false` without changing the reservation if `length` exceeds the
+    /// number of bytes still eligible for rollback.
+    #[must_use]
+    pub fn commit_bytes(&mut self, length: u64) -> bool {
+        let Some(remaining) = self.length.checked_sub(length) else {
+            return false;
+        };
+        self.length = remaining;
+        true
     }
 
     /// Keeps the reserved bytes charged for the lifetime of the shared budget.
@@ -293,6 +307,22 @@ fn array_bytes(arrays: &[(usize, usize)]) -> Result<u64, ImportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_commit_keeps_only_the_committed_bytes_after_drop() {
+        let budget = SharedByteBudget::new(15);
+        let peer = budget.reserve("peer decoder", 5).unwrap();
+        let mut batch = budget.reserve("batch", 10).unwrap();
+
+        assert!(batch.commit_bytes(4));
+        assert!(!batch.commit_bytes(7));
+        assert_eq!(budget.used(), 15);
+
+        drop(batch);
+        assert_eq!(budget.used(), 9);
+        drop(peer);
+        assert_eq!(budget.used(), 4);
+    }
 
     #[test]
     fn growing_a_reservation_charges_the_live_ledger_and_rolls_back_its_own_bytes() {

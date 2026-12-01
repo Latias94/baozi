@@ -1,9 +1,13 @@
 #![cfg(feature = "vrm")]
 
+use VrmConstraintKind::{Aim, Roll, Rotation};
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AuthoredTransform, Mat4, MetadataValue, Node, NodeId, Quat, Scene, SceneSpace,
-    Vec3,
+    AnimationValues, AuthoredTransform, Mat4, Node, NodeId, Quat, Scene, SceneSpace, Vec3,
+    vrm::{
+        VrmAimAxis, VrmConstraintKind, VrmData, VrmNodeConstraint, VrmNodeConstraintBinding,
+        VrmRollAxis, VrmSpecVersion,
+    },
 };
 use baozi_eval::{EvalError, SceneEvaluator, ScenePose};
 
@@ -23,11 +27,7 @@ fn roll_transfers_only_the_weighted_twist_in_the_destination_rest_frame() {
     let clip = rotation_clip(&mut scene, source, source_rotation);
     set_vrm(
         &mut scene,
-        &[(29, target), (71, source)],
-        vec![(
-            29,
-            constraint("roll", 71, Some(("rollAxis", "X")), Some(0.5)),
-        )],
+        vec![bind(target, source, Roll(VrmRollAxis::X), 0.5)],
     );
 
     let mut pose = ScenePose::default();
@@ -58,10 +58,9 @@ fn rotation_reads_constrained_local_rotations_in_reverse_arena_order() {
     let clip = rotation_clip(&mut scene, source, source_rest * turn(Z, 90.0));
     set_vrm(
         &mut scene,
-        &[(0, target), (1, intermediate), (2, source)],
         vec![
-            (0, constraint("rotation", 1, None, Some(0.5))),
-            (1, constraint("rotation", 2, None, None)),
+            bind(target, intermediate, Rotation, 0.5),
+            bind(intermediate, source, Rotation, 1.0),
         ],
     );
 
@@ -97,22 +96,11 @@ fn aim_reads_the_updated_source_and_destination_parent_chains() {
     let clip = rotation_clip(&mut scene, driver, turn(Z, 90.0));
     set_vrm(
         &mut scene,
-        &[
-            (0, follower),
-            (1, target),
-            (2, target_ancestor),
-            (3, source),
-            (4, source_ancestor),
-            (5, driver),
-        ],
         vec![
-            (0, constraint("rotation", 1, None, None)),
-            (
-                1,
-                constraint("aim", 3, Some(("aimAxis", "NegativeX")), None),
-            ),
-            (2, constraint("rotation", 5, None, None)),
-            (4, constraint("roll", 5, Some(("rollAxis", "Z")), None)),
+            bind(follower, target, Rotation, 1.0),
+            bind(target, source, Aim(VrmAimAxis::NegativeX), 1.0),
+            bind(target_ancestor, driver, Rotation, 1.0),
+            bind(source_ancestor, driver, Roll(VrmRollAxis::Z), 1.0),
         ],
     );
 
@@ -140,11 +128,7 @@ fn aim_handles_opposite_and_coincident_directions() {
         .unwrap();
     set_vrm(
         &mut scene,
-        &[(0, target), (8, source)],
-        vec![(
-            0,
-            constraint("aim", 8, Some(("aimAxis", "PositiveX")), None),
-        )],
+        vec![bind(target, source, Aim(VrmAimAxis::PositiveX), 1.0)],
     );
 
     let mut pose = ScenePose::default();
@@ -168,11 +152,7 @@ fn aim_preserves_a_matrix_target_under_a_scaled_and_reflected_parent() {
     let source = scene.add_root_node(node(Y * 2.0 + Z, Quat::IDENTITY, Vec3::ONE));
     set_vrm(
         &mut scene,
-        &[(0, target), (1, source)],
-        vec![(
-            0,
-            constraint("aim", 1, Some(("aimAxis", "PositiveZ")), None),
-        )],
+        vec![bind(target, source, Aim(VrmAimAxis::PositiveZ), 1.0)],
     );
 
     let mut pose = ScenePose::default();
@@ -201,11 +181,7 @@ fn local_constraint_can_read_a_descendant_without_a_world_dependency() {
     let target = scene.add_root_node(Node::new());
     let source = scene.add_child_node(target, Node::new()).unwrap();
     let clip = rotation_clip(&mut scene, source, turn(Z, 90.0));
-    set_vrm(
-        &mut scene,
-        &[(0, target), (1, source)],
-        vec![(0, constraint("rotation", 1, None, None))],
-    );
+    set_vrm(&mut scene, vec![bind(target, source, Rotation, 1.0)]);
 
     let mut pose = ScenePose::default();
     SceneEvaluator::new()
@@ -231,11 +207,7 @@ fn aim_at_zero_weight_keeps_rest_rotation_even_with_a_singular_parent() {
     let clip = rotation_clip(&mut scene, target, turn(Z, 90.0));
     set_vrm(
         &mut scene,
-        &[(0, target), (1, source)],
-        vec![(
-            0,
-            constraint("aim", 1, Some(("aimAxis", "PositiveX")), Some(0.0)),
-        )],
+        vec![bind(target, source, Aim(VrmAimAxis::PositiveX), 0.0)],
     );
 
     let mut pose = ScenePose::default();
@@ -252,18 +224,13 @@ fn reports_cycles_in_local_and_mixed_world_dependencies() {
     let target = scene.add_root_node(Node::new());
     let parent = scene.add_root_node(Node::new());
     let source = scene.add_child_node(parent, Node::new()).unwrap();
-    let projection = [(0, target), (1, parent), (2, source)];
     for target_constraint in [
-        constraint("roll", 1, Some(("rollAxis", "Y")), None),
-        constraint("aim", 2, Some(("aimAxis", "PositiveX")), None),
+        bind(target, parent, Roll(VrmRollAxis::Y), 1.0),
+        bind(target, source, Aim(VrmAimAxis::PositiveX), 1.0),
     ] {
         set_vrm(
             &mut scene,
-            &projection,
-            vec![
-                (0, target_constraint),
-                (1, constraint("rotation", 0, None, None)),
-            ],
+            vec![target_constraint, bind(parent, target, Rotation, 1.0)],
         );
         assert!(matches!(
             SceneEvaluator::with_vrm_constraints(&scene),
@@ -273,34 +240,64 @@ fn reports_cycles_in_local_and_mixed_world_dependencies() {
 }
 
 #[test]
-fn reports_missing_or_out_of_range_projection_and_parent_ids() {
+fn rejects_invalid_bindings_and_parent_ids_before_scheduling() {
     let mut scene = Scene::new();
     let target = scene.add_root_node(Node::new());
     let source = scene.add_root_node(Node::new());
-    let aim = || {
-        vec![(
-            0,
-            constraint("aim", 1, Some(("aimAxis", "PositiveX")), None),
-        )]
-    };
-    for projection in [
-        vec![(0, target)],
-        vec![(0, target), (1, NodeId(u32::MAX))],
-        vec![(0, target), (1, target)],
+    let invalid = NodeId(u32::MAX);
+    let aim = |target, source| bind(target, source, Aim(VrmAimAxis::PositiveX), 1.0);
+    for (constraints, message) in [
+        (
+            vec![aim(invalid, source)],
+            "VRM constraint target is out of range",
+        ),
+        (
+            vec![aim(target, invalid)],
+            "VRM constraint source is out of range",
+        ),
+        (
+            vec![aim(target, target)],
+            "VRM constraint dependency cycle: a node constrains itself",
+        ),
+        (
+            vec![aim(target, source), bind(target, source, Rotation, 0.5)],
+            "VRM node has multiple constraints",
+        ),
     ] {
-        set_vrm(&mut scene, &projection, aim());
-        assert!(matches!(
-            SceneEvaluator::with_vrm_constraints(&scene),
-            Err(EvalError::InvalidData(_))
-        ));
+        set_vrm(&mut scene, constraints);
+        assert_eq!(
+            SceneEvaluator::with_vrm_constraints(&scene).unwrap_err(),
+            EvalError::InvalidData(message)
+        );
     }
 
-    set_vrm(&mut scene, &[(0, target), (1, source)], aim());
-    scene[target].parent = Some(NodeId(u32::MAX));
-    assert!(matches!(
-        SceneEvaluator::with_vrm_constraints(&scene),
-        Err(EvalError::InvalidData(_))
-    ));
+    set_vrm(&mut scene, vec![aim(target, source)]);
+    scene[target].parent = Some(invalid);
+    assert_eq!(
+        SceneEvaluator::with_vrm_constraints(&scene).unwrap_err(),
+        EvalError::InvalidData("VRM hierarchy parent is out of range")
+    );
+}
+
+#[test]
+fn rejects_nonfinite_and_out_of_range_constraint_weights() {
+    let mut scene = Scene::new();
+    let target = scene.add_root_node(Node::new());
+    let source = scene.add_root_node(Node::new());
+    let nonfinite = EvalError::NonFinite("VRM constraint weight");
+    let out_of_range = EvalError::InvalidData("VRM constraint weight is outside [0, 1]");
+    for (weight, expected) in [
+        (f32::NAN, nonfinite.clone()),
+        (f32::INFINITY, nonfinite),
+        (-0.1, out_of_range.clone()),
+        (1.1, out_of_range),
+    ] {
+        set_vrm(&mut scene, vec![bind(target, source, Rotation, weight)]);
+        assert_eq!(
+            SceneEvaluator::with_vrm_constraints(&scene).unwrap_err(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -310,8 +307,7 @@ fn rejects_known_changes_to_the_authored_axis_basis() {
     let source = scene.add_root_node(Node::new());
     set_vrm(
         &mut scene,
-        &[(0, target), (1, source)],
-        vec![(0, constraint("roll", 1, Some(("rollAxis", "X")), None))],
+        vec![bind(target, source, Roll(VrmRollAxis::X), 1.0)],
     );
     scene.space = SceneSpace::WGPU;
     assert!(matches!(
@@ -320,62 +316,19 @@ fn rejects_known_changes_to_the_authored_axis_basis() {
     ));
 }
 
-fn set_vrm(
-    scene: &mut Scene,
-    projection: &[(u32, NodeId)],
-    constraints: Vec<(u32, MetadataValue)>,
-) {
-    let nodes = MetadataValue::Map(
-        projection
-            .iter()
-            .map(|(index, id)| (index.to_string(), MetadataValue::Uint(u64::from(id.0))))
-            .collect(),
-    );
-    let constraints = MetadataValue::Map(
-        constraints
-            .into_iter()
-            .map(|(index, value)| (index.to_string(), value))
-            .collect(),
-    );
-    scene.metadata.insert(
-        "vrm".into(),
-        object([
-            ("nodeConstraints", constraints),
-            ("projection", object([("nodes", nodes)])),
-        ]),
-    );
+fn set_vrm(scene: &mut Scene, constraints: Vec<VrmNodeConstraintBinding>) {
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.node_constraints = constraints;
+    scene.vrm = Some(Box::new(vrm));
 }
 
-fn constraint(
-    kind: &str,
-    source: u64,
-    axis: Option<(&str, &str)>,
-    weight: Option<f64>,
-) -> MetadataValue {
-    let mut properties =
-        std::collections::BTreeMap::from([("source".into(), MetadataValue::Uint(source))]);
-    if let Some((key, axis)) = axis {
-        properties.insert(key.into(), MetadataValue::String(axis.into()));
-    }
-    if let Some(weight) = weight {
-        properties.insert("weight".into(), MetadataValue::Float(weight));
-    }
-    object([
-        ("specVersion", MetadataValue::String("1.0".into())),
-        (
-            "constraint",
-            object([(kind, MetadataValue::Map(properties))]),
-        ),
-    ])
-}
-
-fn object<const N: usize>(fields: [(&str, MetadataValue); N]) -> MetadataValue {
-    MetadataValue::Map(
-        fields
-            .into_iter()
-            .map(|(key, value)| (key.into(), value))
-            .collect(),
-    )
+fn bind(
+    target: NodeId,
+    source: NodeId,
+    kind: VrmConstraintKind,
+    weight: f32,
+) -> VrmNodeConstraintBinding {
+    VrmNodeConstraintBinding::new(target, VrmNodeConstraint::new(source, weight, kind))
 }
 
 fn rotation_clip(scene: &mut Scene, target: NodeId, rotation: Quat) -> AnimationClipId {

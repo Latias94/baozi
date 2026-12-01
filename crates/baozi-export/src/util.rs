@@ -77,6 +77,12 @@ pub fn warn_flattened_scene(
     if !scene.material_variants.is_empty() {
         ctx.warn_loss("export.variants", "the format omits material variants")?;
     }
+    if scene.vrm.as_deref().is_some_and(|vrm| !vrm.is_empty()) {
+        ctx.warn_loss(
+            "export.metadata",
+            "the format omits VRM avatar and simulation data",
+        )?;
+    }
     if !scene.metadata.is_empty()
         || scene.nodes.iter().any(|node| !node.metadata.is_empty())
         || scene

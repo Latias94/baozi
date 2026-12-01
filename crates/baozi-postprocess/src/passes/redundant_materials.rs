@@ -8,10 +8,7 @@ use baozi_core::*;
 
 use super::{
     float_scale::{canonical_f32_bits as f32_bits, canonical_f64_bits as f64_bits},
-    scene_references::{
-        VrmProjectionRemap, animation_pointers, has_opaque_pointer_animation, is_pinned,
-        remap_vrm_projection, vrm_referenced,
-    },
+    scene_references::{animation_pointers, has_opaque_pointer_animation, is_pinned},
     topology::checkpoint,
     vertex_map::{filled, reserved},
 };
@@ -20,8 +17,8 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// Deduplicates structurally identical materials and optionally compacts unused appearance resources.
 /// Names, authored metadata, binding order, and independent VRM expression and animation targets
 /// are preserved. A merged material keeps its source index only when the inputs share that index.
-/// Animated and pinned materials survive pruning and keep distinct IDs.
-/// Images with `baozi:pin = true` survive pruning.
+/// Animated and pinned materials survive pruning and keep distinct IDs. Pinned images and
+/// VRM thumbnails survive pruning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RemoveRedundantMaterials {
@@ -64,7 +61,14 @@ impl PostProcessPass for RemoveRedundantMaterials {
         }
         let mut live = filled(scene.materials.len(), !self.prune_unused)?;
         let mut protected = filled(scene.materials.len(), false)?;
-        vrm_referenced(&scene.metadata, "materials", &mut protected);
+        if let Some(vrm) = &scene.vrm {
+            for (index, id) in vrm.referenced_materials().enumerate() {
+                checkpoint(Some(context), index)?;
+                if let Some(keep) = protected.get_mut(id.index()) {
+                    *keep = true;
+                }
+            }
+        }
         for (index, pointer) in animation_pointers(scene).enumerate() {
             checkpoint(Some(context), index)?;
             if let Some(GltfPointerHost::Material(id)) =
@@ -125,6 +129,17 @@ impl PostProcessPass for RemoveRedundantMaterials {
             .then(|| ResourceEdits::new(scene, &live, context))
             .transpose()?;
         context.check_cancelled()?;
+        if let Some(vrm) = &mut scene.vrm {
+            vrm.remap_references(
+                Some,
+                |id| materials.get(id.index()).copied().flatten(),
+                |id| {
+                    resources.as_ref().map_or(Some(id), |resources| {
+                        resources.images.get(id.index()).copied().flatten()
+                    })
+                },
+            )?;
+        }
         for primitive in scene
             .meshes
             .iter_mut()
@@ -142,10 +157,6 @@ impl PostProcessPass for RemoveRedundantMaterials {
         for (material, source_index) in scene.materials.iter_mut().zip(provenance) {
             material.source_index = source_index;
         }
-        remap_vrm_projection(
-            &mut scene.metadata,
-            VrmProjectionRemap::Materials(&materials),
-        );
         if retained != materials.len() {
             for channel in scene
                 .animations
@@ -195,7 +206,14 @@ impl ResourceEdits {
         let mut textures = filled(scene.textures.len(), false)?;
         let mut samplers = filled(scene.samplers.len(), false)?;
         let mut images = filled(scene.images.len(), false)?;
-        vrm_referenced(&scene.metadata, "images", &mut images);
+        if let Some(vrm) = &scene.vrm {
+            for (index, id) in vrm.referenced_images().enumerate() {
+                checkpoint(Some(context), index)?;
+                if let Some(keep) = images.get_mut(id.index()) {
+                    *keep = true;
+                }
+            }
+        }
         for (index, (keep, image)) in images.iter_mut().zip(&scene.images).enumerate() {
             checkpoint(Some(context), index)?;
             *keep |= is_pinned(&image.metadata);
@@ -246,10 +264,6 @@ impl ResourceEdits {
         retain(
             &mut scene.samplers,
             self.samplers.into_iter().map(|id| id.is_some()),
-        );
-        remap_vrm_projection(
-            &mut scene.metadata,
-            VrmProjectionRemap::Images(&self.images),
         );
         retain(&mut scene.images, self.images.iter().map(Option::is_some));
         self.images

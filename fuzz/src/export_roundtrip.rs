@@ -8,7 +8,7 @@ use baozi::{
     AssetPath, ExportError, ExportErrorKind, ExportMode, ExportOptions, ExportReport,
     ExportedAssets, Exporter, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport,
     Importer, MemoryAssetIo, Scene,
-    export::formats::{GltfBuffer, GltfCompression, PlyEncoding, StlEncoding},
+    export::formats::{GltfBufferLayout, GltfCompression, PlyEncoding, StlEncoding},
     scene::{AnimationTarget, TopologyKind},
 };
 
@@ -312,7 +312,7 @@ impl<'a> Input<'a> {
         let writer = match (control >> 6, control & 8) {
             (3, _) => Writer::ThreeMf,
             (_, 0) => Writer::Glb,
-            _ => Writer::Gltf(GltfBuffer::Embedded),
+            _ => Writer::Gltf(GltfBufferLayout::Embedded),
         };
         Some(Self {
             control,
@@ -381,7 +381,7 @@ impl<'a> Input<'a> {
 #[derive(Clone, Copy)]
 enum Writer {
     Glb,
-    Gltf(GltfBuffer),
+    Gltf(GltfBufferLayout),
     Obj,
     Ply(PlyEncoding),
     Stl(StlEncoding),
@@ -402,8 +402,8 @@ impl Writer {
         let ascii = control & 8 != 0;
         match control & 7 {
             0 => Self::Glb,
-            1 => Self::Gltf(GltfBuffer::Embedded),
-            2 => Self::Gltf(GltfBuffer::Separate),
+            1 => Self::Gltf(GltfBufferLayout::Embedded),
+            2 => Self::Gltf(GltfBufferLayout::Separate),
             3 => Self::Obj,
             4 => Self::Ply(if ascii {
                 PlyEncoding::Ascii

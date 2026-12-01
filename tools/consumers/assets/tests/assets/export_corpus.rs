@@ -5,11 +5,8 @@ use std::path::{Path, PathBuf};
 
 use baozi::eval::{SceneEvaluator, ScenePose};
 use baozi::export::ExportMode;
-use baozi::formats::gltf::VrmMetadata;
-use baozi::formats::gltf::vrm::{
-    VrmConstraintKind, VrmExpressionOverride, VrmRollAxis, VrmSourceNodeIndex,
-};
-use baozi::scene::{ImageData, MetadataValue, Scene, ShadingModel, TopologyKind, Vec3};
+use baozi::formats::gltf::vrm::{VrmConstraintKind, VrmData, VrmExpressionOverride, VrmRollAxis};
+use baozi::scene::{ImageData, MetadataValue, NodeId, Scene, ShadingModel, TopologyKind, Vec3};
 use baozi::{ImportMode, Importer, Pipeline, PostProcessFlags, SceneSpace};
 use baozi_asset_consumer::evaluate;
 
@@ -117,7 +114,7 @@ fn compare_vrm_materials(source: &Scene, output: &Scene, asset: &str) {
     }
 }
 
-fn assert_binary_expressions(scene: &Scene, vrm: &VrmMetadata, binary_happy: bool, asset: &str) {
+fn assert_binary_expressions(scene: &Scene, vrm: &VrmData, binary_happy: bool, asset: &str) {
     use VrmExpressionOverride::{Blend, None};
 
     let expressions = vrm.avatar.as_ref().unwrap().expressions.as_ref().unwrap();
@@ -147,9 +144,8 @@ fn assert_binary_expressions(scene: &Scene, vrm: &VrmMetadata, binary_happy: boo
             .texture_transform_binds
             .iter()
             .map(|bind| {
-                let material = vrm.material_id(bind.material).unwrap();
                 (
-                    scene[material].name.as_deref().unwrap(),
+                    scene[bind.material].name.as_deref().unwrap(),
                     bind.scale,
                     bind.offset,
                 )
@@ -168,18 +164,18 @@ fn assert_binary_expressions(scene: &Scene, vrm: &VrmMetadata, binary_happy: boo
 
 fn resolved_constraints<'a>(
     scene: &'a Scene,
-    vrm: &VrmMetadata,
+    vrm: &VrmData,
 ) -> Vec<(&'a str, &'a str, VrmConstraintKind, f32)> {
-    let node_name = |index| scene[vrm.node_id(index).unwrap()].name.as_deref().unwrap();
+    let node_name = |id: NodeId| scene[id].name.as_deref().unwrap();
     let mut constraints: Vec<_> = vrm
         .node_constraints
         .iter()
-        .map(|(&target, constraint)| {
+        .map(|binding| {
             (
-                node_name(VrmSourceNodeIndex::new(target)),
-                node_name(constraint.source),
-                constraint.kind,
-                constraint.weight,
+                node_name(binding.node),
+                node_name(binding.constraint.source),
+                binding.constraint.kind,
+                binding.constraint.weight,
             )
         })
         .collect();
@@ -449,13 +445,17 @@ fn optional_reference_corpora_roundtrip_real_meshopt_variants_and_vrm() {
         let output = roundtrip(&source, ExportMode::Strict, name);
         compare_images(&source, &output);
         compare_vrm_materials(&source, &output, name);
-        let source_vrm = VrmMetadata::from_scene(&source)
+        let source_vrm = source
+            .vrm
+            .as_deref()
             .unwrap_or_else(|| panic!("{name}: missing source VRM metadata"));
-        let output_vrm = VrmMetadata::from_scene(&output)
+        let output_vrm = output
+            .vrm
+            .as_deref()
             .unwrap_or_else(|| panic!("{name}: missing roundtrip VRM metadata"));
         match name {
             "VRM1_Constraint_Twist_Sample" => {
-                let expected = resolved_constraints(&source, &source_vrm);
+                let expected = resolved_constraints(&source, source_vrm);
                 assert_eq!(expected.len(), 14, "{name}");
                 assert!(
                     expected.contains(&(
@@ -467,7 +467,7 @@ fn optional_reference_corpora_roundtrip_real_meshopt_variants_and_vrm() {
                     "{name}"
                 );
                 assert_eq!(
-                    resolved_constraints(&output, &output_vrm),
+                    resolved_constraints(&output, output_vrm),
                     expected,
                     "{name}"
                 );
@@ -481,16 +481,14 @@ fn optional_reference_corpora_roundtrip_real_meshopt_variants_and_vrm() {
                     .unwrap()
                     .evaluate_rest(&output, &mut output_pose)
                     .unwrap();
-                for &id in source_vrm.node_constraints.keys() {
-                    let a = source_vrm.node_id(VrmSourceNodeIndex::new(id)).unwrap();
+                for constraint in &source_vrm.node_constraints {
+                    let a = constraint.node;
                     let source_name = &source[a].name;
                     let b = output_vrm
                         .node_constraints
-                        .keys()
-                        .find_map(|&index| {
-                            let node = output_vrm.node_id(VrmSourceNodeIndex::new(index))?;
-                            (&output[node].name == source_name).then_some(node)
-                        })
+                        .iter()
+                        .map(|binding| binding.node)
+                        .find(|&node| &output[node].name == source_name)
                         .unwrap();
                     for direction in [Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)] {
                         near(
@@ -503,8 +501,8 @@ fn optional_reference_corpora_roundtrip_real_meshopt_variants_and_vrm() {
             "VRMC_vrm_expressions_isBinary_Overridden"
             | "VRMC_vrm_expressions_isBinary_Overrides" => {
                 let binary_happy = name.ends_with("_Overrides");
-                assert_binary_expressions(&source, &source_vrm, binary_happy, name);
-                assert_binary_expressions(&output, &output_vrm, binary_happy, name);
+                assert_binary_expressions(&source, source_vrm, binary_happy, name);
+                assert_binary_expressions(&output, output_vrm, binary_happy, name);
             }
             "VRMC_materials_mtoon_UV_Animation_Test" => {
                 assert!(

@@ -1,3 +1,7 @@
+use baozi_core::vrm::{
+    VrmAvatar, VrmData, VrmExpression, VrmExpressions, VrmMaterialColorBind, VrmMaterialColorKind,
+    VrmMeta, VrmSpecVersion, VrmTextureTransformBind,
+};
 use baozi_core::*;
 use baozi_postprocess::*;
 
@@ -93,6 +97,14 @@ fn add_texture(scene: &mut Scene, name: &str) -> TextureId {
         texture
     });
     texture
+}
+
+fn avatar_with_expression(expression: VrmExpression) -> VrmAvatar {
+    let mut expressions = VrmExpressions::default();
+    expressions.custom.insert("smile".into(), expression);
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.expressions = Some(expressions);
+    avatar
 }
 
 #[test]
@@ -232,6 +244,55 @@ fn shared_material_is_specialized_only_for_distinct_primitive_layouts() {
 }
 
 #[test]
+fn uv_baking_keeps_vrm_expression_targets_on_their_authored_material() {
+    let mut primitive = triangle();
+    primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+    let mut scene = scene_with(primitive);
+    add_texture(&mut scene, "tile");
+    scene.material_variants.push(MaterialVariant::default());
+    let authored = binding(TextureTransform {
+        offset: Vec2::new(0.25, 0.5),
+        ..Default::default()
+    });
+    let material = Material {
+        bindings: vec![authored],
+        source_index: Some(9),
+        ..Default::default()
+    };
+    scene.materials = vec![material.clone(), material];
+    let mut expression = VrmExpression::default();
+    expression
+        .texture_transform_binds
+        .push(VrmTextureTransformBind::new(
+            MaterialId(0),
+            [1.0; 2],
+            [0.25, 0.0],
+        ));
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.avatar = Some(avatar_with_expression(expression));
+    scene.vrm = Some(Box::new(vrm.clone()));
+
+    let diagnostics = Pipeline::new()
+        .with(BakeTextureTransforms)
+        .run(&mut scene)
+        .unwrap();
+
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(scene.vrm.as_deref(), Some(&vrm));
+    assert_eq!(primitive.material, Some(MaterialId(0)));
+    assert_eq!(scene[MaterialId(0)].bindings, [authored]);
+    assert_eq!(scene[MaterialId(0)].source_index, Some(9));
+    let baked = &scene[primitive.material_variants[0].1].bindings[0];
+    assert_eq!(baked.transform, TextureTransform::IDENTITY);
+    assert_eq!(baked.uv_set, 1);
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("retained an animated material's texture transform")
+    }));
+}
+
+#[test]
 fn material_compaction_remaps_variants_resources_and_vrm_targets() {
     let mut scene = scene_with(triangle());
     let used_texture = {
@@ -246,33 +307,51 @@ fn material_compaction_remaps_variants_resources_and_vrm_targets() {
         }],
         emissive: [-0.0; 3],
         metadata: MetadataMap::from([("signedZero".into(), MetadataValue::Float(-0.0))]),
+        source_index: Some(1),
         ..Default::default()
     };
     let equivalent = Material {
         emissive: [0.0; 3],
         metadata: MetadataMap::from([("signedZero".into(), MetadataValue::Float(0.0))]),
+        source_index: Some(2),
         ..modifiable.clone()
     };
     scene.materials = vec![
         Material::default(),
         modifiable,
         equivalent.clone(),
-        equivalent,
+        Material {
+            source_index: Some(3),
+            ..equivalent
+        },
     ];
     let primitive = &mut scene.meshes[0].primitives[0];
     primitive.material = Some(MaterialId(1));
     primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(2))];
     scene.material_variants.push(MaterialVariant::default());
-    scene.metadata = MetadataMap::from([(
-        "vrm".into(),
-        MetadataValue::Map(MetadataMap::from([(
-            "projection".into(),
-            MetadataValue::Map(MetadataMap::from([(
-                "materials".into(),
-                MetadataValue::Map(MetadataMap::from([("5".into(), MetadataValue::Uint(3))])),
-            )])),
-        )])),
-    )]);
+    let thumbnail = scene.add_image(image("thumbnail"));
+    let mut expression = VrmExpression::default();
+    expression
+        .material_color_binds
+        .push(VrmMaterialColorBind::new(
+            MaterialId(3),
+            VrmMaterialColorKind::Color,
+            [0.5, 0.25, 1.0, 1.0],
+        ));
+    expression
+        .texture_transform_binds
+        .push(VrmTextureTransformBind::new(
+            MaterialId(3),
+            [2.0; 2],
+            [0.25, 0.0],
+        ));
+    let mut avatar = avatar_with_expression(expression);
+    let mut meta = VrmMeta::default();
+    meta.thumbnail_image = Some(thumbnail);
+    avatar.meta = Some(meta);
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    vrm.avatar = Some(avatar);
+    scene.vrm = Some(Box::new(vrm));
 
     Pipeline::new()
         .with(RemoveRedundantMaterials::default())
@@ -299,20 +378,22 @@ fn material_compaction_remaps_variants_resources_and_vrm_targets() {
     assert_eq!(scene.textures.len(), 1);
     assert_eq!(scene.textures[0].image, ImageId(0));
     assert_eq!(scene.textures[0].sampler, Some(SamplerId(0)));
+    assert_eq!(scene.images.len(), 2);
     assert_eq!(scene.images[0].name.as_deref(), Some("used"));
+    assert_eq!(scene.images[1].name.as_deref(), Some("thumbnail"));
     assert_eq!(scene.samplers[0].name.as_deref(), Some("used"));
+    assert_eq!(scene[MaterialId(0)].source_index, None);
+    assert_eq!(scene[MaterialId(1)].source_index, Some(3));
+    let avatar = scene.vrm.as_ref().unwrap().avatar.as_ref().unwrap();
+    let expression = &avatar.expressions.as_ref().unwrap().custom["smile"];
+    assert_eq!(expression.material_color_binds[0].material, MaterialId(1));
     assert_eq!(
-        scene.metadata,
-        MetadataMap::from([(
-            "vrm".into(),
-            MetadataValue::Map(MetadataMap::from([(
-                "projection".into(),
-                MetadataValue::Map(MetadataMap::from([(
-                    "materials".into(),
-                    MetadataValue::Map(MetadataMap::from([("5".into(), MetadataValue::Uint(1))]))
-                ),]))
-            ),]))
-        )])
+        expression.texture_transform_binds[0].material,
+        MaterialId(1)
+    );
+    assert_eq!(
+        avatar.meta.as_ref().unwrap().thumbnail_image,
+        Some(ImageId(1))
     );
 }
 

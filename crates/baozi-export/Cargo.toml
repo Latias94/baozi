@@ -7,43 +7,24 @@ license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/baozi-export"
 authors.workspace = true
-description = "glTF, GLB, STL, OBJ, PLY, 3MF and OpenUSD export for Baozi scenes"
+description = "Plugin-based scene export engine with STL, OBJ, and PLY writers for Baozi"
 readme = "README.md"
-keywords = ["3d", "mesh", "gltf", "geometry", "export"]
+keywords = ["3d", "mesh", "geometry", "export"]
 categories = ["graphics", "rendering::data-formats", "game-development"]
 
 [package.metadata.docs.rs]
 all-features = true
 
 [features]
-default = ["fs", "format-gltf", "format-stl", "format-obj", "format-ply", "format-3mf", "format-usd", "meshopt"]
+default = ["fs", "format-stl", "format-obj", "format-ply"]
 fs = ["dep:tempfile", "dep:libc", "dep:same-file"]
-format-gltf = ["dep:baozi-postprocess", "dep:base64", "dep:bytemuck", "dep:glam", "dep:serde_json"]
 format-stl = []
 format-obj = []
 format-ply = []
-format-3mf = ["dep:flate2", "dep:quick-xml", "dep:rawzip"]
-format-usd = ["dep:baozi-postprocess", "dep:glam", "dep:half", "dep:rawzip"]
-meshopt = ["format-gltf"]
 
 [dependencies]
 baozi-core.workspace = true
-baozi-postprocess = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
-bytemuck = { workspace = true, optional = true }
-flate2 = { workspace = true, optional = true }
-glam = { workspace = true, optional = true }
-half = { version = "2", default-features = false, optional = true }
-quick-xml = { workspace = true, optional = true }
-rawzip = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
-
-[dev-dependencies]
-baozi-format-3mf.workspace = true
-baozi-format-usd.workspace = true
-baozi-eval.workspace = true
-baozi-import.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tempfile = { version = "3", optional = true }
@@ -65,12 +46,3 @@ required-features = ["format-obj"]
 [[test]]
 name = "ply"
 required-features = ["format-ply"]
-
-[[test]]
-name = "threemf"
-path = "tests/threemf/mod.rs"
-required-features = ["format-3mf"]
-
-[[test]]
-name = "usd"
-required-features = ["format-usd"]

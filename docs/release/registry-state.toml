@@ -67,6 +67,14 @@ max_token_ttl_hours = 24
 trusted_publishers = []
 
 [[packages]]
+name = "baozi-format-mesh"
+expected_presence = "absent"
+expected_owners = []
+credential_route = "publish-new"
+max_token_ttl_hours = 24
+trusted_publishers = []
+
+[[packages]]
 name = "baozi-format-gltf"
 expected_presence = "absent"
 expected_owners = []
@@ -116,6 +124,30 @@ trusted_publishers = []
 
 [[packages]]
 name = "baozi-export"
+expected_presence = "absent"
+expected_owners = []
+credential_route = "publish-new"
+max_token_ttl_hours = 24
+trusted_publishers = []
+
+[[packages]]
+name = "baozi-export-gltf"
+expected_presence = "absent"
+expected_owners = []
+credential_route = "publish-new"
+max_token_ttl_hours = 24
+trusted_publishers = []
+
+[[packages]]
+name = "baozi-export-usd"
+expected_presence = "absent"
+expected_owners = []
+credential_route = "publish-new"
+max_token_ttl_hours = 24
+trusted_publishers = []
+
+[[packages]]
+name = "baozi-export-3mf"
 expected_presence = "absent"
 expected_owners = []
 credential_route = "publish-new"

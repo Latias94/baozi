@@ -121,6 +121,18 @@ impl AssetIo for FsAssetIo {
         Ok(path)
     }
 
+    fn check_resolved_reference(
+        &self,
+        origin: &AssetPath,
+        path: &AssetPath,
+    ) -> Result<(), IoError> {
+        if self.policy == ExternalRefPolicy::Deny {
+            return Err(IoError::ExternalDenied);
+        }
+        self.validate_path(origin)?;
+        self.validate_path(path)
+    }
+
     fn list_dir(&self, dir: &AssetPath) -> Result<Vec<AssetPath>, IoError> {
         self.list_dir_bounded(
             dir,

@@ -1,17 +1,21 @@
 # baozi-export
 
-Export Baozi scenes to GLB, glTF 2.0, STL, OBJ/MTL, PLY, 3MF, and OpenUSD. The built-in
-plugins are enabled by default through `format-gltf`, `format-stl`, `format-obj`,
-`format-ply`, `format-3mf`, and `format-usd`. With `default-features = false`, opt into
-individual plugins or register your own. Every export validates the input scene.
+Export Baozi scenes through a registry of format plugins. Every export validates the
+input scene. `Exporter::default()` registers the enabled built-in mesh writers.
+The default features enable `format-stl`, `format-obj`, `format-ply`, and `fs`.
+Disable default features to select individual writers or start with an empty registry.
 
 ```rust
 use baozi_export::{ExportMode, Exporter};
 
-let (glb, report) = Exporter::default()
+let (bytes, report) = Exporter::default()
     .with_mode(ExportMode::Strict)
-    .export_to_bytes("scene.glb", &scene)?;
+    .export_to_bytes("scene.stl", &scene)?;
 ```
+
+Add `baozi-export-gltf`, `baozi-export-usd`, or `baozi-export-3mf` and register the
+format plugin with `Exporter::register`. Use `Exporter::new(ExportRegistry::new())`
+to choose every plugin explicitly.
 
 Lenient mode reports up to 1024 distinct losses by default. Strict mode rejects
 losses as errors. Use a writer or byte buffer for one asset, `export_to_memory`
@@ -20,37 +24,8 @@ them to a destination. A borrowed `BTreeMap<String, Vec<u8>>` or
 `HashMap<String, Vec<u8>>` accepts the owned buffers directly. The `fs` feature
 enables file export on native targets.
 
-GLB stores the binary data inside the container. By default, `.gltf` embeds its
-buffer for writer and byte output and places it alongside the JSON when sidecars
-are supported. Set `formats::GltfBuffer` to choose the buffer layout explicitly.
-Set `formats::GltfImageStorage::SeparateFiles` to write images as sibling URIs in
-glTF or GLB. This requires a sidecar-capable output when the scene includes images.
-Both image layouts support PNG, JPEG, WebP, and Basis KTX2. WebP and Basis KTX2
-textures declare their corresponding glTF extensions.
-
-`formats::GltfCompression::Quantized` writes normals and tangents as normalized
-16-bit integers, with `KHR_mesh_quantization`, and uses core glTF normalized
-integers for colors and UV streams that retain their exact values.
-`GltfCompression::Meshopt` also compresses eligible geometry and animation views and
-adds `EXT_meshopt_compression` when used. It requires the default `meshopt` feature.
-Both options preserve binary32 positions, UVs, and authored animation keys during
-compression. `gltf.quantization` reports changes to directions or colors. Strict
-export rejects those changes.
-
-Use `formats::GltfExportExtensions` to install custom glTF extension handlers. A handler can
-emit an extension on an existing glTF object, append aligned binary views, and report loss
-through the selected export mode. Use `baozi_postprocess::TranscodeImages` with a caller-supplied
-codec to prepare images for the destination format before export.
-
 STL and PLY default to binary. Set `formats::StlEncoding` or `formats::PlyEncoding`
 to select ASCII. OBJ can write an MTL library and encoded image sidecars.
-3MF writes a self-contained ZIP package with shared triangle meshes, build components, and
-supported base materials, corner colors, and PNG or JPEG textures.
-
-OpenUSD writes USDA text, USDC Crate 0.8, or an aligned, stored USDZ archive. It supports
-triangle and polygon meshes, material subsets, Preview Surface, cameras, skinning, morph shapes,
-and one keyframed timeline. USDA and USDC write PNG and JPEG textures as companions. USDZ
-includes them in the archive. Set `formats::UsdOptions` to override extension-based encoding.
 
 Use `ExportOptions` with a per-call export method to change loss policy, progress,
 or cancellation while reusing a registry. All destinations accept
@@ -74,8 +49,4 @@ an encoding, cancellation, or I/O error.
 
 An application sink can implement `ExportSink::open_asset` to stream a primary into an
 unpublished `StagedExportAsset`. The exporter commits it only after sidecar writes succeed.
-Sinks that do not offer staging continue to receive the complete primary buffer.
-
-GLB and glTF preserve Baozi mesh instance metadata in the placing node's
-`extras.baoziInstanceMetadata`. Read that field from the node after importing
-the result.
+Sinks can also receive the complete primary buffer in `ExportSink::write_owned_asset`.

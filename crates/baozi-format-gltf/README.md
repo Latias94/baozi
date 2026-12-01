@@ -8,7 +8,8 @@ are retained as encoded bytes or external references. Register `GltfImporter` wi
 The default `meshopt` feature includes a pure Rust decoder for `EXT_meshopt_compression`.
 The importer also reads GPU instance transforms and material variants. Use `GltfOptions`
 to select a source scene or supply a `DracoDecoder` implementation. The optional `vrm`
-feature adds VRM 1.0 `.vrm` assets, MToon surfaces, and typed avatar and SpringBone metadata.
+feature adds VRM 1.0 `.vrm` assets, MToon surfaces, and typed avatar, SpringBone, and node
+constraint data in `Scene::vrm`. The `vrm` module re-exports the core schema.
 
 Use `GltfOptions::tangents_without_normals` with `GltfTangentsWithoutNormals::Ignore` to drop
 authored tangents and their morph deltas from primitives without `NORMAL` while keeping Strict

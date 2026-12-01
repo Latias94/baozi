@@ -9,7 +9,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use baozi::export::formats::{UsdEncoding, UsdOptions};
+use baozi::export::formats::{UsdEncoding, UsdExportOptions};
 use baozi::export::{ExportMode, ExportOptions, Exporter};
 use baozi::{ImportMode, Importer};
 use baozi_web_demo::engine::zip_writer::write_deflated_zip;
@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let usd_opts = ExportOptions::default()
         .with_mode(ExportMode::Lenient)
-        .with_option(UsdOptions::new(UsdEncoding::Usdz));
+        .with_option(UsdExportOptions::new(UsdEncoding::Usdz));
 
     // 1. Convert CesiumMan.glb -> astronaut-walk.usdz (animated UsdSkel OpenUSD package).
     let man_bytes = fs::read(cache_dir.join("cesium-man.glb"))?;

@@ -290,6 +290,7 @@ dependencies = [
  "baozi-format-collada",
  "baozi-format-fbx",
  "baozi-format-gltf",
+ "baozi-format-mesh",
  "baozi-format-usd",
  "baozi-image-codec",
  "baozi-import",
@@ -355,6 +356,14 @@ dependencies = [
  "bytemuck",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "baozi-format-mesh"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
 ]
 
 [[package]]

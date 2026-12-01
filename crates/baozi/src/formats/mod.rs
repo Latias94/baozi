@@ -8,14 +8,14 @@ pub use baozi_format_collada as collada;
 pub use baozi_format_fbx as fbx;
 #[cfg(feature = "format-gltf")]
 pub use baozi_format_gltf as gltf;
+#[cfg(feature = "format-obj")]
+pub use baozi_format_mesh::obj;
+#[cfg(feature = "format-ply")]
+pub use baozi_format_mesh::ply;
+#[cfg(feature = "format-stl")]
+pub use baozi_format_mesh::stl;
 #[cfg(feature = "format-usd")]
 pub use baozi_format_usd as usd;
-#[cfg(feature = "format-obj")]
-pub mod obj;
-#[cfg(feature = "format-ply")]
-pub mod ply;
-#[cfg(feature = "format-stl")]
-pub mod stl;
 
 pub(crate) fn register(registry: &mut baozi_import::FormatRegistry) {
     let _ = &mut *registry;

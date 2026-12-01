@@ -42,7 +42,7 @@ class PackagedConsumerTests(unittest.TestCase):
                     archive.addfile(tarfile.TarInfo(f"{base}/Cargo.toml"))
                     archive.addfile(tarfile.TarInfo(member))
                 with patch.object(packaged, "ROOT", workspace), self.assertRaises(SystemExit) as error:
-                    packaged.check(self.directory, destination, ["cargo", "+1.88.0"])
+                    packaged.check(self.directory, destination, ["cargo", "+1.95.0"])
                 self.assertIn(member, str(error.exception))
                 self.assertFalse((destination / "archives" / base).exists())
 
@@ -85,12 +85,12 @@ class PackagedConsumerTests(unittest.TestCase):
             patch.object(packaged.subprocess, "check_output") as metadata,
             self.assertRaisesRegex(SystemExit, "not pinned by the packaged Cargo.lock: itoa 1.0.19"),
         ):
-            packaged.resolve(["cargo", "+1.88.0"], self.directory, self.local, {"baozi"})
+            packaged.resolve(["cargo", "+1.95.0"], self.directory, self.local, {"baozi"})
         metadata.assert_not_called()
 
     def test_cached_resolution_avoids_unnecessary_index_updates(self):
         (self.directory / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
-        fetch = ["cargo", "+1.88.0", "fetch"]
+        fetch = ["cargo", "+1.95.0", "fetch"]
         for cached in (True, False):
             with (
                 self.subTest(cached=cached),
@@ -99,7 +99,7 @@ class PackagedConsumerTests(unittest.TestCase):
                              return_value=json.dumps({"packages": [self.package]})),
             ):
                 run.return_value = CompletedProcess([*fetch, "--offline"], 0 if cached else 101)
-                packaged.resolve(["cargo", "+1.88.0"], self.directory, self.local, {"baozi"})
+                packaged.resolve(["cargo", "+1.95.0"], self.directory, self.local, {"baozi"})
                 expected = [call([*fetch, "--offline"], cwd=self.directory, capture_output=True)]
                 if not cached:
                     expected.append(call(fetch, cwd=self.directory, check=True))

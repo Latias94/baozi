@@ -95,6 +95,7 @@ impl Diff<'_> {
         if left.space != right.space {
             self.value("scene_space", json!(left.space), json!(right.space));
         }
+        compare_fields!(self, "scene", left, right, vrm);
 
         let left_bounds = left.compute_bounds();
         self.check_cancelled()?;

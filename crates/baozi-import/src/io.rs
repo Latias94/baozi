@@ -69,6 +69,19 @@ pub trait AssetIo: Send + Sync {
         Ok(origin.resolve_from_file(reference)?)
     }
 
+    /// Checks a nested asset path already resolved in this backend's namespace.
+    ///
+    /// Override when referenced assets have stricter access rules than primary assets.
+    /// The default applies the same policy used by [`Self::open`]. Callers resolving an
+    /// authored reference should still use [`Self::resolve`] before opening it.
+    fn check_resolved_reference(
+        &self,
+        _origin: &AssetPath,
+        _path: &AssetPath,
+    ) -> Result<(), IoError> {
+        Ok(())
+    }
+
     /// Lists distinct direct children in ascending path order, including directories.
     /// Returned paths are in the backend's namespace. For local namespaces,
     /// `AssetPath::new(".")` refers to the relative root.

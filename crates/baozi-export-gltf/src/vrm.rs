@@ -1,0 +1,256 @@
+mod avatar;
+mod spring;
+
+use baozi_core::vrm::{VrmAimAxis, VrmConstraintKind, VrmNodeConstraintBinding, VrmRollAxis};
+use baozi_core::{MetadataMap, Scene};
+use baozi_export::{ExportContext, ExportError};
+use serde_json::{Map, Value};
+
+use super::{Builder, extension, graph::Graph, metadata_value, object_extras};
+
+const AVATAR: &str = "VRMC_vrm";
+const SPRING: &str = "VRMC_springBone";
+const CONSTRAINT: &str = "VRMC_node_constraint";
+
+pub(super) fn write(
+    builder: &mut Builder<'_, '_>,
+    scene: &Scene,
+    graph: &mut Graph,
+) -> Result<(), ExportError> {
+    let Some(vrm) = scene.vrm.as_deref() else {
+        return Ok(());
+    };
+    let mut detached = Map::new();
+    if let Some(avatar) = &vrm.avatar {
+        let ids = avatar::OutputIds {
+            scene,
+            nodes: &graph.nodes,
+            instance_nodes: &graph.instance_nodes,
+            meshes: builder
+                .root
+                .get("meshes")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+            images: &builder.image_ids,
+        };
+        let (payload, missing) = avatar::write(builder.ctx, avatar, &ids)?;
+        let payload = clean_payload(builder, payload, AVATAR)?;
+        if avatar.spec_version == "1.0" && avatar.humanoid.is_some() && avatar.meta.is_some() {
+            if missing {
+                builder.ctx.warn_loss(
+                    "gltf.vrm_avatar_reference",
+                    "omitted VRM thumbnail, expression, or first-person references missing from the exported scene",
+                )?;
+            }
+            builder.root_extension(AVATAR, payload);
+        } else {
+            builder.ctx.warn_loss(
+                "gltf.vrm_avatar",
+                "VRM avatar data could not be emitted with a complete humanoid profile",
+            )?;
+            detached.insert("avatar".into(), payload);
+        }
+    }
+    if let Some(spring) = &vrm.spring_bone {
+        let payload = spring::write(builder.ctx, spring)?;
+        let payload = clean_payload(builder, payload, SPRING)?;
+        if spring.spec_version == "1.0" {
+            builder.root_extension(SPRING, payload);
+        } else {
+            builder.ctx.warn_loss(
+                "gltf.vrm_spring",
+                "unsupported VRM spring extension version",
+            )?;
+            detached.insert("springBone".into(), payload);
+        }
+    }
+    for binding in &vrm.node_constraints {
+        let payload = constraint(builder.ctx, binding)?;
+        let payload = clean_payload(builder, payload, CONSTRAINT)?;
+        // Graph construction emits the source nodes first in scene arena order.
+        if let Some(node) = graph.nodes.get_mut(binding.node.index()) {
+            builder.extend(CONSTRAINT);
+            extension(node, CONSTRAINT, payload);
+        } else {
+            builder.ctx.warn_loss(
+                "gltf.vrm_constraint",
+                "omitted a VRM constraint that refers to a node outside the exported scene",
+            )?;
+        }
+    }
+    if !detached.is_empty() {
+        object_extras(&mut builder.root).insert("baoziVrmMetadata".into(), Value::Object(detached));
+    }
+    Ok(())
+}
+
+fn constraint(
+    ctx: &mut ExportContext<'_>,
+    binding: &VrmNodeConstraintBinding,
+) -> Result<Value, ExportError> {
+    let value = &binding.constraint;
+    let mut parameters = object(ctx, &value.metadata)?;
+    field(&mut parameters, "source", value.source.index());
+    optional(
+        &mut parameters,
+        "weight",
+        (value.weight != 1.0).then_some(value.weight),
+    );
+    let kind = match value.kind {
+        VrmConstraintKind::Roll(axis) => {
+            let axis = match axis {
+                VrmRollAxis::X => "X",
+                VrmRollAxis::Y => "Y",
+                VrmRollAxis::Z => "Z",
+                _ => {
+                    return Err(ExportError::unsupported(
+                        "gltf.vrm_constraint",
+                        "unknown VRM roll axis",
+                    ));
+                }
+            };
+            field(&mut parameters, "rollAxis", axis);
+            "roll"
+        }
+        VrmConstraintKind::Aim(axis) => {
+            let axis = match axis {
+                VrmAimAxis::PositiveX => "PositiveX",
+                VrmAimAxis::NegativeX => "NegativeX",
+                VrmAimAxis::PositiveY => "PositiveY",
+                VrmAimAxis::NegativeY => "NegativeY",
+                VrmAimAxis::PositiveZ => "PositiveZ",
+                VrmAimAxis::NegativeZ => "NegativeZ",
+                _ => {
+                    return Err(ExportError::unsupported(
+                        "gltf.vrm_constraint",
+                        "unknown VRM aim axis",
+                    ));
+                }
+            };
+            field(&mut parameters, "aimAxis", axis);
+            "aim"
+        }
+        VrmConstraintKind::Rotation => "rotation",
+        _ => {
+            return Err(ExportError::unsupported(
+                "gltf.vrm_constraint",
+                "unknown VRM constraint operation",
+            ));
+        }
+    };
+    let mut choice = object(ctx, &binding.choice_metadata)?;
+    for key in ["roll", "aim", "rotation"] {
+        choice.remove(key);
+    }
+    field(&mut choice, kind, Value::Object(parameters));
+    let mut output = object(ctx, &binding.metadata)?;
+    field(&mut output, "specVersion", "1.0");
+    field(&mut output, "constraint", Value::Object(choice));
+    Ok(Value::Object(output))
+}
+
+fn object(
+    ctx: &mut ExportContext<'_>,
+    metadata: &MetadataMap,
+) -> Result<Map<String, Value>, ExportError> {
+    ctx.check_cancelled()?;
+    metadata
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), metadata_value(ctx, value)?)))
+        .collect()
+}
+
+fn field(output: &mut Map<String, Value>, name: &str, value: impl Into<Value>) {
+    output.insert(name.into(), value.into());
+}
+
+fn optional<T: Into<Value>>(output: &mut Map<String, Value>, name: &str, value: Option<T>) {
+    if let Some(value) = value {
+        field(output, name, value);
+    } else {
+        output.remove(name);
+    }
+}
+
+fn array<T>(
+    ctx: &mut ExportContext<'_>,
+    values: &[T],
+    encode: impl Fn(&mut ExportContext<'_>, &T) -> Result<Value, ExportError>,
+) -> Result<Option<Value>, ExportError> {
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let rows = values
+        .iter()
+        .map(|value| encode(ctx, value))
+        .collect::<Result<_, _>>()?;
+    Ok(Some(Value::Array(rows)))
+}
+
+fn clean_payload(
+    builder: &mut Builder<'_, '_>,
+    mut payload: Value,
+    name: &str,
+) -> Result<Value, ExportError> {
+    let custom_path = (name == AVATAR).then_some(&["expressions", "custom"][..]);
+    let mut removed = RemovedFields::default();
+    retain_value(&mut payload, custom_path, &mut removed);
+    if removed.extensions {
+        builder.warn_extension_metadata(name, "extensions")?;
+    }
+    if removed.arrays_with_nulls {
+        builder.ctx.warn_loss(
+            "gltf.vrm_null_array",
+            format!("omitted {name} fields with null array elements"),
+        )?;
+    }
+    Ok(payload)
+}
+
+#[derive(Default)]
+struct RemovedFields {
+    extensions: bool,
+    arrays_with_nulls: bool,
+}
+
+fn retain_value(
+    value: &mut Value,
+    custom_path: Option<&[&str]>,
+    removed: &mut RemovedFields,
+) -> bool {
+    match value {
+        Value::Object(fields) => {
+            // JsonCheck treats keys in the custom expression map as expression names.
+            let custom_names = matches!(custom_path, Some([]));
+            fields.retain(|key, child| {
+                if !custom_names {
+                    match key.as_str() {
+                        "extras" => return true,
+                        "extensions" => {
+                            removed.extensions = true;
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
+                let remaining_path = match custom_path {
+                    Some([field, rest @ ..]) if key == *field => Some(rest),
+                    _ => None,
+                };
+                retain_value(child, remaining_path, removed)
+            });
+            true
+        }
+        Value::Array(items) => {
+            // Drop the containing field to preserve array indices.
+            let mut keep = true;
+            for item in items {
+                keep &= retain_value(item, None, removed);
+            }
+            removed.arrays_with_nulls |= !keep;
+            keep
+        }
+        Value::Null => false,
+        _ => true,
+    }
+}

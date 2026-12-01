@@ -6,7 +6,7 @@ use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi::postprocess::{PassContext, UnifyAndJoinVertices};
 use baozi::scene::{
     AnimationClipId, AttributeDomain, AuthoredTransform, LogicalMesh, MeshId, MeshInstance,
-    MeshInstanceId, MetadataValue, Node, NodeId, Primitive, Skin, TangentAttribute, TypedAttribute,
+    MeshInstanceId, Node, NodeId, Primitive, Skin, TangentAttribute, TypedAttribute,
 };
 use baozi::{Aabb, CancellationToken, ImportLimits, Mat4, Scene};
 
@@ -334,9 +334,22 @@ impl<'a> StaticScene<'a> {
         scene.mesh_instances = self.instances;
         scene.skins.clear();
         scene.animations.clear();
-        if let Some(MetadataValue::Map(vrm)) = scene.metadata.get_mut("vrm") {
+        if let Some(vrm) = scene.vrm.as_deref_mut() {
             // The sampled local transforms already include these constraints.
-            vrm.remove("nodeConstraints");
+            vrm.node_constraints.clear();
+            if let Some(expressions) = vrm
+                .avatar
+                .as_mut()
+                .and_then(|avatar| avatar.expressions.as_mut())
+            {
+                for expression in expressions
+                    .preset
+                    .values_mut()
+                    .chain(expressions.custom.values_mut())
+                {
+                    expression.morph_target_binds.clear();
+                }
+            }
         }
         Ok(())
     }

@@ -334,8 +334,8 @@ fn sampled_pose_includes_vrm_node_constraints() {
         }
         fs::write(path, gltf.to_string()).unwrap();
     }
-    let matching = run(dir.path(), "left.gltf", "right.gltf", &["--json"]);
-    assert_eq!(report(matching, 0)["equal"], true);
+    let structural = run(dir.path(), "left.gltf", "right.gltf", &["--json"]);
+    assert_eq!(report(structural, 3)["differences"][0]["path"], "scene.vrm");
     let sampled = run(
         dir.path(),
         "left.gltf",

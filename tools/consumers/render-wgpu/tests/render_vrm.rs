@@ -21,7 +21,7 @@ fn vrm_avatar_and_animated_morph_match_glb_readback() {
         )
         .unwrap()
         .scene;
-    assert!(scene.metadata.contains_key("vrm"));
+    assert!(scene.vrm.is_some());
     let material = scene.add_material(Material {
         double_sided: true,
         ..Material::default()
@@ -53,5 +53,5 @@ fn vrm_avatar_and_animated_morph_match_glb_readback() {
         },
         ExportMode::Strict,
     );
-    assert!(roundtrip.metadata.contains_key("vrm"));
+    assert!(roundtrip.vrm.is_some());
 }

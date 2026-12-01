@@ -39,6 +39,39 @@ fn assert_positive_z(primitive: &Primitive, domain: AttributeDomain, count: usiz
 }
 
 #[test]
+fn typed_vrm_survives_scene_append_extract_and_compaction() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/vrm_remap.bin");
+    let source = source_scene(seed);
+    let scene = run(seed).unwrap().scene;
+    assert_eq!(scene.nodes.len(), source.nodes.len());
+    assert_eq!(scene.materials.len(), source.materials.len());
+    let vrm = scene.vrm.as_deref().unwrap();
+    let source_hips = source.vrm.as_deref().unwrap().human_bone("hips").unwrap();
+    let hips = vrm.human_bone("hips").unwrap();
+    assert_eq!(scene[hips].name, source[source_hips].name);
+    let head = vrm.human_bone("head").unwrap();
+    assert_eq!(scene[head].name.as_deref(), Some("Head"));
+    assert_eq!(
+        vrm.spring_bone.as_ref().unwrap().springs[0].joints[0].node,
+        head
+    );
+    assert_eq!(vrm.node_constraints[0].node, head);
+    assert_eq!(vrm.node_constraints[0].constraint.source, hips);
+    let expressions = vrm.avatar.as_ref().unwrap().expressions.as_ref().unwrap();
+    let facial_material = expressions.custom["extensions"].material_color_binds[0].material;
+    assert_eq!(scene[facial_material].name.as_deref(), Some("Face"));
+    let extracted = scene.extract_subtree(hips).unwrap();
+    assert!(
+        extracted
+            .vrm
+            .as_deref()
+            .unwrap()
+            .human_bone("head")
+            .is_some()
+    );
+}
+
+#[test]
 fn triangulation_preserves_quad_positions_and_remaps_corner_uvs() {
     let seed = include_bytes!("../corpus/edit_lifecycle/triangulate_quad.bin");
     let source = source_scene(seed);

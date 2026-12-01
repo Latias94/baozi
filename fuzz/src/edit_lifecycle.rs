@@ -7,10 +7,10 @@ use baozi::{
     eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose},
     formats::{gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter},
     postprocess::{
-        GenerateNormals, NormalMode, PassContext, PostProcessDiagnostic, PostProcessError,
-        PostProcessErrorKind, Triangulate,
+        GenerateNormals, NormalMode, OptimizeGraph, PassContext, PostProcessDiagnostic,
+        PostProcessError, PostProcessErrorKind, RemoveRedundantMaterials, Triangulate,
     },
-    scene::{AnimationClipId, Handedness, TopologyKind},
+    scene::{AnimationClipId, AnimationTarget, Handedness, Material, Node, TopologyKind},
 };
 
 use crate::support::{assert_scene_reads, importer};
@@ -93,6 +93,10 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
     }
     assert_scene_reads(&scene);
     assert_evaluation(&scene);
+
+    if operations & 0x90 == 0x10 && scene.vrm.is_some() {
+        exercise_vrm_remap(&mut scene, policy);
+    }
 
     if operations & 0x80 != 0 {
         let pipeline = flagged_pipeline(selection, operations, policy, cancel);
@@ -194,6 +198,60 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
         preparation,
         conversion,
     })
+}
+
+fn exercise_vrm_remap(scene: &mut Scene, policy: u8) {
+    if scene
+        .animations
+        .iter()
+        .flat_map(|clip| &clip.channels)
+        .any(|channel| matches!(channel.target, AnimationTarget::Pointer(_)))
+    {
+        return;
+    }
+    let mut combined = Scene {
+        space: scene.space,
+        ..Scene::default()
+    };
+    combined.add_root_node(Node::new());
+    combined.materials.push(Material::default());
+    let map = combined
+        .append_cloned(scene)
+        .expect("valid typed VRM must append");
+    let hips = scene.vrm.as_deref().and_then(|vrm| vrm.human_bone("hips"));
+    assert_eq!(
+        combined
+            .vrm
+            .as_deref()
+            .and_then(|vrm| vrm.human_bone("hips")),
+        hips.map(|id| map[id]),
+    );
+    if let Some((root, _)) = scene
+        .nodes_iter()
+        .nth(usize::from(policy) % scene.nodes.len().max(1))
+    {
+        let extracted = combined
+            .extract_subtree(map[root])
+            .expect("valid typed VRM must extract");
+        assert_eq!(
+            extracted,
+            combined
+                .clone()
+                .into_subtree(map[root])
+                .expect("owned typed VRM must extract"),
+        );
+        assert_scene_reads(&extracted);
+    }
+    let _ = edit(
+        &mut combined,
+        Pipeline::new()
+            .with(OptimizeGraph::default())
+            .with(RemoveRedundantMaterials::default()),
+        None,
+        None,
+        false,
+    );
+    *scene = combined;
 }
 
 fn flagged_pipeline(selection: u8, operations: u8, policy: u8, control: u8) -> Pipeline {

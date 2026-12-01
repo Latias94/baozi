@@ -218,11 +218,7 @@ pub(crate) fn read_appearance(
         selected_count(&materials),
         "glTF materials",
     )?;
-    let texture_table = TextureTable {
-        doc,
-        #[cfg(feature = "vrm")]
-        budget,
-    };
+    let texture_table = TextureTable { doc };
     let mut material_ids = Vec::new();
     try_reserve(&mut material_ids, materials.len(), "glTF material IDs")?;
     for (index, (raw, &keep)) in doc.materials.iter().zip(&materials).enumerate() {
@@ -462,8 +458,6 @@ fn check_color_factor(color: &[f64; 3], field: &str, mode: ImportMode) -> Result
 
 struct TextureTable<'a> {
     doc: &'a Document,
-    #[cfg(feature = "vrm")]
-    budget: &'a DecodeBudget,
 }
 
 impl TextureTable<'_> {

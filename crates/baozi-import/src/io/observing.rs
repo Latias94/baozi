@@ -121,6 +121,14 @@ impl<I: AssetIo, F: Send + Sync + 'static> AssetIo for ObservingAssetIo<I, F> {
         self.inner.resolve(origin, reference)
     }
 
+    fn check_resolved_reference(
+        &self,
+        origin: &AssetPath,
+        path: &AssetPath,
+    ) -> Result<(), IoError> {
+        self.inner.check_resolved_reference(origin, path)
+    }
+
     fn list_dir(&self, dir: &AssetPath) -> Result<Vec<AssetPath>, IoError> {
         self.inner.list_dir(dir)
     }

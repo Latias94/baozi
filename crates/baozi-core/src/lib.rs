@@ -26,6 +26,7 @@ mod scene;
 mod space;
 mod texture;
 mod validate;
+pub mod vrm;
 
 pub use animation::*;
 pub use attribute::*;

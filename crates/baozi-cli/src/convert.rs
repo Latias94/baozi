@@ -2,7 +2,7 @@ use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use baozi::export::formats::gltf::{GltfBuffer, GltfCompression, GltfImageStorage};
+use baozi::export::formats::gltf::{GltfBufferLayout, GltfCompression, GltfImageLayout};
 use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
 use baozi::export::{ExportMode, Exporter, SidecarPolicy};
 use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
@@ -220,7 +220,7 @@ enum Buffer {
     Separate,
 }
 
-impl From<Buffer> for GltfBuffer {
+impl From<Buffer> for GltfBufferLayout {
     fn from(buffer: Buffer) -> Self {
         match buffer {
             Buffer::Auto => Self::Auto,
@@ -236,7 +236,7 @@ enum Images {
     Separate,
 }
 
-impl From<Images> for GltfImageStorage {
+impl From<Images> for GltfImageLayout {
     fn from(images: Images) -> Self {
         match images {
             Images::Embedded => Self::EmbeddedInBuffer,
@@ -418,9 +418,9 @@ impl Convert {
         let mut exporter = Exporter::default()
             .with_cancellation(cancellation.clone())
             .with_mode(self.loss_policy.into())
-            .with_option(GltfBuffer::from(self.gltf_buffer))
+            .with_option(GltfBufferLayout::from(self.gltf_buffer))
             .with_option(GltfCompression::from(self.compress))
-            .with_option(GltfImageStorage::from(self.gltf_images));
+            .with_option(GltfImageLayout::from(self.gltf_images));
         if self.overwrite {
             exporter = exporter.with_option(SidecarPolicy::Overwrite);
         }

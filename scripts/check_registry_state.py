@@ -19,8 +19,9 @@ PLACEHOLDER_ARCHIVE = "https://static.crates.io/crates/baozi/baozi-0.0.1.crate"
 PINNED_PLACEHOLDER_SHA256 = "e74b14d1e2410f8a062bb423f7bbc8bc9fdaa9cf4ac64b10efccc562d62bbd28"
 PUBLISH_ORDER = (
     "baozi-core", "baozi-eval-derive", "baozi-eval", "baozi-binary-derive", "baozi-import",
-    "baozi-postprocess", "baozi-format-gltf", "baozi-draco", "baozi-format-3mf",
+    "baozi-postprocess", "baozi-format-mesh", "baozi-format-gltf", "baozi-draco", "baozi-format-3mf",
     "baozi-format-fbx", "baozi-format-collada", "baozi-format-usd", "baozi-export",
+    "baozi-export-gltf", "baozi-export-usd", "baozi-export-3mf",
     "baozi-image-codec", "baozi", "baozi-cli",
 )
 TOP_LEVEL_FIELDS = {
@@ -73,7 +74,7 @@ def release_packages(root: Path, version: str) -> dict[str, set[str]]:
             f"extra {sorted(publishable.keys() - expected)}")
     for name, package in publishable.items():
         require(package["version"] == version, f"{name}: does not match the workspace version")
-        require(package["rust_version"] == "1.88", f"{name}: does not match the lockstep Rust 1.88 MSRV")
+        require(package["rust_version"] == "1.95", f"{name}: does not match the lockstep Rust 1.95 MSRV")
     return {
         name: {dep["name"] for dep in package["dependencies"] if dep["name"] in publishable}
         for name, package in publishable.items()

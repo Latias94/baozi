@@ -1,12 +1,12 @@
 #![cfg(all(feature = "export", feature = "format-vrm"))]
 
+use baozi::export::{ExportErrorKind, ExportMode, Exporter};
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     Camera, Light, LightId, LightKind, LogicalMesh, Mat4, MaterialVariant, MeshId, MeshInstance,
     MeshInstanceId, MetadataValue, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive,
     Scene, SceneSpace, Skin, TopologyKind,
 };
-use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{FormatRegistry, ImportMode, Importer};
 use serde_json::{Value, json};
@@ -302,4 +302,45 @@ fn vrm_reports_null_array_elements_and_omits_the_containing_fields() {
             ]}]
         })
     );
+}
+
+#[test]
+fn writers_without_vrm_support_report_typed_constraints_as_loss() {
+    let source = br#"{
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+        "extensionsUsed": ["VRMC_node_constraint"],
+        "nodes": [{}, {"extensions": {"VRMC_node_constraint": {
+            "specVersion": "1.0", "constraint": {"rotation": {"source": 0}}
+        }}}]
+    }"#;
+    let mut scene = importer(ImportMode::Strict)
+        .read_bytes("avatar.gltf", source)
+        .unwrap()
+        .scene;
+    let primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+    );
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    scene.add_mesh_instance(scene.roots[0], mesh).unwrap();
+    let lenient = Exporter::default();
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    for (output, code) in [
+        ("avatar.obj", "export.metadata"),
+        ("avatar.ply", "export.metadata"),
+        ("avatar.stl", "export.metadata"),
+        ("avatar.3mf", "3mf.metadata"),
+        ("avatar.usda", "usd.scene_metadata"),
+    ] {
+        let error = strict.export_to_bytes(output, &scene).unwrap_err();
+        assert!(
+            matches!(error.kind(), ExportErrorKind::UnsupportedFeature { code: actual, .. } if *actual == code),
+            "{output}: {error:?}"
+        );
+        let (_, report) = lenient.export_to_bytes(output, &scene).unwrap();
+        assert!(
+            report.diagnostics.iter().any(|diag| diag.code == code),
+            "{output}: {report:?}"
+        );
+    }
 }

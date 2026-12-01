@@ -1,0 +1,26 @@
+[package]
+name = "baozi-format-mesh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-format-mesh"
+authors.workspace = true
+description = "STL, Wavefront OBJ, and PLY importers for Baozi"
+readme = "README.md"
+keywords = ["3d", "mesh", "stl", "obj", "ply"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["stl", "obj", "ply"]
+stl = ["baozi-import/encoding_rs"]
+obj = ["baozi-import/encoding_rs"]
+ply = []
+
+[dependencies]
+baozi-core.workspace = true
+baozi-import.workspace = true

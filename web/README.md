@@ -7,7 +7,7 @@ This directory houses the static site deployed to GitHub Pages, intentionally sp
 
 ## Workspace Isolation
 
-`web/demo/wasm` is excluded from the root Cargo workspace (`Cargo.toml` `exclude`) so `wasm-bindgen`, `js-sys`, and frontend tooling never affect the 16-crate MSRV `1.88` lockstep workspace or root `Cargo.lock`.
+`web/demo/wasm` is excluded from the root Cargo workspace (`Cargo.toml` `exclude`) so `wasm-bindgen`, `js-sys`, and frontend tooling never affect the lockstep workspace or root `Cargo.lock`.
 
 ## Local Development
 

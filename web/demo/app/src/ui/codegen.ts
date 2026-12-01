@@ -39,7 +39,7 @@ export function generateRustSnippet(
   if (exp.format === "glb" || exp.format === "gltf") {
     lines.push("use baozi::export::formats::GltfCompression;");
   } else if (exp.format === "usdz" || exp.format === "usda" || exp.format === "usdc") {
-    lines.push("use baozi::export::formats::{UsdEncoding, UsdOptions};");
+    lines.push("use baozi::export::formats::{UsdEncoding, UsdExportOptions};");
   }
   lines.push("");
   lines.push(`let limits = ImportLimits::default()`);
@@ -102,7 +102,7 @@ export function generateRustSnippet(
     lines.push(`    .with_option(GltfCompression::${comp})`);
   } else if (exp.format === "usdz" || exp.format === "usda" || exp.format === "usdc") {
     const enc = exp.format === "usdz" ? "Usdz" : exp.format === "usdc" ? "Usdc" : "Usda";
-    lines.push(`    .with_option(UsdOptions::new(UsdEncoding::${enc}))`);
+    lines.push(`    .with_option(UsdExportOptions::new(UsdEncoding::${enc}))`);
   }
   lines.push(";");
   lines.push(

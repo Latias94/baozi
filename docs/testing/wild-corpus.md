@@ -5,11 +5,11 @@ robustness check, not a requirement that every asset import or export successful
 
 ## Run locally
 
-Build the CLI from this checkout with Rust 1.88.0. The harness uses only the standard
+Build the CLI from this checkout with Rust 1.95.0. The harness uses only the standard
 library and supports Python 3.9–3.13.
 
 ```sh
-cargo +1.88.0 build --locked --release -p baozi-cli
+cargo +1.95.0 build --locked --release -p baozi-cli
 python3 scripts/run_wild_corpus.py \
   --baozi target/release/baozi --report-dir "/path/to/corpus-report" -- \
   "/path/to/glTF-Sample-Assets/Models" "/path/to/assimp/test/models" "/path/to/DCC exports"
@@ -69,5 +69,5 @@ Use the local runner for all other corpora.
 
 ```sh
 python3 -B -m unittest discover -s scripts/tests -p test_wild_corpus.py
-cargo +1.88.0 nextest run --locked -p baozi-cli --test convert_units
+cargo +1.95.0 nextest run --locked -p baozi-cli --test convert_units
 ```

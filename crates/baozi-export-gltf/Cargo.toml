@@ -1,0 +1,32 @@
+[package]
+name = "baozi-export-gltf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-export-gltf"
+authors.workspace = true
+description = "glTF 2.0 and GLB exporter for Baozi"
+readme = "README.md"
+keywords = ["3d", "gltf", "glb", "export"]
+categories = ["graphics", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["meshopt"]
+meshopt = []
+
+[dependencies]
+baozi-core.workspace = true
+baozi-export.workspace = true
+baozi-postprocess.workspace = true
+base64.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+baozi-eval.workspace = true

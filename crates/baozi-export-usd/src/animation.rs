@@ -1,0 +1,349 @@
+use std::collections::HashMap;
+
+use baozi_core::{
+    AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AuthoredTransform, MeshInstanceId, NodeId, Quat, Scene,
+};
+
+use baozi_export::{ExportContext, ExportError};
+
+use super::{
+    layer::{Field, Layer, Prim, Value},
+    project::{matrix, xform_order},
+};
+
+#[derive(Default)]
+pub(super) struct Motion<'a> {
+    nodes: HashMap<NodeId, NodeMotion<'a>>,
+    morphs: HashMap<MeshInstanceId, Vec<Curve<'a>>>,
+}
+
+#[derive(Default)]
+pub(super) struct NodeMotion<'a> {
+    curves: [Option<Curve<'a>>; 3],
+}
+
+#[derive(Clone, Copy)]
+struct Curve<'a>(&'a AnimationChannel);
+
+pub(super) struct Trs {
+    pub(super) translation: [f32; 3],
+    pub(super) rotation: [f32; 4],
+    pub(super) scale: [f32; 3],
+}
+
+impl Motion<'_> {
+    pub(super) fn new<'a>(
+        scene: &'a Scene,
+        layer: &mut Layer,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<Motion<'a>, ExportError> {
+        let mut result = Motion::default();
+        let Some(clip) = scene.animations.first() else {
+            return Ok(result);
+        };
+        if scene.animations.len() > 1 {
+            ctx.warn_loss(
+                "usd.animation_clips",
+                "an OpenUSD layer carries one timeline; exporting only the first clip",
+            )?;
+        }
+        if !clip.metadata.is_empty() || clip.channels.is_empty() {
+            ctx.warn_loss(
+                "usd.animation_metadata",
+                "clip metadata and empty clips are not retained",
+            )?;
+        }
+        for channel in &clip.channels {
+            ctx.check_cancelled()?;
+            let target = match channel.target {
+                AnimationTarget::NodeTranslation(id) => (id, 0),
+                AnimationTarget::NodeRotation(id) => (id, 1),
+                AnimationTarget::NodeScale(id) => (id, 2),
+                AnimationTarget::MeshInstanceMorphWeights(id)
+                | AnimationTarget::SparseMorphWeight { instance: id, .. } => {
+                    diagnose_curve(channel, ctx)?;
+                    result.morphs.entry(id).or_default().push(Curve(channel));
+                    continue;
+                }
+                _ => {
+                    ctx.warn_loss(
+                        "usd.animation_target",
+                        "OpenUSD export does not map this animation target to a schema property",
+                    )?;
+                    continue;
+                }
+            };
+            diagnose_curve(channel, ctx)?;
+            result.nodes.entry(target.0).or_default().curves[target.1] = Some(Curve(channel));
+        }
+        if !result.nodes.is_empty() || !result.morphs.is_empty() {
+            layer.metadata.extend([
+                Field::new("timeCodesPerSecond", Value::Double(1.0)),
+                Field::new("startTimeCode", Value::Double(0.0)),
+                Field::new("endTimeCode", Value::Double(clip.duration)),
+            ]);
+            if let Some(name) = &clip.name {
+                layer
+                    .metadata
+                    .push(Field::new("documentation", Value::String(name.clone())));
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn node(
+        &self,
+        id: NodeId,
+        transform: AuthoredTransform,
+        prim: &mut Prim,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let Some(tracks) = self.node_tracks(id) else {
+            matrix(prim, transform.to_matrix());
+            return Ok(());
+        };
+        let rest = Trs::from_transform(transform)?;
+        let order = ["xformOp:translate", "xformOp:orient", "xformOp:scale"];
+        let casts = ["float3", "quatf", "float3"];
+        for (slot, (name, type_name)) in order.into_iter().zip(casts).enumerate() {
+            let default = match slot {
+                0 => Value::Vec3(rest.translation),
+                1 => Value::Quat(rest.rotation),
+                _ => Value::Vec3(rest.scale),
+            };
+            let samples = if let Some(curve) = tracks.curves[slot] {
+                let mut samples = Vec::new();
+                reserve(&mut samples, curve.0.timestamps.len())?;
+                for &time in &curve.0.timestamps {
+                    ctx.check_cancelled()?;
+                    let value = if slot == 1 {
+                        Value::Quat(curve.rotation(time))
+                    } else {
+                        Value::Vec3(curve.vector(time))
+                    };
+                    samples.push((time, value));
+                }
+                samples
+            } else {
+                Vec::new()
+            };
+            prim.sampled(name, type_name, default, samples);
+        }
+        xform_order(prim, order);
+        Ok(())
+    }
+
+    pub(super) fn node_tracks(&self, id: NodeId) -> Option<&NodeMotion<'_>> {
+        self.nodes.get(&id)
+    }
+
+    pub(super) fn morph_samples(
+        &self,
+        instance: MeshInstanceId,
+        defaults: &[f32],
+        ctx: &ExportContext<'_>,
+    ) -> Result<Vec<(f64, Value)>, ExportError> {
+        let Some(curves) = self.morphs.get(&instance) else {
+            return Ok(Vec::new());
+        };
+        let times = timestamps(
+            curves.iter().map(|curve| curve.0.timestamps.as_slice()),
+            ctx,
+        )?;
+        let mut samples = Vec::new();
+        reserve(&mut samples, times.len())?;
+        for time in times {
+            ctx.check_cancelled()?;
+            let mut values = Vec::new();
+            reserve(&mut values, defaults.len())?;
+            values.extend_from_slice(defaults);
+            for &curve in curves {
+                match (&curve.0.target, &curve.0.values) {
+                    (
+                        AnimationTarget::SparseMorphWeight { target_index, .. },
+                        AnimationValues::Scalar(keys),
+                    ) => {
+                        values[*target_index as usize] = curve.linear(time, |index| keys[index]);
+                    }
+                    (
+                        _,
+                        AnimationValues::MorphWeights {
+                            target_count,
+                            values: keys,
+                        },
+                    ) => {
+                        let (from, to, factor) = curve.bracket(time);
+                        for (lane, value) in values.iter_mut().enumerate() {
+                            check_row(lane, ctx)?;
+                            *value = interpolate(
+                                keys[from * target_count + lane],
+                                keys[to * target_count + lane],
+                                factor,
+                            );
+                        }
+                    }
+                    _ => {
+                        return Err(ExportError::invalid_data(
+                            "invalid OpenUSD morph animation values",
+                        ));
+                    }
+                }
+            }
+            samples.push((time, Value::Floats(values)));
+        }
+        Ok(samples)
+    }
+}
+
+fn diagnose_curve(
+    channel: &AnimationChannel,
+    ctx: &mut ExportContext<'_>,
+) -> Result<(), ExportError> {
+    if channel.timestamps.len() > 1
+        && !matches!(
+            channel.interpolation,
+            AnimationInterpolation::Linear | AnimationInterpolation::Slerp
+        )
+    {
+        ctx.warn_loss("usd.animation_interpolation", "the OpenUSD timeline uses linear or spherical interpolation, preserving key values only")?;
+    }
+    if channel.extrapolation != AnimationExtrapolation::Clamp {
+        ctx.warn_loss(
+            "usd.animation_extrapolation",
+            "the OpenUSD timeline clamps interpolated attributes to their first and last keys",
+        )?;
+    }
+    Ok(())
+}
+
+impl Trs {
+    pub(super) fn from_transform(transform: AuthoredTransform) -> Result<Self, ExportError> {
+        let AuthoredTransform::Trs {
+            translation,
+            rotation,
+            scale,
+        } = transform
+        else {
+            return Err(ExportError::invalid_data(
+                "OpenUSD animation targets require an authored TRS",
+            ));
+        };
+        Ok(Self {
+            translation: translation.to_array(),
+            rotation: quaternion(rotation),
+            scale: scale.to_array(),
+        })
+    }
+}
+
+impl NodeMotion<'_> {
+    pub(super) fn timestamps(&self, lane: usize) -> Option<&[f64]> {
+        self.curves[lane].map(|curve| curve.0.timestamps.as_slice())
+    }
+
+    pub(super) fn vector(&self, lane: usize, time: Option<f64>, rest: [f32; 3]) -> [f32; 3] {
+        self.curves[lane]
+            .zip(time)
+            .map_or(rest, |(curve, time)| curve.vector(time))
+    }
+
+    pub(super) fn rotation(&self, time: Option<f64>, rest: [f32; 4]) -> [f32; 4] {
+        self.curves[1]
+            .zip(time)
+            .map_or(rest, |(curve, time)| curve.rotation(time))
+    }
+}
+
+impl Curve<'_> {
+    fn bracket(self, time: f64) -> (usize, usize, f64) {
+        let times = &self.0.timestamps;
+        let upper = times.partition_point(|&key| key <= time);
+        let first = upper.saturating_sub(1);
+        let last = upper.min(times.len() - 1);
+        let factor = if first == last {
+            0.0
+        } else {
+            (time - times[first]) / (times[last] - times[first])
+        };
+        let stride = if matches!(
+            self.0.interpolation,
+            AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier
+        ) {
+            3
+        } else {
+            1
+        };
+        (
+            first * stride + stride / 2,
+            last * stride + stride / 2,
+            factor,
+        )
+    }
+
+    fn linear(self, time: f64, read: impl Fn(usize) -> f32) -> f32 {
+        let (from, to, factor) = self.bracket(time);
+        interpolate(read(from), read(to), factor)
+    }
+
+    fn vector(self, time: f64) -> [f32; 3] {
+        let AnimationValues::Vec3(values) = &self.0.values else {
+            unreachable!("validated vector channel")
+        };
+        let (from, to, factor) = self.bracket(time);
+        std::array::from_fn(|lane| interpolate(values[from][lane], values[to][lane], factor))
+    }
+
+    fn rotation(self, time: f64) -> [f32; 4] {
+        let AnimationValues::Quat(values) = &self.0.values else {
+            unreachable!("validated quaternion channel")
+        };
+        let (from, to, factor) = self.bracket(time);
+        quaternion(
+            Quat::from_array(values[from]).slerp(Quat::from_array(values[to]), factor as f32),
+        )
+    }
+}
+
+fn interpolate(from: f32, to: f32, factor: f64) -> f32 {
+    (f64::from(from) + (f64::from(to) - f64::from(from)) * factor) as f32
+}
+
+fn quaternion(rotation: Quat) -> [f32; 4] {
+    let [x, y, z, real] = rotation.normalize_or_identity().to_array();
+    [real, x, y, z]
+}
+
+pub(super) fn timestamps<'a>(
+    sources: impl Iterator<Item = &'a [f64]>,
+    ctx: &ExportContext<'_>,
+) -> Result<Vec<f64>, ExportError> {
+    let mut keys = Vec::new();
+    for source in sources {
+        ctx.check_cancelled()?;
+        keys.try_reserve(source.len())
+            .map_err(|_| animation_size())?;
+        keys.extend_from_slice(source);
+    }
+    keys.sort_unstable_by(f64::total_cmp);
+    keys.dedup();
+    ctx.check_cancelled()?;
+    Ok(keys)
+}
+
+pub(super) fn reserve<T>(buffer: &mut Vec<T>, extra: usize) -> Result<(), ExportError> {
+    buffer
+        .try_reserve_exact(extra)
+        .map_err(|_| animation_size())
+}
+
+fn animation_size() -> ExportError {
+    ExportError::invalid_data("OpenUSD animation exceeds the available output capacity")
+}
+
+pub(super) fn check_row(row: usize, ctx: &ExportContext<'_>) -> Result<(), ExportError> {
+    if row.is_multiple_of(16384) {
+        ctx.check_cancelled()?;
+    }
+    Ok(())
+}

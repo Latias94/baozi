@@ -22,10 +22,14 @@ dependencies = [
  "baozi-draco",
  "baozi-eval",
  "baozi-export",
+ "baozi-export-3mf",
+ "baozi-export-gltf",
+ "baozi-export-usd",
  "baozi-format-3mf",
  "baozi-format-collada",
  "baozi-format-fbx",
  "baozi-format-gltf",
+ "baozi-format-mesh",
  "baozi-format-usd",
  "baozi-image-codec",
  "baozi-import",
@@ -61,16 +65,43 @@ name = "baozi-export"
 version = "0.1.0"
 dependencies = [
  "baozi-core",
+ "thiserror",
+]
+
+[[package]]
+name = "baozi-export-3mf"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-export",
+ "flate2",
+ "quick-xml",
+ "rawzip",
+]
+
+[[package]]
+name = "baozi-export-gltf"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-export",
  "baozi-postprocess",
  "base64",
  "bytemuck",
- "flate2",
+ "glam",
+ "serde_json",
+]
+
+[[package]]
+name = "baozi-export-usd"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-export",
+ "baozi-postprocess",
  "glam",
  "half",
- "quick-xml",
  "rawzip",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -109,6 +140,14 @@ dependencies = [
  "bytemuck",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "baozi-format-mesh"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
 ]
 
 [[package]]

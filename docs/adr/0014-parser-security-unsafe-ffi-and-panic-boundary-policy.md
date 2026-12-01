@@ -117,7 +117,7 @@ structured errors. Baozi's calls into trusted extensions and telemetry are direc
   [Importer trait](../../crates/baozi-import/src/format.rs) · [Import driver](../../crates/baozi-import/src/registry.rs) · [Asset IO](../../crates/baozi-import/src/io.rs) · [glTF import extension](../../crates/baozi-format-gltf/src/extensions.rs) · [Draco decoder](../../crates/baozi-format-gltf/src/draco.rs)
 - `FormatExporter`, `GltfExportExtension::export`, `ExportSink`, and `PostProcessPass`. A pipeline pass
   edits the scene in place, and a sink controls publication and cleanup of its outputs.
-  [Export driver](../../crates/baozi-export/src/registry.rs) · [glTF export extension](../../crates/baozi-export/src/formats/gltf/extensions.rs) · [Export sink](../../crates/baozi-export/src/sink.rs) · [Pass trait](../../crates/baozi-postprocess/src/pipeline.rs)
+  [Export driver](../../crates/baozi-export/src/registry.rs) · [glTF export extension](../../crates/baozi-export-gltf/src/extensions.rs) · [Export sink](../../crates/baozi-export/src/sink.rs) · [Pass trait](../../crates/baozi-postprocess/src/pipeline.rs)
 - Progress callbacks from `ImportOptions::with_progress`, `ExportOptions::with_progress`, and
   `PassContext::with_progress`, plus `ObservingAssetIo` read observers. These callbacks run
   synchronously at the point of notification. File and sink exports report completion after

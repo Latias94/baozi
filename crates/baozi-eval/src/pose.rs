@@ -238,9 +238,9 @@ impl SceneEvaluator {
         }
     }
 
-    /// Prepares an evaluator with the VRM node constraints projected into this scene.
+    /// Prepares an evaluator with the typed VRM node constraints in this scene.
     ///
-    /// Rebuild it after editing the node hierarchy or VRM projection. Retain the authored
+    /// Rebuild it after editing the node hierarchy or constraint bindings. Retain the authored
     /// glTF coordinate basis so the constraint axes use the scene's local coordinates.
     #[cfg(feature = "vrm")]
     pub fn with_vrm_constraints(scene: &Scene) -> Result<Self, EvalError> {

@@ -81,6 +81,23 @@ impl FormatRegistry {
         self.formats.iter().map(|format| format.info())
     }
 
+    pub(crate) fn select_for_context(
+        &self,
+        path: &AssetPath,
+        context: &mut ImportContext<'_>,
+        format_id: Option<&str>,
+    ) -> Result<&dyn FormatImporter, ImportError> {
+        context.report_progress("probe", Some(0.0))?;
+        if let Some(id) = format_id {
+            return self
+                .get(id)
+                .ok_or_else(|| ImportErrorKind::UnknownFormatId(id.to_owned()).into());
+        }
+        let length = context.primary_len();
+        let mut buffer = [0; PROBE_BYTES];
+        self.select(path, context.header(&mut buffer)?, length)
+    }
+
     fn select(
         &self,
         path: &AssetPath,
@@ -576,20 +593,10 @@ impl Importer {
         options: &'a ImportOptions,
     ) -> Result<(&'a dyn FormatImporter, ImportContext<'a>), ImportError> {
         let mut context = ImportContext::new(options, io, path, handle)?;
-        context.set_fallback_options(&self.fallback_options);
-        let selection = (|| {
-            context.report_progress("probe", Some(0.0))?;
-            if let Some(id) = options.format_id() {
-                self.registry
-                    .get(id)
-                    .ok_or_else(|| ImportErrorKind::UnknownFormatId(id.to_owned()).into())
-            } else {
-                let len = context.primary_len();
-                let mut buffer = [0; PROBE_BYTES];
-                self.registry
-                    .select(path, context.header(&mut buffer)?, len)
-            }
-        })();
+        context.set_host(&self.registry, &self.fallback_options);
+        let selection = self
+            .registry
+            .select_for_context(path, &mut context, options.format_id());
         let importer = match selection {
             Ok(importer) => importer,
             Err(error) => return Err(context.into_error(error, None)),
@@ -616,13 +623,7 @@ impl Importer {
         handle: AssetHandle,
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
-        let (scene, format, context) =
-            self.execute(io, path, handle, options, |importer, context| {
-                let scene = importer.import(context)?;
-                context.check_cancelled()?;
-                options.limits().validate_scene(&scene)?;
-                Ok(scene)
-            })?;
+        let (scene, format, context) = self.execute(io, path, handle, options, import_scene)?;
         let (diagnostics, observed_assets) = context.finish();
         Ok(ImportReport {
             scene,
@@ -641,22 +642,42 @@ impl Importer {
         operation: impl FnOnce(&dyn FormatImporter, &mut ImportContext<'_>) -> Result<T, ImportError>,
     ) -> Result<(T, FormatInfo, ImportContext<'a>), ImportError> {
         let (importer, mut context) = self.prepare(io, path, handle, options)?;
-        let format = importer.info();
-        #[cfg(feature = "tracing")]
-        let _span = tracing::debug_span!("import asset", format = format.id).entered();
-        let result = (|| {
-            context.report_progress("parse", None)?;
-            let attempted = operation(importer, &mut context);
-            context.check_cancelled()?;
-            let output = attempted?;
-            context.report_progress("complete", Some(1.0))?;
-            Ok(output)
-        })();
+        let (format, result) = execute_selected(importer, &mut context, "complete", operation);
         match result {
             Ok(output) => Ok((output, format, context)),
             Err(error) => Err(context.into_error(error, Some(format))),
         }
     }
+}
+
+pub(crate) fn execute_selected<T>(
+    importer: &dyn FormatImporter,
+    context: &mut ImportContext<'_>,
+    completion_stage: &str,
+    operation: impl FnOnce(&dyn FormatImporter, &mut ImportContext<'_>) -> Result<T, ImportError>,
+) -> (FormatInfo, Result<T, ImportError>) {
+    let format = importer.info();
+    #[cfg(feature = "tracing")]
+    let _span = tracing::debug_span!("import asset", format = format.id).entered();
+    let result = (|| {
+        context.report_progress("parse", None)?;
+        let attempted = operation(importer, context);
+        context.check_cancelled()?;
+        let output = attempted?;
+        context.report_progress(completion_stage, Some(1.0))?;
+        Ok(output)
+    })();
+    (format, result)
+}
+
+pub(crate) fn import_scene(
+    importer: &dyn FormatImporter,
+    context: &mut ImportContext<'_>,
+) -> Result<Scene, ImportError> {
+    let scene = importer.import(context)?;
+    context.check_cancelled()?;
+    context.limits().validate_scene(&scene)?;
+    Ok(scene)
 }
 
 fn memory_asset(

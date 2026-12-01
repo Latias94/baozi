@@ -1,6 +1,7 @@
 use baozi_core::{
-    AlphaMode, AnimationTarget, GltfAnimationPointer, GltfPointerHost, ImageId, Material,
-    MaterialId, MetadataMap, MetadataValue, NodeId, Primitive, Scene, TextureRole, ValidationError,
+    AlphaMode, AnimationTarget, GltfAnimationPointer, GltfPointerHost, Material, MaterialId,
+    MetadataMap, MetadataValue, NodeId, Primitive, Scene, TextureRole, ValidationError,
+    vrm::VrmData,
 };
 
 use super::{
@@ -148,7 +149,15 @@ pub(super) fn transform_target(target: &AnimationTarget) -> Option<NodeId> {
     }
 }
 
-/// Marks transform-animated nodes, nodes referenced by VRM projection, and their descendants.
+pub(super) fn vrm_nodes(scene: &Scene) -> impl Iterator<Item = NodeId> + '_ {
+    scene
+        .vrm
+        .as_deref()
+        .into_iter()
+        .flat_map(VrmData::referenced_nodes)
+}
+
+/// Marks transform-animated nodes, nodes referenced by VRM data, and their descendants.
 /// The result has one entry per scene node. Invalid animation targets or child IDs cause an
 /// error. VRM entries referring outside the node arena are ignored.
 pub fn animated_node_subtrees(
@@ -157,16 +166,20 @@ pub fn animated_node_subtrees(
 ) -> Result<Vec<bool>, PostProcessError> {
     context.check_cancelled()?;
     let mut pending = Vec::new();
-    let vrm_nodes = vrm_ids(&scene.metadata, "nodes")
-        .map(NodeId)
-        .filter(|id| id.index() < scene.nodes.len());
     let mut dynamic = filled(scene.nodes.len(), false)?;
+    for (index, node) in vrm_nodes(scene).enumerate() {
+        checkpoint(Some(context), index)?;
+        if node.index() < dynamic.len() {
+            pending.try_reserve(1)?;
+            pending.push(node);
+        }
+    }
     let animation_nodes = scene
         .animations
         .iter()
         .flat_map(|clip| &clip.channels)
         .filter_map(|channel| transform_target(&channel.target));
-    for (index, node) in vrm_nodes.chain(animation_nodes).enumerate() {
+    for (index, node) in animation_nodes.enumerate() {
         checkpoint(Some(context), index)?;
         pending.try_reserve(1)?;
         pending.push(node);
@@ -186,144 +199,4 @@ pub fn animated_node_subtrees(
         }
     }
     Ok(dynamic)
-}
-
-fn vrm_projection<'a>(metadata: &'a MetadataMap, arena: &str) -> Option<&'a MetadataMap> {
-    metadata_map(metadata.get("vrm")?)
-        .and_then(|vrm| metadata_map(vrm.get("projection")?))
-        .and_then(|projection| metadata_map(projection.get(arena)?))
-}
-
-pub(super) fn vrm_ids<'a>(
-    metadata: &'a MetadataMap,
-    arena: &str,
-) -> impl Iterator<Item = u32> + 'a {
-    vrm_projection(metadata, arena)
-        .into_iter()
-        .flat_map(|map| map.values())
-        .filter_map(|value| match value {
-            MetadataValue::Uint(id) => u32::try_from(*id).ok(),
-            _ => None,
-        })
-}
-
-/// Maps old IDs to new IDs for one arena in the VRM projection.
-#[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
-pub(crate) enum VrmProjectionRemap<'a> {
-    /// Updates IDs in the `nodes` projection.
-    Nodes(&'a [Option<NodeId>]),
-    /// Updates IDs in the `materials` projection.
-    Materials(&'a [Option<MaterialId>]),
-    /// Updates IDs in the `images` projection.
-    Images(&'a [Option<ImageId>]),
-}
-
-/// Updates projected VRM IDs under `metadata["vrm"]["projection"]` after arena compaction.
-///
-/// Each position of the mapping represents an old ID. Entries mapped to `None` or outside the
-/// mapping are removed. Non-ID metadata is preserved. Call [`vrm_referenced`] before compaction
-/// to protect projected IDs that should survive it.
-pub(crate) fn remap_vrm_projection(metadata: &mut MetadataMap, remap: VrmProjectionRemap<'_>) {
-    if let Some(MetadataValue::Map(vrm)) = metadata.get_mut("vrm")
-        && let Some(MetadataValue::Map(projection)) = vrm.get_mut("projection")
-    {
-        match remap {
-            VrmProjectionRemap::Nodes(remap) => remap_vrm_entries(projection, "nodes", remap),
-            VrmProjectionRemap::Materials(remap) => {
-                remap_vrm_entries(projection, "materials", remap)
-            }
-            VrmProjectionRemap::Images(remap) => remap_vrm_entries(projection, "images", remap),
-        }
-    }
-}
-
-fn remap_vrm_entries<Id: Copy + Into<u32>>(
-    projection: &mut MetadataMap,
-    arena: &str,
-    remap: &[Option<Id>],
-) {
-    if let Some(MetadataValue::Map(ids)) = projection.get_mut(arena) {
-        ids.retain(|_, value| {
-            let MetadataValue::Uint(id) = value else {
-                return true;
-            };
-            let Some(mapped) = usize::try_from(*id)
-                .ok()
-                .and_then(|id| remap.get(id).copied().flatten())
-            else {
-                return false;
-            };
-            *id = u64::from(mapped.into());
-            true
-        });
-    }
-}
-
-pub(super) fn metadata_map(value: &MetadataValue) -> Option<&MetadataMap> {
-    match value {
-        MetadataValue::Map(map) => Some(map),
-        _ => None,
-    }
-}
-
-/// Marks projected VRM IDs in the given arena as `true` in an existing keep mask.
-/// The mask is indexed by old ID. Missing or malformed entries and IDs outside it are ignored.
-pub(crate) fn vrm_referenced(metadata: &MetadataMap, arena: &str, keep: &mut [bool]) {
-    for id in vrm_ids(metadata, arena) {
-        if let Some(slot) = keep.get_mut(id as usize) {
-            *slot = true;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vrm_projection_remaps_only_the_selected_arena() {
-        let initial = MetadataValue::Map(MetadataMap::from([
-            ("moved".into(), MetadataValue::Uint(1)),
-            ("removed".into(), MetadataValue::Uint(0)),
-            ("out_of_range".into(), MetadataValue::Uint(u64::MAX)),
-            ("raw".into(), MetadataValue::String("opaque".into())),
-        ]));
-        let projection: MetadataMap = ["nodes", "materials", "images", "other"]
-            .into_iter()
-            .map(|arena| (arena.into(), initial.clone()))
-            .collect();
-        let metadata_with = |projection| {
-            MetadataMap::from([(
-                "vrm".into(),
-                MetadataValue::Map(MetadataMap::from([(
-                    "projection".into(),
-                    MetadataValue::Map(projection),
-                )])),
-            )])
-        };
-        for (arena, remap) in [
-            ("nodes", VrmProjectionRemap::Nodes(&[None, Some(NodeId(2))])),
-            (
-                "materials",
-                VrmProjectionRemap::Materials(&[None, Some(MaterialId(2))]),
-            ),
-            (
-                "images",
-                VrmProjectionRemap::Images(&[None, Some(ImageId(2))]),
-            ),
-        ] {
-            let mut metadata = metadata_with(projection.clone());
-            remap_vrm_projection(&mut metadata, remap);
-            let mut expected = projection.clone();
-            expected.insert(
-                arena.into(),
-                MetadataValue::Map(MetadataMap::from([
-                    ("moved".into(), MetadataValue::Uint(2)),
-                    ("raw".into(), MetadataValue::String("opaque".into())),
-                ])),
-            );
-            assert_eq!(metadata, metadata_with(expected));
-        }
-    }
 }

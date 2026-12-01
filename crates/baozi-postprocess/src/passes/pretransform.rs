@@ -6,7 +6,7 @@ use baozi_core::{
 };
 
 use super::normals::{to_f32, unit};
-use super::scene_references::{is_pinned, vrm_ids};
+use super::scene_references::{is_pinned, vrm_nodes};
 use super::space::{map_positions, reverse_winding};
 use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
@@ -178,11 +178,11 @@ fn protected_nodes(
         pending.extend(skin.joints.iter().copied());
         pending.extend(skin.skeleton);
     }
-    pending.extend(
-        vrm_ids(&scene.metadata, "nodes")
-            .map(NodeId)
-            .filter(|id| id.index() < scene.nodes.len()),
-    );
+    for (index, node) in vrm_nodes(scene).enumerate() {
+        checkpoint(Some(ctx), index)?;
+        pending.try_reserve(1)?;
+        pending.push(node);
+    }
     for (index, node) in scene.nodes.iter().enumerate() {
         checkpoint(Some(ctx), index)?;
         if is_pinned(&node.metadata) {
@@ -288,8 +288,12 @@ fn unit_direction([a, b, c]: [[f64; 3]; 3], direction: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use baozi_core::{
-        AttributeDomain, AuthoredTransform, LogicalMesh, MeshInstance, MetadataMap, MetadataValue,
-        Quat, TangentAttribute, TopologyKind, Vec3,
+        AttributeDomain, AuthoredTransform, LogicalMesh, MeshInstance, MetadataMap, Quat,
+        TangentAttribute, TopologyKind, Vec3,
+        vrm::{
+            VrmAvatar, VrmData, VrmFirstPerson, VrmMeshAnnotation, VrmMeshAnnotationKind,
+            VrmSpecVersion,
+        },
     };
 
     use super::*;
@@ -346,19 +350,16 @@ mod tests {
                 });
                 primitive
             }])],
-            metadata: MetadataMap::from([(
-                "vrm".into(),
-                MetadataValue::Map(MetadataMap::from([(
-                    "projection".into(),
-                    MetadataValue::Map(MetadataMap::from([(
-                        "nodes".into(),
-                        MetadataValue::Map(MetadataMap::from([(
-                            "42".into(),
-                            MetadataValue::Uint(0),
-                        )])),
-                    )])),
-                )])),
-            )]),
+            vrm: Some(Box::new({
+                let mut avatar = VrmAvatar::new("1.0");
+                avatar.first_person = Some(VrmFirstPerson::new(vec![VrmMeshAnnotation::new(
+                    NodeId(0),
+                    VrmMeshAnnotationKind::Both,
+                )]));
+                let mut vrm = VrmData::new(VrmSpecVersion::V1);
+                vrm.avatar = Some(avatar);
+                vrm
+            })),
             ..Default::default()
         };
 
@@ -368,7 +369,7 @@ mod tests {
             .unwrap();
 
         scene.validate().unwrap();
-        assert_eq!(scene.metadata, original.metadata);
+        assert_eq!(scene.vrm, original.vrm);
         assert_eq!(scene.mesh_instances[..2], original.mesh_instances[..2]);
         assert_eq!(scene[MeshId(0)], original[MeshId(0)]);
         let baked = &scene[MeshInstanceId(2)];

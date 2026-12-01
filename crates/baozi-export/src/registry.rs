@@ -219,21 +219,21 @@ fn valid_extension(extension: &str) -> bool {
 
 /// Validates scenes and exports them with registered format plugins.
 ///
-/// `Exporter::default()` registers the enabled built-in plugins. Use [`Self::new`]
-/// for a custom registry.
+/// `Exporter::default()` registers the enabled classic mesh writers. Use [`Self::new`]
+/// for a custom registry, or [`Self::register`] to add another encoder.
 ///
 /// ```
-/// # #[cfg(feature = "format-gltf")]
+/// # #[cfg(feature = "format-stl")]
 /// # fn main() -> Result<(), baozi_export::ExportError> {
 /// use baozi_core::Scene;
 /// use baozi_export::Exporter;
 ///
-/// let (assets, report) = Exporter::default().export_to_memory("scene.gltf", &Scene::default())?;
-/// assert_eq!(assets.primary_name, "scene.gltf");
-/// assert_eq!(report.format.id, "gltf");
+/// let (assets, report) = Exporter::default().export_to_memory("scene.stl", &Scene::default())?;
+/// assert_eq!(assets.primary_name, "scene.stl");
+/// assert_eq!(report.format.id, "stl");
 /// # Ok(())
 /// # }
-/// # #[cfg(not(feature = "format-gltf"))]
+/// # #[cfg(not(feature = "format-stl"))]
 /// # fn main() {}
 /// ```
 #[derive(Debug)]
@@ -245,18 +245,12 @@ pub struct Exporter {
 impl Default for Exporter {
     fn default() -> Self {
         let formats: Vec<Box<dyn FormatExporter>> = vec![
-            #[cfg(feature = "format-gltf")]
-            Box::new(crate::formats::GltfExporter),
             #[cfg(feature = "format-stl")]
             Box::new(crate::formats::StlExporter),
             #[cfg(feature = "format-obj")]
             Box::new(crate::formats::ObjExporter),
             #[cfg(feature = "format-ply")]
             Box::new(crate::formats::PlyExporter),
-            #[cfg(feature = "format-3mf")]
-            Box::new(crate::formats::ThreeMfExporter),
-            #[cfg(feature = "format-usd")]
-            Box::new(crate::formats::UsdExporter),
         ];
         let routes = formats
             .iter()

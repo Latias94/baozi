@@ -82,7 +82,7 @@ pub fn load_bytes(name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError>
     feature = "export-3mf",
     feature = "export-usd",
 ))]
-pub use export_api::*;
+pub mod export;
 
 #[cfg(any(
     feature = "export-gltf",
@@ -92,26 +92,21 @@ pub use export_api::*;
     feature = "export-3mf",
     feature = "export-usd",
 ))]
-mod export_api {
-    use super::Scene;
+pub use export::{
+    ExportError, ExportErrorKind, ExportMode, ExportOption, ExportOptions, ExportReport,
+    ExportSink, ExportedAssets, Exporter, export_bytes,
+};
 
-    pub use baozi_export as export;
-    pub use baozi_export::{
-        ExportError, ExportErrorKind, ExportMode, ExportOption, ExportOptions, ExportReport,
-        ExportSink, ExportedAssets, Exporter,
-    };
-
-    /// Exports a scene as one self-contained asset with the format implied by `name`.
-    pub fn export_bytes(name: &str, scene: &Scene) -> Result<(Vec<u8>, ExportReport), ExportError> {
-        Exporter::default().export_to_bytes(name, scene)
-    }
-
-    /// Exports a scene to a native file and any sidecars required by its format.
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    pub fn export_file(
-        path: impl AsRef<std::path::Path>,
-        scene: &Scene,
-    ) -> Result<ExportReport, ExportError> {
-        Exporter::default().export_to_file(path, scene)
-    }
-}
+#[cfg(all(
+    feature = "fs",
+    not(target_family = "wasm"),
+    any(
+        feature = "export-gltf",
+        feature = "export-stl",
+        feature = "export-obj",
+        feature = "export-ply",
+        feature = "export-3mf",
+        feature = "export-usd",
+    ),
+))]
+pub use export::export_file;

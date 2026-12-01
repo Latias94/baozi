@@ -3,7 +3,7 @@
 The [CI workflow](../../.github/workflows/ci.yml) checks formatting, Clippy, tests, doctests,
 rustdoc with warnings denied, licenses, WASM compilation and Cargo packages. The Linux Rust job
 runs the full workspace suite, including headless Vulkan tests on Mesa's software adapter.
-The Windows and macOS jobs check the workspace and run the 16 publishable packages' tests,
+The Windows and macOS jobs check the workspace and run the 20 publishable packages' tests,
 including the CLI and filesystem sidecar cases. GPU tests on other backends are separate.
 [Renderer adapter selection](../../tools/consumers/render-wgpu/README.md)
 
@@ -12,7 +12,7 @@ including the CLI and filesystem sidecar cases. GPU tests on other backends are 
 | Minimal packages | `baozi`, `baozi-core`, `baozi-image-codec`, `baozi-draco`, `baozi-import`, `baozi-format-gltf`, `baozi-eval`, and `baozi-export` without defaults. `baozi-import` also runs separately with only `xml` or only `binary-derive`. |
 | Isolated facade | Each `format-*` and `export-*` feature, plus `draco`, `archive`, `fs`, `postprocess`, `fingerprint`, `parallel`, `export`, `eval`, `eval-derive`, `binary-derive`, `image-codec`, `tracing`, `mint`, `glam`, `bytemuck`, and `serde`, without defaults. |
 | Facade combinations | `format-obj,postprocess`, `export,format-vrm`, `format-usd,export`, and `parallel` with each of `format-fbx`, `format-gltf`, `format-usd`, and `image-codec`. |
-| WASM compile checks | The combined facade profile below on stable and Rust 1.88.0. On Rust 1.88.0, also check bare `baozi-eval`, `baozi-import` with `xml`, and the facade with only `parallel`. These are compile checks, not browser tests. |
+| WASM compile checks | The combined facade profile below on stable and Rust 1.95.0. On Rust 1.95.0, also check bare `baozi-eval`, `baozi-import` with `xml`, and the facade with only `parallel`. These are compile checks, not browser tests. |
 
 ```sh
 cargo fmt --all -- --check
@@ -24,14 +24,14 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-featur
 python3 -m unittest discover -s scripts/tests
 cargo deny --locked --all-features check
 cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
-cargo +1.88.0 check --locked --workspace --all-targets --all-features
-cargo +1.88.0 check --locked -p baozi --no-default-features \
+cargo +1.95.0 check --locked --workspace --all-targets --all-features
+cargo +1.95.0 check --locked -p baozi --no-default-features \
   --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel \
   --target wasm32-unknown-unknown
-cargo +1.88.0 check --locked -p baozi --no-default-features --features parallel --target wasm32-unknown-unknown
+cargo +1.95.0 check --locked -p baozi --no-default-features --features parallel --target wasm32-unknown-unknown
 ```
 
-Install the WASM target with `rustup target add --toolchain 1.88.0 wasm32-unknown-unknown`.
+Install the WASM target with `rustup target add --toolchain 1.95.0 wasm32-unknown-unknown`.
 
 The 12 fuzz targets have separate AddressSanitizer smoke jobs and a
 [scheduled campaign](../../.github/workflows/fuzz.yml). The smoke matrix includes
@@ -46,7 +46,7 @@ hashes and coverage of tracked fixture manifests. It also validates the draft re
 and placeholder digest. Stage new fixtures and their manifest entries before the local parity
 check.
 
-The Rust job packages all 16 crates with Cargo and uses Rust 1.88.0 to run
+The Rust job packages all 20 crates with Cargo and uses Rust 1.95.0 to run
 `engine_vertex_layout`, `retro_archive`, `wasm_memory_io`, and CLI smoke checks against the
 extracted archives. The CLI smoke covers feature and quality inspection and GLB/USDZ readback.
 On a patch release, compatibility CI checks the eligible registry baseline and runs its

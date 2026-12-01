@@ -125,7 +125,7 @@ An omitted payload or sparse row contributes zero in either mode. Both modes can
 the same mesh, using the original base for each absolute target. Evaluation uses the authored
 weights directly and applies morphs before skinning. Writers that encode offsets can lower
 absolute targets by subtracting the base, with narrowing handled by the writer's loss policy.
-[COLLADA morph controller](../../crates/baozi-format-collada/src/controllers/morph.rs) · [Blend evaluation](../../crates/baozi-eval/src/deform.rs) · [glTF morph export](../../crates/baozi-export/src/formats/gltf/geometry/deformation.rs) · [USD morph export](../../crates/baozi-export/src/formats/usd/deform/morph.rs)
+[COLLADA morph controller](../../crates/baozi-format-collada/src/controllers/morph.rs) · [Blend evaluation](../../crates/baozi-eval/src/deform.rs) · [glTF morph export](../../crates/baozi-export-gltf/src/geometry/deformation.rs) · [USD morph export](../../crates/baozi-export-usd/src/deform/morph.rs)
 
 A `MeshInstance` may provide a complete override vector in the mesh's target order. Evaluation
 starts from that vector when present, otherwise from the logical-mesh defaults. Animation can

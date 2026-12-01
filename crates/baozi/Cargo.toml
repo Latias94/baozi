@@ -21,9 +21,9 @@ fs = ["baozi-import/fs", "baozi-export?/fs"]
 archive = ["baozi-import/archive"]
 binary-derive = ["baozi-import/binary-derive"]
 all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf", "format-vrm", "format-fbx", "format-collada", "format-usd"]
-format-stl = ["baozi-import/encoding_rs"]
-format-obj = ["baozi-import/encoding_rs"]
-format-ply = []
+format-stl = ["dep:baozi-format-mesh", "baozi-format-mesh/stl"]
+format-obj = ["dep:baozi-format-mesh", "baozi-format-mesh/obj"]
+format-ply = ["dep:baozi-format-mesh", "baozi-format-mesh/ply"]
 format-gltf = ["dep:baozi-format-gltf"]
 draco = ["format-gltf", "dep:baozi-draco"]
 format-3mf = ["dep:baozi-format-3mf"]
@@ -39,12 +39,12 @@ parallel = [
     "baozi-image-codec?/parallel",
 ]
 export = ["export-gltf", "export-stl", "export-obj", "export-ply", "export-3mf", "export-usd"]
-export-gltf = ["dep:baozi-export", "baozi-export/meshopt"]
+export-gltf = ["dep:baozi-export", "dep:baozi-export-gltf", "baozi-export-gltf/meshopt"]
 export-stl = ["dep:baozi-export", "baozi-export/format-stl"]
 export-obj = ["dep:baozi-export", "baozi-export/format-obj"]
 export-ply = ["dep:baozi-export", "baozi-export/format-ply"]
-export-3mf = ["dep:baozi-export", "baozi-export/format-3mf"]
-export-usd = ["dep:baozi-export", "baozi-export/format-usd"]
+export-3mf = ["dep:baozi-export", "dep:baozi-export-3mf"]
+export-usd = ["dep:baozi-export", "dep:baozi-export-usd"]
 eval = ["dep:baozi-eval"]
 eval-derive = ["eval", "baozi-eval/derive"]
 image-codec = ["postprocess", "dep:baozi-image-codec"]
@@ -61,6 +61,10 @@ baozi-image-codec = { workspace = true, optional = true }
 baozi-import.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
 baozi-export = { workspace = true, optional = true }
+baozi-export-gltf = { workspace = true, optional = true }
+baozi-export-usd = { workspace = true, optional = true }
+baozi-export-3mf = { workspace = true, optional = true }
+baozi-format-mesh = { workspace = true, optional = true }
 baozi-format-gltf = { workspace = true, optional = true }
 baozi-draco = { workspace = true, optional = true }
 baozi-format-3mf = { workspace = true, optional = true }

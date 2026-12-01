@@ -25,7 +25,7 @@ from generate_scale_workloads import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CARGO = ["cargo", "+1.88.0"]
+CARGO = ["cargo", "+1.95.0"]
 CARGO_FLAGS = ["--locked", "-p", "baozi"]
 OBJ_FLAGS = [*CARGO_FLAGS, "--no-default-features", "--features", "format-obj"]
 SYSTEM_TIME = Path("/usr/bin/time")

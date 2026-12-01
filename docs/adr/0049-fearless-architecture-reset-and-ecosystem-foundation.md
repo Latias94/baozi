@@ -141,6 +141,8 @@ instructions in that measurement.
 - Each importer owns its parser and maps backend data to Baozi-owned types. The host validates the
   resulting scene and reports bounded diagnostics and asset observations. A top-score probe tie
   produces an ambiguity error.
+- Composite importers can delegate to registered readers through `ImportContext::import_nested`.
+  Child imports use the same asset backend and share the parent's file and byte budgets.
 - The default `Lenient` mode recovers from selected format deviations with diagnostics. `Strict`
   rejects those recoveries. Both enforce bounds, resource authorization, and scene invariants.
 [Parser backend policy](0004-parser-backend-and-format-coverage-policy.md) · [Format onboarding](../contributing/format-onboarding.md)
@@ -165,13 +167,15 @@ instructions in that measurement.
 | Runtime evaluation and layout derive | `baozi-eval`, `baozi-eval-derive` |
 | Import contracts and binary derive | `baozi-import`, `baozi-binary-derive` |
 | Geometry processing | `baozi-postprocess` |
-| Format readers | `baozi-format-gltf`, `baozi-format-3mf`, `baozi-format-fbx`, `baozi-format-collada`, `baozi-format-usd` |
+| Format readers | `baozi-format-mesh`, `baozi-format-gltf`, `baozi-format-3mf`, `baozi-format-fbx`, `baozi-format-collada`, `baozi-format-usd` |
 | Optional codecs | `baozi-draco`, `baozi-image-codec` |
-| Output and entry points | `baozi-export`, `baozi`, `baozi-cli` |
+| Export engine and classic writers | `baozi-export` |
+| Format writers | `baozi-export-gltf`, `baozi-export-usd`, `baozi-export-3mf` |
+| Entry points | `baozi`, `baozi-cli` |
 
-The 16 packages use one lockstep version, Rust 1.88, and Edition 2024. The facade defaults to all
+The 20 packages use one lockstep version, Rust 1.95, and Edition 2024. The facade defaults to all
 built-in import profiles, post-processing, and native `fs` where available. Features select
-capabilities. The facade includes lightweight STL, OBJ, and PLY importers. Prefer private,
+capabilities. `baozi-format-mesh` provides standalone STL, OBJ, and PLY readers. Prefer private,
 pure-Rust backend dependencies and check portability, MSRV, licenses, and safety at admission.
 Publishable crates
 forbid unsafe code and use semver requirements for internal dependencies without exact pins.
@@ -181,6 +185,8 @@ Consumers, fuzz targets, and the standalone Bevy integration remain outside the 
 ### 8. Evaluation and Export
 
 `baozi-eval` evaluates authored poses, morph weights, and skinning and packs geometry for renderer
-layouts. `baozi-export` validates scenes and applies a format-specific loss policy to output. Both
-are optional at the facade. Renderers own playback, scheduling, and graphics APIs.
+layouts. `Scene::vrm` stores the typed avatar, spring chains, and node constraints with scene
+arena IDs. `baozi-export` validates scenes and applies a format-specific loss policy. The facade
+registers the export plugins selected by its Cargo features. Renderers own playback, scheduling,
+and graphics APIs.
 [Evaluation guide](../model/reading-animation.md) · [Export guide](../../crates/baozi-export/README.md)

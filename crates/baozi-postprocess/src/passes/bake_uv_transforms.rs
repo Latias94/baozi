@@ -2,12 +2,12 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{
     Material, MaterialId, MetadataValue, Primitive, Scene, TexcoordChannel, TexcoordValues,
-    TextureBinding, TextureRole, TextureTransform, TopologyKind,
+    TextureBinding, TextureRole, TextureTransform, TopologyKind, ValidationError,
 };
 
 use super::{
     float_scale::canonical_f64_bits,
-    scene_references::{has_pointer_animation, metadata_map, vrm_referenced},
+    scene_references::has_pointer_animation,
     tangents::TANGENT_SPACE_TEXTURE_ROLES,
     topology::checkpoint,
     vertex_map::{filled, reserved},
@@ -18,8 +18,8 @@ const NAME: &str = "bake_texture_transforms";
 
 /// Bakes static texture transforms into their UV streams while preserving attribute domains.
 /// Shared or variant materials are specialized for each distinct binding layout as necessary.
-/// Animated or view-space bindings and transforms that would invalidate a required tangent
-/// frame remain on the material, with a diagnostic.
+/// VRM expression targets, animated or view-space bindings, and transforms that would
+/// invalidate a required tangent frame retain their material transforms with a diagnostic.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BakeTextureTransforms;
 
@@ -45,7 +45,18 @@ impl PostProcessPass for BakeTextureTransforms {
             return Ok(());
         }
         let mut animated = filled(scene.materials.len(), false)?;
-        vrm_referenced(&scene.metadata, "materials", &mut animated);
+        if let Some(vrm) = &scene.vrm {
+            for (index, id) in vrm.referenced_materials().enumerate() {
+                checkpoint(Some(context), index)?;
+                let keep = animated
+                    .get_mut(id.index())
+                    .ok_or(ValidationError::InvalidId {
+                        arena: "VRM material",
+                        id: id.0,
+                    })?;
+                *keep = true;
+            }
+        }
         for (material, animated) in scene.materials.iter().zip(&mut animated) {
             *animated |= mtoon_animates_uvs(material);
         }
@@ -98,24 +109,21 @@ fn has_untextured_anisotropy(material: &Material) -> bool {
 }
 
 fn mtoon_animates_uvs(material: &Material) -> bool {
-    material
-        .metadata
-        .get("VRMC_materials_mtoon")
-        .and_then(metadata_map)
-        .is_some_and(|mtoon| {
-            [
-                "uvAnimationScrollXSpeedFactor",
-                "uvAnimationScrollYSpeedFactor",
-                "uvAnimationRotationSpeedFactor",
-            ]
-            .iter()
-            .any(|&key| match mtoon.get(key) {
-                Some(MetadataValue::Float(v)) => *v != 0.0,
-                Some(MetadataValue::Int(v)) => *v != 0,
-                Some(MetadataValue::Uint(v)) => *v != 0,
-                _ => false,
-            })
-        })
+    let Some(MetadataValue::Map(mtoon)) = material.metadata.get("VRMC_materials_mtoon") else {
+        return false;
+    };
+    [
+        "uvAnimationScrollXSpeedFactor",
+        "uvAnimationScrollYSpeedFactor",
+        "uvAnimationRotationSpeedFactor",
+    ]
+    .iter()
+    .any(|&key| match mtoon.get(key) {
+        Some(MetadataValue::Float(v)) => *v != 0.0,
+        Some(MetadataValue::Int(v)) => *v != 0,
+        Some(MetadataValue::Uint(v)) => *v != 0,
+        _ => false,
+    })
 }
 
 fn bake_primitive(

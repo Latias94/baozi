@@ -480,7 +480,7 @@ fn append_does_not_reinterpret_authored_space_or_heal_invalid_input_ids() {
     assert_eq!(target, invalid_original);
 }
 
-fn opaque_scenes() -> [Scene; 2] {
+fn scene_with_opaque_pointer() -> Scene {
     let mut pointer = rigged_scene("Pointer", 7.0);
     pointer.add_animation(AnimationClip::new(
         0.0,
@@ -491,32 +491,21 @@ fn opaque_scenes() -> [Scene; 2] {
             AnimationValues::Scalar(vec![0.5]),
         )],
     ));
-    let mut projected = rigged_scene("Projected", 11.0);
-    let projected_nodes = MetadataMap::from([("42".into(), MetadataValue::Uint(0))]);
-    let projection = MetadataMap::from([("nodes".into(), MetadataValue::Map(projected_nodes))]);
-    projected.metadata.insert(
-        "vrm".into(),
-        MetadataValue::Map(MetadataMap::from([(
-            "projection".into(),
-            MetadataValue::Map(projection),
-        )])),
-    );
-    [pointer, projected]
+    pointer
 }
 
 #[test]
 fn append_rejects_opaque_references_on_either_side_without_edits() {
     let original = rigged_scene("Existing", 2.0);
-    for with_reference in opaque_scenes() {
-        with_reference.validate().unwrap();
-        for (receiver, incoming) in [(&original, &with_reference), (&with_reference, &original)] {
-            let mut target = receiver.clone();
-            assert!(matches!(
-                target.append_cloned(incoming),
-                Err(ValidationError::UnsupportedSceneReference(_))
-            ));
-            assert_eq!(&target, receiver);
-        }
+    let with_reference = scene_with_opaque_pointer();
+    with_reference.validate().unwrap();
+    for (receiver, incoming) in [(&original, &with_reference), (&with_reference, &original)] {
+        let mut target = receiver.clone();
+        assert!(matches!(
+            target.append_cloned(incoming),
+            Err(ValidationError::UnsupportedSceneReference(_))
+        ));
+        assert_eq!(&target, receiver);
     }
 }
 
@@ -770,14 +759,13 @@ fn extraction_rejects_invalid_roots_and_opaque_scene_index_data() {
             id: missing.0
         })
     );
-    for scene in opaque_scenes() {
-        assert!(matches!(
-            scene.extract_subtree(NodeId(0)),
-            Err(ValidationError::UnsupportedSceneReference(_))
-        ));
-        assert!(matches!(
-            scene.extract_animations(),
-            Err(ValidationError::UnsupportedSceneReference(_))
-        ));
-    }
+    let scene = scene_with_opaque_pointer();
+    assert!(matches!(
+        scene.extract_subtree(NodeId(0)),
+        Err(ValidationError::UnsupportedSceneReference(_))
+    ));
+    assert!(matches!(
+        scene.extract_animations(),
+        Err(ValidationError::UnsupportedSceneReference(_))
+    ));
 }

@@ -3,8 +3,7 @@ use std::ops::Index;
 use super::{Scene, arena_id};
 use crate::{
     AnimationClipId, AnimationTarget, CameraId, ImageId, LightId, MaterialId, MaterialVariantId,
-    MeshId, MeshInstanceId, MetadataValue, NodeId, SamplerId, SceneSpace, SkinId, TextureId,
-    ValidationError,
+    MeshId, MeshInstanceId, NodeId, SamplerId, SceneSpace, SkinId, TextureId, ValidationError,
 };
 
 macro_rules! append_arenas {
@@ -62,7 +61,7 @@ macro_rules! append_arenas {
         }
 
         fn extend_scene(target: &mut Scene, source: Scene) {
-            let Scene { name, space: _, roots, metadata, $($arena),+ } = source;
+            let Scene { name, space: _, roots, metadata, vrm: _, $($arena),+ } = source;
             if target.name.is_none() {
                 target.name = name;
             }
@@ -111,8 +110,14 @@ impl Scene {
     ///
     /// Metadata on individual entities is moved intact. Scene metadata is combined by key:
     /// distinct keys are kept, and equal values at the same key retain the destination value.
-    /// Unequal values according to [`MetadataValue`] equality are an error, even if both
+    /// Unequal values according to [`MetadataValue`](crate::MetadataValue) equality are an error, even if both
     /// values are maps. IDs in application metadata are not remapped.
+    ///
+    /// VRM references are rebased. The destination's avatar profile takes precedence if
+    /// present. Spring bone tables and constraints are combined in destination-then-source
+    /// order. On a shared spring bone metadata key, the destination value takes precedence.
+    /// Both inputs must agree on their VRM specification generation when both contain VRM data,
+    /// and on the spring bone extension version when both contain spring bone data.
     ///
     /// The source's owned payloads move into the destination without cloning either scene.
     /// A merge with entities on both sides clears glTF document provenance. A scene with no
@@ -121,8 +126,8 @@ impl Scene {
     /// # Errors
     ///
     /// Both inputs are validated before mutation. Incompatible spaces, conflicting
-    /// metadata, ID overflow, opaque animation pointers, and scene-level VRM index data
-    /// are rejected. The destination is unchanged on error.
+    /// metadata, ID overflow, opaque animation pointers, and incompatible VRM versions
+    /// are rejected. The destination's scene data is unchanged on error.
     pub fn append(&mut self, other: Scene) -> Result<SceneAppendMap, ValidationError> {
         let (space, map) = self.prepare_append(&other)?;
         self.append_prepared(other, space, map)
@@ -153,8 +158,11 @@ impl Scene {
         } else {
             return Err(ValidationError::IncompatibleSceneSpace);
         };
-        check_remappable_references(self)?;
-        check_remappable_references(other)?;
+        check_remappable_animations(self)?;
+        check_remappable_animations(other)?;
+        if let (Some(target), Some(source)) = (&self.vrm, &other.vrm) {
+            target.check_append(source)?;
+        }
         for (key, value) in &other.metadata {
             if self
                 .metadata
@@ -180,6 +188,13 @@ impl Scene {
         if *self == Self::default() {
             *self = incoming;
         } else {
+            if let Some(source) = incoming.vrm.take() {
+                if let Some(target) = &mut self.vrm {
+                    target.append(*source)?;
+                } else {
+                    self.vrm = Some(source);
+                }
+            }
             if has_entities(self) && has_entities(&incoming) {
                 self.clear_source_provenance();
                 incoming.clear_source_provenance();
@@ -220,7 +235,7 @@ fn appended_ids<Id: TryFrom<usize>>(
     Ok((first..end).map(arena_id).collect())
 }
 
-pub(super) fn check_remappable_references(scene: &Scene) -> Result<(), ValidationError> {
+pub(super) fn check_remappable_animations(scene: &Scene) -> Result<(), ValidationError> {
     if scene
         .animations
         .iter()
@@ -228,14 +243,6 @@ pub(super) fn check_remappable_references(scene: &Scene) -> Result<(), Validatio
         .any(|channel| matches!(channel.target, AnimationTarget::Pointer(_)))
     {
         return Err(ValidationError::UnsupportedSceneReference(OPAQUE_POINTERS));
-    }
-    if matches!(scene.metadata.get("vrm"), Some(MetadataValue::Map(vrm))
-        if ["projection", "avatar", "springBone", "nodeConstraints"]
-            .into_iter().any(|key| vrm.contains_key(key)))
-    {
-        return Err(ValidationError::UnsupportedSceneReference(
-            "scene-level VRM index data",
-        ));
     }
     Ok(())
 }
@@ -312,6 +319,13 @@ impl SceneRemap<'_> {
                     return Err(ValidationError::UnsupportedSceneReference(OPAQUE_POINTERS));
                 }
             }
+        }
+        if let Some(vrm) = &mut source.vrm {
+            vrm.remap_references(
+                |id| self.require_id(id).ok(),
+                |id| self.require_id(id).ok(),
+                |id| self.require_id(id).ok(),
+            )?;
         }
         Ok(())
     }
