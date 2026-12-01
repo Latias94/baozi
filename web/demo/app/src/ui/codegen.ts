@@ -1,4 +1,5 @@
 import type { ExportConfig, LoadConfig, PipelineConfig } from "../types";
+import { exportDefaults, isGltfExport, isUsdExport } from "../export-settings";
 
 export function generateRustSnippet(
   primaryName: string,
@@ -7,44 +8,61 @@ export function generateRustSnippet(
   exp: ExportConfig,
 ): string {
   const lines: string[] = [];
-  const imports = new Set<string>(["Importer", "ImportLimits", "ImportMode"]);
-  if (load.capture_custom_properties) imports.add("CustomPropertiesOptions");
+  const imports = ["Importer", "ImportLimits", "ImportMode", "Exporter", "ExportMode", "ExportOptions"];
+  if (load.capture_custom_properties) imports.push("CustomPropertiesOptions");
 
-  const hasPipe =
-    pipe.target_space !== "preserve" ||
-    pipe.triangulate ||
-    pipe.generate_normals ||
-    pipe.generate_tangents ||
-    pipe.limit_bone_weights ||
-    pipe.optimize_gpu ||
-    pipe.pretransform_vertices ||
-    pipe.simplify_ratio < 0.999 ||
-    pipe.texture_target !== "preserve";
+  const web = exp.preset === "web";
+  const gltf = isGltfExport(exp.format);
+  const usd = isUsdExport(exp.format);
+  const defaults = exportDefaults(exp);
+  const targetSpace = pipe.target_space === "preserve" ? defaults.targetSpace : pipe.target_space;
+  const textureTarget = pipe.texture_target === "auto" ? defaults.textureTarget : pipe.texture_target;
+  const maxTextureSize = pipe.max_texture_size ?? defaults.maxTextureSize;
+  const hasTexturePass = textureTarget !== "preserve" || maxTextureSize !== null;
+  const isKtx2 = textureTarget === "ktx2_uastc";
+  const simplify = pipe.simplify_ratio < 0.999;
 
-  if (hasPipe) {
-    imports.add("Pipeline");
-    imports.add("PostProcessFlags");
+  const flags: string[] = [];
+  const triangulate = pipe.triangulate || pipe.generate_tangents || pipe.optimize_gpu || simplify ||
+    (web && (gltf || exp.format === "3mf" || exp.format === "stl"));
+  if (triangulate) flags.push("TRIANGULATE");
+  if (pipe.generate_normals) flags.push("GENERATE_NORMALS");
+  if (pipe.generate_tangents) flags.push("GENERATE_TANGENTS");
+  if (pipe.limit_bone_weights) flags.push("LIMIT_BONE_WEIGHTS");
+  if (pipe.pretransform_vertices) flags.push("PRE_TRANSFORM_VERTICES");
+  if (simplify) flags.push("REMOVE_DEGENERATES");
+  if (web) flags.push("REMOVE_REDUNDANT_MATERIALS", "OPTIMIZE_GRAPH", "OPTIMIZE_MESHES");
+  if (web || pipe.optimize_gpu) {
+    flags.push("OPTIMIZE_VERTEX_CACHE", "OPTIMIZE_OVERDRAW", "OPTIMIZE_VERTEX_FETCH");
   }
-  imports.add("Exporter");
-  imports.add("ExportMode");
-  imports.add("ExportOptions");
 
-  lines.push(`use baozi::{${Array.from(imports).join(", ")}};`);
-  if (pipe.simplify_ratio < 0.999) {
+  const hasPipe = web || targetSpace !== "preserve" || flags.length > 0 || hasTexturePass;
+  if (hasPipe) imports.push("Pipeline");
+  if (flags.length > 0) imports.push("PostProcessFlags");
+  if (web) imports.push("SceneSpace");
+
+  lines.push(`use baozi::{${imports.join(", ")}};`);
+  if (simplify) {
     lines.push("use baozi::postprocess::SimplifyMesh;");
   }
-  if (pipe.texture_target !== "preserve") {
-    lines.push("use baozi::image_codec::TextureTranscoder;");
+  if (hasTexturePass) {
+    lines.push(`use baozi::image_codec::{DecodeLimits, ${isKtx2 ? "Ktx2Supercompression, " : ""}TextureTranscoder};`);
   }
-  if (exp.format === "glb" || exp.format === "gltf") {
+  if (exp.format === "gltf") {
+    lines.push("use baozi::export::formats::{GltfBufferLayout, GltfCompression};");
+  } else if (gltf) {
     lines.push("use baozi::export::formats::GltfCompression;");
-  } else if (exp.format === "usdz" || exp.format === "usda" || exp.format === "usdc") {
+  } else if (usd) {
     lines.push("use baozi::export::formats::{UsdEncoding, UsdExportOptions};");
   }
   lines.push("");
-  lines.push(`let limits = ImportLimits::default()`);
+  lines.push("let limits = ImportLimits::default()");
+  lines.push("    .with_max_files(512)");
   lines.push(`    .with_max_file_bytes(${load.max_file_mb} * 1024 * 1024)`);
-  lines.push(`    .with_max_total_bytes(${load.max_total_mb} * 1024 * 1024);`);
+  lines.push(`    .with_max_total_bytes(${load.max_total_mb} * 1024 * 1024)`);
+  lines.push(`    .with_max_image_bytes(${load.max_image_mb} * 1024 * 1024)`);
+  lines.push("    .with_max_vertices(8_000_000)");
+  lines.push("    .with_max_indices(24_000_000);");
   lines.push("");
   lines.push("let mut report = Importer::default()");
   lines.push(`    .with_mode(ImportMode::${load.strict ? "Strict" : "Lenient"})`);
@@ -54,42 +72,44 @@ export function generateRustSnippet(
   }
   lines.push(`    .read_file(${JSON.stringify(primaryName)})?;`);
 
+  if (hasTexturePass) {
+    const maxDimension = maxTextureSize === null ? "None" : `Some(${maxTextureSize})`;
+    const factory = textureTarget === "png" ? "png().with_native_passthrough(false)" : `${textureTarget}()`;
+    lines.push("");
+    lines.push("let decode_limits = DecodeLimits::default()");
+    lines.push("    .with_max_dimension(4096)");
+    lines.push("    .with_max_pixel_bytes(64 * 1024 * 1024)");
+    lines.push("    .with_max_input_bytes(64 * 1024 * 1024);");
+    lines.push("");
+    lines.push(`let texture_pass = TextureTranscoder::${factory}`);
+    lines.push("    .with_limits(decode_limits)");
+    lines.push(`    .with_max_dimension(${maxDimension})`);
+    if (isKtx2) {
+      const supercompression = pipe.ktx2_supercompression === "zstd" ? "zstd()" : "None";
+      lines.push(`    .with_ktx2_supercompression(Ktx2Supercompression::${supercompression})`);
+      lines.push(`    .with_mipmaps(${pipe.ktx2_mipmaps ?? defaults.ktx2Mipmaps})`);
+    }
+    lines.push("    .into_pass()");
+    lines.push("    .with_max_output_bytes(64 * 1024 * 1024);");
+  }
+
   if (hasPipe) {
     lines.push("");
-    lines.push("Pipeline::new()");
-    if (pipe.target_space !== "preserve") {
-      lines.push(`    .for_${pipe.target_space}()`);
-    }
-    const flags: string[] = [];
-    if (pipe.triangulate || pipe.generate_tangents || pipe.optimize_gpu || pipe.simplify_ratio < 0.999) {
-      flags.push("PostProcessFlags::TRIANGULATE");
-    }
-    if (pipe.generate_normals) flags.push("PostProcessFlags::GENERATE_NORMALS");
-    if (pipe.generate_tangents) flags.push("PostProcessFlags::GENERATE_TANGENTS");
-    if (pipe.limit_bone_weights) flags.push("PostProcessFlags::LIMIT_BONE_WEIGHTS");
-    if (pipe.pretransform_vertices) flags.push("PostProcessFlags::PRE_TRANSFORM_VERTICES");
-    if (pipe.optimize_gpu) {
-      flags.push("PostProcessFlags::OPTIMIZE_VERTEX_CACHE");
-      flags.push("PostProcessFlags::OPTIMIZE_OVERDRAW");
-      flags.push("PostProcessFlags::OPTIMIZE_VERTEX_FETCH");
+    lines.push(web ? "Pipeline::realtime_quality()" : "Pipeline::new()");
+    if (web) {
+      lines.push(`    .with_target_space(SceneSpace::${targetSpace.toUpperCase()})`);
+    } else if (targetSpace !== "preserve") {
+      lines.push(`    .for_${targetSpace}()`);
     }
     if (flags.length > 0) {
-      lines.push(`    .with_flags(${flags.join(" | ")})`);
+      lines.push(`    .with_flags(${flags.map((flag) => `PostProcessFlags::${flag}`).join("\n        | ")})`);
     }
-    if (pipe.simplify_ratio < 0.999) {
+    if (simplify) {
       lines.push(
         `    .with_simplify(SimplifyMesh::new(${pipe.simplify_ratio.toFixed(2)}).with_lock_borders(${pipe.lock_borders}).with_preserve_seams(${pipe.preserve_seams}))`,
       );
     }
-    if (pipe.texture_target === "png") {
-      lines.push("    .with(TextureTranscoder::png().with_native_passthrough(false).into_pass())");
-    } else if (pipe.texture_target === "webp") {
-      lines.push("    .with(TextureTranscoder::webp().into_pass())");
-    } else if (pipe.texture_target === "ktx2_uastc") {
-      lines.push(
-        `    .with(TextureTranscoder::ktx2_uastc().with_mipmaps(${pipe.ktx2_mipmaps}).into_pass())`,
-      );
-    }
+    if (hasTexturePass) lines.push("    .with(texture_pass)");
     lines.push("    .run(&mut report.scene)?;");
   }
 
@@ -97,14 +117,16 @@ export function generateRustSnippet(
   const outName = `output.${exp.format}`;
   lines.push("let options = ExportOptions::default()");
   lines.push(`    .with_mode(ExportMode::${exp.strict ? "Strict" : "Lenient"})`);
-  if ((exp.format === "glb" || exp.format === "gltf") && exp.gltf_compression !== "none") {
-    const comp = exp.gltf_compression === "meshopt" ? "Meshopt" : "Quantized";
+  if (exp.format === "gltf") lines.push("    .with_option(GltfBufferLayout::Embedded)");
+  if (gltf) {
+    const compression = exp.gltf_compression === "auto" ? defaults.compression : exp.gltf_compression;
+    const comp = { meshopt: "Meshopt", quantized: "Quantized", none: "None" }[compression];
     lines.push(`    .with_option(GltfCompression::${comp})`);
-  } else if (exp.format === "usdz" || exp.format === "usda" || exp.format === "usdc") {
+  } else if (usd) {
     const enc = exp.format === "usdz" ? "Usdz" : exp.format === "usdc" ? "Usdc" : "Usda";
     lines.push(`    .with_option(UsdExportOptions::new(UsdEncoding::${enc}))`);
   }
-  lines.push(";");
+  lines[lines.length - 1] += ";";
   lines.push(
     `let (assets, export_report) = Exporter::default().export_to_memory_with(${JSON.stringify(outName)}, &report.scene, &options)?;`,
   );

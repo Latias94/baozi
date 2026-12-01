@@ -16,6 +16,8 @@ import check_registry_state
 ROOT = Path(__file__).resolve().parents[1]
 BEVY_INTEGRATION = "integrations/baozi-bevy"
 WEB_DEMO = "web/demo/wasm"
+WASM_BINDING = "bindings/baozi-wasm"
+PYTHON_BINDING = "bindings/baozi-python"
 CHECKSUMS = {
     "crates/baozi-cli/tests/fixtures": (".",),
     "crates/baozi-format-usd": ("src/usdc/fixtures", "tests/fixtures"),
@@ -140,15 +142,18 @@ def production_lines(code: str) -> int:
 
 def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: bool):
     code = rust_code(text)
+    python_source = path.startswith(f"{PYTHON_BINDING}/src/")
     if crate_root:
         lints = crate_lints(code)
-        if ("forbid", "unsafe_code") not in lints:
+        if not python_source and ("forbid", "unsafe_code") not in lints:
             yield f"{path}: missing #![forbid(unsafe_code)]"
         if require_docs and (
             (("deny", "missing_docs") not in lints and ("forbid", "missing_docs") not in lints)
             or ("allow", "missing_docs") in lints
         ):
             yield f"{path}: missing #![deny(missing_docs)]"
+    if python_source and re.search(r"\bunsafe\b", code):
+        yield f"{path}: hand-written unsafe is forbidden in the Python binding"
     if has_hidden_docs(code):
         yield f"{path}: hidden public APIs are not allowed"
     length = production_lines(code)
@@ -159,13 +164,20 @@ def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: boo
 
 def cargo_packages(root: Path):
     for file in ("Cargo.toml", "fuzz/Cargo.toml", f"{BEVY_INTEGRATION}/Cargo.toml",
-                 f"{WEB_DEMO}/Cargo.toml"):
+                 f"{WEB_DEMO}/Cargo.toml", f"{WASM_BINDING}/Cargo.toml",
+                 f"{PYTHON_BINDING}/Cargo.toml"):
         data = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
              "--manifest-path", file],
             cwd=root,
         ))
         yield from data["packages"]
+
+
+def python_panic_errors(path: str, package: dict):
+    for name, profile in package.get("profile", {}).items():
+        if profile.get("panic") == "abort":
+            yield f"{path}: profile.{name} must unwind for the Python binding"
 
 
 def license_errors(directory: Path, root: Path):
@@ -208,10 +220,11 @@ def check_packages() -> list[str]:
         name = file.relative_to(ROOT).as_posix()
         publish = metadata["publish"]
         publishable = publish is None or "crates-io" in publish
-        bevy_integration = member == BEVY_INTEGRATION
         errors.extend(pin_errors(name, package))
         for target in package.get("target", {}).values():
             errors.extend(pin_errors(name, target))
+        if member == PYTHON_BINDING:
+            errors.extend(python_panic_errors(name, package))
         if publishable:
             fields = package["package"]
             if fields.get("version") != {"workspace": True}:
@@ -232,7 +245,9 @@ def check_packages() -> list[str]:
         for target in metadata["targets"]:
             library = not LIBRARY_KINDS.isdisjoint(target["kind"])
             if library or "bin" in target["kind"]:
-                roots[Path(target["src_path"])] = library and (publishable or bevy_integration)
+                roots[Path(target["src_path"])] = library and (
+                    publishable or member in (BEVY_INTEGRATION, WASM_BINDING)
+                )
         sources = {
             source for folder in ("src", "examples", "benches", "fuzz_targets")
             for source in (directory / folder).rglob("*.rs")

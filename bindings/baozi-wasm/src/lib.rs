@@ -1,0 +1,273 @@
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+//! WebAssembly bridge for `@baozi/wasm`. Bulk outputs own their JavaScript buffers.
+
+use std::rc::Rc;
+
+mod error;
+mod options;
+mod report;
+mod scene;
+
+use baozi::eval::meshlets;
+use baozi::scene::{Positions, TexcoordValues};
+use baozi::{Exporter, ImportLimits, Pipeline};
+use js_sys::{Float32Array, Float64Array, Uint8Array, Uint32Array};
+use serde::{Serialize, de::DeserializeOwned};
+use wasm_bindgen::prelude::*;
+
+use self::error::{Failure, encode};
+use self::options::{
+    ExportOptions, FitMode, LoadOptions, MeshletOptions, NormalizeOptions, OptionObject,
+    PipelineOptions,
+};
+use self::report::{Bounds, LoadInfo, PrimitiveInfo, SourceReport, Summary, diagnostics};
+use self::scene::{SceneState, allocation, check_input, index, load};
+
+/// Owns one validated Baozi scene and its browser resource limits.
+#[wasm_bindgen]
+pub struct WasmScene {
+    state: SceneState,
+    import_info: Rc<SourceReport>,
+}
+
+#[wasm_bindgen]
+impl WasmScene {
+    /// Imports a self-contained asset using a filename as the format hint.
+    pub fn load(name: &str, data: Uint8Array, options: JsValue) -> Result<WasmScene, JsValue> {
+        let options: LoadOptions = decode_options(options)?;
+        let limits = ImportLimits::from(options.limits);
+        let length = data.length();
+        check_input(u64::from(length), limits)?;
+        let view = data.subarray(0, length);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length as usize)
+            .map_err(|_| allocation("input bytes", length as usize))?;
+        bytes.resize(length as usize, 0);
+        if view.length() != length {
+            return Err(Failure::options("the input buffer changed while importing").into());
+        }
+        view.copy_to(&mut bytes);
+
+        let mut report = load(name, bytes, options, limits)?;
+        let import_info = Rc::new(SourceReport::take(&mut report));
+        let state = SceneState {
+            scene: report.into_scene(),
+            limits,
+        };
+        Ok(WasmScene { state, import_info })
+    }
+
+    /// Returns the source format, diagnostics, and asset observations.
+    #[wasm_bindgen(js_name = importInfo)]
+    pub fn import_info(&self) -> Result<JsValue, JsValue> {
+        encode(&LoadInfo::from(self.import_info.as_ref()))
+    }
+
+    /// Returns arena counts and animation metadata.
+    pub fn summary(&self) -> Result<JsValue, JsValue> {
+        encode(&Summary::from(&self.state.scene))
+    }
+
+    /// Returns topology, counts, and attribute domains for a primitive.
+    #[wasm_bindgen(js_name = primitiveInfo)]
+    pub fn primitive_info(&self, mesh: f64, primitive: f64) -> Result<JsValue, JsValue> {
+        encode(&PrimitiveInfo::from(self.state.primitive(mesh, primitive)?))
+    }
+
+    /// Copies packed XYZ positions at their authored precision into JavaScript memory.
+    pub fn positions(&self, mesh: f64, primitive: f64) -> Result<JsValue, JsValue> {
+        match &self.state.primitive(mesh, primitive)?.positions {
+            Positions::F32(data) => Ok(Float32Array::from(data.as_flattened()).into()),
+            Positions::F64(data) => Ok(Float64Array::from(data.as_flattened()).into()),
+            _ => Err(
+                Failure::new("internal", "scene.positions", "unsupported position layout").into(),
+            ),
+        }
+    }
+
+    /// Copies packed XYZ normals, returning null when the channel is absent.
+    pub fn normals(&self, mesh: f64, primitive: f64) -> Result<JsValue, JsValue> {
+        Ok(self
+            .state
+            .primitive(mesh, primitive)?
+            .normals
+            .as_ref()
+            .map_or(JsValue::NULL, |channel| {
+                Float32Array::from(channel.values.as_flattened()).into()
+            }))
+    }
+
+    /// Copies one packed texture coordinate set, returning null when it is absent.
+    pub fn texcoords(&self, mesh: f64, primitive: f64, set: f64) -> Result<JsValue, JsValue> {
+        let primitive = self.state.primitive(mesh, primitive)?;
+        let Some(channel) = primitive
+            .texcoords
+            .get(index("texture coordinate set", set)?)
+        else {
+            return Ok(JsValue::NULL);
+        };
+        let values = match &channel.values {
+            TexcoordValues::Vec2(data) => data.as_flattened(),
+            TexcoordValues::Vec3(data) => data.as_flattened(),
+            _ => {
+                return Err(Failure::new(
+                    "internal",
+                    "scene.texcoords",
+                    "unsupported texture coordinate layout",
+                )
+                .into());
+            }
+        };
+        Ok(Float32Array::from(values).into())
+    }
+
+    /// Copies explicit corner indices, returning null for an implicit stream.
+    pub fn indices(&self, mesh: f64, primitive: f64) -> Result<JsValue, JsValue> {
+        let rows = &self.state.primitive(mesh, primitive)?.indices;
+        Ok(unsigned_rows(rows.as_deref()))
+    }
+
+    /// Copies polygon corner counts, returning null for other topologies.
+    #[wasm_bindgen(js_name = polygonFaceSizes)]
+    pub fn polygon_face_sizes(&self, mesh: f64, primitive: f64) -> Result<JsValue, JsValue> {
+        let rows = &self.state.primitive(mesh, primitive)?.polygon_face_sizes;
+        Ok(unsigned_rows(rows.as_deref()))
+    }
+
+    /// Returns the scene-space bounds of authored geometry in its base pose.
+    #[wasm_bindgen(js_name = computeBounds)]
+    pub fn compute_bounds(&self) -> Result<JsValue, JsValue> {
+        self.state.check_placement_work(false)?;
+        encode(&self.state.scene.compute_bounds().map(Bounds::from))
+    }
+
+    /// Validates the scene or throws a structured failure.
+    pub fn validate(&self) -> Result<(), JsValue> {
+        Ok(self.state.scene.validate().map_err(Failure::from)?)
+    }
+
+    /// Applies the selected conditioning passes atomically and returns diagnostics.
+    pub fn condition(&mut self, options: JsValue) -> Result<JsValue, JsValue> {
+        let options: PipelineOptions = decode_options(options)?;
+        let flags = options.flags();
+        if flags.is_empty() {
+            return encode(&[] as &[report::Diagnostic<'_>]);
+        }
+        let rows = self.state.condition(Pipeline::from_flags(flags))?;
+        encode(&diagnostics(&rows))
+    }
+
+    /// Fits the scene in place and returns diagnostics.
+    pub fn normalize(&mut self, options: JsValue) -> Result<JsValue, JsValue> {
+        let options: NormalizeOptions = decode_options(options)?;
+        self.state
+            .check_placement_work(matches!(options.mode, FitMode::BakeGeometry))?;
+        let rows = self.state.condition(options.pipeline())?;
+        encode(&diagnostics(&rows))
+    }
+
+    /// Returns an independently owned static scene sampled at a clip time in seconds.
+    #[wasm_bindgen(js_name = bakeFrame)]
+    pub fn bake_frame(&self, clip: f64, time_seconds: f64) -> Result<WasmScene, JsValue> {
+        Ok(WasmScene {
+            state: self.state.bake(clip, time_seconds)?,
+            import_info: Rc::clone(&self.import_info),
+        })
+    }
+
+    /// Partitions one primitive and returns four packed, JavaScript-owned meshlet streams.
+    #[wasm_bindgen(js_name = buildMeshlets)]
+    pub fn build_meshlets(
+        &self,
+        mesh: f64,
+        primitive: f64,
+        options: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let options: MeshletOptions = decode_options(options)?;
+        let source = self.state.primitive(mesh, primitive)?;
+        let built = meshlets::build_meshlets(source, options.into()).map_err(Failure::from)?;
+
+        let ranges = collect_rows(built.meshlets.iter().map(|row| {
+            [
+                row.vertex_offset,
+                row.vertex_count,
+                row.triangle_offset,
+                row.triangle_count,
+            ]
+        }))?;
+        let bounds = collect_rows(built.bounds.iter().map(|row| {
+            let [x, y, z] = row.center;
+            let [ax, ay, az] = row.cone_apex;
+            let [nx, ny, nz] = row.cone_axis;
+            [x, y, z, row.radius, ax, ay, az, nx, ny, nz, row.cone_cutoff]
+        }))?;
+
+        encode(&MeshletStreams {
+            vertices: Uint32Array::from(built.vertices.as_slice()),
+            triangles: Uint8Array::from(built.triangles.as_flattened()),
+            ranges: Uint32Array::from(ranges.as_flattened()),
+            bounds: Float32Array::from(bounds.as_flattened()),
+        })
+    }
+
+    /// Exports one asset selected by extension, returning owned bytes and diagnostics.
+    #[wasm_bindgen(js_name = exportBytes)]
+    pub fn export_bytes(&self, name: &str, options: JsValue) -> Result<JsValue, JsValue> {
+        let options: ExportOptions = decode_options(options)?;
+        let (bytes, report) = Exporter::default()
+            .with_mode(options.mode.into())
+            .with_max_diagnostics(self.state.limits.max_diagnostics)
+            .export_to_bytes(name, &self.state.scene)
+            .map_err(Failure::from)?;
+        encode(&ExportResult {
+            bytes: Uint8Array::from(bytes.as_slice()),
+            format: report.format.id,
+            diagnostics: diagnostics(&report.diagnostics),
+        })
+    }
+}
+
+fn unsigned_rows(rows: Option<&[u32]>) -> JsValue {
+    rows.map_or(JsValue::NULL, |rows| Uint32Array::from(rows).into())
+}
+
+fn decode_options<T: Default + DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
+    if value.is_null() || value.is_undefined() {
+        Ok(T::default())
+    } else {
+        Ok(serde_wasm_bindgen::from_value::<OptionObject<T>>(value)
+            .map_err(|error| Failure::options(error.to_string()))?
+            .0)
+    }
+}
+
+fn collect_rows<T>(rows: impl ExactSizeIterator<Item = T>) -> Result<Vec<T>, Failure> {
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(rows.len())
+        .map_err(|_| allocation("meshlet metadata", rows.len()))?;
+    output.extend(rows);
+    Ok(output)
+}
+
+#[derive(Serialize)]
+struct MeshletStreams {
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    vertices: Uint32Array,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    triangles: Uint8Array,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    ranges: Uint32Array,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    bounds: Float32Array,
+}
+
+#[derive(Serialize)]
+struct ExportResult<'a> {
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    bytes: Uint8Array,
+    format: &'static str,
+    diagnostics: Vec<report::Diagnostic<'a>>,
+}

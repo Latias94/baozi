@@ -10,6 +10,7 @@ import type {
   SceneDiffDto,
   SceneInspectionDto,
 } from "../types";
+import type { WorkerPayload } from "./baozi.worker";
 
 export type ProgressHandler = (stage: string, fraction: number | null) => void;
 
@@ -70,7 +71,7 @@ export class BaoziWorkerClient {
   }
 
   private call<T>(
-    payload: Record<string, unknown>,
+    payload: WorkerPayload,
     transfer: Transferable[] = [],
     onProgress?: ProgressHandler,
   ): Promise<T> {

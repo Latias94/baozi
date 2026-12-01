@@ -9,6 +9,16 @@ This directory houses the static site deployed to GitHub Pages, intentionally sp
 
 `web/demo/wasm` is excluded from the root Cargo workspace (`Cargo.toml` `exclude`) so `wasm-bindgen`, `js-sys`, and frontend tooling never affect the lockstep workspace or root `Cargo.lock`.
 
+## Workbench
+
+Open a local file, a multi-file bundle, or a ZIP. The curated samples include BVH motion for
+joint and clip inspection, a URDF hinge, and an MJCF scene with geometry, a camera, and a light.
+
+The Web export preset enables scene conditioning. For glTF or GLB, Auto uses Meshopt geometry
+and selects JPEG for opaque color textures and lossless WebP for other textures. Set an explicit
+format or size limit to override the preset's texture defaults. KTX2 UASTC export offers a full
+mip chain and Zstandard supercompression. The 3D preview displays raster textures.
+
 ## Local Development
 
 ```bash
@@ -28,7 +38,9 @@ python3 -m http.server 4173 --directory web/dist
 
 ## Regenerating Curated Samples
 
-All 7 built-in showcase files under `web/demo/app/public/samples/` are deterministically generated with MIT / Apache-2.0 procedural geometry:
+Generate the seven procedural showcase files under `web/demo/app/public/samples/` with the
+following command. The BVH, URDF, and MJCF samples are small checked-in fixtures from the
+import corpus.
 
 ```bash
 cargo run --manifest-path web/demo/wasm/Cargo.toml --features sample-gen --bin gen_samples

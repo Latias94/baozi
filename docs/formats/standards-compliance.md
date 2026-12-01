@@ -22,6 +22,9 @@ paths whose fixture coverage is unverified. The [maturity charter][maturity] gov
 - Export has a separate mode. For `warn_loss` paths, Strict returns an unsupported-feature error
   with the named code and Lenient reports the code while applying the described loss.
   [Export loss policy][export-policy]
+- The standalone language bindings use the readers and writers in these tables. Their smoke tests
+  cover BVH, URDF, and MJCF imports, static frame baking, and GLB and USDZ readback.
+  [WASM smoke tests](../../bindings/baozi-wasm/test/smoke.mjs) · [Python tests](../../bindings/baozi-python/tests/test_baozi.py)
 
 ## glTF 2.0 core
 

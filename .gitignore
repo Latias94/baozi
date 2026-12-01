@@ -8,4 +8,15 @@
 /web/demo/wasm/pkg
 /web/demo/app/node_modules
 /web/demo/app/dist
+/bindings/baozi-wasm/target
+/bindings/baozi-wasm/pkg*
+/bindings/baozi-wasm/dist
+/bindings/baozi-wasm/node_modules
+/bindings/baozi-python/target
+/bindings/baozi-python/.venv
+/bindings/baozi-python/.pytest_cache
+/bindings/baozi-python/.mypy_cache
+/bindings/baozi-python/**/*.so
+/bindings/baozi-python/**/*.pyd
+/bindings/baozi-python/**/*.whl
 __pycache__/

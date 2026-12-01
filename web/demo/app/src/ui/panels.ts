@@ -9,6 +9,7 @@ import {
   type SceneDiffDto,
   type SceneInspectionDto,
 } from "../types";
+import { exportDefaults, isGltfExport } from "../export-settings";
 import { generateRustSnippet } from "./codegen";
 
 export interface PanelCallbacks {
@@ -454,7 +455,6 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
   const ins = state.inspection!;
   const p = { ...state.pipelineConfig };
   const e = { ...state.exportConfig };
-  const snippet = generateRustSnippet(ins.primary_name, state.loadConfig, p, e);
 
   root.innerHTML = `
     <section class="panel-card">
@@ -464,10 +464,10 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
       </div>
 
       <label class="field-row">
-        <span>Target Space</span>
+        <span>Target Space (--space)</span>
         <select id="pipe-space" class="select-full">
           ${[
-            ["preserve", "Preserve Source Space"],
+            ["preserve", "Auto"],
             ["gltf", "glTF (Y-Up, RH, CCW, meters)"],
             ["wgpu", "wgpu (Y-Up, RH, Top-Left UV)"],
             ["vulkan", "Vulkan (Y-Up, RH)"],
@@ -502,33 +502,6 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
           <label><input id="pipe-seams" type="checkbox" ${p.preserve_seams ? "checked" : ""}/> Preserve seams</label>
         </div>
       </div>
-
-      <label class="field-row">
-        <span>Texture Transcoder</span>
-        <select id="pipe-tex" class="select-full">
-          <option value="preserve" ${p.texture_target === "preserve" ? "selected" : ""}>Preserve Source Images</option>
-          <option value="png" ${p.texture_target === "png" ? "selected" : ""}>Re-encode PNG (RGBA8)</option>
-          <option value="webp" ${p.texture_target === "webp" ? "selected" : ""}>Lossless WebP</option>
-          <option value="ktx2_uastc" ${p.texture_target === "ktx2_uastc" ? "selected" : ""}>KTX2 UASTC 4x4 GPU Blocks</option>
-        </select>
-      </label>
-      <label class="switch-row" id="ktx2-mip-wrap" ${p.texture_target === "ktx2_uastc" ? "" : "hidden"}>
-        <input id="pipe-mips" type="checkbox" ${p.ktx2_mipmaps ? "checked" : ""}/>
-        <span>Generate full KTX2 mipmap chain</span>
-      </label>
-
-      <button id="pipe-apply-btn" class="btn-secondary full-width" type="button">
-        Apply Pipeline &amp; Update 3D Preview
-      </button>
-
-      ${
-        state.pipelineSummary
-          ? `<div class="delta-box mono">
-              <div>Tris: ${fmtInt(state.pipelineSummary.before_triangles)} -&gt; <strong>${fmtInt(state.pipelineSummary.after_triangles)}</strong></div>
-              <div>Images: ${fmtBytes(state.pipelineSummary.before_image_bytes)} -&gt; <strong>${fmtBytes(state.pipelineSummary.after_image_bytes)}</strong></div>
-            </div>`
-          : ""
-      }
     </section>
 
     <section class="panel-card">
@@ -548,14 +521,79 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
         </select>
       </label>
 
-      <label class="field-row" id="exp-comp-wrap" ${e.format === "glb" || e.format === "gltf" ? "" : "hidden"}>
-        <span>glTF Compression</span>
-        <select id="exp-comp" class="select-full">
-          <option value="none" ${e.gltf_compression === "none" ? "selected" : ""}>None (Standard glTF 2.0)</option>
-          <option value="quantized" ${e.gltf_compression === "quantized" ? "selected" : ""}>Quantized Integer Attributes</option>
-          <option value="meshopt" ${e.gltf_compression === "meshopt" ? "selected" : ""}>EXT_meshopt_compression</option>
+      <label class="field-row">
+        <span>Export Preset (--preset)</span>
+        <select id="exp-preset" class="select-full">
+          <option value="none" ${e.preset === "none" ? "selected" : ""}>None</option>
+          <option value="web" ${e.preset === "web" ? "selected" : ""}>Web</option>
         </select>
       </label>
+
+      <label class="field-row" id="exp-comp-wrap">
+        <span>glTF Compression (--compress)</span>
+        <select id="exp-comp" class="select-full">
+          <option value="auto" ${e.gltf_compression === "auto" ? "selected" : ""}>Auto</option>
+          <option value="none" ${e.gltf_compression === "none" ? "selected" : ""}>None (Standard glTF 2.0)</option>
+          <option value="quantized" ${e.gltf_compression === "quantized" ? "selected" : ""}>Quantized Integer Attributes (quantize)</option>
+          <option value="meshopt" ${e.gltf_compression === "meshopt" ? "selected" : ""}>Meshopt (EXT_meshopt_compression)</option>
+        </select>
+      </label>
+
+      <label class="field-row">
+        <span>Texture Format (--texture-format)</span>
+        <select id="pipe-tex" class="select-full" aria-describedby="exp-texture-error">
+          <option value="auto" ${p.texture_target === "auto" ? "selected" : ""}>Auto</option>
+          <option value="preserve" ${p.texture_target === "preserve" ? "selected" : ""}>Preserve Source Encoding</option>
+          <option value="png" ${p.texture_target === "png" ? "selected" : ""}>Re-encode PNG (RGBA8)</option>
+          <option value="jpeg" ${p.texture_target === "jpeg" ? "selected" : ""}>JPEG (Opaque Color Textures)</option>
+          <option value="webp" ${p.texture_target === "webp" ? "selected" : ""}>Lossless WebP</option>
+          <option value="web" ${p.texture_target === "web" ? "selected" : ""}>Web (JPEG for Opaque Color, WebP Otherwise)</option>
+          <option value="ktx2_uastc" ${p.texture_target === "ktx2_uastc" ? "selected" : ""}>KTX2 UASTC (ktx2)</option>
+        </select>
+      </label>
+
+      <label class="field-row">
+        <span>Max Texture Size in Pixels (--max-texture-size)</span>
+        <input id="pipe-max-texture-size" class="select-full" type="number" min="1" max="4294967295" step="1"
+          value="${p.max_texture_size ?? ""}" aria-describedby="exp-settings-note exp-size-error" />
+      </label>
+
+      <div id="ktx2-options" class="card-stack" hidden>
+        <label class="field-row">
+          <span>KTX2 Supercompression (--ktx2-supercompression)</span>
+          <select id="pipe-ktx2-supercompression" class="select-full">
+            <option value="zstd" ${p.ktx2_supercompression === "zstd" ? "selected" : ""}>Zstd</option>
+            <option value="none" ${p.ktx2_supercompression === "none" ? "selected" : ""}>Uncompressed (none)</option>
+          </select>
+        </label>
+        <label class="field-row">
+          <span>KTX2 Mipmaps (--mipmaps)</span>
+          <select id="pipe-mips" class="select-full">
+            <option value="auto" ${p.ktx2_mipmaps === null ? "selected" : ""}>Auto</option>
+            <option value="true" ${p.ktx2_mipmaps === true ? "selected" : ""}>Full Mipmap Chain</option>
+            <option value="false" ${p.ktx2_mipmaps === false ? "selected" : ""}>Base Level Only (--mipmaps=false)</option>
+          </select>
+        </label>
+      </div>
+
+      <p id="exp-settings-note" class="muted-note">
+        The Web preset supplies Auto defaults on export. Preview uses raster textures, with KTX2 encoding applied on download.
+      </p>
+      <p id="exp-size-error" class="muted-note" aria-live="polite" hidden></p>
+      <p id="exp-texture-error" class="muted-note" aria-live="polite" hidden></p>
+
+      <button id="pipe-apply-btn" class="btn-secondary full-width" type="button">
+        Apply Pipeline &amp; Update 3D Preview
+      </button>
+
+      ${
+        state.pipelineSummary
+          ? `<div class="delta-box mono">
+              <div>Tris: ${fmtInt(state.pipelineSummary.before_triangles)} -&gt; <strong>${fmtInt(state.pipelineSummary.after_triangles)}</strong></div>
+              <div>Images: ${fmtBytes(state.pipelineSummary.before_image_bytes)} -&gt; <strong>${fmtBytes(state.pipelineSummary.after_image_bytes)}</strong></div>
+            </div>`
+          : ""
+      }
 
       <label class="switch-row">
         <input id="exp-strict" type="checkbox" ${e.strict ? "checked" : ""}/>
@@ -581,12 +619,24 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
         <h3>Generated Rust Code</h3>
         <button id="copy-rust-btn" class="btn-tiny" type="button">Copy Rust</button>
       </div>
-      <pre class="rust-code"><code id="rust-snippet-code">${escapeHtml(snippet)}</code></pre>
+      <pre class="rust-code"><code id="rust-snippet-code"></code></pre>
     </section>
   `;
 
+  const textureSelect = root.querySelector<HTMLSelectElement>("#pipe-tex")!;
+  const sizeInput = root.querySelector<HTMLInputElement>("#pipe-max-texture-size")!;
+  const mipSelect = root.querySelector<HTMLSelectElement>("#pipe-mips")!;
+  const spaceSelect = root.querySelector<HTMLSelectElement>("#pipe-space")!;
+  const compressionSelect = root.querySelector<HTMLSelectElement>("#exp-comp")!;
+  const sizeError = root.querySelector<HTMLElement>("#exp-size-error")!;
+  const textureError = root.querySelector<HTMLElement>("#exp-texture-error")!;
+  const previewBtn = root.querySelector<HTMLButtonElement>("#pipe-apply-btn")!;
+  const downloadBtn = root.querySelector<HTMLButtonElement>("#exp-download-btn")!;
+  const copyBtn = root.querySelector<HTMLButtonElement>("#copy-rust-btn")!;
+  const codeEl = root.querySelector<HTMLElement>("#rust-snippet-code")!;
+
   const readPipe = (): PipelineConfig => ({
-    target_space: root.querySelector<HTMLSelectElement>("#pipe-space")!.value,
+    target_space: spaceSelect.value as PipelineConfig["target_space"],
     triangulate: root.querySelector<HTMLInputElement>("#pipe-tri")!.checked,
     generate_normals: root.querySelector<HTMLInputElement>("#pipe-nrm")!.checked,
     generate_tangents: root.querySelector<HTMLInputElement>("#pipe-tan")!.checked,
@@ -596,52 +646,84 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
     simplify_ratio: parseFloat(root.querySelector<HTMLInputElement>("#pipe-simplify")!.value),
     lock_borders: root.querySelector<HTMLInputElement>("#pipe-lock")!.checked,
     preserve_seams: root.querySelector<HTMLInputElement>("#pipe-seams")!.checked,
-    texture_target: root.querySelector<HTMLSelectElement>("#pipe-tex")!.value,
-    ktx2_mipmaps: root.querySelector<HTMLInputElement>("#pipe-mips")!.checked,
+    max_texture_size: sizeInput.value === "" ? null : sizeInput.valueAsNumber,
+    texture_target: textureSelect.value as PipelineConfig["texture_target"],
+    ktx2_supercompression: root.querySelector<HTMLSelectElement>("#pipe-ktx2-supercompression")!.value as PipelineConfig["ktx2_supercompression"],
+    ktx2_mipmaps: mipSelect.value === "auto" ? null : mipSelect.value === "true",
   });
 
   const readExport = (): ExportConfig => ({
-    format: root.querySelector<HTMLSelectElement>("#exp-format")!.value,
-    gltf_compression: root.querySelector<HTMLSelectElement>("#exp-comp")!.value,
+    format: root.querySelector<HTMLSelectElement>("#exp-format")!.value as ExportConfig["format"],
+    preset: root.querySelector<HTMLSelectElement>("#exp-preset")!.value as ExportConfig["preset"],
+    gltf_compression: compressionSelect.value as ExportConfig["gltf_compression"],
     strict: root.querySelector<HTMLInputElement>("#exp-strict")!.checked,
   });
 
   const refreshSnippet = () => {
     const nextPipe = readPipe();
     const nextExp = readExport();
-    state.pipelineConfig = nextPipe;
+    const defaults = exportDefaults(nextExp);
+    const gltf = isGltfExport(nextExp.format);
+    const ktx2 = nextPipe.texture_target === "ktx2_uastc";
+    const requiresGltf = ktx2 || nextPipe.texture_target === "web" || nextPipe.texture_target === "webp";
+    const incompatible = !gltf && requiresGltf;
+
+    sizeInput.min = ktx2 ? "4" : "1";
+    const invalidSize = !sizeInput.validity.valid ||
+      (nextPipe.max_texture_size !== null && !Number.isInteger(nextPipe.max_texture_size));
+    sizeInput.setAttribute("aria-invalid", String(invalidSize));
+    textureSelect.setAttribute("aria-invalid", String(incompatible));
+    sizeError.hidden = !invalidSize;
+    sizeError.textContent = invalidSize
+      ? `Enter a whole number from ${sizeInput.min} to 4,294,967,295 pixels, or leave the field blank.${ktx2 ? " KTX2 requires at least 4 pixels." : ""}`
+      : "";
+    textureError.hidden = !incompatible;
+    textureError.textContent = incompatible
+      ? "Web, WebP, and KTX2 textures require glTF or GLB output. Choose another texture format to export."
+      : "";
+
+    state.pipelineConfig = {
+      ...nextPipe,
+      max_texture_size: invalidSize ? state.pipelineConfig.max_texture_size : nextPipe.max_texture_size,
+    };
     state.exportConfig = nextExp;
-    const readout = root.querySelector("#simplify-readout");
-    if (readout) readout.textContent = `${Math.round(nextPipe.simplify_ratio * 100)}%`;
-    const mipWrap = root.querySelector<HTMLElement>("#ktx2-mip-wrap");
-    if (mipWrap) mipWrap.hidden = nextPipe.texture_target !== "ktx2_uastc";
-    const compWrap = root.querySelector<HTMLElement>("#exp-comp-wrap");
-    if (compWrap) compWrap.hidden = nextExp.format !== "glb" && nextExp.format !== "gltf";
-    const codeEl = root.querySelector("#rust-snippet-code");
-    if (codeEl) codeEl.textContent = generateRustSnippet(ins.primary_name, state.loadConfig, nextPipe, nextExp);
+    root.querySelector("#simplify-readout")!.textContent = `${Math.round(nextPipe.simplify_ratio * 100)}%`;
+    root.querySelector<HTMLElement>("#ktx2-options")!.hidden = !ktx2;
+    root.querySelector<HTMLElement>("#exp-comp-wrap")!.hidden = !gltf;
+
+    const defaultSpaceLabels = { preserve: "Preserve Source Space", gltf: "glTF", blender: "Blender", wgpu: "wgpu" } as const;
+    spaceSelect.options[0].textContent = `Auto (${defaultSpaceLabels[defaults.targetSpace]})`;
+    compressionSelect.options[0].textContent = `Auto (${defaults.compression === "meshopt" ? "Meshopt" : "None"})`;
+    textureSelect.options[0].textContent = `Auto (${defaults.textureTarget === "web" ? "Web" : "Preserve"})`;
+    sizeInput.placeholder = defaults.maxTextureSize === null ? "No resize limit" : `${defaults.maxTextureSize} (Web preset)`;
+    mipSelect.options[0].textContent = `Auto (${defaults.ktx2Mipmaps ? "Full Mipmap Chain" : "Base Level Only"})`;
+
+    previewBtn.disabled = invalidSize;
+    downloadBtn.disabled = invalidSize || incompatible;
+    copyBtn.disabled = downloadBtn.disabled;
+    codeEl.textContent = downloadBtn.disabled
+      ? "// Choose valid export settings to generate Rust code."
+      : generateRustSnippet(ins.primary_name, state.loadConfig, nextPipe, nextExp);
   };
 
+  refreshSnippet();
   root.querySelectorAll("select, input").forEach((el) => {
     el.addEventListener("input", refreshSnippet);
     el.addEventListener("change", refreshSnippet);
   });
 
-  root.querySelector("#pipe-apply-btn")?.addEventListener("click", () => cb.onPipelinePreview(readPipe()));
+  previewBtn.addEventListener("click", () => cb.onPipelinePreview(readPipe()));
   root.querySelector("#pipe-reset-btn")?.addEventListener("click", () => cb.onPipelineReset());
-  root.querySelector("#exp-download-btn")?.addEventListener("click", () =>
-    cb.onExportDownload(readPipe(), readExport()),
-  );
-  root.querySelector("#copy-rust-btn")?.addEventListener("click", async (ev) => {
-    const btn = ev.currentTarget as HTMLButtonElement;
-    const text = generateRustSnippet(ins.primary_name, state.loadConfig, readPipe(), readExport());
+  downloadBtn.addEventListener("click", () => cb.onExportDownload(readPipe(), readExport()));
+  copyBtn.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(text);
-      btn.textContent = "Copied";
+      await navigator.clipboard.writeText(codeEl.textContent ?? "");
+      copyBtn.textContent = "Copied";
       setTimeout(() => {
-        btn.textContent = "Copy Rust";
+        copyBtn.textContent = "Copy Rust";
       }, 1500);
     } catch {
-      btn.textContent = "Copy failed";
+      copyBtn.textContent = "Copy failed";
     }
   });
 }

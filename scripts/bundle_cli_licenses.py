@@ -208,13 +208,27 @@ def cli_license_notices(target: str, root: Path = ROOT) -> str:
     return "\n".join(sections)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", help="Cargo target triple used to build baozi-cli")
-    parser.add_argument("output", type=Path, help="path for the generated license bundle")
-    args = parser.parse_args()
+    parser.add_argument("target", nargs="?", help="Cargo target triple used to build baozi-cli")
+    parser.add_argument("output", nargs="?", type=Path, help="path for the generated license bundle")
+    parser.add_argument("--target", dest="check_target", help="Cargo target triple to validate")
+    parser.add_argument("--check", action="store_true", help="validate the license bundle without writing it")
+    args = parser.parse_args(argv)
+    if args.check:
+        if not args.check_target or args.target or args.output:
+            parser.error("use --target TARGET --check to validate a license bundle")
+        target = args.check_target
+    else:
+        if not args.target or not args.output or args.check_target:
+            parser.error("provide the target triple and output path to write a license bundle")
+        target = args.target
     try:
-        args.output.write_text(cli_license_notices(args.target), encoding="utf-8", newline="\n")
+        notices = cli_license_notices(target)
+        if args.check:
+            print(f"Verified Baozi CLI dependency licenses for {target}")
+        else:
+            args.output.write_text(notices, encoding="utf-8", newline="\n")
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise SystemExit(f"could not bundle CLI licenses: {error}") from error
 

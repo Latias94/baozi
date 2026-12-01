@@ -11,11 +11,20 @@ compose geometry passes, and export the scene to a file or an application-provid
 [![Baozi Workbench showing a textured sci-fi helmet and its scene inspector](docs/assets/workbench.webp)](https://frankorz.com/baozi/demo/)
 
 Open a local file or ZIP to inspect scene data, try geometry and texture passes, compare assets,
-and download an export. The pure-Rust Baozi engine runs in a WebAssembly worker and handles
-import, validation, processing, and export in the browser. Three.js draws the preview in the
-WebGL viewport. Screenshot model by theblueturtle_, licensed CC BY 4.0.
+and download an export. A WebAssembly worker runs the pure-Rust engine, and Three.js draws the
+preview in the WebGL viewport. The workbench in this checkout adds BVH, URDF, and MJCF samples
+and a Web export preset with texture resizing, JPEG/WebP routing, and Zstandard-compressed UASTC
+textures. Screenshot model by theblueturtle_, licensed CC BY 4.0.
 [Damaged Helmet sample and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet) ·
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## Language bindings
+
+`@baozi/wasm` builds for Node.js, browsers, and WASM-aware bundlers. It exposes an owned
+scene handle and typed arrays for geometry and exports. Python `baozi` supports CPython 3.9+
+with NumPy arrays and releases the GIL during scene processing. Both packages build from
+the candidate source outside the lockstep Rust workspace.
+[WASM package](bindings/baozi-wasm/README.md) · [Python package](bindings/baozi-python/README.md)
 
 ## Quick start
 

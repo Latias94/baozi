@@ -1,0 +1,61 @@
+{
+  "name": "@baozi/wasm",
+  "version": "0.1.0",
+  "description": "WebAssembly bindings for the Baozi 3D asset pipeline",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Latias94/baozi.git",
+    "directory": "bindings/baozi-wasm"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": ["dist"],
+  "exports": {
+    ".": {
+      "bundler": {
+        "types": "./dist/bundler.d.ts",
+        "default": "./dist/bundler.js"
+      },
+      "browser": {
+        "types": "./dist/web.d.ts",
+        "default": "./dist/web.js"
+      },
+      "node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "default": {
+        "types": "./dist/web.d.ts",
+        "default": "./dist/web.js"
+      }
+    },
+    "./bundler": {
+      "types": "./dist/bundler.d.ts",
+      "default": "./dist/bundler.js"
+    },
+    "./web": {
+      "types": "./dist/web.d.ts",
+      "default": "./dist/web.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./web/baozi_wasm_bg.wasm": "./dist/wasm/web/baozi_wasm_bg.wasm"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/smoke.mjs",
+    "prepack": "node scripts/build.mjs --check"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

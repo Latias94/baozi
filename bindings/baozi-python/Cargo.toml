@@ -1,0 +1,25 @@
+[package]
+name = "baozi-python"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Python bindings for the Baozi 3D asset pipeline"
+
+[workspace]
+resolver = "3"
+
+[lib]
+name = "_baozi"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+baozi = { path = "../../crates/baozi", features = [
+    "all-formats", "postprocess", "archive", "export", "eval", "image-codec", "draco", "parallel",
+] }
+numpy = "0.30"
+pyo3 = { version = "0.30", features = ["abi3-py39"] }

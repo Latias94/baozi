@@ -2,7 +2,7 @@ use baozi::export::formats::{GltfBufferLayout, GltfCompression, UsdEncoding, Usd
 use baozi::export::{ExportMode, ExportOptions, Exporter};
 use baozi::image_codec::{DecodeLimits, TextureTranscoder};
 use baozi::postprocess::{PassContext, Pipeline, PostProcessFlags, SimplifyMesh};
-use baozi::scene::Scene;
+use baozi::scene::{Scene, SceneSpace};
 use serde::{Deserialize, Serialize};
 
 use super::inspect::{DiagnosticDto, diagnostic_dto, total_image_bytes};
@@ -22,7 +22,9 @@ pub struct PipelineConfig {
     pub lock_borders: bool,
     pub preserve_seams: bool,
     pub texture_target: String,
-    pub ktx2_mipmaps: bool,
+    pub max_texture_size: Option<u32>,
+    pub ktx2_mipmaps: Option<bool>,
+    pub ktx2_supercompression: Ktx2Compression,
 }
 
 impl Default for PipelineConfig {
@@ -38,16 +40,34 @@ impl Default for PipelineConfig {
             simplify_ratio: 1.0,
             lock_borders: true,
             preserve_seams: true,
-            texture_target: "preserve".into(),
-            ktx2_mipmaps: false,
+            texture_target: "auto".into(),
+            max_texture_size: None,
+            ktx2_mipmaps: None,
+            ktx2_supercompression: Ktx2Compression::Zstd,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ktx2Compression {
+    None,
+    Zstd,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportPreset {
+    #[default]
+    None,
+    Web,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ExportConfig {
     pub format: String,
+    pub preset: ExportPreset,
     pub gltf_compression: String,
     pub strict: bool,
 }
@@ -56,7 +76,8 @@ impl Default for ExportConfig {
     fn default() -> Self {
         Self {
             format: "glb".into(),
-            gltf_compression: "none".into(),
+            preset: ExportPreset::None,
+            gltf_compression: "auto".into(),
             strict: false,
         }
     }
@@ -101,11 +122,27 @@ pub fn run_pipeline(
     original: &Scene,
     config: &PipelineConfig,
 ) -> Result<(Scene, PipelineSummaryDto), String> {
-    let mut scene = original.clone();
-    let before_counts = super::inspect::scene_counts(&scene);
-    let before_image_bytes = total_image_bytes(&scene);
+    run_pipeline_for_export(original, config, None)
+}
 
-    let mut pipeline = Pipeline::new();
+fn run_pipeline_for_export(
+    original: &Scene,
+    config: &PipelineConfig,
+    export: Option<&ExportConfig>,
+) -> Result<(Scene, PipelineSummaryDto), String> {
+    let web_preset = export.filter(|settings| settings.preset == ExportPreset::Web);
+    let transcoder = texture_transcoder(config, export, web_preset.is_some())?;
+    let before_counts = super::inspect::scene_counts(original);
+    let before_image_bytes = total_image_bytes(original);
+
+    let mut pipeline = web_preset.map_or_else(Pipeline::new, |settings| {
+        let space = match settings.format.as_str() {
+            "glb" | "gltf" | "usdz" | "usda" | "usdc" => SceneSpace::GLTF,
+            "3mf" => SceneSpace::BLENDER,
+            _ => SceneSpace::WGPU,
+        };
+        Pipeline::realtime_quality().with_target_space(space)
+    });
     match config.target_space.as_str() {
         "gltf" => pipeline = pipeline.for_gltf(),
         "wgpu" => pipeline = pipeline.for_wgpu(),
@@ -139,10 +176,15 @@ pub fn run_pipeline(
     if config.pretransform_vertices {
         flags |= PostProcessFlags::PRE_TRANSFORM_VERTICES;
     }
-    if config.optimize_gpu {
+    if config.optimize_gpu || web_preset.is_some() {
         flags |= PostProcessFlags::OPTIMIZE_VERTEX_CACHE
             | PostProcessFlags::OPTIMIZE_OVERDRAW
             | PostProcessFlags::OPTIMIZE_VERTEX_FETCH;
+    }
+    if web_preset.is_some() {
+        flags |= PostProcessFlags::REMOVE_REDUNDANT_MATERIALS
+            | PostProcessFlags::OPTIMIZE_GRAPH
+            | PostProcessFlags::OPTIMIZE_MESHES;
     }
     if !flags.is_empty() {
         pipeline = pipeline.with_flags(flags);
@@ -158,30 +200,15 @@ pub fn run_pipeline(
             .with_simplify(simplify);
     }
 
-    match config.texture_target.as_str() {
-        "png" => {
-            let pass = TextureTranscoder::png()
-                .with_limits(browser_decode_limits())
-                .with_native_passthrough(false)
-                .into_pass();
-            pipeline = pipeline.with(pass);
-        }
-        "webp" => {
-            let pass = TextureTranscoder::webp()
-                .with_limits(browser_decode_limits())
-                .into_pass();
-            pipeline = pipeline.with(pass);
-        }
-        "ktx2_uastc" => {
-            let pass = TextureTranscoder::ktx2_uastc()
-                .with_limits(browser_decode_limits())
-                .with_mipmaps(config.ktx2_mipmaps)
-                .into_pass();
-            pipeline = pipeline.with(pass);
-        }
-        _ => {}
+    if let Some(transcoder) = transcoder {
+        pipeline = pipeline.with(
+            transcoder
+                .into_pass()
+                .with_max_output_bytes(64 * 1024 * 1024),
+        );
     }
 
+    let mut scene = original.clone();
     let mut ctx = PassContext::new();
     pipeline
         .run_with(&mut scene, &mut ctx)
@@ -206,6 +233,52 @@ pub fn run_pipeline(
             after_image_bytes,
             diagnostics,
         },
+    ))
+}
+
+fn texture_transcoder(
+    config: &PipelineConfig,
+    export: Option<&ExportConfig>,
+    web_preset: bool,
+) -> Result<Option<TextureTranscoder>, String> {
+    let gltf = export.is_some_and(|settings| matches!(settings.format.as_str(), "glb" | "gltf"));
+    let target = match config.texture_target.as_str() {
+        "auto" if web_preset && gltf => "web",
+        // The standard preview GLB uses browser-native raster textures.
+        "ktx2_uastc" if export.is_none() => "preserve",
+        "auto" => "preserve",
+        explicit => explicit,
+    };
+    if export.is_some() && !gltf && matches!(target, "webp" | "web" | "ktx2_uastc") {
+        return Err("Web, WebP, and KTX2 texture output requires glTF or GLB".into());
+    }
+    let max_size = config.max_texture_size.or(web_preset.then_some(2048));
+    if max_size == Some(0) {
+        return Err("maximum texture size must be positive".into());
+    }
+    if target == "ktx2_uastc" && max_size.is_some_and(|size| size < 4) {
+        return Err("maximum texture size for KTX2 must be at least 4 pixels".into());
+    }
+    let transcoder = match target {
+        "preserve" if max_size.is_none() => return Ok(None),
+        "preserve" => TextureTranscoder::preserve(),
+        "png" => TextureTranscoder::png().with_native_passthrough(false),
+        "jpeg" => TextureTranscoder::jpeg(),
+        "webp" => TextureTranscoder::webp(),
+        "web" => TextureTranscoder::web(),
+        "ktx2_uastc" => {
+            let transcoder = match config.ktx2_supercompression {
+                Ktx2Compression::None => TextureTranscoder::ktx2_uastc(),
+                Ktx2Compression::Zstd => TextureTranscoder::ktx2_uastc_zstd(),
+            };
+            transcoder.with_mipmaps(config.ktx2_mipmaps.unwrap_or(web_preset))
+        }
+        other => return Err(format!("unsupported texture target: {other}")),
+    };
+    Ok(Some(
+        transcoder
+            .with_max_dimension(max_size)
+            .with_limits(browser_decode_limits()),
     ))
 }
 
@@ -242,7 +315,7 @@ pub fn export_scene(
     pipe: &PipelineConfig,
     export: &ExportConfig,
 ) -> Result<ExportOutput, String> {
-    let (processed, pipeline_summary) = run_pipeline(original, pipe)?;
+    let (processed, pipeline_summary) = run_pipeline_for_export(original, pipe, Some(export))?;
     let mode = if export.strict {
         ExportMode::Strict
     } else {
@@ -251,34 +324,30 @@ pub fn export_scene(
 
     let clean_stem = sanitize_stem(stem);
     let (primary_name, mime_type, options) = match export.format.as_str() {
-        "glb" => {
+        "glb" | "gltf" => {
             let compression = match export.gltf_compression.as_str() {
-                "quantized" => GltfCompression::Quantized,
                 "meshopt" => GltfCompression::Meshopt,
-                _ => GltfCompression::None,
-            };
-            (
-                format!("{clean_stem}.glb"),
-                "model/gltf-binary".to_owned(),
-                ExportOptions::default()
-                    .with_mode(mode)
-                    .with_option(compression),
-            )
-        }
-        "gltf" => {
-            let compression = match export.gltf_compression.as_str() {
                 "quantized" => GltfCompression::Quantized,
-                "meshopt" => GltfCompression::Meshopt,
-                _ => GltfCompression::None,
+                "auto" if export.preset == ExportPreset::Web => GltfCompression::Meshopt,
+                "auto" | "none" => GltfCompression::None,
+                other => return Err(format!("unsupported glTF compression: {other}")),
             };
-            (
-                format!("{clean_stem}.gltf"),
-                "model/gltf+json".to_owned(),
-                ExportOptions::default()
-                    .with_mode(mode)
-                    .with_option(GltfBufferLayout::Embedded)
-                    .with_option(compression),
-            )
+            let options = ExportOptions::default()
+                .with_mode(mode)
+                .with_option(compression);
+            if export.format == "glb" {
+                (
+                    format!("{clean_stem}.glb"),
+                    "model/gltf-binary".to_owned(),
+                    options,
+                )
+            } else {
+                (
+                    format!("{clean_stem}.gltf"),
+                    "model/gltf+json".to_owned(),
+                    options.with_option(GltfBufferLayout::Embedded),
+                )
+            }
         }
         "usdz" => (
             format!("{clean_stem}.usdz"),

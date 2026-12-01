@@ -9,6 +9,12 @@ format. `ImportMode::Lenient` is the default. `ImportMode::Strict` rejects recov
 within a supported profile. Neither mode bypasses resource limits or backend authorization.
 [Parser boundaries](../security/parser-threat-model.md)
 
+The WASM and Python packages enable the same import profiles with Draco support. WASM accepts
+self-contained bytes. Python also resolves relative resources through the native file loader.
+The browser workbench accepts ZIP bundles and includes BVH, URDF, and MJCF samples.
+[WASM package](../../bindings/baozi-wasm/README.md) · [Python package](../../bindings/baozi-python/README.md) ·
+[Workbench](../../web/README.md)
+
 | Format | Feature | Profile | Details |
 | --- | --- | --- | --- |
 | glTF 2.0 / GLB | `format-gltf` | Sparse and quantized geometry, skin/morph and pointer animation, PBR (including dispersion and diffuse transmission), variants, instancing, `KHR_xmp_json_ld`, meshopt, WebP and Basis KTX2. Optional `draco` adds budgeted Draco 2.2 mesh decoding. | [glTF](gltf.md) |

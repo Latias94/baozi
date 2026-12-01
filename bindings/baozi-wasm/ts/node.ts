@@ -1,0 +1,15 @@
+import { SceneHandle, type ImportResult, type InitInput, type LoadOptions } from "./index.js";
+import bindings from "./wasm/nodejs/baozi_wasm.js";
+
+export * from "./index.js";
+
+/** Node initializes the module when it imports this entry point. */
+export function init(_input?: InitInput | Promise<InitInput>): Promise<void> {
+  return Promise.resolve();
+}
+
+export default init;
+
+export function loadBytes(name: string, data: Uint8Array, options?: LoadOptions): ImportResult {
+  return SceneHandle.load(bindings.WasmScene, name, data, options);
+}

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "baozi"
+version = "0.1.0"
+description = "Import, condition, evaluate, and export 3D assets with Baozi"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
+dependencies = ["numpy>=1.26"]
+
+[project.urls]
+Repository = "https://github.com/Latias94/baozi"
+
+[tool.maturin]
+module-name = "baozi._baozi"
+python-source = "python"
+features = ["extension-module"]
+locked = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

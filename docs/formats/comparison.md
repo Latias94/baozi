@@ -81,10 +81,13 @@ selects readers, writers, processors and the evaluator through Cargo features.
 | Export engine and writers | `baozi-export`, `baozi-export-gltf`, `baozi-export-usd`, `baozi-export-3mf` |
 | Entry points | `baozi`, `baozi-cli` |
 
-The native CLI, standalone Bevy 0.20 adapter and live browser workbench are available in the
-candidate source. Standalone `@baozi/wasm` and Python/NumPy bindings are planned packages
-outside the lockstep Rust inventory. [CLI][cli] · [Bevy dependency][bevy] ·
-[Workbench source][workbench] · [Live Browser Workbench][workbench-live]
+The candidate source includes a native CLI, a Bevy 0.20 adapter, and the browser workbench.
+Standalone `@baozi/wasm` provides browser, bundler, and Node.js entry points with owned typed
+arrays. Python `baozi` provides file and byte imports, scene preparation, baking, and export
+with NumPy views of cached mesh streams. Each binding builds outside the lockstep Rust inventory.
+[CLI][cli] · [Bevy dependency][bevy] · [Workbench source][workbench] ·
+[Live Browser Workbench][workbench-live] ·
+[WASM package](../../bindings/baozi-wasm/README.md) · [Python package](../../bindings/baozi-python/README.md)
 
 The minimal `wgpu` example takes a loaded and conditioned scene through vertex packing and an
 offscreen render. CI defines an example run on Linux. [Example][wgpu-example] · [CI job][workflow]

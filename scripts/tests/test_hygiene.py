@@ -79,6 +79,24 @@ class RustSourceTests(unittest.TestCase):
                 self.assertEqual(list(hygiene.rust_source_errors(path, "\n" * limit, False, False)), [])
                 self.assertTrue(list(hygiene.rust_source_errors(path, "\n" * (limit + 1), False, False)))
 
+    def test_python_binding_allows_macro_generated_glue_and_bans_source_unsafe(self):
+        path = f"{hygiene.PYTHON_BINDING}/src/lib.rs"
+        safe = '// unsafe is forbidden\n#[doc = "unsafe is forbidden"]\n#[pymodule]\nfn module() {}'
+        self.assertEqual(list(hygiene.rust_source_errors(path, safe, True, False)), [])
+        for body in ("unsafe { f() }", "unsafe extern \"C\" {}", "#[unsafe(no_mangle)] fn f() {}"):
+            with self.subTest(body=body):
+                self.assertTrue(any("hand-written unsafe" in error for error in
+                                    hygiene.rust_source_errors(path, body, False, False)))
+
+    def test_wasm_binding_requires_forbid_and_both_bindings_check_source_size(self):
+        wasm_root = f"{hygiene.WASM_BINDING}/src/lib.rs"
+        self.assertTrue(any("missing #![forbid(unsafe_code)]" in error for error in
+                            hygiene.rust_source_errors(wasm_root, "fn f() {}", True, False)))
+        for binding in (hygiene.PYTHON_BINDING, hygiene.WASM_BINDING):
+            with self.subTest(binding=binding):
+                errors = hygiene.rust_source_errors(f"{binding}/src/mesh.rs", "\n" * 751, False, False)
+                self.assertTrue(any("750-line ceiling" in error for error in errors))
+
 
 class DependencyTests(unittest.TestCase):
     def test_exact_pins_are_rejected_in_composite_requirements(self):
@@ -89,6 +107,15 @@ class DependencyTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn("dependencies.exact", errors[0])
         self.assertIn("dev-dependencies.narrow", errors[1])
+
+    def test_python_binding_profiles_must_unwind(self):
+        path = f"{hygiene.PYTHON_BINDING}/Cargo.toml"
+        self.assertEqual(list(hygiene.python_panic_errors(path, {})), [])
+        unwind = {"profile": {"release": {"panic": "unwind"}}}
+        self.assertEqual(list(hygiene.python_panic_errors(path, unwind)), [])
+        abort = {"profile": {"shipping": {"panic": "abort"}}}
+        errors = list(hygiene.python_panic_errors(path, abort))
+        self.assertEqual(errors, [f"{path}: profile.shipping must unwind for the Python binding"])
 
 
 class PackageLicenseTests(unittest.TestCase):

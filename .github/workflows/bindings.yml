@@ -1,0 +1,116 @@
+name: Bindings
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/bindings.yml"
+      - "Cargo.toml"
+      - "LICENSE-APACHE"
+      - "LICENSE-MIT"
+      - "crates/**"
+      - "fuzz/corpus/**"
+      - "bindings/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/bindings.yml"
+      - "Cargo.toml"
+      - "LICENSE-APACHE"
+      - "LICENSE-MIT"
+      - "crates/**"
+      - "fuzz/corpus/**"
+      - "bindings/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  wasm:
+    name: Standalone npm package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: bindings/baozi-wasm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: bindings/baozi-wasm/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/baozi-wasm
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm pack --dry-run
+
+  python:
+    name: Standalone Python package (${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    defaults:
+      run:
+        working-directory: bindings/baozi-python
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/baozi-python
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Develop and test the Python extension
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install 'maturin>=1.9,<2' 'numpy>=1.26' pytest
+          maturin develop --locked
+          python -m pytest
+      - name: Verify the PEP 561 stubs
+        if: matrix.python == '3.13'
+        run: |
+          source .venv/bin/activate
+          python -m pip install mypy
+          python -m mypy --strict tests/type_smoke.py
+          python -m mypy.stubtest baozi

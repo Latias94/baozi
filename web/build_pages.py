@@ -248,15 +248,18 @@ def stage_showcase_samples(samples_dir: Path, locked: bool) -> None:
     run(cmd, WASM_DIR)
 
     manifest_path = samples_dir / "manifest.json"
+    local_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    motion_and_robotics = [entry for entry in local_manifest if entry["tag"] in {"BVH", "URDF", "MJCF"}]
+    live_manifest = [*SHOWCASE_MANIFEST, *motion_and_robotics]
     manifest_path.write_text(
-        json.dumps(SHOWCASE_MANIFEST, indent=2) + "\n", encoding="utf-8"
+        json.dumps(live_manifest, indent=2) + "\n", encoding="utf-8"
     )
     # Remove offline-only sample files not referenced by the live showcase manifest.
-    referenced = {entry["file"] for entry in SHOWCASE_MANIFEST} | {"manifest.json"}
+    referenced = {entry["file"] for entry in live_manifest} | {"manifest.json"}
     for existing in list(samples_dir.iterdir()):
         if existing.is_file() and existing.name not in referenced:
             existing.unlink()
-    print(f"Wrote {len(SHOWCASE_MANIFEST)} showcase entries to {manifest_path}")
+    print(f"Wrote {len(live_manifest)} showcase entries to {manifest_path}")
 
 
 def build_wasm(locked: bool) -> None:

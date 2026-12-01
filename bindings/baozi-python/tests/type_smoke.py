@@ -1,0 +1,90 @@
+"""Static type-checking fixture for the public Python package."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from numpy.typing import NDArray
+from typing_extensions import assert_type
+
+from baozi import (
+    Animation,
+    BaoziError,
+    Bounds,
+    Diagnostic,
+    ExportReport,
+    ImportLimits,
+    ImportReport,
+    Material,
+    Mesh,
+    Node,
+    ObservedAsset,
+    PipelineOptions,
+    Primitive,
+    Scene,
+    SourceLocation,
+    TexcoordInfo,
+    load_bytes,
+    load_file,
+)
+
+
+def smoke(path: Path, data: bytes) -> None:
+    limits = ImportLimits(max_file_bytes=4_000_000, max_asset_observation_bytes=8_192)
+    pipeline: PipelineOptions = {"triangulate": True, "generate_normals": True}
+    report = assert_type(load_file(path, mode="strict", limits=limits), ImportReport)
+    assert_type(load_bytes("triangle.obj", data, pipeline=pipeline), ImportReport)
+    assert_type(report.format, str)
+    assert_type(report.diagnostics, list[Diagnostic])
+    assert_type(report.observed_assets, list[ObservedAsset])
+    for diagnostic in report.diagnostics:
+        assert_type(diagnostic.severity, Literal["info", "warning", "error"])
+        assert_type(diagnostic.location, SourceLocation | None)
+        if diagnostic.location is not None:
+            assert_type(diagnostic.location.byte_span, tuple[int, int] | None)
+    for asset in report.observed_assets:
+        assert_type(asset.status, Literal["loaded", "missing", "failed"])
+        assert_type(asset.bytes, int | None)
+
+    scene = assert_type(report.scene, Scene)
+    assert_type(scene.meshes, list[Mesh])
+    assert_type(scene.nodes, list[Node])
+    assert_type(scene.materials, list[Material])
+    assert_type(scene.animations, list[Animation])
+    assert_type(scene.diagnostics, list[Diagnostic])
+    for node in scene.nodes:
+        assert_type(node.local_transform, list[list[float]])
+        assert_type(node.meshes, list[int])
+    for material in scene.materials:
+        assert_type(material.base_color, tuple[float, float, float, float] | None)
+
+    for mesh in scene.meshes:
+        assert_type(mesh.primitives, list[Primitive])
+        for primitive in mesh.primitives:
+            assert_type(primitive.positions(), NDArray[np.float32] | NDArray[np.float64])
+            assert_type(primitive.normals(), NDArray[np.float32] | None)
+            assert_type(primitive.normal_domain, Literal["vertex", "corner", "face"] | None)
+            assert_type(primitive.texcoords(set=1), NDArray[np.float32] | None)
+            assert_type(primitive.texcoord_sets, list[TexcoordInfo])
+            for texcoord in primitive.texcoord_sets:
+                assert_type(texcoord.components, Literal[2, 3])
+            assert_type(primitive.indices(), NDArray[np.uint32] | None)
+
+    bounds = assert_type(scene.compute_bounds(), Bounds | None)
+    if bounds is not None:
+        assert_type(bounds.min, tuple[float, float, float])
+        assert_type(bounds.max, tuple[float, float, float])
+    assert_type(scene.inspect_features(), dict[str, list[str]])
+    scene.validate()
+    assert_type(scene.condition(pipeline=pipeline), Scene)
+    assert_type(scene.normalize(anchor="ground", mode="bake_geometry", target_extent=2.0), Scene)
+    assert_type(scene.bake_frame(0, 0.125), Scene)
+    assert_type(scene.export_bytes("triangle.glb", mode="strict"), bytes)
+    assert_type(scene.export_file(path), ExportReport)
+
+
+def error_details(error: BaoziError) -> None:
+    assert_type(error.code, str)
+    assert_type(error.diagnostics, list[Diagnostic])

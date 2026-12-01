@@ -1,4 +1,5 @@
 import init, { WasmWorkbench } from "../../../wasm/pkg/baozi_web_demo.js";
+import type { ExportConfig, LoadConfig, PipelineConfig } from "../types";
 
 let workbench: WasmWorkbench | null = null;
 let initPromise: Promise<void> | null = null;
@@ -17,34 +18,33 @@ async function ensureReady(): Promise<WasmWorkbench> {
   return workbench;
 }
 
-type WorkerRequest =
-  | { id: number; op: "init" }
+export type WorkerPayload =
+  | { op: "init" }
   | {
-      id: number;
       op: "load";
       names: string[];
       buffers: ArrayBuffer[];
       primaryHint: string | null;
-      config: unknown;
+      config: LoadConfig;
     }
-  | { id: number; op: "pipeline"; config: unknown }
-  | { id: number; op: "quality" }
+  | { op: "pipeline"; config: PipelineConfig }
+  | { op: "quality" }
   | {
-      id: number;
       op: "meshlets";
       maxVertices: number;
       maxTriangles: number;
       coneWeight: number;
     }
-  | { id: number; op: "export"; pipe: unknown; exportConfig: unknown }
+  | { op: "export"; pipe: PipelineConfig; exportConfig: ExportConfig }
   | {
-      id: number;
       op: "diff";
       names: string[];
       buffers: ArrayBuffer[];
       primaryHint: string | null;
-      config: unknown;
+      config: LoadConfig;
     };
+
+type WorkerRequest = { id: number } & WorkerPayload;
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;

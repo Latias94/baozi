@@ -1,0 +1,154 @@
+use baozi::scene::ValidationError;
+use baozi::{
+    EvalError, ExportError, ExportErrorKind, ImportError, ImportErrorKind, PostProcessError,
+    PostProcessErrorKind,
+};
+use pyo3::create_exception;
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
+
+use crate::report::{Diagnostic, diagnostics};
+
+create_exception!(
+    baozi,
+    BaoziError,
+    PyException,
+    "Base error raised by Baozi operations."
+);
+create_exception!(
+    baozi,
+    BaoziImportError,
+    BaoziError,
+    "The asset could not be imported."
+);
+create_exception!(
+    baozi,
+    BaoziValidationError,
+    BaoziError,
+    "A scene invariant was violated."
+);
+create_exception!(
+    baozi,
+    BaoziPostProcessError,
+    BaoziError,
+    "A conditioning or normalization pass failed."
+);
+create_exception!(
+    baozi,
+    BaoziEvalError,
+    BaoziError,
+    "A scene pose could not be evaluated."
+);
+create_exception!(
+    baozi,
+    BaoziExportError,
+    BaoziError,
+    "The asset could not be exported."
+);
+create_exception!(
+    baozi,
+    BaoziLimitExceededError,
+    BaoziError,
+    "A configured resource limit was exceeded."
+);
+create_exception!(
+    baozi,
+    BaoziCancelledError,
+    BaoziError,
+    "The operation was cancelled."
+);
+
+pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    module.add("BaoziError", py.get_type::<BaoziError>())?;
+    module.add("BaoziImportError", py.get_type::<BaoziImportError>())?;
+    module.add(
+        "BaoziValidationError",
+        py.get_type::<BaoziValidationError>(),
+    )?;
+    module.add(
+        "BaoziPostProcessError",
+        py.get_type::<BaoziPostProcessError>(),
+    )?;
+    module.add("BaoziEvalError", py.get_type::<BaoziEvalError>())?;
+    module.add("BaoziExportError", py.get_type::<BaoziExportError>())?;
+    module.add(
+        "BaoziLimitExceededError",
+        py.get_type::<BaoziLimitExceededError>(),
+    )?;
+    module.add("BaoziCancelledError", py.get_type::<BaoziCancelledError>())?;
+    Ok(())
+}
+
+fn details(py: Python<'_>, error: PyErr, code: &str, rows: Vec<Diagnostic>) -> PyErr {
+    let value = error.value(py);
+    match value
+        .setattr("code", code)
+        .and_then(|()| value.setattr("diagnostics", rows))
+    {
+        Ok(()) => error,
+        Err(error) => error,
+    }
+}
+
+pub(crate) fn import(py: Python<'_>, error: ImportError) -> PyErr {
+    let rows = diagnostics(error.diagnostics());
+    let code = error.code();
+    let message = error.to_string();
+    let exception = match (code, error.kind()) {
+        ("import.limit_exceeded", _) => BaoziLimitExceededError::new_err(message),
+        ("import.cancelled", _) => BaoziCancelledError::new_err(message),
+        (_, ImportErrorKind::Validation(_)) => BaoziValidationError::new_err(message),
+        (_, ImportErrorKind::Processing(source)) => {
+            if let Some(source) = source.downcast_ref::<PostProcessError>() {
+                return details(py, postprocess_exception(source), source.code(), rows);
+            }
+            BaoziPostProcessError::new_err(message)
+        }
+        _ => BaoziImportError::new_err(message),
+    };
+    details(py, exception, code, rows)
+}
+
+pub(crate) fn validation(py: Python<'_>, error: ValidationError) -> PyErr {
+    details(
+        py,
+        BaoziValidationError::new_err(error.to_string()),
+        "scene.validation",
+        Vec::new(),
+    )
+}
+
+fn postprocess_exception(error: &PostProcessError) -> PyErr {
+    let message = error.to_string();
+    match error.kind() {
+        PostProcessErrorKind::Cancelled => BaoziCancelledError::new_err(message),
+        PostProcessErrorKind::Validation(_) => BaoziValidationError::new_err(message),
+        _ => BaoziPostProcessError::new_err(message),
+    }
+}
+
+pub(crate) fn postprocess(py: Python<'_>, error: PostProcessError, rows: Vec<Diagnostic>) -> PyErr {
+    details(py, postprocess_exception(&error), error.code(), rows)
+}
+
+pub(crate) fn eval(py: Python<'_>, error: EvalError) -> PyErr {
+    let message = error.to_string();
+    let exception = match error {
+        EvalError::Cancelled => BaoziCancelledError::new_err(message),
+        EvalError::LimitExceeded(_) => BaoziLimitExceededError::new_err(message),
+        EvalError::Validation(_) => BaoziValidationError::new_err(message),
+        _ => BaoziEvalError::new_err(message),
+    };
+    details(py, exception, error.code(), Vec::new())
+}
+
+pub(crate) fn export(py: Python<'_>, error: ExportError) -> PyErr {
+    let message = error.to_string();
+    let exception = match error.kind() {
+        ExportErrorKind::Validation(_) => BaoziValidationError::new_err(message),
+        ExportErrorKind::Cancelled => BaoziCancelledError::new_err(message),
+        _ => BaoziExportError::new_err(message),
+    };
+    details(py, exception, error.code(), Vec::new())
+}

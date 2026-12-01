@@ -1,0 +1,74 @@
+# Baozi for Python
+
+Baozi imports, conditions, evaluates, and exports 3D scenes from Python. It supports CPython 3.9 and later with NumPy 1.26 or later. Building the extension from source requires Rust 1.95 or later and maturin. The native module targets the CPython `abi3-py39` stable ABI.
+
+## Load and process a scene
+
+```python
+from pathlib import Path
+
+from baozi import ImportLimits, PipelineOptions, load_file
+
+report = load_file(
+    Path("model.obj"),
+    limits=ImportLimits(max_file_bytes=64 * 1024 * 1024),
+    pipeline=PipelineOptions(triangulate=True, generate_normals=True),
+)
+scene = report.scene
+scene.validate()
+
+primitive = scene.meshes[0].primitives[0]
+print(report.format, primitive.topology, primitive.positions().shape)
+
+fitted = scene.normalize(anchor="center", target_extent=2.0)
+glb = fitted.export_bytes("model.glb")
+fitted.export_file(Path("model.usdz"))
+```
+
+`load_file(path, *, mode="lenient", limits=None, pipeline=None)` accepts a string or `PathLike[str]` and resolves dependencies through the native filesystem relative to the model directory. `load_bytes(name, data, *, mode="lenient", limits=None, pipeline=None)` accepts `bytes` and uses `name` as a format hint. Use it for self-contained assets. A sidecar unavailable to `load_bytes` is observed as `failed`. A missing file resolved through `load_file` is observed as `missing`.
+
+The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, USD/USDZ, BVH, URDF, and MJCF within Baozi's format profiles. Both loaders return `ImportReport` with the `scene`, a format ID, `diagnostics`, and `observed_assets`. Each observation contains a path, status, and byte count when loaded. [Format profiles](../../docs/formats/support-matrix.md)
+
+`ImportLimits` and `PipelineOptions` are typed dictionaries. Limit keys override the corresponding defaults. Pipeline keys enable the selected passes.
+
+- `ImportLimits` accepts `max_file_bytes`, `max_total_bytes`, `max_files`, `max_asset_observation_bytes`, `max_vertices`, `max_indices`, `max_meshes`, `max_nodes`, `max_depth`, `max_image_bytes`, `max_custom_properties`, `max_custom_property_bytes`, and `max_diagnostics`.
+- `PipelineOptions` accepts `triangulate`, `remove_degenerates`, `generate_normals`, `generate_tangents`, `unify_vertices`, `generate_bounds`, and `optimize_vertex_cache`.
+
+## Inspect and edit scenes
+
+- `Scene.meshes`, `nodes`, `materials`, and `animations` expose scene entities in arena order. Their IDs are zero-based. `Node.meshes` contains mesh IDs, and `Node.local_transform` is a 4×4 matrix in column order.
+- `Scene.compute_bounds()` returns base-pose scene-space `Bounds` with `min` and `max` triples, or `None` if no bounds are available. `Scene.validate()` checks references and payloads. `Scene.inspect_features()` maps core feature names such as `PositionsF64` to entity identifiers such as `mesh#0`.
+- `Scene.condition(pipeline=None)` applies the selected passes. `Scene.normalize(*, anchor="center", target_extent=None, mode="root_transform")` fits geometry in scene space. The anchors are `none`, `center`, and `ground`. `root_transform` applies the fit through the hierarchy, and `bake_geometry` writes the fit into static geometry. When supplied, `target_extent` sets the longest side in scene units.
+- `Scene.bake_frame(clip, time_seconds)` samples an animation by clip ID and returns a static scene at that time.
+- `Scene.export_bytes(name, *, mode="lenient")` returns a self-contained file as `bytes`. `Scene.export_file(path, *, mode="lenient")` returns an `ExportReport` with the format ID, diagnostics, and any written sidecars. The extension selects the output format. Supported exporters include glTF/GLB, USD/USDZ, OBJ, PLY, STL, and 3MF.
+
+Conditioning, normalization, and baking return independent scene snapshots. Existing mesh and primitive objects remain valid. `Scene.diagnostics` contains diagnostics from the operation that produced a conditioned or normalized scene. For load-time diagnostics, use `ImportReport.diagnostics`. Baozi releases the GIL during native import, scene processing, and export work.
+
+## NumPy geometry buffers
+
+`Mesh.primitives` contains the mesh's drawable primitives in order. A primitive exposes its topology, vertex and corner counts, and optional material ID. Its array methods return C-contiguous views.
+
+| Method | Shape | dtype | Row order |
+| --- | --- | --- | --- |
+| `positions()` | `(vertex_count, 3)` | `float32` or `float64` | Mesh-local vertices, in core storage precision |
+| `normals()` | `(N, 3)` | `float32` | The vertex, corner, or face domain reported by `normal_domain` |
+| `texcoords(set=0)` | `(N, 2)` or `(N, 3)` | `float32` | The domain of that set in `texcoord_sets` |
+| `indices()` | `(corner_count,)` | `uint32` | Explicit corner-to-vertex indices |
+
+Missing normals, missing or out-of-range UV sets, and unindexed primitives return `None` from their corresponding methods. Each UV set reports its domain, component count, and optional name in `texcoord_sets`.
+
+The first access to `mesh.primitives` snapshots the mesh's supported streams. Baozi copies source values into contiguous Rust vectors and transfers those allocations to NumPy. Each primitive array accessor then takes constant time and returns a read-only view over the cached data. Each view has independent array metadata and remains readable after the scene, mesh, and primitive objects are collected. Use `array.copy()` to obtain a writable array.
+
+## Errors and typing
+
+`BaoziError` is the base for `BaoziImportError`, `BaoziValidationError`, `BaoziPostProcessError`, `BaoziEvalError`, `BaoziExportError`, `BaoziLimitExceededError`, and `BaoziCancelledError`. Exceptions raised by Baozi expose a machine-readable `code` and a list of `diagnostics`. Diagnostics have a severity, code, message, and optional `SourceLocation` with a path, line, column, and byte range. The import and export modes are `lenient` and `strict`.
+
+The package includes PEP 561 type information. From an active virtual environment in this directory, build the extension and run the Python checks with the repository's corpus fixtures available.
+
+```sh
+python -m pip install maturin numpy pytest mypy
+maturin develop --locked
+python -m pytest
+python -m mypy --strict tests/type_smoke.py
+python -m mypy.stubtest baozi
+```

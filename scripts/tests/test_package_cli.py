@@ -19,6 +19,30 @@ import bundle_cli_licenses
 import package_cli
 
 
+class LicenseCommandTests(unittest.TestCase):
+    target = "aarch64-apple-darwin"
+
+    def test_check_validates_without_writing_a_bundle(self):
+        with (
+            patch.object(bundle_cli_licenses, "cli_license_notices", return_value="notices") as collect,
+            patch("builtins.print") as print_status,
+            patch.object(Path, "write_text") as write_bundle,
+        ):
+            bundle_cli_licenses.main(["--target", self.target, "--check"])
+        collect.assert_called_once_with(self.target)
+        print_status.assert_called_once_with(f"Verified Baozi CLI dependency licenses for {self.target}")
+        write_bundle.assert_not_called()
+
+    def test_positional_command_still_writes_the_bundle(self):
+        with (
+            patch.object(bundle_cli_licenses, "cli_license_notices", return_value="notices") as collect,
+            patch.object(Path, "write_text") as write_bundle,
+        ):
+            bundle_cli_licenses.main([self.target, "THIRD_PARTY_LICENSES.txt"])
+        collect.assert_called_once_with(self.target)
+        write_bundle.assert_called_once_with("notices", encoding="utf-8", newline="\n")
+
+
 class NativeArchiveTests(unittest.TestCase):
     version = "0.1.0"
     licenses = b"Example dependency 1.2.3\nSPDX: MIT\nFull license terms\n"

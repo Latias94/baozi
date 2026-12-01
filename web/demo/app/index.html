@@ -34,7 +34,7 @@
               type="file"
               multiple
               hidden
-              accept=".glb,.gltf,.vrm,.usdz,.usdc,.usda,.usd,.fbx,.dae,.3mf,.obj,.mtl,.ply,.stl,.zip,.bin,.png,.jpg,.jpeg,.webp,.tga,.bmp,.dds,.ktx2"
+              accept=".glb,.gltf,.vrm,.usdz,.usdc,.usda,.usd,.fbx,.dae,.3mf,.obj,.mtl,.ply,.stl,.bvh,.urdf,.mjcf,.xml,.zip,.bin,.png,.jpg,.jpeg,.webp,.tga,.bmp,.dds,.ktx2"
             />
           </div>
         </div>
@@ -54,7 +54,7 @@
           id="url-input"
           type="url"
           class="url-input"
-          placeholder="Paste a CORS-enabled .glb, .usdz, .fbx, .dae, .3mf, .obj, .ply, .stl, or .zip URL..."
+          placeholder="Paste a CORS-enabled asset URL (.glb, .bvh, .urdf, .mjcf, MuJoCo .xml, .zip, …)"
         />
         <button id="url-load-btn" class="btn-primary" type="button">Load</button>
         <button id="url-close-btn" class="btn-ghost" type="button">Close</button>
@@ -114,7 +114,7 @@
           <div id="drop-overlay" class="drop-overlay" hidden>
             <div class="drop-card">
               <strong>Drop 3D model, folder, or ZIP archive</strong>
-              <span>glTF / GLB / VRM / USDZ / USDA / USDC / FBX / COLLADA / 3MF / OBJ+MTL / PLY / STL</span>
+              <span>glTF / GLB / VRM / USDZ / USDA / USDC / FBX / COLLADA / 3MF / OBJ+MTL / PLY / STL / BVH / URDF / MJCF (including MuJoCo .xml)</span>
             </div>
           </div>
 

@@ -200,7 +200,7 @@ export interface LoadConfig {
 }
 
 export interface PipelineConfig {
-  target_space: string;
+  target_space: "preserve" | "gltf" | "wgpu" | "vulkan" | "opengl" | "directx" | "unity" | "unreal" | "blender";
   triangulate: boolean;
   generate_normals: boolean;
   generate_tangents: boolean;
@@ -210,13 +210,16 @@ export interface PipelineConfig {
   simplify_ratio: number;
   lock_borders: boolean;
   preserve_seams: boolean;
-  texture_target: string;
-  ktx2_mipmaps: boolean;
+  max_texture_size: number | null;
+  texture_target: "auto" | "preserve" | "png" | "jpeg" | "webp" | "web" | "ktx2_uastc";
+  ktx2_supercompression: "zstd" | "none";
+  ktx2_mipmaps: boolean | null;
 }
 
 export interface ExportConfig {
-  format: string;
-  gltf_compression: string;
+  format: "glb" | "gltf" | "usdz" | "usda" | "usdc" | "obj" | "stl" | "ply" | "3mf";
+  preset: "none" | "web";
+  gltf_compression: "auto" | "none" | "quantized" | "meshopt";
   strict: boolean;
 }
 
@@ -265,6 +268,33 @@ export const FALLBACK_SAMPLES: CuratedSample[] = [
     license: "MIT OR Apache-2.0",
     lighting: "studio",
     defaultStrict: false,
+  },
+  {
+    id: "motion",
+    label: "Hips and Wrist (BVH / Motion-Only Rig)",
+    file: "motion.bvh",
+    tag: "BVH",
+    summary: "Inspect the Hips and Wrist joint hierarchy and three frames of skeletal animation.",
+    credit: "Baozi Project",
+    license: "MIT OR Apache-2.0",
+  },
+  {
+    id: "hinge",
+    label: "Two-Link Hinge (URDF / Robot)",
+    file: "hinge.urdf",
+    tag: "URDF",
+    summary: "A box base and cylinder arm joined by a revolute hinge, with joint limits and arm inertia.",
+    credit: "Baozi Project",
+    license: "MIT OR Apache-2.0",
+  },
+  {
+    id: "arm",
+    label: "Capsule Arm (MJCF / MuJoCo)",
+    file: "arm.mjcf",
+    tag: "MJCF",
+    summary: "A hinged capsule arm above a ground plane, with a side camera and directional light.",
+    credit: "Baozi Project",
+    license: "MIT OR Apache-2.0",
   },
 ];
 

@@ -34,13 +34,16 @@ const defaultPipelineConfig = (): PipelineConfig => ({
   simplify_ratio: 1.0,
   lock_borders: true,
   preserve_seams: true,
-  texture_target: "preserve",
-  ktx2_mipmaps: false,
+  max_texture_size: null,
+  texture_target: "auto",
+  ktx2_supercompression: "zstd",
+  ktx2_mipmaps: null,
 });
 
 const defaultExportConfig = (): ExportConfig => ({
   format: "glb",
-  gltf_compression: "none",
+  preset: "none",
+  gltf_compression: "auto",
   strict: false,
 });
 

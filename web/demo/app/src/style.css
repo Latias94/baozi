@@ -185,6 +185,11 @@ code,
   padding: 4px 10px;
 }
 
+:is(#pipe-apply-btn, #exp-download-btn, #copy-rust-btn):disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .full-width {
   width: 100%;
 }
