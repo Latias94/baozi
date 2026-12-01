@@ -1,4 +1,4 @@
-//! Typed Crate 0.8.0 values. Type IDs follow Pixar v25.11 `sdf/crateDataTypes.h`.
+//! Typed Crate values. Type IDs follow Pixar v25.11 `sdf/crateDataTypes.h`.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -8,7 +8,7 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::layer::{Name, Value};
 
-use super::structure::Tables;
+use super::structure::{CrateVersion, Tables};
 use super::{Reader, checkpoint, hash_bytes, invalid, owned_name, size};
 
 mod arrays;
@@ -28,6 +28,9 @@ const STRING_VECTOR: u8 = 50;
 const VALUE_BLOCK: u8 = 51;
 const NESTED_VALUE: u8 = 52;
 const UNREGISTERED_VALUE: u8 = 53;
+const TIME_CODE: u8 = 56;
+const PATH_EXPRESSION: u8 = 57;
+const RELOCATES: u8 = 58;
 
 const ARRAY: u64 = 1 << 63;
 const INLINE: u64 = 1 << 62;
@@ -38,6 +41,23 @@ const BOOT: u64 = 88;
 const MAX_VALUE_DEPTH: usize = 128;
 
 #[derive(Clone, Copy)]
+pub(super) struct ValueArea {
+    pub(super) version: CrateVersion,
+    pub(super) end: usize,
+}
+
+// The existing raw-rep tests pass only the end of a Crate 0.8.0 value area.
+#[cfg(test)]
+impl From<usize> for ValueArea {
+    fn from(end: usize) -> Self {
+        Self {
+            version: CrateVersion::V08,
+            end,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Rep(u64);
 
 impl Rep {
@@ -46,14 +66,29 @@ impl Rep {
     pub(super) const VARIABILITY: u8 = 44;
     pub(super) const TIME_SAMPLES: u8 = 46;
 
-    pub(super) fn read(reader: &mut Reader<'_>, end: usize) -> Result<Self, ImportError> {
+    pub(super) fn read(
+        reader: &mut Reader<'_>,
+        area: impl Into<ValueArea>,
+    ) -> Result<Self, ImportError> {
+        let ValueArea { version, end } = area.into();
+        let max_kind = match version {
+            CrateVersion::V08 => 55,
+            CrateVersion::V09 => TIME_CODE,
+            CrateVersion::V10 => PATH_EXPRESSION,
+            CrateVersion::V11 => RELOCATES,
+        };
         let rep = Self(reader.u64()?);
         let kind = rep.kind();
-        if !(1..=55).contains(&kind) || rep.0 & RESERVED != 0 {
-            return Err(invalid("invalid USDC 0.8.0 value type or flags"));
+        if !(1..=max_kind).contains(&kind) || rep.0 & RESERVED != 0 {
+            return Err(invalid(
+                "invalid USDC value type or flags for this crate version",
+            ));
         }
         if rep.is_array() {
-            if rep.is_inline() || kind > 30 || (rep.is_compressed() && !(3..=9).contains(&kind)) {
+            if rep.is_inline()
+                || !matches!(kind, 1..=30 | TIME_CODE | PATH_EXPRESSION)
+                || (rep.is_compressed() && !(3..=9).contains(&kind))
+            {
                 return Err(invalid("invalid USDC array flags"));
             }
             if rep.payload() == 0 && !rep.is_compressed() {
@@ -114,7 +149,7 @@ impl Rep {
 
 pub(super) struct Values<'t, 'a, 'io> {
     tables: &'t Tables<'a>,
-    end: usize,
+    area: ValueArea,
     pub(super) budget: &'t DecodeBudget,
     pub(super) ctx: &'t ImportContext<'io>,
 }
@@ -128,7 +163,10 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
     ) -> Self {
         Self {
             tables,
-            end,
+            area: ValueArea {
+                version: tables.version,
+                end,
+            },
             budget,
             ctx,
         }
@@ -193,6 +231,8 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             LAYER_OFFSETS => self.raw_array(&mut reader, Shape::Vector(Number::Double, 2)),
             PAYLOAD => self.reference(&mut reader, false),
             NESTED_VALUE | UNREGISTERED_VALUE => self.nested(&mut reader, depth + 1),
+            PATH_EXPRESSION => Ok(Value::Text(self.name(STRING, reader.u32()?)?)),
+            RELOCATES => self.relocates(&mut reader),
             _ => Err(ImportError::invalid_data(format!(
                 "unsupported USDC value type {kind}"
             ))),
@@ -304,7 +344,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
                 }
                 // Asset arrays encode StringIndex entries; inline scalar assets use TokenIndex.
                 ASSET => Value::Asset(self.name(STRING, index)?),
-                STRING | Self::TOKEN => Value::Text(self.name(kind, index)?),
+                STRING | Self::TOKEN | PATH_EXPRESSION => Value::Text(self.name(kind, index)?),
                 _ => return Err(invalid("invalid USDC indexed array type")),
             });
         }
@@ -347,7 +387,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
 
     fn nested(&self, reader: &mut Reader<'_>, depth: usize) -> Result<Value<'a>, ImportError> {
         reader.forward()?;
-        let rep = Rep::read(reader, self.end)?;
+        let rep = Rep::read(reader, self.area)?;
         self.decode(rep, depth)
     }
 
@@ -374,13 +414,30 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
         Ok(Value::Dictionary(entries))
     }
 
+    fn relocates(&self, reader: &mut Reader<'_>) -> Result<Value<'a>, ImportError> {
+        let count = reader.count()?;
+        let mut rows = Reader::new(reader.take(size(count, 8)?)?);
+        let mut entries = self.budget.array(count, "USDC relocates")?;
+        for i in 0..count {
+            checkpoint(self.ctx, i)?;
+            let source = self.tables.path(rows.u32()?, self.ctx)?;
+            if source.is_empty() {
+                return Err(invalid("empty source path in USDC relocates"));
+            }
+            // An empty target removes the source from the composed namespace.
+            let target = self.tables.path(rows.u32()?, self.ctx)?;
+            entries.push((Value::Path(source), Value::Path(target)));
+        }
+        Ok(Value::Dictionary(entries))
+    }
+
     pub(super) fn time_samples(&self, rep: Rep, declared: &str) -> Result<Value<'a>, ImportError> {
         if rep.kind() != Rep::TIME_SAMPLES {
             return Err(invalid("USDC timeSamples field has a different value type"));
         }
         let mut reader = self.tables.value_reader(rep.payload())?;
         reader.forward()?;
-        let times = Rep::read(&mut reader, self.end)?;
+        let times = Rep::read(&mut reader, self.area)?;
         if !(times.kind() == DOUBLE_VECTOR
             || times.kind() == Number::DOUBLE_KIND && times.is_array())
         {
@@ -407,7 +464,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
                 ));
             }
             previous = next;
-            let sample = self.attribute(Rep::read(&mut reps, self.end)?, declared)?;
+            let sample = self.attribute(Rep::read(&mut reps, self.area)?, declared)?;
             samples.push((Value::Float(next), sample));
         }
         Ok(Value::Dictionary(samples))
@@ -436,6 +493,7 @@ fn attribute_rep(rep: Rep, name: &str) -> Result<(), ImportError> {
         "uint64" => 6,
         "half" => 7,
         "float" => 8,
+        "timecode" if rep.kind() == TIME_CODE => TIME_CODE,
         "double" | "timecode" => Number::DOUBLE_KIND,
         "string" => STRING,
         "token" => Rep::TOKEN,
@@ -458,6 +516,7 @@ fn attribute_rep(rep: Rep, name: &str) -> Result<(), ImportError> {
         "float4" | "color4f" => 28,
         "half4" | "color4h" => 29,
         "int4" => 30,
+        "pathExpression" => PATH_EXPRESSION,
         _ => return Err(invalid("unsupported USDC declared attribute type")),
     };
     if array != rep.is_array() || kind != rep.kind() {
@@ -488,7 +547,7 @@ impl Shape {
             6 => Self::Scalar(ULong),
             7 => Self::Scalar(Half),
             8 => Self::Scalar(Float),
-            9 => Self::Scalar(Double),
+            Number::DOUBLE_KIND | TIME_CODE => Self::Scalar(Double),
             13..=15 => Self::Matrix(usize::from(kind - 11)),
             16 => Self::Quaternion(Double),
             17 => Self::Quaternion(Float),

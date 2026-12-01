@@ -56,6 +56,7 @@ pub(crate) fn connected_image_filename<'layer>(
 #[derive(Default)]
 pub(crate) struct Materials {
     layers: HashMap<AssetPath, HashMap<Variant, MaterialId>>,
+    materials_by_name: HashMap<String, MaterialId>,
     resources: Resources,
     default_double_sided: Option<MaterialId>,
 }
@@ -271,9 +272,30 @@ impl Materials {
             budget,
             network.ctx,
         )?;
-        let id = MaterialId::try_from(scene.materials.len()).map_err(|_| {
-            network.invalid(target, "outputs:surface", "material index exceeds u32")
-        })?;
+        let name = material.name.as_deref().unwrap_or_default();
+        let equivalent = self
+            .materials_by_name
+            .get(name)
+            .copied()
+            .filter(|&id| scene[id] == material);
+        let id = if let Some(id) = equivalent {
+            id
+        } else {
+            let id = MaterialId::try_from(scene.materials.len()).map_err(|_| {
+                network.invalid(target, "outputs:surface", "material index exceeds u32")
+            })?;
+            if !self.materials_by_name.contains_key(name) {
+                reserve_entry(
+                    &mut self.materials_by_name,
+                    budget,
+                    "OpenUSD material names",
+                )?;
+            }
+            self.materials_by_name
+                .insert(copy_text(name, network.ctx)?, id);
+            push(&mut scene.materials, material, budget)?;
+            id
+        };
         if !self.layers.contains_key(files.origin) {
             budget.charge_arrays(&[(files.origin.as_str().len(), 1)])?;
             reserve_entry(&mut self.layers, budget, "OpenUSD material layers")?;
@@ -284,7 +306,6 @@ impl Materials {
             .get_mut(files.origin)
             .expect("material layer registered");
         reserve_entry(variants, budget, "OpenUSD material variants")?;
-        push(&mut scene.materials, material, budget)?;
         variants.insert(key, id);
         Ok(Some(id))
     }

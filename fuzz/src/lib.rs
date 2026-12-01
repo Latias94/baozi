@@ -20,3 +20,6 @@ mod format_seed_tests;
 
 #[cfg(test)]
 mod gltf_seed_tests;
+
+#[cfg(test)]
+mod usd_seed_tests;

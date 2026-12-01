@@ -1,0 +1,11 @@
+{
+  "Plugins": [{
+    "Type": "resource",
+    "Name": "BaoziUSDCNumericListOpFixture",
+    "Info": {"SdfMetadata": {
+      "intlistop_single": {"type": "intlistop"},
+      "uintlistop_single": {"type": "uintlistop"},
+      "uint64listop_single": {"type": "uint64listop"}
+    }}
+  }]
+}

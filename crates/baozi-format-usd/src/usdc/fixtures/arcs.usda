@@ -21,7 +21,27 @@ def Xform "World" (
         }
     }
     variantSet "layout" = {
-        "simple" {}
+        "simple" (
+            documentation = "Branch metadata"
+            variants = { string detail = "fine"; string empty = "" }
+            delete variantSets = ["retired"]
+            prepend variantSets = ["detail", "empty"]
+            append variantSets = ["optional"]
+        ) {
+            variantSet "detail" = {
+                "fine" {
+                    int[] indices = [1, 2, 3]
+                    prepend rel target = [<Template>]
+                    append rel target = </World/Template>
+                    def Scope "Group"
+                    {
+                        over "Child" {}
+                    }
+                }
+                "coarse" {}
+            }
+            variantSet "empty" = {}
+        }
         "withLocalReference" {
             def Xform "LocalReference" (prepend references = </World/Template>)
             {
@@ -33,12 +53,12 @@ def Xform "World" (
     def Xform "ExternalReference" (prepend references = @./parts/panel.usdc@)
     {
     }
-    def Xform "LocalPayload" (append payload = </World/Template/Panel>)
+    def "LocalPayload" (append payload = </World/Template/Panel>)
     {
         double3 xformOp:translate = (0, 10, 0)
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
-    def Xform "ExternalPayload" (append payload = @./parts/panel.usda@</Root/Quad>)
+    def "ExternalPayload" (append payload = @./parts/panel.usda@</Root/Quad>)
     {
         double3 xformOp:translate = (0, 0, 10)
         uniform token[] xformOpOrder = ["xformOp:translate"]

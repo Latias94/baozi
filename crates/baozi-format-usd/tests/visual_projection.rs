@@ -49,7 +49,7 @@ fn inherited_visibility_suppresses_attachments_without_destroying_hierarchy() {
 #[test]
 fn unsupported_imageables_preserve_inherited_visibility_in_lenient_mode() {
     let input = br#"#usda 1.0
-def Cube "Hidden" {
+def BasisCurves "Hidden" {
     token visibility = "invisible"
     def Xform "Reset" {
         uniform token[] xformOpOrder = ["!resetXformStack!"]
@@ -69,7 +69,7 @@ def RenderSettings "Settings" {
     assert!(
         error
             .to_string()
-            .contains("unsupported Cube prim at /Hidden")
+            .contains("unsupported BasisCurves prim at /Hidden")
     );
 
     let report = importer(ImportMode::Lenient)
@@ -82,7 +82,7 @@ def RenderSettings "Settings" {
         );
     };
     assert_eq!(cube.code, "usd.prim_type");
-    assert!(cube.message.contains("Cube prim at /Hidden"));
+    assert!(cube.message.contains("BasisCurves prim at /Hidden"));
     assert_eq!(settings.code, "usd.prim_type");
     assert!(
         settings
@@ -285,7 +285,7 @@ def "Mount" (references = @camera.usda@</Lens>) {
             .scene
             .nodes
             .iter()
-            .any(|node| node.name.as_deref() == Some("Lens"))
+            .any(|node| node.name.as_deref() == Some("Mount"))
     );
 }
 
@@ -358,7 +358,7 @@ fn authored_and_schema_visual_defaults_match_in_text_and_crate() {
                 ("Distant", Some("angular diameter")),
             ] {
                 let root = format!(
-                    "#usda 1.0\ndef Xform \"Mount\" (references = @{name}@</{case}/{target}>) {{}}\n"
+                    "#usda 1.0\ndef \"Mount\" (references = @{name}@</{case}/{target}>) {{}}\n"
                 );
                 assets.insert(root_path.clone(), root.into_bytes());
                 let result = importer(ImportMode::Strict).read_asset(&assets, &root_path);

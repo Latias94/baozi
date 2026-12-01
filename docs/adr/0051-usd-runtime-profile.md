@@ -17,7 +17,7 @@ evidence:
 
 # ADR 0051: OpenUSD Runtime Profile Boundary
 
-Baozi defines one bounded runtime import profile for USDA 1.0, USDC Crate 0.8.0, and USDZ. A
+Baozi defines one bounded runtime import profile for USDA 1.0, USDC Crate 0.8–0.11, and USDZ. A
 library that opens all three may still allocate independently of `ImportLimits` or discard data
 before Baozi can map it to a `Scene`.
 
@@ -40,7 +40,7 @@ readers serve as comparison implementations and lack the required resource or ca
 | Input | Contract |
 | --- | --- |
 | `.usda` | USDA 1.0 from bounded UTF-8 bytes. A borrowing tokenizer and typed parser check input work, allocation, and nesting while reading prims, properties, arrays, dictionaries, and samples. Skip valid unsupported constructs only at known grammar boundaries. |
-| `.usdc` | Crate 0.8.0 (`PXR-USDC` and version bytes). Validate the bootstrap and TOC, then decode `TOKENS`, `STRINGS`, `FIELDS`, `FIELDSETS`, `PATHS`, and `SPECS`. Validate table links, counts, ranges, and typed value representations before use. Keep authored child order and emit parents before descendants. Reject other versions explicitly. |
+| `.usdc` | Crate 0.8–0.11 (`PXR-USDC` and version bytes). Validate the bootstrap and TOC, then decode `TOKENS`, `STRINGS`, `FIELDS`, `FIELDSETS`, `PATHS`, and `SPECS`. Validate table links, counts, ranges, and typed value representations before use. Keep authored child order and emit parents before descendants. Reject other versions explicitly. |
 | `.usdz` | Stored, unencrypted ZIP in a closed namespace. Every file's data starts on a 64-byte boundary. The first file in physical package order is the root USD layer. Require matching headers for `.usda` and `.usdc`, and detect the encoding of a generic `.usd` root from its header. Validate the type of each member before reading the root. |
 
 `ZipAssetIo::aligned_stored_root` validates the local member order, compression, payload alignment,
@@ -101,21 +101,20 @@ retaining the hierarchy for transforms and skinning. Animated visibility fails i
 Lenient reports `usd.visibility_animation` and uses the default-time visibility.
 [Visibility regressions](../../crates/baozi-format-usd/tests/visual_projection.rs)
 
-Each prim can project one unambiguous reference or payload to an explicit prim path or the target
-layer's `defaultPrim`. An external arc resolves relative to its declaring layer in the caller's
-asset root or the same USDZ namespace. Projection bounds composition depth and size, checks cycles,
-and remaps the namespace. Nonidentity layer offsets and differing effective time-code rates use
-the loss policy. Dynamic variant switching, general layer-stack composition, nested packages,
-arbitrary lists of arcs, Hydra and procedurals, NURBS, `BasisCurves`, `Points`, and volumes are
-outside this profile. [Pixar transform rules](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdGeom/xformable.h) · [Preview Surface spec](https://openusd.org/release/spec_usdpreviewsurface.html) · [Skinning queries](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdSkel/skeletonQuery.h)
+Layers retain authored variant branches until composition. A bounded static pass merges local
+layer stacks and resolves inherit, variant, reference, payload and specialize opinions before
+stage projection. It merges matching `def` and `over` specs, remaps selected reference namespaces,
+and keeps texture and layer paths anchored to their declarations. Crate numeric arrays retain
+their packed representations. Plain layers without composition can project their borrowing
+parser output directly. Composition accounts for decoded layers, working structures and expanded
+opinions in the shared import budget, caps arc and sublayer depth, and rejects active cycles.
 
-USDA and USDC apply one locally declared and selected variant per prim when its body contributes
-disjoint children and properties. Overlap with local opinions, composition on the same host prim,
-multiple sets, and metadata on the variant body use the loss policy. A selected child can use the
-stage's single-arc projection. Ordinary relationship and attribute connection fields carry typed
-paths. The reader applies combined list edits from one Crate spec in Pixar order over an empty
-weaker list. Merging target opinions across layers and reading separate authored target or mapper
-specs remain outside the reader boundary. [Pixar list operation ordering](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/sdf/listOp.cpp)
+`relocates`, value clips and non-identity layer offsets use the `usd.composition` loss policy.
+The runtime profile tessellates seven implicit shapes with authored static dimensions and retains
+static point-instancer prototype reuse. It handles explicit, add, prepend, append, delete and
+reorder edits for arc lists. Ordinary relationships and connections keep typed paths. Separate
+authored target and mapper specs, nested packages, Hydra and procedurals remain outside the profile.
+[Composition tests](../../crates/baozi-format-usd/tests/composition.rs) · [Pixar list operation ordering](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/sdf/listOp.cpp)
 
 `list_dependencies` reports distinct authored external layer and asset paths from the standalone
 primary layer, including texture paths in USDA and USDC. It uses `AssetIo` to resolve paths without

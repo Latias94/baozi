@@ -1,0 +1,11 @@
+#usda 1.0
+
+def Xform "Root" (
+    intlistop_single = [-2147483648, 2147483647]
+    prepend uintlistop_single = [0, 4294967295]
+    append uintlistop_single = [17]
+    delete uint64listop_single = [18446744073709551615]
+    reorder uint64listop_single = [9223372036854775808, 42]
+)
+{
+}

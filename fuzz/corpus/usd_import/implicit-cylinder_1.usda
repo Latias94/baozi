@@ -1,0 +1,5 @@
+#usda 1.0
+def Cylinder_1 "Implicit" {
+    double radiusTop = 0.75
+    token axis = "X"
+}

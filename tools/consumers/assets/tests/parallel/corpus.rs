@@ -56,7 +56,8 @@ fn conditioning_and_export_are_byte_identical_across_the_reference_corpus() {
     for path in assets {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap();
         let loaded = importer.read_file(&path);
-        // These checked-in fixtures exercise rejection of invalid source structure.
+        // These checked-in fixtures exercise rejection of invalid or unsupported source structure.
+        // The Crate 0.8 generation source needs OpenUSD's test-only custom metadata schema.
         if matches!(
             name,
             "cycle.dae"
@@ -64,6 +65,7 @@ fn conditioning_and_export_are_byte_identical_across_the_reference_corpus() {
                 | "node_self_cycle.gltf"
                 | "node_shared_child.gltf"
                 | "skinned_data_uri.gltf"
+                | "crate-08.usda"
         ) {
             assert!(
                 loaded.is_err(),

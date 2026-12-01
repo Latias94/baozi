@@ -13,7 +13,7 @@ mod projection;
 mod subsets;
 mod topology;
 
-pub(crate) use primvars::uses_primvar;
+pub(crate) use primvars::{color_space, uses_primvar};
 pub(crate) use subsets::{MaterialBinding, material_binding};
 
 #[cfg(test)]
@@ -95,7 +95,7 @@ fn read_projected<'a, 'data>(
     })
 }
 
-fn value<'a, 'data>(
+pub(crate) fn value<'a, 'data>(
     prim: &'a Prim<'data>,
     name: &str,
     context: &mut ImportContext<'_>,
@@ -144,7 +144,7 @@ fn check_animation(prim: &Prim<'_>, context: &mut ImportContext<'_>) -> Result<(
 }
 
 #[derive(Default)]
-struct Opinion<'a, 'data> {
+pub(crate) struct Opinion<'a, 'data> {
     default: Option<&'a Property<'data>>,
     default_value: Option<&'a Value<'data>>,
     samples: Option<&'a Property<'data>>,
@@ -152,7 +152,7 @@ struct Opinion<'a, 'data> {
 }
 
 impl<'a, 'data> Opinion<'a, 'data> {
-    fn find(
+    pub(crate) fn find(
         prim: &'a Prim<'data>,
         name: &str,
         context: &ImportContext<'_>,
@@ -183,11 +183,11 @@ impl<'a, 'data> Opinion<'a, 'data> {
         }
     }
 
-    fn attribute(&self) -> Option<&'a Property<'data>> {
+    pub(crate) fn attribute(&self) -> Option<&'a Property<'data>> {
         self.default.or(self.samples).or(self.connection)
     }
 
-    fn value(
+    pub(crate) fn value(
         &self,
         prim: &Prim<'_>,
         context: &mut ImportContext<'_>,
@@ -245,7 +245,7 @@ fn array<'a, 'data>(value: Option<&'a Value<'data>>) -> Option<Array<'a, 'data>>
     }
 }
 
-fn tuple<const N: usize>(value: Row<'_, '_>) -> Option<[f32; N]> {
+pub(crate) fn tuple<const N: usize>(value: Row<'_, '_>) -> Option<[f32; N]> {
     let values = value.components()?;
     if values.len() != N {
         return None;
@@ -257,17 +257,17 @@ fn tuple<const N: usize>(value: Row<'_, '_>) -> Option<[f32; N]> {
     Some(output)
 }
 
-fn scalar(value: Row<'_, '_>) -> Option<f32> {
+pub(crate) fn scalar(value: Row<'_, '_>) -> Option<f32> {
     let value = value.number()? as f32;
     value.is_finite().then_some(value)
 }
 
-fn index(value: Row<'_, '_>, len: usize) -> Option<usize> {
+pub(crate) fn index(value: Row<'_, '_>, len: usize) -> Option<usize> {
     let value = usize::try_from(value.integer()?).ok()?;
     (value < len).then_some(value)
 }
 
-fn recover(
+pub(crate) fn recover(
     prim: &Prim<'_>,
     code: &'static str,
     message: impl std::fmt::Display,
@@ -280,7 +280,7 @@ fn recover(
     )
 }
 
-fn invalid(
+pub(crate) fn invalid(
     prim: &Prim<'_>,
     message: impl std::fmt::Display,
     context: &ImportContext<'_>,
@@ -293,14 +293,14 @@ fn invalid(
 
 const CHECK_INTERVAL: usize = 4096;
 
-fn checkpoint(index: usize, context: &ImportContext<'_>) -> Result<(), ImportError> {
+pub(crate) fn checkpoint(index: usize, context: &ImportContext<'_>) -> Result<(), ImportError> {
     if index.is_multiple_of(CHECK_INTERVAL) {
         context.check_cancelled()?;
     }
     Ok(())
 }
 
-fn filled<T: Copy>(
+pub(crate) fn filled<T: Copy>(
     length: usize,
     initial: T,
     resource: &'static str,
@@ -332,7 +332,7 @@ fn reserve_map_entry<K: Eq + Hash, V>(
     Ok(())
 }
 
-fn owned_name(name: &str, budget: &DecodeBudget) -> Result<String, ImportError> {
+pub(crate) fn owned_name(name: &str, budget: &DecodeBudget) -> Result<String, ImportError> {
     budget.charge_arrays(&[(name.len(), 1)])?;
     let mut owned = String::new();
     owned

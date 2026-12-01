@@ -246,15 +246,19 @@ fn pixar_crate_skin_and_inherited_materials_match_glb_frames() {
             include_bytes!("../../assets/fixtures/openusd/pixar-lbs-0.8.usdc"),
         )
         .unwrap();
-    assert_eq!(pixar.diagnostics.len(), 4);
+    let [diagnostic] = pixar.diagnostics.as_slice() else {
+        panic!("expected one BasisCurves diagnostic");
+    };
+    assert_eq!(diagnostic.code, "usd.prim_type");
+    assert!(diagnostic.message.contains("BasisCurves"));
+    assert_eq!(pixar.scene.mesh_instances.len(), 6);
     assert!(
         pixar
-            .diagnostics
+            .scene
+            .mesh_instances
             .iter()
-            .all(|entry| entry.code == "usd.prim_type")
+            .all(|draw| draw.skin.is_some())
     );
-    assert_eq!(pixar.scene.skins.len(), 1);
-    assert_eq!(pixar.scene.mesh_instances.len(), 3);
     let duration = pixar.scene.animations[0].duration;
     let settings = RenderSettings {
         width: 160,

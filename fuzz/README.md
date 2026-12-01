@@ -14,7 +14,7 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `threemf_import` | Raw ZIP input starting with `PK`, or an XML model payload wrapped in a checksummed 3MF package. |
 | `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed arrays, or an asset frame with a texture sidecar and a reference policy. |
 | `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including node instances, skinning, and animation, or an asset frame with a texture sidecar and a reference policy. |
-| `usd_import` | Raw USDA 1.0, USDC Crate 0.8.0, or aligned USDZ, or an asset frame with relative layer and texture sidecars. |
+| `usd_import` | Raw USDA 1.0, USDC Crate 0.8–0.11, aligned USDZ, or an in-memory sidecar bundle. Seeds cover static implicit shapes and LIVRPS composition. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
 | `export_roundtrip` | A compact one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
@@ -26,7 +26,8 @@ The parser targets use memory-only IO, run both `Strict` and `Lenient`, and asse
 before the drivers copy it. Import limits also cap an individual file or image at 16 KiB, total
 bytes at 32 KiB including embedded buffers (96 KiB for COLLADA and 192 KiB for OpenUSD),
 files at four (five entries for 3MF), meshes at 32, nodes at 128,
-hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16. Successful
+hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16.
+OpenUSD permits 2,048 vertices and 6,144 corner indices for refined implicit surfaces. Successful
 imports sample up to 16 primitives, 16 corners per primitive, 16 roots and 16 mesh instances via
 the typed scene API.
 
@@ -58,6 +59,12 @@ Each mode independently calls `list_scenes_asset`, `list_dependencies_asset`, an
 the same memory namespace. The regressions cover resolved images in FBX and COLLADA and a USD layer
 that loads a texture relative to the declaring layer. They also check unresolved dependencies and
 structured errors for denied references or paths that escape the virtual root in both modes.
+
+OpenUSD also accepts the `ff 42 4c` bundle prefix followed by up to eight records. Each record
+contains a one-byte path length, the UTF-8 path, a little-endian `u16` payload length and the
+payload bytes. The first record is the primary asset. Import limits still govern how many
+of the supplied files a composition can open. Bundle seeds exercise cross-file selections,
+cyclic sublayers and references, and repeated diamond expansion.
 
 ## Edit lifecycle input
 

@@ -73,6 +73,9 @@ fn consumed(prim: &Prim<'_>, property: &Property<'_>) -> bool {
     {
         return true;
     }
+    if crate::geom::consumes_property(&prim.type_name, name) {
+        return true;
+    }
     if let Some(name) = name.strip_prefix("primvars:") {
         return name.starts_with("skel:")
             || name.ends_with(":indices")

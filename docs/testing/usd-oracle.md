@@ -10,11 +10,10 @@ The private workspace consumers use the unfiltered Crate 0.8 encoding
 retains Pixar's license and notice and is not shipped in `baozi-format-usd`.
 [Fixture inventory and license](../../tools/consumers/assets/fixtures/README.md#pixar-openusd-oracle)
 
-The workspace tests check Strict rejection of the unfiltered layer, the four Lenient
-diagnostics, and the retained rig, joint channels, topology, and normal domains. They
-compare 384 positions and animated bounds at `rest`, `1`, `7.5`, `14`, `19.25`, and `30`.
-The point rows come from the filtered reference below, which retains the same three
-meshes and rig. OpenUSD and Python are not required to run the tests.
+The workspace tests check Strict rejection of the unfiltered layer and one Lenient diagnostic
+for `BasisCurves`. They verify the retained rig and the three newly tessellated skinned shapes.
+The filtered reference supplies 384 positions and animated bounds for the three authored meshes
+at `rest`, `1`, `7.5`, `14`, `19.25`, and `30`. OpenUSD and Python are not required to run the tests.
 [CPU oracle tests](../../tools/consumers/assets/tests/usd_oracle.rs) · [Renderer regression](../../tools/consumers/render-wgpu/tests/render_usd.rs)
 
 ```sh

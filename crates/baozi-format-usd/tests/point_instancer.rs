@@ -476,53 +476,29 @@ fn long_prototype_chains_use_the_configured_depth_limit() {
 }
 
 #[test]
-fn unsupported_prototype_composition_or_animation_drops_the_whole_instancer() {
+fn unsupported_prototype_animation_drops_the_whole_instancer() {
     let source = r#"#usda 1.0
 def PointInstancer "Crowd" {
     rel prototypes = [</Crowd/Good>, </Crowd/Bad>]
     int[] protoIndices = [0, 1]
     point3f[] positions = [(0, 0, 0), (1, 0, 0)]
     def Mesh "Good" { TRIANGLE }
-    def Xform "Bad" METADATA {
-        PROPERTY
+    def Xform "Bad" {
+        double3 xformOp:translate.timeSamples = {1: (0, 0, 0), 2: (1, 0, 0)}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
         def Mesh "Nested" { TRIANGLE }
     }
 }
-"#;
-    for (metadata, property, reason) in [
-        (
-            "",
-            "double3 xformOp:translate.timeSamples = {1: (0, 0, 0), 2: (1, 0, 0)}\n uniform token[] xformOpOrder = [\"xformOp:translate\"]",
-            "time-sampled",
-        ),
-        (
-            "(references = [</Crowd/Good>, </Crowd/Other>])",
-            "",
-            "references",
-        ),
-        (
-            r#"(variants = { string flavor = "chosen" }
-                prepend variantSets = ["flavor", "size"])"#,
-            "",
-            "variant",
-        ),
-    ] {
-        let source = source
-            .replace("METADATA", metadata)
-            .replace("PROPERTY", property);
-        let error = read(&source, ImportMode::Strict).unwrap_err();
-        assert!(error.to_string().contains(reason), "{error}");
-        let report = read(&source, ImportMode::Lenient).unwrap();
-        assert!(
-            report.diagnostics.iter().any(|item| {
-                item.code == "usd.point_instancer" && item.message.contains(reason)
-            }),
-            "{:?}",
-            report.diagnostics
-        );
-        assert!(placement_origins(&report.scene).is_empty());
-        assert!(report.scene.meshes.is_empty());
-    }
+"#
+    .replace("TRIANGLE", TRIANGLE);
+    let error = read(&source, ImportMode::Strict).unwrap_err();
+    assert!(error.to_string().contains("time-sampled"), "{error}");
+    let report = read(&source, ImportMode::Lenient).unwrap();
+    assert!(report.diagnostics.iter().any(|item| {
+        item.code == "usd.point_instancer" && item.message.contains("time-sampled")
+    }));
+    assert!(placement_origins(&report.scene).is_empty());
+    assert!(report.scene.meshes.is_empty());
 }
 
 #[test]

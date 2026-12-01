@@ -14,14 +14,13 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 | VRM 0.x / 1.0 | `format-vrm` | GLB avatars (`extensions.VRM` and `VRMC_*`), MToon 0.x/1.0, humanoid, expressions, SpringBone and node constraints on typed `Scene::vrm`. The optional evaluator runs both node constraints and real-time Verlet `VrmSpringBoneSolver`. | [VRM](gltf.md#vrm-0x-and-10) |
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII, polygon layers, transform pivots, skin clusters, blend shapes, animation, materials and textures, cameras and lights | [FBX](fbx.md) |
 | COLLADA 1.4 / 1.5 | `format-collada` | Indexed corner attributes, node instances, common shaders, skin and position morph controllers, scoped animation, cameras and lights | [COLLADA](collada.md) |
-| OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8.0, and USDZ. Ordered transforms, mesh primvars, static point instancing, Preview Surface and MaterialX networks, linear UsdSkel, and blend shapes | [OpenUSD](usd.md) |
+| OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8–0.11, and USDZ. Bounded LIVRPS composition, seven tessellated implicit shapes, static point instancing, Preview Surface and MaterialX networks, linear UsdSkel, and blend shapes | [OpenUSD](usd.md) |
 | 3MF | `format-3mf` | Production assemblies, shared indexed geometry, base materials, corner colors and UVs | [3MF](threemf.md) |
 | OBJ / MTL | `format-obj` | Polygon, line and point geometry, Wavefront materials, sidecar textures | [OBJ](obj.md) |
 | PLY | `format-ply` | ASCII and little/big-endian binary, F64 and custom attributes | [PLY](ply.md) |
 | STL | `format-stl` | ASCII and binary triangle meshes | [STL](stl.md) |
 
-Planned import profiles include more OpenUSD Crate versions and composition (E4), deeper FBX
-material and animation coverage (E5), and BVH, URDF and MJCF (E6).
+Planned import profiles include deeper FBX material and animation coverage, plus BVH, URDF and MJCF.
 [Current behavior and planned gaps](standards-compliance.md)
 
 ## Export

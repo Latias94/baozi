@@ -1,4 +1,4 @@
-//! Reader for the OpenUSD Crate 0.8.0 layer format.
+//! Reader for OpenUSD Crate layer versions 0.8.0, 0.9.0, 0.10.0, and 0.11.0.
 //!
 //! Wire layout follows Pixar OpenUSD v25.11, `pxr/usd/sdf/crateFile.{h,cpp}`.
 
@@ -8,6 +8,8 @@ mod values;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod versions;
 
 use std::borrow::Cow;
 use std::mem::size_of;

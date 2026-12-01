@@ -10,15 +10,18 @@ use crate::{
 };
 
 use super::{
-    LAYER_OFFSETS, Number, PAYLOAD, Rep, STRING, STRING_VECTOR, Shape, VARIANT_SELECTION, Values,
-    names,
+    LAYER_OFFSETS, Number, PAYLOAD, RELOCATES, Rep, STRING, STRING_VECTOR, Shape,
+    VARIANT_SELECTION, Values, names,
 };
 
 const TOKEN_LIST: u8 = 32;
 const STRING_LIST: u8 = 33;
 const PATH_LIST: u8 = 34;
 const REFERENCE_LIST: u8 = 35;
+const INT_LIST: u8 = 36;
 const INT64_LIST: u8 = 37;
+const UINT_LIST: u8 = 38;
+const UINT64_LIST: u8 = 39;
 const PAYLOAD_LIST: u8 = 55;
 
 impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
@@ -33,6 +36,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             "variantSelection" => "variants",
             "variantSetNames" => "variantSets",
             "inheritPaths" => "inherits",
+            "layerRelocates" => "relocates",
             _ => key,
         };
         if list_type(rep.kind()) {
@@ -189,7 +193,10 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             TOKEN_LIST => self.indexed_array(reader, Self::TOKEN),
             STRING_LIST => self.indexed_array(reader, STRING),
             PATH_LIST => self.indexed_array(reader, names::PATH),
+            INT_LIST => self.raw_array(reader, Shape::Scalar(Number::Int)),
             INT64_LIST => self.raw_array(reader, Shape::Scalar(Number::Long)),
+            UINT_LIST => self.raw_array(reader, Shape::Scalar(Number::UInt)),
+            UINT64_LIST => self.raw_array(reader, Shape::Scalar(Number::ULong)),
             REFERENCE_LIST | PAYLOAD_LIST => {
                 let count = reader.count()?;
                 let reference = kind == REFERENCE_LIST;
@@ -250,6 +257,7 @@ fn require_field_type(key: &str, rep: Rep) -> Result<(), ImportError> {
         "inheritPaths" | "specializes" => kind == PATH_LIST,
         "variantSelection" => kind == VARIANT_SELECTION,
         "variantSetNames" => kind == STRING_LIST,
+        "layerRelocates" => kind == RELOCATES,
         _ => return Ok(()),
     };
     if !valid || rep.is_array() {
@@ -259,10 +267,7 @@ fn require_field_type(key: &str, rep: Rep) -> Result<(), ImportError> {
 }
 
 fn list_type(kind: u8) -> bool {
-    matches!(
-        kind,
-        TOKEN_LIST | STRING_LIST | PATH_LIST | REFERENCE_LIST | INT64_LIST | PAYLOAD_LIST
-    )
+    matches!(kind, TOKEN_LIST..=UINT64_LIST | PAYLOAD_LIST)
 }
 
 const LIST_OPERATIONS: [(u8, Option<ListOp>); 6] = [

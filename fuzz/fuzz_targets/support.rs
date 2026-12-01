@@ -130,30 +130,70 @@ pub(crate) fn read_collada_with_discovery(
 }
 
 pub fn read_usd(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    if let Some(frame) = data.strip_prefix(b"\xffBL") {
+        return read_bundle(usd_importer(mode), frame);
+    }
     read_usd_with_discovery(data, mode)?.report
+}
+
+fn usd_importer(mode: ImportMode) -> &'static Importer {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    let importers = IMPORTERS.get_or_init(|| {
+        let limits = PARSER_LIMITS
+            .with_max_total_bytes(192 * 1024)
+            .with_max_vertices(2048)
+            .with_max_indices(6144);
+        [ImportMode::Lenient, ImportMode::Strict]
+            .map(|mode| importer(UsdImporter, limits).with_mode(mode))
+    });
+    &importers[usize::from(mode == ImportMode::Strict)]
 }
 
 pub(crate) fn read_usd_with_discovery(
     data: &[u8],
     mode: ImportMode,
 ) -> Result<ImportWithDiscovery, ImportError> {
-    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
-    let importers = IMPORTERS.get_or_init(|| {
-        let limits = PARSER_LIMITS.with_max_total_bytes(192 * 1024);
-        [ImportMode::Lenient, ImportMode::Strict]
-            .map(|mode| importer(UsdImporter, limits).with_mode(mode))
-    });
     let input = FramedInput::parse(data, true)?;
     let name = if input.primary.starts_with(b"PK") {
         "fuzz.usdz"
     } else {
         "fuzz.usd"
     };
-    Ok(read_with_discovery(
-        &importers[usize::from(mode == ImportMode::Strict)],
-        name,
-        input,
-    ))
+    Ok(read_with_discovery(usd_importer(mode), name, input))
+}
+
+pub(crate) fn read_bundle(
+    importer: &Importer,
+    mut data: &[u8],
+) -> Result<ImportReport, ImportError> {
+    ImportLimits::check_count("fuzz bundle bytes", data.len(), MAX_INPUT_BYTES)?;
+    let mut assets = MemoryAssetIo::new();
+    let mut primary = None;
+    let mut count = 0;
+    while !data.is_empty() {
+        count += 1;
+        ImportLimits::check_count("fuzz bundle file slots", count, 8)?;
+        let (&length, tail) = data
+            .split_first()
+            .ok_or_else(|| ImportError::invalid_data("truncated bundle path length"))?;
+        let (path, tail) = tail
+            .split_at_checked(usize::from(length))
+            .ok_or_else(|| ImportError::invalid_data("truncated bundle path"))?;
+        let path = str::from_utf8(path)
+            .map_err(|_| ImportError::invalid_data("invalid UTF-8 bundle path"))?;
+        let path = AssetPath::new(path)?;
+        if !within_root(&path) || assets.open(&path).is_ok() {
+            return Err(ImportError::invalid_data(
+                "fuzz bundle path is outside root or duplicated",
+            ));
+        }
+        let (file, rest) = take_payload(tail, "fuzz bundle file")?;
+        primary.get_or_insert_with(|| path.clone());
+        assets.insert(path, file);
+        data = rest;
+    }
+    let primary = primary.ok_or_else(|| ImportError::invalid_data("empty fuzz bundle"))?;
+    importer.read_asset(&assets, &primary)
 }
 
 /// Wraps a raw model XML input in the minimal 3MF package used by the fuzzer.

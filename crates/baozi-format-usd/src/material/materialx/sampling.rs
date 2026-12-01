@@ -17,8 +17,12 @@ impl<'layer> Graph<'_, '_, 'layer, '_, '_> {
         if self.network.ctx.image_load_policy() == ImageLoadPolicy::Skip {
             return Ok(constant);
         }
-        let Datum::Text(reference, inherited_space) =
-            self.input(node, "inputs:file", Kind::Filename, Datum::Text("", None))?
+        let Datum::Text(reference, inherited_space, origin) = self.input(
+            node,
+            "inputs:file",
+            Kind::Filename,
+            Datum::Text("", None, None),
+        )?
         else {
             unreachable!("a filename input produces text")
         };
@@ -119,6 +123,7 @@ impl<'layer> Graph<'_, '_, 'layer, '_, '_> {
                 image: ImageSource {
                     node,
                     reference,
+                    origin,
                     coordinates,
                     color,
                     wrap,

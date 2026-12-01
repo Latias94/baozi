@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::mem::size_of;
+use std::sync::Arc;
 
 use baozi_import::util::alloc::try_reserve_exact;
-use baozi_import::{DecodeBudget, ImportError};
+use baozi_import::{AssetPath, DecodeBudget, ImportError};
 
 mod array;
 pub(crate) mod paths;
@@ -10,6 +11,7 @@ pub(crate) mod paths;
 pub(crate) use array::{Array, Row};
 
 pub(crate) type Name<'a> = Cow<'a, str>;
+pub(crate) const MAX_VARIANT_DEPTH: usize = 64;
 
 #[derive(Debug, Default)]
 pub(crate) struct Layer<'a> {
@@ -32,6 +34,20 @@ pub(crate) struct Prim<'a> {
     pub(crate) type_name: Name<'a>,
     pub(crate) fields: Vec<Field<'a>>,
     pub(crate) properties: Vec<Property<'a>>,
+    pub(crate) variant_sets: Vec<VariantSet<'a>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct VariantSet<'a> {
+    pub(crate) name: Name<'a>,
+    pub(crate) variants: Vec<Variant<'a>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Variant<'a> {
+    pub(crate) selection: Name<'a>,
+    // The anonymous opinion on the owning prim is always at row zero.
+    pub(crate) layer: Layer<'a>,
 }
 
 #[derive(Debug)]
@@ -84,6 +100,7 @@ pub(crate) enum Value<'a> {
     Text(Name<'a>),
     Path(Name<'a>),
     Asset(Name<'a>),
+    AnchoredAsset(Box<(Name<'a>, Arc<AssetPath>)>),
     Array(Vec<Value<'a>>),
     I32Array(Vec<i32>),
     I64Array(Vec<i64>),
@@ -102,6 +119,18 @@ pub(crate) enum Value<'a> {
 const _: () = assert!(std::mem::size_of::<Value<'_>>() <= 32);
 
 impl<'a> Prim<'a> {
+    pub(crate) fn variant_root(fields: Vec<Field<'a>>) -> Self {
+        Self {
+            parent: None,
+            specifier: Specifier::Over,
+            name: Cow::Borrowed(""),
+            type_name: Cow::Borrowed(""),
+            fields,
+            properties: Vec::new(),
+            variant_sets: Vec::new(),
+        }
+    }
+
     pub(crate) fn property(&self, name: &str) -> Option<&Property<'a>> {
         self.properties
             .iter()
@@ -134,6 +163,7 @@ impl Value<'_> {
     pub(crate) fn text(&self) -> Option<&str> {
         match self {
             Self::Text(value) | Self::Path(value) | Self::Asset(value) => Some(value),
+            Self::AnchoredAsset(value) => Some(&value.0),
             _ => None,
         }
     }

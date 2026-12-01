@@ -6,7 +6,7 @@ use glam::DMat4;
 use crate::{
     invalid,
     layer::{ListOp, Prim, Specifier, Value, field, paths, push},
-    stage::{Index, authored_samples, authored_visibility, has_items, metadata_bool},
+    stage::{Index, authored_samples, authored_visibility, has_items, is_geometry, metadata_bool},
     xform,
 };
 
@@ -120,6 +120,7 @@ fn static_opinions(
         }
         if let Some(name) = property.name.strip_suffix(".timeSamples") {
             if !matches!(name, "extent" | "extentsHint" | "visibility")
+                && !crate::geom::consumes_property(&index.nth(row).type_name, name)
                 && property.value.as_ref().is_some_and(authored_samples)
             {
                 return unsupported(index, row, &format!("time-sampled {name}"), ctx);
@@ -257,7 +258,8 @@ pub(super) fn mesh_leaves(
             row = end;
             continue;
         }
-        let supported_type = matches!(prim.type_name.as_ref(), "Mesh" | "Xform" | "Scope" | "");
+        let supported_type = is_geometry(&prim.type_name)
+            || matches!(prim.type_name.as_ref(), "Xform" | "Scope" | "");
         if supported_type && authored_visibility(prim, index.path(row), ctx)? == Some(false) {
             row = end;
             continue;
@@ -287,7 +289,7 @@ pub(super) fn mesh_leaves(
             )?;
             return Ok(None);
         }
-        if prim.type_name == "Mesh" {
+        if is_geometry(&prim.type_name) {
             for ancestor in ancestors(index, Some(row), start) {
                 ctx.check_cancelled()?;
                 for (i, property) in index.nth(ancestor).properties.iter().enumerate() {
@@ -307,7 +309,7 @@ pub(super) fn mesh_leaves(
         }
         let mut matrix = stack.last().map_or(DMat4::IDENTITY, |&(_, matrix)| matrix);
         // Scope and untyped namespace prims are not UsdGeomXformable.
-        if matches!(prim.type_name.as_ref(), "Mesh" | "Xform") {
+        if is_geometry(&prim.type_name) || prim.type_name == "Xform" {
             if !supported_xform(index, row, ctx)? {
                 return Ok(None);
             }
@@ -326,7 +328,7 @@ pub(super) fn mesh_leaves(
                 matrix *= DMat4::from_cols_array_2d(&columns.map(|column| column.map(f64::from)));
             }
         }
-        if prim.type_name == "Mesh" {
+        if is_geometry(&prim.type_name) {
             push(&mut leaves, (row, matrix), budget)?;
         }
         // A direct target can be evaluated below a pure over, but USD's default

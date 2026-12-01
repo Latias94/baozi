@@ -555,14 +555,7 @@ fn rejects_invalid_toc_ranges_and_quota_shortfalls() {
 }
 
 #[test]
-fn rejects_other_versions_and_invalid_indirect_offsets() {
-    let mut archive = STATIC.to_vec();
-    archive[9] = 9;
-    let error = importer(|_| panic!("unknown version parsed"))
-        .read_bytes("version.usdc", &archive)
-        .unwrap_err();
-    assert!(error.to_string().contains("expected 0.8.0"));
-
+fn rejects_invalid_indirect_offsets() {
     let mut archive = SKIN_USDC.to_vec();
     let translation_samples_offset = 0x36c;
     archive[translation_samples_offset..translation_samples_offset + size_of::<u64>()]
@@ -577,7 +570,7 @@ fn rejects_other_versions_and_invalid_indirect_offsets() {
 }
 
 #[test]
-fn disjoint_authored_variant_precedes_local_opinions_and_overlap_stays_visible() {
+fn keeps_local_preorder_and_authored_variant_metadata_in_both_encodings() {
     let importer = importer(|layer| {
         let Value::Array(sublayers) = field(&layer.fields, "subLayers").unwrap() else {
             panic!("missing sublayers");
@@ -597,19 +590,33 @@ fn disjoint_authored_variant_precedes_local_opinions_and_overlap_stays_visible()
                 .collect::<Vec<_>>(),
             [
                 ("Root", None),
-                ("MeshRed", Some(0)),
                 ("Zulu", Some(0)),
                 ("Alpha", Some(0)),
                 ("Conflicting", None),
-                ("Local", Some(4))
+                ("Local", Some(3))
             ]
         );
         let root = &layer.prims[0];
+        assert!(root.value("xformOp:translate").is_none());
+        assert!(root.value("authoredMatrix.timeSamples").is_none());
+        let [look] = root.variant_sets.as_slice() else {
+            panic!("missing look set");
+        };
+        assert_eq!(look.name, "look");
+        let [red, blue] = look.variants.as_slice() else {
+            panic!("missing look variants");
+        };
+        assert_eq!((&*red.selection, &*blue.selection), ("red", "blue"));
+        let opinion = &red.layer.prims[0];
+        assert_eq!(opinion.specifier, Specifier::Over);
+        assert!(opinion.name.is_empty() && opinion.type_name.is_empty());
+        assert_eq!(opinion.parent, None);
         assert_eq!(
-            numbers(root.value("xformOp:translate").unwrap()),
+            numbers(opinion.value("xformOp:translate").unwrap()),
             [1., 2., 3.]
         );
-        let Value::Dictionary(matrices) = root.value("authoredMatrix.timeSamples").unwrap() else {
+        let Value::Dictionary(matrices) = opinion.value("authoredMatrix.timeSamples").unwrap()
+        else {
             panic!("missing sampled matrix4d");
         };
         assert_eq!(
@@ -620,6 +627,19 @@ fn disjoint_authored_variant_precedes_local_opinions_and_overlap_stays_visible()
             numbers(&matrices[1].1.sequence().unwrap()[3]),
             [4., 5., 6., 1.]
         );
+        for (variant, name, color) in [
+            (red, "MeshRed", [1., 0., 0.]),
+            (blue, "MeshBlue", [0., 0., 1.]),
+        ] {
+            let child = &variant.layer.prims[1];
+            assert_eq!((&*child.name, child.parent), (name, Some(0)));
+            assert_eq!(
+                child
+                    .value("primvars:displayColor")
+                    .and_then(Value::as_vec3f_slice),
+                Some(&[color][..])
+            );
+        }
         let targets = root.value("sampleTargets").unwrap().sequence().unwrap();
         assert_eq!(
             targets
@@ -636,20 +656,35 @@ fn disjoint_authored_variant_precedes_local_opinions_and_overlap_stays_visible()
                 "/FirstFollower"
             ]
         );
-        for name in ["variantSet", "variantSets", "variants"] {
-            assert!(field(&root.fields, name).is_none());
+        for prim in [root, &layer.prims[3]] {
+            let sets = prim
+                .fields
+                .iter()
+                .find(|field| field.name == "variantSets")
+                .unwrap();
+            assert_eq!(sets.operation, Some(ListOp::Prepend));
+            assert!(
+                matches!(&sets.value, Value::Text(name) if name == "look")
+                    || matches!(&sets.value, Value::Array(names) if matches!(names.as_slice(), [Value::Text(name)] if name == "look"))
+            );
         }
-        let conflicting = &layer.prims[4];
-        assert_eq!(
-            field(&conflicting.fields, "variantSet").and_then(Value::text),
-            Some("look")
-        );
-        let Value::Dictionary(selections) = field(&conflicting.fields, "variants").unwrap() else {
-            panic!("missing variant selection");
+        let conflicting = &layer.prims[3];
+        let variants = &conflicting.variant_sets[0].variants;
+        let [_, local, variant_only] = variants[0].layer.prims.as_slice() else {
+            panic!("missing conflicting variant subtree");
         };
+        assert_eq!(variants[0].selection, "red");
         assert_eq!(
-            (selections[0].0.text(), selections[0].1.text()),
-            (Some("look"), Some("red"))
+            (&*local.name, local.parent, local.specifier),
+            ("Local", Some(0), Specifier::Over)
+        );
+        assert!(matches!(
+            local.value("visibilityOpinion"),
+            Some(Value::Bool(true))
+        ));
+        assert_eq!(
+            (&*variant_only.name, variant_only.parent),
+            ("VariantOnly", Some(0))
         );
     });
     importer.read_bytes("variants.usdc", VARIANTS).unwrap();
@@ -909,5 +944,121 @@ mod packed_arrays {
                 [[1. + f64::EPSILON, 2., 3.]]
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod variant_specs {
+    use super::*;
+
+    #[test]
+    fn retains_nested_variant_specs_and_list_edits_in_both_encodings() {
+        let importer = importer(|layer| {
+            let [layout] = layer.prims[0].variant_sets.as_slice() else {
+                panic!("missing layout set");
+            };
+            assert_eq!(layout.name, "layout");
+            let [simple, selected] = layout.variants.as_slice() else {
+                panic!("missing layout variants");
+            };
+            assert_eq!(
+                (&*simple.selection, &*selected.selection),
+                ("simple", "withLocalReference")
+            );
+            assert_eq!(selected.layer.prims[1].name, "LocalReference");
+            let [opinion] = simple.layer.prims.as_slice() else {
+                panic!("missing simple opinion");
+            };
+            assert_eq!(
+                field(&opinion.fields, "documentation").and_then(Value::text),
+                Some("Branch metadata")
+            );
+            let Value::Dictionary(selections) = field(&opinion.fields, "variants").unwrap() else {
+                panic!("missing variant selections");
+            };
+            assert_eq!(selections.len(), 2);
+            for (name, value) in [("detail", "fine"), ("empty", "")] {
+                assert!(selections.iter().any(|(key, selection)| {
+                    (key.text(), selection.text()) == (Some(name), Some(value))
+                }));
+            }
+            let edits: Vec<_> = opinion
+                .fields
+                .iter()
+                .filter(|field| field.name == "variantSets")
+                .collect();
+            assert_eq!(edits.len(), 3);
+            for (operation, names) in [
+                (ListOp::Delete, &["retired"][..]),
+                (ListOp::Prepend, &["detail", "empty"][..]),
+                (ListOp::Append, &["optional"][..]),
+            ] {
+                let edit = edits
+                    .iter()
+                    .find(|field| field.operation == Some(operation))
+                    .unwrap();
+                assert!(
+                    edit.value
+                        .sequence()
+                        .unwrap()
+                        .iter()
+                        .map(|value| value.text().unwrap())
+                        .eq(names.iter().copied())
+                );
+            }
+
+            let [detail, empty] = opinion.variant_sets.as_slice() else {
+                panic!("missing nested variant sets");
+            };
+            assert_eq!(empty.name, "empty");
+            assert!(empty.variants.is_empty());
+            assert_eq!(detail.name, "detail");
+            let [fine, coarse] = detail.variants.as_slice() else {
+                panic!("missing detail variants");
+            };
+            assert_eq!((&*fine.selection, &*coarse.selection), ("fine", "coarse"));
+            assert_eq!(coarse.layer.prims.len(), 1);
+            let [root, group, child] = fine.layer.prims.as_slice() else {
+                panic!("missing nested variant subtree");
+            };
+            assert_eq!(
+                (&*root.name, &*root.type_name, root.parent, root.specifier),
+                ("", "", None, Specifier::Over)
+            );
+            assert_eq!((&*group.name, group.parent), ("Group", Some(0)));
+            assert_eq!((&*child.name, child.parent), ("Child", Some(1)));
+            assert!(fine.layer.fields.is_empty());
+            assert!(
+                matches!(root.value("indices"), Some(Value::I32Array(indices)) if indices == &[1, 2, 3])
+            );
+            assert!(
+                matches!(root.value("target").and_then(Value::sequence), Some([Value::Path(path)]) if path == "/World/Template")
+            );
+        });
+        importer.read_bytes("arcs.usdc", ARCS).unwrap();
+        importer
+            .read_bytes("arcs.usda", include_bytes!("fixtures/arcs.usda"))
+            .unwrap();
+    }
+
+    #[test]
+    fn enforces_crate_node_limit_across_variant_layers() {
+        let limits = ImportLimits::default().with_max_nodes(10);
+        let error = importer(|_| panic!("variant opinions bypassed the node limit"))
+            .with_limits(limits)
+            .read_bytes("variants.usdc", VARIANTS)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "USDC prims",
+                maximum: 10,
+                actual: 11,
+            }
+        ));
+        importer(|_| {})
+            .with_limits(limits.with_max_nodes(12))
+            .read_bytes("variants.usdc", VARIANTS)
+            .unwrap();
     }
 }

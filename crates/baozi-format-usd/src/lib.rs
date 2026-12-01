@@ -12,8 +12,10 @@ use baozi_import::{
     ZipAssetIo,
 };
 
+mod compose;
 mod custom_properties;
 mod discovery;
+mod geom;
 mod layer;
 mod material;
 mod mesh;
@@ -66,7 +68,8 @@ impl FormatImporter for UsdImporter {
     fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let budget = decode_budget(context);
         primary(context, &budget, |layer, files, context| {
-            stage::project(layer, files, &budget, context)
+            let layer = compose::apply(layer, files, &budget, context)?;
+            stage::project(&layer, files, &budget, context)
         })
     }
 
@@ -76,7 +79,7 @@ impl FormatImporter for UsdImporter {
     ) -> Result<Vec<SceneSummary>, ImportError> {
         let budget = decode_budget(context);
         primary(context, &budget, |layer, _, context| {
-            discovery::scenes(layer, context)
+            discovery::scenes(&layer, context)
         })
     }
 
@@ -86,7 +89,7 @@ impl FormatImporter for UsdImporter {
     ) -> Result<Vec<AssetDependency>, ImportError> {
         let budget = decode_budget(context);
         primary(context, &budget, |layer, files, context| {
-            discovery::dependencies(layer, files, &budget, context)
+            discovery::dependencies(&layer, files, &budget, context)
         })
     }
 }
@@ -98,7 +101,7 @@ fn decode_budget(context: &ImportContext<'_>) -> DecodeBudget {
 fn primary<T>(
     context: &mut ImportContext<'_>,
     budget: &DecodeBudget,
-    visit: impl FnOnce(&Layer<'_>, &Files<'_>, &mut ImportContext<'_>) -> Result<T, ImportError>,
+    visit: impl FnOnce(Layer<'_>, &Files<'_>, &mut ImportContext<'_>) -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
     if primary_is_package(context)? {
         let zip = context.open_primary_zip()?;
@@ -127,7 +130,7 @@ fn primary<T>(
             zip: Some(&zip),
         };
         let bytes = zip_bytes(&zip, root)?;
-        visit(&decode(&bytes, root, budget, context)?, &files, context)
+        visit(decode(&bytes, root, budget, context)?, &files, context)
     } else {
         let origin = context.source_path().clone();
         let files = Files {
@@ -135,7 +138,7 @@ fn primary<T>(
             zip: None,
         };
         let bytes = context.read_primary()?;
-        visit(&decode(&bytes, &origin, budget, context)?, &files, context)
+        visit(decode(&bytes, &origin, budget, context)?, &files, context)
     }
 }
 

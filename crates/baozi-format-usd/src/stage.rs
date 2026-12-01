@@ -1,12 +1,10 @@
-use std::ops::Range;
-
 use baozi_core::{
     AuthoredTransform, Axis, MeshId, MeshInstanceId, Node, NodeId, Scene, SceneSpace, UvOrigin,
 };
-use baozi_import::{AssetPath, DecodeBudget, ImportContext, ImportError, ImportLimits};
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::{
-    Files, copy_text, custom_properties, invalid,
+    Files, copy_text, custom_properties, geom, invalid,
     layer::{Field, Layer, Prim, Specifier, Value, field, push},
     material::Materials,
     mesh,
@@ -14,24 +12,17 @@ use crate::{
     visuals, xform,
 };
 
-pub(crate) use self::timeline::Timeline;
-use self::{material_bindings::MaterialAncestors, references::arc, timeline::time_code_rate};
+use self::material_bindings::MaterialAncestors;
+pub(crate) use self::timeline::{Timeline, time_code_rate};
 
 mod instancer;
 mod material_bindings;
-mod references;
 mod timeline;
 
 // Concrete Imageables in OpenUSD 25.11 outside the runtime projection profile.
 const UNSUPPORTED_IMAGEABLES: &[&str] = &[
     "BasisCurves",
-    "Capsule",
-    "Capsule_1",
-    "Cone",
-    "Cube",
-    "Cylinder",
     "CylinderLight",
-    "Cylinder_1",
     "DomeLight",
     "DomeLight_1",
     "Field3DAsset",
@@ -54,7 +45,6 @@ const UNSUPPORTED_IMAGEABLES: &[&str] = &[
     "Points",
     "PortalLight",
     "SpatialAudio",
-    "Sphere",
     "TetMesh",
     "Volume",
 ];
@@ -204,14 +194,9 @@ pub(crate) fn project(
         scene,
         materials: Materials::default(),
         timeline: Timeline::new(layer)?,
-        active: Vec::new(),
         budget,
     };
-    projection.project_scope(
-        &index,
-        Scope::new(files, 0..layer.prims.len(), None),
-        context,
-    )?;
+    projection.project_layer(&index, files, context)?;
     projection.timeline.finish(&mut projection.scene, budget)?;
     Ok(projection.scene)
 }
@@ -241,93 +226,41 @@ fn space(layer: &Layer<'_>) -> Result<SceneSpace, ImportError> {
     })
 }
 
-struct Scope<'a> {
-    files: &'a Files<'a>,
-    range: Range<usize>,
-    host: Option<ScopeHost>,
-    skip_root_transform: bool,
-}
-
-impl<'a> Scope<'a> {
-    fn new(files: &'a Files<'a>, range: Range<usize>, host: Option<ScopeHost>) -> Self {
-        Self {
-            files,
-            range,
-            host,
-            skip_root_transform: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ScopeHost {
-    node: NodeId,
-    visible: bool,
-    authored_visibility: Option<bool>,
-}
-
 struct Projection<'a> {
     scene: Scene,
     materials: Materials,
     timeline: Timeline,
-    active: Vec<(AssetPath, String)>,
     budget: &'a DecodeBudget,
 }
 
 struct MeshScope<'a, 'layer> {
     files: &'a Files<'a>,
     nodes: &'a [Option<NodeId>],
-    start: usize,
     skeletons: Skeletons<'layer>,
     material_ancestors: MaterialAncestors<'layer>,
 }
 
 impl Projection<'_> {
-    fn project_scope(
+    fn project_layer(
         &mut self,
         index: &Index<'_, '_>,
-        scope: Scope<'_>,
+        files: &Files<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        if field(&index.layer.fields, "subLayers").is_some_and(has_items) {
-            ctx.recover(
-                "usd.composition",
-                "sublayer stacks are outside the OpenUSD runtime profile",
-                None,
-            )?;
-        }
-        let start = scope.range.start;
-        let mut nodes = self
-            .budget
-            .array(scope.range.len(), "OpenUSD projected nodes")?;
-        nodes.resize(scope.range.len(), None);
+        let count = index.layer.prims.len();
+        let mut nodes = self.budget.array(count, "OpenUSD projected nodes")?;
+        nodes.resize(count, None);
         let mut attachments = Vec::new();
         let mut point_instancers = Vec::new();
-        let mut invisible_until = if scope.host.is_some_and(|host| !host.visible) {
-            scope.range.end
-        } else {
-            start
-        };
-        let mut row = start;
-        while row < scope.range.end {
+        let mut invisible_until = 0;
+        let mut row = 0;
+        while row < count {
             ctx.check_cancelled()?;
             let prim = index.nth(row);
-            let mut parent = prim.parent.filter(|&parent| parent >= start).map_or_else(
-                || scope.host.map(|host| host.node),
-                |parent| nodes[parent - start],
-            );
-            if prim.specifier == Specifier::Class
+            let mut parent = prim.parent.and_then(|parent| nodes[parent]);
+            if prim.specifier != Specifier::Def
                 || metadata_bool(&prim.fields, "active") == Some(false)
             {
-                row = index.ends[row];
-                continue;
-            }
-            if prim.specifier == Specifier::Over {
-                ctx.recover(
-                    "usd.composition",
-                    format!("uncomposed override at {}", index.path(row)),
-                    None,
-                )?;
                 row = index.ends[row];
                 continue;
             }
@@ -342,45 +275,36 @@ impl Projection<'_> {
                 | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" | "PointInstancer" => {
                     true
                 }
+                kind if geom::supported(kind) => true,
                 kind => {
                     let message = format!("unsupported {kind} prim at {}", index.path(row));
                     ctx.recover("usd.prim_type", message, None)?;
                     UNSUPPORTED_IMAGEABLES.contains(&kind)
                 }
             };
-            let mut visibility = if read_visibility {
+            let visibility = if read_visibility {
                 authored_visibility(prim, index.path(row), ctx)?
             } else {
                 None
             };
-            if row == start {
-                visibility = scope
-                    .host
-                    .and_then(|host| host.authored_visibility)
-                    .or(visibility);
-            }
             if visibility == Some(false) {
                 invisible_until = invisible_until.max(index.ends[row]);
             }
             let visible = row >= invisible_until;
             let point_instancer = prim_type == "PointInstancer";
             if point_instancer {
-                if visible && !instancer::supported_host(index, row, start, ctx)? {
+                if visible && !instancer::supported_host(index, row, 0, ctx)? {
                     row = index.ends[row];
                     continue;
                 }
             } else {
                 check_prim_fields(prim, index.path(row), ctx)?;
             }
-            let mut transform_steps = if row == start && scope.skip_root_transform {
-                Vec::new()
-            } else {
-                let xform = xform::read(prim, self.budget, ctx)?;
-                if xform.reset {
-                    parent = None;
-                }
-                xform.steps
-            };
+            let xform = xform::read(prim, self.budget, ctx)?;
+            if xform.reset {
+                parent = None;
+            }
+            let mut transform_steps = xform.steps;
             if transform_steps.is_empty() {
                 let node = add_node(
                     &mut self.scene,
@@ -404,10 +328,10 @@ impl Projection<'_> {
                 }
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
-            if prim_type != "Mesh" {
+            if !is_geometry(prim_type) {
                 custom_properties::capture(prim, &mut self.scene[node].metadata, self.budget, ctx)?;
             }
-            nodes[row - start] = Some(node);
+            nodes[row] = Some(node);
             if point_instancer {
                 // Prototype descendants are only visited through the relationship targets.
                 if visible {
@@ -416,67 +340,32 @@ impl Projection<'_> {
                 row = index.ends[row];
                 continue;
             }
-            let arc = arc(prim, index.path(row), ctx)?;
-            if arc.is_some()
-                || visible
-                    && matches!(
+            if visible
+                && (is_geometry(prim_type)
+                    || matches!(
                         prim_type,
-                        "Mesh"
-                            | "Camera"
-                            | "DistantLight"
-                            | "SphereLight"
-                            | "RectLight"
-                            | "DiskLight"
-                    )
+                        "Camera" | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight"
+                    ))
             {
-                let host = ScopeHost {
-                    node,
-                    visible,
-                    authored_visibility: visibility,
-                };
-                push(&mut attachments, (row, host, prim_type, arc), self.budget)?;
+                push(&mut attachments, (row, node), self.budget)?;
             }
             row += 1;
         }
         let mut meshes = MeshScope {
-            files: scope.files,
+            files,
             nodes: &nodes,
-            start,
             skeletons: Skeletons::default(),
             material_ancestors: MaterialAncestors::default(),
         };
-        for (row, host, prim_type, arc) in attachments {
+        for (row, node) in attachments {
             ctx.check_cancelled()?;
             let prim = index.nth(row);
-            if host.visible {
-                match prim_type {
-                    "Mesh" => self.mesh(index, row, host.node, &mut meshes, ctx)?,
-                    "Camera" => {
-                        visuals::camera(prim, host.node, &mut self.scene, self.budget, ctx)?
-                    }
-                    "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" => {
-                        visuals::light(prim, host.node, &mut self.scene, self.budget, ctx)?
-                    }
-                    _ => {}
+            match prim.type_name.as_ref() {
+                "Camera" => visuals::camera(prim, node, &mut self.scene, self.budget, ctx)?,
+                "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" => {
+                    visuals::light(prim, node, &mut self.scene, self.budget, ctx)?
                 }
-            }
-            if let Some(arc) = arc {
-                if prim_type == "Mesh"
-                    || index
-                        .children(row)
-                        .any(|child| index.nth(child).specifier == Specifier::Over)
-                {
-                    ctx.recover(
-                        "usd.composition",
-                        format!(
-                            "cannot merge local geometry or descendant overrides at {}",
-                            index.path(row)
-                        ),
-                        None,
-                    )?;
-                } else {
-                    self.project_reference(&arc, index, row, host, scope.files, ctx)?;
-                }
+                _ => self.mesh(index, row, node, &mut meshes, ctx)?,
             }
         }
         self.project_instancers(index, point_instancers, &mut meshes, ctx)
@@ -493,14 +382,7 @@ impl Projection<'_> {
         let shapes = BlendShapes::read(index, row, self.budget, ctx)?;
         let mut geometry = self.mesh_geometry(index, row, shapes.has_normal_offsets(), ctx)?;
         shapes.apply(&mut geometry, self.budget, ctx)?;
-        let nodes = scope.nodes;
-        let start = scope.start;
-        let projected_node = |row: usize| {
-            row.checked_sub(start)
-                .and_then(|row| nodes.get(row))
-                .copied()
-                .flatten()
-        };
+        let projected_node = |row: usize| scope.nodes.get(row).copied().flatten();
         let skeleton_binding = scope.skeletons.bind(
             index,
             row,
@@ -549,7 +431,9 @@ impl Projection<'_> {
             .children(row)
             .map(|child| index.nth(child))
             .filter(|child| child.type_name == "GeomSubset");
-        let mut geometry = if morph_normals {
+        let mut geometry = if geom::supported(&prim.type_name) {
+            geom::read(prim, self.budget, ctx)?
+        } else if morph_normals {
             mesh::read_with_morph_normals(prim, subsets, self.budget, ctx)?
         } else {
             mesh::read(prim, subsets, self.budget, ctx)?
@@ -633,6 +517,10 @@ impl Projection<'_> {
     }
 }
 
+pub(crate) fn is_geometry(kind: &str) -> bool {
+    kind == "Mesh" || geom::supported(kind)
+}
+
 fn has_items(value: &Value<'_>) -> bool {
     !matches!(value, Value::None) && !value.is_empty_sequence()
 }
@@ -679,22 +567,11 @@ fn check_prim_fields(
     path: &str,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
-    for field in &prim.fields {
-        if matches!(
-            field.name.as_ref(),
-            "inherits" | "specializes" | "variantSet" | "variantSets" | "variants" | "relocates"
-        ) && has_items(&field.value)
-        {
-            ctx.recover(
-                "usd.composition",
-                format!("unsupported {} composition at {path}", field.name),
-                None,
-            )?;
-        }
+    if is_geometry(&prim.type_name) {
+        return Ok(());
     }
     for property in &prim.properties {
-        if prim.type_name != "Mesh"
-            && let Some(name) = property.name.strip_suffix(".timeSamples")
+        if let Some(name) = property.name.strip_suffix(".timeSamples")
             && !name.starts_with("xformOp:")
             && !matches!(name, "extentsHint" | "extent" | "visibility")
         {

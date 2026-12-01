@@ -293,6 +293,7 @@ impl<'layer, 'data> Network<'_, 'layer, 'data, '_> {
     ) -> Result<&'layer str, ImportError> {
         match self.constant(node, name)? {
             Some(Value::Text(value)) => Ok(value),
+            Some(Value::AnchoredAsset(value)) => Ok(&value.0),
             None => Ok(default),
             _ => Err(self.invalid(node, name, "expected a string or token")),
         }

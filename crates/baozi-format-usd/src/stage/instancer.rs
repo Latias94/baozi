@@ -27,9 +27,7 @@ impl Projection<'_> {
             return Ok(());
         }
         let budget = self.budget;
-        // When this scope comes from a reference, only the referenced subtree
-        // has been composed into the stage's target namespace.
-        let range = scope.start..scope.start + scope.nodes.len();
+        let range = 0..scope.nodes.len();
         let mut cycles = Cycles::new(index, range.clone(), budget, ctx)?;
         let mut leaves_by_root = budget.array(range.len(), "OpenUSD point prototype cache")?;
         leaves_by_root.resize_with(range.len(), || None);

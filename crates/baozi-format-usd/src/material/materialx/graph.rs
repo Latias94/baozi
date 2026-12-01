@@ -175,7 +175,11 @@ pub(super) enum Datum<'a> {
     Number(Number<'a>),
     Integer(i64),
     Boolean(bool),
-    Text(&'a str, Option<&'a str>),
+    Text(
+        &'a str,
+        Option<&'a str>,
+        Option<&'a baozi_import::AssetPath>,
+    ),
 }
 
 #[derive(Clone, Copy)]
@@ -318,8 +322,8 @@ impl<'a, 'n, 'layer, 'data, 'options> Graph<'a, 'n, 'layer, 'data, 'options> {
         name: &str,
         default: &'layer str,
     ) -> Result<&'layer str, ImportError> {
-        match self.input(node, name, Kind::String, Datum::Text(default, None))? {
-            Datum::Text(text, _) => Ok(text),
+        match self.input(node, name, Kind::String, Datum::Text(default, None, None))? {
+            Datum::Text(text, _, _) => Ok(text),
             _ => unreachable!("a string input produces text"),
         }
     }
@@ -366,11 +370,19 @@ impl<'a, 'n, 'layer, 'data, 'options> Graph<'a, 'n, 'layer, 'data, 'options> {
                 _ => return Err(network.invalid(node, name, "expected a MaterialX boolean")),
             },
             Kind::String | Kind::Filename => match value {
+                Value::AnchoredAsset(asset) => {
+                    let color = if kind == Kind::Filename {
+                        color_space(literal.property, node, name, network)?
+                    } else {
+                        None
+                    };
+                    return Ok(Datum::Text(&asset.0, color, Some(&asset.1)));
+                }
                 Value::Text(text) | Value::Asset(text) if kind == Kind::Filename => {
                     let color = color_space(literal.property, node, name, network)?;
-                    return Ok(Datum::Text(text.as_ref(), color));
+                    return Ok(Datum::Text(text.as_ref(), color, None));
                 }
-                Value::Text(text) => return Ok(Datum::Text(text.as_ref(), None)),
+                Value::Text(text) => return Ok(Datum::Text(text.as_ref(), None, None)),
                 _ => {
                     return Err(network.invalid(
                         node,
@@ -495,7 +507,7 @@ fn default_constant(kind: Kind) -> Datum<'static> {
     match kind {
         Kind::Integer => Datum::Integer(0),
         Kind::Boolean => Datum::Boolean(false),
-        Kind::String | Kind::Filename => Datum::Text("", None),
+        Kind::String | Kind::Filename => Datum::Text("", None, None),
         _ => Datum::Number(Number::constant([0.0; 3])),
     }
 }

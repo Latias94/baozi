@@ -14,8 +14,8 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 use crate::layer::{Field, Layer, ListOp, Name, Prim, Property, Specifier, Value, push};
 
 use self::lexer::{Kind, Lexer, Token};
+use self::paths::PrimPath;
 use self::value::ValueShape;
-use self::variants::Selection;
 
 const MAX_PRIM_DEPTH: usize = 256;
 const MAX_NESTING: usize = 64;
@@ -39,6 +39,7 @@ pub(crate) fn read<'a>(
         token,
         budget,
         ctx,
+        prim_count: 0,
     };
     let layer = parser.layer()?;
     ctx.check_cancelled()?;
@@ -50,6 +51,7 @@ struct Parser<'a, 'b, 'ctx> {
     token: Token,
     budget: &'b DecodeBudget,
     ctx: &'b ImportContext<'ctx>,
+    prim_count: usize,
 }
 
 impl<'a> Parser<'a, '_, '_> {
@@ -69,10 +71,21 @@ impl<'a> Parser<'a, '_, '_> {
                 push(&mut layer.fields, field, self.budget)?;
                 self.statement_end(None)?;
             } else {
-                self.prim(&mut layer, None, 1)?;
+                self.prim(&mut layer, None, 1, None)?;
             }
         }
         Ok(layer)
+    }
+
+    fn count_prim(&mut self, depth: usize) -> Result<(), ImportError> {
+        let limits = self.ctx.limits();
+        ImportLimits::check_count(
+            "USDA prim depth",
+            depth,
+            limits.max_depth.min(MAX_PRIM_DEPTH),
+        )?;
+        self.prim_count = self.prim_count.saturating_add(1);
+        ImportLimits::check_count("USDA prims", self.prim_count, limits.max_nodes)
     }
 
     fn prim(
@@ -80,18 +93,9 @@ impl<'a> Parser<'a, '_, '_> {
         layer: &mut Layer<'a>,
         parent: Option<usize>,
         depth: usize,
+        outer: Option<&PrimPath<'_, 'a>>,
     ) -> Result<(), ImportError> {
-        let limits = self.ctx.limits();
-        ImportLimits::check_count(
-            "USDA prim depth",
-            depth,
-            limits.max_depth.min(MAX_PRIM_DEPTH),
-        )?;
-        ImportLimits::check_count(
-            "USDA prims",
-            layer.prims.len().saturating_add(1),
-            limits.max_nodes,
-        )?;
+        self.count_prim(depth)?;
         let keyword = self.word()?;
         let specifier = match self.lex.raw(keyword) {
             b"def" => Specifier::Def,
@@ -111,7 +115,6 @@ impl<'a> Parser<'a, '_, '_> {
             return Err(name_token.invalid("invalid USDA prim name"));
         }
         let fields = self.metadata()?;
-        let selection = Selection::find(&fields, self.ctx)?;
         self.expect(b'{')?;
 
         let index = layer.prims.len();
@@ -124,10 +127,11 @@ impl<'a> Parser<'a, '_, '_> {
                 type_name,
                 fields,
                 properties: Vec::new(),
+                variant_sets: Vec::new(),
             },
             self.budget,
         )?;
-        self.prim_body(layer, index, depth, selection)
+        self.prim_body(layer, index, depth, outer)
     }
 
     fn prim_body(
@@ -135,32 +139,27 @@ impl<'a> Parser<'a, '_, '_> {
         layer: &mut Layer<'a>,
         index: usize,
         depth: usize,
-        mut selection: Option<Selection>,
+        outer: Option<&PrimPath<'_, 'a>>,
     ) -> Result<(), ImportError> {
-        let first_property = layer.prims[index].properties.len();
-        let mut variant_count = 0;
-        let mut body = None;
         while !self.eat(b'}')? {
             if self.is_specifier() {
-                self.prim(layer, Some(index), depth + 1)?;
+                self.prim(layer, Some(index), depth + 1, outer)?;
                 continue;
             }
             if self.is_word(b"variantSet") {
                 self.advance()?;
-                let fields = &mut layer.prims[index].fields;
-                let choice = selection.and_then(|selection| selection.choice(fields));
-                let (field, chosen) = self.variant_set(choice)?;
-                if let Some(range) = chosen {
-                    body = Some((fields.len(), range));
-                }
-                variant_count += 1;
-                push(fields, field, self.budget)?;
+                let owner = PrimPath {
+                    ancestors: &layer.prims[..index],
+                    name: &layer.prims[index].name,
+                    parent: layer.prims[index].parent,
+                    outer,
+                };
+                let set = self.variant_set(depth + 1, &owner)?;
+                push(&mut layer.prims[index].variant_sets, set, self.budget)?;
                 continue;
             }
             let first = self.word()?;
             if self.lex.raw(first) == b"reorder" && self.is_order_name() {
-                // An explicit order needs composition across both sets of opinions.
-                selection = None;
                 let name = self.word()?;
                 let field = self.order(name)?;
                 push(&mut layer.prims[index].fields, field, self.budget)?;
@@ -170,19 +169,7 @@ impl<'a> Parser<'a, '_, '_> {
             }
             self.statement_end(Some(b'}'))?;
         }
-        paths::merge_properties(
-            &mut layer.prims,
-            index,
-            first_property,
-            self.budget,
-            self.ctx,
-        )?;
-        if variant_count == 1
-            && let (Some(selection), Some((marker, body))) = (selection, body)
-        {
-            self.apply_variant(layer, index, depth, selection, marker, body)?;
-        }
-        Ok(())
+        paths::merge_properties(&mut layer.prims, index, outer, self.budget, self.ctx)
     }
 
     fn prim_type(&mut self) -> Result<Name<'a>, ImportError> {

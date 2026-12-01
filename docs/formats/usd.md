@@ -1,7 +1,7 @@
 # OpenUSD runtime profile
 
 Enable `baozi/format-usd` or register `baozi_format_usd::UsdImporter`. It opens USDA 1.0,
-USDC Crate 0.8.0, and USDZ packages with a USDA or USDC root. A `.usd` file can contain either
+USDC Crate 0.8 through 0.11, and USDZ packages with a USDA or USDC root. A `.usd` file can contain either
 layer encoding. USDZ entries are stored, unencrypted, and aligned to 64 bytes. The first file
 in the archive supplies the stage.
 
@@ -17,7 +17,11 @@ The stage's up axis and scale carry into `SceneSpace`. With neither field author
 Y-up and centimeter defaults apply. The importer retains triangles, polygons, corner orientation,
 authored normals, named UV sets, and display color and opacity. Faces designated as holes are
 omitted from the draw geometry. Material subsets split a mesh into primitives and remap attributes
-in their original domains.
+in their original domains. `Cube`, `Sphere`, `Cylinder`, `Cylinder_1`, `Cone`, `Capsule`,
+and `Capsule_1` tessellate to triangles with generated normals and UVs. The importer applies
+schema defaults, axis and dimension opinions, winding, double-sided state, and display color
+and opacity. Animated dimensions use the static mesh loss policy (`usd.mesh_time_samples`).
+[Implicit geometry tests](../../crates/baozi-format-usd/tests/implicit_geometry.rs)
 
 Ordered transform stacks retain translations, axis and Euler rotations, quaternion orientation,
 scales, affine matrices, inverse pivot ops, and reset semantics. Transform time samples are rebased
@@ -68,11 +72,18 @@ vectors, or arrays. A prefix allowlist matches the authored
 property name, including the `primvars:` namespace. Captured entries and payloads count
 toward the same import-wide limits as the other supported DCC formats.
 
-A prim may select one local default variant with disjoint opinions and use a single reference or
-payload to a prim in the same document or a sibling layer. Unresolved optional projections and
-unsupported opinions produce diagnostics in Lenient and errors in Strict. General sublayer stacks,
-layer offsets, interacting variant sets, overlapping composition opinions, dual-quaternion
-skinning, animated matrix ops, and procedural prim types are outside this profile.
+The importer composes sublayers, inherits, selected variants, references, payloads and specializes
+before projecting prims. Stronger opinions override weaker ones, and an `over` can contribute
+to an authored definition from another layer or arc. Multiple and nested variant sets can use
+selections from a stronger layer. External arcs, including arcs contributed by a sublayer,
+resolve in their declaring layer's namespace. Cycles fail in both modes. Import limits also
+cap composition depth, referenced file admissions, expanded prims and decoded bytes.
+
+Relocates, value clips and non-identity `LayerOffset` report `usd.composition`. The reader accepts
+Crate 0.9 time codes, 0.10 path expression strings and 0.11 relocation records. Crate 0.12 and later
+versions are rejected at the container boundary. Dual-quaternion skinning, animated matrix ops and
+procedural prim types are outside the runtime profile.
+[Composition and diagnostic tests](../../crates/baozi-format-usd/tests/composition.rs)
 Subdivision output is the authored control cage in Lenient mode, with a diagnostic.
 
 ## Export

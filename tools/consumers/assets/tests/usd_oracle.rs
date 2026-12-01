@@ -8,6 +8,7 @@ use baozi::{ImportError, ImportErrorKind, ImportMode, ImportReport, Importer, Se
 
 const PIXAR_LBS: &[u8] = include_bytes!("../fixtures/openusd/pixar-lbs-0.8.usdc");
 const POINT_SAMPLE: &str = "19.25";
+const IMPLICIT_SHAPES: [&str; 3] = ["Cube", "Cylinder", "Sphere"];
 const SAMPLES: [&str; 6] = ["rest", "1", "7.5", "14", POINT_SAMPLE, "30"];
 
 type ReferencePoints = BTreeMap<(&'static str, &'static str), Vec<[f64; 3]>>;
@@ -86,7 +87,7 @@ fn assert_point_multiset(
 #[test]
 fn pixar_crate_skeletal_positions_match_the_pinned_oracle() {
     let scene = read_oracle(ImportMode::Lenient).unwrap().scene;
-    assert_eq!(scene.mesh_instances_iter().count(), 3);
+    assert_eq!(scene.mesh_instances_iter().count(), 6);
     let mut expected = reference_points();
 
     let evaluator = SceneEvaluator::new();
@@ -97,6 +98,11 @@ fn pixar_crate_skeletal_positions_match_the_pinned_oracle() {
         for (id, instance) in scene.mesh_instances_iter() {
             let mesh = &scene[instance.mesh];
             let name = mesh.name.as_deref().unwrap();
+            if IMPLICIT_SHAPES.contains(&name) {
+                assert!(instance.skin.is_some());
+                assert_eq!(mesh.primitives[0].topology, TopologyKind::Triangles);
+                continue;
+            }
             assert_eq!(mesh.primitives.len(), 1);
             evaluator
                 .deform_positions_at(&scene, &pose, id, 0, 0, &mut draw)
@@ -175,38 +181,38 @@ fn pinned_pixar_lbs_projects_a_shared_rig_and_matches_world_space_skinning() {
         "{error}"
     );
     let report = read_oracle(ImportMode::Lenient).unwrap();
-    let unsupported = [
-        "/Root/Curves",
-        "/Root/Sphere",
-        "/Root/Cube",
-        "/Root/Cylinder",
-    ];
-    assert_eq!(
-        report.diagnostics.len(),
-        unsupported.len(),
-        "{:?}",
-        report.diagnostics
-    );
-    for path in unsupported {
-        assert!(
-            report.diagnostics.iter().any(|entry| {
-                entry.severity == Severity::Warning
-                    && entry.code == "usd.prim_type"
-                    && entry.message.ends_with(path)
-            }),
-            "missing diagnostic for {path}"
+    let [diagnostic] = report.diagnostics.as_slice() else {
+        panic!(
+            "expected the unsupported curve diagnostic: {:?}",
+            report.diagnostics
         );
-    }
+    };
+    assert_eq!(diagnostic.severity, Severity::Warning);
+    assert_eq!(diagnostic.code, "usd.prim_type");
+    assert!(diagnostic.message.ends_with("/Root/Curves"));
 
-    let scene = report.scene;
+    let mut scene = report.scene;
     scene.validate().unwrap();
     let [root] = scene.roots[..] else {
         panic!("expected one stage root");
     };
     assert_eq!(scene[root].name.as_deref(), Some("Root"));
-    assert_eq!((scene.meshes.len(), scene.mesh_instances.len()), (3, 3));
-    assert_eq!(scene.skins.len(), 1);
-    let (skin_id, skin) = scene.skins_iter().next().unwrap();
+    assert_eq!((scene.meshes.len(), scene.mesh_instances.len()), (6, 6));
+    // The pinned point data and bounds describe the explicitly authored meshes.
+    for instance in &mut scene.mesh_instances {
+        let name = scene.meshes[instance.mesh.index()].name.as_deref().unwrap();
+        if IMPLICIT_SHAPES.contains(&name) {
+            instance.instance_transforms = Some(Vec::new());
+        }
+    }
+    let skin_id = scene
+        .mesh_instances
+        .iter()
+        .find(|instance| instance.instance_transforms.is_none())
+        .unwrap()
+        .skin
+        .unwrap();
+    let skin = &scene[skin_id];
     let skeleton = skin.skeleton.unwrap();
     let [first, second, third] = skin.joints[..] else {
         panic!("expected three joints");
@@ -309,9 +315,12 @@ fn pinned_pixar_lbs_projects_a_shared_rig_and_matches_world_space_skinning() {
 fn pixar_skin_keeps_bind_matrices_joint_array_and_timed_quaternions() {
     assert_eq!(&PIXAR_LBS[..11], b"PXR-USDC\x00\x08\x00");
     let scene = read_oracle(ImportMode::Lenient).unwrap().scene;
-    let [skin] = scene.skins.as_slice() else {
-        panic!("expected one skin");
-    };
+    let instance = scene
+        .mesh_instances
+        .iter()
+        .find(|instance| scene[instance.mesh].name.as_deref() == Some("Mesh"))
+        .unwrap();
+    let skin = &scene[instance.skin.unwrap()];
     let [first, second, third] = skin.joints[..] else {
         panic!("expected three joints");
     };

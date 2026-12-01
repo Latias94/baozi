@@ -79,6 +79,7 @@ pub(super) enum SourceColor {
 pub(super) struct ImageSource<'a> {
     pub(super) node: usize,
     pub(super) reference: &'a str,
+    pub(super) origin: Option<&'a AssetPath>,
     pub(super) coordinates: Coordinates,
     pub(super) color: SourceColor,
     pub(super) wrap: [Option<TextureAddressMode>; 2],
@@ -128,9 +129,12 @@ impl<'layer> Sample<'layer> {
         if scale == [0.0; 3] || network.ctx.image_load_policy() == ImageLoadPolicy::Skip {
             return Ok((fallback, None));
         }
-        let reference = match network.constant(node, "inputs:file")? {
-            Some(Value::Asset(reference)) => reference.as_ref(),
-            None => "",
+        let (reference, origin) = match network.constant(node, "inputs:file")? {
+            Some(Value::Asset(reference)) => (reference.as_ref(), None),
+            Some(Value::AnchoredAsset(reference)) => {
+                (reference.0.as_ref(), Some(reference.1.as_ref()))
+            }
+            None => ("", None),
             _ => return Err(network.invalid(node, "inputs:file", "expected an asset path")),
         };
         if reference.is_empty() {
@@ -212,6 +216,7 @@ impl<'layer> Sample<'layer> {
                 source: ImageSource {
                     node,
                     reference,
+                    origin,
                     coordinates,
                     color,
                     wrap,
@@ -385,7 +390,10 @@ impl Resources {
         budget: &DecodeBudget,
     ) -> Result<Option<&mut Asset>, ImportError> {
         let lenient = network.ctx.mode() == ImportMode::Lenient;
-        let path = match access.path(source.reference, network.files, network.ctx) {
+        let files = network
+            .files
+            .layer(source.origin.unwrap_or(network.files.origin));
+        let path = match access.path(source.reference, &files, network.ctx) {
             Ok(path) => path,
             Err(error)
                 if lenient
@@ -403,7 +411,14 @@ impl Resources {
         let value = match self.assets.entry(path) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let value = match read_asset(access, entry.key(), source, network, budget) {
+                let value = match read_asset(
+                    access,
+                    entry.key(),
+                    source.reference,
+                    &files,
+                    network.ctx,
+                    budget,
+                ) {
                     Ok(asset) => Some(asset),
                     Err(error) if lenient && unavailable(&error) => {
                         network.loss(source.node, "usd.texture_asset", "inputs:file", &error)?;
@@ -460,20 +475,20 @@ impl Resources {
 fn read_asset(
     access: Access,
     path: &AssetPath,
-    source: ImageSource<'_>,
-    network: &mut Network<'_, '_, '_, '_>,
+    reference: &str,
+    files: &crate::Files<'_>,
+    ctx: &mut baozi_import::ImportContext<'_>,
     budget: &DecodeBudget,
 ) -> Result<Asset, ImportError> {
-    let ctx = &mut *network.ctx;
     let bytes = match access {
         Access::Reference => {
             return Ok(Asset {
                 info: ImageInfo::reference(path),
-                image: AssetImage::Reference(reference_uri(path, network.files, ctx)?),
+                image: AssetImage::Reference(reference_uri(path, files, ctx)?),
             });
         }
-        Access::Inline => read_inline(source.reference, budget, ctx)?,
-        Access::Load => network.files.read(source.reference, ctx, |size| {
+        Access::Inline => read_inline(reference, budget, ctx)?,
+        Access::Load => files.read(reference, ctx, |size| {
             if size == 0 {
                 return Err(ImportError::invalid_data("OpenUSD texture image is empty"));
             }

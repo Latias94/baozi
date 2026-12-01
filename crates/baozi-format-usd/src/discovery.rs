@@ -32,30 +32,40 @@ pub(crate) fn dependencies(
     if files.in_package() {
         return Ok(Vec::new());
     }
-    let fields = layer
-        .fields
-        .iter()
-        .chain(layer.prims.iter().flat_map(|prim| {
-            prim.fields
-                .iter()
-                .chain(prim.properties.iter().flat_map(|property| &property.fields))
-        }));
-    let values = fields.map(|field| &field.value).chain(
-        layer
-            .prims
-            .iter()
-            .flat_map(|prim| &prim.properties)
-            .filter_map(|property| property.value.as_ref()),
-    );
+    let mut layers = Vec::new();
     let mut pending = Vec::new();
     let mut found = Vec::new();
-    for (index, value) in values.enumerate() {
-        checkpoint(index, ctx)?;
-        push_dependency_value(&mut pending, value, budget)?;
-        let mut count = 0;
+    push(&mut layers, layer, budget)?;
+    while let Some(layer) = layers.pop() {
+        for field in &layer.fields {
+            ctx.check_cancelled()?;
+            push_dependency_value(&mut pending, &field.value, budget)?;
+        }
+        for prim in &layer.prims {
+            ctx.check_cancelled()?;
+            for field in &prim.fields {
+                ctx.check_cancelled()?;
+                push_dependency_value(&mut pending, &field.value, budget)?;
+            }
+            for property in &prim.properties {
+                ctx.check_cancelled()?;
+                if let Some(value) = &property.value {
+                    push_dependency_value(&mut pending, value, budget)?;
+                }
+                for field in &property.fields {
+                    ctx.check_cancelled()?;
+                    push_dependency_value(&mut pending, &field.value, budget)?;
+                }
+            }
+            for set in &prim.variant_sets {
+                for variant in &set.variants {
+                    ctx.check_cancelled()?;
+                    push(&mut layers, &variant.layer, budget)?;
+                }
+            }
+        }
         while let Some(value) = pending.pop() {
-            checkpoint(count, ctx)?;
-            count += 1;
+            ctx.check_cancelled()?;
             match value {
                 Value::Asset(reference) => push(&mut found, reference.as_ref(), budget)?,
                 Value::Reference(reference) => {

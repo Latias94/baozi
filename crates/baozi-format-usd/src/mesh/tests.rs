@@ -51,6 +51,7 @@ fn prim(
     properties: Vec<Property<'static>>,
 ) -> Prim<'static> {
     Prim {
+        variant_sets: Vec::new(),
         parent: None,
         specifier: Specifier::Def,
         name: name.into(),

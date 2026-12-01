@@ -10,7 +10,7 @@ use baozi_import::{ByteReservation, ImportContext, ImportError, ImportLimits};
 use crate::layer::Name;
 
 use super::compression::{exact, integers};
-use super::values::Rep;
+use super::values::{Rep, ValueArea};
 use super::{BYTE_STEP, Reader, Scratch, append_text, checkpoint, hash_bytes, invalid, size};
 
 mod layer;
@@ -19,7 +19,32 @@ const BOOT: usize = 88;
 const SECTION_NAMES: [&str; 6] = ["TOKENS", "STRINGS", "FIELDS", "FIELDSETS", "PATHS", "SPECS"];
 const FIELD_END: u32 = u32::MAX;
 
-pub(super) struct Sections<'a>([&'a [u8]; SECTION_NAMES.len()]);
+#[derive(Clone, Copy)]
+pub(super) enum CrateVersion {
+    V08,
+    V09,
+    V10,
+    V11,
+}
+
+impl CrateVersion {
+    fn read(reader: &mut Reader<'_>) -> Result<Self, ImportError> {
+        match reader.fixed()? {
+            [0, 8, 0] => Ok(Self::V08),
+            [0, 9, 0] => Ok(Self::V09),
+            [0, 10, 0] => Ok(Self::V10),
+            [0, 11, 0] => Ok(Self::V11),
+            _ => Err(invalid(
+                "unsupported USDC version (expected 0.8.0, 0.9.0, 0.10.0, or 0.11.0)",
+            )),
+        }
+    }
+}
+
+pub(super) struct Sections<'a> {
+    version: CrateVersion,
+    slices: [&'a [u8]; SECTION_NAMES.len()],
+}
 
 impl<'a> Sections<'a> {
     pub(super) fn read(
@@ -34,9 +59,7 @@ impl<'a> Sections<'a> {
         if boot.take(8)? != b"PXR-USDC" {
             return Err(invalid("missing PXR-USDC signature"));
         }
-        if boot.take(3)? != [0, 8, 0] {
-            return Err(invalid("unsupported USDC version (expected 0.8.0)"));
-        }
+        let version = CrateVersion::read(&mut boot)?;
         if boot.take(5)? != [0; 5] {
             return Err(invalid("invalid USDC reserved version bytes"));
         }
@@ -104,7 +127,10 @@ impl<'a> Sections<'a> {
             previous_end = span.end;
         }
         Ok((
-            Self([tokens, strings, fields, sets, paths, specs]),
+            Self {
+                version,
+                slices: [tokens, strings, fields, sets, paths, specs],
+            },
             &bytes[..records.rows[0].start],
         ))
     }
@@ -434,6 +460,7 @@ struct Spec {
 }
 
 pub(super) struct Tables<'a> {
+    pub(super) version: CrateVersion,
     body: &'a [u8],
     tokens: Tokens,
     strings: Scratch<u32>,
@@ -449,14 +476,22 @@ impl<'a> Tables<'a> {
         body: &'a [u8],
         ctx: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
-        let Sections([tokens, strings, fields, sets, paths, specs]) = sections;
+        let Sections {
+            version,
+            slices: [tokens, strings, fields, sets, paths, specs],
+        } = sections;
         let tokens = Tokens::read(tokens, ctx)?;
         let strings = read_strings(strings, &tokens, ctx)?;
-        let fields = read_fields(fields, body, &tokens, ctx)?;
+        let area = ValueArea {
+            version,
+            end: body.len(),
+        };
+        let fields = read_fields(fields, area, &tokens, ctx)?;
         let sets = read_sets(sets, &fields.rows, tokens.ranges.rows.len(), ctx)?;
         let paths = Paths::read(paths, &tokens, ctx)?;
         let specs = read_specs(specs, &sets.rows, &paths, ctx)?;
         Ok(Self {
+            version,
             body,
             tokens,
             strings,
@@ -582,7 +617,7 @@ fn read_strings(
 
 fn read_fields(
     section: &[u8],
-    body: &[u8],
+    area: ValueArea,
     tokens: &Tokens,
     ctx: &ImportContext<'_>,
 ) -> Result<Scratch<FieldRep>, ImportError> {
@@ -598,7 +633,7 @@ fn read_fields(
         if tokens.get(key)?.is_empty() {
             return Err(invalid("empty USDC field key"));
         }
-        let value = Rep::read(&mut reps, body.len())?;
+        let value = Rep::read(&mut reps, area)?;
         output.rows.push(FieldRep { key, value });
     }
     Ok(output)

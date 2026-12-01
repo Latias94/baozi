@@ -13,18 +13,15 @@ use super::MAX_PRIM_DEPTH;
 pub(super) fn merge_properties<'a>(
     prims: &mut [Prim<'a>],
     index: usize,
-    first: usize,
+    outer: Option<&PrimPath<'_, 'a>>,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
 ) -> Result<(), ImportError> {
     let (ancestors, prims) = prims.split_at_mut(index);
     let prim = &mut prims[0];
     let properties = &mut prim.properties;
-    // A selected variant is parsed as a separate body. Its opinions stay separate until
-    // the variant projection has checked for overlap with the stronger local opinions.
-    let properties_in_body = &properties[first..];
     let mut count = 0;
-    for (row, property) in properties_in_body.iter().enumerate() {
+    for (row, property) in properties.iter().enumerate() {
         checkpoint(row, ctx)?;
         count += usize::from(path_field(property).is_some());
     }
@@ -35,13 +32,10 @@ pub(super) fn merge_properties<'a>(
     // Link the statements for each path field in authored order without changing the order
     // of unrelated properties. The table borrows names only during this read-only pass.
     let (mut latest, reservation) = paths::lookup(count, ctx)?;
-    let (mut next, _next) = paths::scratch(
-        properties_in_body.len(),
-        "USDA repeated path property rows",
-        ctx,
-    )?;
+    let (mut next, _next) =
+        paths::scratch(properties.len(), "USDA repeated path property rows", ctx)?;
     let mut repeated = false;
-    for (row, property) in properties_in_body.iter().enumerate() {
+    for (row, property) in properties.iter().enumerate() {
         checkpoint(row, ctx)?;
         next.push(None);
         if path_field(property).is_some()
@@ -58,15 +52,17 @@ pub(super) fn merge_properties<'a>(
     }
 
     let mut owner = OwnerPath {
-        ancestors,
-        name: &prim.name,
-        parent: prim.parent,
+        path: PrimPath {
+            ancestors,
+            name: &prim.name,
+            parent: prim.parent,
+            outer,
+        },
         anchor: None,
     };
-    let mut write = first;
-    for (row, following) in next.iter().enumerate() {
-        checkpoint(row, ctx)?;
-        let index = first + row;
+    let mut write = 0;
+    for (index, following) in next.iter().enumerate() {
+        checkpoint(index, ctx)?;
         if properties[index].name.is_empty() {
             continue;
         }
@@ -74,9 +70,9 @@ pub(super) fn merge_properties<'a>(
             let field = path_field(&properties[index]).expect("linked path property");
             let mut opinions = Opinions::default();
             let mut fields = Vec::new();
-            let mut current = Some(row);
+            let mut current = Some(index);
             while let Some(row) = current {
-                let property = &mut properties[first + row];
+                let property = &mut properties[row];
                 ctx.check_cancelled()?;
                 let mut authored_fields = mem::take(&mut property.fields);
                 let operation = take_operation(&mut authored_fields, field);
@@ -89,7 +85,7 @@ pub(super) fn merge_properties<'a>(
                         push(&mut fields, item, budget)?;
                     }
                 }
-                if first + row != index {
+                if row != index {
                     property.name = Cow::Borrowed("");
                 }
                 current = next[row];
@@ -245,10 +241,15 @@ fn path_rows<'rows, 'a>(value: &'rows Option<Value<'a>>) -> &'rows [Value<'a>] {
     }
 }
 
+pub(super) struct PrimPath<'p, 'a> {
+    pub(super) ancestors: &'p [Prim<'a>],
+    pub(super) name: &'p str,
+    pub(super) parent: Option<usize>,
+    pub(super) outer: Option<&'p Self>,
+}
+
 struct OwnerPath<'p, 'a> {
-    ancestors: &'p [Prim<'a>],
-    name: &'p str,
-    parent: Option<usize>,
+    path: PrimPath<'p, 'a>,
     anchor: Option<(String, ByteReservation)>,
 }
 
@@ -299,14 +300,21 @@ impl OwnerPath<'_, '_> {
         ctx: &ImportContext<'_>,
     ) -> Result<(String, ByteReservation), ImportError> {
         let mut names = [""; MAX_PRIM_DEPTH];
-        names[0] = self.name;
-        let mut count = 1;
-        let mut parent = self.parent;
-        while let Some(row) = parent {
-            let prim = &self.ancestors[row];
-            names[count] = &prim.name;
-            count += 1;
-            parent = prim.parent;
+        let mut count = 0;
+        for path in std::iter::successors(Some(&self.path), |path| path.outer) {
+            if !path.name.is_empty() {
+                names[count] = path.name;
+                count += 1;
+            }
+            let mut parent = path.parent;
+            while let Some(row) = parent {
+                let prim = &path.ancestors[row];
+                if !prim.name.is_empty() {
+                    names[count] = &prim.name;
+                    count += 1;
+                }
+                parent = prim.parent;
+            }
         }
         let length = names[..count].iter().map(|name| name.len() + 1).sum();
         let (mut anchor, reservation) = allocate_path(length, ctx)?;

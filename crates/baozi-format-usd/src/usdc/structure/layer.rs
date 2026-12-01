@@ -5,7 +5,10 @@ use baozi_import::util::alloc::try_reserve_map;
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::{
-    layer::{Field, Layer, ListOp, Prim, Property, Specifier, Value, push},
+    layer::{
+        Field, Layer, ListOp, MAX_VARIANT_DEPTH, Prim, Property, Specifier, Value, Variant,
+        VariantSet, push,
+    },
     usdc::{
         Scratch, checkpoint, hash_bytes, invalid, owned_name,
         values::{Rep, Values},
@@ -25,6 +28,151 @@ struct VariantPaths<'a> {
 struct PendingPrim {
     id: u32,
     parent: Option<usize>,
+    depth: usize,
+}
+
+struct PrimReader<'t, 'a, 'io> {
+    tables: &'t Tables<'a>,
+    values: &'t Values<'t, 'a, 'io>,
+    variants: VariantPaths<'t>,
+    pending: Scratch<PendingPrim>,
+}
+
+impl<'a> PrimReader<'_, 'a, '_> {
+    fn prims(
+        &mut self,
+        layer: &mut Layer<'a>,
+        owner: u32,
+        parent: Option<usize>,
+        depth: usize,
+        variant_depth: usize,
+    ) -> Result<(), ImportError> {
+        // A nested variant shares the traversal stack with its owner's pending siblings.
+        let start = self.pending.rows.len();
+        let values = self.values;
+        self.queue_prims(owner, parent, depth)?;
+        while self.pending.rows.len() > start {
+            let PendingPrim { id, parent, depth } = self.pending.rows.pop().expect("queued prim");
+            values.ctx.check_cancelled()?;
+            let spec = self.tables.spec(id)?;
+            let mut prim =
+                self.tables
+                    .prim(spec, self.tables.structural_path(id)?, parent, values)?;
+            self.tables
+                .emit_properties(id, &mut prim.properties, values)?;
+            self.variant_sets(id, &mut prim.variant_sets, depth + 1, variant_depth + 1)?;
+            let index = layer.prims.len();
+            push(&mut layer.prims, prim, values.budget)?;
+            self.queue_prims(id, Some(index), depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn queue_prims(
+        &mut self,
+        owner: u32,
+        parent: Option<usize>,
+        depth: usize,
+    ) -> Result<(), ImportError> {
+        let tables = self.tables;
+        let values = self.values;
+        let Some(list) = tables.child_list(tables.spec(owner)?, "primChildren", values.ctx)? else {
+            return Ok(());
+        };
+        let pending = &mut self.pending.rows;
+        let start = pending.len();
+        values.token_vector(list, |token| {
+            let id = tables
+                .child_id(owner, token, PathKind::Prim)
+                .ok_or_else(|| invalid("missing USDC prim child"))?;
+            pending.push(PendingPrim { id, parent, depth });
+            Ok(())
+        })?;
+        let children = &mut pending[start..];
+        for i in 0..children.len() / 2 {
+            checkpoint(values.ctx, i)?;
+            children.swap(i, children.len() - 1 - i);
+        }
+        Ok(())
+    }
+
+    fn variant_sets(
+        &mut self,
+        owner: u32,
+        sets: &mut Vec<VariantSet<'a>>,
+        depth: usize,
+        variant_depth: usize,
+    ) -> Result<(), ImportError> {
+        let tables = self.tables;
+        let values = self.values;
+        let Some(list) =
+            tables.child_list(tables.spec(owner)?, "variantSetChildren", values.ctx)?
+        else {
+            return Ok(());
+        };
+        values.token_vector(list, |token| {
+            let name = tables.token(token)?;
+            let id = self
+                .variants
+                .ids
+                .get(&(owner, name, ""))
+                .copied()
+                .ok_or_else(|| invalid("missing USDC variant set"))?;
+            let mut variants = Vec::new();
+            if let Some(list) =
+                tables.child_list(tables.spec(id)?, "variantChildren", values.ctx)?
+            {
+                values.token_vector(list, |token| {
+                    let selection = tables.token(token)?;
+                    let id = self
+                        .variants
+                        .ids
+                        .get(&(owner, name, selection))
+                        .copied()
+                        .ok_or_else(|| invalid("missing USDC variant"))?;
+                    let layer = self.variant_layer(id, depth, variant_depth)?;
+                    push(
+                        &mut variants,
+                        Variant {
+                            selection: owned_name(selection, "", values.ctx)?,
+                            layer,
+                        },
+                        values.budget,
+                    )
+                })?;
+            }
+            push(
+                sets,
+                VariantSet {
+                    name: owned_name(name, "", values.ctx)?,
+                    variants,
+                },
+                values.budget,
+            )
+        })
+    }
+
+    fn variant_layer(
+        &mut self,
+        id: u32,
+        depth: usize,
+        variant_depth: usize,
+    ) -> Result<Layer<'a>, ImportError> {
+        let values = self.values;
+        ImportLimits::check_count("USDC variant nesting", variant_depth, MAX_VARIANT_DEPTH)?;
+        ImportLimits::check_count("USDC prim path depth", depth, values.ctx.limits().max_depth)?;
+        let mut fields = Vec::new();
+        self.tables
+            .metadata(self.tables.spec(id)?, &mut fields, values)?;
+        let mut root = Prim::variant_root(fields);
+        self.tables
+            .emit_properties(id, &mut root.properties, values)?;
+        self.variant_sets(id, &mut root.variant_sets, depth + 1, variant_depth + 1)?;
+        let mut layer = Layer::default();
+        push(&mut layer.prims, root, values.budget)?;
+        self.prims(&mut layer, id, Some(0), depth + 1, variant_depth)?;
+        Ok(layer)
+    }
 }
 
 impl<'a> Tables<'a> {
@@ -46,43 +194,15 @@ impl<'a> Tables<'a> {
             .ok_or_else(|| invalid("USDC is missing its pseudo-root spec"))?;
         let variants = self.variant_paths(ctx)?;
         let prim_count = self.validate_child_lists(root, &variants, &values)?;
-        let mut pending = Scratch::new(prim_count, "USDC prim traversal", ctx)?;
+        let mut reader = PrimReader {
+            tables: self,
+            values: &values,
+            variants,
+            pending: Scratch::new(prim_count, "USDC prim traversal", ctx)?,
+        };
         let mut layer = Layer::default();
         self.metadata(self.spec(root)?, &mut layer.fields, &values)?;
-        self.queue_prims(root, None, &mut pending.rows, &values)?;
-        while let Some(PendingPrim { id, parent }) = pending.rows.pop() {
-            ctx.check_cancelled()?;
-            let index = layer.prims.len();
-            ImportLimits::check_count("USDC prims", index + 1, ctx.limits().max_nodes)?;
-            let spec = self.spec(id)?;
-            let mut prim = self.prim(spec, self.structural_path(id)?, parent, &values)?;
-            self.emit_properties(id, &mut prim.properties, &values)?;
-
-            self.queue_prims(id, Some(index), &mut pending.rows, &values)?;
-            if let Some(definitions) = self.child_list(spec, "variantSetChildren", ctx)? {
-                if let Some(selected) =
-                    self.default_variant(id, definitions, &prim.fields, &variants, &values)?
-                {
-                    self.emit_properties(selected, &mut prim.properties, &values)?;
-                    // USD places children from the weaker selected opinion before local children.
-                    self.queue_prims(selected, Some(index), &mut pending.rows, &values)?;
-                    remove_variant_selection(&mut prim.fields, ctx)?;
-                } else {
-                    values.token_vector(definitions, |name| {
-                        push(
-                            &mut prim.fields,
-                            Field {
-                                name: Cow::Borrowed("variantSet"),
-                                value: Value::Text(owned_name(self.token(name)?, "", ctx)?),
-                                operation: None,
-                            },
-                            budget,
-                        )
-                    })?;
-                }
-            }
-            push(&mut layer.prims, prim, budget)?;
-        }
+        reader.prims(&mut layer, root, None, 1, 0)?;
         ctx.check_cancelled()?;
         Ok(layer)
     }
@@ -139,83 +259,6 @@ impl<'a> Tables<'a> {
         })
     }
 
-    fn default_variant(
-        &self,
-        owner: u32,
-        definitions: Rep,
-        fields: &[Field<'a>],
-        variants: &VariantPaths<'_>,
-        values: &Values<'_, 'a, '_>,
-    ) -> Result<Option<u32>, ImportError> {
-        let mut declared = None;
-        let mut selection = None;
-        for (i, field) in fields.iter().enumerate() {
-            checkpoint(values.ctx, i)?;
-            let slot = match (field.name.as_ref(), field.operation) {
-                ("variantSets", None | Some(ListOp::Add | ListOp::Prepend | ListOp::Append)) => {
-                    &mut declared
-                }
-                ("variants", None) => &mut selection,
-                ("variantSets" | "variants", _) => return Ok(None),
-                ("references" | "payload" | "inherits" | "specializes" | "relocates", _)
-                    if has_items(&field.value) =>
-                {
-                    return Ok(None);
-                }
-                _ => continue,
-            };
-            if slot.replace(&field.value).is_some() {
-                return Ok(None);
-            }
-        }
-        let (Some(Value::Array(declared)), Some(Value::Dictionary(selection))) =
-            (declared, selection)
-        else {
-            return Ok(None);
-        };
-        let ([Value::Text(set)], [(Value::Text(key), Value::Text(choice))]) =
-            (declared.as_slice(), selection.as_slice())
-        else {
-            return Ok(None);
-        };
-        if set != key || choice.is_empty() {
-            return Ok(None);
-        }
-        let mut present_sets = 0;
-        values.token_vector(definitions, |name| {
-            present_sets = if present_sets == 0 && self.token(name)? == set {
-                1
-            } else {
-                2
-            };
-            Ok(())
-        })?;
-        let Some(&selected) = variants.ids.get(&(owner, set, choice)) else {
-            return Ok(None);
-        };
-        if present_sets != 1 || self.specs.rows[selected as usize].is_none() {
-            return Ok(None);
-        }
-        // Disjoint opinions can be inserted into this namespace without merging specs.
-        for (i, field) in self.spec_fields(self.spec(selected)?).enumerate() {
-            checkpoint(values.ctx, i)?;
-            let kind = match self.token(field.key)? {
-                "primChildren" => PathKind::Prim,
-                "properties" => PathKind::Property,
-                _ => return Ok(None),
-            };
-            let mut overlap = false;
-            values.token_vector(field.value, |token| {
-                overlap |= self.child_id(owner, token, kind).is_some();
-                Ok(())
-            })?;
-            if overlap {
-                return Ok(None);
-            }
-        }
-        Ok(Some(selected))
-    }
-
     fn child_id(&self, owner: u32, token: u32, kind: PathKind) -> Option<u32> {
         self.paths
             .identities
@@ -236,6 +279,7 @@ impl<'a> Tables<'a> {
             "USDC child list validation",
             values.ctx,
         )?;
+        let mut node_count = 0;
         let mut prim_count = 0;
         listed.rows[root as usize] = true;
         for (row, &id) in self.paths.order.rows.iter().enumerate() {
@@ -243,6 +287,10 @@ impl<'a> Tables<'a> {
             let Some(spec) = self.specs.rows[id as usize] else {
                 continue;
             };
+            if matches!(spec.kind, SpecKind::Prim | SpecKind::Variant) {
+                node_count += 1;
+                ImportLimits::check_count("USDC prims", node_count, values.ctx.limits().max_nodes)?;
+            }
             prim_count += usize::from(matches!(spec.kind, SpecKind::Prim));
             for (i, field) in self.spec_fields(spec).enumerate() {
                 checkpoint(values.ctx, i)?;
@@ -302,32 +350,6 @@ impl<'a> Tables<'a> {
             }
         }
         Ok(prim_count)
-    }
-
-    fn queue_prims(
-        &self,
-        owner: u32,
-        parent: Option<usize>,
-        pending: &mut Vec<PendingPrim>,
-        values: &Values<'_, 'a, '_>,
-    ) -> Result<(), ImportError> {
-        let Some(list) = self.child_list(self.spec(owner)?, "primChildren", values.ctx)? else {
-            return Ok(());
-        };
-        let start = pending.len();
-        values.token_vector(list, |token| {
-            let id = self
-                .child_id(owner, token, PathKind::Prim)
-                .ok_or_else(|| invalid("missing USDC prim child"))?;
-            pending.push(PendingPrim { id, parent });
-            Ok(())
-        })?;
-        let children = &mut pending[start..];
-        for i in 0..children.len() / 2 {
-            checkpoint(values.ctx, i)?;
-            children.swap(i, children.len() - 1 - i);
-        }
-        Ok(())
     }
 
     fn emit_properties(
@@ -425,6 +447,7 @@ impl<'a> Tables<'a> {
             type_name,
             fields,
             properties: Vec::new(),
+            variant_sets: Vec::new(),
         })
     }
 
@@ -559,33 +582,9 @@ fn path_operation(
     Ok(())
 }
 
-fn remove_variant_selection(
-    fields: &mut Vec<Field<'_>>,
-    ctx: &ImportContext<'_>,
-) -> Result<(), ImportError> {
-    let mut write = 0;
-    for read in 0..fields.len() {
-        checkpoint(ctx, read)?;
-        if !matches!(fields[read].name.as_ref(), "variantSets" | "variants") {
-            fields.swap(write, read);
-            write += 1;
-        }
-    }
-    fields.truncate(write);
-    Ok(())
-}
-
-fn has_items(value: &Value<'_>) -> bool {
-    !matches!(value, Value::None) && !value.is_empty_sequence()
-}
-
 fn structural_field(key: &str, rep: Rep, values: &Values<'_, '_, '_>) -> Result<bool, ImportError> {
     match key {
-        "primChildren" | "properties" => Ok(true),
-        "variantSetChildren" | "variantChildren" => {
-            values.token_vector(rep, |_| Ok(()))?;
-            Ok(true)
-        }
+        "primChildren" | "properties" | "variantSetChildren" | "variantChildren" => Ok(true),
         "custom" => {
             if !matches!(values.decode(rep, 0)?, Value::Bool(_)) {
                 return Err(invalid("invalid USDC custom field"));

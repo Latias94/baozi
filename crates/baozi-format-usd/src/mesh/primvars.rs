@@ -547,7 +547,7 @@ pub(super) fn project_in_pool(
     color
 }
 
-fn color_space(
+pub(crate) fn color_space(
     prim: &Prim<'_>,
     property: &Property<'_>,
     context: &mut ImportContext<'_>,

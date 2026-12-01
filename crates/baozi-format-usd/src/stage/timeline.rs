@@ -10,12 +10,12 @@ use crate::{
 pub(crate) struct Timeline {
     start: Option<f64>,
     end: Option<f64>,
-    pub(super) rate: f64,
+    rate: f64,
     motions: Vec<(NodeId, xform::Motion)>,
     raw_channels: Vec<AnimationChannel>,
 }
 
-pub(super) fn time_code_rate(fields: &[Field<'_>]) -> Result<f64, ImportError> {
+pub(crate) fn time_code_rate(fields: &[Field<'_>]) -> Result<f64, ImportError> {
     let read = |name| field(fields, name).map(xform::scalar).transpose();
     let rate = read("timeCodesPerSecond")?
         .or(read("framesPerSecond")?)

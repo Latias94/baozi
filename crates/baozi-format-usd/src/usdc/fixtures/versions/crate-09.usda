@@ -1,0 +1,17 @@
+#usda 1.0
+(
+    customLayerData = {
+        timecode layerClock = 9.125
+    }
+)
+
+def Xform "Root"
+{
+    custom timecode clock = 1.0000000000000002
+    timecode clock.timeSamples = {
+        1: -5.125,
+        3: 8,
+    }
+    custom timecode[] clocks = [1.0000000000000002, -4.5]
+    custom timecode[] emptyClocks = []
+}

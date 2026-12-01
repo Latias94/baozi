@@ -7,7 +7,7 @@ use baozi_import::{
     ImportErrorKind, ImportLimits, ImportOptions, Importer,
 };
 
-use crate::layer::{Layer, ListOp, Specifier, Value, field};
+use crate::layer::{Layer, ListOp, MAX_VARIANT_DEPTH, Specifier, Value, field};
 
 use super::{MAX_NESTING, lexer::Lexer, read};
 
@@ -167,7 +167,14 @@ def Material "Mat" (
         assert!(matches!(field(&material.fields, "payload"), Some(Value::None)));
         assert!(matches!(field(&material.fields, "variants"), Some(Value::Dictionary(variants)) if variants[0].1.text() == Some("light")));
         assert_eq!(field(&material.fields, "variantSets").and_then(Value::text), Some("look"));
-        assert_eq!(field(&material.fields, "variantSet").and_then(Value::text), Some("look"));
+        let [look] = material.variant_sets.as_slice() else { panic!("missing look set") };
+        assert_eq!(look.name, "look");
+        let [light, dark] = look.variants.as_slice() else { panic!("missing look variants") };
+        assert_eq!((&*light.selection, &*dark.selection), ("light", "dark"));
+        assert_eq!(light.layer.prims[1].name, "VariantOnly");
+        assert_eq!(light.layer.prims[0].value("value").and_then(Value::text), Some("braces {} <!-- are text"));
+        assert!(matches!(field(&dark.layer.prims[0].fields, "customData"), Some(Value::Dictionary(rows))
+            if matches!(rows.as_slice(), [(key, value)] if (key.text(), value.text()) == (Some("nested"), Some("[}")))));
         assert!(matches!(material.value("outputs:surface.connect"), Some(Value::Path(target)) if target == "/Mat/Shader.outputs:surface"));
         let binding = material.property("material:binding").unwrap();
         assert_eq!(binding.type_name, "rel");
@@ -406,7 +413,7 @@ fn commits_only_retained_array_bytes_after_growth_and_fallback() {
 }
 
 #[test]
-fn applies_a_disjoint_authored_variant_before_the_next_sibling() {
+fn keeps_local_preorder_and_authored_variant_metadata() {
     let text = br#"#usda 1.0
 def Xform "Root" (
     kind = "component"
@@ -443,23 +450,92 @@ def Scope "Next" {}
                 .collect::<Vec<_>>(),
             [
                 ("Root", None),
-                ("VariantChild", Some(0)),
-                ("Nested", Some(1)),
                 ("LocalChild", Some(0)),
-                ("LocalNested", Some(3)),
+                ("LocalNested", Some(1)),
                 ("Next", None),
             ]
         );
         let root = &layer.prims[0];
-        assert!(root.value("xformOp:translate").is_some());
-        assert_eq!(root.fields.len(), 1);
+        assert!(root.value("xformOp:translate").is_none());
         assert_eq!(root.fields[0].name, "kind");
+        assert!(matches!(
+            field(&root.fields, "variants"),
+            Some(Value::Dictionary(entries))
+                if matches!(entries.as_slice(), [(name, value)]
+                    if (name.text(), value.text()) == (Some("style"), Some("chosen")))
+        ));
+        assert_eq!(root.fields[2].operation, Some(ListOp::Prepend));
+        let [style] = root.variant_sets.as_slice() else {
+            panic!("missing style set");
+        };
+        assert_eq!(style.name, "style");
+        let [other, chosen] = style.variants.as_slice() else {
+            panic!("missing style variants");
+        };
+        assert_eq!((&*other.selection, &*chosen.selection), ("other", "chosen"));
+        assert_eq!(other.layer.prims[1].name, "Unselected");
+        assert_eq!(other.layer.prims[1].parent, Some(0));
+        let [opinion, child, nested] = chosen.layer.prims.as_slice() else {
+            panic!("missing chosen variant subtree");
+        };
+        assert_eq!(opinion.specifier, Specifier::Over);
+        assert!(opinion.name.is_empty() && opinion.type_name.is_empty());
+        assert_eq!(opinion.parent, None);
+        assert!(opinion.value("xformOp:translate").is_some());
+        assert_eq!((&*child.name, child.parent), ("VariantChild", Some(0)));
+        assert_eq!((&*nested.name, nested.parent), ("Nested", Some(1)));
     })
     .unwrap();
 }
 
 #[test]
-fn retains_variant_diagnostics_when_selected_opinions_need_composition() {
+fn validates_unselected_variant_bodies() {
+    let text = br#"#usda 1.0
+def "Root" (
+    variants = { string style = "chosen" }
+    prepend variantSets = "style"
+) {
+    variantSet "style" = {
+        "chosen" {}
+        "other" { int[] indices = [1 2] }
+    }
+}
+"#;
+    let error = parse(text, &ImportOptions::default(), |_| {}).unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    let span = error.location().unwrap().byte_span.as_ref().unwrap();
+    assert_eq!(&text[span.clone()], b"2");
+}
+
+#[test]
+fn counts_variant_roots_and_children_across_all_branches() {
+    let text = br#"#usda 1.0
+def "Root" {
+    variantSet "empty" = {}
+    variantSet "style" = {
+        "first" { def Scope "Child" {} }
+        "second" { def Scope "Child" {} }
+    }
+}
+def Scope "Sibling" {}
+"#;
+    let limits = ImportLimits::default().with_max_nodes(5);
+    let options = ImportOptions::default().with_limits(limits);
+    let error = parse(text, &options, |_| {}).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "USDA prims",
+            maximum: 5,
+            actual: 6,
+        }
+    ));
+    let options = options.with_limits(limits.with_max_nodes(6));
+    parse(text, &options, |_| {}).unwrap();
+}
+
+#[test]
+fn keeps_overlapping_local_and_variant_opinions() {
     for local in [
         "def Scope \"Child\" {}",
         "float value = 7",
@@ -485,16 +561,51 @@ def "Root" (
         );
         parse(text.as_bytes(), &ImportOptions::default(), |layer| {
             let root = &layer.prims[0];
-            assert_eq!(
-                field(&root.fields, "variantSet").and_then(Value::text),
-                Some("style")
-            );
             assert!(field(&root.fields, "variants").is_some());
             assert!(root.value("value.timeSamples").is_none());
             assert!(layer.prims.iter().all(|prim| prim.name != "VariantOnly"));
+            let style = &root.variant_sets[0];
+            assert_eq!(style.name, "style");
+            let branch = &style.variants[0];
+            assert_eq!(branch.selection, "chosen");
+            assert!(branch.layer.prims[0].value("value.timeSamples").is_some());
+            assert_eq!(&*branch.layer.prims[1].name, "Child");
+            assert_eq!(&*branch.layer.prims[2].name, "VariantOnly");
         })
         .unwrap();
     }
+}
+
+#[test]
+fn bounds_variant_and_prim_nesting() {
+    let text =
+        b"#usda 1.0\ndef \"Root\" { variantSet \"style\" = { \"first\" { def \"Child\" {} } } }";
+    let options = ImportOptions::default().with_limits(ImportLimits::default().with_max_depth(2));
+    let error = parse(text, &options, |_| {}).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "USDA prim depth",
+            actual: 3,
+            maximum: 2,
+        }
+    ));
+
+    let depth = MAX_VARIANT_DEPTH + 1;
+    let text = format!(
+        "#usda 1.0\ndef \"Root\" {{ {}{} }}",
+        "variantSet \"style\" = { \"first\" { ".repeat(depth),
+        "} } ".repeat(depth),
+    );
+    let error = parse(text.as_bytes(), &ImportOptions::default(), |_| {}).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "USDA variant nesting",
+            actual,
+            maximum,
+        } if *actual == depth as u64 && *maximum == MAX_VARIANT_DEPTH as u64
+    ));
 }
 
 #[test]
