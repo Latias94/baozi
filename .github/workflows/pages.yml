@@ -24,10 +24,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - uses: actions/setup-node@v4
@@ -43,7 +43,7 @@ jobs:
           workspaces: web/demo/wasm
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack,binaryen
+          tool: wasm-pack
       - name: Run native workbench engine tests
         run: cargo test --locked --manifest-path web/demo/wasm/Cargo.toml
       - name: Build WASM bundle, /demo/ SPA, and / landing page
