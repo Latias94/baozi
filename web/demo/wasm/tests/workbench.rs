@@ -37,10 +37,13 @@ fn all_curated_samples_load_inspect_meshlet_and_export() {
         assert_eq!(outcome.summary.inspection.format_id, expected_format);
         assert!(outcome.preview_glb.len() > 100);
         assert!(outcome.summary.inspection.counts.triangles > 0);
-        assert!(outcome.summary.inspection.geometry_hash.is_some());
+        assert!(outcome.summary.inspection.geometry_hash.is_none());
+
+        let metrics = session.compute_quality_and_hash().unwrap();
+        assert!(metrics.geometry_hash.is_some());
 
         if file == "precision-gear.3mf" || file == "torus-spectrum.ply" {
-            let quality = outcome.summary.inspection.quality.as_ref().unwrap();
+            let quality = metrics.quality.as_ref().unwrap();
             assert!(quality.is_watertight, "{file} should be watertight");
             assert!(quality.surface_area > 0.0);
         }
@@ -84,7 +87,11 @@ fn all_curated_samples_load_inspect_meshlet_and_export() {
         )
         .expect("lenient mode should load diagnostic stress sample");
     assert!(!lenient.summary.inspection.diagnostics.is_empty());
-    let quality = lenient.summary.inspection.quality.as_ref().unwrap();
+    let quality = lenient_session
+        .compute_quality_and_hash()
+        .unwrap()
+        .quality
+        .unwrap();
     assert!(!quality.is_watertight);
     assert!(quality.boundary_edges > 0);
     assert!(quality.degenerate_triangles > 0 || quality.duplicate_triangles > 0);

@@ -28,6 +28,7 @@ type WorkerRequest =
       config: unknown;
     }
   | { id: number; op: "pipeline"; config: unknown }
+  | { id: number; op: "quality" }
   | {
       id: number;
       op: "meshlets";
@@ -114,6 +115,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         },
         [glbBuffer],
       );
+      return;
+    }
+
+    if (msg.op === "quality") {
+      const parsed = JSON.parse(wb.compute_quality_and_hash());
+      self.postMessage({
+        id: msg.id,
+        ok: true,
+        result: {
+          quality: parsed.quality,
+          geometry_hash: parsed.geometry_hash,
+          elapsedMs: performance.now() - started,
+        },
+      });
       return;
     }
 

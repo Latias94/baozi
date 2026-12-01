@@ -286,21 +286,13 @@ pub fn bevy_0_20_capabilities() -> SceneCapabilities {
     ])
 }
 
-pub fn build_inspection(
-    scene: &Scene,
-    format_id: &str,
-    format_name: &str,
-    primary_name: &str,
-    diagnostics: Vec<DiagnosticDto>,
-    observations: Vec<ObservationDto>,
-    budget: BudgetDto,
-) -> SceneInspectionDto {
-    let counts = scene_counts(scene);
-    let bounds = scene.compute_bounds().map(|b| BoundsDto {
-        min: b.min.to_array(),
-        max: b.max.to_array(),
-        size: [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z],
-    });
+#[derive(Debug, Clone, Serialize)]
+pub struct QualityAndHashDto {
+    pub quality: Option<QualityDto>,
+    pub geometry_hash: Option<String>,
+}
+
+pub fn compute_quality_and_hash(scene: &Scene) -> QualityAndHashDto {
     let geometry_hash = canonical_geometry_hash(scene, 1e-4).ok().map(encode_hex_32);
     let quality = analyze_scene_quality(scene).ok().map(|q| QualityDto {
         is_watertight: q.is_watertight,
@@ -315,6 +307,35 @@ pub fn build_inspection(
         surface_area: q.surface_area,
         signed_volume: q.signed_volume,
     });
+    QualityAndHashDto {
+        quality,
+        geometry_hash,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_inspection(
+    scene: &Scene,
+    format_id: &str,
+    format_name: &str,
+    primary_name: &str,
+    diagnostics: Vec<DiagnosticDto>,
+    observations: Vec<ObservationDto>,
+    budget: BudgetDto,
+    include_heavy_metrics: bool,
+) -> SceneInspectionDto {
+    let counts = scene_counts(scene);
+    let bounds = scene.compute_bounds().map(|b| BoundsDto {
+        min: b.min.to_array(),
+        max: b.max.to_array(),
+        size: [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z],
+    });
+    let (geometry_hash, quality) = if include_heavy_metrics {
+        let computed = compute_quality_and_hash(scene);
+        (computed.geometry_hash, computed.quality)
+    } else {
+        (None, None)
+    };
 
     let feature_report = scene.inspect_features();
     let features = feature_report

@@ -49,6 +49,8 @@ const state: PanelState = {
   samples: FALLBACK_SAMPLES,
   inspection: null,
   lastElapsedMs: 0,
+  qualityPending: false,
+  qualityElapsedMs: null,
   loadConfig: defaultLoadConfig(),
   pipelineConfig: defaultPipelineConfig(),
   exportConfig: defaultExportConfig(),
@@ -57,6 +59,10 @@ const state: PanelState = {
   diffResult: null,
   busyLabel: "Initializing Baozi WebAssembly runtime...",
 };
+
+const sampleByteCache = new Map<string, Uint8Array>();
+const MAX_CACHED_SAMPLES = 6;
+let workerReadyPromise: Promise<unknown> | null = null;
 
 let currentBundle: InputFileEntry[] = [];
 let currentPrimaryHint: string | null = null;
@@ -177,13 +183,15 @@ function updateHud(): void {
     return;
   }
   const parts = [
-    `${ins.format_name} (${ins.format_id})`,
+    `Baozi WASM: ${ins.format_name} (${ins.format_id})`,
     `${fmtInt(ins.counts.triangles)} tris`,
     `${fmtInt(ins.counts.vertices)} verts`,
     `${state.lastElapsedMs.toFixed(1)} ms`,
   ];
   if (ins.quality) {
     parts.push(ins.quality.is_watertight ? "Watertight" : "Open/Defects");
+  } else if (state.qualityPending) {
+    parts.push("Auditing...");
   }
   hudEl.textContent = parts.join("  |  ");
 }
@@ -301,11 +309,48 @@ function configureAnimDock(
 }
 
 async function fetchSampleBytes(file: string): Promise<Uint8Array> {
+  const cached = sampleByteCache.get(file);
+  if (cached) {
+    // Refresh LRU order.
+    sampleByteCache.delete(file);
+    sampleByteCache.set(file, cached);
+    return cached;
+  }
   const res = await fetch(`./samples/${file}`);
   if (!res.ok) {
     throw new Error(`Failed to fetch sample ${file} (${res.status})`);
   }
-  return new Uint8Array(await res.arrayBuffer());
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (sampleByteCache.size >= MAX_CACHED_SAMPLES) {
+    const oldestKey = sampleByteCache.keys().next().value;
+    if (oldestKey) sampleByteCache.delete(oldestKey);
+  }
+  sampleByteCache.set(file, bytes);
+  return bytes;
+}
+
+function scheduleQualityAudit(expectedRevision: number): void {
+  state.qualityPending = true;
+  state.qualityElapsedMs = null;
+  updateHud();
+  void worker
+    .computeQualityAndHash()
+    .then(({ quality, geometry_hash, elapsedMs }) => {
+      if (sceneRevision !== expectedRevision || !state.inspection) return;
+      state.inspection.quality = quality;
+      state.inspection.geometry_hash = geometry_hash;
+      state.qualityPending = false;
+      state.qualityElapsedMs = elapsedMs;
+      updateHud();
+      if (state.tab === "quality") {
+        rerenderPanel();
+      }
+    })
+    .catch(() => {
+      if (sceneRevision !== expectedRevision) return;
+      state.qualityPending = false;
+      updateHud();
+    });
 }
 
 async function loadFromRemoteUrl(rawUrl: string): Promise<void> {
@@ -374,6 +419,7 @@ async function runLoadBundle(
     state.lastElapsedMs = elapsedMs;
     state.busyLabel = null;
     sceneRevision++;
+    const rev = sceneRevision;
     meshletsBuiltForRevision = -1;
     meshletHud.hidden = true;
 
@@ -387,6 +433,7 @@ async function runLoadBundle(
     }
     updateHud();
     rerenderPanel();
+    scheduleQualityAudit(rev);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg === "Superseded by new asset load") return;
@@ -412,6 +459,7 @@ async function runApplyPipeline(pipe: PipelineConfig): Promise<void> {
     state.pipelineSummary = summary;
     state.lastElapsedMs = elapsedMs;
     sceneRevision++;
+    const rev = sceneRevision;
     meshletsBuiltForRevision = -1;
 
     const anim = await viewport.loadPreviewGlb(previewGlb, true);
@@ -423,6 +471,7 @@ async function runApplyPipeline(pipe: PipelineConfig): Promise<void> {
     }
     updateHud();
     rerenderPanel();
+    scheduleQualityAudit(rev);
   } catch (err) {
     showError(`Pipeline error: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
@@ -479,7 +528,10 @@ async function activateMeshletOverlay(): Promise<void> {
   }
 }
 
-async function loadCuratedSample(sampleId: string): Promise<void> {
+async function loadCuratedSample(
+  sampleId: string,
+  prefetchedBytes?: Promise<Uint8Array>,
+): Promise<void> {
   const sample = state.samples.find((s) => s.id === sampleId) ?? state.samples[0];
   sampleSelect.value = sample.id;
   if (sample.defaultStrict !== undefined) {
@@ -492,7 +544,8 @@ async function loadCuratedSample(sampleId: string): Promise<void> {
   state.pipelineConfig = defaultPipelineConfig();
   showProgress(0.08);
   try {
-    const bytes = await fetchSampleBytes(sample.file);
+    const bytesPromise = prefetchedBytes ?? fetchSampleBytes(sample.file);
+    const [bytes] = await Promise.all([bytesPromise, workerReadyPromise ?? Promise.resolve()]);
     await runLoadBundle([{ name: sample.file, bytes }], sample.file, false);
   } catch (err) {
     showError(err instanceof Error ? err.message : String(err));
@@ -701,21 +754,27 @@ function wireEvents(): void {
 }
 
 async function bootstrap(): Promise<void> {
+  // Overlap WASM Worker initialization with manifest + first-sample network fetches.
+  workerReadyPromise = worker.init();
   await loadManifest();
   populateSampleSelect();
   wireEvents();
   rerenderPanel();
+
   try {
-    await worker.init();
     const params = new URLSearchParams(window.location.search);
     const remoteUrl = params.get("url");
     if (remoteUrl) {
       urlInput.value = remoteUrl;
+      await workerReadyPromise;
       await loadFromRemoteUrl(remoteUrl);
       return;
     }
-    const initialSample = params.get("sample") || state.samples[0].id;
-    await loadCuratedSample(initialSample);
+    const initialId = params.get("sample") || state.samples[0].id;
+    const initialSample = state.samples.find((s) => s.id === initialId) ?? state.samples[0];
+    // Kick off model download immediately while WASM finishes compiling in parallel!
+    const prefetched = fetchSampleBytes(initialSample.file);
+    await loadCuratedSample(initialSample.id, prefetched);
   } catch (err) {
     showError(`Failed to start Baozi WebAssembly runtime: ${err instanceof Error ? err.message : String(err)}`);
     hudEl.textContent = "WASM Init Failed";

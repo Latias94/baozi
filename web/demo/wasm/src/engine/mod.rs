@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use self::diff::{SceneDiffDto, diff_scenes};
 use self::inspect::{
-    BudgetDto, DiagnosticDto, ObservationDto, SceneInspectionDto, build_inspection, diagnostic_dto,
-    observation_dto, total_image_bytes,
+    BudgetDto, DiagnosticDto, ObservationDto, QualityAndHashDto, SceneInspectionDto,
+    build_inspection, compute_quality_and_hash, diagnostic_dto, observation_dto, total_image_bytes,
 };
 use self::meshlets::{MeshletGeometryPayload, build_scene_meshlets};
 use self::pipeline::{
@@ -147,6 +147,7 @@ impl WorkbenchSession {
             diagnostics.clone(),
             observations.clone(),
             budget.clone(),
+            false,
         );
 
         on_progress("preview", Some(0.85));
@@ -204,6 +205,7 @@ impl WorkbenchSession {
             combined_diags,
             self.observations.clone(),
             budget,
+            false,
         );
         self.active_scene = Some(processed);
         Ok(PipelinePreviewOutcome {
@@ -211,6 +213,15 @@ impl WorkbenchSession {
             summary,
             preview_glb,
         })
+    }
+
+    pub fn compute_quality_and_hash(&self) -> Result<QualityAndHashDto, String> {
+        let scene = self
+            .active_scene
+            .as_ref()
+            .or(self.original_scene.as_ref())
+            .ok_or_else(|| "no scene loaded".to_owned())?;
+        Ok(compute_quality_and_hash(scene))
     }
 
     pub fn build_meshlets(

@@ -6,6 +6,7 @@ import type {
   MeshletStatsDto,
   PipelineConfig,
   PipelineSummaryDto,
+  QualityDto,
   SceneDiffDto,
   SceneInspectionDto,
 } from "../types";
@@ -114,6 +115,14 @@ export class BaoziWorkerClient {
     elapsedMs: number;
   }> {
     return this.call({ op: "pipeline", config });
+  }
+
+  public computeQualityAndHash(): Promise<{
+    quality: QualityDto | null;
+    geometry_hash: string | null;
+    elapsedMs: number;
+  }> {
+    return this.call({ op: "quality" });
   }
 
   public buildMeshlets(

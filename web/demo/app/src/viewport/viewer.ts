@@ -123,6 +123,7 @@ export class StudioViewport {
   private clock = new THREE.Clock();
   private resizeObserver: ResizeObserver;
   private animFrameId = 0;
+  private dirty = true;
   private onAnimTick?: (time: number, duration: number) => void;
   private onAutoRotateChange?: (enabled: boolean) => void;
 
@@ -146,6 +147,8 @@ export class StudioViewport {
     this.renderer.toneMappingExposure = 1.22;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.setClearColor(0x000000, 0);
 
     this.scene = new THREE.Scene();
@@ -192,10 +195,14 @@ export class StudioViewport {
     this.controls.autoRotateSpeed = 1.25;
     this.controls.target.set(0, 0.3, 0);
     this.controls.addEventListener("start", () => {
+      this.dirty = true;
       if (this.controls.autoRotate) {
         this.controls.autoRotate = false;
         this.onAutoRotateChange?.(false);
       }
+    });
+    this.controls.addEventListener("change", () => {
+      this.dirty = true;
     });
     this.controls.update();
 
@@ -272,6 +279,7 @@ export class StudioViewport {
     this.grid.position.copy(prevPos);
     this.grid.scale.copy(prevScale);
     this.scene.add(this.grid);
+    this.dirty = true;
   }
 
   public getLightingPreset(): LightingPreset {
@@ -280,6 +288,7 @@ export class StudioViewport {
 
   public setAutoRotate(enabled: boolean): void {
     this.controls.autoRotate = enabled;
+    this.dirty = true;
   }
 
   private resize(): void {
@@ -290,20 +299,27 @@ export class StudioViewport {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.dirty = true;
   }
 
   private loop = (): void => {
     this.animFrameId = requestAnimationFrame(this.loop);
     const dt = Math.min(this.clock.getDelta(), 0.1);
-    if (this.mixer && this.isPlaying) {
+    const animRunning = Boolean(this.mixer && this.isPlaying);
+    if (animRunning && this.mixer) {
       this.mixer.update(dt);
+      this.renderer.shadowMap.needsUpdate = true;
+      this.dirty = true;
     }
     if (this.activeAction && this.onAnimTick) {
       const clip = this.activeAction.getClip();
       this.onAnimTick(this.activeAction.time, clip.duration);
     }
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    const moved = this.controls.update();
+    if (moved || this.controls.autoRotate || this.dirty) {
+      this.dirty = false;
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   public async loadPreviewGlb(glbBuffer: ArrayBuffer, preserveCamera = false): Promise<ViewportAnimationState> {
@@ -368,6 +384,8 @@ export class StudioViewport {
     if (this.shadingMode !== "meshlets") {
       this.applyShadingToModel(this.shadingMode);
     }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
 
     return {
       clips: this.clips.map((c, idx) => ({
@@ -395,6 +413,8 @@ export class StudioViewport {
       this.modelRoot.visible = false;
     }
     this.shadingMode = "meshlets";
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
   }
 
   public setShadingMode(mode: ShadingMode): void {
@@ -402,6 +422,8 @@ export class StudioViewport {
     if (mode === "meshlets") {
       if (this.modelRoot) this.modelRoot.visible = false;
       if (this.meshletMesh) this.meshletMesh.visible = true;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.dirty = true;
       return;
     }
     if (this.meshletMesh) this.meshletMesh.visible = false;
@@ -409,6 +431,8 @@ export class StudioViewport {
       this.modelRoot.visible = true;
       this.applyShadingToModel(mode);
     }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
   }
 
   private applyShadingToModel(mode: ShadingMode): void {
@@ -430,6 +454,7 @@ export class StudioViewport {
   public setGridVisible(visible: boolean): void {
     this.showGrid = visible;
     this.grid.visible = visible;
+    this.dirty = true;
   }
 
   public setBoundsVisible(visible: boolean): void {
@@ -437,6 +462,7 @@ export class StudioViewport {
     if (this.boxHelper) {
       this.boxHelper.visible = visible;
     }
+    this.dirty = true;
   }
 
   public selectClip(index: number): void {
@@ -448,16 +474,21 @@ export class StudioViewport {
     action.reset();
     action.play();
     this.activeAction = action;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
   }
 
   public setPlaying(playing: boolean): void {
     this.isPlaying = playing;
+    this.dirty = true;
   }
 
   public scrubTo(seconds: number): void {
     if (!this.mixer || !this.activeAction) return;
     this.activeAction.time = Math.max(0, seconds);
     this.mixer.update(0);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
   }
 
   public setMorphWeight(index: number, weight: number): void {
@@ -465,6 +496,8 @@ export class StudioViewport {
     if (!handle || !handle.mesh.morphTargetInfluences) return;
     handle.weight = weight;
     handle.mesh.morphTargetInfluences[handle.index] = weight;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
   }
 
   public resetCamera(): void {
@@ -491,6 +524,7 @@ export class StudioViewport {
     this.controls.minDistance = radius * 0.15;
     this.controls.maxDistance = radius * 16;
     this.controls.update();
+    this.dirty = true;
   }
 
   private computeModelBox(): THREE.Box3 | null {

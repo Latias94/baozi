@@ -251,6 +251,11 @@ def stage_showcase_samples(samples_dir: Path, locked: bool) -> None:
     manifest_path.write_text(
         json.dumps(SHOWCASE_MANIFEST, indent=2) + "\n", encoding="utf-8"
     )
+    # Remove offline-only sample files not referenced by the live showcase manifest.
+    referenced = {entry["file"] for entry in SHOWCASE_MANIFEST} | {"manifest.json"}
+    for existing in list(samples_dir.iterdir()):
+        if existing.is_file() and existing.name not in referenced:
+            existing.unlink()
     print(f"Wrote {len(SHOWCASE_MANIFEST)} showcase entries to {manifest_path}")
 
 

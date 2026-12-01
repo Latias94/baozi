@@ -80,6 +80,14 @@ impl WasmWorkbench {
         serde_json::to_string(&payload).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn compute_quality_and_hash(&self) -> Result<String, JsValue> {
+        let metrics = self
+            .session
+            .compute_quality_and_hash()
+            .map_err(|err| JsValue::from_str(&err))?;
+        serde_json::to_string(&metrics).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     pub fn build_meshlets(
         &mut self,
         max_vertices: usize,

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use baozi::export::formats::{UsdEncoding, UsdOptions};
 use baozi::export::{ExportMode, ExportOptions, Exporter};
 use baozi::{ImportMode, Importer};
-use baozi_web_demo::engine::zip_writer::write_stored_zip;
+use baozi_web_demo::engine::zip_writer::write_deflated_zip;
 use baozi_web_demo::engine::{LoadConfig, WorkbenchSession};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, data) in &obj_assets.sidecars {
         entries.push((name, data));
     }
-    let obj_zip = write_stored_zip(&entries);
+    let obj_zip = write_deflated_zip(&entries);
     fs::write(out_dir.join("velvet-chair-obj.zip"), &obj_zip)?;
     println!(
         "Generated velvet-chair-obj.zip ({:.1} KiB, {} files)",

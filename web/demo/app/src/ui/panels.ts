@@ -25,6 +25,8 @@ export interface PanelState {
   samples: CuratedSample[];
   inspection: SceneInspectionDto | null;
   lastElapsedMs: number;
+  qualityPending: boolean;
+  qualityElapsedMs: number | null;
   loadConfig: LoadConfig;
   pipelineConfig: PipelineConfig;
   exportConfig: ExportConfig;
@@ -54,7 +56,7 @@ export function renderInspector(
       renderScene(root, state.inspection);
       break;
     case "quality":
-      renderQuality(root, state.inspection);
+      renderQuality(root, state.inspection, state.qualityPending, state.qualityElapsedMs);
       break;
     case "audit":
       renderAudit(root, state.inspection);
@@ -75,6 +77,26 @@ function renderOverview(root: HTMLElement, state: PanelState, cb: PanelCallbacks
   const imgPct = Math.min(100, (ins.budget.total_image_bytes / Math.max(1, ins.budget.max_image_bytes)) * 100);
 
   root.innerHTML = `
+    <section class="panel-card arch-card">
+      <div class="card-title-row">
+        <h3>Runtime Architecture Split</h3>
+        <span class="pill pill-teal">Zero Upload</span>
+      </div>
+      <div class="arch-row">
+        <span class="pill pill-amber">Baozi (Rust WASM)</span>
+        <span>
+          Parses <strong>${escapeHtml(ins.format_name)}</strong>, Draco 2.2, and ZIP archives in a Web Worker;
+          enforces <code>ImportLimits</code>, runs QEM LOD, Meshlets, quality/SHA-256, texture transcoding, and all 6 exporters.
+        </span>
+      </div>
+      <div class="arch-row">
+        <span class="pill">Three.js (WebGL2)</span>
+        <span>
+          Display layer only: renders Baozi's normalized preview GLB (or raw <code>baozi-eval</code> Meshlet buffers) with PBR lighting, shadows, and orbit camera.
+        </span>
+      </div>
+    </section>
+
     <section class="panel-card">
       <div class="card-title-row">
         <h3>Import Policy &amp; Re-Import</h3>
@@ -288,14 +310,32 @@ function renderScene(root: HTMLElement, ins: SceneInspectionDto): void {
   `;
 }
 
-function renderQuality(root: HTMLElement, ins: SceneInspectionDto): void {
+function renderQuality(
+  root: HTMLElement,
+  ins: SceneInspectionDto,
+  pending: boolean,
+  elapsedMs: number | null,
+): void {
   const q = ins.quality;
   root.innerHTML = `
     <section class="panel-card">
-      <h3>Watertight &amp; Manifold Check</h3>
+      <div class="card-title-row">
+        <h3>Watertight &amp; Manifold Check</h3>
+        ${
+          elapsedMs !== null
+            ? `<span class="pill mono">${elapsedMs.toFixed(1)} ms</span>`
+            : pending
+              ? `<span class="pill pill-amber">Computing...</span>`
+              : ""
+        }
+      </div>
       ${
         !q
-          ? `<p class="muted-note">Quality report unavailable for this scene.</p>`
+          ? `<p class="muted-note">${
+              pending
+                ? "Computing topology audit and canonical SHA-256 hash in background WASM Worker..."
+                : "Quality report unavailable for this scene."
+            }</p>`
           : `<div class="status-banner ${q.is_watertight ? "banner-ok" : "banner-warn"}">
               <strong>${q.is_watertight ? "Watertight Manifold Solid" : "Non-Watertight / Surface Defects Detected"}</strong>
               <span>${
@@ -332,12 +372,14 @@ function renderQuality(root: HTMLElement, ins: SceneInspectionDto): void {
     <section class="panel-card">
       <div class="card-title-row">
         <h3>Canonical Geometry Fingerprint</h3>
-        <button id="copy-hash-btn" class="btn-tiny" type="button">Copy SHA-256</button>
+        <button id="copy-hash-btn" class="btn-tiny" type="button" ${ins.geometry_hash ? "" : "disabled"}>Copy SHA-256</button>
       </div>
       <p class="muted-note">
         Storage-order, indexing, and seam-invariant SHA-256 digest at <code>1e-4 m</code> quantization grid.
       </p>
-      <div class="hash-box mono">${escapeHtml(ins.geometry_hash || "unavailable")}</div>
+      <div class="hash-box mono">${escapeHtml(
+        ins.geometry_hash || (pending ? "Computing SHA-256 in WASM Worker..." : "unavailable"),
+      )}</div>
     </section>
   `;
 
