@@ -20,7 +20,10 @@ default = ["fs", "all-formats", "postprocess", "fingerprint"]
 fs = ["baozi-import/fs", "baozi-export?/fs"]
 archive = ["baozi-import/archive"]
 binary-derive = ["baozi-import/binary-derive"]
-all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf", "format-vrm", "format-fbx", "format-collada", "format-usd"]
+all-formats = [
+    "format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf", "format-vrm",
+    "format-fbx", "format-collada", "format-usd", "format-bvh", "format-urdf", "format-mjcf",
+]
 format-stl = ["dep:baozi-format-mesh", "baozi-format-mesh/stl"]
 format-obj = ["dep:baozi-format-mesh", "baozi-format-mesh/obj"]
 format-ply = ["dep:baozi-format-mesh", "baozi-format-mesh/ply"]
@@ -30,6 +33,9 @@ format-3mf = ["dep:baozi-format-3mf"]
 format-fbx = ["dep:baozi-format-fbx"]
 format-collada = ["dep:baozi-format-collada"]
 format-usd = ["dep:baozi-format-usd"]
+format-bvh = ["dep:baozi-format-bvh"]
+format-urdf = ["dep:baozi-format-robotics", "baozi-format-robotics/urdf"]
+format-mjcf = ["dep:baozi-format-robotics", "baozi-format-robotics/mjcf"]
 format-vrm = ["format-gltf", "baozi-format-gltf/vrm", "baozi-eval?/vrm"]
 postprocess = ["dep:baozi-postprocess"]
 fingerprint = ["postprocess", "baozi-postprocess/fingerprint"]
@@ -71,6 +77,8 @@ baozi-format-3mf = { workspace = true, optional = true }
 baozi-format-fbx = { workspace = true, optional = true }
 baozi-format-collada = { workspace = true, optional = true }
 baozi-format-usd = { workspace = true, optional = true }
+baozi-format-bvh = { workspace = true, optional = true }
+baozi-format-robotics = { workspace = true, optional = true }
 
 [dev-dependencies]
 base64.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "baozi-format-bvh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-format-bvh"
+authors.workspace = true
+description = "Biovision Hierarchy motion capture importer for Baozi"
+readme = "README.md"
+keywords = ["3d", "bvh", "animation", "mocap", "import"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+baozi-core.workspace = true
+baozi-import.workspace = true

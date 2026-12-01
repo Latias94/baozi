@@ -134,12 +134,12 @@ release-unit member and every required or optional first-party dependency share 
 version. Publication supplies a registry dependency while the documented stability tiers govern
 its APIs.
 
-The first canonical release unit contains 20 packages:
+The first canonical release unit contains 22 packages:
 
 - Scene, import, and processing: `baozi-core`, `baozi-import`, `baozi-binary-derive`,
   `baozi-postprocess`.
 - Format readers: `baozi-format-mesh`, `baozi-format-gltf`, `baozi-format-3mf`, `baozi-format-fbx`,
-  `baozi-format-collada`, `baozi-format-usd`.
+  `baozi-format-collada`, `baozi-format-usd`, `baozi-format-bvh`, `baozi-format-robotics`.
 - Evaluation and codecs: `baozi-eval`, `baozi-eval-derive`, `baozi-draco`, `baozi-image-codec`.
 - Export engine and writers: `baozi-export`, `baozi-export-gltf`, `baozi-export-usd`,
   `baozi-export-3mf`.

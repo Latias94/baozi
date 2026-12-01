@@ -5,6 +5,7 @@
 pub mod draco_decode;
 pub mod edit_lifecycle;
 pub mod export_roundtrip;
+pub mod motion_import;
 
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod image_codec_transcode;
@@ -26,3 +27,6 @@ mod usd_seed_tests;
 
 #[cfg(test)]
 mod fbx_profile_seed_tests;
+
+#[cfg(test)]
+mod motion_seed_tests;

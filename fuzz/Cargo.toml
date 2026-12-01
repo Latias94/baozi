@@ -13,7 +13,7 @@ cargo-fuzz = true
 fuzzing = ["dep:libfuzzer-sys", "dep:rawzip", "dep:ruzstd"]
 
 [dependencies]
-baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess", "export", "eval", "image-codec"] }
+baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "archive", "postprocess", "export", "eval", "image-codec"] }
 baozi-draco = { path = "../crates/baozi-draco", version = "0.1.0" }
 libfuzzer-sys = { version = "0.4", optional = true }
 rawzip = { version = "0.5.3", optional = true }
@@ -82,6 +82,30 @@ bench = false
 [[bin]]
 name = "usd_import"
 path = "fuzz_targets/usd_import.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bvh_import"
+path = "fuzz_targets/bvh_import.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "urdf_import"
+path = "fuzz_targets/urdf_import.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mjcf_import"
+path = "fuzz_targets/mjcf_import.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

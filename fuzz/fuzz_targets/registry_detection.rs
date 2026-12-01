@@ -3,6 +3,7 @@
 
 use baozi::{
     ImportError, ImportLimits, Importer, Scene,
+    formats::{collada::ColladaImporter, mjcf::MjcfImporter, urdf::UrdfImporter},
     import::{
         FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportErrorKind,
         MatchConfidence, ProbeInput,
@@ -32,6 +33,7 @@ fuzz_target!(|data: &[u8]| {
     let primary = &data[data.len().min(CONTROL_BYTES)..];
     let primary = &primary[..primary.len().min(MAX_PRIMARY_BYTES)];
     let probe = &primary[..primary.len().min(PROBE_BYTES)];
+    check_xml_probes(probe, byte(3));
     let plans = [
         DetectorPlan::decode(byte(4), byte(5), byte(6), byte(0)),
         DetectorPlan::decode(byte(7), byte(8), byte(9), byte(1)),
@@ -70,6 +72,18 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+fn check_xml_probes(header: &[u8], extension: u8) {
+    let extension = ["xml", "urdf", "mjcf", "dae"][usize::from(extension) % 4];
+    let input = ProbeInput::new(header, Some(extension), None);
+    let xml: [&dyn FormatImporter; 3] = [&ColladaImporter, &UrdfImporter, &MjcfImporter];
+    assert!(
+        xml.iter()
+            .filter(|plugin| plugin.can_read(&input) == MatchConfidence::High)
+            .count()
+            <= 1
+    );
+}
 
 #[derive(Clone, Copy)]
 enum DetectorPlan {

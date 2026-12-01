@@ -47,6 +47,25 @@ pub(super) fn write<'scene>(
         let mut last_time = 0.0f64;
         for channel in &clip.channels {
             builder.ctx.check_cancelled()?;
+            let lowered;
+            let channel = if matches!(channel.target, AnimationTarget::NodeEulerRotation { .. }) {
+                let Some(rotation) = baozi_export::util::lower_euler_rotation(
+                    channel,
+                    builder.ctx,
+                    "gltf.animation_euler",
+                )?
+                else {
+                    builder.ctx.warn_loss(
+                        "gltf.animation_target",
+                        "glTF omits unsupported Euler rotation curves",
+                    )?;
+                    continue;
+                };
+                lowered = rotation;
+                &lowered
+            } else {
+                channel
+            };
             let target = match &channel.target {
                 AnimationTarget::NodeTranslation(node) => {
                     ChannelTarget::Node(node.index(), "translation")
@@ -73,11 +92,10 @@ pub(super) fn write<'scene>(
                     }
                     ChannelTarget::Pointers(targets)
                 }
-                AnimationTarget::NodeEulerRotation { .. }
-                | AnimationTarget::SparseMorphWeight { .. } => {
+                AnimationTarget::SparseMorphWeight { .. } => {
                     builder.ctx.warn_loss(
                         "gltf.animation_target",
-                        "glTF 2.0 cannot store Euler rotation or independent sparse morph tracks",
+                        "glTF 2.0 cannot store independent sparse morph tracks",
                     )?;
                     continue;
                 }

@@ -1,6 +1,6 @@
 # Release Policy
 
-The first canonical release is planned as lockstep `0.1.0`. All 20 publishable packages inherit
+The first canonical release is planned as lockstep `0.1.0`. All 22 publishable packages inherit
 the workspace version. Internal dependencies require that version without an exact `=` pin.
 The release unit includes both derive crates (`baozi-eval-derive` and `baozi-binary-derive`),
 the optional `baozi-draco` and `baozi-image-codec` codecs, and `baozi-cli`. Fuzz targets,
@@ -56,7 +56,7 @@ directories to the same fresh path so the temporary registry contains only the n
 packages=(
   -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-binary-derive -p baozi-import
   -p baozi-postprocess -p baozi-format-mesh -p baozi-format-gltf -p baozi-draco -p baozi-format-3mf
-  -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd
+  -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-format-bvh -p baozi-format-robotics
   -p baozi-export -p baozi-export-gltf -p baozi-export-usd -p baozi-export-3mf
   -p baozi-image-codec -p baozi -p baozi-cli
 )
@@ -69,7 +69,7 @@ python3 scripts/check_packaged_consumer.py "$CARGO_TARGET_DIR/package"
 
 This order includes optional dependencies. `baozi-binary-derive` precedes `baozi-import`, and
 `baozi-format-gltf` precedes `baozi-draco`. Publish the facade after its supporting libraries and
-the dependent CLI last. The independent verification uses the 20 extracted archives.
+the dependent CLI last. The independent verification uses the 22 extracted archives.
 Inspect the archive contents, READMEs and license files, and remove the fresh
 target directory after rehearsal. Native CI and WASM checks remain separate gates.
 [CI commands](ci.md) · [CLI usage](../../crates/baozi-cli/README.md)

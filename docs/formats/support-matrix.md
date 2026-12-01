@@ -15,13 +15,13 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII, polygon layers, transform pivots and scale compensation, modern DCC shaders, layered animation, weighted curves, and linear skin and blend shapes | [FBX](fbx.md) |
 | COLLADA 1.4 / 1.5 | `format-collada` | Indexed corner attributes, node instances, common shaders, skin and position morph controllers, scoped animation, cameras and lights | [COLLADA](collada.md) |
 | OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8–0.11, and USDZ. Bounded LIVRPS composition, seven tessellated implicit shapes, static point instancing, Preview Surface and MaterialX networks, linear UsdSkel, and blend shapes | [OpenUSD](usd.md) |
+| Biovision Hierarchy | `format-bvh` | Joint and end-site hierarchy, translation and ordered Euler motion, six intrinsic rotation orders | [BVH](bvh.md) |
+| URDF | `format-urdf` | Visual and collision geometry, kinematic links and joints, inertial metadata, package mesh and texture references | [URDF](urdf.md) |
+| MJCF | `format-mjcf` | Body and geom hierarchy, group filters, defaults, includes, file assets, joint metadata, lights, and cameras | [MJCF](mjcf.md) |
 | 3MF | `format-3mf` | Production assemblies, shared indexed geometry, base materials, corner colors and UVs | [3MF](threemf.md) |
 | OBJ / MTL | `format-obj` | Polygon, line and point geometry, Wavefront materials, sidecar textures | [OBJ](obj.md) |
 | PLY | `format-ply` | ASCII and little/big-endian binary, F64 and custom attributes | [PLY](ply.md) |
 | STL | `format-stl` | ASCII and binary triangle meshes | [STL](stl.md) |
-
-Planned import profiles include BVH, URDF and MJCF.
-[Current behavior and planned gaps](standards-compliance.md)
 
 ## Export
 
@@ -44,6 +44,12 @@ Strict rejects representation losses, and Lenient reports them as diagnostics.
 extensions. Importing a feature does not imply that every writer can preserve it. The output
 mode controls how each writer handles its representation losses.
 [Exporter options](../../crates/baozi-export/README.md)
+
+BVH joint motion round-trips through GLB and USDZ. The writers lower linear Euler tracks to
+quaternions and report resampling loss for simultaneous rotation about multiple axes. URDF and
+MJCF use the same writers for their static scene geometry. Their joints and inertial data are
+application metadata in the scene model.
+[Conversion tests](../../crates/baozi/tests/motion_robotics_roundtrip.rs)
 
 The `baozi` CLI exposes compression, glTF scene selection, resource placement, and import limits
 alongside its geometry processing presets. `inspect --features` reports feature use by scene

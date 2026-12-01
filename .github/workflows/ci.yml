@@ -81,6 +81,10 @@ jobs:
           for format in stl obj ply; do
             cargo nextest run --locked -p baozi-format-mesh --no-default-features --features "$format"
           done
+          cargo nextest run --locked -p baozi-format-bvh
+          for format in urdf mjcf; do
+            cargo nextest run --locked -p baozi-format-robotics --no-default-features --features "$format"
+          done
           cargo nextest run --locked -p baozi-export-gltf --no-default-features
       - run: cargo test --locked -p baozi-export --no-default-features
       - run: cargo nextest run --locked -p baozi --no-default-features --features export,format-vrm
@@ -100,7 +104,7 @@ jobs:
           cargo package --locked --all-features \
             -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-binary-derive -p baozi-import \
             -p baozi-postprocess -p baozi-format-mesh -p baozi-format-gltf -p baozi-draco -p baozi-format-3mf \
-            -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd \
+            -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-format-bvh -p baozi-format-robotics \
             -p baozi-export -p baozi-export-gltf -p baozi-export-usd -p baozi-export-3mf \
             -p baozi-image-codec -p baozi -p baozi-cli
       - uses: dtolnay/rust-toolchain@master
@@ -113,6 +117,8 @@ jobs:
       - run: cargo +1.95.0 check --locked -p baozi-import --no-default-features --features xml --target wasm32-unknown-unknown
       - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel --target wasm32-unknown-unknown
       - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features parallel --target wasm32-unknown-unknown
+      - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features format-bvh --target wasm32-unknown-unknown
+      - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features format-urdf,format-mjcf,format-stl,format-obj,format-collada --target wasm32-unknown-unknown
 
   native:
     name: Native checks on ${{ matrix.runner }}
@@ -136,7 +142,7 @@ jobs:
           cargo nextest run --locked --all-features
           -p baozi-core -p baozi-eval -p baozi-eval-derive -p baozi-binary-derive -p baozi-image-codec
           -p baozi-import -p baozi-postprocess -p baozi-format-mesh -p baozi-format-gltf -p baozi-draco
-          -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd
+          -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-format-bvh -p baozi-format-robotics
           -p baozi-export -p baozi-export-gltf -p baozi-export-usd -p baozi-export-3mf -p baozi -p baozi-cli
 
   isolated-feature:
@@ -156,6 +162,9 @@ jobs:
           - format-fbx
           - format-collada
           - format-usd
+          - format-bvh
+          - format-urdf
+          - format-mjcf
           - format-vrm
           - archive
           - fs
@@ -203,7 +212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, fbx_import, collada_import, usd_import, registry_detection, edit_lifecycle, export_roundtrip, draco_decode, image_codec_transcode]
+        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, fbx_import, collada_import, usd_import, bvh_import, urdf_import, mjcf_import, registry_detection, edit_lifecycle, export_roundtrip, draco_decode, image_codec_transcode]
     env:
       FUZZ_TARGET: ${{ matrix.target }}
     steps:

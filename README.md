@@ -41,6 +41,9 @@ them, or `ImageLoadPolicy::Skip` to omit images and their bindings for geometry-
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII meshes, pivots, materials, skinning, blend shapes, and animation |
 | COLLADA 1.4 / 1.5 | `format-collada` | F64 meshes, shared node instances, skinning, position morphs, and animation |
 | OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8.0, and USDZ with meshes, supported Preview Surface and MaterialX graphs, static point instancing, skeletal animation, and blend shapes |
+| Biovision Hierarchy | `format-bvh` | Joint hierarchies, end sites, and translation and ordered rotation motion tracks |
+| URDF | `format-urdf` | Robot links and joints, visual and collision meshes, and inertial metadata |
+| MJCF | `format-mjcf` | MuJoCo bodies, defaults, asset includes, geoms, joint metadata, lights, and cameras |
 | 3MF | `format-3mf` | Build assemblies, shared meshes, units, base materials, corner colors and textured UVs |
 | Wavefront OBJ / MTL | `format-obj` | Polygons, corner attributes, smoothing groups, materials, sidecar textures |
 | PLY | `format-ply` | ASCII and binary geometry, F64 positions, colors, corner UVs, custom scalar properties |
@@ -127,7 +130,7 @@ The `binary-derive` feature adds checked binary record readers for format plugin
 companion texture into GLB and USDZ.
 [Format onboarding](docs/contributing/format-onboarding.md) · [Custom plugin example](crates/baozi/examples/custom_format.rs)
 
-The core workspace targets Rust 1.95 and the 2024 edition. The 20 publishable packages share
+The core workspace targets Rust 1.95 and the 2024 edition. The 22 publishable packages share
 one version. Format readers and writers can be used as standalone plugins or through the
 `baozi` facade. Once `0.1.0` ships, patches preserve compatibility within a `0.x` minor line.
 [Roadmap](docs/roadmap.md) · [Release policy](docs/contributing/release-policy.md)

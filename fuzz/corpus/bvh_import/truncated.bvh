@@ -1,0 +1,16 @@
+HIERARCHY
+ROOT Hips {
+ OFFSET 0 1 0
+ CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+ JOINT Wrist {
+  OFFSET 0 1 0
+  CHANNELS 3 Yrotation Zrotation Xrotation
+  End Site { OFFSET 1 0 0 }
+ }
+}
+MOTION
+Frames: 3
+Frame Time: 0.125
+0 0 0 0 0 0 0 0 0
+1 2 3 30 45 0 15 10 60
+2 4

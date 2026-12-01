@@ -15,6 +15,8 @@ members = [
     "crates/baozi-format-fbx",
     "crates/baozi-format-collada",
     "crates/baozi-format-usd",
+    "crates/baozi-format-bvh",
+    "crates/baozi-format-robotics",
     "crates/baozi-export",
     "crates/baozi-export-gltf",
     "crates/baozi-export-usd",
@@ -47,6 +49,8 @@ baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.0" }
 baozi-format-fbx = { path = "crates/baozi-format-fbx", version = "0.1.0" }
 baozi-format-collada = { path = "crates/baozi-format-collada", version = "0.1.0" }
 baozi-format-usd = { path = "crates/baozi-format-usd", version = "0.1.0" }
+baozi-format-bvh = { path = "crates/baozi-format-bvh", version = "0.1.0" }
+baozi-format-robotics = { path = "crates/baozi-format-robotics", version = "0.1.0", default-features = false }
 baozi-export = { path = "crates/baozi-export", version = "0.1.0", default-features = false }
 baozi-export-gltf = { path = "crates/baozi-export-gltf", version = "0.1.0", default-features = false }
 baozi-export-usd = { path = "crates/baozi-export-usd", version = "0.1.0" }

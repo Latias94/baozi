@@ -1,5 +1,9 @@
 //! Shared scene traversal, loss reporting, and filenames for format plugins.
 
+mod animation;
+
+pub use animation::lower_euler_rotation;
+
 #[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
 use baozi_core::{FrontFaceWinding, Handedness, SceneSpace};
 use baozi_core::{Image, ImageData, LogicalMesh, MetadataValue, Scene, WorldTransforms};

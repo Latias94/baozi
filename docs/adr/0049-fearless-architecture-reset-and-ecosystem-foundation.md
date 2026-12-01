@@ -167,13 +167,13 @@ instructions in that measurement.
 | Runtime evaluation and layout derive | `baozi-eval`, `baozi-eval-derive` |
 | Import contracts and binary derive | `baozi-import`, `baozi-binary-derive` |
 | Geometry processing | `baozi-postprocess` |
-| Format readers | `baozi-format-mesh`, `baozi-format-gltf`, `baozi-format-3mf`, `baozi-format-fbx`, `baozi-format-collada`, `baozi-format-usd` |
+| Format readers | `baozi-format-mesh`, `baozi-format-gltf`, `baozi-format-3mf`, `baozi-format-fbx`, `baozi-format-collada`, `baozi-format-usd`, `baozi-format-bvh`, `baozi-format-robotics` |
 | Optional codecs | `baozi-draco`, `baozi-image-codec` |
 | Export engine and classic writers | `baozi-export` |
 | Format writers | `baozi-export-gltf`, `baozi-export-usd`, `baozi-export-3mf` |
 | Entry points | `baozi`, `baozi-cli` |
 
-The 20 packages use one lockstep version, Rust 1.95, and Edition 2024. The facade defaults to all
+The 22 packages use one lockstep version, Rust 1.95, and Edition 2024. The facade defaults to all
 built-in import profiles, post-processing, and native `fs` where available. Features select
 capabilities. `baozi-format-mesh` provides standalone STL, OBJ, and PLY readers. Prefer private,
 pure-Rust backend dependencies and check portability, MSRV, licenses, and safety at admission.

@@ -20,7 +20,8 @@ PINNED_PLACEHOLDER_SHA256 = "e74b14d1e2410f8a062bb423f7bbc8bc9fdaa9cf4ac64b10efc
 PUBLISH_ORDER = (
     "baozi-core", "baozi-eval-derive", "baozi-eval", "baozi-binary-derive", "baozi-import",
     "baozi-postprocess", "baozi-format-mesh", "baozi-format-gltf", "baozi-draco", "baozi-format-3mf",
-    "baozi-format-fbx", "baozi-format-collada", "baozi-format-usd", "baozi-export",
+    "baozi-format-fbx", "baozi-format-collada", "baozi-format-usd", "baozi-format-bvh",
+    "baozi-format-robotics", "baozi-export",
     "baozi-export-gltf", "baozi-export-usd", "baozi-export-3mf",
     "baozi-image-codec", "baozi", "baozi-cli",
 )

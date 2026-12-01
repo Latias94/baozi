@@ -40,6 +40,9 @@ jobs:
           - fbx_import
           - collada_import
           - usd_import
+          - bvh_import
+          - urdf_import
+          - mjcf_import
           - registry_detection
           - edit_lifecycle
           - export_roundtrip

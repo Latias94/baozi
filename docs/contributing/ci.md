@@ -3,7 +3,7 @@
 The [CI workflow](../../.github/workflows/ci.yml) checks formatting, Clippy, tests, doctests,
 rustdoc with warnings denied, licenses, WASM compilation and Cargo packages. The Linux Rust job
 runs the full workspace suite, including headless Vulkan tests on Mesa's software adapter.
-The Windows and macOS jobs check the workspace and run the 20 publishable packages' tests,
+The Windows and macOS jobs check the workspace and run the 22 publishable packages' tests,
 including the CLI and filesystem sidecar cases. GPU tests on other backends are separate.
 [Renderer adapter selection](../../tools/consumers/render-wgpu/README.md)
 
@@ -48,7 +48,7 @@ hashes and coverage of tracked fixture manifests. It also validates the draft re
 and placeholder digest. Stage new fixtures and their manifest entries before the local parity
 check.
 
-The Rust job packages all 20 crates with Cargo and uses Rust 1.95.0 to run
+The Rust job packages all 22 crates with Cargo and uses Rust 1.95.0 to run
 `engine_vertex_layout`, `retro_archive`, `wasm_memory_io`, and CLI smoke checks against the
 extracted archives. The CLI smoke covers feature and quality inspection and GLB/USDZ readback.
 On a patch release, compatibility CI checks the eligible registry baseline and runs its

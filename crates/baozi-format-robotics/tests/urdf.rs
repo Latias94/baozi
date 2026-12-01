@@ -1,0 +1,532 @@
+#![cfg(feature = "urdf")]
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+//! Standalone URDF import tests through the format registry.
+
+use baozi_core::{
+    AlphaMode, BlendMode, LogicalMesh, MetadataValue, Node, Primitive, Scene, SceneSpace,
+    TextureRole, TopologyKind, Vec3,
+};
+use baozi_format_robotics::{UrdfGeometryMode, UrdfImporter, UrdfOptions};
+use baozi_import::{
+    AssetHandle, AssetIo, AssetPath, CancellationToken, FormatImporter, FormatInfo,
+    ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    Importer, IoError, MatchConfidence, MemoryAssetIo, ProbeInput,
+};
+
+fn importer() -> Importer {
+    Importer::default().with_format(UrdfImporter)
+}
+
+fn robot(contents: &str) -> String {
+    format!(r#"<robot name="fixture">{contents}</robot>"#)
+}
+
+fn node<'a>(scene: &'a Scene, name: &str) -> &'a Node {
+    scene
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some(name))
+        .unwrap()
+}
+
+#[test]
+fn recognizes_the_robot_root_and_uses_the_extension_as_a_fallback() {
+    let probe = |bytes, extension| UrdfImporter.can_read(&ProbeInput::new(bytes, extension, None));
+    assert_eq!(
+        probe(
+            b"\xef\xbb\xbf<?xml version='1.0'?><!-- <mujoco/> -->\n<robot name='arm'/>",
+            None
+        ),
+        MatchConfidence::High
+    );
+    for bytes in [
+        b"<robots/>".as_slice(),
+        b"<mujoco/>",
+        b"<COLLADA><robot/></COLLADA>",
+    ] {
+        assert_eq!(probe(bytes, None), MatchConfidence::None);
+    }
+    assert_eq!(
+        probe(b"<mujoco/>", Some("URDF")),
+        MatchConfidence::ExtensionOnly
+    );
+    let error = importer()
+        .read_bytes("model.urdf", b"<mujoco/>")
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+}
+
+#[test]
+fn projects_the_kinematic_tree_and_preserves_every_joint_mode() {
+    let xml = robot(
+        r#"
+        <link name="tip"/>
+        <joint name="j_planar" type="planar">
+          <axis xyz="0 0 1"/><parent link="free"/><child link="tip"/>
+        </joint>
+        <link name="base"/>
+        <link name="hinge">
+          <inertial>
+            <origin xyz="1 2 3" rpy="0.125 0.25 0.5"/>
+            <mass value="2.5"/>
+            <inertia ixx="1" ixy="0.125" ixz="-0.25" iyy="2" iyz="0.5" izz="3"/>
+          </inertial>
+        </link>
+        <link name="fixed"/><link name="spin"/><link name="slide"/><link name="free"/>
+        <joint name="j_fixed" type="fixed"><parent link="base"/><child link="fixed"/></joint>
+        <joint name="j_hinge" type="revolute">
+          <parent link="fixed"/><child link="hinge"/>
+          <origin xyz="1 2 3" rpy="1.5707963268 0 1.5707963268"/>
+          <axis xyz="0 0 2"/><limit lower="-0.5" upper="1.5" effort="20" velocity="3"/>
+        </joint>
+        <joint name="j_spin" type="continuous"><parent link="hinge"/><child link="spin"/>
+          <limit effort="5" velocity="10"/>
+        </joint>
+        <joint name="j_slide" type="prismatic"><parent link="spin"/><child link="slide"/>
+          <axis xyz="0 1 0"/><limit lower="0" upper="0.25" effort="2" velocity="1"/>
+        </joint>
+        <joint name="j_free" type="floating"><parent link="slide"/><child link="free"/></joint>
+        "#,
+    );
+    let scene = importer()
+        .read_bytes("arm.urdf", xml.as_bytes())
+        .unwrap()
+        .scene;
+    assert_eq!(scene.name.as_deref(), Some("fixture"));
+    assert_eq!(scene.space, SceneSpace::BLENDER);
+    assert_eq!(scene.nodes.len(), 7);
+    assert_eq!(scene.roots.len(), 1);
+    assert_eq!(scene[scene.roots[0]].name.as_deref(), Some("base"));
+    for (name, parent, joint, kind, axis) in [
+        ("fixed", "base", "j_fixed", "fixed", None),
+        (
+            "hinge",
+            "fixed",
+            "j_hinge",
+            "revolute",
+            Some([0.0, 0.0, 2.0]),
+        ),
+        (
+            "spin",
+            "hinge",
+            "j_spin",
+            "continuous",
+            Some([1.0, 0.0, 0.0]),
+        ),
+        (
+            "slide",
+            "spin",
+            "j_slide",
+            "prismatic",
+            Some([0.0, 1.0, 0.0]),
+        ),
+        ("free", "slide", "j_free", "floating", None),
+        ("tip", "free", "j_planar", "planar", Some([0.0, 0.0, 1.0])),
+    ] {
+        let child = node(&scene, name);
+        assert_eq!(scene[child.parent.unwrap()].name.as_deref(), Some(parent));
+        assert_eq!(
+            child.metadata["urdf.joint.name"],
+            MetadataValue::String(joint.into())
+        );
+        assert_eq!(
+            child.metadata["urdf.joint.type"],
+            MetadataValue::String(kind.into())
+        );
+        assert_eq!(
+            child.metadata["urdf.joint.parent"],
+            MetadataValue::String(parent.into())
+        );
+        assert_eq!(
+            child.metadata["urdf.joint.child"],
+            MetadataValue::String(name.into())
+        );
+        assert_eq!(
+            child.metadata.get("urdf.joint.axis"),
+            axis.map(MetadataValue::Vec3).as_ref()
+        );
+    }
+
+    let hinge = node(&scene, "hinge");
+    let point = hinge
+        .transform
+        .to_matrix()
+        .transform_point3(Vec3::new(0.0, 1.0, 0.0));
+    assert!((point - Vec3::new(1.0, 2.0, 4.0)).length() < 1e-5);
+    assert_eq!(
+        hinge.metadata["urdf.joint.origin.xyz"],
+        MetadataValue::Vec3([1.0, 2.0, 3.0])
+    );
+    assert_eq!(
+        hinge.metadata["urdf.link.inertial.origin.rpy"],
+        MetadataValue::Vec3([0.125, 0.25, 0.5])
+    );
+    for (key, expected) in [
+        ("urdf.joint.limit.lower", -0.5),
+        ("urdf.joint.limit.upper", 1.5),
+        ("urdf.joint.limit.effort", 20.0),
+        ("urdf.joint.limit.velocity", 3.0),
+        ("urdf.link.inertial.mass", 2.5),
+        ("urdf.link.inertial.inertia.ixx", 1.0),
+        ("urdf.link.inertial.inertia.ixy", 0.125),
+        ("urdf.link.inertial.inertia.ixz", -0.25),
+        ("urdf.link.inertial.inertia.iyy", 2.0),
+        ("urdf.link.inertial.inertia.iyz", 0.5),
+        ("urdf.link.inertial.inertia.izz", 3.0),
+    ] {
+        assert_eq!(hinge.metadata[key], MetadataValue::Float(expected));
+    }
+    assert!(
+        !node(&scene, "spin")
+            .metadata
+            .contains_key("urdf.joint.limit.lower")
+    );
+}
+
+#[test]
+fn selects_geometry_and_resolves_named_and_inline_materials() {
+    let xml = robot(
+        r#"
+        <link name="base">
+          <visual name="painted">
+            <origin xyz="0 2 0" rpy="0 0 1.5707963268"/>
+            <geometry><box size="2 4 6"/></geometry><material name="paint"/>
+          </visual>
+          <visual name="painted_too">
+            <geometry><sphere radius="1"/></geometry><material name="paint"/>
+          </visual>
+          <visual name="inline">
+            <geometry><cylinder radius="1" length="2"/></geometry>
+            <material name="inline"><color rgba="0 1 0 1"/></material>
+          </visual>
+          <collision name="hull"><geometry><capsule radius="1" length="2"/></geometry></collision>
+        </link>
+        <material name="paint"><color rgba="0.25 0.5 0.75 0.5"/></material>
+        "#,
+    );
+    let default = importer()
+        .read_bytes("arm.urdf", xml.as_bytes())
+        .unwrap()
+        .scene;
+    assert_eq!(default.meshes.len(), 3);
+    assert_eq!(default.nodes.len(), 4);
+    let painted = node(&default, "painted");
+    let position = painted
+        .transform
+        .to_matrix()
+        .transform_point3(Vec3::new(1.0, 0.0, 0.0));
+    assert!((position - Vec3::new(0.0, 3.0, 0.0)).length() < 1e-5);
+    assert_eq!(
+        painted.metadata["urdf.geometry.kind"],
+        MetadataValue::String("visual".into())
+    );
+
+    let material = |node: &Node| {
+        let instance = &default[node.mesh_instances[0]];
+        default[instance.mesh].primitives[0].material.unwrap()
+    };
+    let paint = material(painted);
+    assert_eq!(paint, material(node(&default, "painted_too")));
+    assert_ne!(paint, material(node(&default, "inline")));
+    assert_eq!(
+        default[paint].pbr_metallic_roughness.unwrap().base_color,
+        [0.25, 0.5, 0.75, 0.5]
+    );
+    assert_eq!(
+        default[paint].alpha_mode,
+        AlphaMode::Blend(BlendMode::Alpha)
+    );
+
+    for (mode, count) in [
+        (UrdfGeometryMode::CollisionOnly, 1),
+        (UrdfGeometryMode::VisualAndCollision, 4),
+    ] {
+        let scene = importer()
+            .with_option(UrdfOptions {
+                geometry_mode: mode,
+                primitive_segments: 12,
+                ..Default::default()
+            })
+            .read_bytes("arm.urdf", xml.as_bytes())
+            .unwrap()
+            .scene;
+        assert_eq!(scene.meshes.len(), count);
+        assert_eq!(
+            node(&scene, "hull").metadata["urdf.geometry.kind"],
+            MetadataValue::String("collision".into())
+        );
+        if mode == UrdfGeometryMode::CollisionOnly {
+            assert!(scene.materials.is_empty());
+        } else {
+            let sphere_vertices = |scene: &Scene| {
+                let instance = &scene[node(scene, "painted_too").mesh_instances[0]];
+                scene[instance.mesh].primitives[0].positions.len()
+            };
+            assert!(sphere_vertices(&scene) < sphere_vertices(&default));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TriangleImporter;
+
+impl FormatImporter for TriangleImporter {
+    fn info(&self) -> FormatInfo {
+        FormatInfo::new("testmesh", "Fixture mesh", &["testmesh"])
+    }
+
+    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        assert_eq!(ctx.read_primary()?.as_ref(), b"triangle");
+        let mut scene = Scene::new();
+        scene.space = SceneSpace::BLENDER;
+        let primitive = Primitive::new(
+            TopologyKind::Triangles,
+            vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+        );
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+        let root = scene.add_root_node(Node::new());
+        scene.add_mesh_instance(root, mesh)?;
+        Ok(scene)
+    }
+}
+
+#[test]
+fn resolves_package_meshes_and_textures_through_the_backend() {
+    let source = AssetPath::new("robots/arm.urdf").unwrap();
+    let mesh = AssetPath::new("packages/arm/meshes/link.testmesh").unwrap();
+    let xml = robot(
+        r#"<link name="base"><visual>
+          <geometry><mesh filename="package://my_arm/meshes/../meshes/link.testmesh" scale="2 3 4"/></geometry>
+          <material name="skin"><texture filename="package://my_arm/skin.png"/></material>
+        </visual></link>"#,
+    );
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), xml.into_bytes());
+    io.insert(mesh.clone(), b"triangle".as_slice());
+    let mut options = UrdfOptions::default();
+    options
+        .package_roots
+        .insert("my_arm".into(), "../packages/arm".into());
+    let report = importer()
+        .with_format(TriangleImporter)
+        .with_option(options)
+        .with_image_load_policy(ImageLoadPolicy::ExternalRefOnly)
+        .read_asset(&io, &source)
+        .unwrap();
+    assert!(report.loaded_assets().any(|path| path == &mesh));
+    let scene = report.scene;
+    let worlds = scene.compute_world_transforms();
+    let placement = scene.placements(&worlds).next().unwrap();
+    let primitive = &scene[placement.mesh].primitives[0];
+    let positions = primitive.positions.as_f32().unwrap();
+    assert_eq!(
+        placement.transform.transform_point3(positions[1].into()),
+        Vec3::new(2.0, 0.0, 0.0)
+    );
+    assert_eq!(
+        placement.transform.transform_point3(positions[2].into()),
+        Vec3::new(0.0, 3.0, 0.0)
+    );
+    let binding = scene[primitive.material.unwrap()]
+        .binding(TextureRole::BaseColor)
+        .unwrap();
+    let texture = scene.resolve_texture_binding(binding).unwrap();
+    let baozi_core::ImageData::External { uri, .. } = &texture.image.data else {
+        panic!("expected an external image reference");
+    };
+    assert_eq!(uri, "packages/arm/skin.png");
+}
+
+#[test]
+fn rejects_package_paths_that_escape_the_mapped_directory() {
+    let source = AssetPath::new("arm.urdf").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(
+        AssetPath::new("packages/escape.testmesh").unwrap(),
+        b"triangle".as_slice(),
+    );
+    let mut options = UrdfOptions::default();
+    options
+        .package_roots
+        .insert("my_arm".into(), "packages/arm".into());
+    let importer = importer()
+        .with_format(TriangleImporter)
+        .with_option(options);
+    for suffix in [
+        "../escape.testmesh",
+        "meshes/../../escape.testmesh",
+        "//abs.testmesh",
+        "C:escape.testmesh",
+        "..\\escape.testmesh",
+        "%2e%2e/escape.testmesh",
+    ] {
+        let xml = robot(&format!(
+            r#"<link name="base"><visual><geometry><mesh filename="package://my_arm/{suffix}"/></geometry></visual></link>"#
+        ));
+        io.insert(source.clone(), xml.into_bytes());
+        let error = importer.read_asset(&io, &source).unwrap_err();
+        assert!(
+            matches!(error.io_error(), Some(IoError::OutsideRoot)),
+            "{suffix}: {error}"
+        );
+        assert_eq!(error.observed_assets().len(), 1, "{suffix}: {error}");
+    }
+}
+
+#[test]
+fn package_mappings_respect_backend_reference_denials() {
+    struct PrimaryOnly(MemoryAssetIo);
+
+    impl AssetIo for PrimaryOnly {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            self.0.open(path)
+        }
+
+        fn resolve(&self, _origin: &AssetPath, _reference: &str) -> Result<AssetPath, IoError> {
+            Err(IoError::ExternalDenied)
+        }
+    }
+
+    let source = AssetPath::new("arm.urdf").unwrap();
+    let xml = robot(
+        r#"<link name="base"><visual><geometry><mesh filename="package://my_arm/part.testmesh"/></geometry></visual></link>"#,
+    );
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), xml.into_bytes());
+    io.insert(
+        AssetPath::new("packages/arm/part.testmesh").unwrap(),
+        b"triangle".as_slice(),
+    );
+    let mut options = UrdfOptions::default();
+    options
+        .package_roots
+        .insert("my_arm".into(), "packages/arm".into());
+    let error = importer()
+        .with_format(TriangleImporter)
+        .with_option(options)
+        .read_asset(&PrimaryOnly(io), &source)
+        .unwrap_err();
+    assert!(matches!(error.io_error(), Some(IoError::ExternalDenied)));
+    assert_eq!(error.observed_assets().len(), 1);
+}
+
+#[test]
+fn diagnoses_an_available_mesh_with_no_registered_reader() {
+    let source = AssetPath::new("arm.urdf").unwrap();
+    let xml = robot(
+        r#"<link name="base"><visual><geometry><mesh filename="link.unregistered"/></geometry></visual></link>"#,
+    );
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), xml.into_bytes());
+    io.insert(
+        AssetPath::new("link.unregistered").unwrap(),
+        b"unrecognized data".as_slice(),
+    );
+    let report = importer().read_asset(&io, &source).unwrap();
+    assert!(report.scene.meshes.is_empty());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == "urdf.mesh_format")
+    );
+    assert!(
+        importer()
+            .with_mode(ImportMode::Strict)
+            .read_asset(&io, &source)
+            .is_err()
+    );
+}
+
+#[test]
+fn rejects_invalid_kinematic_trees_in_both_modes() {
+    let cases = [
+        r#"<link name="a"/><link name="a"/>"#,
+        r#"<link name="a"/><link name="b"/>"#,
+        r#"<link name="a"/><joint name="j" type="fixed"><parent link="a"/><child link="missing"/></joint>"#,
+        r#"<link name="a"/><joint name="j" type="fixed"><parent link="a"/><child link="a"/></joint>"#,
+        r#"<link name="a"/><link name="b"/><link name="c"/>
+           <joint name="j" type="fixed"><parent link="a"/><child link="b"/></joint>
+           <joint name="k" type="fixed"><parent link="c"/><child link="b"/></joint>"#,
+        r#"<link name="a"/><link name="b"/><link name="c"/>
+           <joint name="j" type="fixed"><parent link="a"/><child link="b"/></joint>
+           <joint name="j" type="fixed"><parent link="b"/><child link="c"/></joint>"#,
+        r#"<link name="root"/><link name="a"/><link name="b"/>
+           <joint name="j" type="fixed"><parent link="a"/><child link="b"/></joint>
+           <joint name="k" type="fixed"><parent link="b"/><child link="a"/></joint>"#,
+    ];
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        let importer = importer().with_mode(mode);
+        for body in cases {
+            let xml = robot(body);
+            let error = importer.read_bytes("arm.urdf", xml.as_bytes()).unwrap_err();
+            assert!(
+                matches!(error.kind(), ImportErrorKind::InvalidData { .. }),
+                "{body}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bounds_kinematic_depth_and_nodes_and_honors_cancellation() {
+    let mut body = String::from(r#"<link name="link0"/>"#);
+    for child in 1..2048 {
+        use std::fmt::Write;
+        let parent = child - 1;
+        write!(body, r#"<link name="link{child}"/><joint name="j{child}" type="fixed"><parent link="link{parent}"/><child link="link{child}"/></joint>"#).unwrap();
+    }
+    let xml = robot(&body);
+    let limits = ImportLimits::new().with_max_depth(2048);
+    let report = importer()
+        .with_limits(limits)
+        .read_bytes("chain.urdf", xml.as_bytes())
+        .unwrap();
+    assert_eq!(report.scene.nodes.len(), 2048);
+    for (limits, expected) in [
+        (limits.with_max_depth(32), "node depth"),
+        (limits.with_max_nodes(2047), "nodes"),
+    ] {
+        let error = importer()
+            .with_limits(limits)
+            .read_bytes("chain.urdf", xml.as_bytes())
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::LimitExceeded { resource, .. } if *resource == expected),
+            "{error}"
+        );
+    }
+
+    let token = CancellationToken::new();
+    token.cancel();
+    let error = importer()
+        .with_cancellation(token)
+        .read_bytes("chain.urdf", xml.as_bytes())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+}
+
+#[test]
+fn charges_geometry_and_decoded_data_to_the_import_limits() {
+    let xml = robot(
+        r#"<link name="base"><visual><geometry><sphere radius="1"/></geometry></visual></link>"#,
+    );
+    for (limits, expected) in [
+        (ImportLimits::new().with_max_vertices(8), Some("vertices")),
+        (ImportLimits::new().with_max_nodes(1), Some("nodes")),
+        (
+            ImportLimits::new().with_max_total_bytes(xml.len() as u64),
+            None,
+        ),
+    ] {
+        let error = importer()
+            .with_limits(limits)
+            .read_bytes("bounded.urdf", xml.as_bytes())
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::LimitExceeded { resource, .. } if expected.is_none_or(|name| name == *resource)),
+            "{error}"
+        );
+    }
+}

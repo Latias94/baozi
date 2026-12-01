@@ -10,7 +10,7 @@ use baozi::{
     import::{AssetHandle, FormatImporter, FormatRegistry, IoError, PathError},
 };
 
-const MAX_INPUT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024;
 pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits::new()
     .with_max_file_bytes(MAX_INPUT_BYTES as u64)
     .with_max_total_bytes(2 * MAX_INPUT_BYTES as u64)

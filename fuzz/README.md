@@ -1,7 +1,7 @@
 # Baozi fuzz targets
 
-The thirteen cargo-fuzz targets exercise the public Baozi APIs. Each format target registers its own
-`FormatImporter` in a `baozi::Importer`. The lifecycle target also runs `Pipeline` steps on the
+The sixteen cargo-fuzz targets exercise public Baozi APIs. Format targets select the relevant
+`FormatImporter`. URDF and MJCF also use the built-in plugins for nested meshes. The lifecycle target runs `Pipeline` steps on the
 owned `Scene`. The round-trip target writes asset bundles in memory and reimports the primary and
 its sidecars. The targets share their input drivers with the deterministic regressions.
 
@@ -15,7 +15,10 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed arrays, or an asset frame with a texture sidecar and a reference policy. Seeds exercise DCC shaders, layer controls, weighted curves, scale compensation, and skin and morph profiles. |
 | `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including node instances, skinning, and animation, or an asset frame with a texture sidecar and a reference policy. |
 | `usd_import` | Raw USDA 1.0, USDC Crate 0.8–0.11, aligned USDZ, or an in-memory sidecar bundle. Seeds cover static implicit shapes and LIVRPS composition. |
-| `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
+| `bvh_import` | Raw BVH hierarchy and motion. Seeds cover ordered rotations, translated joints, end sites, and truncated motion. |
+| `urdf_import` | Raw URDF, an in-memory asset bundle, or a ZIP containing `model.urdf`. Seeds cover joint links, inertial data, primitive and nested geometry, and a cyclic hierarchy. |
+| `mjcf_import` | Raw MJCF, an in-memory asset bundle, or a ZIP containing `model.mjcf`. Seeds cover compiler settings, inherited defaults, included mesh assets, cameras, lights, and an include cycle. |
+| `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic plugins test detection and tie handling in both registration orders. Built-in XML probes check that only one plugin claims a strong match for COLLADA, URDF, or MJCF. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
 | `export_roundtrip` | A compact one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
 | `draco_decode` | Ten bytes describing glTF accessors followed by up to 16 KiB of Draco mesh bytes. Varies integer positions, index widths, and padded custom matrix accessors. Checks decoder output, bounded work, and release of shared working storage. |
@@ -24,12 +27,12 @@ its sidecars. The targets share their input drivers with the deterministic regre
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
 before the drivers copy it. Import limits also cap an individual file or image at 16 KiB, total
-bytes at 32 KiB including embedded buffers (96 KiB for FBX and COLLADA, 192 KiB for OpenUSD),
-files at four (five entries for 3MF), meshes at 32, nodes at 128,
+bytes at 32 KiB including embedded buffers (96 KiB for FBX and COLLADA, 192 KiB for OpenUSD, BVH, URDF, and MJCF),
+files at four (five for 3MF and eight for BVH, URDF, and MJCF), meshes at 32, nodes at 128,
 hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16.
 OpenUSD permits 2,048 vertices and 6,144 corner indices for refined implicit surfaces. Successful
 imports sample up to 16 primitives, 16 corners per primitive, 16 roots and 16 mesh instances via
-the typed scene API.
+the typed scene API. MJCF uses 24 radial segments in the fuzz driver to leave room for multiple geoms.
 
 ## FBX, COLLADA, and OpenUSD sidecar inputs
 
@@ -60,11 +63,11 @@ the same memory namespace. The regressions cover resolved images in FBX and COLL
 that loads a texture relative to the declaring layer. They also check unresolved dependencies and
 structured errors for denied references or paths that escape the virtual root in both modes.
 
-OpenUSD also accepts the `ff 42 4c` bundle prefix followed by up to eight records. Each record
+OpenUSD, URDF, and MJCF accept the `ff 42 4c` bundle prefix followed by up to eight records. Each record
 contains a one-byte path length, the UTF-8 path, a little-endian `u16` payload length and the
 payload bytes. The first record is the primary asset. Import limits still govern how many
-of the supplied files a composition can open. Bundle seeds exercise cross-file selections,
-cyclic sublayers and references, and repeated diamond expansion.
+of the supplied files an import can open. Bundle seeds exercise cross-file selections,
+cyclic sublayers and references, repeated diamond expansion, and nested robot mesh assets.
 
 ## Edit lifecycle input
 
@@ -192,7 +195,7 @@ Verify the checked-in seed bytes with `shasum -a 256 -c --quiet SHA256SUMS` from
 ## Serial validation and retained campaigns
 
 Refresh the standalone lockfile after dependency changes, then run the seed suite and build the
-thirteen fuzz binaries from the repository root.
+sixteen fuzz binaries from the repository root.
 
 ```text
 cargo +1.95.0 test --locked --manifest-path fuzz/Cargo.toml
@@ -216,7 +219,7 @@ with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,
 arguments, resulting corpus and any crashes.
 
-The scheduled workflow uploads corpus and logs for all thirteen targets. A manual run can set
+The scheduled workflow uploads corpus and logs for all sixteen targets. A manual run can set
 `resume_run_id` to a previous **Scheduled Fuzz** run in this repository. Each matrix job restores
 its own `corpus/<target>/` entries from the corresponding artifact and records the run ID in
 `environment.log`. A missing artifact or empty corpus fails that job.

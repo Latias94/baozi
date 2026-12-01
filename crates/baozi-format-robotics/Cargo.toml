@@ -1,0 +1,25 @@
+[package]
+name = "baozi-format-robotics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-format-robotics"
+authors.workspace = true
+description = "URDF and MuJoCo scene importers for Baozi"
+readme = "README.md"
+keywords = ["3d", "urdf", "mjcf", "robotics", "import"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["urdf", "mjcf"]
+urdf = []
+mjcf = []
+
+[dependencies]
+baozi-core.workspace = true
+baozi-import = { workspace = true, features = ["xml"] }

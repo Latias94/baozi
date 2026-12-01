@@ -1,0 +1,149 @@
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+//! Imports URDF robots as link hierarchies with placed geometry and joint metadata.
+
+use std::{collections::BTreeMap, mem::size_of};
+
+use baozi_core::{AuthoredTransform, MetadataValue, Node, Scene, Vec3};
+use baozi_import::{
+    DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError, ImportOption,
+    MatchConfidence, ProbeInput,
+};
+
+use crate::{Build, copy_text, invalid, numbers::floats, orientation, xml};
+
+mod geometry;
+mod kinematics;
+
+/// Selects which geometry is added to the imported link hierarchy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UrdfGeometryMode {
+    /// Import each link's visual geometry.
+    #[default]
+    VisualOnly,
+    /// Import each link's collision geometry.
+    CollisionOnly,
+    /// Import visual and collision geometry in authored order.
+    VisualAndCollision,
+}
+
+/// Options for [`UrdfImporter`], set through [`baozi_import::ImportOptions::with_option`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrdfOptions {
+    /// Geometry to add to the link hierarchy. Defaults to visual geometry only.
+    pub geometry_mode: UrdfGeometryMode,
+    /// Backend directory references for `package://` asset URLs, keyed by ROS package name.
+    /// The asset backend resolves relative directory references from the URDF file.
+    pub package_roots: BTreeMap<String, String>,
+    /// Number of radial segments requested for round primitives. Defaults to 32.
+    pub primitive_segments: u32,
+}
+
+impl Default for UrdfOptions {
+    fn default() -> Self {
+        Self {
+            geometry_mode: UrdfGeometryMode::VisualOnly,
+            package_roots: BTreeMap::new(),
+            primitive_segments: 32,
+        }
+    }
+}
+
+impl ImportOption for UrdfOptions {}
+
+/// Reads Unified Robot Description Format (URDF) geometry and kinematics.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UrdfImporter;
+
+impl FormatImporter for UrdfImporter {
+    fn info(&self) -> FormatInfo {
+        FormatInfo::new("urdf", "Unified Robot Description Format (URDF)", &["urdf"])
+    }
+
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        if xml::has_root(probe.header, "robot") {
+            MatchConfidence::High
+        } else if probe
+            .extension_hint
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("urdf"))
+        {
+            MatchConfidence::ExtensionOnly
+        } else {
+            MatchConfidence::None
+        }
+    }
+
+    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        let bytes = ctx.read_primary()?;
+        let robot = xml::read(&bytes, ctx.source_path(), ctx)?;
+        if robot.name != "robot" {
+            return Err(invalid("URDF root must be <robot>"));
+        }
+        let mut build = Build::new(ctx);
+        build.scene.name = robot
+            .attr("name")
+            .map(|name| copy_text(name, build.ctx))
+            .transpose()?;
+        let links = kinematics::add_links(&robot, &mut build)?;
+        geometry::add_geometry(&robot, &links, &mut build)?;
+        Ok(build.scene)
+    }
+}
+
+fn required<'a>(element: &'a xml::Element, name: &str) -> Result<&'a str, ImportError> {
+    element
+        .attr(name)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| invalid(format_args!("URDF <{}> requires {name}", element.name)))
+}
+
+fn child<'a>(element: &'a xml::Element, name: &str) -> Result<&'a xml::Element, ImportError> {
+    element
+        .child(name)
+        .ok_or_else(|| invalid(format_args!("URDF <{}> requires <{name}>", element.name)))
+}
+
+fn metadata(
+    node: &mut Node,
+    key: &'static str,
+    value: MetadataValue,
+    budget: &DecodeBudget,
+) -> Result<(), ImportError> {
+    budget.charge_arrays(&[(1, size_of::<(String, MetadataValue)>()), (key.len(), 1)])?;
+    node.metadata.insert(key.to_owned(), value);
+    Ok(())
+}
+
+#[derive(Default)]
+struct Origin {
+    xyz: [f32; 3],
+    rpy: [f32; 3],
+}
+
+impl Origin {
+    fn read(element: &xml::Element) -> Result<Self, ImportError> {
+        let Some(origin) = element.child("origin") else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            xyz: origin
+                .attr("xyz")
+                .map(floats)
+                .transpose()?
+                .unwrap_or_default(),
+            rpy: origin
+                .attr("rpy")
+                .map(floats)
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+
+    fn transform(&self) -> Result<AuthoredTransform, ImportError> {
+        Ok(AuthoredTransform::Trs {
+            translation: self.xyz.into(),
+            rotation: orientation::urdf(self.rpy)?,
+            scale: Vec3::ONE,
+        })
+    }
+}

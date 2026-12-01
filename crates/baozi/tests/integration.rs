@@ -24,6 +24,12 @@ fn default_importer_lists_only_enabled_formats() {
         "collada",
         #[cfg(feature = "format-usd")]
         "usd",
+        #[cfg(feature = "format-bvh")]
+        "bvh",
+        #[cfg(feature = "format-urdf")]
+        "urdf",
+        #[cfg(feature = "format-mjcf")]
+        "mjcf",
     ];
     let importer = Importer::default().with_mode(ImportMode::Lenient);
     let ids: Vec<_> = importer

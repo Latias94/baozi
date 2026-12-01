@@ -2,6 +2,8 @@
 
 #[cfg(feature = "format-3mf")]
 pub use baozi_format_3mf as threemf;
+#[cfg(feature = "format-bvh")]
+pub use baozi_format_bvh as bvh;
 #[cfg(feature = "format-collada")]
 pub use baozi_format_collada as collada;
 #[cfg(feature = "format-fbx")]
@@ -14,6 +16,10 @@ pub use baozi_format_mesh::obj;
 pub use baozi_format_mesh::ply;
 #[cfg(feature = "format-stl")]
 pub use baozi_format_mesh::stl;
+#[cfg(feature = "format-mjcf")]
+pub use baozi_format_robotics::mjcf;
+#[cfg(feature = "format-urdf")]
+pub use baozi_format_robotics::urdf;
 #[cfg(feature = "format-usd")]
 pub use baozi_format_usd as usd;
 
@@ -56,6 +62,18 @@ pub(crate) fn register(registry: &mut baozi_import::FormatRegistry) {
     #[cfg(feature = "format-usd")]
     registry
         .register(usd::UsdImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-bvh")]
+    registry
+        .register(bvh::BvhImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-urdf")]
+    registry
+        .register(urdf::UrdfImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-mjcf")]
+    registry
+        .register(mjcf::MjcfImporter)
         .expect("unique built-in format ID");
 }
 

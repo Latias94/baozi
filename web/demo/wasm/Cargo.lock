@@ -26,10 +26,12 @@ dependencies = [
  "baozi-export-gltf",
  "baozi-export-usd",
  "baozi-format-3mf",
+ "baozi-format-bvh",
  "baozi-format-collada",
  "baozi-format-fbx",
  "baozi-format-gltf",
  "baozi-format-mesh",
+ "baozi-format-robotics",
  "baozi-format-usd",
  "baozi-image-codec",
  "baozi-import",
@@ -113,6 +115,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "baozi-format-bvh"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
+]
+
+[[package]]
 name = "baozi-format-collada"
 version = "0.1.0"
 dependencies = [
@@ -144,6 +154,14 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-mesh"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
+]
+
+[[package]]
+name = "baozi-format-robotics"
 version = "0.1.0"
 dependencies = [
  "baozi-core",

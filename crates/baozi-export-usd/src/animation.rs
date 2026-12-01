@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use baozi_core::{
     AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
@@ -20,7 +20,7 @@ pub(super) struct Motion<'a> {
 
 #[derive(Default)]
 pub(super) struct NodeMotion<'a> {
-    curves: [Option<Curve<'a>>; 3],
+    curves: [Option<Cow<'a, AnimationChannel>>; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -56,7 +56,25 @@ impl Motion<'_> {
         }
         for channel in &clip.channels {
             ctx.check_cancelled()?;
-            let target = match channel.target {
+            let node_channel =
+                if matches!(channel.target, AnimationTarget::NodeEulerRotation { .. }) {
+                    let Some(rotation) = baozi_export::util::lower_euler_rotation(
+                        channel,
+                        ctx,
+                        "usd.animation_euler",
+                    )?
+                    else {
+                        ctx.warn_loss(
+                            "usd.animation_target",
+                            "OpenUSD omits unsupported Euler rotation curves",
+                        )?;
+                        continue;
+                    };
+                    Cow::Owned(rotation)
+                } else {
+                    Cow::Borrowed(channel)
+                };
+            let target = match node_channel.target {
                 AnimationTarget::NodeTranslation(id) => (id, 0),
                 AnimationTarget::NodeRotation(id) => (id, 1),
                 AnimationTarget::NodeScale(id) => (id, 2),
@@ -74,8 +92,8 @@ impl Motion<'_> {
                     continue;
                 }
             };
-            diagnose_curve(channel, ctx)?;
-            result.nodes.entry(target.0).or_default().curves[target.1] = Some(Curve(channel));
+            diagnose_curve(&node_channel, ctx)?;
+            result.nodes.entry(target.0).or_default().curves[target.1] = Some(node_channel);
         }
         if !result.nodes.is_empty() || !result.morphs.is_empty() {
             layer.metadata.extend([
@@ -112,7 +130,7 @@ impl Motion<'_> {
                 1 => Value::Quat(rest.rotation),
                 _ => Value::Vec3(rest.scale),
             };
-            let samples = if let Some(curve) = tracks.curves[slot] {
+            let samples = if let Some(curve) = tracks.curve(slot) {
                 let mut samples = Vec::new();
                 reserve(&mut samples, curve.0.timestamps.len())?;
                 for &time in &curve.0.timestamps {
@@ -238,18 +256,24 @@ impl Trs {
 }
 
 impl NodeMotion<'_> {
+    fn curve(&self, lane: usize) -> Option<Curve<'_>> {
+        self.curves[lane].as_deref().map(Curve)
+    }
+
     pub(super) fn timestamps(&self, lane: usize) -> Option<&[f64]> {
-        self.curves[lane].map(|curve| curve.0.timestamps.as_slice())
+        self.curves[lane]
+            .as_deref()
+            .map(|curve| curve.timestamps.as_slice())
     }
 
     pub(super) fn vector(&self, lane: usize, time: Option<f64>, rest: [f32; 3]) -> [f32; 3] {
-        self.curves[lane]
+        self.curve(lane)
             .zip(time)
             .map_or(rest, |(curve, time)| curve.vector(time))
     }
 
     pub(super) fn rotation(&self, time: Option<f64>, rest: [f32; 4]) -> [f32; 4] {
-        self.curves[1]
+        self.curve(1)
             .zip(time)
             .map_or(rest, |(curve, time)| curve.rotation(time))
     }
