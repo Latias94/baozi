@@ -107,7 +107,14 @@ impl DiagnosticView for baozi_postprocess::PostProcessDiagnostic {
     }
 }
 
-#[cfg(feature = "export")]
+#[cfg(any(
+    feature = "export-gltf",
+    feature = "export-stl",
+    feature = "export-obj",
+    feature = "export-ply",
+    feature = "export-3mf",
+    feature = "export-usd",
+))]
 impl DiagnosticView for baozi_export::ExportDiagnostic {
     fn severity(&self) -> Severity {
         Severity::Warning

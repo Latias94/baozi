@@ -1,6 +1,6 @@
 use std::collections::{HashMap, hash_map::Entry};
 
-use baozi_core::{Mat4, MeshInstanceId, NodeId, Scene, Skin, SkinId};
+use baozi_core::{LogicalMesh, Mat4, MeshInstanceId, NodeId, Primitive, Scene, Skin, SkinId};
 use glam::DMat4;
 use half::f16;
 
@@ -8,6 +8,7 @@ use crate::{ExportContext, ExportError};
 
 use super::{
     animation::{Motion, Trs, check_row, reserve, timestamps},
+    geometry,
     layer::{Layer, Value},
     matrix_values,
     project::numbered_name,
@@ -70,7 +71,7 @@ impl Skeletons {
                     bound = Some((rig.skeleton, rig.animation));
                 }
             }
-        } else if mesh.primitives.iter().any(|part| part.influences.is_some()) {
+        } else if surface_primitives(mesh).any(|part| part.influences.is_some()) {
             ctx.warn_loss(
                 "usd.unbound_skin",
                 "joint influences of an instance without a skin are not exported",
@@ -137,6 +138,12 @@ impl Skeletons {
         }
         Ok(())
     }
+}
+
+fn surface_primitives(mesh: &LogicalMesh) -> impl Iterator<Item = &Primitive> {
+    mesh.primitives
+        .iter()
+        .filter(|part| geometry::supports(part) && part.face_count() != 0)
 }
 
 impl Rig {

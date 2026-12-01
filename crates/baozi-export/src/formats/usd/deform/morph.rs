@@ -7,6 +7,7 @@ use super::super::{
     layer::{Layer, Value},
     project::numbered_name,
 };
+use super::surface_primitives;
 
 pub(super) fn write(
     layer: &mut Layer,
@@ -28,20 +29,14 @@ pub(super) fn write(
                 "morph target metadata has no mapping in the OpenUSD export profile",
             )?;
         }
-        if mesh
-            .primitives
-            .iter()
-            .any(|part| part.morph_deltas[index].tangents.is_some())
-        {
+        if surface_primitives(mesh).any(|part| part.morph_deltas[index].tangents.is_some()) {
             ctx.warn_loss(
                 "usd.morph_tangents",
                 "OpenUSD BlendShape cannot store tangent offsets",
             )?;
         }
-        let normal_offsets = mesh
-            .primitives
-            .iter()
-            .any(|part| part.morph_deltas[index].normals.is_some());
+        let normal_offsets =
+            surface_primitives(mesh).any(|part| part.morph_deltas[index].normals.is_some());
         let mut points = Vec::new();
         let mut offsets = Vec::new();
         let mut normals = Vec::new();

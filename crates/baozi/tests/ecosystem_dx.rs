@@ -317,7 +317,7 @@ mod parallel {
     #[test]
     fn custom_passes_share_the_host_pool_and_compose_remaps_in_stage_order() {
         let pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
+            baozi::ThreadPoolBuilder::new()
                 .num_threads(2)
                 .build()
                 .unwrap(),

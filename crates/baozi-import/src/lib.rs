@@ -40,5 +40,5 @@ pub use observation::{AssetObservation, ObservedAsset};
 pub use options::{CustomPropertiesOptions, ImageLoadPolicy, ImportOption, ImportOptions};
 pub use path::{AssetPath, PathError};
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-pub use rayon::ThreadPool;
+pub use rayon::{ThreadPool, ThreadPoolBuilder};
 pub use registry::{FormatRegistry, ImportReport, Importer};

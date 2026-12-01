@@ -131,11 +131,13 @@ impl PostProcessPass for PreTransformVertices {
         scene.roots.try_reserve(1)?;
         ctx.check_cancelled()?;
 
-        for ((_, mesh), id) in variants.into_iter().zip(&mesh_ids) {
-            if id.index() == scene.meshes.len() {
-                scene.meshes.push(mesh);
-            } else {
+        for ((source, mut mesh), id) in variants.into_iter().zip(&mesh_ids) {
+            if *id == source {
                 scene[*id] = mesh;
+            } else {
+                scene[source].source_index = None;
+                mesh.source_index = None;
+                scene.meshes.push(mesh);
             }
         }
         for node in &mut scene.nodes {

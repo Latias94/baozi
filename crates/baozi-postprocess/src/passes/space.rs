@@ -16,7 +16,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Converts the scene to a new coordinate, unit, and rendering convention.
 /// An unspecified target convention inherits the source where possible. An unspecified source
 /// convention uses the target. With neither specified, the declaration stays unknown.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConvertSpace {
     target: SceneSpace,
 }
@@ -128,6 +128,8 @@ impl PostProcessPass for ConvertSpace {
                 );
             }
             map.convert_optics(scene, ctx)?;
+        } else if flip_uv {
+            animation::warn_unconverted_texture_animation(scene, ctx, self.name())?;
         }
         if spatial || reverse || flip_uv {
             let convert = |primitive: &mut Primitive, ctx: &PassContext<'_>| {
@@ -188,6 +190,7 @@ impl PostProcessPass for FlipUVs {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
+        animation::warn_unconverted_texture_animation(scene, ctx, self.name())?;
         for primitive in scene
             .meshes
             .iter_mut()

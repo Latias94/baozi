@@ -47,3 +47,13 @@ fn enabled_export_features_register_working_encoders() {
         }
     }
 }
+
+#[test]
+fn enabled_export_features_expose_the_shared_diagnostic_view() {
+    let diagnostic = baozi::export::ExportDiagnostic::new("export.example", "export warning");
+    let view: &dyn baozi::DiagnosticView = &diagnostic;
+    assert_eq!(view.severity(), baozi::Severity::Warning);
+    assert_eq!(view.code(), "export.example");
+    assert_eq!(view.message(), "export warning");
+    assert_eq!(view.location(), None);
+}

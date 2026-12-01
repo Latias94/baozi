@@ -20,8 +20,6 @@ pub use baozi_eval::EvalError;
 #[cfg(feature = "image-codec")]
 pub use baozi_image_codec as image_codec;
 pub use baozi_import as import;
-#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-pub use baozi_import::ThreadPool;
 #[cfg(feature = "archive")]
 pub use baozi_import::ZipAssetIo;
 pub use baozi_import::io;
@@ -33,6 +31,8 @@ pub use baozi_import::{
 };
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use baozi_import::{ExternalRefPolicy, FsAssetIo};
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+pub use baozi_import::{ThreadPool, ThreadPoolBuilder};
 #[cfg(feature = "postprocess")]
 pub use baozi_postprocess as postprocess;
 #[cfg(feature = "postprocess")]

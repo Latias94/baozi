@@ -1,9 +1,9 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use baozi_core::Scene;
+use baozi_core::{Scene, SharedBytes};
 use baozi_export::{
     CancellationToken, ExportContext, ExportError, ExportErrorKind, ExportFormatInfo,
     ExportRegistry, ExportSink, Exporter, FormatExporter, StagedExportAsset,
@@ -149,6 +149,10 @@ impl ExportSink for Sink {
         self.record(step)?;
         self.state.borrow_mut().visible.insert(name, bytes);
         Ok(())
+    }
+
+    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
+        self.write_owned_asset(name, bytes.into_vec())
     }
 }
 
@@ -342,6 +346,10 @@ fn buffered_sink_uses_owned_encoding_and_finishes_publication_after_cancellation
             self.token.cancel();
             Ok(())
         }
+
+        fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
+            self.write_owned_asset(name, bytes.into_vec())
+        }
     }
 
     let mut written = Vec::new();
@@ -363,4 +371,36 @@ fn buffered_sink_uses_owned_encoding_and_finishes_publication_after_cancellation
             (PRIMARY.into(), b"owned".to_vec()),
         ]
     );
+}
+
+#[test]
+fn shared_assets_borrow_by_default_and_move_into_collecting_sinks() {
+    struct BorrowingSink(SharedBytes);
+
+    impl ExportSink for BorrowingSink {
+        fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+            assert_eq!(name, SECOND);
+            assert_eq!(bytes.as_ptr(), self.0.as_ptr());
+            Ok(())
+        }
+    }
+
+    let bytes = SharedBytes::from(b"two".as_slice());
+    BorrowingSink(bytes.clone())
+        .write_shared_asset(SECOND.into(), bytes)
+        .unwrap();
+
+    fn move_bytes(mut sink: impl ExportSink) -> *const u8 {
+        let bytes = SharedBytes::from(b"two".as_slice());
+        let expected = bytes.as_ptr();
+        sink.write_shared_asset(SECOND.into(), bytes).unwrap();
+        expected
+    }
+
+    let mut ordered = BTreeMap::new();
+    let mut hashed = HashMap::new();
+    let ordered_bytes = move_bytes(&mut ordered);
+    let hashed_bytes = move_bytes(&mut hashed);
+    assert_eq!(ordered[SECOND].as_ptr(), ordered_bytes);
+    assert_eq!(hashed[SECOND].as_ptr(), hashed_bytes);
 }

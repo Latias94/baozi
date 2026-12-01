@@ -62,9 +62,9 @@ pub trait ExportSink {
     }
 
     /// Writes a shared asset, letting the sink retain or borrow the allocation directly.
-    /// The default forwards to [`Self::write_owned_asset`].
+    /// The default borrows the bytes through [`Self::write_asset`].
     fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
-        self.write_owned_asset(name, bytes.into_vec())
+        self.write_asset(&name, &bytes)
     }
 }
 
@@ -87,10 +87,6 @@ where
     fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         self(name, bytes)
     }
-
-    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
-        self(&name, &bytes)
-    }
 }
 
 impl ExportSink for BTreeMap<String, Vec<u8>> {
@@ -102,6 +98,10 @@ impl ExportSink for BTreeMap<String, Vec<u8>> {
         self.insert(name, bytes);
         Ok(())
     }
+
+    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
+        self.write_owned_asset(name, bytes.into_vec())
+    }
 }
 
 impl ExportSink for &mut BTreeMap<String, Vec<u8>> {
@@ -111,6 +111,10 @@ impl ExportSink for &mut BTreeMap<String, Vec<u8>> {
 
     fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
         (**self).write_owned_asset(name, bytes)
+    }
+
+    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
+        (**self).write_shared_asset(name, bytes)
     }
 }
 
@@ -123,6 +127,10 @@ impl ExportSink for HashMap<String, Vec<u8>> {
         self.insert(name, bytes);
         Ok(())
     }
+
+    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
+        self.write_owned_asset(name, bytes.into_vec())
+    }
 }
 
 impl ExportSink for &mut HashMap<String, Vec<u8>> {
@@ -132,5 +140,9 @@ impl ExportSink for &mut HashMap<String, Vec<u8>> {
 
     fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
         (**self).write_owned_asset(name, bytes)
+    }
+
+    fn write_shared_asset(&mut self, name: String, bytes: SharedBytes) -> io::Result<()> {
+        (**self).write_shared_asset(name, bytes)
     }
 }

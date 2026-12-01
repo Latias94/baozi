@@ -1,7 +1,28 @@
-use baozi_core::{AnimationTarget, AnimationValues, EulerOrder, Scene};
+use baozi_core::{AnimationTarget, AnimationValues, EulerOrder, GltfAnimationPointer, Scene};
 
 use super::{Basis, SpaceMap};
 use crate::{PassContext, PostProcessError};
+
+pub(super) fn warn_unconverted_texture_animation(
+    scene: &Scene,
+    ctx: &mut PassContext<'_>,
+    pass: &'static str,
+) -> Result<(), PostProcessError> {
+    for channel in scene.animations.iter().flat_map(|clip| &clip.channels) {
+        ctx.check_cancelled()?;
+        if let AnimationTarget::Pointer(path) = &channel.target
+            && GltfAnimationPointer::parse(path)
+                .is_some_and(|pointer| pointer.parent_path().ends_with("/KHR_texture_transform"))
+        {
+            ctx.warn(
+                pass,
+                "texture transform animation pointer values retained without UV conversion",
+            );
+            break;
+        }
+    }
+    Ok(())
+}
 
 impl SpaceMap {
     pub(super) fn convert_animations(

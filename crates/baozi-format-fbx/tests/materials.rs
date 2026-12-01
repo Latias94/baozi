@@ -753,12 +753,9 @@ fn embedded_decoding_shares_the_total_byte_budget_with_the_document() {
         ),
         r#"C: "OP",2,1,"DiffuseColor""#,
     );
+    let limits = ImportLimits::default().with_max_image_bytes(image_len as u64);
     let error = importer(ImportMode::Lenient)
-        .with_limits(
-            ImportLimits::default()
-                .with_max_image_bytes(image_len as u64)
-                .with_max_total_bytes((input.len() + image_len / 2) as u64),
-        )
+        .with_limits(limits.with_max_total_bytes((input.len() + image_len / 2) as u64))
         .read_bytes("budget.fbx", input.as_bytes())
         .unwrap_err();
     assert!(matches!(
@@ -768,6 +765,16 @@ fn embedded_decoding_shares_the_total_byte_budget_with_the_document() {
             ..
         }
     ));
+
+    let report = importer(ImportMode::Lenient)
+        .with_limits(limits.with_max_total_bytes((input.len() + image_len + image_len / 2) as u64))
+        .read_bytes("budget.fbx", input.as_bytes())
+        .unwrap();
+    let ImageData::Encoded { bytes, .. } = &report.scene.images[0].data else {
+        panic!("expected the embedded image bytes");
+    };
+    assert_eq!(bytes.len(), image_len);
+    assert!(bytes.iter().all(|&byte| byte == 0xa5));
 }
 
 #[derive(Default)]

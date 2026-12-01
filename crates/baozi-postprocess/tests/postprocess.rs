@@ -1052,6 +1052,44 @@ fn static_pretransform_preserves_placed_geometry_bounds() {
 }
 
 #[test]
+fn static_pretransform_clears_source_index_only_when_a_mesh_splits() {
+    for (translations, expected) in [
+        ([0.0, 1.0], &[None, None][..]),
+        ([1.0, 2.0], &[None, None][..]),
+        ([1.0, 1.0], &[Some(7)][..]),
+    ] {
+        let mut scene = scene_with(Primitive::new(
+            TopologyKind::Points,
+            vec![[0.0_f32; 3]].into(),
+        ));
+        scene.meshes[0].source_index = Some(7);
+        for translation in translations {
+            let mut node = Node::new();
+            node.transform = AuthoredTransform::Trs {
+                translation: [translation, 0.0, 0.0].into(),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            };
+            let node = scene.add_root_node(node);
+            scene.add_mesh_instance(node, MeshId(0)).unwrap();
+        }
+        let bounds = scene.compute_bounds();
+        Pipeline::new()
+            .with(PreTransformVertices)
+            .run(&mut scene)
+            .unwrap();
+        assert_eq!(scene.compute_bounds(), bounds);
+        assert!(
+            scene
+                .meshes
+                .iter()
+                .map(|mesh| mesh.source_index)
+                .eq(expected.iter().copied())
+        );
+    }
+}
+
+#[test]
 fn space_conversion_preserves_instanced_placements() {
     let mut scene = scene_with(Primitive::new(
         TopologyKind::Points,

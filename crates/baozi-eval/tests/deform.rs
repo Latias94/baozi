@@ -278,7 +278,7 @@ fn bounds_cover_all_instances_and_placements_at_the_sampled_pose() {
     let mut scene = Scene::new();
     let node = scene.add_root_node(translated_node([2.0, 0.0, 0.0]));
     let other_node = scene.add_root_node(translated_node([-3.0, 0.0, 0.0]));
-    let mut primitive = points(vec![[0.0; 3], [1.0, 1.0, 0.0]]);
+    let mut primitive = framed_points(vec![[0.0; 3], [1.0, 1.0, 0.0]]);
     primitive
         .morph_deltas
         .push(MorphTargetDeltas::default().with_positions(Some(sparse(1, [2.0, 2.0, 0.0]))));
@@ -317,6 +317,10 @@ fn bounds_cover_all_instances_and_placements_at_the_sampled_pose() {
     let eval = SceneEvaluator::new();
     let mut pose = ScenePose::from_rest(&scene).unwrap();
     let mut scratch = EvaluatedPrimitive::default();
+    eval.deform_primitive_at(&scene, &pose, instance, 0, 0, &mut scratch)
+        .unwrap();
+    assert!(scratch.normals().is_some());
+    assert!(scratch.tangents().is_some());
     scratch.positions.reserve(8);
     let buffer = scratch.positions.as_ptr();
     let rest = eval
@@ -324,6 +328,8 @@ fn bounds_cover_all_instances_and_placements_at_the_sampled_pose() {
         .unwrap();
     assert_eq!(rest, Some(Aabb::from([[-3.0, -2.0, 0.0], [8.0, 1.0, 0.0]])));
     assert_eq!(rest, scene.compute_bounds());
+    assert!(scratch.normals().is_none());
+    assert!(scratch.tangents().is_none());
 
     eval.evaluate_clip(&scene, clip, 0.5, &mut pose).unwrap();
     let animated = eval

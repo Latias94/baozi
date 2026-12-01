@@ -135,7 +135,7 @@ impl ImageTextureUsage {
 }
 
 /// An encoded image payload and its declared media type.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscodedImage {
     bytes: SharedBytes,
     media_type: String,

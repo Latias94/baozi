@@ -47,6 +47,13 @@ impl UsdOptions {
     pub const fn new(encoding: UsdEncoding) -> Self {
         Self { encoding }
     }
+
+    /// Changes the output encoding.
+    #[must_use]
+    pub const fn with_encoding(mut self, encoding: UsdEncoding) -> Self {
+        self.encoding = encoding;
+        self
+    }
 }
 
 impl ExportOption for UsdOptions {}

@@ -4,8 +4,8 @@ use baozi_core::{
     ColorInterpretation, Image, ImageData, InfluenceRows, LegacyMaterial, Light, LogicalMesh, Mat4,
     Material, MeshInstanceId, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node,
     PbrMetallicRoughness, PbrSpecularGlossiness, Primitive, Quat, Scene, SceneSpace, ShadingModel,
-    Skin, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, ToonFactors,
-    TopologyKind, TypedAttribute, Vec3,
+    Skin, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
+    TextureRole, ToonFactors, TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi_export::{
@@ -443,6 +443,67 @@ fn strip_and_fan_loss_is_independent_of_source_winding() {
 }
 
 #[test]
+fn omitted_and_faceless_primitives_do_not_trigger_deformation_losses_or_normal_offsets() {
+    let exporter = Exporter::default().with_mode(ExportMode::Lenient);
+    for (topology, vertices, expected_loss) in [
+        (TopologyKind::Points, 1, "usd.topology"),
+        (TopologyKind::Lines, 2, "usd.topology"),
+        (TopologyKind::Triangles, 1, "usd.tangent_frame"),
+    ] {
+        let mut scene = triangle_scene();
+        let mesh = &mut scene.meshes[0];
+        mesh.morph_targets.push(MorphTargetInfo::default());
+        mesh.default_morph_weights.push(0.0);
+        let surface = &mut mesh.primitives[0];
+        surface.normals = Some(TypedAttribute::new(
+            AttributeDomain::Vertex,
+            vec![[0.0, 0.0, 1.0]; 3],
+        ));
+        let position_delta = MorphDelta::Sparse {
+            indices: vec![1],
+            values: vec![[2.0, 0.0, 0.0]],
+        };
+        surface
+            .morph_deltas
+            .push(MorphTargetDeltas::default().with_positions(Some(position_delta)));
+
+        let count = vertices as usize;
+        let mut part = Primitive::new(topology, vec![[0.0_f32; 3]; count].into());
+        if topology == TopologyKind::Triangles {
+            part.indices = Some(Vec::new());
+        }
+        part.influences = Some(InfluenceRows::new(
+            (0..=vertices).collect(),
+            vec![0; count],
+            vec![1.0; count],
+        ));
+        part.normals = Some(TypedAttribute::new(
+            AttributeDomain::Vertex,
+            vec![[0.0, 0.0, 1.0]; count],
+        ));
+        part.tangents = Some(TangentAttribute::new(
+            AttributeDomain::Vertex,
+            vec![[1.0, 0.0, 0.0, 1.0]; count],
+            TangentBasis::SignInW,
+        ));
+        part.morph_deltas.push(
+            MorphTargetDeltas::default()
+                .with_normals(Some(MorphDelta::Dense(vec![[0.5, 0.0, 0.0]; count])))
+                .with_tangents(Some(MorphDelta::Dense(vec![[0.0, 0.5, 0.0]; count]))),
+        );
+        mesh.primitives.push(part);
+
+        let (assets, report) = exporter.export_to_memory(OUTPUTS[0], &scene).unwrap();
+        let codes: Vec<_> = report.diagnostics.iter().map(|entry| entry.code).collect();
+        assert_eq!(codes, [expected_loss], "{topology:?}");
+        let text = std::str::from_utf8(&assets.primary).unwrap();
+        assert!(text.contains("pointIndices = [1]"), "{topology:?}");
+        assert!(text.contains("offsets = [(2, 0, 0)]"), "{topology:?}");
+        assert!(!text.contains("normalOffsets"), "{topology:?}");
+    }
+}
+
+#[test]
 fn checks_every_attachment_id_even_when_others_are_placed() {
     let mut placed = triangle_scene();
     let joint = placed.add_root_node(Node::new());
@@ -820,7 +881,7 @@ fn explicit_encoding_accepts_usd_but_not_a_conflicting_concrete_extension() {
     let scene = triangle_scene();
     let options = ExportOptions::new()
         .with_format_id("usd")
-        .with_option(UsdOptions::new(UsdEncoding::Usdc));
+        .with_option(UsdOptions::default().with_encoding(UsdEncoding::Usdc));
     let exporter = Exporter::default();
     let (assets, _) = exporter
         .export_to_memory_with("stage.usd", &scene, &options)

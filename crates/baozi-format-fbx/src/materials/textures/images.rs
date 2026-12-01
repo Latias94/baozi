@@ -258,7 +258,6 @@ fn decode_embedded(
     )?;
     budget.check_image_bytes(length as u64)?;
     let permanent = context.reserve_bytes("FBX image bytes", length as u64)?;
-    let temporary = context.reserve_bytes("FBX image decode buffer", length as u64)?;
     let mut bytes = Vec::new();
     try_reserve_exact(&mut bytes, length, "FBX embedded image")?;
     for value in &content.properties {
@@ -293,10 +292,8 @@ fn decode_embedded(
             }
         }
     }
-    let bytes: SharedBytes = bytes.into();
-    drop(temporary);
     context.check_cancelled()?;
     budget.count_image_bytes(length as u64)?;
     permanent.commit();
-    Ok(bytes)
+    Ok(bytes.into())
 }

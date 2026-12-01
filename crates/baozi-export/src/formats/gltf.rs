@@ -236,32 +236,33 @@ fn adapt_scene<'a>(
         )?;
     }
     ctx.check_cancelled()?;
-    let skip_uv_conversion = ctx
+    let has_extensions = ctx
         .option::<GltfExportExtensions>()
-        .is_none_or(GltfExportExtensions::is_empty)
-        && !scene.meshes.iter().any(|mesh| {
+        .is_some_and(|extensions| !extensions.is_empty());
+    // Extension callbacks require the complete glTF space declaration even for identity conversions.
+    if !polygons && !has_extensions {
+        let skip_uv_conversion = !scene.meshes.iter().any(|mesh| {
             mesh.primitives
                 .iter()
                 .any(|primitive| !primitive.texcoords.is_empty())
-        })
-        && scene
+        }) && scene
             .materials
             .iter()
             .all(|material| material.bindings.is_empty());
-    let target = SceneSpace {
-        uv_origin: if skip_uv_conversion {
-            scene.space.uv_origin
-        } else {
-            SceneSpace::GLTF.uv_origin
-        },
-        ..SceneSpace::GLTF
-    };
-    if !polygons
-        && ConvertSpace::new(target)
+        let target = SceneSpace {
+            uv_origin: if skip_uv_conversion {
+                scene.space.uv_origin
+            } else {
+                SceneSpace::GLTF.uv_origin
+            },
+            ..SceneSpace::GLTF
+        };
+        if ConvertSpace::new(target)
             .is_identity(scene.space)
             .map_err(adaptation_error)?
-    {
-        return Ok(Cow::Borrowed(scene));
+        {
+            return Ok(Cow::Borrowed(scene));
+        }
     }
     let mut converted = scene.clone();
     let mut passes = PassContext::new().with_cancellation(ctx.cancellation().clone());

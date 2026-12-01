@@ -1,12 +1,50 @@
 use baozi_core::{
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, ColorInterpretation, Image, ImageData, ImageId, Material, MaterialId,
-    Positions, Primitive, SceneSpace, TangentAttribute, TangentBasis, TexcoordChannel,
+    Positions, Primitive, Scene, SceneSpace, TangentAttribute, TangentBasis, TexcoordChannel,
     TexcoordValues, Texture, TextureBinding, TextureBlendOp, TextureChannelSwizzle, TextureId,
     TextureRole, TextureTransform, TopologyKind, TypedAttribute, UvOrigin, Vec2,
 };
 use baozi_postprocess::{ConvertSpace, FlipUVs, GenerateTangents, PassContext, PostProcessPass};
 
 use super::scene_with;
+
+#[test]
+fn uv_origin_changes_warn_about_retained_texture_transform_animation_values() {
+    let source = Scene {
+        space: SceneSpace::GLTF,
+        animations: vec![AnimationClip::new(
+            1.0,
+            vec![AnimationChannel::new(
+                AnimationTarget::Pointer(
+                    "/materials/0/normalTexture/extensions/KHR_texture_transform/rotation".into(),
+                ),
+                AnimationInterpolation::Linear,
+                vec![0.0, 1.0],
+                AnimationValues::Scalar(vec![0.0, 0.5]),
+            )],
+        )],
+        ..Default::default()
+    };
+    let convert = ConvertSpace::new(SceneSpace {
+        uv_origin: Some(UvOrigin::BottomLeft),
+        ..source.space
+    });
+    for pass in [&convert as &dyn PostProcessPass, &FlipUVs] {
+        let mut scene = source.clone();
+        let mut context = PassContext::default();
+        pass.run(&mut scene, &mut context).unwrap();
+        assert_eq!(scene.space.uv_origin, Some(UvOrigin::BottomLeft));
+        assert_eq!(scene.animations, source.animations);
+        let diagnostics = context.into_diagnostics();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("texture transform animation pointer")
+        );
+    }
+}
 
 #[test]
 fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {

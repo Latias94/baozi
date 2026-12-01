@@ -111,7 +111,8 @@ impl SceneEvaluator {
     }
 
     /// Computes [`Self::compute_animated_bounds`] with reusable mesh-local position storage.
-    /// Clears the scratch buffer's previous positions and retains their capacity.
+    /// Clears the previous positions, normals and tangents from the scratch output while keeping
+    /// their backing capacity.
     pub fn compute_animated_bounds_with_scratch(
         &self,
         scene: &Scene,
@@ -120,6 +121,8 @@ impl SceneEvaluator {
     ) -> Result<Option<Aabb>, EvalError> {
         scratch.positions.clear();
         scratch.wide_positions.clear();
+        scratch.has_normals = false;
+        scratch.has_tangents = false;
         if scene.mesh_instances.is_empty() {
             return Ok(scene.compute_bounds());
         }

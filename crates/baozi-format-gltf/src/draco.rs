@@ -210,7 +210,7 @@ impl<'a> DracoAttributeRequest<'a> {
 }
 
 /// Borrowed input and output requirements for decoding one glTF primitive.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DracoDecodeRequest<'a> {
     /// The bytes of the Draco extension's `bufferView`.
@@ -271,7 +271,7 @@ impl<'a> DracoDecodeRequest<'a> {
 }
 
 /// The decoded data for one requested accessor.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DracoDecodedAccessor {
     /// The actual format of the returned bytes, which must match the request.
@@ -284,7 +284,7 @@ pub struct DracoDecodedAccessor {
 }
 
 /// The complete result of decoding the requested portion of a glTF primitive.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DracoDecodedPrimitive {
     /// Exactly one decoded accessor per requested glTF semantic.

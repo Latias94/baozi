@@ -1001,6 +1001,47 @@ fn uses_the_converted_scene_and_normal_strict_loss_policy() {
 }
 
 #[test]
+fn extension_callbacks_receive_gltf_space_when_conversion_only_fills_missing_conventions() {
+    let mut scene = scene();
+    let exporter = Exporter::default();
+    let strict = options(|scene, ctx| {
+        assert_eq!(ctx.mode(), ExportMode::Lenient);
+        assert_eq!(scene.space, SceneSpace::GLTF);
+        ctx.declare_used()
+    });
+    let lenient = strict.clone().with_mode(ExportMode::Lenient);
+
+    for space in [
+        SceneSpace::UNKNOWN,
+        SceneSpace {
+            uv_origin: None,
+            ..SceneSpace::GLTF
+        },
+    ] {
+        scene.space = space;
+        let error = exporter
+            .export_to_bytes_with("physics.gltf", &scene, &strict)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "gltf.unknown_space",
+                ..
+            }
+        ));
+
+        let (bytes, report) = exporter
+            .export_to_bytes_with("physics.gltf", &scene, &lenient)
+            .unwrap();
+        assert_eq!(report.diagnostics.len(), 1, "{space:?}");
+        assert_eq!(report.diagnostics[0].code, "gltf.unknown_space");
+        let document: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document["extensionsUsed"], json!([VENDOR]));
+        assert_eq!(scene.space, space);
+    }
+}
+
+#[test]
 fn cancellation_in_a_handler_prevents_primary_and_sidecar_publication() {
     let options = options(|_, ctx| {
         let view = ctx.append_buffer_view(&[1])?;
