@@ -47,6 +47,16 @@ bounds, units, mesh placements, polygon counts, and clip durations. Two separate
 Strict GLB readback.
 [Rust conformance tests](../../tools/consumers/fbx-conformance/tests/conformance.rs)
 
+The same ufbx revision provides an independent transform comparison for uniform animated `Rrs`.
+The test samples the child transform at five clip times and compares its world translation and
+all three world basis vectors.
+[Animated `Rrs` oracle](../../tools/consumers/fbx-conformance/tests/scale_inheritance.rs)
+
+The material tests compare Baozi with ufbx's decoded shader classes, PBR maps, and texture
+activation for the authored 3ds Max, Arnold, and Stingray fixtures. The assertions apply
+Stingray's map replacement when converting those decoded values to Baozi material factors.
+[Material oracle](../../tools/consumers/fbx-conformance/tests/materials.rs)
+
 ## Regenerate the references
 
 From the workspace root, use the pinned ufbx checkout in `repo-ref/ufbx`, or set
@@ -77,9 +87,14 @@ done
     0 0.37 0.73 > "$references/animation_linear.fbx.json"
 "$out/ufbx-oracle" --vertices "$references/fixtures/animated_skin.fbx" \
     0 0.37 0.73 > "$references/animated_skin.fbx.json"
+for shader in max arnold stingray
+do
+    "$out/ufbx-oracle" --materials "fuzz/corpus/fbx_import/shader-$shader.fbx" \
+        > "$references/materials/$shader.json"
+done
 (
     cd "$references"
-    shasum -a 256 *.json fixtures/*.fbx > SHA256SUMS
+    shasum -a 256 *.json fixtures/*.fbx materials/*.json > SHA256SUMS
     shasum -a 256 -c SHA256SUMS
 )
 cargo +1.95.0 nextest run --locked -p baozi-fbx-conformance-consumer

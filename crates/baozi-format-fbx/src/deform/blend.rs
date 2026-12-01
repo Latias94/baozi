@@ -3,13 +3,56 @@ use std::collections::HashMap;
 use baozi_core::{
     AttributeDomain, LogicalMesh, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Scene,
 };
-use baozi_import::{ImportContext, ImportError};
+use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
 use super::{MeshSource, MorphBinding, checkpoint, control_point, is_deformer};
 use crate::document::Object;
 use crate::properties::PropertySet;
 use crate::scene::reserve_map;
-use crate::{copy_string, invalid, tree::push};
+use crate::{
+    copy_string, invalid,
+    tree::{Array, ArrayEncoding, FbxNode, FbxProperty, push},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct MorphInbetween {
+    pub(crate) authored_percent: f64,
+    pub(crate) previous: f64,
+    pub(crate) full: f64,
+    pub(crate) next: Option<f64>,
+    extrapolate_fall: bool,
+}
+
+impl MorphInbetween {
+    fn new(authored_percent: f64, index: usize, full_weights: &[f64]) -> Self {
+        Self {
+            authored_percent,
+            previous: index.checked_sub(1).map_or(0.0, |i| full_weights[i]),
+            full: full_weights[index],
+            next: full_weights.get(index + 1).copied(),
+            // FBX continues the last interval past the primary shape.
+            extrapolate_fall: index == full_weights.len() - 2,
+        }
+    }
+
+    /// Returns the zero of the active ramp and its signed width in FBX percent units.
+    pub(crate) fn ramp(self, reaches: impl Fn(f64) -> bool) -> Option<(f64, f64)> {
+        if !reaches(self.previous) {
+            None
+        } else if let Some(next) = self.next
+            && reaches(self.full)
+        {
+            (!reaches(next) || self.extrapolate_fall).then_some((next, self.full - next))
+        } else {
+            Some((self.previous, self.full - self.previous))
+        }
+    }
+
+    pub(crate) fn weight(self, percent: f64) -> f64 {
+        self.ramp(|level| percent >= level)
+            .map_or(0.0, |(zero, width)| (percent - zero) / width)
+    }
+}
 
 struct Offset {
     point: u32,
@@ -72,50 +115,102 @@ pub(super) fn read(
         reserve_map(seen, mesh.budget, "FBX blend channel lookup")?;
         seen.insert(channel.id, ());
 
-        let Some(shape) = single_shape(mesh, channel, context)? else {
+        let shapes = shapes(mesh, channel, context)?;
+        if shapes.is_empty() {
             continue;
+        }
+        let full_weights = channel
+            .element
+            .child("FullWeights")
+            .map(|node| {
+                if shapes.len() == 1 {
+                    node.floats(mesh.budget, context)
+                } else {
+                    thresholds(node, mesh.budget, context)
+                }
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let (shapes, full_weights, blender_weights) = if shapes.len() == 1
+            || monotonic_weights(&full_weights, shapes.len(), context)?
+        {
+            (shapes.as_slice(), full_weights.as_slice(), blender_weights)
+        } else {
+            context.recover(
+                "fbx.blend_inbetween",
+                format!("FBX blend shape channel {} needs one positive, increasing FullWeights threshold per in-between target; retained the primary shape", channel.id),
+                None,
+            )?;
+            let mut primary = shapes.len() - 1;
+            let mut largest = f64::NEG_INFINITY;
+            for (index, &full) in full_weights.iter().take(shapes.len()).enumerate() {
+                checkpoint(index, context)?;
+                if full.is_finite() && full >= largest {
+                    primary = index;
+                    largest = full;
+                }
+            }
+            let full = full_weights
+                .get(primary)
+                .filter(|&&full| full.is_finite() && full > 0.0);
+            (
+                &shapes[primary..=primary],
+                full.map(std::slice::from_ref).unwrap_or_default(),
+                false,
+            )
         };
-        let Some(offsets) = read_offsets(mesh, channel, shape, blender_weights, context)? else {
-            continue;
-        };
+
         let template = mesh.doc.template("Deformer", Some("FbxBlendShapeChannel"));
         let properties = PropertySet::new(channel.element, template);
-        let weight = (properties.number("DeformPercent")?.unwrap_or(0.0) / 100.0) as f32;
-        if !weight.is_finite() {
-            return Err(invalid("DeformPercent exceeds the finite f32 range"));
-        }
-        let name = shape.name().filter(|name| !name.is_empty()).or_else(|| {
-            channel
-                .name()
-                .map(|name| name.strip_prefix("SubDeformer::").unwrap_or(name))
-                .filter(|name| !name.is_empty())
-        });
-        let target_index = u32::try_from(scene[mesh_id].morph_targets.len())
-            .map_err(|_| invalid("morph target index exceeds u32"))?;
-        project(mesh, &mut scene[mesh_id], channel.id, &offsets, context)?;
-        let target = MorphTargetInfo::default()
-            .with_name(name.map(|name| copy_string(name, context)).transpose()?);
-        push(&mut scene[mesh_id].morph_targets, target, context)?;
-        push(&mut scene[mesh_id].default_morph_weights, weight, context)?;
-        push(
-            bindings,
-            MorphBinding {
+        let weights = if shapes.len() == 1 { full_weights } else { &[] };
+        for (index, &shape) in shapes.iter().enumerate() {
+            context.check_cancelled()?;
+            let Some(offsets) =
+                read_offsets(mesh, channel, shape, weights, blender_weights, context)?
+            else {
+                continue;
+            };
+            let percent = properties.number("DeformPercent")?.unwrap_or(0.0);
+            let target_index = u32::try_from(scene[mesh_id].morph_targets.len())
+                .map_err(|_| invalid("morph target index exceeds u32"))?;
+            let binding = MorphBinding {
                 source: channel.id,
                 mesh: mesh_id,
                 target_index,
-            },
-            context,
-        )?;
+                inbetween: (shapes.len() > 1)
+                    .then(|| MorphInbetween::new(percent, index, full_weights)),
+            };
+            let weight = binding.inbetween.map_or_else(
+                || percent / 100.0,
+                |basis| basis.weight(basis.authored_percent),
+            ) as f32;
+            if !weight.is_finite() {
+                return Err(invalid("DeformPercent exceeds the finite f32 range"));
+            }
+            let name = shape.name().or_else(|| {
+                channel
+                    .name()
+                    .map(|name| name.strip_prefix("SubDeformer::").unwrap_or(name))
+                    .filter(|name| !name.is_empty())
+            });
+            project(mesh, &mut scene[mesh_id], channel.id, &offsets, context)?;
+            let target = MorphTargetInfo::default()
+                .with_name(name.map(|name| copy_string(name, context)).transpose()?);
+            push(&mut scene[mesh_id].morph_targets, target, context)?;
+            push(&mut scene[mesh_id].default_morph_weights, weight, context)?;
+            push(bindings, binding, context)?;
+        }
     }
     Ok(())
 }
 
-fn single_shape<'tree, 'source>(
+fn shapes<'tree, 'source>(
     mesh: &MeshSource<'_, 'tree, 'source>,
     channel: Object<'_, '_>,
     context: &mut ImportContext<'_>,
-) -> Result<Option<Object<'tree, 'source>>, ImportError> {
-    let mut shape: Option<Object<'_, '_>> = None;
+) -> Result<Vec<Object<'tree, 'source>>, ImportError> {
+    let mut shapes = Vec::new();
+    let mut seen = HashMap::new();
     for link in mesh.doc.incoming(channel.id) {
         context.check_cancelled()?;
         let Some(object) = mesh.doc.object(link.source).filter(|object| {
@@ -123,33 +218,100 @@ fn single_shape<'tree, 'source>(
         }) else {
             continue;
         };
-        if let Some(selected) = shape {
-            if selected.id == object.id {
-                continue;
-            }
-            context.recover(
-                "fbx.blend_inbetween",
-                format!("FBX blend shape channel {} has in-between targets that require piecewise morph weights", channel.id),
-                None,
-            )?;
-            return Ok(None);
+        if !seen.contains_key(&object.id) {
+            reserve_map(&mut seen, mesh.budget, "FBX blend shape lookup")?;
+            seen.insert(object.id, ());
+            push(&mut shapes, object, context)?;
         }
-        shape = Some(object);
     }
-    if shape.is_none() {
+    if shapes.is_empty() {
         context.recover(
             "fbx.blend_shape",
             format!("FBX blend shape channel {} has no target shape", channel.id),
             None,
         )?;
     }
-    Ok(shape)
+    Ok(shapes)
+}
+
+fn thresholds(
+    node: &FbxNode<'_>,
+    budget: &DecodeBudget,
+    context: &ImportContext<'_>,
+) -> Result<Vec<f64>, ImportError> {
+    // Keep invalid entries in their authored slots so Lenient can find the greatest valid one.
+    match node.properties.as_slice() {
+        [
+            FbxProperty::Array(Array::Binary {
+                encoding: encoding @ (ArrayEncoding::F32 | ArrayEncoding::F64),
+                count,
+                bytes,
+                big_endian,
+            }),
+        ] => {
+            if count.checked_mul(encoding.width()) != Some(bytes.len()) {
+                return Err(invalid("FullWeights byte count mismatch"));
+            }
+            let mut weights = budget.array(*count, "FBX in-between thresholds")?;
+            for (index, chunk) in bytes.chunks_exact(encoding.width()).enumerate() {
+                checkpoint(index, context)?;
+                let weight = if *encoding == ArrayEncoding::F32 {
+                    let mut bytes: [u8; 4] = chunk
+                        .try_into()
+                        .map_err(|_| invalid("truncated FullWeights array"))?;
+                    if *big_endian {
+                        bytes.reverse();
+                    }
+                    f64::from(f32::from_le_bytes(bytes))
+                } else {
+                    let mut bytes: [u8; 8] = chunk
+                        .try_into()
+                        .map_err(|_| invalid("truncated FullWeights array"))?;
+                    if *big_endian {
+                        bytes.reverse();
+                    }
+                    f64::from_le_bytes(bytes)
+                };
+                weights.push(weight);
+            }
+            Ok(weights)
+        }
+        [FbxProperty::Array(_)] => node.floats(budget, context),
+        values => {
+            let mut weights = budget.array(values.len(), "FBX in-between thresholds")?;
+            for index in 0..values.len() {
+                checkpoint(index, context)?;
+                weights.push(node.number(index).unwrap_or(f64::NAN));
+            }
+            Ok(weights)
+        }
+    }
+}
+
+fn monotonic_weights(
+    weights: &[f64],
+    count: usize,
+    context: &ImportContext<'_>,
+) -> Result<bool, ImportError> {
+    if weights.len() != count {
+        return Ok(false);
+    }
+    let mut previous = 0.0;
+    for (index, &weight) in weights.iter().enumerate() {
+        checkpoint(index, context)?;
+        if !weight.is_finite() || weight <= previous {
+            return Ok(false);
+        }
+        previous = weight;
+    }
+    Ok(true)
 }
 
 fn read_offsets(
     mesh: &MeshSource<'_, '_, '_>,
     channel: Object<'_, '_>,
     shape: Object<'_, '_>,
+    weights: &[f64],
     blender_weights: bool,
     context: &mut ImportContext<'_>,
 ) -> Result<Option<Vec<Offset>>, ImportError> {
@@ -178,16 +340,10 @@ fn read_offsets(
         ));
     }
 
-    let weights = channel
-        .element
-        .child("FullWeights")
-        .map(|node| node.floats(mesh.budget, context))
-        .transpose()?
-        .unwrap_or_default();
     let vertex_weights = blender_weights && weights.len() == points.len() && !weights.is_empty();
     // Normalize the delta to a channel value of 100 so animation and default weights
     // both use the same percent-to-unit conversion, even with a different threshold.
-    let scale = match weights.as_slice() {
+    let scale = match weights {
         _ if vertex_weights => 1.0,
         [] => 1.0,
         &[full] if full != 0.0 => 100.0 / full,

@@ -1,0 +1,60 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Material: 1, "Material::Stingray", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "Maya|base_color", "Color", "", "A", 0.25,0.5,1
+            P: "Maya|metallic", "Float", "", "A", 0
+            P: "Maya|roughness", "Float", "", "A", 0.375
+            P: "Maya|emissive", "Color", "", "A", 0,0,0
+            P: "Maya|emissive_intensity", "Float", "", "A", 2
+            P: "Maya|use_color_map", "Bool", "", "A", 1
+            P: "Maya|metal_map_enabled", "Bool", "", "A", 1
+            P: "Maya|use_roughness_map", "Bool", "", "A", 1
+            P: "Maya|use_emissive_map", "Bool", "", "A", 1
+            P: "Maya|use_normal_map", "Bool", "", "A", 0
+        }
+    }
+    Implementation: 2, "Implementation::Stingray", "" {
+        Properties70: { P: "RenderAPI", "KString", "", "", "SFX_PBS_SHADER" }
+    }
+    BindingTable: 3, "BindingTable::root", "" {
+        Entry: "Maya|base_color", "FbxPropertyEntry", "color", "FbxSemanticEntry"
+        Entry: "Maya|metallic", "FbxPropertyEntry", "metallic", "FbxSemanticEntry"
+        Entry: "Maya|roughness", "FbxPropertyEntry", "roughness", "FbxSemanticEntry"
+        Entry: "Maya|emissive", "FbxPropertyEntry", "emissive", "FbxSemanticEntry"
+        Entry: "Maya|emissive_intensity", "FbxPropertyEntry", "emissive_intensity", "FbxSemanticEntry"
+        Entry: "Maya|use_color_map", "FbxPropertyEntry", "use_color_map", "FbxSemanticEntry"
+        Entry: "Maya|metal_map_enabled", "FbxPropertyEntry", "use_metallic_map", "FbxSemanticEntry"
+        Entry: "Maya|use_roughness_map", "FbxPropertyEntry", "use_roughness_map", "FbxSemanticEntry"
+        Entry: "Maya|use_emissive_map", "FbxPropertyEntry", "use_emissive_map", "FbxSemanticEntry"
+        Entry: "Maya|use_normal_map", "FbxPropertyEntry", "use_normal_map", "FbxSemanticEntry"
+        Entry: "Maya|TEX_color_map", "FbxPropertyEntry", "TEX_color_map", "FbxSemanticEntry"
+        Entry: "Maya|metal_input", "FbxPropertyEntry", "TEX_metallic_map", "FbxSemanticEntry"
+        Entry: "Maya|TEX_roughness_map", "FbxPropertyEntry", "TEX_roughness_map", "FbxSemanticEntry"
+        Entry: "Maya|TEX_emissive_map", "FbxPropertyEntry", "TEX_emissive_map", "FbxSemanticEntry"
+        Entry: "Maya|TEX_normal_map", "FbxPropertyEntry", "TEX_normal_map", "FbxSemanticEntry"
+    }
+    Texture: 4, "Texture::Embedded", "" {
+        Type: "TextureVideoClip"
+        FileName: "sample.png"
+        Content: , "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jVBsAAAAASUVORK5CYII="
+    }
+    Texture: 5, "Texture::DisabledOrEnvironment", "" {
+        Type: "TextureVideoClip"
+        FileName: "unavailable.png"
+    }
+}
+Connections: {
+    C: "OO",1,2
+    C: "OO",3,2
+    C: "OP",4,1,"Maya|TEX_color_map"
+    C: "OP",4,1,"Maya|metal_input"
+    C: "OP",4,1,"Maya|TEX_roughness_map"
+    C: "OP",4,1,"Maya|TEX_emissive_map"
+    C: "OP",5,1,"Maya|TEX_normal_map"
+    C: "OP",5,1,"Maya|TEX_global_diffuse_cube"
+    C: "OP",5,1,"Maya|TEX_global_specular_cube"
+    C: "OP",5,1,"Maya|TEX_brdf_lut"
+}

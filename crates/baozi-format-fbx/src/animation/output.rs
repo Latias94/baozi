@@ -12,10 +12,14 @@ use crate::{
 
 use super::{
     TimeRange,
-    connections::{Binding, Component, Effect, Layer, Target},
-    rotation::Rotation,
+    connections::{Binding, Component, Target},
+    layers::{Accumulation, Effect, Layer},
+    rotation::{ComposedRotation, Rotation, RotationLayer},
     signal::{Shape, Signal, narrow, union},
 };
+
+mod inbetween;
+mod morph;
 
 type Bindings<'a, 'tree, 'src> = [Binding<'a, 'tree, 'src>];
 
@@ -133,6 +137,16 @@ impl<'a, 'io> Projection<'a, 'io> {
         let Some(bindings) = self.active_bindings(bindings)? else {
             return Ok(());
         };
+        if component == Component::Rotation && bindings.iter().any(|binding| {
+            matches!(self.effect(binding), Effect::Blend(blend) if blend.accumulation == Accumulation::Rotation)
+        }) {
+            let Some(mut channel) = self.composed_rotation(model, bindings, defaults, properties)? else {
+                return Ok(());
+            };
+            model.animate(component, scene, self.context)?;
+            channel.target = AnimationTarget::NodeRotation(model.targets[index]);
+            return push(&mut self.channels, channel, self.context);
+        }
         let mut signals = defaults.map(Signal::Constant);
         for (lane, signal) in signals.iter_mut().enumerate() {
             let Some(next) = self.lane(bindings, lane, &properties[lane], defaults[lane])? else {
@@ -213,140 +227,43 @@ impl<'a, 'io> Projection<'a, 'io> {
         push(&mut self.channels, channel, self.context)
     }
 
-    fn morph(
+    fn composed_rotation(
         &mut self,
-        scene: &Scene,
-        instance_id: MeshInstanceId,
+        model: &Model,
         bindings: &Bindings<'_, '_, '_>,
-    ) -> Result<(), ImportError> {
-        let instance = &scene[instance_id];
-        let mesh = &scene[instance.mesh];
-        let weights = instance
-            .morph_weights
-            .as_deref()
-            .unwrap_or(&mesh.default_morph_weights);
-        let mut signals = self
-            .budget
-            .array(weights.len(), "FBX morph animation lanes")?;
-        for &weight in weights {
+        defaults: [f64; 3],
+        properties: [[&str; 2]; 3],
+    ) -> Result<Option<AnimationChannel>, ImportError> {
+        let mut layers = self.budget.array(bindings.len(), "FBX rotation layers")?;
+        for binding in bindings {
             self.context.check_cancelled()?;
-            signals.push(Signal::Constant(f64::from(weight) * 100.0));
-        }
-        let mut animated = self.budget.array(
-            bindings.len().min(weights.len()),
-            "FBX animated morph lanes",
-        )?;
-        for entries in bindings.chunk_by(|a, b| a.target == b.target) {
-            self.context.check_cancelled()?;
-            let Target::Morph(_, target_index) = entries[0].target else {
-                continue;
-            };
-            let index = target_index as usize;
-            let default = weights
-                .get(index)
-                .copied()
-                .map(|value| f64::from(value) * 100.0)
-                .ok_or_else(|| invalid("morph animation target index is outside the mesh"))?;
-            let Some(active) = self.active_bindings(entries)? else {
-                continue;
-            };
-            let Some(signal) = self.lane(
-                active,
-                0,
-                &["d|DeformPercent", "DeformPercent", "d|X", "X", "d"],
-                default,
-            )?
-            else {
-                continue;
-            };
-            if signal.unchanged(default) {
-                continue;
-            }
-            let mode = match self.shape([&signal])? {
-                Ok(mode) => mode,
-                Err(reason) => {
-                    self.loss(entries[0].target, reason)?;
-                    continue;
+            let blend = match self.effect(binding) {
+                Effect::Replace => None,
+                Effect::Blend(blend) => Some(blend),
+                Effect::Skip => continue,
+                Effect::Unsupported(reason) => {
+                    self.loss(binding.target, reason)?;
+                    return Ok(None);
                 }
             };
-            signals[index] = signal;
-            animated.push((index, mode));
-        }
-        if animated.is_empty() {
-            return Ok(());
-        }
-        match self.shape(&signals)? {
-            Ok(interpolation) => {
-                let target_count = weights.len();
-                let Some(Timeline { ticks, times }) =
-                    self.timeline(&signals, bindings[0].target)?
-                else {
-                    return Ok(());
+            let mut signals = defaults.map(Signal::Constant);
+            for (lane, signal) in signals.iter_mut().enumerate() {
+                let default = blend.map_or(defaults[lane], |blend| blend.default(defaults[lane]));
+                let Some(next) = self.read_lane(binding, lane, &properties[lane], default)? else {
+                    return Ok(None);
                 };
-                let stride = stride(interpolation);
-                let mut values = self.budget.array(
-                    product(product(ticks.len(), stride)?, target_count)?,
-                    "FBX grouped morph animation samples",
-                )?;
-                for tick in ticks {
-                    let start = values.len();
-                    values.resize(start + stride * target_count, 0.0);
-                    for (lane, signal) in signals.iter().enumerate() {
-                        self.context.check_cancelled()?;
-                        let (rows, _) = signal.at(tick, self.range).rows(interpolation);
-                        for row in 0..stride {
-                            values[start + row * target_count + lane] = narrow(rows[row] * 0.01)?;
-                        }
-                    }
-                }
-                let target = AnimationTarget::MeshInstanceMorphWeights(instance_id);
-                let channel = AnimationChannel::new(
-                    target,
-                    interpolation,
-                    times,
-                    AnimationValues::MorphWeights {
-                        target_count,
-                        values,
-                    },
-                );
-                push(&mut self.channels, channel, self.context)
+                *signal = next;
             }
-            Err(_) => {
-                // Each weight can still be exact when the mesh has both smooth and stepped lanes.
-                for (index, interpolation) in animated {
-                    let signal = &signals[index];
-                    let target_index = index as u32;
-                    let Some(Timeline { ticks, times }) =
-                        self.timeline([signal], Target::Morph(instance.mesh, target_index))?
-                    else {
-                        continue;
-                    };
-                    let mut values = self.budget.array(
-                        product(ticks.len(), stride(interpolation))?,
-                        "FBX sparse morph animation samples",
-                    )?;
-                    for tick in ticks {
-                        self.context.check_cancelled()?;
-                        let (rows, count) = signal.at(tick, self.range).rows(interpolation);
-                        for &row in &rows[..count] {
-                            values.push(narrow(row * 0.01)?);
-                        }
-                    }
-                    let target = AnimationTarget::SparseMorphWeight {
-                        instance: instance_id,
-                        target_index,
-                    };
-                    let channel = AnimationChannel::new(
-                        target,
-                        interpolation,
-                        times,
-                        AnimationValues::Scalar(values),
-                    );
-                    push(&mut self.channels, channel, self.context)?;
-                }
-                Ok(())
-            }
+            layers.push(RotationLayer { blend, signals });
         }
+        ComposedRotation {
+            node: model.targets[1],
+            order: model.transform.order,
+            defaults,
+            layers: &layers,
+            range: self.range,
+        }
+        .channel(self.budget, self.context)
     }
 
     fn active_bindings<'b, 'curve, 'tree, 'src>(
@@ -373,8 +290,8 @@ impl<'a, 'io> Projection<'a, 'io> {
         Ok(Some(bindings))
     }
 
-    fn effect(&self, binding: &Binding<'_, '_, '_>) -> Effect {
-        self.layers[binding.layer].effect(binding.layer, binding.target)
+    fn effect(&self, binding: &Binding<'_, '_, '_>) -> Effect<'a> {
+        self.layers[binding.layer].effect(binding.target)
     }
 
     fn lane(
@@ -388,31 +305,44 @@ impl<'a, 'io> Projection<'a, 'io> {
         for binding in bindings {
             self.context.check_cancelled()?;
             let effect = self.effect(binding);
-            let default = match effect {
+            let blend = match effect {
                 Effect::Skip => continue,
                 Effect::Unsupported(reason) => {
                     self.loss(binding.target, reason)?;
                     return Ok(None);
                 }
-                Effect::Affine([1.0, _]) => 0.0,
-                _ => authored,
+                Effect::Blend(blend) => Some(blend),
+                Effect::Replace => None,
             };
-            let curve = binding.curves[lane];
-            if let Some(curve) = curve
-                && let Some(reason) = curve.unsupported(self.range, self.context)?
-            {
-                self.loss(binding.target, reason)?;
+            let default = blend.map_or(authored, |blend| blend.default(authored));
+            let Some(layer) = self.read_lane(binding, lane, property_names, default)? else {
                 return Ok(None);
-            }
-            let default = binding.props.number_any(property_names)?.unwrap_or(default);
-            let layer = Signal::read(curve, default, self.range, self.budget, self.context)?;
-            signal = if let Effect::Affine(weights) = effect {
-                signal.blend(layer, weights, self.range, self.budget, self.context)?
+            };
+            signal = if let Some(blend) = blend {
+                blend.scalar(signal, layer, self.range, self.budget, self.context)?
             } else {
                 layer
             };
         }
         Ok(Some(signal))
+    }
+
+    fn read_lane(
+        &mut self,
+        binding: &Binding<'_, '_, '_>,
+        lane: usize,
+        property_names: &[&str],
+        default: f64,
+    ) -> Result<Option<Signal>, ImportError> {
+        let curve = binding.curves[lane];
+        if let Some(curve) = curve
+            && let Some(reason) = curve.unsupported(self.range, self.context)?
+        {
+            self.loss(binding.target, reason)?;
+            return Ok(None);
+        }
+        let default = binding.props.number_any(property_names)?.unwrap_or(default);
+        Signal::read(curve, default, self.range, self.budget, self.context).map(Some)
     }
 
     fn shape<'s>(

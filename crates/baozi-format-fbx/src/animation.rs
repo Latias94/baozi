@@ -5,23 +5,23 @@ use crate::{copy_string, deform::MorphBinding, scene::Models, tree::push};
 
 mod connections;
 mod curve;
+mod layers;
 mod output;
 mod rotation;
 mod signal;
 
 pub(crate) use connections::{Component, Source};
 
-use connections::{Binding, BoundStack, Layer, MorphSource};
+use connections::{Binding, BoundStack, MorphSource};
+use layers::Layer;
 use output::Projection;
 
 pub(crate) struct PreparedStack<'a, 'tree, 'src> {
-    id: i64,
     name: Option<&'tree str>,
     range: TimeRange,
-    channels: Vec<AnimationChannel>,
+    pub(crate) channels: Vec<AnimationChannel>,
     layers: Option<Vec<Layer>>,
     morphs: Vec<Binding<'a, 'tree, 'src, MorphSource>>,
-    pending_layer_warning: bool,
 }
 
 impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
@@ -40,30 +40,20 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                 nodes,
                 morphs,
                 range,
-                layer_switches,
-            } = self.bind(stack, models, context)?;
-            let mut channels = Vec::new();
-            if layer_switches {
-                if !nodes.is_empty() {
-                    recover_layer_switches(stack.id, context)?;
-                }
-            } else {
-                // Only emitted transform channels affect pivot and inheritance projection.
-                let mut projection = Projection::new(&layers, range, budget, context, channels);
-                projection.nodes(scene, models, &nodes)?;
-                channels = projection.channels;
-            }
+            } = self.bind(stack, models, budget, context)?;
+            // Only emitted transform channels affect pivot and inheritance projection.
+            let mut projection = Projection::new(&layers, range, budget, context, Vec::new());
+            projection.nodes(scene, models, &nodes)?;
+            let channels = projection.channels;
             if !channels.is_empty() || !morphs.is_empty() {
                 push(
                     &mut stacks,
                     PreparedStack {
-                        id: stack.id,
                         name: stack.name(),
                         range,
                         channels,
-                        layers: (!layer_switches && !morphs.is_empty()).then_some(layers),
+                        layers: (!morphs.is_empty()).then_some(layers),
                         morphs,
-                        pending_layer_warning: layer_switches && nodes.is_empty(),
                     },
                     context,
                 )?;
@@ -96,15 +86,12 @@ pub(crate) fn finish(
         context.check_cancelled()?;
         let mut channels = stack.channels;
         let bindings = connections::bind_morphs(stack.morphs, &by_source, context)?;
-        if !bindings.is_empty() {
-            if let Some(layers) = stack.layers {
-                let mut projection =
-                    Projection::new(&layers, stack.range, budget, context, channels);
-                projection.morphs(scene, &instances, &bindings)?;
-                channels = projection.channels;
-            } else if stack.pending_layer_warning {
-                recover_layer_switches(stack.id, context)?;
-            }
+        if !bindings.is_empty()
+            && let Some(layers) = stack.layers
+        {
+            let mut projection = Projection::new(&layers, stack.range, budget, context, channels);
+            projection.morphs(scene, &instances, &bindings)?;
+            channels = projection.channels;
         }
         if channels.is_empty() {
             continue;
@@ -118,14 +105,6 @@ pub(crate) fn finish(
         push(&mut scene.animations, clip, context)?;
     }
     Ok(())
-}
-
-fn recover_layer_switches(id: i64, context: &mut ImportContext<'_>) -> Result<(), ImportError> {
-    context.recover(
-        "fbx.animation_layer",
-        format!("FBX animation stack {id} uses muted or solo layers; omitted its channels"),
-        None,
-    )
 }
 
 #[derive(Clone, Copy)]

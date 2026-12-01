@@ -11,10 +11,13 @@ mod bind;
 mod blend;
 mod skin;
 
+pub(crate) use blend::MorphInbetween;
+
 pub(crate) struct MorphBinding {
     pub(crate) source: i64,
     pub(crate) mesh: MeshId,
     pub(crate) target_index: u32,
+    pub(crate) inbetween: Option<MorphInbetween>,
 }
 
 struct MeshSource<'a, 'tree, 'source> {

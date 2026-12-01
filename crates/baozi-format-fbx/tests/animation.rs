@@ -577,6 +577,15 @@ fn recovers_discontinuous_mixed_track_without_losing_independent_steps() {
 
 #[test]
 fn groups_morph_weights_with_authored_defaults_for_all_mesh_instances() {
+    check_grouped_morph_weights(false);
+}
+
+#[test]
+fn animated_layer_weight_applies_to_grouped_morph_channels() {
+    check_grouped_morph_weights(true);
+}
+
+fn check_grouped_morph_weights(layered: bool) {
     let weight = curve(8, &[0, 2 * TICKS], &[20.0, 80.0], &[4], &[[0.0; 4]], &[2]);
     let source = fixture(
         "",
@@ -622,6 +631,29 @@ fn groups_morph_weights_with_authored_defaults_for_all_mesh_instances() {
         C: "OP", 8,4,"d|DeformPercent""#,
         "",
     );
+    let source = if layered {
+        let weight = curve(23, &[0, 2 * TICKS], &[0.0, 100.0], &[4], &[], &[2]);
+        let objects = format!(
+            r#"AnimationLayer: 20, "AnimLayer::Add", "" {{}}
+            AnimationCurveNode: 21, "AnimCurveNode::DeformPercent", "" {{
+                Properties70: {{ P: "d|DeformPercent", "Number", "", "A", 40 }}
+            }}
+            AnimationCurveNode: 22, "AnimCurveNode::Weight", "" {{}}
+            {weight}
+            Geometry: 10,"#,
+        );
+        source.replace("Geometry: 10,", &objects).replace(
+            r#"C: "OO", 3,2"#,
+            r#"C: "OO", 3,2
+        C: "OO", 20,2
+        C: "OO", 21,20
+        C: "OP", 21,13,"DeformPercent"
+        C: "OP", 22,20,"Weight"
+        C: "OP", 23,22,"d|Weight""#,
+        )
+    } else {
+        source
+    };
     let scene = importer(ImportMode::Strict)
         .read_bytes("shape.fbx", source.as_bytes())
         .unwrap()
@@ -641,7 +673,7 @@ fn groups_morph_weights_with_authored_defaults_for_all_mesh_instances() {
             channel.values,
             AnimationValues::MorphWeights {
                 target_count: 2,
-                values: vec![0.2, 0.3, 0.8, 0.3]
+                values: vec![0.2, 0.3, if layered { 1.2 } else { 0.8 }, 0.3]
             }
         );
     }

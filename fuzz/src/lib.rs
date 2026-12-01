@@ -23,3 +23,6 @@ mod gltf_seed_tests;
 
 #[cfg(test)]
 mod usd_seed_tests;
+
+#[cfg(test)]
+mod fbx_profile_seed_tests;

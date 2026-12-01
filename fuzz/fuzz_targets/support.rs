@@ -101,8 +101,13 @@ pub(crate) fn read_fbx_with_discovery(
     mode: ImportMode,
 ) -> Result<ImportWithDiscovery, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    let importers = IMPORTERS.get_or_init(|| {
+        let limits = PARSER_LIMITS.with_max_total_bytes(96 * 1024);
+        [ImportMode::Lenient, ImportMode::Strict]
+            .map(|mode| importer(FbxImporter, limits).with_mode(mode))
+    });
     Ok(read_with_discovery(
-        for_mode(&IMPORTERS, FbxImporter, mode),
+        &importers[usize::from(mode == ImportMode::Strict)],
         "fuzz.fbx",
         FramedInput::parse(data, false)?,
     ))

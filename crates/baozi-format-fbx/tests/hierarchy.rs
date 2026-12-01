@@ -462,7 +462,7 @@ Objects:"#,
 }
 
 #[test]
-fn descendants_inherit_the_authored_scale_after_compensation_is_skipped() {
+fn translation_only_compensation_keeps_descendant_scale_under_a_static_parent() {
     let body = INHERITANCE
         .replace(
             r#"P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3"#,
@@ -487,11 +487,10 @@ fn descendants_inherit_the_authored_scale_after_compensation_is_skipped() {
     C: "OP", 22,11,"Lcl Translation""#,
     );
     let input = format!("{HEADER}{body}");
-    let report = importer(ImportMode::Lenient)
-        .read_bytes("fallback-inherit.fbx", input.as_bytes())
+    let report = importer(ImportMode::Strict)
+        .read_bytes("translation-inherit.fbx", input.as_bytes())
         .unwrap();
-    assert_eq!(report.diagnostics.len(), 1);
-    assert_eq!(report.diagnostics[0].code, "fbx.animated_inheritance");
+    assert!(report.diagnostics.is_empty());
     let scene = report.scene;
     assert_eq!(scene.animations[0].channels.len(), 1);
     let child = scene
@@ -502,7 +501,7 @@ fn descendants_inherit_the_authored_scale_after_compensation_is_skipped() {
     let angle = 65.0_f64.to_radians();
     close_vec(
         scene.compute_world_transforms()[child].transform_vector3(Vec3::new(1.0, 0.0, 0.0)),
-        [2.0 * angle.cos(), 3.0 * angle.sin(), 0.0],
+        [2.0 * angle.cos(), 2.0 * angle.sin(), 0.0],
     );
 }
 

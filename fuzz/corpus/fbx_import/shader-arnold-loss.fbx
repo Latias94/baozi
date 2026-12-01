@@ -1,0 +1,23 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Material: 1, "Material::Arnold", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "Maya|baseColor", "Color", "", "A", 1,0.5,0.25
+            P: "Maya|subsurface", "Float", "", "A", 0.25
+            P: "Maya|opacity", "Color", "", "A", 0.25,0.5,0.75
+        }
+    }
+    Implementation: 2, "Implementation::Arnold", "" {
+        Properties70: { P: "RenderAPI", "KString", "", "", "ARNOLD_SHADER_ID" }
+    }
+    BindingTable: 3, "BindingTable::root", "" {
+        Entry: "Maya|subsurface", "FbxPropertyEntry", "subsurface", "FbxSemanticEntry"
+        Entry: "Maya|opacity", "FbxPropertyEntry", "opacity", "FbxSemanticEntry"
+    }
+}
+Connections: {
+    C: "OO",1,2
+    C: "OO",3,2
+}

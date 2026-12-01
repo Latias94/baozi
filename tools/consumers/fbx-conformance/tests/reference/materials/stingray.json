@@ -1,0 +1,12 @@
+[
+  {"name": "Stingray", "shader": "stingray", "maps": {
+    "base_color": {"value": [0.25, 0.5, 1, 1], "texture": "Embedded", "enabled": true},
+    "base_factor": {"value": [1, 0, 0, 0], "texture": null, "enabled": false},
+    "metalness": {"value": [0, 0, 0, 0], "texture": "Embedded", "enabled": true},
+    "roughness": {"value": [0.375, 0, 0, 0], "texture": "Embedded", "enabled": true},
+    "glossiness": {"value": [0.625, 0, 0, 0], "texture": null, "enabled": false},
+    "normal": {"value": [0, 0, 0, 0], "texture": "DisabledOrEnvironment", "enabled": false},
+    "emission_factor": {"value": [2, 0, 0, 0], "texture": null, "enabled": false},
+    "emission_color": {"value": [0, 0, 0, 1], "texture": "Embedded", "enabled": true}
+  }}
+]

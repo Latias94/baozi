@@ -81,12 +81,97 @@ static void print_error(const ufbx_error *error)
     fputs(message, stderr);
 }
 
+static void print_string(ufbx_string value)
+{
+    fputc('"', stdout);
+    for (size_t i = 0; i < value.length; i++) {
+        unsigned char c = (unsigned char)value.data[i];
+        if (c == '"' || c == '\\') printf("\\%c", c);
+        else if (c < 32) printf("\\u%04x", (unsigned)c);
+        else fputc(c, stdout);
+    }
+    fputc('"', stdout);
+}
+
+static const char *material_shader(ufbx_shader_type type)
+{
+    switch (type) {
+    case UFBX_SHADER_3DS_MAX_PHYSICAL_MATERIAL: return "max_physical";
+    case UFBX_SHADER_3DS_MAX_PBR_METAL_ROUGH: return "max_metal_rough";
+    case UFBX_SHADER_3DS_MAX_PBR_SPEC_GLOSS: return "max_spec_gloss";
+    case UFBX_SHADER_GLTF_MATERIAL: return "max_gltf";
+    case UFBX_SHADER_OPENPBR_MATERIAL: return "openpbr";
+    case UFBX_SHADER_ARNOLD_STANDARD_SURFACE: return "arnold";
+    case UFBX_SHADER_OSL_STANDARD_SURFACE: return "osl";
+    case UFBX_SHADER_SHADERFX_GRAPH: return "stingray";
+    default: return "other";
+    }
+}
+
+static void print_materials(const ufbx_scene *scene)
+{
+    static const struct {
+        const char *name;
+        ufbx_material_pbr_map index;
+    } properties[] = {
+        { "base_color", UFBX_MATERIAL_PBR_BASE_COLOR },
+        { "base_factor", UFBX_MATERIAL_PBR_BASE_FACTOR },
+        { "metalness", UFBX_MATERIAL_PBR_METALNESS },
+        { "roughness", UFBX_MATERIAL_PBR_ROUGHNESS },
+        { "glossiness", UFBX_MATERIAL_PBR_GLOSSINESS },
+        { "normal", UFBX_MATERIAL_PBR_NORMAL_MAP },
+        { "opacity", UFBX_MATERIAL_PBR_OPACITY },
+        { "specular_factor", UFBX_MATERIAL_PBR_SPECULAR_FACTOR },
+        { "specular_color", UFBX_MATERIAL_PBR_SPECULAR_COLOR },
+        { "ior", UFBX_MATERIAL_PBR_SPECULAR_IOR },
+        { "anisotropy", UFBX_MATERIAL_PBR_SPECULAR_ANISOTROPY },
+        { "rotation", UFBX_MATERIAL_PBR_SPECULAR_ROTATION },
+        { "transmission", UFBX_MATERIAL_PBR_TRANSMISSION_FACTOR },
+        { "transmission_color", UFBX_MATERIAL_PBR_TRANSMISSION_COLOR },
+        { "transmission_depth", UFBX_MATERIAL_PBR_TRANSMISSION_DEPTH },
+        { "coat_factor", UFBX_MATERIAL_PBR_COAT_FACTOR },
+        { "coat_roughness", UFBX_MATERIAL_PBR_COAT_ROUGHNESS },
+        { "coat_normal", UFBX_MATERIAL_PBR_COAT_NORMAL },
+        { "emission_factor", UFBX_MATERIAL_PBR_EMISSION_FACTOR },
+        { "emission_color", UFBX_MATERIAL_PBR_EMISSION_COLOR },
+        { "sheen_factor", UFBX_MATERIAL_PBR_SHEEN_FACTOR },
+        { "sheen_color", UFBX_MATERIAL_PBR_SHEEN_COLOR },
+        { "sheen_roughness", UFBX_MATERIAL_PBR_SHEEN_ROUGHNESS },
+        { "film_factor", UFBX_MATERIAL_PBR_THIN_FILM_FACTOR },
+        { "film_thickness", UFBX_MATERIAL_PBR_THIN_FILM_THICKNESS },
+        { "film_ior", UFBX_MATERIAL_PBR_THIN_FILM_IOR },
+    };
+    fputs("[", stdout);
+    for (size_t i = 0; i < scene->materials.count; i++) {
+        const ufbx_material *material = scene->materials.data[i];
+        printf("%s\n  {\"name\": ", i ? "," : "");
+        print_string(material->name);
+        printf(", \"shader\": \"%s\", \"maps\": {", material_shader(material->shader_type));
+        const char *separator = "";
+        for (size_t j = 0; j < sizeof(properties) / sizeof(properties[0]); j++) {
+            const ufbx_material_map *map = &material->pbr.maps[properties[j].index];
+            const ufbx_vec4 v = map->value_vec4;
+            if (!map->has_value && !map->texture && !v.x && !v.y && !v.z && !v.w) continue;
+            printf("%s\n    \"%s\": {\"value\": [%.17g, %.17g, %.17g, %.17g], \"texture\": ",
+                separator, properties[j].name, v.x, v.y, v.z, v.w);
+            if (map->texture) print_string(map->texture->name);
+            else fputs("null", stdout);
+            printf(", \"enabled\": %s}", map->texture_enabled ? "true" : "false");
+            separator = ",";
+        }
+        fputs("\n  }}", stdout);
+    }
+    puts("\n]");
+}
+
 int main(int argc, char **argv)
 {
     const bool vertices = argc > 1 && strcmp(argv[1], "--vertices") == 0;
-    const int file_arg = vertices ? 2 : 1;
-    if (argc <= file_arg) {
-        fputs("Usage: ufbx-oracle [--vertices] FILE [CLIP_FRACTION ...]\n", stderr);
+    const bool materials = argc > 1 && strcmp(argv[1], "--materials") == 0;
+    const int file_arg = vertices || materials ? 2 : 1;
+    if (argc <= file_arg || (materials && argc != file_arg + 1)) {
+        fputs("Usage: ufbx-oracle [--vertices] FILE [CLIP_FRACTION ...]\n"
+            "       ufbx-oracle --materials FILE\n", stderr);
         return 2;
     }
     ufbx_load_opts load = { 0 };
@@ -96,6 +181,11 @@ int main(int argc, char **argv)
     if (!authored) {
         print_error(&error);
         return 1;
+    }
+    if (materials) {
+        print_materials(authored);
+        ufbx_free_scene(authored);
+        return 0;
     }
 
     world_bounds rest = measure(authored);

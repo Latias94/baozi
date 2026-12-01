@@ -3,12 +3,12 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
 use crate::invalid;
 
-use super::{
-    TimeRange,
-    curve::{Curve, Key, Segment},
-};
+use super::{TimeRange, curve::Curve};
 
-/// A knot stores the exact value and both one-sided limits. They differ on FBX holds.
+mod profile;
+mod weighted;
+
+/// A knot stores the exact value and both one-sided limits.
 #[derive(Clone, Copy)]
 pub(super) struct Knot {
     tick: i64,
@@ -58,37 +58,15 @@ impl Signal {
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
-        let keys = curve.map_or(&[][..], |curve| curve.keys.as_slice());
-        let first = match keys {
-            [] => return Ok(Self::Constant(default)),
-            [key] => return Ok(Self::Constant(key.value)),
-            [first, ..] => first,
+        context.check_cancelled()?;
+        let Some(curve) = curve else {
+            return Ok(Self::Constant(default));
         };
-        let last = &keys[keys.len() - 1];
-        if range.end <= first.tick {
-            return Ok(Self::Constant(first.value));
+        match curve.keys.as_slice() {
+            [] => Ok(Self::Constant(default)),
+            [key] => Ok(Self::Constant(key.value)),
+            [first, .., last] => profile::read(curve, first, last, range, budget, context),
         }
-        if range.start >= last.tick {
-            return Ok(Self::Constant(last.value));
-        }
-        let first_inside = keys.partition_point(|key| key.tick <= range.start);
-        let after_inside = keys
-            .partition_point(|key| key.tick < range.end)
-            .max(first_inside);
-        let inside = &keys[first_inside..after_inside];
-        let mut knots = budget.array(add_count(inside.len(), 2)?, "FBX clipped curve knots")?;
-        knots.push(curve_at(keys, range.start, range));
-        for key in inside {
-            context.check_cancelled()?;
-            knots.push(curve_at(keys, key.tick, range));
-        }
-        if range.end != range.start {
-            knots.push(curve_at(keys, range.end, range));
-        }
-        if knots.len() == 1 {
-            return Ok(Self::Constant(knots[0].value));
-        }
-        Ok(Self::Spline(knots))
     }
 
     pub(super) fn blend(
@@ -148,6 +126,8 @@ impl Signal {
         };
         match knots.binary_search_by_key(&tick, |key| key.tick) {
             Ok(index) => knots[index],
+            Err(0) => Knot::flat(tick, knots[0].value),
+            Err(index) if index == knots.len() => Knot::flat(tick, knots[index - 1].value),
             Err(index) => {
                 let (a, b) = (knots[index - 1], knots[index]);
                 interpolate(tick, a, b, range)
@@ -196,89 +176,45 @@ fn affine(
     Ok(knots)
 }
 
-fn curve_at(keys: &[Key], tick: i64, range: TimeRange) -> Knot {
-    match keys.binary_search_by_key(&tick, |key| key.tick) {
-        Ok(index) => {
-            let key = &keys[index];
-            let mut knot = Knot::flat(tick, key.value);
-            if index > 0 {
-                let (_, incoming) = interval(&keys[index - 1], key, range);
-                knot.incoming = incoming;
-            }
-            if let Some(next) = keys.get(index + 1) {
-                let (outgoing, _) = interval(key, next, range);
-                knot.outgoing = outgoing;
-                knot.cubic = key.segment == Segment::Cubic;
-            }
-            knot
-        }
-        Err(0) => Knot::flat(tick, keys[0].value),
-        Err(index) if index == keys.len() => Knot::flat(tick, keys[index - 1].value),
-        Err(index) => {
-            let (left, right) = (&keys[index - 1], &keys[index]);
-            let (outgoing, incoming) = interval(left, right, range);
-            let mut a = Knot::flat(left.tick, left.value);
-            let mut b = Knot::flat(right.tick, right.value);
-            a.outgoing = outgoing;
-            a.cubic = left.segment == Segment::Cubic;
-            b.incoming = incoming;
-            interpolate(tick, a, b, range)
-        }
-    }
-}
-
-fn interval(left: &Key, right: &Key, range: TimeRange) -> (Edge, Edge) {
-    match left.segment {
-        Segment::Hold | Segment::HoldNext => {
-            let value = if left.segment == Segment::Hold {
-                left.value
-            } else {
-                right.value
-            };
-            let edge = Edge { value, slope: 0.0 };
-            (edge, edge)
-        }
-        Segment::Linear => {
-            let slope = (right.value - left.value) / range.seconds(left.tick, right.tick);
-            (
-                Edge {
-                    value: left.value,
-                    slope,
-                },
-                Edge {
-                    value: right.value,
-                    slope,
-                },
-            )
-        }
-        Segment::Cubic => (
-            Edge {
-                value: left.value,
-                slope: left.outgoing,
-            },
-            Edge {
-                value: right.value,
-                slope: right.incoming,
-            },
-        ),
-    }
-}
-
 fn interpolate(tick: i64, a: Knot, b: Knot, range: TimeRange) -> Knot {
-    let duration = range.seconds(a.tick, b.tick);
-    let t = range.seconds(a.tick, tick) / duration;
-    // Evaluate the same cubic and its derivative when another axis or layer splits it.
-    let [c0, c1, c2, c3] = polynomial(a.outgoing, b.incoming, duration, a.cubic);
-    let edge = Edge {
-        value: c0 + t * (c1 + t * (c2 + t * c3)),
-        slope: (c1 + t * (2.0 * c2 + t * 3.0 * c3)) / duration,
-    };
+    let edge = evaluate(
+        [a.outgoing, b.incoming],
+        i128::from(tick) - i128::from(a.tick),
+        i128::from(b.tick) - i128::from(tick),
+        range.seconds(a.tick, b.tick),
+        a.cubic,
+    );
     Knot {
         tick,
         value: edge.value,
         incoming: edge,
         outgoing: edge,
         cubic: a.cubic,
+    }
+}
+
+fn evaluate([a, b]: [Edge; 2], elapsed: i128, remaining: i128, duration: f64, cubic: bool) -> Edge {
+    if elapsed == 0 {
+        return a;
+    }
+    if remaining == 0 {
+        return b;
+    }
+    // Evaluate from the nearer endpoint so short offsets survive large time spans.
+    let (a, b, offset, direction) = if elapsed <= remaining {
+        (a, b, elapsed, 1.0)
+    } else {
+        let reverse = |edge: Edge| Edge {
+            slope: -edge.slope,
+            ..edge
+        };
+        (reverse(b), reverse(a), remaining, -1.0)
+    };
+    let t = offset as f64 / (elapsed + remaining) as f64;
+    let [c0, c1, c2, c3] = polynomial(a, b, duration, cubic);
+    Edge {
+        value: c0 + t * (c1 + t * (c2 + t * c3)),
+        slope: direction * (c1 + t * (2.0 * c2 + t * 3.0 * c3)) / duration,
     }
 }
 

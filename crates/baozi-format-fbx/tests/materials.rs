@@ -11,6 +11,9 @@ use baozi_import::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+#[path = "materials/profiles.rs"]
+mod profiles;
+
 fn ascii(objects: &str, connections: &str) -> String {
     format!(
         r#"; FBX 7.4.0 project file

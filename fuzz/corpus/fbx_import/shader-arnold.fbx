@@ -1,0 +1,74 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Material: 1, "Material::Arnold", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "Maya|weight", "Float", "", "A", 0.75
+            P: "Maya|baseColor", "Color", "", "A", 0.25,0.5,1
+            P: "Maya|metalness", "Float", "", "A", 0.25
+            P: "Maya|specularRoughness", "Float", "", "A", 0.375
+            P: "Maya|ior", "Float", "", "A", 1.625
+            P: "Maya|coat", "Float", "", "A", 0.5
+            P: "Maya|coatRoughness", "Float", "", "A", 0.125
+            P: "Maya|transmission", "Float", "", "A", 0.5
+            P: "Maya|transmissionColor", "Color", "", "A", 1,0.5,0.25
+            P: "Maya|transmissionDepth", "Float", "", "A", 8
+            P: "Maya|specularAnisotropy", "Float", "", "A", 0.625
+            P: "Maya|specularRotation", "Float", "", "A", 0.25
+            P: "Maya|thinFilmThickness", "Float", "", "A", 280
+            P: "Maya|thinFilmIOR", "Float", "", "A", 1.375
+            P: "Maya|opacity", "Color", "", "A", 0.625,0.625,0.625
+            P: "Maya|emission", "Float", "", "A", 2
+            P: "Maya|emissionColor", "Color", "", "A", 0.5,0.25,1
+        }
+    }
+    Implementation: 2, "Implementation::Arnold", "" {
+        Properties70: { P: "RenderAPI", "KString", "", "", "ARNOLD_SHADER_ID" }
+    }
+    BindingTable: 3, "BindingTable::root", "" {
+        Entry: "Maya|weight", "FbxPropertyEntry", "base", "FbxSemanticEntry"
+        Entry: "Maya|baseColor", "FbxPropertyEntry", "baseColor", "FbxSemanticEntry"
+        Entry: "Maya|metalness", "FbxPropertyEntry", "metalness", "FbxSemanticEntry"
+        Entry: "Maya|specularRoughness", "FbxPropertyEntry", "specularRoughness", "FbxSemanticEntry"
+        Entry: "specularIOR", "FbxSemanticEntry", "Maya|ior", "FbxPropertyEntry"
+        Entry: "Maya|coat", "FbxPropertyEntry", "coat", "FbxSemanticEntry"
+        Entry: "Maya|coatRoughness", "FbxPropertyEntry", "coatRoughness", "FbxSemanticEntry"
+        Entry: "Maya|transmission", "FbxPropertyEntry", "transmission", "FbxSemanticEntry"
+        Entry: "Maya|transmissionColor", "FbxPropertyEntry", "transmissionColor", "FbxSemanticEntry"
+        Entry: "Maya|transmissionDepth", "FbxPropertyEntry", "transmissionDepth", "FbxSemanticEntry"
+        Entry: "Maya|specularAnisotropy", "FbxPropertyEntry", "specularAnisotropy", "FbxSemanticEntry"
+        Entry: "Maya|specularRotation", "FbxPropertyEntry", "specularRotation", "FbxSemanticEntry"
+        Entry: "Maya|thinFilmThickness", "FbxPropertyEntry", "thinFilmThickness", "FbxSemanticEntry"
+        Entry: "Maya|thinFilmIOR", "FbxPropertyEntry", "thinFilmIOR", "FbxSemanticEntry"
+        Entry: "Maya|opacity", "FbxPropertyEntry", "opacity", "FbxSemanticEntry"
+        Entry: "Maya|emission", "FbxPropertyEntry", "emission", "FbxSemanticEntry"
+        Entry: "Maya|emissionColor", "FbxPropertyEntry", "emissionColor", "FbxSemanticEntry"
+        Entry: "Maya|normalInput", "FbxPropertyEntry", "normalCamera", "FbxSemanticEntry"
+        Entry: "Maya|coatNormal", "FbxPropertyEntry", "coatNormal", "FbxSemanticEntry"
+    }
+    Texture: 4, "Texture::Embedded", "" {
+        Type: "TextureVideoClip"
+        FileName: "sample.png"
+        Content: , "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jVBsAAAAASUVORK5CYII="
+    }
+    Material: 5, "Material::OSL", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "base", "Float", "", "A", 0.5
+            P: "base_color", "Color", "", "A", 0.25,1,0.5
+            P: "specular_roughness", "Float", "", "A", 0.25
+            P: "specular_IOR", "Float", "", "A", 1.5
+        }
+    }
+    Implementation: 6, "Implementation::OSL", "" {
+        Properties70: { P: "RenderAPI", "KString", "", "", "OSL" }
+    }
+}
+Connections: {
+    C: "OO",1,2
+    C: "OO",3,2
+    C: "OO",5,6
+    C: "OP",4,1,"Maya|normalInput"
+    C: "OP",4,1,"Maya|coatNormal"
+}

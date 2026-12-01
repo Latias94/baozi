@@ -1,7 +1,41 @@
 use baozi_core::TextureRole;
-use baozi_import::ImportError;
+use baozi_import::{ImportContext, ImportError};
 
 use crate::properties::PropertySet;
+
+use super::inputs::{Field, Inputs};
+use super::shader::Profile;
+use super::short_name;
+
+pub(super) fn local_name(key: &str) -> &str {
+    [
+        "Maya|",
+        "Blender|",
+        "3dsMax|main|",
+        "3dsMax|Parameters|",
+        "3dsMax|extension|",
+        "main|",
+        "extension|",
+    ]
+    .iter()
+    .find_map(|prefix| key.strip_prefix(prefix))
+    .unwrap_or(key)
+}
+
+pub(super) fn unsupported_slot(
+    id: i64,
+    property: &str,
+    context: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    context.recover(
+        "fbx.texture_slot",
+        format!(
+            "FBX material {id} uses unsupported texture slot {:?}",
+            short_name(property)
+        ),
+        None,
+    )
+}
 
 /// FBX property names used by direct material inputs and the supported DCC namespaces.
 pub(super) struct PropertyName {
@@ -11,17 +45,7 @@ pub(super) struct PropertyName {
 
 impl PropertyName {
     pub(super) fn new(key: &str, texture: bool) -> Option<Self> {
-        let key = [
-            "Maya|",
-            "Blender|",
-            "3dsMax|main|",
-            "3dsMax|Parameters|",
-            "main|",
-            "extension|",
-        ]
-        .iter()
-        .find_map(|prefix| key.strip_prefix(prefix))
-        .unwrap_or(key);
+        let key = local_name(key);
         let key = if texture {
             key.strip_prefix("TEX_").unwrap_or(key)
         } else {
@@ -50,6 +74,139 @@ impl PropertyName {
     pub(super) fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
+}
+
+pub(super) struct ProfileSlot {
+    pub(super) role: TextureRole,
+    pub(super) replaces_factor: bool,
+}
+
+impl ProfileSlot {
+    pub(super) fn read(
+        profile: Profile,
+        semantic: &str,
+        inputs: &Inputs<'_, '_>,
+        roughness_inverted: bool,
+        id: i64,
+        context: &mut ImportContext<'_>,
+    ) -> Result<Option<Self>, ImportError> {
+        use TextureRole as Role;
+
+        let local = local_name(semantic);
+        if profile == Profile::Stingray
+            && matches!(
+                local,
+                "TEX_global_diffuse_cube" | "TEX_global_specular_cube" | "TEX_brdf_lut"
+            )
+        {
+            // Lighting inputs belong to the ShaderFX environment, outside the surface material.
+            return Ok(None);
+        }
+        if profile.uses_max_map_switches() && is_max_map_index(local) {
+            // Max repeats its named material connections as parameter-block map indices.
+            return Ok(None);
+        }
+        let field = Field::read(profile, semantic, true);
+        if let Some(extension) = field.and_then(extension_switch)
+            && profile == Profile::MaxGltf
+            && inputs.switch(extension)? == Some(false)
+        {
+            return Ok(None);
+        }
+        let spec_gloss = profile == Profile::MaxSpecGloss;
+        let role = match field {
+            Some(Field::BaseColor) if spec_gloss => Some(Role::Diffuse),
+            Some(Field::BaseColor) => Some(Role::BaseColor),
+            Some(Field::Metallic) => Some(Role::Metallic),
+            Some(Field::PackedMetalRough) => Some(Role::MetallicRoughness),
+            Some(Field::Roughness) if roughness_inverted => Some(Role::Glossiness),
+            Some(Field::Glossiness) if spec_gloss && !roughness_inverted => Some(Role::Roughness),
+            Some(Field::Glossiness) => Some(Role::Glossiness),
+            Some(Field::Roughness) => Some(Role::Roughness),
+            Some(Field::Normal) => Some(Role::Normal),
+            Some(Field::Height) => Some(Role::Height),
+            Some(Field::Displacement | Field::DisplacementStrength) => Some(Role::Displacement),
+            Some(Field::Occlusion) => Some(Role::Occlusion),
+            Some(Field::Emissive) => Some(Role::Emissive),
+            Some(Field::Coat) => Some(Role::Clearcoat),
+            Some(Field::CoatRoughness) => Some(Role::ClearcoatRoughness),
+            Some(Field::CoatNormal) => Some(Role::ClearcoatNormal),
+            Some(Field::SheenColor) => Some(Role::SheenColor),
+            Some(Field::SheenRoughness) => Some(Role::SheenRoughness),
+            Some(Field::Specular) => Some(Role::SpecularFactor),
+            Some(Field::SpecularColor) if spec_gloss => Some(Role::Specular),
+            Some(Field::SpecularColor) => Some(Role::SpecularColor),
+            Some(Field::Opacity) => Some(Role::Opacity),
+            Some(Field::Transmission) => Some(Role::Transmission),
+            Some(Field::Thickness) => Some(Role::Thickness),
+            Some(Field::Film) => Some(Role::Iridescence),
+            Some(Field::FilmThickness) => Some(Role::IridescenceThickness),
+            None => TextureSlot::read(semantic, false).map(|slot| slot.role(!spec_gloss)),
+            _ => None,
+        };
+        let Some(role) = role else {
+            if profile.standard_surface() && field.and_then(unsupported_lobe).is_some() {
+                context.recover(
+                    "fbx.material_lobe",
+                    format!(
+                        "FBX material {id} has a texture for unsupported shader input {:?}",
+                        short_name(semantic)
+                    ),
+                    None,
+                )?;
+            } else {
+                unsupported_slot(id, semantic, context)?;
+            }
+            return Ok(None);
+        };
+
+        let switch = match (profile, role) {
+            (Profile::Stingray, Role::BaseColor) => Some(Field::UseColorMap),
+            (Profile::Stingray, Role::Metallic) => Some(Field::UseMetallicMap),
+            (Profile::Stingray, Role::Roughness) => Some(Field::UseRoughnessMap),
+            (Profile::Stingray, Role::Normal) => Some(Field::UseNormalMap),
+            (Profile::Stingray, Role::Emissive) => Some(Field::UseEmissiveMap),
+            (Profile::Stingray, Role::Occlusion) => Some(Field::UseOcclusionMap),
+            (Profile::Stingray, Role::Opacity) => Some(Field::UseOpacityMap),
+            _ => None,
+        };
+        let value = switch
+            .map(|field| inputs.number(field))
+            .transpose()?
+            .flatten();
+        Ok((value != Some(0.0)).then_some(Self {
+            role,
+            replaces_factor: value == Some(1.0),
+        }))
+    }
+}
+
+fn is_max_map_index(name: &str) -> bool {
+    name.strip_prefix("mapM")
+        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn extension_switch(field: Field) -> Option<Field> {
+    use Field::*;
+    Some(match field {
+        Coat | CoatRoughness | CoatNormal => EnableCoat,
+        Sheen | SheenColor | SheenRoughness => EnableSheen,
+        Specular | SpecularColor => EnableSpecular,
+        Transmission => EnableTransmission,
+        TransmissionColor | TransmissionDepth | Thickness => EnableVolume,
+        _ => return None,
+    })
+}
+
+pub(super) fn unsupported_lobe(field: Field) -> Option<(&'static str, [f64; 3])> {
+    Some(match field {
+        Field::Subsurface => ("subsurface", [0.0; 3]),
+        Field::DiffuseRoughness => ("diffuseRoughness", [0.0; 3]),
+        Field::CoatColor => ("coatColor", [1.0; 3]),
+        Field::CoatIor => ("coatIOR", [1.5; 3]),
+        Field::TransmissionScatter => ("transmissionScatter", [0.0; 3]),
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy)]

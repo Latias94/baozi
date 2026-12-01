@@ -17,6 +17,14 @@ pub(crate) struct InheritanceScale {
     inherited: [f64; 3],
     effective_animated: bool,
     inherited_animated: bool,
+    effective_uniform: bool,
+    inherited_uniform: bool,
+}
+
+impl InheritanceScale {
+    pub(crate) fn can_cancel_uniform_parent(self) -> bool {
+        self.effective_uniform && self.inherited_uniform
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -58,7 +66,15 @@ impl ModelTransform {
         } else {
             (EulerOrder::Zyx, Quat::IDENTITY, Quat::IDENTITY)
         };
-        let inheritance = match properties.integer("InheritType")? {
+        let segment_compensation = properties
+            .integer_any(&["segmentScaleCompensate", "SegmentScaleCompensate"])?
+            .is_some_and(|value| value != 0);
+        let inherit_type = if segment_compensation {
+            Some(2)
+        } else {
+            properties.integer("InheritType")?
+        };
+        let inheritance = match inherit_type {
             Some(0) => Inheritance::ComponentwiseScale,
             None | Some(1) => Inheritance::ParentMatrix,
             Some(2) => Inheritance::IgnoreParentScale,
@@ -122,12 +138,18 @@ impl ModelTransform {
             || self.scaling_pivot != Vec3::ZERO
     }
 
-    pub(crate) fn uncompensated_scale(&self, animated: bool) -> InheritanceScale {
+    pub(crate) fn ignores_parent_scale(&self) -> bool {
+        self.inheritance == Inheritance::IgnoreParentScale
+    }
+
+    pub(crate) fn uncompensated_scale(&self, animated: bool, uniform: bool) -> InheritanceScale {
         InheritanceScale {
             effective: wide(self.scale),
             inherited: [1.0; 3],
             effective_animated: animated,
             inherited_animated: false,
+            effective_uniform: uniform,
+            inherited_uniform: true,
         }
     }
 
@@ -138,38 +160,49 @@ impl ModelTransform {
         parent: Option<InheritanceScale>,
         rotation_animated: bool,
         scale_animated: bool,
+        scale_uniform: bool,
         context: &mut ImportContext<'_>,
     ) -> Result<(AuthoredTransform, InheritanceScale, bool), ImportError> {
-        let authored = self.uncompensated_scale(scale_animated);
+        let authored = self.uncompensated_scale(scale_animated, scale_uniform);
         let unchanged = (self.local, authored, false);
         let Some(parent) = parent else {
             return Ok(unchanged);
         };
-        let (inherited, inherited_animated, dynamic_compensation, mode) = match self.inheritance {
-            Inheritance::ParentMatrix => return Ok(unchanged),
-            Inheritance::ComponentwiseScale => {
-                let rotation = self.pre_rotation
-                    * euler_rotation(self.order, self.rotation_degrees)
-                    * self.post_rotation_inverse;
-                let matrix = Mat4::from_trs(Vec3::ZERO, rotation, Vec3::ONE);
-                let mixes_axes = (0..3).any(|row| {
-                    (0..3).any(|column| row != column && matrix.columns[column][row] != 0.0)
-                });
-                let anisotropic = parent.effective[1..]
-                    .iter()
-                    .any(|scale| *scale != parent.effective[0]);
-                let dynamic = rotation_animated && anisotropic
-                    || parent.effective_animated && (rotation_animated || mixes_axes);
-                (parent.effective, parent.effective_animated, dynamic, "RrSs")
-            }
-            Inheritance::IgnoreParentScale => {
-                let dynamic = parent.effective_animated
-                    || parent.inherited_animated
-                    || (rotation_animated || scale_animated)
-                        && parent.effective != parent.inherited;
-                (parent.inherited, parent.inherited_animated, dynamic, "Rrs")
-            }
-        };
+        let (inherited, inherited_animated, inherited_uniform, dynamic_compensation, mode) =
+            match self.inheritance {
+                Inheritance::ParentMatrix => return Ok(unchanged),
+                Inheritance::ComponentwiseScale => {
+                    let rotation = self.pre_rotation
+                        * euler_rotation(self.order, self.rotation_degrees)
+                        * self.post_rotation_inverse;
+                    let matrix = Mat4::from_trs(Vec3::ZERO, rotation, Vec3::ONE);
+                    let mixes_axes = (0..3).any(|row| {
+                        (0..3).any(|column| row != column && matrix.columns[column][row] != 0.0)
+                    });
+                    let dynamic = !parent.effective_uniform
+                        && (rotation_animated || parent.effective_animated && mixes_axes);
+                    (
+                        parent.effective,
+                        parent.effective_animated,
+                        parent.effective_uniform,
+                        dynamic,
+                        "RrSs",
+                    )
+                }
+                Inheritance::IgnoreParentScale => {
+                    let dynamic = parent.effective_animated
+                        || parent.inherited_animated
+                        || (rotation_animated || scale_animated)
+                            && parent.effective != parent.inherited;
+                    (
+                        parent.inherited,
+                        parent.inherited_animated,
+                        parent.inherited_uniform,
+                        dynamic,
+                        "Rrs",
+                    )
+                }
+            };
         let effective = std::array::from_fn(|axis| authored.effective[axis] * inherited[axis]);
         if !effective.into_iter().all(f64::is_finite) {
             return Err(invalid(
@@ -226,6 +259,8 @@ impl ModelTransform {
                 inherited,
                 effective_animated: scale_animated || inherited_animated,
                 inherited_animated,
+                effective_uniform: scale_uniform && inherited_uniform,
+                inherited_uniform,
             }
         };
         Ok((local, propagated, dynamic_compensation))

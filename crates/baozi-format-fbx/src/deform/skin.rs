@@ -168,12 +168,13 @@ impl SkinData {
             };
             let authored_mode = link_mode(cluster.element)?.or(skin_mode);
             let cluster_mode = authored_mode.unwrap_or(LinkMode::Normalize);
-            if cluster_mode == LinkMode::Additive
-                || (authored_mode.is_none() && has_associate_model(mesh, cluster, context)?)
+            let additive = cluster_mode == LinkMode::Additive;
+            if (additive || authored_mode.is_none())
+                && has_associate_model(mesh, cluster, additive, context)?
             {
                 context.recover(
                     "fbx.skin_additive",
-                    format!("FBX cluster {} uses Additive skinning or an associate model, which cannot be represented by a linear joint palette", cluster.id),
+                    format!("FBX cluster {} uses an Additive associate model, which cannot be represented by a linear joint palette", cluster.id),
                     None,
                 )?;
                 return Ok(None);
@@ -181,8 +182,13 @@ impl SkinData {
             if cluster_mode == LinkMode::Unknown
                 || mode.is_some_and(|previous| previous != cluster_mode)
             {
+                let code = if additive || mode == Some(LinkMode::Additive) {
+                    "fbx.skin_additive"
+                } else {
+                    "fbx.skin_link_mode"
+                };
                 context.recover(
-                    "fbx.skin_link_mode",
+                    code,
                     format!(
                         "FBX skin {} has an unknown or mixed cluster link mode",
                         skin.id
@@ -199,6 +205,14 @@ impl SkinData {
                     && let Some(model) = models.get(link.source)
                 {
                     if joint.is_some_and(|existing| existing.node != model.node) {
+                        if additive {
+                            context.recover(
+                                "fbx.skin_additive",
+                                format!("FBX Additive cluster {} has multiple model links and may use an associate model", cluster.id),
+                                None,
+                            )?;
+                            return Ok(None);
+                        }
                         joint = None;
                         break;
                     }
@@ -211,6 +225,9 @@ impl SkinData {
                     format!("FBX cluster {} requires a single joint model", cluster.id),
                     None,
                 )?;
+                if additive {
+                    return Ok(None);
+                }
                 continue;
             };
             let node = model.node;
@@ -236,6 +253,9 @@ impl SkinData {
                     format!("FBX cluster {} has no usable bind transform", cluster.id),
                     None,
                 )?;
+                if additive {
+                    return Ok(None);
+                }
                 continue;
             };
             let joint =
@@ -286,10 +306,15 @@ impl SkinData {
             }
             // Authored binary32 weights can exceed one by one representable step.
             if !normalize && sum > f64::from(1.0_f32.next_up()) {
+                let (code, mode) = if mode == LinkMode::Additive {
+                    ("fbx.skin_additive", "Additive")
+                } else {
+                    ("fbx.skin_total_one", "TotalOne")
+                };
                 context.recover(
-                    "fbx.skin_total_one",
+                    code,
                     format!(
-                        "FBX skin {} has TotalOne weights greater than one at control point {}",
+                        "FBX skin {} has {mode} weights greater than one at control point {}",
                         skin.id, first.point
                     ),
                     None,
@@ -322,7 +347,11 @@ impl SkinData {
             joints,
             weights,
             rows,
-            mode,
+            mode: if mode == LinkMode::Additive {
+                LinkMode::TotalOne
+            } else {
+                mode
+            },
         }))
     }
 
@@ -516,6 +545,7 @@ fn link_mode(element: &FbxNode<'_>) -> Result<Option<LinkMode>, ImportError> {
 fn has_associate_model(
     mesh: &MeshSource<'_, '_, '_>,
     cluster: Object<'_, '_>,
+    additive: bool,
     context: &ImportContext<'_>,
 ) -> Result<bool, ImportError> {
     if cluster.element.child("TransformAssociateModel").is_some()
@@ -523,13 +553,22 @@ fn has_associate_model(
     {
         return Ok(true);
     }
-    for link in mesh
-        .doc
-        .incoming(cluster.id)
-        .chain(mesh.doc.outgoing(cluster.id))
-    {
+    for link in mesh.doc.incoming(cluster.id) {
         context.check_cancelled()?;
         if link.property == Some("AssociateModel") {
+            return Ok(true);
+        }
+    }
+    for link in mesh.doc.outgoing(cluster.id) {
+        context.check_cancelled()?;
+        if link.property == Some("AssociateModel")
+            || (additive
+                && link.property.is_none()
+                && mesh
+                    .doc
+                    .object(link.target)
+                    .is_some_and(|object| object.kind() == "Model"))
+        {
             return Ok(true);
         }
     }

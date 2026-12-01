@@ -1,0 +1,78 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Model: 1, "Model::Rig", "Null" {
+        Properties70: { P: "Lcl Translation", "Lcl Translation", "", "A", 10,0,0 }
+    }
+    AnimationStack: 2, "AnimStack::Controls", "" {}
+    AnimationLayer: 3, "AnimLayer::Base", "" {
+        Properties70: { P: "Mute", "bool", "", "", 1 }
+    }
+    AnimationLayer: 8, "AnimLayer::MutedForSolo", "" {
+        Properties70: {
+            P: "MutedForSolo", "bool", "", "", 1
+            P: "Solo", "bool", "", "", 1
+        }
+    }
+    AnimationLayer: 10, "AnimLayer::MutedByParent", "" {
+        Properties70: {
+            P: "MutedByParent", "bool", "", "", 1
+            P: "Solo", "bool", "", "", 1
+        }
+    }
+    AnimationLayer: 12, "AnimLayer::Background", "" {}
+    AnimationLayer: 14, "AnimLayer::SoloA", "" {
+        Properties70: {
+            P: "Solo", "bool", "", "", 1
+            P: "Weight", "Number", "", "A", 50
+        }
+    }
+    AnimationLayer: 17, "AnimLayer::SoloB", "" {
+        Properties70: { P: "Solo", "bool", "", "", 1 }
+    }
+    AnimationCurveNode: 4, "AnimCurveNode::T", "" {}
+    AnimationCurveNode: 9, "AnimCurveNode::T", "" {
+        Properties70: { P: "d|X", "Number", "", "A", 120 }
+    }
+    AnimationCurveNode: 11, "AnimCurveNode::T", "" {
+        Properties70: { P: "d|X", "Number", "", "A", 100 }
+    }
+    AnimationCurveNode: 13, "AnimCurveNode::T", "" {
+        Properties70: { P: "d|X", "Number", "", "A", 80 }
+    }
+    AnimationCurveNode: 15, "AnimCurveNode::T", "" {}
+    AnimationCurveNode: 18, "AnimCurveNode::T", "" {
+        Properties70: { P: "d|X", "Number", "", "A", 3 }
+    }
+    AnimationCurve: 5, "AnimCurve::Hidden", "" {
+        KeyTime: *2 { a: 0,138558474000 }
+        KeyValueFloat: *2 { a: 200,400 }
+    }
+    AnimationCurve: 16, "AnimCurve::Active", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 4,8 }
+    }
+}
+Connections: {
+    C: "OO", 1,0
+    C: "OO", 3,2
+    C: "OO", 8,2
+    C: "OO", 10,2
+    C: "OO", 12,2
+    C: "OO", 14,2
+    C: "OO", 17,2
+    C: "OO", 4,3
+    C: "OO", 9,8
+    C: "OO", 11,10
+    C: "OO", 13,12
+    C: "OO", 15,14
+    C: "OO", 18,17
+    C: "OP", 4,1,"Lcl Translation"
+    C: "OP", 9,1,"Lcl Translation"
+    C: "OP", 11,1,"Lcl Translation"
+    C: "OP", 13,1,"Lcl Translation"
+    C: "OP", 15,1,"Lcl Translation"
+    C: "OP", 18,1,"Lcl Translation"
+    C: "OP", 5,4,"d|X"
+    C: "OP", 16,15,"d|X"
+}

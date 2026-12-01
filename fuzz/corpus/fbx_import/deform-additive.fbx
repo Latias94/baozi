@@ -1,0 +1,41 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Geometry: 1, "Geometry::Triangle", "Mesh" {
+        Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Model: 2, "Model::Mesh", "Mesh" {
+        Properties70: { P: "Lcl Translation", "Lcl Translation", "", "A", 2,0,0 }
+    }
+    Model: 3, "Model::First", "LimbNode" {
+        Properties70: { P: "Lcl Translation", "Lcl Translation", "", "A", 4,0,0 }
+    }
+    Model: 4, "Model::Second", "LimbNode" {
+        Properties70: { P: "Lcl Translation", "Lcl Translation", "", "A", -2,0,0 }
+    }
+    Deformer: 10, "Deformer::Skin", "Skin" { LinkMode: 1 }
+    Deformer: 11, "SubDeformer::First", "Cluster" {
+        Indexes: *2 { a: 0,2 }
+        Weights: *2 { a: 0.25,0.25 }
+        Transform: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+    }
+    Deformer: 12, "SubDeformer::Second", "Cluster" {
+        Indexes: *1 { a: 0 }
+        Weights: *1 { a: 0.5 }
+        Transform: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+    }
+}
+Connections: {
+    C: "OO",2,0
+    C: "OO",3,0
+    C: "OO",4,0
+    C: "OO",1,2
+    C: "OO",10,1
+    C: "OO",11,10
+    C: "OO",12,10
+    C: "OO",3,11
+    C: "OO",4,12
+}

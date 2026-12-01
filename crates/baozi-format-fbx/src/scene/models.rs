@@ -2,12 +2,14 @@ use baozi_core::{AuthoredTransform, Node, NodeId, Quat, Scene, Vec3};
 use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::document::Document;
-use crate::hierarchy::{InheritanceScale, ModelTransform};
+use crate::hierarchy::ModelTransform;
 use crate::properties::PropertySet;
 use crate::tree::push;
 use crate::{animation, copy_string, invalid};
 
 use super::child_node;
+
+mod inheritance;
 
 pub(crate) struct Model {
     pub(crate) source: i64,
@@ -107,8 +109,9 @@ pub(super) fn read_models(
 
 pub(super) fn place_models(
     doc: &Document<'_, '_>,
-    models: &Models,
+    models: &mut Models,
     scene: &mut Scene,
+    stacks: &mut [animation::PreparedStack<'_, '_, '_>],
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
@@ -143,61 +146,7 @@ pub(super) fn place_models(
             push(&mut scene.roots, model.anchor, context)?;
         }
     }
-    resolve_inheritance(scene, models, budget, context)
-}
-
-fn resolve_inheritance(
-    scene: &mut Scene,
-    models: &Models,
-    budget: &DecodeBudget,
-    context: &mut ImportContext<'_>,
-) -> Result<(), ImportError> {
-    let mut stack = budget.array(models.entries.len(), "FBX inheritance traversal")?;
-    stack.extend(
-        scene
-            .roots
-            .iter()
-            .map(|&node| (node, None::<InheritanceScale>)),
-    );
-    let mut visited = 0usize;
-    while let Some((anchor, inherited)) = stack.pop() {
-        context.check_cancelled()?;
-        let model = &models.entries[anchor.index()];
-        let (local, mut scale, animated_compensation) = model.transform.resolve_inheritance(
-            inherited,
-            model.rotation_animated,
-            model.scale_animated,
-            context,
-        )?;
-        let compensated = local != model.transform.local();
-        if animated_compensation || (model.animated && compensated) {
-            context.recover(
-                "fbx.animated_inheritance",
-                format!(
-                    "FBX model {} requires dynamic scale inheritance compensation",
-                    model.source
-                ),
-                None,
-            )?;
-            if model.animated || !compensated {
-                // Descendants inherit the authored scale when no compensation is applied.
-                scale = model.transform.uncompensated_scale(model.scale_animated);
-            }
-        }
-        if !model.animated && compensated {
-            scene[anchor].transform = local;
-        }
-        visited += 1;
-        stack.extend(
-            scene[model.node]
-                .children
-                .iter()
-                .map(|&node| (node, Some(scale))),
-        );
-    }
-    if visited != models.entries.len() {
-        return Err(invalid("model hierarchy contains a cycle"));
-    }
+    inheritance::resolve(scene, models, stacks, budget, context)?;
     check_depth(scene, budget, context)
 }
 

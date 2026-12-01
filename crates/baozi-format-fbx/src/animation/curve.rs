@@ -17,7 +17,7 @@ const TIME_INDEPENDENT: u32 = 0x2000;
 const CLAMP_PROGRESSIVE: u32 = 0x4000;
 const WEIGHTED_RIGHT: u32 = 0x0100_0000;
 const WEIGHTED_NEXT_LEFT: u32 = 0x0200_0000;
-const UNWEIGHTED: f64 = 1.0 / 3.0;
+pub(super) const UNWEIGHTED: f64 = 1.0 / 3.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Segment {
@@ -33,14 +33,22 @@ pub(super) struct Key {
     pub(super) incoming: f64,
     pub(super) outgoing: f64,
     pub(super) segment: Segment,
-    incoming_weight: f64,
-    outgoing_weight: f64,
+    pub(super) incoming_weight: f64,
+    pub(super) outgoing_weight: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Extrapolation {
+    Clamp,
+    Linear,
+    Repeat { mirrored: bool, count: Option<i64> },
+    Unsupported,
 }
 
 pub(super) struct Curve {
     pub(super) keys: Vec<Key>,
-    pre_clamp: bool,
-    post_clamp: bool,
+    pub(super) pre: Extrapolation,
+    pub(super) post: Extrapolation,
 }
 
 impl Curve {
@@ -161,8 +169,8 @@ impl Curve {
         }
         Ok(Self {
             keys,
-            pre_clamp: clamped(element, "Pre-Extrapolation"),
-            post_clamp: clamped(element, "Post-Extrapolation"),
+            pre: extrapolation(element, "Pre-Extrapolation"),
+            post: extrapolation(element, "Post-Extrapolation"),
         })
     }
 
@@ -171,32 +179,16 @@ impl Curve {
         range: TimeRange,
         context: &ImportContext<'_>,
     ) -> Result<Option<&'static str>, ImportError> {
+        context.check_cancelled()?;
         if self.keys.len() < 2 {
             return Ok(None);
         }
         let first = &self.keys[0];
         let last = &self.keys[self.keys.len() - 1];
-        if (!self.pre_clamp && range.start < first.tick)
-            || (!self.post_clamp && range.end > last.tick)
+        if (matches!(self.pre, Extrapolation::Unsupported) && range.start < first.tick)
+            || (matches!(self.post, Extrapolation::Unsupported) && range.end > last.tick)
         {
-            return Ok(Some("non-constant extrapolation"));
-        }
-        let relevant = self
-            .keys
-            .partition_point(|key| key.tick <= range.start)
-            .saturating_sub(1);
-        for pair in self.keys[relevant..]
-            .windows(2)
-            .take_while(|pair| pair[0].tick < range.end)
-        {
-            context.check_cancelled()?;
-            let [left, right] = [&pair[0], &pair[1]];
-            if left.segment == Segment::Cubic
-                && (left.outgoing_weight != UNWEIGHTED || right.incoming_weight != UNWEIGHTED)
-                && (left.value != right.value || left.outgoing != 0.0 || right.incoming != 0.0)
-            {
-                return Ok(Some("time-weighted cubic tangents"));
-            }
+            return Ok(Some("unsupported extrapolation mode"));
         }
         Ok(None)
     }
@@ -208,16 +200,35 @@ struct Tangent {
     weight: f64,
 }
 
-fn clamped(element: &FbxNode<'_>, mode: &str) -> bool {
-    let Some(kind) = element.child(mode).and_then(|mode| mode.child("Type")) else {
-        return true;
+fn extrapolation(element: &FbxNode<'_>, name: &str) -> Extrapolation {
+    let Some(mode) = element.child(name) else {
+        return Extrapolation::Clamp;
     };
-    kind.integer(0) == Some(i64::from(b'C')) || kind.text(0) == Some("C")
+    let Some(kind) = mode.child("Type") else {
+        return Extrapolation::Clamp;
+    };
+    let code = kind.integer(0).and_then(|value| u8::try_from(value).ok());
+    let code = code.or_else(|| match kind.text(0)?.as_bytes() {
+        [code] => Some(*code),
+        _ => None,
+    });
+    match code {
+        Some(b'C') => Extrapolation::Clamp,
+        Some(b'K') => Extrapolation::Linear,
+        Some(code @ (b'R' | b'M')) => Extrapolation::Repeat {
+            mirrored: code == b'M',
+            count: mode
+                .child("Repetition")
+                .and_then(|node| node.integer(0))
+                .filter(|&count| count >= 0),
+        },
+        _ => Extrapolation::Unsupported,
+    }
 }
 
 fn weight(bits: u32, weighted: bool) -> f64 {
     if weighted {
-        f64::from(bits) * 0.0001
+        f64::from(bits) / 10_000.0
     } else {
         UNWEIGHTED
     }

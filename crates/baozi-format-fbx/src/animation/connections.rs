@@ -2,7 +2,7 @@ use baozi_core::MeshId;
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
 use crate::{
-    deform::MorphBinding,
+    deform::{MorphBinding, MorphInbetween},
     document::{Document, Object},
     invalid,
     properties::PropertySet,
@@ -10,7 +10,11 @@ use crate::{
     tree::{FbxNode, push},
 };
 
-use super::{TimeRange, curve::Curve};
+use super::{
+    TimeRange,
+    curve::Curve,
+    layers::{Controls, Layer, LayerSource, WeightSource},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Component {
@@ -36,58 +40,12 @@ pub(super) enum Target {
     Morph(MeshId, u32),
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Effect {
-    Replace,
-    Affine([f64; 2]),
-    Skip,
-    Unsupported(&'static str),
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Layer {
-    blend_mode: i64,
-    weight: f64,
-    animated_weight: bool,
-    compose_rotation: bool,
-    compose_scale: bool,
-}
-
-impl Layer {
-    pub(super) fn effect(self, index: usize, target: Target) -> Effect {
-        if index == 0 || self.blend_mode == 1 {
-            return Effect::Replace;
-        }
-        if !matches!(self.blend_mode, 0 | 2) {
-            return Effect::Unsupported("unknown animation layer blend mode");
-        }
-        if self.animated_weight {
-            return Effect::Unsupported("animated animation layer weight");
-        }
-        if self.weight == 0.0 {
-            return Effect::Skip;
-        }
-        if self.blend_mode == 2 && self.weight == 1.0 {
-            return Effect::Replace;
-        }
-        match target {
-            Target::Node(_, Component::Rotation) if self.compose_rotation => {
-                Effect::Unsupported("quaternion-composed rotation layers")
-            }
-            Target::Node(_, Component::Scale) if self.compose_scale => {
-                Effect::Unsupported("multiplicative scale layers")
-            }
-            _ if self.blend_mode == 0 => Effect::Affine([1.0, self.weight]),
-            _ => Effect::Affine([1.0 - self.weight, self.weight]),
-        }
-    }
-}
-
 pub(super) struct Binding<'a, 'tree, 'src, T = Target> {
     pub(super) target: T,
     pub(super) layer: usize,
     pub(super) props: PropertySet<'tree, 'src>,
     pub(super) curves: [Option<&'a Curve>; 3],
+    pub(super) inbetween: Option<MorphInbetween>,
     id: i64,
 }
 
@@ -102,7 +60,6 @@ pub(super) struct BoundStack<'a, 'tree, 'src> {
     pub(super) nodes: Vec<Binding<'a, 'tree, 'src>>,
     pub(super) morphs: Vec<Binding<'a, 'tree, 'src, MorphSource>>,
     pub(super) range: TimeRange,
-    pub(super) layer_switches: bool,
 }
 
 pub(crate) struct Source<'a, 'tree, 'src> {
@@ -179,6 +136,7 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
         &'b self,
         stack: Object<'tree, 'src>,
         models: &Models,
+        budget: &DecodeBudget,
         context: &mut ImportContext<'_>,
     ) -> Result<BoundStack<'b, 'tree, 'src>, ImportError> {
         let mut layer_objects = Vec::new();
@@ -201,45 +159,38 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
         layer_objects.dedup_by_key(|(_, layer)| layer.id);
         layer_objects.sort_unstable_by_key(|(index, _)| *index);
 
+        let layer_template = self
+            .doc
+            .template("AnimationLayer", Some("FbxAnimLayer"))
+            .or_else(|| self.doc.template("AnimationLayer", None));
+        let mut controlled = budget.array(layer_objects.len(), "FBX animation layer controls")?;
+        let mut solo = false;
+        for (index, object) in layer_objects {
+            context.check_cancelled()?;
+            let props = PropertySet::new(object.element, layer_template);
+            let controls = Controls::read(props)?;
+            solo |= controls.active_solo();
+            controlled.push((index, object, props, controls));
+        }
         let mut inferred: Option<[i64; 2]> = None;
-        let mut layers = Vec::new();
+        let mut sources = Vec::new();
         let mut nodes = Vec::new();
         let mut morphs = Vec::new();
-        let mut layer_switches = false;
         let curve_template = self
             .doc
             .template("AnimationCurveNode", Some("FbxAnimCurveNode"))
             .or_else(|| self.doc.template("AnimationCurveNode", None));
-        for (_, object) in layer_objects {
+        for (original_index, object, props, controls) in controlled {
             context.check_cancelled()?;
-            let props = PropertySet::new(
-                object.element,
-                self.doc
-                    .template("AnimationLayer", Some("FbxAnimLayer"))
-                    .or_else(|| self.doc.template("AnimationLayer", None)),
-            );
-            for key in ["Mute", "Solo", "MutedForSolo", "MutedByParent"] {
-                layer_switches |= props.integer(key)?.is_some_and(|value| value != 0);
+            if !controls.active(solo) {
+                continue;
             }
-            let weight = (props.number("Weight")?.unwrap_or(100.0) * 0.01).max(0.0);
-            let index = layers.len();
-            push(
-                &mut layers,
-                Layer {
-                    blend_mode: props.integer("BlendMode")?.unwrap_or(0),
-                    weight: if weight > 0.99999 { 1.0 } else { weight },
-                    animated_weight: self.doc.incoming(object.id).any(|link| {
-                        link.property == Some("Weight")
-                            && self
-                                .doc
-                                .object(link.source)
-                                .is_some_and(|object| object.kind() == "AnimationCurveNode")
-                    }),
-                    compose_rotation: props.integer("RotationAccumulationMode")?.unwrap_or(0) == 0,
-                    compose_scale: props.integer("ScaleAccumulationMode")?.unwrap_or(0) == 0,
-                },
-                context,
-            )?;
+            let index = sources.len();
+            let mut source = LayerSource::read(props, original_index == 0)?;
+            if source.uses_weight() {
+                source.weight = self.weight(object.id, curve_template, &mut inferred, context)?;
+            }
+            push(&mut sources, source, context)?;
             for link in self
                 .doc
                 .incoming(object.id)
@@ -253,12 +204,29 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                 else {
                     continue;
                 };
-                let curves = self.curves_for(value, &mut inferred, context)?;
                 let props = PropertySet::new(value.element, curve_template);
+                let mut curves = None;
                 for link in self.doc.outgoing(value.id) {
                     context.check_cancelled()?;
                     let Some(property) = link.property else {
                         continue;
+                    };
+                    if property == "Weight"
+                        && self
+                            .doc
+                            .object(link.target)
+                            .is_some_and(|object| object.kind() == "AnimationLayer")
+                    {
+                        continue;
+                    }
+                    let curves = match &mut curves {
+                        Some(curves) => curves,
+                        slot @ None => slot.insert(self.curves_for(
+                            value,
+                            "DeformPercent",
+                            &mut inferred,
+                            context,
+                        )?),
                     };
                     if let Some(component) =
                         Component::parse(property).filter(|_| models.get(link.target).is_some())
@@ -274,6 +242,7 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                                 layer: index,
                                 props,
                                 curves: curves.axes,
+                                inbetween: None,
                                 id: value.id,
                             },
                             context,
@@ -290,23 +259,22 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                                 layer: index,
                                 props,
                                 curves: [curves.scalar, None, None],
+                                inbetween: None,
                                 id: value.id,
                             },
                             context,
                         )?;
-                    } else if curves.keyed
-                        && !(property == "Weight"
-                            && self
-                                .doc
-                                .object(link.target)
-                                .is_some_and(|object| object.kind() == "AnimationLayer"))
-                    {
+                    } else if curves.keyed {
                         context.recover("fbx.animation_target", format!("FBX animation property {property} on object {} has no scene channel", link.target), None)?;
                     }
                 }
             }
         }
         let range = self.range(stack, inferred, context)?;
+        let mut layers = budget.array(sources.len(), "FBX animation layers")?;
+        for source in sources {
+            layers.push(source.project(range, budget, context)?);
+        }
         order_bindings(&mut nodes);
         context.check_cancelled()?;
         Ok(BoundStack {
@@ -314,15 +282,57 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
             nodes,
             morphs,
             range,
-            layer_switches,
         })
+    }
+
+    fn weight<'b>(
+        &'b self,
+        layer: i64,
+        template: Option<&'tree FbxNode<'src>>,
+        inferred: &mut Option<[i64; 2]>,
+        context: &ImportContext<'_>,
+    ) -> Result<WeightSource<'b>, ImportError> {
+        let mut value: Option<Object<'tree, 'src>> = None;
+        for link in self
+            .doc
+            .incoming(layer)
+            .filter(|link| link.property == Some("Weight"))
+        {
+            context.check_cancelled()?;
+            let Some(node) = self
+                .doc
+                .object(link.source)
+                .filter(|object| object.kind() == "AnimationCurveNode")
+            else {
+                continue;
+            };
+            if value.is_some_and(|previous| previous.id != node.id) {
+                return Ok(WeightSource::Unsupported(
+                    "more than one curve node for layer Weight",
+                ));
+            }
+            value = Some(node);
+        }
+        let Some(node) = value else {
+            return Ok(WeightSource::Authored);
+        };
+        let curves = self.curves_for(node, "Weight", inferred, context)?;
+        if curves.invalid_scalar {
+            return Ok(WeightSource::Unsupported(
+                "unexpected layer Weight curve lane",
+            ));
+        }
+        let default = PropertySet::new(node.element, template)
+            .number_any(&["d|Weight", "Weight", "d|X", "X", "d"])?;
+        Ok(WeightSource::Curve(curves.scalar, default))
     }
 
     fn curves_for<'b>(
         &'b self,
         object: Object<'tree, 'src>,
+        scalar_property: &str,
         bounds: &mut Option<[i64; 2]>,
-        context: &mut ImportContext<'_>,
+        context: &ImportContext<'_>,
     ) -> Result<Curves<'b>, ImportError> {
         let mut result = Curves::default();
         for link in self.doc.incoming(object.id) {
@@ -353,7 +363,7 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                     result.invalid_axis |= duplicate(&mut result.axes[lane], curve);
                     result.invalid_scalar = true;
                 }
-                "DeformPercent" | "d" | "" => {
+                name if matches!(name, "d" | "") || name == scalar_property => {
                     result.invalid_axis = true;
                     result.invalid_scalar |= duplicate(&mut result.scalar, curve);
                 }
@@ -458,6 +468,7 @@ pub(super) fn bind_morphs<'a, 'tree, 'src>(
                         layer: source.layer,
                         props: source.props,
                         curves: source.curves,
+                        inbetween: morph.inbetween,
                         id: source.id,
                     },
                     context,

@@ -1,0 +1,104 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Material: 1, "Material::Physical", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "3dsMax|ClassIDa", "int", "Integer", "", 1030429932
+            P: "3dsMax|ClassIDb", "int", "Integer", "", -559038463
+            P: "3dsMax|Parameters|base_color", "ColorAndAlpha", "", "A", 0.5,0.25,1,1
+            P: "3dsMax|Parameters|base_weight", "Float", "", "A", 0.75
+            P: "3dsMax|Parameters|metalness", "Float", "", "A", 0.25
+            P: "3dsMax|Parameters|metalness_map_on", "Bool", "", "A", 0
+            P: "3dsMax|Parameters|roughness", "Float", "", "A", 0.75
+            P: "3dsMax|Parameters|roughness_inv", "Bool", "", "A", 1
+            P: "3dsMax|Parameters|coating", "Float", "", "A", 0.375
+            P: "3dsMax|Parameters|coat_roughness", "Float", "", "A", 0.875
+            P: "3dsMax|Parameters|coat_roughness_inv", "Bool", "", "A", 1
+            P: "3dsMax|Parameters|trans_ior", "Float", "", "A", 1.625
+            P: "3dsMax|Parameters|transparency", "Float", "", "A", 0.5
+            P: "3dsMax|Parameters|trans_color", "Color", "", "A", 0.25,0.5,1
+            P: "3dsMax|Parameters|trans_depth", "Float", "", "A", 8
+            P: "3dsMax|Parameters|cutout", "Float", "", "A", 0.625
+            P: "3dsMax|Parameters|anisotropy", "Float", "", "A", 0.25
+            P: "3dsMax|Parameters|anisoangle", "Float", "", "A", 0.125
+            P: "3dsMax|Parameters|reflectivity", "Float", "", "A", 0.75
+            P: "3dsMax|Parameters|refl_color", "Color", "", "A", 0.5,0.25,1
+        }
+    }
+    Material: 2, "Material::Metal", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "3dsMax|ClassIDa", "int", "Integer", "", -804315648
+            P: "3dsMax|ClassIDb", "int", "Integer", "", -1099438848
+            P: "3dsMax|main|baseColor", "ColorAndAlpha", "", "A", 0.25,0.5,1,0.75
+            P: "3dsMax|main|metalness", "Float", "", "A", 0.75
+            P: "3dsMax|main|roughness", "Float", "", "A", 0.375
+        }
+    }
+    Material: 3, "Material::Specular", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "3dsMax|ClassIDa", "int", "Integer", "", -804315648
+            P: "3dsMax|ClassIDb", "int", "Integer", "", 31173939
+            P: "3dsMax|main|baseColor", "ColorAndAlpha", "", "A", 0.75,0.5,0.25,1
+            P: "3dsMax|main|Specular", "Color", "", "A", 0.25,0.5,0.75
+            P: "3dsMax|main|glossiness", "Float", "", "A", 0.625
+            P: "3dsMax|main|useGlossiness", "Integer", "", "A", 1
+        }
+    }
+    Material: 4, "Material::glTF", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "3dsMax|ClassIDa", "int", "Integer", "", 943849874
+            P: "3dsMax|ClassIDb", "int", "Integer", "", 1174294043
+            P: "3dsMax|main|baseColor", "ColorAndAlpha", "", "A", 1,0.5,0.25,0.75
+            P: "3dsMax|main|DoubleSided", "Bool", "", "A", 1
+            P: "3dsMax|main|alphaMode", "Integer", "", "A", 2
+            P: "3dsMax|main|alphaCutoff", "Float", "", "A", 0.5
+            P: "3dsMax|main|metalness", "Float", "", "A", 0.125
+            P: "3dsMax|main|roughness", "Float", "", "A", 0.625
+            P: "3dsMax|main|emissionColor", "Color", "", "A", 0.25,0.125,0.5
+            P: "3dsMax|extension|indexOfRefraction", "Float", "", "A", 1.375
+            P: "3dsMax|extension|transmission", "Float", "", "A", 0.25
+        }
+    }
+    Material: 5, "Material::OpenPBR", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "3dsMax|ClassIDa", "int", "Integer", "", -246079949
+            P: "3dsMax|ClassIDb", "int", "Integer", "", 939201335
+            P: "3dsMax|Parameters|base_color", "Color", "", "A", 0.5,0.75,1
+            P: "3dsMax|Parameters|base_weight", "Float", "", "A", 0.5
+            P: "3dsMax|Parameters|base_metalness", "Float", "", "A", 0.25
+            P: "3dsMax|Parameters|specular_roughness", "Float", "", "A", 0.375
+            P: "3dsMax|Parameters|specular_weight", "Float", "", "A", 0.5
+            P: "3dsMax|Parameters|specular_ior", "Float", "", "A", 1.375
+            P: "3dsMax|Parameters|specular_roughness_anisotropy", "Float", "", "A", 0.75
+            P: "3dsMax|Parameters|fuzz_weight", "Float", "", "A", 0.25
+            P: "3dsMax|Parameters|fuzz_color", "Color", "", "A", 0.25,0.5,1
+            P: "3dsMax|Parameters|fuzz_roughness", "Float", "", "A", 0.75
+            P: "3dsMax|Parameters|emission_weight", "Float", "", "A", 0.125
+            P: "3dsMax|Parameters|emission_luminance", "Float", "", "A", 4
+            P: "3dsMax|Parameters|emission_color", "Color", "", "A", 0.75,0.25,0.5
+            P: "3dsMax|Parameters|geometry_opacity", "Float", "", "A", 0.875
+        }
+    }
+    Texture: 6, "Texture::Embedded", "" {
+        Type: "TextureVideoClip"
+        FileName: "sample.png"
+        Content: , "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jVBsAAAAASUVORK5CYII="
+    }
+}
+Connections: {
+    C: "OP",6,1,"3dsMax|Parameters|metalness_map"
+    C: "OP",6,1,"3dsMax|Parameters|roughness_map"
+    C: "OP",6,1,"3dsMax|Parameters|cutout_map"
+    C: "OP",6,1,"3dsMax|Parameters|coat_bump_map"
+    C: "OP",6,2,"3dsMax|main|base_color_map"
+    C: "OP",6,2,"3dsMax|main|roughness_map"
+    C: "OP",6,3,"3dsMax|main|specular_map"
+    C: "OP",6,3,"3dsMax|main|glossiness_map"
+    C: "OP",6,4,"3dsMax|main|emissionMap"
+    C: "OP",6,5,"3dsMax|Parameters|fuzz_color_map"
+}

@@ -254,6 +254,36 @@ fn total_one_accepts_one_f32_ulp_of_rounding() {
 }
 
 #[test]
+fn additive_accepts_one_f32_ulp_of_rounding() {
+    let skin = SKIN
+        .replace(
+            "SkinningType: \"Linear\"",
+            "LinkMode: \"Additive\"\n        SkinningType: \"Linear\"",
+        )
+        .replace("Weights: *2 { a: 2,1 }", "Weights: *2 { a: 0.5,0.5 }")
+        .replace(
+            "Weights: *3 { a: 6,1,9 }",
+            &format!(
+                "Weights: *3 {{ a: {},0.5,1 }}",
+                0.5 + f64::from(f32::EPSILON)
+            ),
+        );
+    let source = fixture(&skin, SKIN_LINKS);
+    let report = importer(ImportMode::Strict)
+        .read_bytes("rounding.fbx", source.as_bytes())
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let rows = report.scene.meshes[0].primitives[0]
+        .influences
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        rows.row(0).unwrap(),
+        (&[0, 1][..], &[0.5, 0.5 + f32::EPSILON][..])
+    );
+}
+
+#[test]
 fn missing_relative_bind_uses_the_link_matrix_and_mesh_placement() {
     let skin = SKIN.replace(
         "2,0,0,0,0,1,0,0,0,0,1,0,-7,0,0,1",
@@ -351,6 +381,72 @@ fn total_one_places_the_unweighted_remainder_on_each_mesh_and_budgets_extra_node
 }
 
 #[test]
+fn additive_without_associate_model_keeps_the_per_instance_remainder() {
+    let skin = SKIN
+        .replace(
+            "SkinningType: \"Linear\"",
+            "LinkMode: \"Additive\"\n        SkinningType: \"Linear\"",
+        )
+        .replace("Weights: *2 { a: 2,1 }", "Weights: *2 { a: 0.25,0.5 }")
+        .replace("Weights: *3 { a: 6,1,9 }", "Weights: *3 { a: 0.5,0.5,1 }");
+    let source = fixture(&skin, SKIN_LINKS).replace("\"A\", 10,0,0", "\"A\", 14,0,0");
+    let report = importer(ImportMode::Strict)
+        .read_bytes("additive.fbx", source.as_bytes())
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let scene = report.scene;
+    let rows = scene.meshes[0].primitives[0].influences.as_ref().unwrap();
+    assert_eq!(
+        rows.row(0).unwrap(),
+        (&[0, 1, 2][..], &[0.25, 0.5, 0.25][..])
+    );
+    assert_eq!(rows.row(1).unwrap(), (&[2][..], &[1.0][..]));
+    assert_eq!(rows.row(2).unwrap(), (&[0, 1][..], &[0.5, 0.5][..]));
+    for (instance, expected) in [(MeshInstanceId(0), 8.0), (MeshInstanceId(1), 20.25)] {
+        let skin = &scene[scene[instance].skin.unwrap()];
+        assert_eq!(skin.joints[2], scene[instance].node);
+        assert_eq!(skinned_x(&scene, instance, 0, 0), expected);
+    }
+}
+
+#[test]
+fn additive_rejects_overweight_rows_and_mixed_link_modes() {
+    let skin = SKIN.replace(
+        "SkinningType: \"Linear\"",
+        "LinkMode: \"Additive\"\n        SkinningType: \"Linear\"",
+    );
+    for (skin, code, reason) in [
+        (
+            skin.clone(),
+            "fbx.skin_additive",
+            "Additive weights greater than one",
+        ),
+        (
+            skin.replace("Indexes: *2", "LinkMode: \"TotalOne\"\n        Indexes: *2"),
+            "fbx.skin_additive",
+            "mixed cluster link mode",
+        ),
+    ] {
+        let source = fixture(&skin, SKIN_LINKS);
+        let error = importer(ImportMode::Strict)
+            .read_bytes("additive.fbx", source.as_bytes())
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        let report = importer(ImportMode::Lenient)
+            .read_bytes("additive.fbx", source.as_bytes())
+            .unwrap();
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code)
+        );
+        assert!(report.scene.skins.is_empty());
+        assert!(report.scene.meshes[0].primitives[0].influences.is_none());
+    }
+}
+
+#[test]
 fn additive_association_is_reported_while_lenient_recovers_other_deformers() {
     let skin = SKIN.replace(
         "Indexes: *2 { a: 0,2 }",
@@ -375,6 +471,28 @@ fn additive_association_is_reported_while_lenient_recovers_other_deformers() {
     );
     assert!(report.scene.skins.is_empty());
     assert_eq!(report.scene.meshes[0].morph_targets.len(), 1);
+}
+
+#[test]
+fn additive_associate_model_links_are_rejected_with_the_additive_diagnostic() {
+    let skin = SKIN.replace(
+        "SkinningType: \"Linear\"",
+        "LinkMode: \"Additive\"\n        SkinningType: \"Linear\"",
+    );
+    for link in [
+        "C: \"OP\",4,11,\"AssociateModel\"",
+        "C: \"OO\",4,11",
+        "C: \"OO\",11,4",
+    ] {
+        let source = fixture(&skin, &format!("{SKIN_LINKS}\n{link}"));
+        let report = importer(ImportMode::Lenient)
+            .read_bytes("associate.fbx", source.as_bytes())
+            .unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "fbx.skin_additive");
+        assert!(report.diagnostics[0].message.contains("associate model"));
+        assert!(report.scene.skins.is_empty());
+    }
 }
 
 #[test]
@@ -436,36 +554,122 @@ fn blender_vertex_weights_follow_their_shape_offsets() {
     );
 }
 
-#[test]
-fn warns_and_skips_a_channel_with_in_between_shapes() {
-    let blend = format!(
-        "{}{}",
-        BLEND.replace("FullWeights: *1 { a: 50 }", "FullWeights: *2 { a: 50,100 }"),
-        r#"Geometry: 23, "Geometry::InBetween", "Shape" {
+const IN_BETWEEN: &str = r#"
+        Geometry: 19, "Geometry::InBetween", "Shape" {
             Indexes: *1 { a: 0 }
             Vertices: *3 { a: 0,1,0 }
         }
-        Deformer: 24, "SubDeformer::Independent", "BlendShapeChannel" { DeformPercent: 50 }
-        "#,
-    );
+"#;
+
+#[test]
+fn projects_in_between_targets_in_connection_order_with_unscaled_deltas() {
+    let blend = BLEND
+        .replace("FullWeights: *1 { a: 50 }", "FullWeights: *2 { a: 50,100 }")
+        .replace("\"A\", 25", "\"A\", 75");
     let source = fixture(
-        &blend,
-        &format!("{BLEND_LINKS}\nC: \"OO\",23,21\nC: \"OO\",24,20\nC: \"OO\",22,24"),
+        &format!("{blend}{IN_BETWEEN}"),
+        &format!("{BLEND_LINKS}\nC: \"OO\",19,21"),
     );
-    let error = importer(ImportMode::Strict)
-        .read_bytes("inbetween.fbx", source.as_bytes())
-        .unwrap_err();
-    assert!(error.to_string().contains("in-between"), "{error}");
-    let report = importer(ImportMode::Lenient)
+    let report = importer(ImportMode::Strict)
         .read_bytes("inbetween.fbx", source.as_bytes())
         .unwrap();
-    assert!(
-        report
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "fbx.blend_inbetween")
+    assert!(report.diagnostics.is_empty());
+    let mesh = &report.scene.meshes[0];
+    assert_eq!(mesh.default_morph_weights, [0.5, 0.5]);
+    assert_eq!(mesh.morph_targets[0].name.as_deref(), Some("Smile"));
+    assert_eq!(mesh.morph_targets[1].name.as_deref(), Some("InBetween"));
+    let deltas = &mesh.primitives[0].morph_deltas;
+    assert_eq!(
+        deltas[0].positions,
+        Some(MorphDelta::Sparse {
+            indices: vec![0],
+            values: vec![[1.0, 0.0, 0.0]],
+        })
     );
-    assert_eq!(report.scene.meshes[0].default_morph_weights, [0.5]);
+    assert_eq!(
+        deltas[1].positions,
+        Some(MorphDelta::Sparse {
+            indices: vec![0],
+            values: vec![[0.0, 1.0, 0.0]],
+        })
+    );
+}
+
+#[test]
+fn invalid_in_between_thresholds_keep_the_largest_full_weight_in_lenient_mode() {
+    for (full_weights, name, scale) in [
+        ("FullWeights: *2 { a: 80,50 }", "Smile", 1.25),
+        ("FullWeights: *2 { a: 50,50 }", "InBetween", 2.0),
+        ("FullWeights: *2 { a: 0,-50 }", "Smile", 1.0),
+        ("FullWeights: *1 { a: 50 }", "Smile", 2.0),
+        ("FullWeights: *3 { a: 80,50,100 }", "Smile", 1.25),
+        (r#"FullWeights: 80,"unavailable""#, "Smile", 1.25),
+        ("", "InBetween", 1.0),
+    ] {
+        let blend = BLEND.replace("FullWeights: *1 { a: 50 }", full_weights);
+        let source = fixture(
+            &format!("{blend}{IN_BETWEEN}"),
+            &format!("{BLEND_LINKS}\nC: \"OO\",19,21"),
+        );
+        let error = importer(ImportMode::Strict)
+            .read_bytes("inbetween.fbx", source.as_bytes())
+            .unwrap_err();
+        assert!(error.to_string().contains("in-between"), "{error}");
+        let report = importer(ImportMode::Lenient)
+            .read_bytes("inbetween.fbx", source.as_bytes())
+            .unwrap();
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "fbx.blend_inbetween")
+        );
+        let mesh = &report.scene.meshes[0];
+        assert_eq!(mesh.morph_targets.len(), 1);
+        assert_eq!(mesh.morph_targets[0].name.as_deref(), Some(name));
+        assert_eq!(mesh.default_morph_weights, [0.25]);
+        let delta = if name == "Smile" {
+            [scale, 0.0, 0.0]
+        } else {
+            [0.0, scale, 0.0]
+        };
+        assert_eq!(
+            mesh.primitives[0].morph_deltas[0].positions,
+            Some(MorphDelta::Sparse {
+                indices: vec![0],
+                values: vec![delta],
+            })
+        );
+    }
+}
+
+#[test]
+fn lenient_in_between_fallback_keeps_animation_on_the_primary_shape() {
+    let blend = BLEND.replace("FullWeights: *1 { a: 50 }", "FullWeights: *2 { a: 50,25 }");
+    let source = fixture(
+        &format!("{blend}{IN_BETWEEN}{ANIMATION}"),
+        &format!("{BLEND_LINKS}\nC: \"OO\",19,21\n{ANIMATION_LINKS}"),
+    );
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("fallback.fbx", source.as_bytes())
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "fbx.blend_inbetween");
+    for instance in [MeshInstanceId(0), MeshInstanceId(1)] {
+        let track = report.scene.animations[0]
+            .channels
+            .iter()
+            .find(|track| track.target == AnimationTarget::MeshInstanceMorphWeights(instance))
+            .unwrap();
+        assert_eq!(track.timestamps, [0.0, 1.0]);
+        assert_eq!(
+            track.values,
+            AnimationValues::MorphWeights {
+                target_count: 1,
+                values: vec![0.25, 0.5]
+            }
+        );
+    }
 }
 
 #[test]

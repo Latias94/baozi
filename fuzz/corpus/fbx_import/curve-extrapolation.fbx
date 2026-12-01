@@ -1,0 +1,45 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Model: 1, "Model::Rig", "Null" {}
+    AnimationStack: 2, "AnimStack::Extrapolation", "" {}
+    AnimationLayer: 3, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 4, "AnimCurveNode::T", "" {}
+    AnimationCurve: 5, "AnimCurve::TX", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 2,10 }
+        KeyAttrFlags: *2 { a: 1032,4 }
+        KeyAttrDataFloat: *8 { a: 1077936128,-1063256064,0,0,0,0,0,0 }
+        KeyAttrRefCount: *2 { a: 1,1 }
+        Pre-Extrapolation: { Type: K }
+        Post-Extrapolation: { Type: K }
+    }
+    AnimationCurve: 6, "AnimCurve::TY", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 2,10 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+        Pre-Extrapolation: { Type: R Repetition: 2 }
+        Post-Extrapolation: { Type: R Repetition: -1 }
+    }
+    AnimationCurve: 7, "AnimCurve::TZ", "" {
+        KeyTime: *3 { a: 0,11546539500,46186158000 }
+        KeyValueFloat: *3 { a: 2,9,10 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 3 }
+        Pre-Extrapolation: { Type: M Repetition: 2 }
+        Post-Extrapolation: { Type: M Repetition: 3 }
+    }
+}
+Connections: {
+    C: "OO", 1,0
+    C: "OO", 3,2
+    C: "OO", 4,3
+    C: "OP", 4,1,"Lcl Translation"
+    C: "OP", 5,4,"d|X"
+    C: "OP", 6,4,"d|Y"
+    C: "OP", 7,4,"d|Z"
+}
+Takes: { Take: "Extrapolation" { LocalTime: -138558474000,230930790000 } }

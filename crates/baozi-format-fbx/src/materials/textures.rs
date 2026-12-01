@@ -1,19 +1,113 @@
 use std::collections::HashMap;
 
 use baozi_core::{
-    Sampler, SamplerId, Scene, Texture, TextureAddressMode, TextureId, TextureTransform, Vec2,
+    Material, Sampler, SamplerId, Scene, Texture, TextureAddressMode, TextureBinding, TextureId,
+    TextureRole, TextureTransform, Vec2,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError};
+use baozi_import::{DecodeBudget, ImageLoadPolicy, ImportContext, ImportError};
 
 use crate::document::{Document, Object};
 use crate::properties::PropertySet;
 use crate::scene::reserve_map;
-use crate::tree::{FbxNode, reserve_one};
+use crate::tree::{FbxNode, push, reserve_one};
 use crate::{copy_string, invalid};
 
-use super::short_name;
+use super::{short_name, uv_sets::NamedUvSets};
 
 mod images;
+
+pub(super) struct MaterialTextures<'a, 'tree, 'source> {
+    doc: &'a Document<'tree, 'source>,
+    pub(super) object: Object<'tree, 'source>,
+    textures: &'a mut Textures<'tree>,
+    scene: &'a mut Scene,
+    pub(super) budget: &'a DecodeBudget,
+    uv_sets: NamedUvSets<'tree>,
+}
+
+impl<'a, 'tree, 'source> MaterialTextures<'a, 'tree, 'source> {
+    pub(super) fn new(
+        doc: &'a Document<'tree, 'source>,
+        object: Object<'tree, 'source>,
+        textures: &'a mut Textures<'tree>,
+        scene: &'a mut Scene,
+        budget: &'a DecodeBudget,
+    ) -> Self {
+        Self {
+            doc,
+            object,
+            textures,
+            scene,
+            budget,
+            uv_sets: NamedUvSets::default(),
+        }
+    }
+
+    pub(super) fn collect<T>(
+        &self,
+        context: &mut ImportContext<'_>,
+        mut resolve: impl FnMut(&'tree str, &mut ImportContext<'_>) -> Result<Option<T>, ImportError>,
+    ) -> Result<Vec<(Object<'tree, 'source>, T)>, ImportError> {
+        let load = context.image_load_policy() != ImageLoadPolicy::Skip;
+        let mut slots = Vec::new();
+        for link in self.doc.incoming(self.object.id) {
+            context.check_cancelled()?;
+            let Some(source) = self
+                .doc
+                .object(link.source)
+                .filter(|source| is_texture(*source))
+            else {
+                continue;
+            };
+            let Some(property) = link.property.filter(|property| !property.is_empty()) else {
+                context.recover(
+                    "fbx.texture_slot",
+                    format!(
+                        "FBX material {} has an unnamed texture slot",
+                        self.object.id
+                    ),
+                    None,
+                )?;
+                continue;
+            };
+            if let Some(slot) = resolve(property, context)?
+                && load
+            {
+                push(&mut slots, (source, slot), context)?;
+            }
+        }
+        Ok(slots)
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        material: &mut Material,
+        source: Object<'tree, 'source>,
+        role: TextureRole,
+        context: &mut ImportContext<'_>,
+        configure: impl FnOnce(&mut TextureBinding) -> Result<(), ImportError>,
+    ) -> Result<bool, ImportError> {
+        let Some(texture) =
+            self.textures
+                .load(self.doc, source, self.scene, self.budget, context)?
+        else {
+            return Ok(false);
+        };
+        let mut binding = TextureBinding::new(role, texture.id);
+        binding.transform = texture.transform;
+        configure(&mut binding)?;
+        if let Some(name) = texture.uv_set {
+            self.uv_sets
+                .add(name, material.bindings.len(), self.budget, context)?;
+        }
+        push(&mut material.bindings, binding, context)?;
+        Ok(true)
+    }
+
+    pub(super) fn into_uv_sets(self) -> NamedUvSets<'tree> {
+        self.uv_sets
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Textures<'tree> {

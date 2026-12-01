@@ -1,0 +1,23 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Model: 1, "Model::Rig", "Null" {}
+    AnimationStack: 2, "AnimStack::Weighted", "" {}
+    AnimationLayer: 3, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 4, "AnimCurveNode::T", "" {}
+    AnimationCurve: 5, "AnimCurve::TX", "" {
+        KeyTime: *4 { a: 0,46186158000,92372316000,138558474000 }
+        KeyValueFloat: *4 { a: 1,6,2,4 }
+        KeyAttrFlags: *4 { a: 50332680,33555464,16778248,4 }
+        KeyAttrDataFloat: *16 { a: 1103101952,-1052770304,406330800,0,-1063256064,1065353216,602931200,0,1073741824,-1069547520,1250,0,0,0,0,0 }
+        KeyAttrRefCount: *4 { a: 1,1,1,1 }
+    }
+}
+Connections: {
+    C: "OO", 1,0
+    C: "OO", 3,2
+    C: "OO", 4,3
+    C: "OP", 4,1,"Lcl Translation"
+    C: "OP", 5,4,"d|X"
+}
+Takes: { Take: "Weighted" { LocalTime: 5773269750,127011934500 } }

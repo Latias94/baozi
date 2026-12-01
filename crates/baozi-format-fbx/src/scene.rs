@@ -43,8 +43,8 @@ pub(crate) fn read(
         .transpose()?;
     let mut models = read_models(doc, &mut scene, budget, context)?;
     let animation = animation::Source::read(doc, budget, context)?;
-    let stacks = animation.prepare(&mut models, &mut scene, budget, context)?;
-    place_models(doc, &models, &mut scene, budget, context)?;
+    let mut stacks = animation.prepare(&mut models, &mut scene, budget, context)?;
+    place_models(doc, &mut models, &mut scene, &mut stacks, budget, context)?;
     let materials = materials::read(doc, &mut scene, budget, context)?;
     let meshes = read_meshes(doc, &mut scene, &models, &materials.ids, budget, context)?;
     materials.resolve_uv_sets(&mut scene, context)?;

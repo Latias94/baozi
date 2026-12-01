@@ -12,7 +12,7 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `ply_import` | Raw ASCII or binary PLY. |
 | `gltf_import` | Raw GLB starting with `glTF`, or JSON glTF optionally followed by a NUL and the bytes of `buffer.bin`. |
 | `threemf_import` | Raw ZIP input starting with `PK`, or an XML model payload wrapped in a checksummed 3MF package. |
-| `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed arrays, or an asset frame with a texture sidecar and a reference policy. |
+| `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed arrays, or an asset frame with a texture sidecar and a reference policy. Seeds exercise DCC shaders, layer controls, weighted curves, scale compensation, and skin and morph profiles. |
 | `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including node instances, skinning, and animation, or an asset frame with a texture sidecar and a reference policy. |
 | `usd_import` | Raw USDA 1.0, USDC Crate 0.8–0.11, aligned USDZ, or an in-memory sidecar bundle. Seeds cover static implicit shapes and LIVRPS composition. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
@@ -24,7 +24,7 @@ its sidecars. The targets share their input drivers with the deterministic regre
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
 before the drivers copy it. Import limits also cap an individual file or image at 16 KiB, total
-bytes at 32 KiB including embedded buffers (96 KiB for COLLADA and 192 KiB for OpenUSD),
+bytes at 32 KiB including embedded buffers (96 KiB for FBX and COLLADA, 192 KiB for OpenUSD),
 files at four (five entries for 3MF), meshes at 32, nodes at 128,
 hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16.
 OpenUSD permits 2,048 vertices and 6,144 corner indices for refined implicit surfaces. Successful

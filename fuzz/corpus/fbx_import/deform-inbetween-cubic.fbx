@@ -1,0 +1,49 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Geometry: 1, "Geometry::Triangle", "Mesh" {
+        Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Model: 2, "Model::Mesh", "Mesh" {}
+    Deformer: 3, "Deformer::Blend", "BlendShape" {}
+    Deformer: 4, "SubDeformer::Morph", "BlendShapeChannel" {
+        DeformPercent: 45
+        FullWeights: *3 { a: 30,60,100 }
+    }
+    Geometry: 7, "Geometry::First", "Shape" {
+        Indexes: *1 { a: 0 }
+        Vertices: *3 { a: 1,0,0 }
+    }
+    Geometry: 6, "Geometry::Middle", "Shape" {
+        Indexes: *1 { a: 0 }
+        Vertices: *3 { a: 0,1,0 }
+    }
+    Geometry: 5, "Geometry::Primary", "Shape" {
+        Indexes: *1 { a: 0 }
+        Vertices: *3 { a: 0,0,1 }
+    }
+    AnimationStack: 8, "AnimStack::Cubic", "" {}
+    AnimationLayer: 9, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 10, "AnimCurveNode::DeformPercent", "" {}
+    AnimationCurve: 11, "AnimCurve::Percent", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 36,84 }
+        KeyAttrFlags: *2 { a: 1032,4 }
+        KeyAttrDataFloat: *8 { a: 1127219200,1127219200,0,0,0,0,0,0 }
+        KeyAttrRefCount: *2 { a: 1,1 }
+    }
+}
+Connections: {
+    C: "OO",2,0
+    C: "OO",1,2
+    C: "OO",3,1
+    C: "OO",4,3
+    C: "OO",7,4
+    C: "OO",6,4
+    C: "OO",5,4
+    C: "OO",9,8
+    C: "OO",10,9
+    C: "OP",10,4,"DeformPercent"
+    C: "OP",11,10,"d|DeformPercent"
+}

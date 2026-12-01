@@ -1,0 +1,43 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXVersion: 7400 }
+Objects: {
+    Geometry: 1, "Geometry::Triangle", "Mesh" {
+        Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Model: 2, "Model::Mesh", "Mesh" {}
+    Deformer: 3, "Deformer::Blend", "BlendShape" {}
+    Deformer: 4, "SubDeformer::Morph", "BlendShapeChannel" {
+        DeformPercent: 20
+        FullWeights: *2 { a: 80,40 }
+    }
+    Geometry: 5, "Geometry::Primary", "Shape" {
+        Indexes: *1 { a: 0 }
+        Vertices: *3 { a: 2,0,0 }
+    }
+    Geometry: 6, "Geometry::Secondary", "Shape" {
+        Indexes: *1 { a: 0 }
+        Vertices: *3 { a: 0,1,0 }
+    }
+    AnimationStack: 7, "AnimStack::Fallback", "" {}
+    AnimationLayer: 8, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 9, "AnimCurveNode::DeformPercent", "" {}
+    AnimationCurve: 10, "AnimCurve::Percent", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 20,80 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+}
+Connections: {
+    C: "OO",2,0
+    C: "OO",1,2
+    C: "OO",3,1
+    C: "OO",4,3
+    C: "OO",5,4
+    C: "OO",6,4
+    C: "OO",8,7
+    C: "OO",9,8
+    C: "OP",9,4,"DeformPercent"
+    C: "OP",10,9,"d|DeformPercent"
+}

@@ -1,0 +1,32 @@
+[
+  {"name": "Arnold", "shader": "arnold", "maps": {
+    "base_color": {"value": [0.25, 0.5, 1, 1], "texture": null, "enabled": false},
+    "base_factor": {"value": [0.75, 0, 0, 0], "texture": null, "enabled": false},
+    "metalness": {"value": [0.25, 0, 0, 0], "texture": null, "enabled": false},
+    "roughness": {"value": [0.375, 0, 0, 0], "texture": null, "enabled": false},
+    "glossiness": {"value": [0.625, 0, 0, 0], "texture": null, "enabled": false},
+    "normal": {"value": [0, 0, 0, 0], "texture": "Embedded", "enabled": true},
+    "opacity": {"value": [0.625, 0.625, 0.625, 0], "texture": null, "enabled": false},
+    "ior": {"value": [1.625, 0, 0, 0], "texture": null, "enabled": false},
+    "anisotropy": {"value": [0.625, 0, 0, 0], "texture": null, "enabled": false},
+    "rotation": {"value": [0.25, 0, 0, 0], "texture": null, "enabled": false},
+    "transmission": {"value": [0.5, 0, 0, 0], "texture": null, "enabled": false},
+    "transmission_color": {"value": [1, 0.5, 0.25, 1], "texture": null, "enabled": false},
+    "transmission_depth": {"value": [8, 0, 0, 0], "texture": null, "enabled": false},
+    "coat_factor": {"value": [0.5, 0, 0, 0], "texture": null, "enabled": false},
+    "coat_roughness": {"value": [0.125, 0, 0, 0], "texture": null, "enabled": false},
+    "coat_normal": {"value": [0, 0, 0, 0], "texture": "Embedded", "enabled": true},
+    "emission_factor": {"value": [2, 0, 0, 0], "texture": null, "enabled": false},
+    "emission_color": {"value": [0.5, 0.25, 1, 1], "texture": null, "enabled": false},
+    "film_factor": {"value": [1, 0, 0, 0], "texture": null, "enabled": false},
+    "film_thickness": {"value": [280, 0, 0, 0], "texture": null, "enabled": false},
+    "film_ior": {"value": [1.375, 0, 0, 0], "texture": null, "enabled": false}
+  }},
+  {"name": "OSL", "shader": "osl", "maps": {
+    "base_color": {"value": [0.25, 1, 0.5, 1], "texture": null, "enabled": false},
+    "base_factor": {"value": [0.5, 0, 0, 0], "texture": null, "enabled": false},
+    "roughness": {"value": [0.25, 0, 0, 0], "texture": null, "enabled": false},
+    "glossiness": {"value": [0.75, 0, 0, 0], "texture": null, "enabled": false},
+    "ior": {"value": [1.5, 0, 0, 0], "texture": null, "enabled": false}
+  }}
+]

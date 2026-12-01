@@ -1,0 +1,41 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: { FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+Objects: {
+    Model: 10, "Model::Parent", "Null" {
+        Properties70: { P: "Lcl Scaling", "Lcl Scaling", "", "A", 2,2,2 }
+    }
+    Model: 11, "Model::Child", "Null" {
+        Properties70: {
+            P: "InheritType", "enum", "", "", 2
+            P: "Lcl Translation", "Lcl Translation", "", "A", 1,2,3
+            P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3
+        }
+    }
+    AnimationStack: 20, "AnimStack::UniformScale", "" {
+        Properties70: {
+            P: "LocalStart", "KTime", "Time", "", 0
+            P: "LocalStop", "KTime", "Time", "", 46186158000
+        }
+    }
+    AnimationLayer: 21, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 22, "AnimCurveNode::S", "" {}
+    AnimationCurve: 23, "AnimCurve::Uniform", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 2,4 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+}
+Connections: {
+    C: "OO", 10,0
+    C: "OO", 11,10
+    C: "OO", 21,20
+    C: "OO", 22,21
+    C: "OP", 23,22,"d|X"
+    C: "OP", 23,22,"d|Y"
+    C: "OP", 23,22,"d|Z"
+    C: "OP", 22,10,"Lcl Scaling"
+}
