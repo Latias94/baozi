@@ -243,11 +243,11 @@ fn selects_geometry_and_resolves_named_and_inline_materials() {
         (UrdfGeometryMode::VisualAndCollision, 4),
     ] {
         let scene = importer()
-            .with_option(UrdfOptions {
-                geometry_mode: mode,
-                primitive_segments: 12,
-                ..Default::default()
-            })
+            .with_option(
+                UrdfOptions::default()
+                    .with_geometry_mode(mode)
+                    .with_primitive_segments(12),
+            )
             .read_bytes("arm.urdf", xml.as_bytes())
             .unwrap()
             .scene;
@@ -529,4 +529,78 @@ fn charges_geometry_and_decoded_data_to_the_import_limits() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn inline_named_material_reused_by_later_link_negative_mass_rejected_and_dependencies_listed() {
+    let xml = robot(
+        r#"
+        <link name="a">
+            <visual>
+                <geometry><mesh filename="package://pkg/body.stl"/></geometry>
+                <material name="shared_blue">
+                    <color rgba="0 0 1 1"/>
+                    <texture filename="package://pkg/blue.png"/>
+                </material>
+            </visual>
+        </link>
+        <link name="b">
+            <visual>
+                <geometry><box size="1 1 1"/></geometry>
+                <material name="shared_blue"/>
+            </visual>
+        </link>
+        <joint name="ab" type="fixed"><parent link="a"/><child link="b"/></joint>
+    "#,
+    );
+    let mut io = MemoryAssetIo::new();
+    io.insert(AssetPath::new("bot.urdf").unwrap(), xml.as_bytes());
+    let opts = UrdfOptions::default().with_package_root("pkg", "assets");
+    let deps = importer()
+        .with_option(opts.clone())
+        .list_dependencies_asset(&io, &AssetPath::new("bot.urdf").unwrap())
+        .unwrap();
+    assert!(
+        deps.iter().any(|d| d.reference == "assets/body.stl"),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter().any(|d| d.reference == "assets/blue.png"),
+        "{deps:?}"
+    );
+
+    // Inline named material is reused by link `b` without diagnostics even in Strict mode.
+    let inline_xml = robot(
+        r#"
+        <link name="a">
+            <visual>
+                <geometry><box size="1 1 1"/></geometry>
+                <material name="shared_blue"><color rgba="0 0 1 1"/></material>
+            </visual>
+        </link>
+        <link name="b">
+            <visual>
+                <geometry><box size="1 1 1"/></geometry>
+                <material name="shared_blue"/>
+            </visual>
+        </link>
+        <joint name="ab" type="fixed"><parent link="a"/><child link="b"/></joint>
+    "#,
+    );
+    let report = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("inline.urdf", inline_xml.as_bytes())
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.scene.materials.len(), 1);
+
+    // Negative mass is rejected.
+    let neg_mass = robot(
+        r#"<link name="a"><inertial><mass value="-1"/><inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial></link>"#,
+    );
+    assert!(
+        importer()
+            .read_bytes("neg.urdf", neg_mass.as_bytes())
+            .is_err()
+    );
 }

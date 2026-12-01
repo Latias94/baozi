@@ -43,6 +43,9 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             let mut reader = self.tables.value_reader(rep.payload())?;
             let mut header = ListHeader::read(&mut reader)?;
             if header.empty() {
+                if !header.explicit {
+                    return Ok(());
+                }
                 return push(
                     fields,
                     Field {
@@ -84,7 +87,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
     pub(in crate::usdc) fn path_list(
         &self,
         rep: Rep,
-    ) -> Result<(Value<'a>, Option<ListOp>), ImportError> {
+    ) -> Result<Option<(Value<'a>, Option<ListOp>)>, ImportError> {
         if rep.kind() != PATH_LIST || rep.is_array() {
             return Err(invalid(
                 "USDC relationship or connection is missing a path list",
@@ -92,15 +95,18 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
         }
         let mut reader = self.tables.value_reader(rep.payload())?;
         let mut header = ListHeader::read(&mut reader)?;
-        if header.0.count_ones() > 1 {
-            return Ok((self.combined_paths(&mut reader, header)?, None));
+        if header.empty() {
+            return Ok(header.explicit.then_some((Value::Array(Vec::new()), None)));
+        }
+        if header.bits.count_ones() > 1 {
+            return Ok(Some((self.combined_paths(&mut reader, header)?, None)));
         }
         for (bit, operation) in LIST_OPERATIONS {
             if header.take(bit) {
-                return Ok((self.list_items(&mut reader, PATH_LIST)?, operation));
+                return Ok(Some((self.list_items(&mut reader, PATH_LIST)?, operation)));
             }
         }
-        Ok((Value::Array(Vec::new()), None))
+        Ok(header.explicit.then_some((Value::Array(Vec::new()), None)))
     }
 
     fn combined_paths(
@@ -279,7 +285,10 @@ const LIST_OPERATIONS: [(u8, Option<ListOp>); 6] = [
     (1 << 4, Some(ListOp::Reorder)),
 ];
 
-struct ListHeader(u8);
+struct ListHeader {
+    bits: u8,
+    explicit: bool,
+}
 
 impl ListHeader {
     fn read(reader: &mut Reader<'_>) -> Result<Self, ImportError> {
@@ -288,16 +297,39 @@ impl ListHeader {
         if header & 0x80 != 0 || explicit && header & !3 != 0 || !explicit && header & 2 != 0 {
             return Err(invalid("invalid USDC list operation flags"));
         }
-        Ok(Self(header & !1))
+        Ok(Self {
+            bits: header & !1,
+            explicit,
+        })
     }
 
     fn empty(&self) -> bool {
-        self.0 == 0
+        self.bits == 0
     }
 
     fn take(&mut self, bit: u8) -> bool {
-        let present = self.0 & bit != 0;
-        self.0 &= !bit;
+        let present = self.bits & bit != 0;
+        self.bits &= !bit;
         present
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_header_distinguishes_non_explicit_and_explicit_empty_ops() {
+        let non_explicit = ListHeader::read(&mut Reader::new(&[0u8])).unwrap();
+        assert!(non_explicit.empty());
+        assert!(!non_explicit.explicit);
+
+        let explicit_empty = ListHeader::read(&mut Reader::new(&[1u8])).unwrap();
+        assert!(explicit_empty.empty());
+        assert!(explicit_empty.explicit);
+
+        let explicit_items = ListHeader::read(&mut Reader::new(&[3u8])).unwrap();
+        assert!(!explicit_items.empty());
+        assert!(explicit_items.explicit);
     }
 }

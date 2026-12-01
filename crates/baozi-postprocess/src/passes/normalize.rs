@@ -1,6 +1,6 @@
 use baozi_core::{
-    AuthoredTransform, Mat4, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, Quat, Scene,
-    SceneFitError, WorldTransforms,
+    AuthoredTransform, Mat4, Material, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, Quat,
+    Scene, SceneFitError, TextureRole, WorldTransforms,
 };
 
 pub use baozi_core::NormalizeAnchor;
@@ -28,8 +28,9 @@ pub enum NormalizeMode {
 ///
 /// Add with [`crate::Pipeline::with_normalization`] to run after coordinate conversion.
 /// Both modes divide any declared meters per scene unit by the fit scale to preserve
-/// physical dimensions. Authored camera and light lengths scale with the geometry.
-/// Animation channels, including glTF pointer values, retain their authored values.
+/// physical dimensions. Authored camera, light, and world-space material volume attenuation
+/// lengths scale with the geometry. Animation channels (including glTF pointer values) and
+/// `Scene::vrm` spring physics parameters retain their authored space values.
 /// Empty scenes are left unchanged, and coincident points use unit scale.
 /// Invalid fits, cancellation, or bake errors leave the scene unchanged.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -113,6 +114,11 @@ impl PostProcessPass for NormalizeScene {
         };
 
         let scale = fit.columns[0][0];
+        let unplaced = unplaced_meshes(scene, ctx)?;
+        if self.mode == NormalizeMode::RootTransform && fit == Mat4::IDENTITY && unplaced.is_empty()
+        {
+            return Ok(());
+        }
         let unit = scene
             .space
             .unit_scale_to_meters
@@ -133,8 +139,14 @@ impl PostProcessPass for NormalizeScene {
                 ctx.check_cancelled()?;
                 lights.push(light.clone());
             }
+            let mut materials = reserved(scene.materials.len())?;
+            for material in &scene.materials {
+                ctx.check_cancelled()?;
+                materials.push(material.clone());
+            }
             scale_optics(f64::from(scale), &mut cameras, &mut lights, ctx)?;
-            Some((cameras, lights))
+            scale_material_world_lengths(f64::from(scale), &mut materials, ctx)?;
+            Some((cameras, lights, materials))
         } else {
             None
         };
@@ -145,18 +157,79 @@ impl PostProcessPass for NormalizeScene {
             rotation: Quat::IDENTITY,
             scale: [scale; 3].into(),
         };
-        let unplaced = unplaced_meshes(scene, ctx)?;
+        let mut optics = optics;
         match self.mode {
             NormalizeMode::RootTransform => root_transform(scene, root, unplaced, ctx)?,
-            NormalizeMode::BakeGeometry => bake_geometry(scene, root, fit, &worlds, unplaced, ctx)?,
+            NormalizeMode::BakeGeometry => {
+                bake_geometry_materials(scene, root, fit, &worlds, unplaced, &mut optics, ctx)?;
+            }
         }
         scene.space.unit_scale_to_meters = unit;
-        if let Some((cameras, lights)) = optics {
+        if let Some((cameras, lights, materials)) = optics {
             scene.cameras = cameras;
             scene.lights = lights;
+            scene.materials = materials;
         }
         Ok(())
     }
+}
+
+fn scale_material_world_lengths(
+    scale: f64,
+    materials: &mut [Material],
+    ctx: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    for material in materials {
+        ctx.check_cancelled()?;
+        if let Some(volume) = &mut material.volume
+            && let Some(distance) = volume.attenuation_distance
+        {
+            let scaled = (f64::from(distance) * scale) as f32;
+            if !scaled.is_finite() || scaled <= 0.0 {
+                return Err(PostProcessError::invalid(
+                    "invalid material volume attenuation distance after normalization",
+                ));
+            }
+            volume.attenuation_distance = Some(scaled);
+        }
+    }
+    Ok(())
+}
+
+fn scale_baked_material_locals(
+    scale: f64,
+    materials: &mut [Material],
+    baked_only: &[bool],
+    ctx: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    let length = |value: f32| (f64::from(value) * scale) as f32;
+    for (index, material) in materials.iter_mut().enumerate() {
+        ctx.check_cancelled()?;
+        if !baked_only.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(volume) = &mut material.volume {
+            let thickness = length(volume.thickness);
+            if !thickness.is_finite() {
+                return Err(PostProcessError::invalid(
+                    "invalid material volume thickness after normalization bake",
+                ));
+            }
+            volume.thickness = thickness;
+        }
+        for binding in &mut material.bindings {
+            if binding.role == TextureRole::Displacement {
+                let strength = length(binding.strength);
+                if !strength.is_finite() {
+                    return Err(PostProcessError::invalid(
+                        "invalid displacement strength after normalization bake",
+                    ));
+                }
+                binding.strength = strength;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn fit_error(error: SceneFitError) -> PostProcessError {
@@ -239,12 +312,17 @@ struct BakeEdits {
     additions: Vec<(MeshInstance, Option<usize>)>,
 }
 
-fn bake_geometry(
+fn bake_geometry_materials(
     scene: &mut Scene,
     root: Node,
     fit: Mat4,
     worlds: &WorldTransforms,
     unplaced: Vec<MeshId>,
+    optics: &mut Option<(
+        Vec<baozi_core::Camera>,
+        Vec<baozi_core::Light>,
+        Vec<Material>,
+    )>,
     ctx: &PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     let Some(protected) = protected_nodes(scene, ctx)? else {
@@ -254,6 +332,18 @@ fn bake_geometry(
     };
     let deformable = deformable_meshes(scene, ctx)?;
     let root_id = arena_id(scene.nodes.len())?;
+    let mut baked_mats = filled(scene.materials.len(), false)?;
+    let mut unbaked_mats = filled(scene.materials.len(), false)?;
+    let mark_materials = |mesh: MeshId, flags: &mut [bool]| {
+        for primitive in &scene[mesh].primitives {
+            if let Some(id) = primitive.material {
+                flags[id.index()] = true;
+            }
+            for &(_, id) in &primitive.material_variants {
+                flags[id.index()] = true;
+            }
+        }
+    };
     let mut edits = BakeEdits {
         meshes: BakedMeshes::new(scene.meshes.len())?,
         replacements: filled(scene.mesh_instances.len(), None)?,
@@ -275,8 +365,10 @@ fn bake_geometry(
                 .is_some_and(Vec::is_empty)
         {
             edits.meshes.retain(instance.mesh);
+            mark_materials(instance.mesh, &mut unbaked_mats);
             continue;
         }
+        mark_materials(instance.mesh, &mut baked_mats);
         let world = worlds[instance.node];
         let locals = instance.instance_transforms.as_deref();
         let placements = locals
@@ -301,14 +393,23 @@ fn bake_geometry(
     for (index, mesh) in unplaced.into_iter().enumerate() {
         checkpoint(Some(ctx), index)?;
         let variant = if deformable[mesh.index()] {
+            mark_materials(mesh, &mut unbaked_mats);
             None
         } else {
+            mark_materials(mesh, &mut baked_mats);
             Some(edits.stage_mesh(scene, mesh, fit, ctx)?)
         };
         edits.additions.try_reserve(1)?;
         edits
             .additions
             .push((MeshInstance::new(mesh, root_id), variant));
+    }
+    if let Some((_, _, materials)) = optics.as_mut() {
+        let mut baked_only = filled(materials.len(), false)?;
+        for index in 0..baked_only.len() {
+            baked_only[index] = baked_mats[index] && !unbaked_mats[index];
+        }
+        scale_baked_material_locals(f64::from(fit.columns[0][0]), materials, &baked_only, ctx)?;
     }
     edits.commit(scene, root, root_id, ctx)
 }

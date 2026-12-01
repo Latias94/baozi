@@ -255,15 +255,19 @@ impl<'tree, 'source> Inputs<'tree, 'source> {
         let semantic = shader.binding(key);
         if shader.profile.uses_max_map_switches() {
             for name in [Some(key), semantic].into_iter().flatten() {
-                if let Some(stem) = local_name(name).strip_suffix("_map_on")
-                    && !self.max_map_switches.contains_key(stem)
-                {
-                    reserve_map(
-                        &mut self.max_map_switches,
-                        budget,
-                        "FBX material map switches",
-                    )?;
-                    self.max_map_switches.insert(stem, value);
+                if let Some(stem) = local_name(name).strip_suffix("_map_on") {
+                    if let Some(previous) = self.max_map_switches.get_mut(stem) {
+                        if previous.priority < value.priority {
+                            *previous = value;
+                        }
+                    } else {
+                        reserve_map(
+                            &mut self.max_map_switches,
+                            budget,
+                            "FBX material map switches",
+                        )?;
+                        self.max_map_switches.insert(stem, value);
+                    }
                 }
             }
         }
@@ -271,7 +275,15 @@ impl<'tree, 'source> Inputs<'tree, 'source> {
             value.priority += 1;
         } else if matches!(
             key,
-            "Emissive" | "EmissiveColor" | "Specular" | "SpecularFactor" | "SpecularColor"
+            "Emissive"
+                | "EmissiveColor"
+                | "Specular"
+                | "SpecularFactor"
+                | "SpecularColor"
+                | "Opacity"
+                | "Reflectivity"
+                | "NormalMap"
+                | "Bump"
         ) {
             // Compatibility properties are fallback values on recognized DCC shaders.
             return Ok(());

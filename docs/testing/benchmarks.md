@@ -306,7 +306,7 @@ Run from the workspace root. For the December 1 profile, set `ARTIFACT_ROOT` to 
 artifact directory and `UFBX_ORACLE` to the compiled oracle.
 
 ```sh
-/opt/homebrew/bin/python3.13 scripts/run_scale_profile.py \
+python3 scripts/run_scale_profile.py \
   --threads 8 --repeats 3 --triangles 100000 500000 1000000 \
   --artifact-root "$ARTIFACT_ROOT" --assimp "$(command -v assimp)" \
   --ufbx-oracle "$UFBX_ORACLE"

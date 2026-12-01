@@ -16,35 +16,41 @@ pub(super) fn blend(
     layer: Signal,
     range: TimeRange,
     budget: &DecodeBudget,
-    context: &ImportContext<'_>,
-) -> Result<Signal, ImportError> {
+    context: &mut ImportContext<'_>,
+) -> Result<Result<Signal, &'static str>, ImportError> {
     if let Signal::Constant(percent) = blend.weight {
         let weight = fraction(*percent);
         if blend.accumulation == Accumulation::Affine {
-            return base.blend(
-                layer,
-                [blend.base_weight(weight), weight],
-                range,
-                budget,
-                context,
-            );
+            return base
+                .blend(
+                    layer,
+                    [blend.base_weight(weight), weight],
+                    range,
+                    budget,
+                    context,
+                )
+                .map(Ok);
         }
         if blend.additive
             && let Signal::Constant(value) = layer
         {
-            return base.blend(
-                Signal::Constant(0.0),
-                [power(value, weight), 0.0],
-                range,
-                budget,
-                context,
-            );
+            return base
+                .blend(
+                    Signal::Constant(0.0),
+                    [power(value, weight), 0.0],
+                    range,
+                    budget,
+                    context,
+                )
+                .map(Ok);
         }
         if blend.additive
             && weight == 1.0
             && let Signal::Constant(value) = base
         {
-            return layer.blend(Signal::Constant(0.0), [value, 0.0], range, budget, context);
+            return layer
+                .blend(Signal::Constant(0.0), [value, 0.0], range, budget, context)
+                .map(Ok);
         }
     }
     let inputs = [&base, &layer, blend.weight];
@@ -67,13 +73,17 @@ pub(super) fn blend(
             .iter()
             .all(|signal| matches!(signal, Signal::Constant(_)))
     {
-        return Ok(Signal::Constant(at(range.start)?));
+        return Ok(Ok(Signal::Constant(at(range.start)?)));
     }
     let mut shape = Shape::default();
     for signal in inputs {
         shape.include(signal, context)?;
     }
-    let step = shape.interpolation() == Ok(AnimationInterpolation::Step);
+    let step = match shape.interpolation() {
+        Ok(AnimationInterpolation::Step) => true,
+        Ok(_) => false,
+        Err(reason) => return Ok(Err(reason)),
+    };
     let ticks = union(inputs, range, budget, context)?;
     let mut keys = budget.array(ticks.len(), "FBX layer samples")?;
     let segment = if step { Segment::Hold } else { Segment::Linear };
@@ -118,14 +128,14 @@ pub(super) fn blend(
         a = b;
     }
     if flat {
-        return Ok(Signal::Constant(first));
+        return Ok(Ok(Signal::Constant(first)));
     }
     let curve = Curve {
         keys,
         pre: Extrapolation::Clamp,
         post: Extrapolation::Clamp,
     };
-    Signal::read(Some(&curve), first, range, budget, context)
+    Signal::read(Some(&curve), first, range, budget, context).map(Ok)
 }
 
 fn power(value: f64, weight: f64) -> f64 {

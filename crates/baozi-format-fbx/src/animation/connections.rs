@@ -187,10 +187,14 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
             }
             let index = sources.len();
             let mut source = LayerSource::read(props, original_index == 0)?;
+            let mut weight_inferred: Option<[i64; 2]> = None;
             if source.uses_weight() {
-                source.weight = self.weight(object.id, curve_template, &mut inferred, context)?;
+                source.weight =
+                    self.weight(object.id, curve_template, &mut weight_inferred, context)?;
             }
             push(&mut sources, source, context)?;
+            let nodes_before = nodes.len();
+            let morphs_before = morphs.len();
             for link in self
                 .doc
                 .incoming(object.id)
@@ -268,6 +272,14 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                         context.recover("fbx.animation_target", format!("FBX animation property {property} on object {} has no scene channel", link.target), None)?;
                     }
                 }
+            }
+            if (nodes.len() > nodes_before || morphs.len() > morphs_before)
+                && let Some([start, end]) = weight_inferred
+            {
+                inferred = Some(match inferred {
+                    Some([lo, hi]) => [lo.min(start), hi.max(end)],
+                    None => [start, end],
+                });
             }
         }
         let range = self.range(stack, inferred, context)?;

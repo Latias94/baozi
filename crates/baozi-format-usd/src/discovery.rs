@@ -88,42 +88,42 @@ pub(crate) fn dependencies(
                 _ => {}
             }
         }
-    }
-    let mut prim_index = None;
-    for (row, prim) in layer.prims.iter().enumerate() {
-        checkpoint(row, ctx)?;
-        if prim.type_name != "Shader"
-            || !matches!(
-                prim.value("info:id").and_then(Value::text),
-                Some(
-                    "ND_image_float"
-                        | "ND_image_color3"
-                        | "ND_image_color4"
-                        | "ND_image_vector2"
-                        | "ND_image_vector3"
-                        | "ND_image_vector4"
+        let mut prim_index = None;
+        for (row, prim) in layer.prims.iter().enumerate() {
+            checkpoint(row, ctx)?;
+            if prim.type_name != "Shader"
+                || !matches!(
+                    prim.value("info:id").and_then(Value::text),
+                    Some(
+                        "ND_image_float"
+                            | "ND_image_color3"
+                            | "ND_image_color4"
+                            | "ND_image_vector2"
+                            | "ND_image_vector3"
+                            | "ND_image_vector4"
+                    )
                 )
-            )
-            || prim
-                .value("info:implementationSource")
-                .and_then(Value::text)
-                .is_some_and(|source| source != "id")
-        {
-            continue;
-        }
-        if let Some(file) = prim.property("inputs:file")
-            && file.type_name == "string"
-            && let Some(Value::Text(reference)) = &file.value
-        {
-            push(&mut found, reference.as_ref(), budget)?;
-        }
-        if prim.property("inputs:file.connect").is_some() {
-            let index = match &mut prim_index {
-                Some(index) => index,
-                slot @ None => slot.insert(Index::new(layer, budget, ctx)?),
-            };
-            if let Some(reference) = connected_image_filename(row, index, files, ctx)? {
-                push(&mut found, reference, budget)?;
+                || prim
+                    .value("info:implementationSource")
+                    .and_then(Value::text)
+                    .is_some_and(|source| source != "id")
+            {
+                continue;
+            }
+            if let Some(file) = prim.property("inputs:file")
+                && file.type_name == "string"
+                && let Some(Value::Text(reference)) = &file.value
+            {
+                push(&mut found, reference.as_ref(), budget)?;
+            }
+            if prim.property("inputs:file.connect").is_some() {
+                let index = match &mut prim_index {
+                    Some(index) => index,
+                    slot @ None => slot.insert(Index::new(layer, budget, ctx)?),
+                };
+                if let Some(reference) = connected_image_filename(row, index, files, ctx)? {
+                    push(&mut found, reference, budget)?;
+                }
             }
         }
     }

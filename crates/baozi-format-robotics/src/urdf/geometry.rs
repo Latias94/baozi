@@ -141,13 +141,20 @@ fn attach(
     build.primitive(node, shape, segments, material)
 }
 
-fn resolve_material(
-    element: &Element,
-    materials: &mut Materials<'_>,
+fn resolve_material<'a>(
+    element: &'a Element,
+    materials: &mut Materials<'a>,
     build: &mut Build<'_, '_>,
 ) -> Result<Option<MaterialId>, ImportError> {
     if element.child("color").is_some() || element.child("texture").is_some() {
-        return read_material(element, build).map(Some);
+        let id = read_material(element, build)?;
+        if let Some(name) = element.attr("name").filter(|name| !name.is_empty())
+            && !materials.contains_key(name)
+        {
+            reserve_map(materials, build.ctx)?;
+            materials.insert(name, (element, Some(id)));
+        }
+        return Ok(Some(id));
     }
     let name = required(element, "name")?;
     let Some((definition, cached)) = materials.get_mut(name) else {
@@ -162,6 +169,87 @@ fn resolve_material(
         *cached = Some(read_material(definition, build)?);
     }
     Ok(*cached)
+}
+
+pub(super) fn list_dependencies(
+    robot: &Element,
+    ctx: &ImportContext<'_>,
+) -> Result<Vec<baozi_import::AssetDependency>, ImportError> {
+    use UrdfGeometryMode::{CollisionOnly, VisualAndCollision, VisualOnly};
+
+    let defaults = UrdfOptions::default();
+    let options = ctx.option::<UrdfOptions>().unwrap_or(&defaults);
+    let mode = options.geometry_mode;
+    let load_images = mode != CollisionOnly && ctx.image_load_policy() != ImageLoadPolicy::Skip;
+    let mut dependencies = Vec::new();
+    let mut top_materials: HashMap<&str, &Element> = HashMap::new();
+    if load_images {
+        for element in &robot.children {
+            ctx.check_cancelled()?;
+            if element.name == "material"
+                && let Some(name) = element.attr("name").filter(|name| !name.is_empty())
+            {
+                reserve_map(&mut top_materials, ctx)?;
+                top_materials.entry(name).or_insert(element);
+            }
+        }
+    }
+    for link in &robot.children {
+        ctx.check_cancelled()?;
+        if link.name != "link" {
+            continue;
+        }
+        for element in &link.children {
+            ctx.check_cancelled()?;
+            let kind = element.name.as_str();
+            if !matches!(
+                (mode, kind),
+                (VisualOnly | VisualAndCollision, "visual")
+                    | (CollisionOnly | VisualAndCollision, "collision")
+            ) {
+                continue;
+            }
+            if let Some(geometry) = element.child("geometry")
+                && let Some(mesh) = geometry.child("mesh")
+                && let Some(filename) = mesh.attr("filename").filter(|f| !f.is_empty())
+            {
+                let reference = asset_reference(filename, &mesh.source, ctx)?;
+                crate::build::record_dependency(
+                    &mut dependencies,
+                    &mesh.source,
+                    &reference,
+                    baozi_import::DependencyKind::ModelPart,
+                    true,
+                    ctx,
+                )?;
+            }
+            if load_images
+                && kind == "visual"
+                && let Some(material) = element.child("material")
+            {
+                let texture = material.child("texture").or_else(|| {
+                    material
+                        .attr("name")
+                        .and_then(|name| top_materials.get(name))
+                        .and_then(|def| def.child("texture"))
+                });
+                if let Some(texture) = texture
+                    && let Some(filename) = texture.attr("filename").filter(|f| !f.is_empty())
+                {
+                    let reference = asset_reference(filename, &texture.source, ctx)?;
+                    crate::build::record_dependency(
+                        &mut dependencies,
+                        &texture.source,
+                        &reference,
+                        baozi_import::DependencyKind::Image,
+                        false,
+                        ctx,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(dependencies)
 }
 
 fn read_material(element: &Element, build: &mut Build<'_, '_>) -> Result<MaterialId, ImportError> {

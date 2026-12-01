@@ -88,6 +88,7 @@ jobs:
             cargo nextest run --locked -p baozi-format-mesh --no-default-features --features "$format"
           done
           cargo nextest run --locked -p baozi-format-bvh
+          cargo check --locked -p baozi-format-robotics --no-default-features
           for format in urdf mjcf; do
             cargo nextest run --locked -p baozi-format-robotics --no-default-features --features "$format"
           done

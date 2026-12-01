@@ -56,7 +56,7 @@ impl Signal {
         default: f64,
         range: TimeRange,
         budget: &DecodeBudget,
-        context: &ImportContext<'_>,
+        context: &mut ImportContext<'_>,
     ) -> Result<Self, ImportError> {
         context.check_cancelled()?;
         let Some(curve) = curve else {

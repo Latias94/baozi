@@ -6,8 +6,8 @@ use std::{collections::BTreeMap, mem::size_of};
 
 use baozi_core::{AuthoredTransform, MetadataValue, Node, Scene, Vec3};
 use baozi_import::{
-    DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError, ImportOption,
-    MatchConfidence, ProbeInput,
+    AssetDependency, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
+    ImportOption, MatchConfidence, ProbeInput,
 };
 
 use crate::{Build, copy_text, invalid, numbers::floats, orientation, xml};
@@ -17,6 +17,7 @@ mod kinematics;
 
 /// Selects which geometry is added to the imported link hierarchy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UrdfGeometryMode {
     /// Import each link's visual geometry.
     #[default]
@@ -29,6 +30,7 @@ pub enum UrdfGeometryMode {
 
 /// Options for [`UrdfImporter`], set through [`baozi_import::ImportOptions::with_option`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UrdfOptions {
     /// Geometry to add to the link hierarchy. Defaults to visual geometry only.
     pub geometry_mode: UrdfGeometryMode,
@@ -46,6 +48,40 @@ impl Default for UrdfOptions {
             package_roots: BTreeMap::new(),
             primitive_segments: 32,
         }
+    }
+}
+
+impl UrdfOptions {
+    /// Sets which link geometry elements are imported.
+    #[must_use]
+    pub fn with_geometry_mode(mut self, mode: UrdfGeometryMode) -> Self {
+        self.geometry_mode = mode;
+        self
+    }
+
+    /// Maps a ROS package name to its backend directory reference.
+    #[must_use]
+    pub fn with_package_root(
+        mut self,
+        package: impl Into<String>,
+        root: impl Into<String>,
+    ) -> Self {
+        self.package_roots.insert(package.into(), root.into());
+        self
+    }
+
+    /// Replaces the ROS `package://` root mapping.
+    #[must_use]
+    pub fn with_package_roots(mut self, roots: BTreeMap<String, String>) -> Self {
+        self.package_roots = roots;
+        self
+    }
+
+    /// Sets the radial segment count used for curved primitives.
+    #[must_use]
+    pub fn with_primitive_segments(mut self, segments: u32) -> Self {
+        self.primitive_segments = segments;
+        self
     }
 }
 
@@ -87,6 +123,18 @@ impl FormatImporter for UrdfImporter {
         let links = kinematics::add_links(&robot, &mut build)?;
         geometry::add_geometry(&robot, &links, &mut build)?;
         Ok(build.scene)
+    }
+
+    fn list_dependencies(
+        &self,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        let bytes = ctx.read_primary()?;
+        let robot = xml::read(&bytes, ctx.source_path(), ctx)?;
+        if robot.name != "robot" {
+            return Err(invalid("URDF root must be <robot>"));
+        }
+        geometry::list_dependencies(&robot, ctx)
     }
 }
 

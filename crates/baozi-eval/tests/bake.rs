@@ -332,6 +332,44 @@ fn bake_frame_uses_vrm_constraints_when_enabled() {
     assert_eq!(scene.vrm.unwrap().node_constraints.len(), 1);
 }
 
+#[test]
+fn bake_pose_remaps_vrm_first_person_mesh_annotations_when_skinned_mesh_relocates() {
+    use baozi_core::vrm::{VrmAvatar, VrmFirstPerson, VrmMeshAnnotation, VrmMeshAnnotationKind};
+
+    let mut scene = skinned(bound_triangle());
+    let host = NodeId(0);
+    scene[host].transform = AuthoredTransform::Matrix(translated([1.0, 2.0, 3.0]));
+    let mut vrm = VrmData::new(VrmSpecVersion::V1);
+    let first_person = VrmFirstPerson::new(vec![VrmMeshAnnotation::new(
+        host,
+        VrmMeshAnnotationKind::FirstPersonOnly,
+    )]);
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.first_person = Some(first_person);
+    vrm.avatar = Some(avatar);
+    scene.vrm = Some(Box::new(vrm));
+
+    let baked = SceneEvaluator::new().bake_rest(&scene).unwrap();
+    baked.validate().unwrap();
+    let annotations = &baked
+        .vrm
+        .as_ref()
+        .unwrap()
+        .avatar
+        .as_ref()
+        .unwrap()
+        .first_person
+        .as_ref()
+        .unwrap()
+        .mesh_annotations;
+    assert_eq!(annotations.len(), 1);
+    let new_host = annotations[0].node;
+    assert_ne!(new_host, host);
+    assert!(baked[host].mesh_instances.is_empty());
+    assert_eq!(baked[new_host].mesh_instances.len(), 1);
+    assert!(baked.roots.contains(&new_host));
+}
+
 fn triangle() -> Primitive {
     Primitive::new(
         TopologyKind::Triangles,

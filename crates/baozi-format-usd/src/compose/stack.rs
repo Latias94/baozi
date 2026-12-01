@@ -2,46 +2,31 @@ use baozi_import::{ImportError, ImportLimits};
 
 use crate::{
     copy_text, invalid,
-    layer::{Layer, Prim, Specifier, Value, field, push},
-    stage::time_code_rate,
+    layer::{Layer, Specifier, Value, field, push},
 };
 
-use super::{
-    ArcTrail, COMPOSITION, Composer, REFERENCES, Site, check_unsupported, composition_field,
-    copy::{self, PathMapping},
-    layers,
-    list::{self, Item},
-    owned, unsupported_field,
-};
+use super::{Composer, Site, arcs::ArcKind, check_unsupported, copy, layers, list};
 
-#[derive(Clone, Copy)]
-enum ArcKind {
-    Inherit,
-    Reference,
-    Payload,
-    Specialize,
+pub(super) struct ImpliedInherit {
+    target: String,
+    source_stack: usize,
+    ancestors: Vec<(usize, Option<usize>)>,
+    depth: usize,
 }
 
-impl ArcKind {
-    fn fields(self) -> &'static [&'static str] {
-        match self {
-            Self::Inherit => &["inherits"],
-            Self::Reference => &["references"],
-            Self::Payload => &["payload", "payloads"],
-            Self::Specialize => &["specializes"],
+impl ImpliedInherit {
+    pub(super) fn new(
+        target: String,
+        source_stack: usize,
+        ancestors: Vec<(usize, Option<usize>)>,
+        depth: usize,
+    ) -> Self {
+        Self {
+            target,
+            source_stack,
+            ancestors,
+            depth,
         }
-    }
-
-    fn loss(self) -> &'static str {
-        if self.restricts_scope() {
-            REFERENCES
-        } else {
-            COMPOSITION
-        }
-    }
-
-    fn restricts_scope(self) -> bool {
-        matches!(self, Self::Reference | Self::Payload)
     }
 }
 
@@ -89,7 +74,7 @@ impl<'data> Composer<'data, '_, '_, '_> {
                 depth,
                 self.context.limits().max_depth,
             )?;
-            let sites = self.expand(&group.sites, &[], &path)?;
+            let sites = self.expand(&group.sites, &[], &path, None)?;
             let specifier = sites.iter().find_map(|&site| {
                 let specifier = self.prim(site).specifier;
                 (specifier != Specifier::Over).then_some(specifier)
@@ -190,11 +175,31 @@ impl<'data> Composer<'data, '_, '_, '_> {
         Ok(())
     }
 
+    pub(super) fn charge_opinions(
+        &mut self,
+        added: usize,
+        per_prim: usize,
+    ) -> Result<(), ImportError> {
+        let max_nodes = self.context.limits().max_nodes;
+        let per_prim_limit = max_nodes.saturating_mul(8).clamp(64, 4_096);
+        ImportLimits::check_count(
+            "OpenUSD prim composition opinions",
+            per_prim,
+            per_prim_limit,
+        )?;
+        self.opinions = self.opinions.saturating_add(added);
+        let total_limit = max_nodes.saturating_mul(32).clamp(256, 512_000);
+        ImportLimits::check_count("OpenUSD composition opinions", self.opinions, total_limit)?;
+        let trail_limit = max_nodes.saturating_mul(16).clamp(128, 256_000);
+        ImportLimits::check_count("OpenUSD composition arcs", self.trails.len(), trail_limit)
+    }
+
     pub(super) fn expand(
         &mut self,
         sites: &[Site],
         selections: &[Site],
         destination: &str,
+        mut implied_out: Option<&mut Vec<ImpliedInherit>>,
     ) -> Result<Vec<Site>, ImportError> {
         let mut result = self
             .budget
@@ -209,23 +214,37 @@ impl<'data> Composer<'data, '_, '_, '_> {
             )?;
             result.push(site);
         }
+        self.charge_opinions(sites.len(), result.len())?;
         if self.active_opinion(sites) == Some(false) {
             return Ok(result);
         }
-        self.expand_arcs(
-            ArcKind::Inherit,
+        let mut local_implied = Vec::new();
+        {
+            let sink = implied_out.as_deref_mut().unwrap_or(&mut local_implied);
+            self.expand_arcs(
+                ArcKind::Inherit,
+                sites,
+                selections,
+                destination,
+                &mut result,
+                Some(sink),
+            )?;
+        }
+        let mut i_insert = result.len();
+        self.expand_variants(
             sites,
             selections,
             destination,
             &mut result,
+            &mut local_implied,
         )?;
-        self.expand_variants(sites, selections, destination, &mut result)?;
         self.expand_arcs(
             ArcKind::Reference,
             sites,
             selections,
             destination,
             &mut result,
+            Some(&mut local_implied),
         )?;
         self.expand_arcs(
             ArcKind::Payload,
@@ -233,15 +252,198 @@ impl<'data> Composer<'data, '_, '_, '_> {
             selections,
             destination,
             &mut result,
+            Some(&mut local_implied),
         )?;
+        if !local_implied.is_empty() {
+            self.apply_implied_inherits(
+                sites,
+                selections,
+                destination,
+                &mut result,
+                &mut i_insert,
+                local_implied,
+                implied_out,
+            )?;
+        }
         self.expand_arcs(
             ArcKind::Specialize,
             sites,
             selections,
             destination,
             &mut result,
+            None,
         )?;
         Ok(result)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn apply_implied_inherits(
+        &mut self,
+        sites: &[Site],
+        selections: &[Site],
+        destination: &str,
+        result: &mut Vec<Site>,
+        i_insert: &mut usize,
+        implied: Vec<ImpliedInherit>,
+        mut implied_out: Option<&mut Vec<ImpliedInherit>>,
+    ) -> Result<(), ImportError> {
+        let uniform_stack = sites
+            .first()
+            .map(|site| site.stack)
+            .filter(|&stack| sites.iter().all(|site| site.stack == stack));
+        let mut seen: Vec<(usize, String)> = Vec::new();
+        let inherited = self.inherit_selections(selections, result)?;
+        for mut entry in implied {
+            self.context.check_cancelled()?;
+            if let (Some(cur_stack), Some(parent_sink)) =
+                (uniform_stack, implied_out.as_deref_mut())
+            {
+                if let Some(pos) = entry
+                    .ancestors
+                    .iter()
+                    .rposition(|&(stack, _)| stack == cur_stack)
+                {
+                    let (anc_stack, anc_trail) = entry.ancestors[pos];
+                    entry.ancestors.truncate(pos);
+                    if !seen
+                        .iter()
+                        .any(|(stack, target)| *stack == anc_stack && target == &entry.target)
+                    {
+                        push(
+                            &mut seen,
+                            (anc_stack, copy_text(&entry.target, self.context)?),
+                            self.budget,
+                        )?;
+                        let hoisted = self.expand_implied_at(
+                            anc_stack,
+                            anc_trail,
+                            entry.source_stack,
+                            &entry.target,
+                            entry.depth,
+                            &inherited,
+                            destination,
+                        )?;
+                        let count = hoisted.len();
+                        self.splice_opinions(result, *i_insert, hoisted)?;
+                        *i_insert += count;
+                    }
+                }
+                if !entry.ancestors.is_empty() {
+                    push(parent_sink, entry, self.budget)?;
+                }
+            } else {
+                for (index, &(anc_stack, anc_trail)) in entry.ancestors.iter().enumerate() {
+                    self.context.check_cancelled()?;
+                    if seen
+                        .iter()
+                        .any(|(stack, target)| *stack == anc_stack && target == &entry.target)
+                    {
+                        continue;
+                    }
+                    push(
+                        &mut seen,
+                        (anc_stack, copy_text(&entry.target, self.context)?),
+                        self.budget,
+                    )?;
+                    let hoisted = self.expand_implied_at(
+                        anc_stack,
+                        anc_trail,
+                        entry.source_stack,
+                        &entry.target,
+                        entry.depth,
+                        &inherited,
+                        destination,
+                    )?;
+                    if hoisted.is_empty() {
+                        continue;
+                    }
+                    let count = hoisted.len();
+                    let position = if uniform_stack == Some(anc_stack) {
+                        let pos = *i_insert;
+                        *i_insert += count;
+                        pos
+                    } else {
+                        let stronger = &entry.ancestors[..=index];
+                        result
+                            .iter()
+                            .position(|site| {
+                                !stronger.iter().any(|&(stack, _)| stack == site.stack)
+                            })
+                            .unwrap_or(result.len())
+                    };
+                    self.splice_opinions(result, position, hoisted)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn expand_implied_at(
+        &mut self,
+        anc_stack: usize,
+        anc_trail: Option<usize>,
+        source_stack: usize,
+        target: &str,
+        depth: usize,
+        selections: &[Site],
+        destination: &str,
+    ) -> Result<Vec<Site>, ImportError> {
+        self.check_depth(depth)?;
+        self.check_cycle(anc_trail, anc_stack, target)?;
+        let excluded = &self.catalog.stacks[&source_stack];
+        let ids = &self.catalog.stacks[&anc_stack];
+        let mut sources = Vec::new();
+        for &tree in ids {
+            self.context.check_cancelled()?;
+            if excluded.contains(&tree) {
+                continue;
+            }
+            if let Some(row) = self.catalog.trees[tree].find(target) {
+                push(&mut sources, (anc_stack, tree, row), self.budget)?;
+            }
+        }
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let trail = self.push_trail(anc_trail, anc_stack, target, destination, false)?;
+        let mut targets = self
+            .budget
+            .array(sources.len(), "OpenUSD implied inherit targets")?;
+        for (stack, tree, row) in sources {
+            self.context.check_cancelled()?;
+            targets.push(Site {
+                stack,
+                tree,
+                row,
+                trail: Some(trail),
+                depth,
+            });
+        }
+        self.expand(&targets, selections, destination, None)
+    }
+
+    fn splice_opinions(
+        &mut self,
+        result: &mut Vec<Site>,
+        position: usize,
+        hoisted: Vec<Site>,
+    ) -> Result<(), ImportError> {
+        if hoisted.is_empty() {
+            return Ok(());
+        }
+        let added = hoisted.len();
+        let new_len = result
+            .len()
+            .checked_add(added)
+            .ok_or_else(|| invalid("composed opinion count overflows"))?;
+        self.charge_opinions(added, new_len)?;
+        self.budget.charge_arrays(&[(added, size_of::<Site>())])?;
+        result
+            .try_reserve(added)
+            .map_err(|_| ImportError::allocation("OpenUSD composed opinions", added))?;
+        result.splice(position..position, hoisted);
+        Ok(())
     }
 
     pub(super) fn inherit_selections(
@@ -269,280 +471,4 @@ impl<'data> Composer<'data, '_, '_, '_> {
         }
         Ok(all)
     }
-
-    fn expand_arcs(
-        &mut self,
-        kind: ArcKind,
-        sites: &[Site],
-        selections: &[Site],
-        destination: &str,
-        result: &mut Vec<Site>,
-    ) -> Result<(), ImportError> {
-        let items = self.list(sites, kind.fields(), |item| self.arc_key(item))?;
-        if items.is_empty() {
-            return Ok(());
-        }
-        let selections = self.inherit_selections(selections, result)?;
-        for item in items {
-            self.context.check_cancelled()?;
-            let Some(targets) = self.follow(kind, item, destination)? else {
-                continue;
-            };
-            for opinion in self.expand(&targets, &selections, destination)? {
-                self.context.check_cancelled()?;
-                push(result, opinion, self.budget)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn arc_key(&self, item: Item) -> ArcKey<'_> {
-        let (asset, target, offset, scale) =
-            arc_parts(self.item(item)).unwrap_or((None, None, 0.0, 1.0));
-        let origin = self.catalog.trees[item.site.tree].origin.as_str();
-        let directory = origin.rsplit_once('/').map_or("", |(parent, _)| parent);
-        ArcKey {
-            asset: asset.map(|asset| (directory, asset.trim_start_matches("./"))),
-            target,
-            offset: offset.to_bits(),
-            scale: scale.to_bits(),
-        }
-    }
-
-    fn follow(
-        &mut self,
-        kind: ArcKind,
-        item: Item,
-        destination: &str,
-    ) -> Result<Option<Vec<Site>>, ImportError> {
-        let (asset, target, offset, scale) =
-            arc_parts(self.item(item)).ok_or_else(|| invalid("invalid composition arc value"))?;
-        if offset != 0.0 || scale != 1.0 {
-            self.context.recover(
-                COMPOSITION,
-                format!("non-identity LayerOffset at {destination}"),
-                None,
-            )?;
-            return Ok(None);
-        }
-        self.check_depth(item.site.depth + 1)?;
-        let origin = self.catalog.trees[item.site.tree].origin.clone();
-        let internal = asset.is_none();
-        let owner = &self.catalog.trees[item.site.tree].paths[item.site.row];
-        let target = target
-            .map(|target| copy::absolute_path(owner, target, self.context))
-            .transpose()?;
-        let stack = if let Some(asset) = asset {
-            let asset = copy_text(asset, self.context)?;
-            let Some(stack) = self.load(&origin, &asset, kind.loss())? else {
-                return Ok(None);
-            };
-            self.stack(stack)?;
-            let host_rate = time_code_rate(&self.catalog.trees[self.root].layer.fields)?;
-            if time_code_rate(&self.catalog.trees[stack].layer.fields)? != host_rate {
-                self.context.recover(
-                    "usd.reference_time",
-                    "referenced layer has a different time-code rate",
-                    None,
-                )?;
-            }
-            stack
-        } else {
-            item.site.stack
-        };
-        let ids = &self.catalog.stacks[&stack];
-        let target = match target {
-            Some(target) => target,
-            None => match layers::default_target(&self.catalog.trees, ids) {
-                Some(target) => copy::absolute_path("", target, self.context)?,
-                None => return self.missing(kind, "defaultPrim", stack),
-            },
-        };
-        let mut previous = item.site.trail;
-        while let Some(id) = previous {
-            self.context.check_cancelled()?;
-            let trail = &self.trails[id];
-            if trail.stack == stack && trail.mapping.source == target {
-                return Err(invalid(format_args!(
-                    "cyclic composition arc to {target} in {}",
-                    self.catalog.trees[stack].origin
-                )));
-            }
-            previous = trail.previous;
-        }
-        let propagate = !kind.restricts_scope() && stack != self.root;
-        let global_ids = if propagate {
-            self.catalog.stacks[&self.root].as_slice()
-        } else {
-            &[]
-        };
-        let mut sources = Vec::new();
-        for &tree in global_ids.iter().chain(ids) {
-            self.context.check_cancelled()?;
-            if let Some(row) = self.catalog.trees[tree].find(&target) {
-                let source_stack = if global_ids.contains(&tree) {
-                    self.root
-                } else {
-                    stack
-                };
-                push(&mut sources, (source_stack, tree, row), self.budget)?;
-            }
-        }
-        if internal
-            && !ids.contains(&item.site.tree)
-            && !global_ids.contains(&item.site.tree)
-            && let Some(row) = self.catalog.trees[item.site.tree].find(&target)
-        {
-            push(&mut sources, (stack, item.site.tree, row), self.budget)?;
-        }
-        if sources.is_empty() {
-            return self.missing(kind, &target, stack);
-        }
-        let trail = self.trails.len();
-        let destination = copy_text(destination, self.context)?;
-        push(
-            &mut self.trails,
-            ArcTrail {
-                previous: item.site.trail,
-                stack,
-                mapping: PathMapping {
-                    source: target,
-                    destination,
-                    restricted: kind.restricts_scope(),
-                },
-            },
-            self.budget,
-        )?;
-        let mut sites = self
-            .budget
-            .array(sources.len(), "OpenUSD composition targets")?;
-        for (stack, tree, row) in sources {
-            self.context.check_cancelled()?;
-            sites.push(Site {
-                stack,
-                tree,
-                row,
-                trail: Some(trail),
-                depth: item.site.depth + 1,
-            });
-        }
-        Ok(Some(sites))
-    }
-
-    fn missing(
-        &mut self,
-        kind: ArcKind,
-        target: &str,
-        stack: usize,
-    ) -> Result<Option<Vec<Site>>, ImportError> {
-        self.context.recover(
-            kind.loss(),
-            format!(
-                "cannot resolve {} target {target} in {}",
-                kind.fields()[0],
-                self.catalog.trees[stack].origin
-            ),
-            None,
-        )?;
-        Ok(None)
-    }
-
-    fn materialize(
-        &self,
-        sites: &[Site],
-        parent: Option<usize>,
-        name: &str,
-    ) -> Result<Prim<'data>, ImportError> {
-        let (field_count, property_count) = sites
-            .iter()
-            .try_fold((0usize, 0usize), |(fields, properties), &site| {
-                let prim = self.prim(site);
-                fields
-                    .checked_add(prim.fields.len())
-                    .zip(properties.checked_add(prim.properties.len()))
-            })
-            .ok_or_else(|| invalid("composed opinion count overflows"))?;
-        let (mut field_names, _fields) = list::map(field_count, self.context)?;
-        let (mut property_names, _properties) = list::map(property_count, self.context)?;
-        let mut merged = Prim {
-            parent,
-            specifier: Specifier::Def,
-            name: owned(name, self.context)?,
-            type_name: std::borrow::Cow::Borrowed(""),
-            fields: Vec::new(),
-            properties: Vec::new(),
-            variant_sets: Vec::new(),
-        };
-        for &site in sites {
-            self.context.check_cancelled()?;
-            let prim = self.prim(site);
-            let copy = self.copier(Some(site));
-            if merged.type_name.is_empty() && !prim.type_name.is_empty() {
-                merged.type_name = copy.name(&prim.type_name)?;
-            }
-            for field in &prim.fields {
-                self.context.check_cancelled()?;
-                if !composition_field(&field.name)
-                    && !unsupported_field(&field.name)
-                    && field_names.insert(field.name.as_ref(), ()).is_none()
-                {
-                    push(&mut merged.fields, copy.field(field)?, self.budget)?;
-                }
-            }
-            for property in &prim.properties {
-                self.context.check_cancelled()?;
-                match property_names.entry(property.name.as_ref()) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(merged.properties.len());
-                        push(
-                            &mut merged.properties,
-                            copy.property(property)?,
-                            self.budget,
-                        )?;
-                    }
-                    std::collections::hash_map::Entry::Occupied(entry) => {
-                        let output = &mut merged.properties[*entry.get()];
-                        if output.value.is_none() {
-                            output.value = copy.property_value(property)?;
-                        }
-                        for field in &property.fields {
-                            self.context.check_cancelled()?;
-                            if !output
-                                .fields
-                                .iter()
-                                .any(|authored| authored.name == field.name)
-                            {
-                                push(&mut output.fields, copy.field(field)?, self.budget)?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(merged)
-    }
-}
-
-#[derive(Eq, PartialEq, Hash)]
-struct ArcKey<'a> {
-    asset: Option<(&'a str, &'a str)>,
-    target: Option<&'a str>,
-    offset: u64,
-    scale: u64,
-}
-
-type ArcParts<'a> = (Option<&'a str>, Option<&'a str>, f64, f64);
-
-fn arc_parts<'a>(value: &'a Value<'_>) -> Option<ArcParts<'a>> {
-    Some(match value {
-        Value::Reference(reference) => (
-            reference.asset.as_deref(),
-            reference.target.as_deref(),
-            reference.offset,
-            reference.scale,
-        ),
-        Value::Asset(path) => (Some(path), None, 0.0, 1.0),
-        Value::Path(path) => (None, Some(path), 0.0, 1.0),
-        _ => return None,
-    })
 }

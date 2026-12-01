@@ -1,19 +1,24 @@
 use baozi_core::{
-    AttributeDomain, CustomAttributeData, FrontFaceWinding, Primitive, SceneSpace, TexcoordValues,
-    TopologyKind, UvOrigin,
+    Aabb, AttributeDomain, CustomAttributeData, FrontFaceWinding, Positions, Primitive, SceneSpace,
+    TangentBasis, TexcoordValues, TopologyKind, UvOrigin,
 };
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
+use super::SpaceMap;
 use crate::invalid;
 
 pub(super) fn convert(
     primitive: &mut Primitive,
+    space: &SpaceMap,
     source: SceneSpace,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
 ) -> Result<(), ImportError> {
     if source.front_face_winding == Some(FrontFaceWinding::Clockwise) {
         reverse(primitive, budget, ctx)?;
+    }
+    if !space.is_spatial_identity() {
+        transform_geometry(primitive, *space, ctx)?;
     }
     if source.uv_origin == Some(UvOrigin::TopLeft) {
         for channel in &mut primitive.texcoords {
@@ -27,6 +32,74 @@ pub(super) fn convert(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn transform_geometry(
+    primitive: &mut Primitive,
+    space: SpaceMap,
+    ctx: &ImportContext<'_>,
+) -> Result<(), ImportError> {
+    match &mut primitive.positions {
+        Positions::F32(rows) => {
+            for chunk in rows.chunks_mut(1024) {
+                ctx.check_cancelled()?;
+                for row in chunk {
+                    let mapped = space.point(row.map(f64::from)).map(|v| v as f32);
+                    if !mapped.into_iter().all(f32::is_finite) && row.iter().all(|v| v.is_finite())
+                    {
+                        return Err(invalid("converted nested position exceeds f32 range"));
+                    }
+                    *row = mapped;
+                }
+            }
+        }
+        Positions::F64(rows) => {
+            for chunk in rows.chunks_mut(512) {
+                ctx.check_cancelled()?;
+                for row in chunk {
+                    let mapped = space.point(*row);
+                    if !mapped.into_iter().all(f64::is_finite) && row.iter().all(|v| v.is_finite())
+                    {
+                        return Err(invalid("converted nested position exceeds f64 range"));
+                    }
+                    *row = mapped;
+                }
+            }
+        }
+        _ => return Err(invalid("unsupported nested position encoding")),
+    }
+    for attr in [&mut primitive.normals, &mut primitive.bitangents]
+        .into_iter()
+        .flatten()
+    {
+        for chunk in attr.values.chunks_mut(1024) {
+            ctx.check_cancelled()?;
+            for row in chunk {
+                *row = space.direction(*row);
+            }
+        }
+    }
+    if let Some(tangents) = &mut primitive.tangents {
+        let flip_w = space.reflected && tangents.basis != TangentBasis::Unknown;
+        for chunk in tangents.values.chunks_mut(1024) {
+            ctx.check_cancelled()?;
+            for [x, y, z, w] in chunk {
+                [*x, *y, *z] = space.direction([*x, *y, *z]);
+                if flip_w {
+                    *w = -*w;
+                }
+            }
+        }
+    }
+    if let Some(bounds) = primitive.bounds {
+        let a = space.point(bounds.min.to_array().map(f64::from));
+        let b = space.point(bounds.max.to_array().map(f64::from));
+        primitive.bounds = Aabb::try_from_f64_extrema(
+            std::array::from_fn(|i| a[i].min(b[i])),
+            std::array::from_fn(|i| a[i].max(b[i])),
+        );
     }
     Ok(())
 }

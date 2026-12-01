@@ -1,11 +1,13 @@
-use std::{collections::HashMap, fmt, mem};
+mod primitive;
+
+use std::{collections::HashMap, fmt};
 
 use baozi_core::{
-    Aabb, AnimationClipId, AttributeDomain, AuthoredTransform, CancellationToken, LogicalMesh,
-    Mat4, MeshId, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene, TangentAttribute,
-    TypedAttribute, Vec3,
+    AnimationClipId, AuthoredTransform, CancellationToken, LogicalMesh, Mat4, MeshId, MeshInstance,
+    MeshInstanceId, NodeId, Primitive, Scene,
 };
 
+use self::primitive::{MeshBudget, materialize, mesh_shell, morph_channels, needs_vertex_frames};
 use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled, checkpoint,
     deform::{InstancePose, Morphs, PlacedPrimitive, deform},
@@ -258,6 +260,8 @@ struct StaticScene<'a> {
     instances: Vec<MeshInstance>,
     attachments: Vec<Vec<MeshInstanceId>>,
     world_root: Option<NodeId>,
+    annotated_hosts: HashMap<NodeId, NodeId>,
+    extra_roots: Vec<NodeId>,
     budget: MeshBudget,
     evaluated: EvaluatedPrimitive,
     unified: bool,
@@ -275,10 +279,22 @@ impl<'a> StaticScene<'a> {
             instances: Vec::new(),
             attachments,
             world_root: None,
+            annotated_hosts: HashMap::new(),
+            extra_roots: Vec::new(),
             budget: MeshBudget::default(),
             evaluated: EvaluatedPrimitive::default(),
             unified: false,
         })
+    }
+
+    fn alloc_world_host(&mut self) -> Result<NodeId, EvalError> {
+        let root = NodeId::try_from(self.attachments.len())
+            .map_err(|_| EvalError::LimitExceeded("baked nodes"))?;
+        self.attachments.try_reserve(1)?;
+        self.extra_roots.try_reserve(1)?;
+        self.attachments.push(Vec::new());
+        self.extra_roots.push(root);
+        Ok(root)
     }
 
     fn local_mesh(
@@ -288,6 +304,11 @@ impl<'a> StaticScene<'a> {
         weights: &[f32],
         omit_bound: bool,
     ) -> Result<MeshId, EvalError> {
+        if weights.len() != source.morph_targets.len() {
+            return Err(EvalError::InvalidData(
+                "pose morph weight count does not match the mesh",
+            ));
+        }
         let options = self.options;
         let cancellation = options.cancellation.as_ref();
         let mut active = false;
@@ -372,15 +393,32 @@ impl<'a> StaticScene<'a> {
         let options = self.options;
         let cancellation = options.cancellation.as_ref();
         // World-space skin vertices need a neutral host to preserve winding.
+        // Give VRM first-person annotated nodes their own identity host so annotations stay valid.
+        let has_vrm_annotation = scene
+            .vrm
+            .as_deref()
+            .and_then(|vrm| vrm.avatar.as_ref())
+            .and_then(|avatar| avatar.first_person.as_ref())
+            .is_some_and(|fp| {
+                fp.mesh_annotations
+                    .iter()
+                    .any(|annotation| annotation.node == instance.node)
+            });
         let owner = if pose.worlds()[instance.node] == Mat4::IDENTITY {
             instance.node
+        } else if has_vrm_annotation {
+            if let Some(&host) = self.annotated_hosts.get(&instance.node) {
+                host
+            } else {
+                let host = self.alloc_world_host()?;
+                self.annotated_hosts.try_reserve(1)?;
+                self.annotated_hosts.insert(instance.node, host);
+                host
+            }
         } else if let Some(root) = self.world_root {
             root
         } else {
-            let root = NodeId::try_from(scene.nodes.len())
-                .map_err(|_| EvalError::LimitExceeded("baked nodes"))?;
-            self.attachments.try_reserve(1)?;
-            self.attachments.push(Vec::new());
+            let root = self.alloc_world_host()?;
             self.world_root = Some(root);
             root
         };
@@ -395,7 +433,12 @@ impl<'a> StaticScene<'a> {
         let mut sampled_instance = None;
         for (placement, local) in placements.enumerate() {
             options.check()?;
-            let key = local.map(|local| local.to_matrix().columns.map(|col| col.map(f32::to_bits)));
+            let key = local.map(|local| {
+                local
+                    .to_matrix()
+                    .columns
+                    .map(|col| col.map(|value| if value == 0.0 { 0 } else { value.to_bits() }))
+            });
             let mesh = if let Some(mesh) = key.and_then(|key| duplicates.get(&key).copied()) {
                 mesh
             } else {
@@ -503,25 +546,45 @@ impl<'a> StaticScene<'a> {
             nodes.push(node);
         }
         let mut roots = scene.roots.clone();
-        if let Some(root) = self.world_root {
-            roots.try_reserve(1)?;
-            roots.push(root);
+        if !self.extra_roots.is_empty() {
+            roots.try_reserve(self.extra_roots.len())?;
+            roots.extend(self.extra_roots);
         }
         let mut vrm = scene.vrm.clone();
         if let Some(vrm) = &mut vrm {
             vrm.node_constraints.clear();
-            if let Some(expressions) = vrm
-                .avatar
-                .as_mut()
-                .and_then(|avatar| avatar.expressions.as_mut())
-            {
-                for expression in expressions
-                    .preset
-                    .values_mut()
-                    .chain(expressions.custom.values_mut())
+            if let Some(avatar) = vrm.avatar.as_mut() {
+                if let Some(expressions) = avatar.expressions.as_mut() {
+                    for expression in expressions
+                        .preset
+                        .values_mut()
+                        .chain(expressions.custom.values_mut())
+                    {
+                        self.options.check()?;
+                        expression.morph_target_binds.clear();
+                    }
+                }
+                if !self.annotated_hosts.is_empty()
+                    && let Some(first_person) = avatar.first_person.as_mut()
                 {
-                    self.options.check()?;
-                    expression.morph_target_binds.clear();
+                    let mut extra = Vec::new();
+                    for annotation in &mut first_person.mesh_annotations {
+                        self.options.check()?;
+                        if let Some(&host) = self.annotated_hosts.get(&annotation.node) {
+                            if nodes[annotation.node.index()].mesh_instances.is_empty() {
+                                annotation.node = host;
+                            } else {
+                                let mut duplicate = annotation.clone();
+                                duplicate.node = host;
+                                extra.try_reserve(1)?;
+                                extra.push(duplicate);
+                            }
+                        }
+                    }
+                    if !extra.is_empty() {
+                        first_person.mesh_annotations.try_reserve(extra.len())?;
+                        first_person.mesh_annotations.extend(extra);
+                    }
                 }
             }
         }
@@ -552,179 +615,5 @@ impl<'a> StaticScene<'a> {
         self.options.check()?;
         valid?;
         Ok(output)
-    }
-}
-
-fn mesh_shell(source: &LogicalMesh) -> LogicalMesh {
-    let mut mesh = LogicalMesh::default();
-    mesh.name.clone_from(&source.name);
-    mesh.metadata.clone_from(&source.metadata);
-    mesh
-}
-
-fn needs_vertex_frames(primitive: &Primitive) -> bool {
-    primitive
-        .normals
-        .as_ref()
-        .is_some_and(|attr| attr.domain != AttributeDomain::Vertex)
-        || primitive
-            .tangents
-            .as_ref()
-            .is_some_and(|attr| attr.domain != AttributeDomain::Vertex)
-}
-
-fn morph_channels(
-    primitive: &Primitive,
-    weights: &[f32],
-    cancellation: Option<&CancellationToken>,
-) -> Result<(bool, bool), EvalError> {
-    let (mut positions, mut directions) = (false, false);
-    for (index, (delta, &weight)) in primitive.morph_deltas.iter().zip(weights).enumerate() {
-        checkpoint(cancellation, index)?;
-        if weight != 0.0 {
-            positions |= delta.positions.is_some();
-            directions |= delta.normals.is_some() || delta.tangents.is_some();
-        }
-    }
-    Ok((positions, directions))
-}
-
-fn materialize(
-    source: &Primitive,
-    evaluated: &mut EvaluatedPrimitive,
-    (positions, directions): (bool, bool),
-    cancellation: Option<&CancellationToken>,
-) -> Result<Primitive, EvalError> {
-    check_cancelled(cancellation)?;
-    let mut primitive = Primitive::new(source.topology, Default::default());
-    if positions {
-        let mut bounds = None;
-        for chunk in evaluated.positions.chunks(4096) {
-            check_cancelled(cancellation)?;
-            let chunk = Aabb::from_points(chunk.iter().copied().map(Vec3::from))
-                .ok_or(EvalError::NonFinite("bounds position"))?;
-            bounds = Some(bounds.map_or(chunk, |bounds: Aabb| bounds.union(chunk)));
-        }
-        primitive.bounds = bounds;
-        primitive.positions = mem::take(&mut evaluated.positions).into();
-    } else {
-        primitive.bounds = source.bounds;
-        primitive.positions = source.positions.clone();
-    }
-    if directions {
-        if source.bitangents.is_some() {
-            return Err(EvalError::Unsupported(
-                "cannot bake explicit bitangents; use a signed vertex tangent basis",
-            ));
-        }
-        if let Some(values) = evaluated.take_normals() {
-            check_frames(
-                &values,
-                cancellation,
-                "the sampled pose collapses a normal; choose another frame",
-            )?;
-            primitive.normals = Some(TypedAttribute::new(AttributeDomain::Vertex, values));
-        }
-        if let Some(source) = &source.tangents {
-            let values = evaluated.take_tangents().ok_or(EvalError::Unsupported(
-                "cannot bake tangents without vertex normals and a signed vertex tangent basis",
-            ))?;
-            check_frames(
-                &values,
-                cancellation,
-                "the sampled pose collapses a tangent; choose another frame",
-            )?;
-            primitive.tangents = Some(TangentAttribute::new(
-                AttributeDomain::Vertex,
-                values,
-                source.basis,
-            ));
-        }
-    } else {
-        primitive.normals = source.normals.clone();
-        primitive.tangents = source.tangents.clone();
-        primitive.bitangents = source.bitangents.clone();
-    }
-    primitive.material = source.material;
-    primitive.material_variants = source.material_variants.clone();
-    primitive.indices = source.indices.clone();
-    primitive.polygon_face_sizes = source.polygon_face_sizes.clone();
-    primitive.texcoords = source.texcoords.clone();
-    primitive.colors = source.colors.clone();
-    primitive.smoothing_groups = source.smoothing_groups.clone();
-    primitive.custom_attributes = source.custom_attributes.clone();
-    primitive.metadata = source.metadata.clone();
-    check_cancelled(cancellation)?;
-    Ok(primitive)
-}
-
-fn check_frames<const N: usize>(
-    values: &[[f32; N]],
-    cancellation: Option<&CancellationToken>,
-    error: &'static str,
-) -> Result<(), EvalError> {
-    for chunk in values.chunks(4096) {
-        check_cancelled(cancellation)?;
-        if chunk.contains(&[0.0; N]) {
-            return Err(EvalError::InvalidData(error));
-        }
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Default)]
-struct MeshBudget {
-    meshes: usize,
-    vertices: usize,
-    indices: usize,
-}
-
-impl MeshBudget {
-    fn charge_mesh(&mut self, options: &BakeOptions<'_>) -> Result<(), EvalError> {
-        options.charge(&mut self.meshes, 1, options.max_meshes, "baked meshes")
-    }
-
-    fn charge_primitive(
-        &mut self,
-        primitive: &Primitive,
-        options: &BakeOptions<'_>,
-    ) -> Result<(), EvalError> {
-        let vertices = primitive.positions.len();
-        let indices = primitive.indices.as_ref().map_or(0, Vec::len);
-        options.charge(
-            &mut self.vertices,
-            vertices,
-            options.max_vertices,
-            "baked vertices",
-        )?;
-        options.charge(
-            &mut self.indices,
-            indices,
-            options.max_indices,
-            "baked indices",
-        )
-    }
-
-    fn unify(
-        &mut self,
-        source: &Primitive,
-        options: &BakeOptions<'_>,
-    ) -> Result<Primitive, EvalError> {
-        const NON_VERTEX_FRAMES: EvalError = EvalError::Unsupported(
-            "baking deformed normals and tangents requires vertex-domain attributes",
-        );
-        let unify = options.unify.ok_or(NON_VERTEX_FRAMES)?;
-        let primitive = unify(
-            source,
-            options.max_vertices - self.vertices,
-            options.max_indices - self.indices,
-        );
-        options.check()?;
-        let primitive = primitive?;
-        if needs_vertex_frames(&primitive) {
-            return Err(NON_VERTEX_FRAMES);
-        }
-        self.charge_primitive(&primitive, options)?;
-        Ok(primitive)
     }
 }

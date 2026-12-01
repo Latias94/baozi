@@ -1,8 +1,10 @@
 use baozi_import::{DecodeBudget, ImportContext, ImportError, util::alloc::try_reserve_exact};
 
-use super::{Edge, Knot, Signal, TimeRange, add_count, evaluate, weighted::Bezier};
+use super::{
+    Edge, Knot, Signal, TimeRange, add_count, evaluate,
+    weighted::{Bezier, MAX_ERROR},
+};
 use crate::animation::curve::{Curve, Extrapolation, Key, Segment, UNWEIGHTED};
-use crate::invalid;
 
 pub(super) fn read(
     curve: &Curve,
@@ -10,7 +12,7 @@ pub(super) fn read(
     last: &Key,
     range: TimeRange,
     budget: &DecodeBudget,
-    context: &ImportContext<'_>,
+    context: &mut ImportContext<'_>,
 ) -> Result<Signal, ImportError> {
     let profile = Profile {
         curve,
@@ -49,7 +51,7 @@ pub(super) fn read(
     };
     let mut start = range.start;
     while start < range.end {
-        context.check_cancelled()?;
+        output.context.check_cancelled()?;
         let span = profile.after(start, range)?;
         let end = span.end.min(i128::from(range.end)) as i64;
         let value = profile.value(end, range)?;
@@ -324,7 +326,7 @@ struct Baker<'a, 'io> {
     knots: Vec<Knot>,
     range: TimeRange,
     budget: &'a DecodeBudget,
-    context: &'a ImportContext<'io>,
+    context: &'a mut ImportContext<'io>,
 }
 
 impl Baker<'_, '_> {
@@ -392,9 +394,17 @@ impl Baker<'_, '_> {
         if accurate {
             return self.append(end, samples[1].value, edges, true);
         }
-        let mid = self.split(start, end).ok_or_else(|| {
-            invalid("FBX weighted tangent needs samples closer than the available tick precision")
-        })?;
+        let Some(mid) = self.split(start, end) else {
+            let delta = (samples[1].value - samples[0].value).abs();
+            if delta > MAX_ERROR * curve.value_scale(samples) {
+                self.context.recover(
+                    "fbx.animation_channel",
+                    "FBX weighted tangent needs samples closer than the available tick precision",
+                    None,
+                )?;
+            }
+            return self.append(end, samples[1].value, edges, true);
+        };
         let sample = curve.sample(i128::from(mid) - origin);
         self.weighted(curve, origin, [start, mid], [samples[0], sample])?;
         self.weighted(curve, origin, [mid, end], [sample, samples[1]])

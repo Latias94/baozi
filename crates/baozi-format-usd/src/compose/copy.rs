@@ -7,6 +7,8 @@ use crate::{
     layer::{Field, Layer, Name, Prim, Property, Reference, Value, Variant, VariantSet},
 };
 
+use super::ArcTrail;
+
 pub(super) fn layer<'a>(
     input: &Layer<'_>,
     budget: &DecodeBudget,
@@ -48,7 +50,8 @@ pub(super) struct CopyValues<'a, 'ctx> {
     pub(super) budget: &'a DecodeBudget,
     pub(super) ctx: &'a ImportContext<'ctx>,
     pub(super) origin: Option<&'a Arc<AssetPath>>,
-    pub(super) mapping: Option<&'a PathMapping>,
+    pub(super) trails: &'a [ArcTrail],
+    pub(super) trail: Option<usize>,
     pub(super) author_path: Option<&'a str>,
 }
 
@@ -58,7 +61,8 @@ impl<'a, 'ctx> CopyValues<'a, 'ctx> {
             budget,
             ctx,
             origin: None,
-            mapping: None,
+            trails: &[],
+            trail: None,
             author_path: None,
         }
     }
@@ -95,16 +99,24 @@ impl<'a, 'ctx> CopyValues<'a, 'ctx> {
         &self,
         input: &Property<'_>,
     ) -> Result<Option<Value<'data>>, ImportError> {
+        let string_input = input.type_name == "string" && input.name.starts_with("inputs:");
         input
             .value
             .as_ref()
-            .map(|value| match value {
-                Value::Text(text)
-                    if input.type_name == "string"
-                        && input.name.starts_with("inputs:")
-                        && self.origin.is_some() =>
+            .map(|value| match (value, self.origin) {
+                (Value::Text(text), Some(origin)) if string_input && !text.is_empty() => {
+                    self.anchored(text, origin)
+                }
+                (Value::Dictionary(rows), Some(origin))
+                    if string_input && input.name.ends_with(".timeSamples") =>
                 {
-                    self.asset(text)
+                    Ok(Value::Dictionary(self.collect(rows, |(k, v)| {
+                        let sample = match v {
+                            Value::Text(text) if !text.is_empty() => self.anchored(text, origin)?,
+                            _ => self.value(v)?,
+                        };
+                        Ok((self.value(k)?, sample))
+                    })?))
                 }
                 _ => self.value(value),
             })
@@ -167,11 +179,13 @@ impl<'a, 'ctx> CopyValues<'a, 'ctx> {
         ))))
     }
 
-    fn path<'data>(&self, value: &str) -> Result<Name<'data>, ImportError> {
-        let Some(mapping) = self.mapping else {
+    pub(super) fn path<'data>(&self, value: &str) -> Result<Name<'data>, ImportError> {
+        let Some(mut trail_id) = self.trail else {
             return self.name(value);
         };
-        let source = self.author_path.unwrap_or(&mapping.source);
+        let source = self
+            .author_path
+            .unwrap_or(&self.trails[trail_id].mapping.source);
         let absolute;
         let value = if value.is_empty() || value.starts_with('/') {
             value
@@ -179,14 +193,23 @@ impl<'a, 'ctx> CopyValues<'a, 'ctx> {
             absolute = absolute_path(source, value, self.ctx)?;
             &absolute
         };
-        if let Some(suffix) = value.strip_prefix(&mapping.source)
-            && (suffix.is_empty() || suffix.starts_with(['/', '.']))
-        {
-            return joined(&[&mapping.destination, suffix], self.ctx).map(Cow::Owned);
-        }
-        if mapping.restricted && value.starts_with('/') {
-            // A target outside a referenced namespace cannot bind to a coincidentally named prim.
-            return Ok(Cow::Borrowed("/"));
+        loop {
+            self.ctx.check_cancelled()?;
+            let trail = &self.trails[trail_id];
+            let mapping = &trail.mapping;
+            if let Some(suffix) = value.strip_prefix(&mapping.source)
+                && (suffix.is_empty() || suffix.starts_with(['/', '.']))
+            {
+                return joined(&[&mapping.destination, suffix], self.ctx).map(Cow::Owned);
+            }
+            if mapping.restricted && value.starts_with('/') {
+                // A target outside a referenced namespace cannot bind to a coincidentally named prim.
+                return Ok(Cow::Borrowed("/"));
+            }
+            let Some(previous) = trail.previous else {
+                break;
+            };
+            trail_id = previous;
         }
         self.name(value)
     }
@@ -224,7 +247,10 @@ pub(super) fn absolute_path(
     if value.starts_with('/') {
         return copy_text(value, ctx);
     }
-    value = value.strip_prefix("./").unwrap_or(value);
+    while let Some(rest) = value.strip_prefix("./") {
+        ctx.check_cancelled()?;
+        value = rest;
+    }
     while let Some(suffix) = value.strip_prefix("../").or((value == "..").then_some("")) {
         ctx.check_cancelled()?;
         owner = owner.rsplit_once('/').map_or("", |(parent, _)| parent);

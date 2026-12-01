@@ -10,7 +10,7 @@ use baozi_import::{
 
 use crate::{
     invalid,
-    layer::{ListOp, Value, push},
+    layer::{ListOp, Name, Value, push},
 };
 
 use super::{Composer, Site};
@@ -39,7 +39,7 @@ impl Composer<'_, '_, '_, '_> {
         &self,
         sites: &[Site],
         names: &[&str],
-        key: impl Fn(Item) -> K,
+        key: impl Fn(Item) -> Result<K, ImportError>,
     ) -> Result<Vec<Item>, ImportError> {
         let mut result = Vec::new();
         for &site in sites.iter().rev() {
@@ -94,6 +94,40 @@ impl Composer<'_, '_, '_, '_> {
     }
 }
 
+pub(super) fn compose_paths<'data>(
+    mut opinions: Vec<(Option<ListOp>, Vec<Option<Name<'data>>>)>,
+    budget: &DecodeBudget,
+    ctx: &ImportContext<'_>,
+) -> Result<Value<'data>, ImportError> {
+    let mut result: Vec<(usize, usize)> = Vec::new();
+    for (op_index, (operation, paths)) in opinions.iter().enumerate().rev() {
+        ctx.check_cancelled()?;
+        let count = paths.len();
+        apply(
+            &mut result,
+            (0..count).map(|row| (op_index, row)),
+            count,
+            *operation,
+            &|(op, row)| {
+                Ok(opinions[op].1[row]
+                    .as_deref()
+                    .expect("path list item stays populated during composition"))
+            },
+            budget,
+            ctx,
+        )?;
+    }
+    let mut values = budget.array(result.len(), "OpenUSD composed property paths")?;
+    for (op, row) in result {
+        ctx.check_cancelled()?;
+        let path = opinions[op].1[row]
+            .take()
+            .expect("composed path list items are unique");
+        values.push(Value::Path(path));
+    }
+    Ok(Value::Array(values))
+}
+
 pub(super) fn map<K: Eq + Hash, V>(
     capacity: usize,
     ctx: &ImportContext<'_>,
@@ -120,12 +154,12 @@ fn hash_budget<T>(
     ctx.reserve_bytes("OpenUSD composition lookup", bytes as u64)
 }
 
-fn apply<K: Hash + Eq>(
-    result: &mut Vec<Item>,
-    items: impl Iterator<Item = Item>,
+fn apply<T: Copy, K: Hash + Eq>(
+    result: &mut Vec<T>,
+    items: impl Iterator<Item = T>,
     count: usize,
     operation: Option<ListOp>,
-    key: &impl Fn(Item) -> K,
+    key: &impl Fn(T) -> Result<K, ImportError>,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
 ) -> Result<(), ImportError> {
@@ -147,13 +181,13 @@ fn apply<K: Hash + Eq>(
     if operation == Some(ListOp::Add) {
         for &item in result.iter() {
             ctx.check_cancelled()?;
-            seen.insert(key(item));
+            seen.insert(key(item)?);
         }
     }
     let mut edit = budget.array(count, "OpenUSD list edit items")?;
     for item in items {
         ctx.check_cancelled()?;
-        if seen.insert(key(item)) {
+        if seen.insert(key(item)?) {
             edit.push(item);
         }
     }
@@ -164,7 +198,7 @@ fn apply<K: Hash + Eq>(
         let mut write = 0;
         for row in 0..result.len() {
             ctx.check_cancelled()?;
-            if !seen.contains(&key(result[row])) {
+            if !seen.contains(&key(result[row])?) {
                 result[write] = result[row];
                 write += 1;
             }
@@ -185,25 +219,25 @@ fn apply<K: Hash + Eq>(
     Ok(())
 }
 
-fn reorder<K: Eq + Hash>(
-    result: &mut [Item],
-    items: impl Iterator<Item = Item>,
+fn reorder<T: Copy, K: Eq + Hash>(
+    result: &mut [T],
+    items: impl Iterator<Item = T>,
     count: usize,
-    key: &impl Fn(Item) -> K,
+    key: &impl Fn(T) -> Result<K, ImportError>,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
 ) -> Result<(), ImportError> {
     let (mut order, _reservation) = map(count, ctx)?;
     for (row, item) in items.enumerate() {
         ctx.check_cancelled()?;
-        order.entry(key(item)).or_insert(row + 1);
+        order.entry(key(item)?).or_insert(row + 1);
     }
     // Each ordered item carries the contiguous run of unmentioned items following it.
     let mut rows = budget.array(result.len(), "OpenUSD reordered list")?;
     let mut group = 0;
     for (row, &item) in result.iter().enumerate() {
         ctx.check_cancelled()?;
-        group = order.get(&key(item)).copied().unwrap_or(group);
+        group = order.get(&key(item)?).copied().unwrap_or(group);
         rows.push((group, row, item));
     }
     rows.sort_unstable_by_key(|&(group, row, _)| (group, row));

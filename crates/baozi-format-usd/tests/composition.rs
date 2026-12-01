@@ -239,3 +239,299 @@ fn unsupported_composition_is_diagnosed_in_both_modes() {
         assert!(diagnostic.message.contains(message), "{diagnostic:?}");
     }
 }
+
+#[test]
+fn non_root_empty_string_shader_inputs_and_custom_string_inputs_compose_cleanly() {
+    let io = assets(&[
+        (
+            "root.usda",
+            r#"#usda 1.0
+(subLayers = [@sub/mat.usda@])
+over "Root" {}
+"#,
+        ),
+        (
+            "sub/mat.usda",
+            r#"#usda 1.0
+def Xform "Root" {
+    custom string inputs:tag = "kept"
+    def Cube "Box" {
+        rel material:binding = </Root/Looks/Mat>
+    }
+    def Scope "Looks" {
+        def Material "Mat" {
+            token outputs:mtlx:surface.connect = </Root/Looks/Mat/Surface.outputs:out>
+            def Shader "Surface" {
+                uniform token info:id = "ND_standard_surface_surfaceshader"
+                color3f inputs:base_color.connect = </Root/Looks/Mat/Img.outputs:out>
+                token outputs:out
+            }
+            def Shader "Img" {
+                uniform token info:id = "ND_image_color3"
+                string inputs:file = ""
+                string inputs:layer = ""
+                color3f inputs:default = (0.2, 0.4, 0.6)
+                color3f outputs:out
+            }
+        }
+    }
+}
+"#,
+        ),
+    ]);
+    let imp = importer(ImportMode::Strict);
+    let options = imp
+        .options()
+        .clone()
+        .with_option(baozi_import::CustomPropertiesOptions::CaptureAll);
+    let report = imp
+        .read_asset_with(&io, &AssetPath::new("root.usda").unwrap(), &options)
+        .unwrap();
+    let root = report
+        .scene
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Root"))
+        .unwrap();
+    let MetadataValue::Map(custom) = &root.metadata["usd.custom"] else {
+        panic!("expected custom properties on Root");
+    };
+    assert_eq!(
+        custom["inputs:tag"],
+        MetadataValue::String("kept".to_owned())
+    );
+    assert_eq!(report.scene.materials.len(), 1);
+}
+
+#[test]
+fn global_inherits_override_beats_referenced_opinions_across_multi_hop_references() {
+    let io = assets(&[
+        (
+            "root.usda",
+            r#"#usda 1.0
+over "_DefaultLook" { custom int from_root = 1; custom int winner = 1 }
+over "_BaseSpec" { custom int spec_winner = 1; custom int from_ref = 100 }
+def "Chair" (references = @mid.usda@</Chair>) {}
+"#,
+        ),
+        (
+            "mid.usda",
+            r#"#usda 1.0
+over "_DefaultLook" { custom int from_mid = 2; custom int winner = 2 }
+over "_BaseSpec" { custom int spec_winner = 2 }
+def "Chair" (references = @leaf.usda@</Chair>) { custom int mid_local = 20 }
+"#,
+        ),
+        (
+            "leaf.usda",
+            r#"#usda 1.0
+class "_DefaultLook" { custom int from_leaf = 3; custom int winner = 3; custom int from_mid = 30 }
+class "_BaseSpec" { custom int spec_winner = 3; custom int spec_only = 33 }
+def "Chair" (
+    inherits = </_DefaultLook>
+    specializes = </_BaseSpec>
+) {
+    custom int winner = 99
+    custom int from_mid = 99
+    custom int from_ref = 42
+}
+"#,
+        ),
+    ]);
+    let imp = importer(ImportMode::Strict);
+    let options = imp
+        .options()
+        .clone()
+        .with_option(baozi_import::CustomPropertiesOptions::CaptureAll);
+    let report = imp
+        .read_asset_with(&io, &AssetPath::new("root.usda").unwrap(), &options)
+        .unwrap();
+    let chair = report
+        .scene
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Chair"))
+        .unwrap();
+    let MetadataValue::Map(props) = &chair.metadata["usd.custom"] else {
+        panic!("expected custom properties on Chair");
+    };
+    // Root implied inherit beats mid/leaf; mid implied inherit beats leaf; specializes stays weaker than leaf.
+    assert_eq!(props["winner"], MetadataValue::Int(1));
+    assert_eq!(props["from_mid"], MetadataValue::Int(2));
+    assert_eq!(props["from_leaf"], MetadataValue::Int(3));
+    assert_eq!(props["from_ref"], MetadataValue::Int(42));
+    assert_eq!(props["spec_winner"], MetadataValue::Int(1));
+    assert_eq!(props["spec_only"], MetadataValue::Int(33));
+}
+
+#[test]
+fn single_prim_diamond_bomb_hits_opinion_limit_quickly() {
+    let mut text = String::from("#usda 1.0\ndef \"A0\" (references = [</A1>, </B1>]) {}\n");
+    for level in 1..22 {
+        let next = level + 1;
+        text.push_str(&format!(
+            "def \"A{level}\" (references = [</A{next}>, </B{next}>]) {{}}\n"
+        ));
+        text.push_str(&format!(
+            "def \"B{level}\" (references = [</A{next}>, </B{next}>]) {{}}\n"
+        ));
+    }
+    text.push_str("def \"A22\" {}\ndef \"B22\" {}\n");
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let err = importer(mode)
+            .with_limits(ImportLimits::default().with_max_nodes(64))
+            .read_bytes("bomb.usda", text.as_bytes())
+            .unwrap_err();
+        assert!(
+            matches!(err.kind(), ImportErrorKind::LimitExceeded { .. }),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn multi_hop_arc_trail_remaps_inherited_material_bindings_inside_references() {
+    let io = assets(&[
+        (
+            "root.usda",
+            r#"#usda 1.0
+def Xform "Scene" {
+    def Xform "ChairA" (references = @chair.usda@</Chair>) {}
+}
+"#,
+        ),
+        (
+            "chair.usda",
+            r#"#usda 1.0
+class "_WoodMat" {
+    rel material:binding = </Chair/Looks/Wood>
+}
+def Xform "Chair" {
+    def Cube "Leg" (inherits = </_WoodMat>) {}
+    def Scope "Looks" {
+        def Material "Wood" {
+            token outputs:surface.connect = </Chair/Looks/Wood/Surface.outputs:surface>
+            def Shader "Surface" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.5, 0.25, 0.1)
+                token outputs:surface
+            }
+        }
+    }
+}
+"#,
+        ),
+    ]);
+    let report = importer(ImportMode::Strict)
+        .read_asset(&io, &AssetPath::new("root.usda").unwrap())
+        .unwrap();
+    assert_eq!(report.scene.materials.len(), 1);
+    assert_eq!(report.scene.meshes.len(), 1);
+    assert_eq!(
+        report.scene.meshes[0].primitives[0].material,
+        Some(baozi_core::MaterialId(0))
+    );
+}
+
+#[test]
+fn inherits_and_sibling_variants_introduce_variant_sets_and_canonical_arc_deletes_and_rel_list_ops()
+{
+    let io = assets(&[
+        (
+            "root.usda",
+            r#"#usda 1.0
+(subLayers = [@sub/base.usda@])
+def Xform "Host" (
+    delete references = @sub/part.usda@</Part>
+    variants = { string look = "warm" }
+) {
+    def Cube "Box" {
+        append rel material:binding = </Looks/StrongMat>
+        delete rel material:binding = </Looks/OldMat>
+    }
+}
+def Scope "Looks" {
+    def Material "StrongMat" {
+        token outputs:surface.connect = </Looks/StrongMat/Surface.outputs:surface>
+        def Shader "Surface" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.9, 0.1, 0.1)
+            token outputs:surface
+        }
+    }
+}
+"#,
+        ),
+        (
+            "sub/base.usda",
+            r#"#usda 1.0
+class "_WithVariants" (
+    prepend variantSets = "look"
+    variants = { string look = "cool" }
+) {}
+def Xform "Host" (
+    inherits = </_WithVariants>
+    prepend references = @./part.usda@</Part>
+) {
+    def Cube "Box" {
+        rel material:binding = </Looks/OldMat>
+    }
+    variantSet "look" = {
+        "warm" (
+            prepend variantSets = "trim"
+            variants = { string trim = "gold" }
+        ) {
+            def "WarmChild" {}
+        }
+    }
+    variantSet "trim" = {
+        "gold" { def "GoldTrim" {} }
+    }
+}
+"#,
+        ),
+        (
+            "sub/part.usda",
+            r#"#usda 1.0
+def Xform "Part" { def "DeletedPartChild" {} }
+"#,
+        ),
+    ]);
+    let report = importer(ImportMode::Strict)
+        .read_asset(&io, &AssetPath::new("root.usda").unwrap())
+        .unwrap();
+    let mut children = subtree(&report.scene, "Host");
+    children.sort_unstable();
+    assert_eq!(children, ["Box", "GoldTrim", "WarmChild"]);
+    assert_eq!(
+        report.scene.meshes[0].primitives[0].material,
+        Some(baozi_core::MaterialId(0))
+    );
+}
+
+#[test]
+fn discovery_reports_materialx_string_textures_inside_variant_sets() {
+    let usda = r#"#usda 1.0
+def Xform "Model" (
+    prepend variantSets = "look"
+    variants = { string look = "a" }
+) {
+    variantSet "look" = {
+        "a" {
+            def Shader "Img" {
+                uniform token info:id = "ND_image_color3"
+                string inputs:file = "textures/albedo.png"
+            }
+        }
+    }
+}
+"#;
+    let io = assets(&[("model.usda", usda)]);
+    let deps = importer(ImportMode::Strict)
+        .list_dependencies_asset(&io, &AssetPath::new("model.usda").unwrap())
+        .unwrap();
+    assert!(
+        deps.iter().any(|d| d.reference == "textures/albedo.png"),
+        "{deps:?}"
+    );
+}

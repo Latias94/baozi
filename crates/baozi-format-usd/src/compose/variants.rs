@@ -1,11 +1,11 @@
-use baozi_import::ImportError;
+use baozi_import::{ImportError, ImportLimits};
 
 use crate::{
-    invalid,
-    layer::{Value, field, push},
+    copy_text, invalid,
+    layer::{MAX_VARIANT_DEPTH, Value, field, push},
 };
 
-use super::{Composer, Site};
+use super::{Composer, Site, stack::ImpliedInherit};
 
 impl Composer<'_, '_, '_, '_> {
     pub(super) fn expand_variants(
@@ -14,17 +14,39 @@ impl Composer<'_, '_, '_, '_> {
         selections: &[Site],
         destination: &str,
         result: &mut Vec<Site>,
+        implied: &mut Vec<ImpliedInherit>,
     ) -> Result<(), ImportError> {
-        let variant_stack = self.inherit_selections(selections, sites)?;
-        let sets = self.list(&variant_stack, &["variantSets"], |slot| {
-            self.item(slot).text()
-        })?;
-        for set in sets {
+        let mut expanded: Vec<String> = Vec::new();
+        loop {
             self.context.check_cancelled()?;
-            let name = self
-                .item(set)
-                .text()
-                .ok_or_else(|| invalid("variant set name must be text"))?;
+            // Read variantSets from `result` (L + I + already-expanded sibling V) so sets
+            // introduced by inherits or earlier sibling variants are expanded against `sites`.
+            let variant_stack = self.inherit_selections(selections, result)?;
+            let sets = self.list(&variant_stack, &["variantSets"], |slot| {
+                Ok(self.item(slot).text())
+            })?;
+            let mut next_name = None;
+            for set in sets {
+                self.context.check_cancelled()?;
+                let name = self
+                    .item(set)
+                    .text()
+                    .ok_or_else(|| invalid("variant set name must be text"))?;
+                if !expanded.iter().any(|seen| seen == name) {
+                    next_name = Some(copy_text(name, self.context)?);
+                    break;
+                }
+            }
+            let Some(name) = next_name else {
+                break;
+            };
+            ImportLimits::check_count(
+                "OpenUSD variant sets per prim",
+                expanded.len() + 1,
+                self.context.limits().max_nodes.min(MAX_VARIANT_DEPTH * 4),
+            )?;
+            push(&mut expanded, name, self.budget)?;
+            let name = expanded.last().expect("pushed variant set").as_str();
             let Some(selection) = self.selection(selections, result, name)? else {
                 continue;
             };
@@ -50,8 +72,9 @@ impl Composer<'_, '_, '_, '_> {
             }
             if !branches.is_empty() {
                 let inherited = self.inherit_selections(selections, result)?;
-                for opinion in self.expand(&branches, &inherited, destination)? {
+                for opinion in self.expand(&branches, &inherited, destination, Some(implied))? {
                     push(result, opinion, self.budget)?;
+                    self.charge_opinions(1, result.len())?;
                 }
             }
         }

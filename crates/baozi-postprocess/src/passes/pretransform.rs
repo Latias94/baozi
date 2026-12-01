@@ -140,7 +140,12 @@ impl BakedMeshes {
         allow_singular: bool,
         ctx: &PassContext<'_>,
     ) -> Result<Option<usize>, PostProcessError> {
-        let key = (id, world.columns.map(|column| column.map(f32::to_bits)));
+        let key = (
+            id,
+            world
+                .columns
+                .map(|column| column.map(|value| if value == 0.0 { 0 } else { value.to_bits() })),
+        );
         if let Some(&variant) = self.by_transform.get(&key) {
             return Ok(Some(variant));
         }

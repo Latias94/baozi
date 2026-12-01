@@ -6,8 +6,8 @@ use baozi_core::{
 };
 use baozi_import::util::alloc::{try_reserve_exact, try_reserve_map};
 use baozi_import::{
-    AssetPath, DecodeBudget, Diagnostic, ImageLoadPolicy, ImportContext, ImportError, ImportLimits,
-    ImportMode, IoError,
+    AssetDependency, AssetPath, DecodeBudget, DependencyKind, Diagnostic, ImageLoadPolicy,
+    ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, IoError,
 };
 
 use crate::{meshes, meshes::MeshTransform, primitives::Shape};
@@ -128,8 +128,9 @@ impl<'a, 'io> Build<'a, 'io> {
         material: Option<MaterialId>,
         diagnostic: &'static str,
     ) -> Result<(), ImportError> {
-        let path = self.ctx.resolve_reference(origin, reference)?;
-        meshes::place(self, node, &path, transform, material, diagnostic)
+        meshes::place(
+            self, node, origin, reference, transform, material, diagnostic,
+        )
     }
 
     pub(crate) fn material(&mut self, material: Material) -> Result<MaterialId, ImportError> {
@@ -262,4 +263,46 @@ pub(crate) fn reserve_map<K: Eq + std::hash::Hash, V>(
         charge.commit();
     }
     Ok(())
+}
+
+pub(crate) fn record_dependency(
+    dependencies: &mut Vec<AssetDependency>,
+    origin: &AssetPath,
+    reference: &str,
+    kind: DependencyKind,
+    required: bool,
+    ctx: &ImportContext<'_>,
+) -> Result<(), ImportError> {
+    ctx.check_cancelled()?;
+    if reference.is_empty() {
+        return Ok(());
+    }
+    let resolved = match ctx.resolve_reference(origin, reference) {
+        Ok(path) => {
+            ctx.reserve_bytes("robotics dependency path", path.as_str().len() as u64)?
+                .commit();
+            Some(path)
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                ImportErrorKind::Asset { .. }
+                    | ImportErrorKind::Reference { .. }
+                    | ImportErrorKind::InvalidData { .. }
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    if dependencies.iter().any(|existing| {
+        existing.reference == reference && existing.resolved == resolved && existing.kind == kind
+    }) {
+        return Ok(());
+    }
+    push(
+        dependencies,
+        AssetDependency::new(copy_text(reference, ctx)?, resolved, kind, required),
+        ctx,
+    )
 }

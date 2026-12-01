@@ -9,7 +9,40 @@ use crate::{
 
 use super::{at, location};
 
+pub(super) struct IncludeRef {
+    pub(super) origin: Arc<AssetPath>,
+    pub(super) reference: String,
+}
+
+struct ExpandState<'a> {
+    limits: &'a ImportLimits,
+    expansions: usize,
+    elements: usize,
+    includes: Option<&'a mut Vec<IncludeRef>>,
+}
+
+impl ExpandState<'_> {
+    fn charge_expansion(&mut self) -> Result<(), ImportError> {
+        self.expansions = self.expansions.saturating_add(1);
+        let max_expansions = self.limits.max_files.saturating_mul(4).clamp(64, 1_024);
+        ImportLimits::check_count("MJCF include expansions", self.expansions, max_expansions)
+    }
+
+    fn charge_element(&mut self) -> Result<(), ImportError> {
+        self.elements = self.elements.saturating_add(1);
+        let max_elements = self.limits.max_nodes.saturating_mul(16).clamp(256, 512_000);
+        ImportLimits::check_count("MJCF XML elements", self.elements, max_elements)
+    }
+}
+
 pub(super) fn read(ctx: &mut ImportContext<'_>) -> Result<Element, ImportError> {
+    read_with_includes(ctx, None)
+}
+
+pub(super) fn read_with_includes(
+    ctx: &mut ImportContext<'_>,
+    includes: Option<&mut Vec<IncludeRef>>,
+) -> Result<Element, ImportError> {
     let bytes = ctx.read_primary()?;
     let mut model = xml::read(&bytes, ctx.source_path(), ctx)?;
     if model.name != "mujoco" {
@@ -18,12 +51,18 @@ pub(super) fn read(ctx: &mut ImportContext<'_>) -> Result<Element, ImportError> 
     let limits = *ctx.limits();
     let mut active = Vec::new();
     push(&mut active, Arc::clone(&model.source), ctx)?;
+    let mut state = ExpandState {
+        limits: &limits,
+        expansions: 0,
+        elements: 1,
+        includes,
+    };
     expand(
         mem::take(&mut model.children),
         &mut model.children,
         &mut active,
         2,
-        &limits,
+        &mut state,
         ctx,
     )?;
     Ok(model)
@@ -34,21 +73,32 @@ fn expand(
     output: &mut Vec<Element>,
     active: &mut Vec<Arc<AssetPath>>,
     depth: usize,
-    limits: &ImportLimits,
+    state: &mut ExpandState<'_>,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
     for mut element in children {
         ctx.check_cancelled()?;
         if element.name == "include" {
+            state.charge_expansion()?;
             ImportLimits::check_count(
                 "MJCF include depth",
                 active.len(),
-                limits.max_depth.min(32),
+                state.limits.max_depth.min(32),
             )?;
             let file = element
                 .attr("file")
                 .filter(|file| !file.is_empty())
                 .ok_or_else(|| at(&element, "MJCF include requires a file"))?;
+            if let Some(includes) = state.includes.as_deref_mut() {
+                push(
+                    includes,
+                    IncludeRef {
+                        origin: Arc::clone(&element.source),
+                        reference: crate::copy_text(file, ctx)?,
+                    },
+                    ctx,
+                )?;
+            }
             let resolved = ctx.resolve_reference(&element.source, file)?;
             check_cycle(&element, &resolved, active)?;
             let (path, bytes) = ctx.read_relative(&element.source, file)?;
@@ -59,17 +109,18 @@ fn expand(
                 return Err(at(&included, "expected a nonempty <mujocoinclude> root"));
             }
             push(active, included.source, ctx)?;
-            expand(included.children, output, active, depth, limits, ctx)?;
+            expand(included.children, output, active, depth, state, ctx)?;
             active.pop();
         } else {
+            state.charge_element()?;
             // Includes can assemble a deeper tree than any of its constituent XML files.
-            ImportLimits::check_count("XML depth", depth, limits.max_depth.min(256))?;
+            ImportLimits::check_count("XML depth", depth, state.limits.max_depth.min(256))?;
             expand(
                 mem::take(&mut element.children),
                 &mut element.children,
                 active,
                 depth + 1,
-                limits,
+                state,
                 ctx,
             )?;
             push(output, element, ctx)?;
@@ -112,6 +163,9 @@ impl<'a> Compiler<'a> {
             texturedir: "",
             strippath: false,
         };
+        let mut assetdir: Option<&'a str> = None;
+        let mut meshdir: Option<&'a str> = None;
+        let mut texturedir: Option<&'a str> = None;
         for element in model.named("compiler") {
             ctx.check_cancelled()?;
             if let Some(angle) = element.attr("angle") {
@@ -134,9 +188,18 @@ impl<'a> Compiler<'a> {
                 compiler.autolimits =
                     boolean(value).map_err(|error| error.with_location(location(element)))?;
             }
-            compiler.meshdir = element.attr("meshdir").unwrap_or(compiler.meshdir);
-            compiler.texturedir = element.attr("texturedir").unwrap_or(compiler.texturedir);
+            if let Some(dir) = element.attr("assetdir") {
+                assetdir = Some(dir);
+            }
+            if let Some(dir) = element.attr("meshdir") {
+                meshdir = Some(dir);
+            }
+            if let Some(dir) = element.attr("texturedir") {
+                texturedir = Some(dir);
+            }
         }
+        compiler.meshdir = meshdir.or(assetdir).unwrap_or("");
+        compiler.texturedir = texturedir.or(assetdir).unwrap_or("");
         Ok(compiler)
     }
 

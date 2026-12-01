@@ -119,6 +119,12 @@ fn scene_fit_rejects_invalid_extents_and_unrepresentable_transforms() {
         scene.fit_transform(NormalizeAnchor::Center, Some(1.0)),
         None
     );
+    // Coincident F64 points far from the origin also fail the f32 anchor precision guard.
+    scene[mesh] = points(vec![[1e12, 0.0, 0.0]]);
+    assert_eq!(
+        scene.fit_transform(NormalizeAnchor::Center, Some(1.0)),
+        None
+    );
 }
 
 #[test]

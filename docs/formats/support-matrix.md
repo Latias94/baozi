@@ -85,7 +85,7 @@ The CLI ships with the codec enabled and resolves its preset and flags before co
 | Web preset | No equivalent library-wide default. Compose the geometry pipeline and texture pass explicitly. | `--preset web` uses the realtime-quality geometry pipeline, output space conversion and optimization passes. For `.gltf`/`.glb`, it defaults to `--compress meshopt` and `--texture-format web`. For other outputs it sets no glTF compression and uses `preserve` with the same size cap. Explicit flags override preset choices. |
 
 `web`, `webp` and `ktx2` texture selections require glTF or GLB output.
-`--mipmaps` and `--ktx2-supercompression` require KTX2. Set `--mipmaps false`
+`--mipmaps` and `--ktx2-supercompression` require KTX2. Set `--mipmaps=false`
 to turn off the mip chain when selecting KTX2 with the Web preset. A target runtime
 needs support for any required Meshopt, WebP or Basis KTX2 extension used by the output.
 [Texture standards and evidence](standards-compliance.md#draco-ktx2-and-raster-texture-delivery)

@@ -7,8 +7,8 @@ mod visuals;
 
 use baozi_core::{MetadataMap, MetadataValue, Scene};
 use baozi_import::{
-    FormatImporter, FormatInfo, ImportContext, ImportError, ImportOption, MatchConfidence,
-    ProbeInput, SourceLocation,
+    AssetDependency, DependencyKind, FormatImporter, FormatInfo, ImportContext, ImportError,
+    ImportOption, MatchConfidence, ProbeInput, SourceLocation,
 };
 
 use crate::{Build, copy_text, xml::Element};
@@ -118,6 +118,30 @@ impl FormatImporter for MjcfImporter {
             .transpose()?;
         visuals::read(&model, compiler, &defaults, assets, &options, &mut build)?;
         Ok(build.scene)
+    }
+
+    fn list_dependencies(
+        &self,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        let mut includes = Vec::new();
+        let model = document::read_with_includes(ctx, Some(&mut includes))?;
+        let compiler = document::Compiler::read(&model, ctx)?;
+        let defaults = defaults::Defaults::read(&model, ctx)?;
+        let assets = assets::Assets::read(&model, &defaults, ctx)?;
+        let mut dependencies = Vec::new();
+        for include in &includes {
+            crate::build::record_dependency(
+                &mut dependencies,
+                &include.origin,
+                &include.reference,
+                DependencyKind::ModelPart,
+                true,
+                ctx,
+            )?;
+        }
+        assets.list_dependencies(compiler, &mut dependencies, ctx)?;
+        Ok(dependencies)
     }
 }
 

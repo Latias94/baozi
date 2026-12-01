@@ -643,3 +643,109 @@ fn missing_mesh_references_and_proprietary_meshes_report_distinct_diagnostics() 
     assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
     assert!(error.to_string().contains("binary .msh"));
 }
+
+#[test]
+fn diamond_include_bomb_hits_expansion_limit_without_exponential_blowup() {
+    let mut io = MemoryAssetIo::new();
+    put(
+        &mut io,
+        "root.xml",
+        r#"<mujoco><include file="l1.xml"/><include file="l1.xml"/></mujoco>"#,
+    );
+    for level in 1..20 {
+        let next = level + 1;
+        put(
+            &mut io,
+            &format!("l{level}.xml"),
+            &format!(
+                r#"<mujocoinclude><include file="l{next}.xml"/><include file="l{next}.xml"/></mujocoinclude>"#
+            ),
+        );
+    }
+    put(
+        &mut io,
+        "l20.xml",
+        "<mujocoinclude><worldbody/></mujocoinclude>",
+    );
+    let error = importer()
+        .with_limits(ImportLimits::default().with_max_files(64))
+        .read_asset(&io, &path("root.xml"))
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn multiple_unnamed_defaults_compiler_assetdir_light_cutoff_doctype_and_dependencies() {
+    let doctype = b"<!DOCTYPE mujoco><mujoco><worldbody/></mujoco>";
+    let doctype_err = importer().read_bytes("doctype.xml", doctype).unwrap_err();
+    assert!(
+        matches!(doctype_err.kind(), ImportErrorKind::InvalidData { message, .. } if message.contains("document types")),
+        "DOCTYPE header should sniff as MJCF rather than UnknownFormat: {doctype_err}"
+    );
+
+    let xml = r#"<mujoco model="compat">
+  <compiler assetdir="assets"/>
+  <default>
+    <geom type="box" size="1 1 1"/>
+    <geom rgba="0.2 0.4 0.6 1"/>
+  </default>
+  <default>
+    <geom size="2 2 2"/>
+  </default>
+  <asset>
+    <mesh name="part" file="part.stl"/>
+    <texture name="tex" type="2d" file="albedo.png"/>
+    <material name="mat" texture="tex"/>
+  </asset>
+  <worldbody>
+    <light name="omni" cutoff="180"/>
+    <light name="wide" cutoff="100"/>
+    <geom name="cube" material="mat"/>
+  </worldbody>
+</mujoco>"#;
+    let mut io = MemoryAssetIo::new();
+    put(&mut io, "model.xml", xml);
+
+    // Dependency discovery works with DOCTYPE and compiler assetdir.
+    let deps = importer()
+        .list_dependencies_asset(&io, &path("model.xml"))
+        .unwrap();
+    assert!(
+        deps.iter().any(|d| d.reference == "assets/part.stl"),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter().any(|d| d.reference == "assets/albedo.png"),
+        "{deps:?}"
+    );
+
+    // Lenient clamps cutoff=100 with mjcf.light_cutoff and maps cutoff=180 to Point.
+    let report = importer()
+        .with_mode(ImportMode::Lenient)
+        .with_image_load_policy(baozi_import::ImageLoadPolicy::Skip)
+        .read_asset(&io, &path("model.xml"))
+        .unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "mjcf.light_cutoff"),
+        "{:?}",
+        report.diagnostics
+    );
+    assert!(matches!(
+        report.scene.lights[0].kind,
+        baozi_core::LightKind::Point { .. }
+    ));
+    assert!(matches!(
+        report.scene.lights[1].kind,
+        baozi_core::LightKind::Spot { outer_cone_angle, .. }
+            if (outer_cone_angle - std::f32::consts::FRAC_PI_2).abs() < 1e-6
+    ));
+    // Merged unnamed defaults keep type="box" + rgba from first block and size="2 2 2" from second.
+    let bounds = report.scene.compute_bounds().unwrap();
+    assert!((bounds.max - baozi_core::Vec3::new(2.0, 2.0, 2.0)).length() < 1e-5);
+}

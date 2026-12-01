@@ -245,10 +245,23 @@ fn capsule(
     let top_center = half - top_shift;
     let bottom_radius = bottom.hypot(bottom_shift);
     let top_radius = top.hypot(top_shift);
-    let low = bottom_center - bottom_radius;
-    let high = top_center + top_radius;
+    let root = 1.0_f64.hypot(slope);
+    // Avoid catastrophic cancellation when |slope| >> 1 makes center and radius nearly equal.
+    let bottom_sagitta = if slope <= 0.0 {
+        bottom / (root - slope)
+    } else {
+        bottom * (root + slope)
+    };
+    let top_sagitta = if slope >= 0.0 {
+        top / (root + slope)
+    } else {
+        top * (root - slope)
+    };
+    let low = -half - bottom_sagitta;
+    let high = half + top_sagitta;
     let limit = f64::from(f32::MAX);
-    if low.abs().max(high.abs()).max(bottom_radius).max(top_radius) > limit {
+    if !(low.abs() <= limit && high.abs() <= limit && bottom_radius <= limit && top_radius <= limit)
+    {
         return Err(invalid("capsule extent exceeds finite f32 coordinates"));
     }
 

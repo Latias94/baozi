@@ -114,7 +114,7 @@ pub(crate) fn read(
 pub(crate) fn has_root(header: &[u8], name: &str) -> bool {
     let mut rest = header.strip_prefix(b"\xef\xbb\xbf").unwrap_or(header);
     loop {
-        rest = rest.trim_ascii_start();
+        rest = trim_xml_ws(rest);
         if let Some((body, end)) = rest
             .strip_prefix(b"<!--")
             .map(|body| (body, b"-->".as_slice()))
@@ -127,12 +127,53 @@ pub(crate) fn has_root(header: &[u8], name: &str) -> bool {
                 return false;
             };
             rest = &body[index + end.len()..];
+        } else if let Some(after) = skip_doctype(rest) {
+            rest = after;
         } else {
             return rest
                 .strip_prefix(b"<")
                 .and_then(|tag| tag.strip_prefix(name.as_bytes()))
                 .and_then(|tail| tail.first())
-                .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'));
+                .is_some_and(|&byte| is_xml_ws(byte) || matches!(byte, b'/' | b'>'));
         }
     }
+}
+
+fn is_xml_ws(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn trim_xml_ws(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&first, tail)) = bytes.split_first() {
+        if !is_xml_ws(first) {
+            break;
+        }
+        bytes = tail;
+    }
+    bytes
+}
+
+fn skip_doctype(bytes: &[u8]) -> Option<&[u8]> {
+    let body = bytes.strip_prefix(b"<!DOCTYPE")?;
+    if !body.first().is_some_and(|&b| is_xml_ws(b)) {
+        return None;
+    }
+    let mut in_subset = false;
+    let mut quote: Option<u8> = None;
+    for (index, &byte) in body.iter().enumerate() {
+        if let Some(q) = quote {
+            if byte == q {
+                quote = None;
+            }
+            continue;
+        }
+        match byte {
+            b'"' | b'\'' => quote = Some(byte),
+            b'[' => in_subset = true,
+            b']' => in_subset = false,
+            b'>' if !in_subset => return Some(&body[index + 1..]),
+            _ => {}
+        }
+    }
+    None
 }

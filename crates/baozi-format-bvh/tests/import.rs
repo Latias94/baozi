@@ -509,3 +509,32 @@ fn cancellation_during_import_is_preserved_as_cancellation() {
         .unwrap_err();
     assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
 }
+
+#[test]
+fn joint_names_containing_spaces_are_accepted() {
+    let bvh = "\
+HIERARCHY
+ROOT Left Hip
+{
+    OFFSET 0 0 0
+    CHANNELS 3 Zrotation Xrotation Yrotation
+    JOINT Left Forearm {
+        OFFSET 0 1 0
+        CHANNELS 3 Zrotation Xrotation Yrotation
+        End Site
+        {
+            OFFSET 0 1 0
+        }
+    }
+}
+MOTION
+Frames: 1
+Frame Time: 0.0333333333
+0 0 0 10 20 30
+";
+    let report = importer(ImportMode::Strict)
+        .read_bytes("spaced.bvh", bvh.as_bytes())
+        .unwrap();
+    assert_eq!(report.scene.nodes[0].name.as_deref(), Some("Left Hip"));
+    assert_eq!(report.scene.nodes[1].name.as_deref(), Some("Left Forearm"));
+}

@@ -122,7 +122,7 @@ impl<'a> Hierarchy<'a> {
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
         self.check_node(ctx)?;
-        let name = tokens.require("a joint name", ctx)?;
+        let name = tokens.require_joint_name(ctx)?;
         if matches!(name.text, "{" | "}") || name.text.contains('\0') {
             return Err(name.span.invalid(ctx, "invalid BVH joint name"));
         }
@@ -379,6 +379,44 @@ impl<'a> Tokens<'a> {
             line: Span::at_end(0),
             eof: Span::at_end(text.len()),
         }
+    }
+
+    fn require_joint_name(&mut self, ctx: &ImportContext<'_>) -> Result<Token<'a>, ImportError> {
+        while self.tail.trim_ascii_start().is_empty() {
+            ctx.check_cancelled()?;
+            let line = self
+                .lines
+                .next()
+                .ok_or_else(|| self.eof.invalid(ctx, "expected a joint name in BVH"))?;
+            self.line = Span::line(line);
+            self.tail = line.text;
+        }
+        self.tail = self.tail.trim_ascii_start();
+        let stop = self
+            .tail
+            .bytes()
+            .position(|byte| matches!(byte, b'{' | b'}'))
+            .unwrap_or(self.tail.len());
+        let (raw, tail) = self.tail.split_at(stop);
+        let text = raw.trim_ascii_end();
+        let start = self.line.end - self.tail.len();
+        if text.is_empty() {
+            return Err(Span {
+                start,
+                end: start + usize::from(!tail.is_empty()),
+                ..self.line
+            }
+            .invalid(ctx, "invalid BVH joint name"));
+        }
+        self.tail = tail;
+        Ok(Token {
+            text,
+            span: Span {
+                start,
+                end: start + text.len(),
+                ..self.line
+            },
+        })
     }
 
     fn require(

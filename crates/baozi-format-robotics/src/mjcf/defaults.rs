@@ -12,7 +12,7 @@ const TEMPLATE_NAMES: [&str; 8] = [
 ];
 
 struct Class<'a> {
-    templates: [Option<&'a Element>; TEMPLATE_NAMES.len()],
+    templates: [Vec<&'a Element>; TEMPLATE_NAMES.len()],
     parent: Option<&'a str>,
 }
 
@@ -27,7 +27,7 @@ impl<'a> Defaults<'a> {
             .child("default")
             .and_then(|element| element.attr("class"))
             .unwrap_or("main");
-        let mut classes = HashMap::new();
+        let mut classes: HashMap<&'a str, Class<'a>> = HashMap::new();
         let mut pending = Vec::new();
         for element in model
             .children
@@ -35,38 +35,50 @@ impl<'a> Defaults<'a> {
             .rev()
             .filter(|element| element.name == "default")
         {
-            let name = element.attr("class").unwrap_or("main");
+            let unnamed = element.attr("class").is_none();
+            let name = element.attr("class").unwrap_or(main);
             push(
                 &mut pending,
-                (element, name, (name != main).then_some(main)),
+                (element, name, (name != main).then_some(main), unnamed),
                 ctx,
             )?;
         }
-        while let Some((definition, name, parent)) = pending.pop() {
+        while let Some((definition, name, parent, unnamed_root)) = pending.pop() {
             ctx.check_cancelled()?;
             if name.is_empty() {
                 return Err(at(definition, "MJCF default class name is empty"));
             }
-            if classes.contains_key(name) {
+            let merge_main = unnamed_root && name == main && classes.contains_key(name);
+            if !merge_main && classes.contains_key(name) {
                 return Err(at(
                     definition,
                     format_args!("duplicate or cyclic MJCF default class {name}"),
                 ));
             }
-            let mut templates = [None; TEMPLATE_NAMES.len()];
-            for child in definition.children.iter().rev() {
+            let mut templates: [Vec<&'a Element>; TEMPLATE_NAMES.len()] =
+                std::array::from_fn(|_| Vec::new());
+            for child in &definition.children {
                 ctx.check_cancelled()?;
                 if child.name == "default" {
                     let child_name = child
                         .attr("class")
                         .ok_or_else(|| at(child, "nested MJCF default requires a class name"))?;
-                    push(&mut pending, (child, child_name, Some(name)), ctx)?;
+                    push(&mut pending, (child, child_name, Some(name), false), ctx)?;
                 } else if let Some(index) = template_index(&child.name) {
-                    templates[index] = Some(child);
+                    push(&mut templates[index], child, ctx)?;
                 }
             }
-            reserve_map(&mut classes, ctx)?;
-            classes.insert(name, Class { templates, parent });
+            if merge_main {
+                let existing = classes.get_mut(name).expect("checked main default class");
+                for (dst, src) in existing.templates.iter_mut().zip(templates) {
+                    for element in src {
+                        push(dst, element, ctx)?;
+                    }
+                }
+            } else {
+                reserve_map(&mut classes, ctx)?;
+                classes.insert(name, Class { templates, parent });
+            }
         }
         Ok(Self { classes, main })
     }
@@ -129,9 +141,14 @@ impl<'a> Attributes<'a> {
                 .parent
                 .and_then(|name| self.defaults.classes.get(name))
         });
-        iter::once(self.element).chain(
-            classes.filter_map(|class| self.template.and_then(|index| class.templates[index])),
-        )
+        iter::once(self.element).chain(classes.flat_map(|class| {
+            self.template
+                .map(|index| class.templates[index].as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .rev()
+                .copied()
+        }))
     }
 
     pub(super) fn declaration(&self, name: &str) -> Option<(&'a Element, &'a str)> {

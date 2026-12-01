@@ -319,7 +319,13 @@ impl<'a, 'io> Projection<'a, 'io> {
                 return Ok(None);
             };
             signal = if let Some(blend) = blend {
-                blend.scalar(signal, layer, self.range, self.budget, self.context)?
+                match blend.scalar(signal, layer, self.range, self.budget, self.context)? {
+                    Ok(blended) => blended,
+                    Err(reason) => {
+                        self.loss(binding.target, reason)?;
+                        return Ok(None);
+                    }
+                }
             } else {
                 layer
             };

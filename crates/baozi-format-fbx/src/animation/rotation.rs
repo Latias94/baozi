@@ -47,7 +47,21 @@ impl ComposedRotation<'_> {
         for signal in signals.clone() {
             shape.include(signal, context)?;
         }
-        let step = shape.interpolation() == Ok(AnimationInterpolation::Step);
+        let step = match shape.interpolation() {
+            Ok(AnimationInterpolation::Step) => true,
+            Ok(_) => false,
+            Err(reason) => {
+                context.recover(
+                    "fbx.animation_channel",
+                    format!(
+                        "FBX animation rotation on node {}: {reason}; omitted channel",
+                        self.node.index()
+                    ),
+                    None,
+                )?;
+                return Ok(None);
+            }
+        };
         let ticks = union(signals, self.range, budget, context)?;
         let mut samples = budget.array(ticks.len(), "FBX composed rotation samples")?;
         let rest = quaternion(self.order, self.defaults)?;

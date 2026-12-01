@@ -71,7 +71,7 @@ impl<'a> LayerSource<'a> {
         self,
         range: TimeRange,
         budget: &DecodeBudget,
-        context: &ImportContext<'_>,
+        context: &mut ImportContext<'_>,
     ) -> Result<Layer, ImportError> {
         let weight = match self.weight {
             WeightSource::Authored => Ok(Signal::Constant(self.authored_weight)),
@@ -190,8 +190,8 @@ impl Blend<'_> {
         layer: Signal,
         range: TimeRange,
         budget: &DecodeBudget,
-        context: &ImportContext<'_>,
-    ) -> Result<Signal, ImportError> {
+        context: &mut ImportContext<'_>,
+    ) -> Result<Result<Signal, &'static str>, ImportError> {
         scalar::blend(self, base, layer, range, budget, context)
     }
 

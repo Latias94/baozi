@@ -119,6 +119,13 @@ fn fitted_camera_and_light_keep_their_physical_distances_after_unit_conversion()
         linear: 0.5,
         quadratic: 0.25,
     });
+    let mut mat = baozi_core::Material::default();
+    mat.volume = Some(baozi_core::VolumeFactors {
+        thickness: 0.5,
+        attenuation_distance: Some(4.0),
+        attenuation_color: [1.0; 3],
+    });
+    scene.add_material(mat);
     let before = scene.clone();
     let mut context = PassContext::new();
     NormalizeScene::unit_box()
@@ -142,9 +149,29 @@ fn fitted_camera_and_light_keep_their_physical_distances_after_unit_conversion()
             quadratic: 4.0
         })
     );
+    assert_eq!(
+        scene.materials[0].volume.unwrap().attenuation_distance,
+        Some(1.0)
+    );
+    assert_eq!(scene.materials[0].volume.unwrap().thickness, 0.5);
+    // Repeated RootTransform on an already-fitted scene with no unplaced meshes is idempotent.
+    let node_count = scene.nodes.len();
+    NormalizeScene::unit_box()
+        .run(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(scene.nodes.len(), node_count);
     ConvertSpace::gltf().run(&mut scene, &mut context).unwrap();
     assert_eq!(scene.cameras, before.cameras);
     assert_eq!(scene.lights, before.lights);
+    assert_eq!(
+        scene.materials[0].volume.unwrap().attenuation_distance,
+        before.materials[0].volume.unwrap().attenuation_distance
+    );
+    // Mesh-local thickness stays physically invariant once multiplied by the fitted root scale (0.25).
+    assert_eq!(
+        scene.materials[0].volume.unwrap().thickness * 0.25,
+        before.materials[0].volume.unwrap().thickness
+    );
 }
 
 #[test]

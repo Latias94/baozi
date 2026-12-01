@@ -25,4 +25,4 @@ fn main() -> Result<(), ImportError> {
 
 The imported scene is right-handed with `+Y` up. BVH length values are kept in
 their authored units. Read about import modes and limits in the
-[BVH format guide](https://github.com/frankorz/baozi/blob/main/docs/formats/bvh.md).
+[BVH format guide](https://github.com/Latias94/baozi/blob/main/docs/formats/bvh.md).

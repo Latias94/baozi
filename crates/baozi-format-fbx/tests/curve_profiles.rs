@@ -374,3 +374,53 @@ fn repeated_curves_charge_the_decode_budget() {
         "{error}"
     );
 }
+
+#[test]
+fn large_coordinate_weighted_bezier_uses_relative_residual_tolerance() {
+    // 100,000 cm translation with asymmetric weighted handles must bake cleanly without exploding.
+    let source = curve(
+        &[(0, 0.0), (TICKS, 100_000.0)],
+        &[
+            (
+                CUBIC_USER | WEIGHTED_RIGHT | WEIGHTED_NEXT_LEFT,
+                [0, 0, 1600 | (6400 << 16), 0],
+                1,
+            ),
+            (4, [0; 4], 1),
+        ],
+        "",
+    );
+    let channel = track(&source, 0, TICKS);
+    assert_eq!(channel.interpolation, AnimationInterpolation::CubicSpline);
+    assert!(
+        channel.timestamps.len() < 64,
+        "unexpectedly dense subdivision: {}",
+        channel.timestamps.len()
+    );
+    near(sample(&channel, 0.0), 0.0);
+    near(sample(&channel, 1.0), 100_000.0);
+}
+
+#[test]
+fn vertical_cusp_weighted_bezier_recovers_in_lenient_mode() {
+    // (a, b) = (1.0, 1.0) is monotone with X'(0.5) = 0 vertical tangent cusp.
+    let source = curve(
+        &[(0, 0.0), (TICKS, 1000.0)],
+        &[
+            (
+                CUBIC_USER | WEIGHTED_RIGHT | WEIGHTED_NEXT_LEFT,
+                [0, 0, 10_000 | (10_000 << 16), 0],
+                1,
+            ),
+            (4, [0; 4], 1),
+        ],
+        "",
+    );
+    let text = fixture(&source, 0, TICKS);
+    let lenient = Importer::default()
+        .with_format(FbxImporter)
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("cusp.fbx", text.as_bytes())
+        .unwrap();
+    assert!(!lenient.scene.animations.is_empty());
+}

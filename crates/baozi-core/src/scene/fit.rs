@@ -145,13 +145,18 @@ impl Scene {
         Aabb::try_from_f64_extrema(min, max).ok_or(SceneFitError::Unrepresentable)?;
         let expected_extent = longest_side(authored) * f64::from(fit.columns[0][0]);
         let tolerance = expected_extent * 1e-3;
+        let anchor_tolerance = if expected_extent > 0.0 {
+            tolerance
+        } else {
+            1e-3 * f64::from(target_extent.unwrap_or(1.0))
+        };
         // The fitted hierarchy stores Mat4 coefficients. Guard against substantial rounding
         // loss, including a nonzero width collapsing when the new root is composed.
         if (longest_side((min, max)) - expected_extent).abs() > tolerance
-            || expected_extent > 0.0
+            || anchor != NormalizeAnchor::None
                 && anchor_point((min, max), anchor, self.space.up_axis)
                     .into_iter()
-                    .any(|component| component.abs() > tolerance)
+                    .any(|component| component.abs() > anchor_tolerance)
         {
             return Err(SceneFitError::Unrepresentable);
         }

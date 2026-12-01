@@ -67,7 +67,7 @@ fn linear_in_between_inserts_fractional_tick_crossings_and_extrapolates_the_fina
     let tracks = &report.scene.animations[0].channels;
     let duration = 10.0 / 46_186_158_000.0;
     for (index, (crossings, weights)) in [
-        (&[10.0, 40.0, 70.0][..], &[0.0, 0.0, 1.0, 0.0, 0.0][..]),
+        (&[40.0, 70.0][..], &[-1.0 / 3.0, 1.0, 0.0, 0.0][..]),
         (&[40.0, 70.0, 110.0][..], &[0.0, 0.0, 1.0, 0.0, -0.5][..]),
         (&[70.0, 110.0][..], &[0.0, 0.0, 1.0, 1.5][..]),
     ]
@@ -190,4 +190,40 @@ fn in_between_budget_admission_covers_animation_expansion() {
     }
     assert!(!fits(CUBIC, high + (CUBIC.len() - source.len()) as u64));
     assert!(fits(CUBIC, 32 * 1024));
+}
+
+#[test]
+fn steep_in_between_endpoint_crossing_does_not_drop_morph_channel() {
+    let source = CUBIC
+        .replace("a: 36,84", "a: -1e10,30.000000000000004")
+        .replace("a: 1032,4", "a: 4,4");
+    let report = importer(ImportMode::Strict)
+        .read_bytes("steep.fbx", source.as_bytes())
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert!(
+        !report.scene.animations[0].channels.is_empty(),
+        "endpoint-collapsed crossing must not drop morph channels"
+    );
+}
+
+#[test]
+fn non_monotonic_ascii_full_weights_fall_back_in_lenient_mode() {
+    let source = CUBIC.replace("a: 30,60,100", "a: 60,30,100");
+    assert!(
+        importer(ImportMode::Strict)
+            .read_bytes("bad_weights.fbx", source.as_bytes())
+            .is_err()
+    );
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("bad_weights.fbx", source.as_bytes())
+        .unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "fbx.blend_inbetween"),
+        "{:?}",
+        report.diagnostics
+    );
 }

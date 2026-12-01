@@ -2,7 +2,7 @@ use std::mem::size_of;
 
 use baozi_core::{
     AuthoredTransform, Axis, Handedness, ImageData, ImageId, Mat4, MaterialId, MaterialVariantId,
-    MeshId, NodeId, Quat, SamplerId, Scene, SceneSpace, TextureId, UvOrigin, Vec3,
+    MeshId, NodeId, Quat, SamplerId, Scene, SceneSpace, TextureId, TextureRole, UvOrigin, Vec3,
 };
 use baozi_import::{AssetPath, ImportError, ImportErrorKind, ImportLimits, ImportMode, IoError};
 
@@ -50,19 +50,21 @@ pub(super) struct Placement {
 pub(super) fn place(
     build: &mut Build<'_, '_>,
     node: NodeId,
-    path: &AssetPath,
+    origin: &AssetPath,
+    reference: &str,
     transform: MeshTransform,
     material: Option<MaterialId>,
     diagnostic: &'static str,
 ) -> Result<(), ImportError> {
     build.ctx.check_cancelled()?;
+    let path = build.ctx.resolve_reference(origin, reference)?;
     let transform = transform.matrix()?;
     let path_copy = build
         .ctx
         .reserve_bytes("robotics mesh path", path.as_str().len() as u64)?;
     let key = (path.clone(), material);
     if !build.placements.contains_key(&key) {
-        let placements = load(build, path, material, diagnostic)?;
+        let placements = load(build, origin, reference, &path, material, diagnostic)?;
         reserve_map(&mut build.placements, build.ctx)?;
         build.placements.insert(key.clone(), placements);
         path_copy.commit();
@@ -88,6 +90,8 @@ pub(super) fn place(
 
 fn load(
     build: &mut Build<'_, '_>,
+    origin: &AssetPath,
+    reference: &str,
     path: &AssetPath,
     material: Option<MaterialId>,
     diagnostic: &'static str,
@@ -104,8 +108,8 @@ fn load(
         )?;
         return Ok(Vec::new());
     }
-    let child = match build.ctx.import_nested(path) {
-        Ok(child) => child,
+    let child = match build.ctx.import_nested_from(origin, reference) {
+        Ok((_, child)) => child,
         Err(error) if matches!(error.kind(), ImportErrorKind::UnknownFormat(_)) => {
             build.ctx.recover(
                 diagnostic,
@@ -150,7 +154,7 @@ fn move_geometry(
     mut child: Scene,
     material: Option<MaterialId>,
 ) -> Result<Vec<Placement>, ImportError> {
-    let change = basis(child.space)?;
+    let space = SpaceMap::to_blender(child.space)?;
     build.budget.charge_arrays(&[
         (
             child.nodes.len(),
@@ -167,11 +171,8 @@ fn move_geometry(
     for placement in child.placements_with_unplaced(&worlds) {
         build.ctx.check_cancelled()?;
         used[placement.mesh.index()] = true;
-        push(
-            &mut pending,
-            (placement.mesh, change * placement.transform),
-            build.ctx,
-        )?;
+        let local = space.matrix(placement.transform)?;
+        push(&mut pending, (placement.mesh, local), build.ctx)?;
     }
     if pending.is_empty() {
         return Ok(Vec::new());
@@ -185,7 +186,7 @@ fn move_geometry(
     let flip_uv = child.space.uv_origin == Some(UvOrigin::TopLeft);
     let resources = Resources::new(&build.scene);
     if material.is_none() {
-        resources.move_into(build, &mut child, flip_uv)?;
+        resources.move_into(build, &mut child, space.units, flip_uv)?;
     }
     let mut mapped = build
         .budget
@@ -200,7 +201,7 @@ fn move_geometry(
         build.ctx.check_cancelled()?;
         for primitive in &mut mesh.primitives {
             build.ctx.check_cancelled()?;
-            streams::convert(primitive, child.space, &build.budget, build.ctx)?;
+            streams::convert(primitive, &space, child.space, &build.budget, build.ctx)?;
             build.budget.count_geometry(
                 primitive.positions.len(),
                 primitive.indices.as_ref().map_or(0, Vec::len),
@@ -237,48 +238,157 @@ fn move_geometry(
     Ok(placements)
 }
 
-fn basis(source: SceneSpace) -> Result<Mat4, ImportError> {
-    let resolve = |axis: Option<Axis>, other: Option<Axis>, fallback: [Axis; 3]| {
-        axis.or_else(|| {
-            fallback
-                .into_iter()
-                .find(|candidate| other.is_none_or(|other| candidate.is_orthogonal_to(other)))
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct SpaceMap {
+    lanes: [usize; 3],
+    signs: [i8; 3],
+    pub(super) reflected: bool,
+    pub(super) units: f64,
+}
+
+impl SpaceMap {
+    fn to_blender(source: SceneSpace) -> Result<Self, ImportError> {
+        if source
+            .up_axis
+            .zip(source.front_axis)
+            .is_some_and(|(up, front)| !up.is_orthogonal_to(front))
+        {
+            return Err(invalid("nested mesh up and front axes are not orthogonal"));
+        }
+        let units = source.unit_scale_to_meters.unwrap_or(1.0);
+        if !units.is_finite() || units <= 0.0 {
+            return Err(invalid(
+                "nested mesh units are outside the scene coordinate range",
+            ));
+        }
+        let target = SceneSpace::BLENDER;
+        let source_axes = resolve_axes(source, target);
+        let target_axes = (Axis::PosZ, Axis::NegY);
+        let reflected = source.handedness == Some(Handedness::LeftHanded);
+        let frame = |(up, front): (Axis, Axis), side: f32| {
+            let (up, front) = (up.as_vec3(), front.as_vec3());
+            [
+                (up.cross(front) * side).to_array(),
+                up.to_array(),
+                front.to_array(),
+            ]
+        };
+        let src_frame = frame(source_axes, 1.0);
+        let dst_frame = frame(target_axes, if reflected { -1.0 } else { 1.0 });
+        let mut lanes = [0, 1, 2];
+        let mut signs = [1i8; 3];
+        for (a, b) in src_frame.into_iter().zip(dst_frame) {
+            let column = a.iter().position(|&v| v != 0.0).expect("signed axis");
+            let row = b.iter().position(|&v| v != 0.0).expect("signed axis");
+            lanes[row] = column;
+            signs[row] = (a[column] * b[row]) as i8;
+        }
+        Ok(Self {
+            lanes,
+            signs,
+            reflected,
+            units,
         })
-        .ok_or_else(|| invalid("incomplete nested mesh basis"))
+    }
+
+    pub(super) fn is_spatial_identity(self) -> bool {
+        self.lanes == [0, 1, 2] && self.signs == [1, 1, 1] && self.units == 1.0
+    }
+
+    pub(super) fn point(self, value: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|i| value[self.lanes[i]] * f64::from(self.signs[i]) * self.units)
+    }
+
+    pub(super) fn direction(self, value: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|i| f32::from(self.signs[i]) * value[self.lanes[i]])
+    }
+
+    fn point32(self, value: [f32; 3]) -> Result<[f32; 3], ImportError> {
+        let mapped = self.point(value.map(f64::from)).map(|v| v as f32);
+        if !mapped.into_iter().all(f32::is_finite) && value.into_iter().all(f32::is_finite) {
+            return Err(invalid(
+                "nested mesh transform exceeds finite f32 coordinate range",
+            ));
+        }
+        Ok(mapped)
+    }
+
+    fn matrix(self, matrix: Mat4) -> Result<Mat4, ImportError> {
+        // Conjugate by diag(units * basis, 1) so det(matrix) stays invariant.
+        let input = matrix.columns;
+        let [x, y, z, w] = input[3];
+        let [tx, ty, tz] = self.point32([x, y, z])?;
+        Ok(Mat4::from_cols_array_2d(std::array::from_fn(|col| {
+            if col == 3 {
+                return [tx, ty, tz, w];
+            }
+            let sign = f32::from(self.signs[col]);
+            let [x, y, z, w] = input[self.lanes[col]];
+            let [x, y, z] = self.direction([x, y, z]).map(|v| v * sign);
+            [x, y, z, (f64::from(w * sign) / self.units) as f32]
+        })))
+    }
+}
+
+fn signed_axis(components: [i8; 3]) -> Axis {
+    match components {
+        [1, 0, 0] => Axis::PosX,
+        [-1, 0, 0] => Axis::NegX,
+        [0, 1, 0] => Axis::PosY,
+        [0, -1, 0] => Axis::NegY,
+        [0, 0, 1] => Axis::PosZ,
+        [0, 0, -1] => Axis::NegZ,
+        _ => unreachable!("signed unit axis"),
+    }
+}
+
+fn orthogonal_axis(
+    preferred: impl IntoIterator<Item = Axis>,
+    fixed: Axis,
+    other: Option<Axis>,
+) -> Axis {
+    preferred
+        .into_iter()
+        .find(|&axis| {
+            axis.is_orthogonal_to(fixed) && other.is_none_or(|other| axis.is_orthogonal_to(other))
+        })
+        .expect("at least one axis is perpendicular to two signed axes")
+}
+
+fn resolve_axes(space: SceneSpace, other: SceneSpace) -> (Axis, Axis) {
+    use Axis::{PosX, PosY, PosZ};
+    let alternate = |axis: Axis, same_sign| {
+        if same_sign {
+            signed_axis(axis.components().map(|v| -v))
+        } else {
+            axis
+        }
     };
-    let up = resolve(
-        source.up_axis,
-        source.front_axis,
-        [Axis::PosZ, Axis::PosY, Axis::PosX],
-    )?
-    .as_vec3();
-    let front = resolve(
-        source.front_axis,
-        source.up_axis,
-        [Axis::NegY, Axis::PosZ, Axis::PosX],
-    )?
-    .as_vec3();
-    let mut side = up.cross(front);
-    if source.handedness == Some(Handedness::LeftHanded) {
-        side = side * -1.0;
+    let up = space.up_axis.or(other.up_axis);
+    let front = space.front_axis.or(other.front_axis);
+    match (up, front) {
+        (Some(up), Some(front)) if up.is_orthogonal_to(front) => (up, front),
+        (Some(up), Some(front)) if space.up_axis.is_some() => {
+            let rotated = other.up_axis.map(|axis| alternate(axis, up == front));
+            (
+                up,
+                orthogonal_axis(rotated.into_iter().chain([PosZ, PosY, PosX]), up, None),
+            )
+        }
+        (Some(up), Some(front)) => {
+            let rotated = other.front_axis.map(|axis| alternate(axis, up == front));
+            (
+                orthogonal_axis(rotated.into_iter().chain([PosY, PosZ, PosX]), front, None),
+                front,
+            )
+        }
+        (Some(up), None) => (up, orthogonal_axis([PosZ, PosY, PosX], up, other.up_axis)),
+        (None, Some(front)) => (
+            orthogonal_axis([PosY, PosZ, PosX], front, other.front_axis),
+            front,
+        ),
+        (None, None) => (PosZ, Axis::NegY),
     }
-    // Blender's canonical side, front and up are +X, -Y and +Z respectively.
-    let units = source.unit_scale_to_meters.unwrap_or(1.0) as f32;
-    if !units.is_finite() || units <= 0.0 {
-        return Err(invalid(
-            "nested mesh units are outside the scene coordinate range",
-        ));
-    }
-    let mut matrix = Mat4::IDENTITY;
-    for (i, column) in matrix.columns[..3].iter_mut().enumerate() {
-        *column = [
-            side.to_array()[i] * units,
-            -front.to_array()[i] * units,
-            up.to_array()[i] * units,
-            0.0,
-        ];
-    }
-    Ok(matrix)
 }
 
 struct Resources {
@@ -312,6 +422,7 @@ impl Resources {
         &self,
         build: &mut Build<'_, '_>,
         source: &mut Scene,
+        units: f64,
         flip_uv: bool,
     ) -> Result<(), ImportError> {
         for mut image in source.images.drain(..) {
@@ -345,9 +456,23 @@ impl Resources {
                 .transpose()?;
             push(&mut build.scene.textures, texture, build.ctx)?;
         }
+        let scale_len = |value: f32| (f64::from(value) * units) as f32;
         for mut material in source.materials.drain(..) {
             build.ctx.check_cancelled()?;
             material.source_index = None;
+            if units != 1.0
+                && let Some(volume) = &mut material.volume
+            {
+                let thickness = scale_len(volume.thickness);
+                let distance = volume.attenuation_distance.map(scale_len);
+                if !thickness.is_finite() || distance.is_some_and(|d| !d.is_finite() || d <= 0.0) {
+                    return Err(invalid(
+                        "nested material volume exceeds finite range after unit conversion",
+                    ));
+                }
+                volume.thickness = thickness;
+                volume.attenuation_distance = distance;
+            }
             for binding in &mut material.bindings {
                 build.ctx.check_cancelled()?;
                 binding.texture = offset::<TextureId>(
@@ -355,6 +480,15 @@ impl Resources {
                     self.textures,
                     "nested texture index exceeds u32",
                 )?;
+                if units != 1.0 && binding.role == TextureRole::Displacement {
+                    let strength = scale_len(binding.strength);
+                    if !strength.is_finite() {
+                        return Err(invalid(
+                            "nested displacement strength exceeds finite range after unit conversion",
+                        ));
+                    }
+                    binding.strength = strength;
+                }
                 if flip_uv {
                     binding.transform.pivot.y = 1.0 - binding.transform.pivot.y;
                     binding.transform.offset.y = -binding.transform.offset.y;

@@ -176,7 +176,7 @@ impl ProfileSlot {
             .flatten();
         Ok((value != Some(0.0)).then_some(Self {
             role,
-            replaces_factor: value == Some(1.0),
+            replaces_factor: profile == Profile::Stingray && switch.is_some(),
         }))
     }
 }

@@ -100,6 +100,7 @@ pub(super) fn read<'tree>(
                 Role::Metallic => replacements.metallic = true,
                 Role::Roughness => replacements.roughness = true,
                 Role::Emissive => replacements.emissive = true,
+                Role::Opacity => replacements.opacity = true,
                 _ => {}
             }
         }
@@ -148,6 +149,7 @@ pub(super) fn read<'tree>(
     let opacity = opacity(
         &inputs,
         color.and_then(|(_, alpha)| alpha),
+        replacements.opacity,
         props,
         object.id,
         context,
@@ -208,6 +210,7 @@ struct Replacements {
     metallic: bool,
     roughness: bool,
     emissive: bool,
+    opacity: bool,
 }
 
 fn has(material: &Material, role: TextureRole) -> bool {
@@ -217,10 +220,14 @@ fn has(material: &Material, role: TextureRole) -> bool {
 fn opacity(
     inputs: &Inputs<'_, '_>,
     base_alpha: Option<f64>,
+    replace: bool,
     props: PropertySet<'_, '_>,
     id: i64,
     context: &mut ImportContext<'_>,
 ) -> Result<f32, ImportError> {
+    if replace {
+        return Ok(1.0);
+    }
     if let Some([r, g, b]) = inputs.rgb_or_scalar(Field::Opacity)? {
         if r != g || r != b {
             context.recover(
@@ -263,7 +270,13 @@ fn roughness(
     if let Some(value) = inputs.number(Field::Roughness)? {
         return Ok(if inverted { 1.0 - value } else { value });
     }
-    Ok(if profile.standard_surface() { 0.2 } else { 1.0 })
+    Ok(if profile == Profile::MaxSpecGloss && inverted {
+        0.0
+    } else if profile.standard_surface() {
+        0.2
+    } else {
+        1.0
+    })
 }
 
 fn alpha_mode(

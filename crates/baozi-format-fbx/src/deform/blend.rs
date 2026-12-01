@@ -11,7 +11,7 @@ use crate::properties::PropertySet;
 use crate::scene::reserve_map;
 use crate::{
     copy_string, invalid,
-    tree::{Array, ArrayEncoding, FbxNode, FbxProperty, push},
+    tree::{Array, ArrayEncoding, FbxNode, FbxProperty, numeric_tokens, push},
 };
 
 #[derive(Clone, Copy)]
@@ -20,6 +20,7 @@ pub(crate) struct MorphInbetween {
     pub(crate) previous: f64,
     pub(crate) full: f64,
     pub(crate) next: Option<f64>,
+    pub(crate) extrapolate_rise: bool,
     extrapolate_fall: bool,
 }
 
@@ -30,14 +31,15 @@ impl MorphInbetween {
             previous: index.checked_sub(1).map_or(0.0, |i| full_weights[i]),
             full: full_weights[index],
             next: full_weights.get(index + 1).copied(),
-            // FBX continues the last interval past the primary shape.
+            // Maya/ufbx linearly extrapolate the first interval below 0% and the last past 100%.
+            extrapolate_rise: index == 0,
             extrapolate_fall: index == full_weights.len() - 2,
         }
     }
 
     /// Returns the zero of the active ramp and its signed width in FBX percent units.
     pub(crate) fn ramp(self, reaches: impl Fn(f64) -> bool) -> Option<(f64, f64)> {
-        if !reaches(self.previous) {
+        if !self.extrapolate_rise && !reaches(self.previous) {
             None
         } else if let Some(next) = self.next
             && reaches(self.full)
@@ -273,6 +275,21 @@ fn thresholds(
                     f64::from_le_bytes(bytes)
                 };
                 weights.push(weight);
+            }
+            Ok(weights)
+        }
+        [FbxProperty::Array(Array::Ascii { count, numbers })] => {
+            let mut weights = budget.array(*count, "FBX in-between thresholds")?;
+            for (index, token) in numeric_tokens(numbers).enumerate() {
+                checkpoint(index, context)?;
+                if weights.len() == *count {
+                    return Err(invalid("FullWeights ASCII array count mismatch"));
+                }
+                let parsed = token.parse::<f64>().ok().filter(|v| v.is_finite());
+                weights.push(parsed.unwrap_or(f64::NAN));
+            }
+            if weights.len() != *count {
+                return Err(invalid("FullWeights ASCII array count mismatch"));
             }
             Ok(weights)
         }

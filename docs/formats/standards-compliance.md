@@ -358,10 +358,10 @@ capability and loss rules. [Library and CLI overview](support-matrix.md#scene-pr
 [gltf-diffuse]: https://github.com/KhronosGroup/glTF/blob/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos/KHR_materials_diffuse_transmission/README.md
 [gltf-draco]: ../../crates/baozi-format-gltf/tests/draco.rs
 [gltf-export]: ../../crates/baozi/tests/gltf_export.rs
-[gltf-extension-check]: ../../crates/baozi-format-gltf/src/lib.rs#L293
+[gltf-extension-check]: ../../crates/baozi-format-gltf/src/lib.rs#L294
 [gltf-extensions]: https://github.com/KhronosGroup/glTF/tree/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos
 [gltf-extras]: ../../crates/baozi/tests/gltf_export.rs#L773
-[gltf-extrema]: ../../crates/baozi-format-gltf/src/accessor/decode.rs#L272
+[gltf-extrema]: ../../crates/baozi-format-gltf/src/accessor/decode.rs#L274
 [gltf-instancing]: ../../crates/baozi-format-gltf/tests/instancing.rs
 [gltf-interactivity]: https://github.com/KhronosGroup/glTF/blob/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos/KHR_interactivity/Specification.adoc
 [gltf-khr-meshopt]: https://github.com/KhronosGroup/glTF/blob/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos/KHR_meshopt_compression/README.md
@@ -401,7 +401,7 @@ capability and loss rules. [Library and CLI overview](support-matrix.md#scene-pr
 [materialx-spec]: https://materialx.org/Specification.html
 [maturity]: ../adr/0011-format-support-tiers-and-compatibility-charter.md
 [mesh-export]: ../../crates/baozi/tests/export_roundtrip.rs
-[mjcf-assets]: ../../crates/baozi-format-robotics/src/mjcf/assets.rs#L242
+[mjcf-assets]: ../../crates/baozi-format-robotics/src/mjcf/assets.rs#L297
 [mjcf-spec]: https://mujoco.readthedocs.io/en/stable/XMLreference.html
 [mjcf-tests]: ../../crates/baozi-format-robotics/tests/mjcf.rs
 [mjcf-visuals]: ../../crates/baozi-format-robotics/src/mjcf/visuals.rs

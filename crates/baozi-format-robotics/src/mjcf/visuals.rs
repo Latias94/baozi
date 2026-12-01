@@ -446,14 +446,34 @@ fn light(
     let kind = match kind {
         "point" => LightKind::Point { range: None },
         "directional" => LightKind::Directional,
-        "spot" => LightKind::Spot {
-            range: None,
-            inner_cone_angle: 0.0,
-            outer_cone_angle: attributes
-                .parse("cutoff", scalar)?
-                .unwrap_or(45.0)
-                .to_radians(),
-        },
+        "spot" => {
+            let cutoff_deg = attributes.parse("cutoff", scalar)?.unwrap_or(45.0);
+            if !cutoff_deg.is_finite() || cutoff_deg <= 0.0 || cutoff_deg > 180.0 {
+                return Err(at(element, "invalid MJCF spot light cutoff"));
+            }
+            if cutoff_deg >= 180.0 {
+                LightKind::Point { range: None }
+            } else if cutoff_deg > 90.0 {
+                build.ctx.recover(
+                    "mjcf.light_cutoff",
+                    format!(
+                        "MJCF spot light cutoff {cutoff_deg} degrees exceeds 90 degrees; clamping to 90 degrees"
+                    ),
+                    Some(location(element)),
+                )?;
+                LightKind::Spot {
+                    range: None,
+                    inner_cone_angle: 0.0,
+                    outer_cone_angle: std::f32::consts::FRAC_PI_2,
+                }
+            } else {
+                LightKind::Spot {
+                    range: None,
+                    inner_cone_angle: 0.0,
+                    outer_cone_angle: cutoff_deg.to_radians(),
+                }
+            }
+        }
         _ => {
             return build.ctx.recover(
                 "mjcf.light_type",

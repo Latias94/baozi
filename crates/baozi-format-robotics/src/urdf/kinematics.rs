@@ -278,6 +278,9 @@ fn read_inertial(
 ) -> Result<(), ImportError> {
     let origin = Origin::read(element)?;
     let mass = scalar(required(child(element, "mass")?, "value")?)?;
+    if mass < 0.0 {
+        return Err(invalid("URDF inertial mass must be non-negative"));
+    }
     let inertia = child(element, "inertia")?;
     metadata(
         node,

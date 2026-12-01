@@ -493,3 +493,124 @@ fn stingray_replaces_only_enabled_maps_that_survive_loading() {
     assert_eq!(pbr.roughness, 0.375);
     assert_eq!(material.emissive, [0.0; 3]);
 }
+
+#[test]
+fn legacy_phong_compatibility_properties_do_not_clobber_modern_shaders() {
+    // Include realistic FbxSurfacePhong template & compatibility rows (Opacity, Reflectivity, NormalMap, Bump).
+    let arnold_with_compat = r#"FBXHeaderExtension: { FBXVersion: 7400 }
+Definitions: {
+    ObjectType: "Material" {
+        PropertyTemplate: "FbxSurfacePhong" {
+            Properties70: {
+                P: "Opacity", "Number", "", "", 1
+                P: "Reflectivity", "Number", "", "", 0
+                P: "NormalMap", "Vector3D", "Vector", "", 0,0,0
+                P: "Bump", "Vector3D", "Vector", "", 0,0,0
+            }
+        }
+    }
+}
+Objects: {
+    Material: 1, "Material::ArnoldCompat", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "Maya|baseColor", "Color", "", "", 0.5,0.25,0.125
+            P: "Maya|opacity", "Color", "", "", 0.5,0.5,0.5
+            P: "Opacity", "Number", "", "", 1
+            P: "Reflectivity", "Number", "", "", 0
+            P: "NormalMap", "Vector3D", "Vector", "", 0,0,0
+            P: "Bump", "Vector3D", "Vector", "", 0,0,0
+        }
+    }
+    Implementation: 2, "Implementation::Arnold", "" {
+        Properties70: { P: "RenderAPI", "KString", "", "", "ARNOLD_SHADER_ID" }
+    }
+}
+Connections: { C: "OO",1,2 }
+"#;
+    let report = read(arnold_with_compat, ImportMode::Strict);
+    let mat = &report.scene.materials[0];
+    assert_eq!(mat.pbr_metallic_roughness.unwrap().base_color[3], 0.5);
+    assert!(
+        mat.specular.is_none(),
+        "compatibility Reflectivity=0 must not zero out dielectric specular"
+    );
+
+    let max_gltf_with_compat = r#"FBXHeaderExtension: { FBXVersion: 7400 }
+Definitions: {
+    ObjectType: "Material" {
+        PropertyTemplate: "FbxSurfacePhong" {
+            Properties70: {
+                P: "Opacity", "Number", "", "", 1
+                P: "Reflectivity", "Number", "", "", 0
+                P: "NormalMap", "Vector3D", "Vector", "", 0,0,0
+            }
+        }
+    }
+}
+Objects: {
+    Material: 1, "Material::MaxGltfCompat", "" {
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "3dsMax|ClassIDa", "int", "", "", 943849874
+            P: "3dsMax|ClassIDb", "int", "", "", 1174294043
+            P: "3dsMax|main|baseColor", "ColorAndAlpha", "", "", 0.25,0.5,0.75,0.5
+        }
+    }
+    Texture: 4, "Texture::Norm", "" { Content: , "iVBORw0KGgo=" }
+}
+Connections: {
+    C: "OP",4,1,"3dsMax|main|normal_map"
+}
+"#;
+    let report = read(max_gltf_with_compat, ImportMode::Strict);
+    let mat = &report.scene.materials[0];
+    assert_eq!(
+        mat.pbr_metallic_roughness.unwrap().base_color,
+        [0.25, 0.5, 0.75, 0.5]
+    );
+    assert!(mat.specular.is_none());
+    assert_eq!(mat.binding(TextureRole::Normal).unwrap().strength, 1.0);
+}
+
+#[test]
+fn stingray_opacity_map_replaces_zero_scalar_and_max_spec_gloss_defaults_glossiness_to_one() {
+    let stingray = ascii(
+        r#"
+        Material: 1, "Material::StingrayOpacity", "" {
+            ShadingModel: "unknown"
+            Properties70: {
+                P: "opacity", "Float", "", "", 0
+                P: "use_opacity_map", "Bool", "", "", 2
+            }
+        }
+        Implementation: 2, "Implementation::PBS", "" { RenderAPI: "SFX_PBS_SHADER" }
+        Texture: 4, "Texture::Opacity", "" { Content: , "iVBORw0KGgo=" }
+        "#,
+        r#"
+        C: "OO",2,1
+        C: "OP",4,1,"TEX_opacity_map"
+        "#,
+    );
+    let report = read(&stingray, ImportMode::Strict);
+    let mat = &report.scene.materials[0];
+    assert_eq!(mat.pbr_metallic_roughness.unwrap().base_color[3], 1.0);
+    assert!(mat.binding(TextureRole::Opacity).is_some());
+
+    let spec_gloss = ascii(
+        r#"
+        Material: 1, "Material::SpecGlossDefault", "" {
+            ShadingModel: "unknown"
+            Properties70: {
+                P: "3dsMax|ClassIDa", "int", "", "", -804315648
+                P: "3dsMax|ClassIDb", "int", "", "", 31173939
+                P: "3dsMax|main|use_glossiness", "Bool", "", "", 1
+            }
+        }
+        "#,
+        "",
+    );
+    let report = read(&spec_gloss, ImportMode::Strict);
+    let sg = report.scene.materials[0].pbr_specular_glossiness.unwrap();
+    assert_eq!(sg.glossiness, 1.0);
+}

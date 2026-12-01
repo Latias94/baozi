@@ -486,9 +486,9 @@ impl<'a> Tables<'a> {
                 "default" if !relationship => default = Some(field.value),
                 "timeSamples" if !relationship => samples = Some(field.value),
                 "connectionPaths" if !relationship => {
-                    connections = Some(values.path_list(field.value)?)
+                    connections = values.path_list(field.value)?
                 }
-                "targetPaths" if relationship => targets = Some(values.path_list(field.value)?),
+                "targetPaths" if relationship => targets = values.path_list(field.value)?,
                 "typeName" | "default" | "timeSamples" | "connectionPaths" | "targetPaths" => {
                     return Err(invalid(
                         "unexpected field or representation for USDC property",

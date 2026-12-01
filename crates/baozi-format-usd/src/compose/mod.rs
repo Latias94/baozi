@@ -1,8 +1,10 @@
 //! Bounded static composition before any runtime scene projection.
 
+mod arcs;
 mod copy;
 mod layers;
 mod list;
+mod materialize;
 mod stack;
 mod variants;
 
@@ -44,6 +46,7 @@ struct Composer<'data, 'files, 'run, 'ctx> {
     catalog: Catalog<'data>,
     root: usize,
     trails: Vec<ArcTrail>,
+    opinions: usize,
 }
 
 pub(crate) fn apply<'data>(
@@ -64,6 +67,7 @@ pub(crate) fn apply<'data>(
         catalog: Catalog::default(),
         root: 0,
         trails: Vec::new(),
+        opinions: 0,
     };
     let root = composer.register_root(files.origin.clone(), layer)?;
     composer.root = root;
@@ -105,19 +109,16 @@ impl<'data> Composer<'data, '_, '_, '_> {
         let origin = site
             .map(|site| &self.catalog.trees[site.tree].origin)
             .filter(|origin| origin.as_ref() != self.files.origin);
-        let mapping = site.and_then(|site| self.mapping(site));
+        let trail = site.and_then(|site| site.trail);
         let author_path = site.map(|site| self.catalog.trees[site.tree].paths[site.row].as_str());
         CopyValues {
             budget: self.budget,
             ctx: self.context,
             origin,
-            mapping,
+            trails: &self.trails,
+            trail,
             author_path,
         }
-    }
-
-    fn mapping(&self, site: Site) -> Option<&PathMapping> {
-        site.trail.map(|id| &self.trails[id].mapping)
     }
 }
 

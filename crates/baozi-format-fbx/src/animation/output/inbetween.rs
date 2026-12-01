@@ -85,12 +85,18 @@ pub(super) fn channel(
             let duration = range.seconds(start, end_tick);
             for right in roots[..count].iter().copied().chain([end]) {
                 context.check_cancelled()?;
+                let last_time = *times.last().expect("first sample");
                 let time = if right.fraction == 1.0 {
                     end_time
                 } else {
-                    right.fraction.mul_add(duration, start_time)
+                    let candidate = right.fraction.mul_add(duration, start_time);
+                    if candidate <= start_time || candidate >= end_time {
+                        // Interior crossing rounded onto a segment endpoint at f64 precision.
+                        continue;
+                    }
+                    candidate
                 };
-                if time <= *times.last().expect("first sample") {
+                if time <= last_time {
                     return loss(
                         target,
                         "in-between threshold crossings collide at f64 timestamp precision",
@@ -195,9 +201,13 @@ fn crossings(
     splits[..split_count].sort_unstable_by(f64::total_cmp);
     let splits = &splits[..=split_count];
     let mut count = 0;
-    for percent in [Some(basis.previous), Some(basis.full), basis.next]
-        .into_iter()
-        .flatten()
+    for percent in [
+        (!basis.extrapolate_rise).then_some(basis.previous),
+        Some(basis.full),
+        basis.next,
+    ]
+    .into_iter()
+    .flatten()
     {
         let shifted = relative_to(polynomial, percent);
         let mut fa = shifted[0];
@@ -214,7 +224,8 @@ fn crossings(
             } else if fa == 0.0 && a > 0.0 {
                 Some(a)
             } else if fa != 0.0 && fb != 0.0 && fa.is_sign_positive() != fb.is_sign_positive() {
-                Some(root(shifted, [a, b], [fa, fb]))
+                let candidate = root(shifted, [a, b], [fa, fb]);
+                (candidate > 0.0 && candidate < 1.0).then_some(candidate)
             } else {
                 None
             };

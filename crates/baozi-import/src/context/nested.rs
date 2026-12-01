@@ -39,6 +39,19 @@ impl ImportContext<'_> {
         self.import_nested_path(&path, false)
     }
 
+    /// Resolves a reference from a declaring asset and imports it as a child.
+    /// The backend's [`AssetIo::resolve`](crate::AssetIo::resolve) admits the path in one call.
+    /// Import errors follow [`Self::import_nested`].
+    pub fn import_nested_from(
+        &mut self,
+        origin: &AssetPath,
+        reference: &str,
+    ) -> Result<(AssetPath, Scene), ImportError> {
+        let path = self.resolve_reference(origin, reference)?;
+        let scene = self.import_nested_path(&path, false)?;
+        Ok((path, scene))
+    }
+
     fn import_nested_path(
         &mut self,
         path: &AssetPath,

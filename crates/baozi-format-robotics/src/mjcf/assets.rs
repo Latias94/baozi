@@ -85,6 +85,60 @@ impl<'a> Assets<'a> {
         Ok(assets)
     }
 
+    pub(super) fn list_dependencies(
+        &self,
+        compiler: Compiler<'a>,
+        dependencies: &mut Vec<baozi_import::AssetDependency>,
+        ctx: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        let mut meshes: Vec<_> = self.meshes.iter().collect();
+        meshes.sort_unstable_by_key(|&(name, _)| *name);
+        for (_, attributes) in meshes {
+            ctx.check_cancelled()?;
+            if let Some((declaration, file)) = attributes.declaration("file") {
+                let reference = compiler.reference(compiler.meshdir, file, ctx)?;
+                crate::build::record_dependency(
+                    dependencies,
+                    &declaration.source,
+                    &reference,
+                    baozi_import::DependencyKind::ModelPart,
+                    true,
+                    ctx,
+                )?;
+            }
+        }
+        if ctx.image_load_policy() == ImageLoadPolicy::Skip {
+            return Ok(());
+        }
+        let mut textures: Vec<_> = self.textures.iter().collect();
+        textures.sort_unstable_by_key(|&(name, _)| *name);
+        for (_, attributes) in textures {
+            ctx.check_cancelled()?;
+            for attr in [
+                "file",
+                "fileright",
+                "fileleft",
+                "fileup",
+                "filedown",
+                "filefront",
+                "fileback",
+            ] {
+                if let Some((declaration, file)) = attributes.declaration(attr) {
+                    let reference = compiler.reference(compiler.texturedir, file, ctx)?;
+                    crate::build::record_dependency(
+                        dependencies,
+                        &declaration.source,
+                        &reference,
+                        baozi_import::DependencyKind::Image,
+                        false,
+                        ctx,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn mesh(
         &self,
         geom: Attributes<'_>,

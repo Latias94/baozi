@@ -388,6 +388,10 @@ impl PostProcessPass for NormalizeCoordinates {
         self.0.name()
     }
 
+    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
+        self.0.validate(scene)
+    }
+
     fn run(
         &self,
         scene: &mut Scene,

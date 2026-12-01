@@ -44,6 +44,17 @@ pub(crate) fn capture(
         let Some(value) = &property.value else {
             continue;
         };
+        let value = match value {
+            Value::AnchoredAsset(asset) if property.type_name == "string" => {
+                Value::Text(std::borrow::Cow::Borrowed(asset.0.as_ref()))
+            }
+            _ => Value::None,
+        };
+        let value = if matches!(value, Value::Text(_)) {
+            &value
+        } else {
+            property.value.as_ref().expect("checked property value")
+        };
         let Some(payload) = payload_bytes(value, ctx)? else {
             continue;
         };

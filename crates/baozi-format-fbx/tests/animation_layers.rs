@@ -236,3 +236,36 @@ fn interval(channel: &AnimationChannel, time: f64) -> (usize, usize, f64, f64) {
     let dt = times[b] - times[a];
     (a, b, (time - times[a]) / dt, dt)
 }
+
+#[test]
+fn layered_mixed_step_and_continuous_curves_are_rejected_in_strict_mode() {
+    // BaseTx (20) and BaseRx (22) use Step (flag 2) while additive layer & weight stay Linear.
+    for target in [
+        "KeyValueFloat: *2 { a: 2,6 }",
+        "KeyValueFloat: *2 { a: 20,60 }",
+    ] {
+        let mixed = ACCUMULATION.replace(
+            target,
+            &format!(
+                "{target}\n        KeyAttrFlags: *1 {{ a: 2 }}\n        KeyAttrRefCount: *1 {{ a: 2 }}"
+            ),
+        );
+        assert!(
+            importer(ImportMode::Strict)
+                .read_bytes("mixed_layers.fbx", mixed.as_bytes())
+                .is_err(),
+            "Strict mode must not silently bake mixed Step + Continuous layer blends for {target}"
+        );
+        let lenient = importer(ImportMode::Lenient)
+            .read_bytes("mixed_layers.fbx", mixed.as_bytes())
+            .unwrap();
+        assert!(
+            lenient
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "fbx.animation_channel"),
+            "{:?}",
+            lenient.diagnostics
+        );
+    }
+}

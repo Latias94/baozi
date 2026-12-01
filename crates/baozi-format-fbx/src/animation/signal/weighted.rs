@@ -4,8 +4,8 @@ use crate::invalid;
 
 use super::Edge;
 
-// Leave room for the final f32 channel values and tangents.
-const MAX_ERROR: f64 = 1e-5;
+// Relative residual budget matching f32 channel storage (scaled by value magnitude).
+pub(super) const MAX_ERROR: f64 = 1e-6;
 
 pub(super) struct Bezier {
     ticks: i128,
@@ -108,7 +108,17 @@ impl Bezier {
         let d0 = edges[0].slope * seconds;
         let d1 = edges[1].slope * seconds;
         let hermite = [d0, 3.0 * delta - 2.0 * d0 - d1, d0 + d1 - 2.0 * delta];
-        (edges, residual_within_tolerance(x, y, hermite))
+        let scale = self.value_scale([a, b]);
+        (edges, residual_within_tolerance(x, y, hermite, scale))
+    }
+
+    pub(super) fn value_scale(&self, [a, b]: [Sample; 2]) -> f64 {
+        self.values[0]
+            .abs()
+            .max(self.values[1].abs())
+            .max(a.value.abs())
+            .max(b.value.abs())
+            .max(1.0)
     }
 }
 
@@ -155,7 +165,7 @@ fn parameter(time: f64, left: f64, right: f64) -> f64 {
     u
 }
 
-fn residual_within_tolerance(x: [f64; 4], y: [f64; 4], [a, b, c]: [f64; 3]) -> bool {
+fn residual_within_tolerance(x: [f64; 4], y: [f64; 4], [a, b, c]: [f64; 3], scale: f64) -> bool {
     const CHOOSE_3: [f64; 4] = [1., 3., 3., 1.];
     const CHOOSE_6: [f64; 7] = [1., 6., 15., 20., 15., 6., 1.];
     const CHOOSE_9: [f64; 10] = [1., 9., 36., 84., 126., 126., 84., 36., 9., 1.];
@@ -169,8 +179,9 @@ fn residual_within_tolerance(x: [f64; 4], y: [f64; 4], [a, b, c]: [f64; 3]) -> b
     let x2: [f64; 10] = product(x2, CHOOSE_3);
     let x1: [f64; 10] = product(x, CHOOSE_6);
     let y: [f64; 10] = product(y, CHOOSE_6);
+    let tolerance = MAX_ERROR * scale;
     // The Bézier convex hull bounds the residual everywhere, including between probes.
-    (0..10).all(|i| (y[i] - a * x1[i] - b * x2[i] - c * x3[i]).abs() <= MAX_ERROR * CHOOSE_9[i])
+    (0..10).all(|i| (y[i] - a * x1[i] - b * x2[i] - c * x3[i]).abs() <= tolerance * CHOOSE_9[i])
 }
 
 fn product<const A: usize, const B: usize, const N: usize>(a: [f64; A], b: [f64; B]) -> [f64; N] {
