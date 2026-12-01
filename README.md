@@ -53,7 +53,9 @@ The optional `archive` feature exposes `baozi::ZipAssetIo` for assets stored ins
 filesystem nor a native compression library. Opt in to `draco` to decode the supported
 Draco 2.2 mesh profile in glTF and GLB.
 The optional `mint`, `glam`, `bytemuck`, and `serde` features connect the scene model to common Rust libraries.
-[Format details](docs/formats/support-matrix.md) · [CI and portability](docs/contributing/ci.md)
+[Format details](docs/formats/support-matrix.md) ·
+[Standards and gaps](docs/formats/standards-compliance.md) ·
+[Tool comparison](docs/formats/comparison.md) · [CI and portability](docs/contributing/ci.md)
 
 Lenient mode is the default for real-world exporter quirks and returns structured diagnostics.
 Use `Importer::default().with_mode(baozi::ImportMode::Strict)` to reject recoverable deviations

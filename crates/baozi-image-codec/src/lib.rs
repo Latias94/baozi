@@ -2,6 +2,7 @@
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 
+use baozi_core::ImageData;
 use baozi_import::ImportLimits;
 use baozi_postprocess::{
     ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PostProcessError, TranscodeImages,
@@ -15,6 +16,7 @@ mod ktx2;
 mod output;
 mod pixels;
 mod raster;
+mod resize;
 
 pub use decode::{DecodeImagesToRaw, DecodedImage, decode_image_rgba8};
 
@@ -141,6 +143,10 @@ struct Dimensions {
 }
 
 impl Dimensions {
+    fn longest(self) -> u32 {
+        self.width.max(self.height)
+    }
+
     fn rgba_bytes(self) -> usize {
         self.pixels * 4 // Checked on construction.
     }
@@ -155,12 +161,52 @@ struct Rgba<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextureTarget {
-    /// Straight-alpha RGBA8 PNG.
+    /// RGB8 PNG for opaque pixels or straight-alpha RGBA8 PNG.
     Png,
     /// Lossless RGB8 or straight-alpha RGBA8 WebP.
     Webp,
     /// KTX2 containing UASTC LDR 4×4 blocks.
     Ktx2Uastc,
+    /// Lossy RGB8 JPEG for opaque color images.
+    Jpeg,
+    /// JPEG for opaque color images and lossless WebP for other images.
+    Web,
+    /// Keep images within the size limit and encode resized images in a compatible format.
+    Preserve,
+}
+
+/// Supercompression applied separately to each KTX2 mip level.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Ktx2Supercompression {
+    /// Store UASTC blocks directly.
+    #[default]
+    None,
+    /// Store UASTC blocks in Zstandard frames.
+    #[non_exhaustive]
+    Zstd {
+        /// Requested level, clamped to `-7..=4`. The current encoder uses one fast preset.
+        level: i8,
+    },
+}
+
+impl Ktx2Supercompression {
+    /// Selects Zstandard supercompression with the default level request of 3.
+    pub const fn zstd() -> Self {
+        Self::Zstd { level: 3 }
+    }
+
+    /// Selects Zstandard supercompression with a level request clamped to `-7..=4`.
+    pub const fn zstd_level(level: i8) -> Self {
+        let clamped = if level < -7 {
+            -7
+        } else if level > 4 {
+            4
+        } else {
+            level
+        };
+        Self::Zstd { level: clamped }
+    }
 }
 
 /// Converts supported in-memory textures for portable scene export.
@@ -170,6 +216,9 @@ pub struct TextureTranscoder {
     limits: DecodeLimits,
     native_passthrough: bool,
     mipmaps: bool,
+    max_dimension: Option<u32>,
+    jpeg_quality: u8,
+    supercompression: Ktx2Supercompression,
 }
 
 impl TextureTranscoder {
@@ -180,6 +229,9 @@ impl TextureTranscoder {
             limits: DecodeLimits::default(),
             native_passthrough: true,
             mipmaps: false,
+            max_dimension: None,
+            jpeg_quality: 85,
+            supercompression: Ktx2Supercompression::None,
         }
     }
 
@@ -196,6 +248,54 @@ impl TextureTranscoder {
     /// Creates a KTX2 UASTC transcoder.
     pub fn ktx2_uastc() -> Self {
         Self::new(TextureTarget::Ktx2Uastc)
+    }
+
+    /// Creates a KTX2 UASTC transcoder with Zstandard supercompression.
+    pub fn ktx2_uastc_zstd() -> Self {
+        Self::ktx2_uastc().with_ktx2_supercompression(Ktx2Supercompression::zstd())
+    }
+
+    /// Creates a lossy JPEG transcoder for opaque color images.
+    pub fn jpeg() -> Self {
+        Self::new(TextureTarget::Jpeg)
+    }
+
+    /// Creates a transcoder that chooses JPEG or lossless WebP from pixel opacity and usage.
+    pub fn web() -> Self {
+        Self::new(TextureTarget::Web)
+    }
+
+    /// Creates a transcoder that encodes only images resized by a dimension limit.
+    /// Resized JPEG and WebP inputs keep their encoding. Other inputs become PNG.
+    pub fn preserve() -> Self {
+        Self::new(TextureTarget::Preserve)
+    }
+
+    /// Sets KTX2 supercompression. Other targets ignore this setting.
+    #[must_use]
+    pub fn with_ktx2_supercompression(mut self, supercompression: Ktx2Supercompression) -> Self {
+        self.supercompression = match supercompression {
+            Ktx2Supercompression::Zstd { level } => Ktx2Supercompression::Zstd {
+                level: level.clamp(-7, 4),
+            },
+            none => none,
+        };
+        self
+    }
+
+    /// Sets the JPEG quality, clamped to `1..=100`. The default is 85.
+    #[must_use]
+    pub fn with_jpeg_quality(mut self, quality: u8) -> Self {
+        self.jpeg_quality = quality.clamp(1, 100);
+        self
+    }
+
+    /// Downscales supported raster images to fit within the supplied number of pixels per axis.
+    /// KTX2 requires a limit of at least four and aligns base dimensions to 4×4 blocks.
+    #[must_use]
+    pub fn with_max_dimension(mut self, maximum: Option<u32>) -> Self {
+        self.max_dimension = maximum;
+        self
     }
 
     /// Sets the per-image ceilings for recognized source data.
@@ -223,6 +323,69 @@ impl TextureTranscoder {
     pub fn into_pass(self) -> TranscodeImages {
         TranscodeImages::new(self)
     }
+
+    fn raster_passthrough(&self) -> raster::Passthrough {
+        match self.target {
+            TextureTarget::Png if self.native_passthrough => raster::Passthrough::Native {
+                maximum: self.max_dimension.unwrap_or(u32::MAX),
+            },
+            TextureTarget::Preserve => raster::Passthrough::Preserve {
+                maximum: self.max_dimension.unwrap_or(u32::MAX),
+            },
+            _ => raster::Passthrough::None,
+        }
+    }
+
+    fn validate_max_dimension(&self) -> Result<(), PostProcessError> {
+        let Some(maximum) = self.max_dimension else {
+            return Ok(());
+        };
+        let align = self.target == TextureTarget::Ktx2Uastc;
+        if maximum == 0 || (align && maximum < ktx2::BLOCK_SIDE) {
+            return Err(PostProcessError::invalid(
+                "texture size limit must be positive and at least four for KTX2",
+            ));
+        }
+        Ok(())
+    }
+
+    fn resize_target(
+        &self,
+        source: Dimensions,
+        usage: ImageTextureUsage,
+    ) -> Result<Option<Dimensions>, PostProcessError> {
+        self.validate_max_dimension()?;
+        let Some(maximum) = self.max_dimension else {
+            return Ok(None);
+        };
+        let align = self.target == TextureTarget::Ktx2Uastc;
+        // Use the largest whole block allowed when rounding up would cross the cap.
+        let cap = if align {
+            maximum - maximum % ktx2::BLOCK_SIDE
+        } else {
+            maximum
+        };
+        let longest = source.longest();
+        if longest <= cap {
+            return Ok(None);
+        }
+        if usage == ImageTextureUsage::Mixed {
+            return Err(PostProcessError::invalid(
+                "cannot downscale an image with mixed texture usages; use separate images",
+            ));
+        }
+        let scale = |dimension| {
+            let scaled = (u64::from(dimension) * u64::from(cap) / u64::from(longest)) as u32;
+            if align {
+                (scaled - scaled % ktx2::BLOCK_SIDE).max(ktx2::BLOCK_SIDE)
+            } else {
+                scaled.max(1)
+            }
+        };
+        self.limits
+            .dimensions(scale(source.width), scale(source.height))
+            .map(Some)
+    }
 }
 
 impl ImageTranscoder for TextureTranscoder {
@@ -234,36 +397,102 @@ impl ImageTranscoder for TextureTranscoder {
         &self,
         request: ImageTranscodeRequest<'_>,
     ) -> Result<Option<TranscodedImage>, PostProcessError> {
+        request.check_cancelled()?;
+        self.validate_max_dimension()?;
+        if self.target == TextureTarget::Preserve && self.max_dimension.is_none() {
+            return Ok(None);
+        }
         let Some(rgba) = decode::rgba(
             request.source,
             self.limits,
             decode::DecodeContext::new(&|| request.check_cancelled()),
-            self.target == TextureTarget::Png && self.native_passthrough,
+            self.raster_passthrough(),
         )?
         else {
             return Ok(None);
+        };
+        let resized = self.resize_target(rgba.dimensions, request.usage)?;
+        if self.target == TextureTarget::Ktx2Uastc {
+            if request.usage == ImageTextureUsage::Mixed {
+                return Err(PostProcessError::invalid(
+                    "KTX2 cannot encode mixed texture usages in one image; use separate images",
+                ));
+            }
+            return ktx2::encode(
+                request,
+                self.limits,
+                rgba,
+                ktx2::Encoding {
+                    resized_base: resized,
+                    srgb: request.usage == ImageTextureUsage::SrgbColor,
+                    normal_map: request.usage == ImageTextureUsage::Normal,
+                    premultiply_alpha: request.alpha_is_opacity(),
+                    mipmaps: self.mipmaps,
+                    supercompression: self.supercompression,
+                },
+            )
+            .map(Some);
+        }
+        if self.target == TextureTarget::Preserve && resized.is_none() {
+            return Ok(None);
+        }
+        let opaque_color = match self.target {
+            TextureTarget::Jpeg | TextureTarget::Web => {
+                matches!(
+                    request.usage,
+                    ImageTextureUsage::SrgbColor | ImageTextureUsage::LinearColor
+                ) && rgba.is_opaque(request)?
+            }
+            _ => false,
+        };
+        if self.target == TextureTarget::Jpeg && !opaque_color {
+            return Err(PostProcessError::invalid(
+                "JPEG requires an opaque color image",
+            ));
+        }
+        let rgba = if let Some(size) = resized {
+            resize::rescale(request, self.limits, rgba, size)?
+        } else {
+            rgba
         };
         request.check_cancelled()?;
         let encoded = match self.target {
             TextureTarget::Png => output::png(request, rgba),
             TextureTarget::Webp => output::webp(request, self.limits, rgba),
-            TextureTarget::Ktx2Uastc => {
-                if request.usage == ImageTextureUsage::Mixed {
-                    return Err(PostProcessError::invalid(
-                        "KTX2 cannot encode mixed texture usages in one image; use separate images",
-                    ));
-                }
-                ktx2::encode(
-                    request,
-                    self.limits,
-                    rgba,
-                    request.usage == ImageTextureUsage::SrgbColor,
-                    request.usage == ImageTextureUsage::Normal,
-                    self.mipmaps,
-                )
+            TextureTarget::Jpeg => output::jpeg(request, self.limits, rgba, self.jpeg_quality),
+            TextureTarget::Web if opaque_color => {
+                output::jpeg(request, self.limits, rgba, self.jpeg_quality)
             }
+            TextureTarget::Web => output::webp(request, self.limits, rgba),
+            TextureTarget::Preserve => match request.source {
+                ImageData::Encoded {
+                    bytes,
+                    media_type,
+                    uri,
+                } => match raster::Format::detect(bytes, media_type.as_deref(), uri.as_deref()) {
+                    Some(raster::Format::Jpeg) => {
+                        output::jpeg(request, self.limits, rgba, self.jpeg_quality)
+                    }
+                    Some(raster::Format::WebP) => output::webp(request, self.limits, rgba),
+                    _ => output::png(request, rgba),
+                },
+                _ => output::png(request, rgba),
+            },
+            TextureTarget::Ktx2Uastc => unreachable!("KTX2 handled above"),
         };
         encoded.map(Some)
+    }
+}
+
+impl Rgba<'_> {
+    fn is_opaque(&self, request: ImageTranscodeRequest<'_>) -> Result<bool, PostProcessError> {
+        for row in self.bytes.chunks_exact(self.dimensions.width as usize * 4) {
+            request.check_cancelled()?;
+            if row.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

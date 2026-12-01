@@ -2,7 +2,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use baozi_core::{
-    ColorInterpretation, Image, ImageData, Scene, SharedBytes, TextureBinding, TextureRole,
+    AlphaMode, BlendMode, ColorInterpretation, Image, ImageData, Scene, SharedBytes,
+    TextureBinding, TextureChannel, TextureChannelSwizzle, TextureRole,
 };
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use rayon::prelude::*;
@@ -59,10 +60,19 @@ pub struct ImageTranscodeRequest<'a> {
     pub usage: ImageTextureUsage,
     /// Maximum encoded bytes available for this call, at most the pass's remaining budget.
     pub max_output_bytes: usize,
+    alpha_is_opacity: bool,
     context: &'a PassContext<'a>,
 }
 
 impl ImageTranscodeRequest<'_> {
+    /// Returns whether every material binding sampling this image treats its alpha channel as
+    /// straight-alpha opacity (`BaseColor` or `Diffuse` with a 4-lane alpha swizzle on a
+    /// [`AlphaMode::Mask`] or [`BlendMode::Alpha`] material) without conflicting alpha or opaque
+    /// color usage.
+    pub fn alpha_is_opacity(&self) -> bool {
+        self.alpha_is_opacity
+    }
+
     /// Returns a cancellation error when the calling operation has been cancelled.
     pub fn check_cancelled(&self) -> Result<(), PostProcessError> {
         self.context.check_cancelled()
@@ -103,34 +113,77 @@ impl ImageTextureUsage {
             _ => Self::Data,
         }
     }
+}
 
+#[derive(Clone, Copy, Default)]
+struct ImageBindingSummary {
+    usage: ImageTextureUsage,
+    alpha_is_opacity: bool,
+    has_opacity_alpha: bool,
+    has_non_opacity_binding: bool,
+    has_conflicting_alpha: bool,
+}
+
+impl ImageBindingSummary {
     fn collect(scene: &Scene, context: &PassContext<'_>) -> Result<Vec<Self>, PostProcessError> {
-        let mut usages = Vec::new();
-        usages.try_reserve_exact(scene.images.len())?;
-        usages.resize(scene.images.len(), Self::Unbound);
-        for binding in scene
-            .materials
-            .iter()
-            .flat_map(|material| &material.bindings)
-        {
-            context.check_cancelled()?;
-            let Some(usage) = scene
-                .textures
-                .get(binding.texture.index())
-                .and_then(|texture| usages.get_mut(texture.image.index()))
-            else {
-                return Err(PostProcessError::invalid(
-                    "material binding refers to a missing texture or image",
-                ));
-            };
-            let current = Self::from_binding(binding);
-            if *usage == Self::Unbound {
-                *usage = current;
-            } else if *usage != current {
-                *usage = Self::Mixed;
+        let mut summaries = Vec::new();
+        summaries.try_reserve_exact(scene.images.len())?;
+        summaries.resize(scene.images.len(), Self::default());
+        for material in &scene.materials {
+            let straight_opacity = matches!(
+                material.alpha_mode,
+                AlphaMode::Mask { .. } | AlphaMode::Blend(BlendMode::Alpha)
+            );
+            let non_straight_blend = matches!(
+                material.alpha_mode,
+                AlphaMode::Blend(
+                    BlendMode::PremultipliedAlpha | BlendMode::Multiply | BlendMode::Additive
+                )
+            );
+            for binding in &material.bindings {
+                context.check_cancelled()?;
+                let Some(summary) = scene
+                    .textures
+                    .get(binding.texture.index())
+                    .and_then(|texture| summaries.get_mut(texture.image.index()))
+                else {
+                    return Err(PostProcessError::invalid(
+                        "material binding refers to a missing texture or image",
+                    ));
+                };
+                let current = ImageTextureUsage::from_binding(binding);
+                if summary.usage == ImageTextureUsage::Unbound {
+                    summary.usage = current;
+                } else if summary.usage != current {
+                    summary.usage = ImageTextureUsage::Mixed;
+                }
+                let samples_alpha = matches!(
+                    binding.swizzle,
+                    TextureChannelSwizzle::Four([_, _, _, TextureChannel::Alpha])
+                );
+                let is_color_alpha =
+                    matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse);
+                if is_color_alpha && straight_opacity && samples_alpha {
+                    summary.has_opacity_alpha = true;
+                } else {
+                    summary.has_non_opacity_binding = true;
+                    if matches!(binding.role, TextureRole::SpecularGlossiness)
+                        || (is_color_alpha && non_straight_blend && samples_alpha)
+                    {
+                        summary.has_conflicting_alpha = true;
+                    }
+                }
             }
         }
-        Ok(usages)
+        for summary in &mut summaries {
+            if summary.has_opacity_alpha && summary.has_conflicting_alpha {
+                summary.usage = ImageTextureUsage::Mixed;
+            }
+            summary.alpha_is_opacity = summary.has_opacity_alpha
+                && !summary.has_non_opacity_binding
+                && summary.usage != ImageTextureUsage::Mixed;
+        }
+        Ok(summaries)
     }
 }
 
@@ -191,15 +244,16 @@ impl TranscodeImages {
     fn transcode(
         &self,
         image: &Image,
-        usage: ImageTextureUsage,
+        summary: ImageBindingSummary,
         max_output_bytes: usize,
         context: &PassContext<'_>,
     ) -> Result<Option<TranscodedImage>, PostProcessError> {
         context.check_cancelled()?;
         let result = self.transcoder.transcode(ImageTranscodeRequest {
             source: &image.data,
-            usage,
+            usage: summary.usage,
             max_output_bytes,
+            alpha_is_opacity: summary.alpha_is_opacity,
             context,
         });
         context.check_cancelled()?;
@@ -209,7 +263,7 @@ impl TranscodeImages {
     fn replacements(
         &self,
         images: &[Image],
-        usages: &[ImageTextureUsage],
+        summaries: &[ImageBindingSummary],
         context: &PassContext<'_>,
     ) -> Result<Vec<(usize, TranscodedImage)>, PostProcessError> {
         let mut remaining = self.max_output_bytes;
@@ -226,8 +280,10 @@ impl TranscodeImages {
             if width > 1 {
                 let mut ready = Vec::new();
                 ready.try_reserve_exact(width)?;
-                for (batch, (images, usages)) in
-                    images.chunks(width).zip(usages.chunks(width)).enumerate()
+                for (batch, (images, summaries)) in images
+                    .chunks(width)
+                    .zip(summaries.chunks(width))
+                    .enumerate()
                 {
                     context.check_cancelled()?;
                     let first = batch * width;
@@ -237,9 +293,9 @@ impl TranscodeImages {
                         pool.install(|| {
                             images
                                 .par_iter()
-                                .zip(usages)
-                                .map(|(image, &usage)| {
-                                    self.transcode(image, usage, allowance, context)
+                                .zip(summaries)
+                                .map(|(image, &summary)| {
+                                    self.transcode(image, summary, allowance, context)
                                 })
                                 .collect_into_vec(&mut ready);
                         });
@@ -261,10 +317,10 @@ impl TranscodeImages {
                             staged = offset + 1;
                         }
                     }
-                    for (offset, (image, &usage)) in
-                        images.iter().zip(usages).enumerate().skip(staged)
+                    for (offset, (image, &summary)) in
+                        images.iter().zip(summaries).enumerate().skip(staged)
                     {
-                        let result = self.transcode(image, usage, remaining, context)?;
+                        let result = self.transcode(image, summary, remaining, context)?;
                         stage_replacement(
                             first + offset,
                             result,
@@ -276,8 +332,8 @@ impl TranscodeImages {
                 return Ok(replacements);
             }
         }
-        for (index, (image, &usage)) in images.iter().zip(usages).enumerate() {
-            let result = self.transcode(image, usage, remaining, context)?;
+        for (index, (image, &summary)) in images.iter().zip(summaries).enumerate() {
+            let result = self.transcode(image, summary, remaining, context)?;
             stage_replacement(index, result, &mut remaining, &mut replacements)?;
         }
         Ok(replacements)
@@ -295,8 +351,8 @@ impl PostProcessPass for TranscodeImages {
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        let usages = ImageTextureUsage::collect(scene, context)?;
-        let replacements = self.replacements(&scene.images, &usages, context)?;
+        let summaries = ImageBindingSummary::collect(scene, context)?;
+        let replacements = self.replacements(&scene.images, &summaries, context)?;
         context.check_cancelled()?;
         for (index, TranscodedImage { bytes, media_type }) in replacements {
             let data = &mut scene.images[index].data;

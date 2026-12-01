@@ -1,7 +1,8 @@
 # Fuzzing
 
-The `fuzz/` directory is a separate Cargo workspace with 12 targets. Eight target format imports.
-The other four are `registry_detection`, `edit_lifecycle`, `export_roundtrip`, and `draco_decode`.
+The `fuzz/` directory is a separate Cargo workspace with 13 targets. Eight exercise format imports.
+The other five are `registry_detection`, `edit_lifecycle`, `export_roundtrip`, `draco_decode`, and
+`image_codec_transcode`.
 The format targets use bounded in-memory input and require every successful Strict import to
 succeed in Lenient mode, too. FBX, COLLADA, and OpenUSD
 also run scene and dependency discovery with selectable in-memory reference policies. Their framed
@@ -15,6 +16,9 @@ joint, weight, and morph arrays. Its sink caps the primary and each sidecar at 1
 the whole bundle at 2 MiB. These are harness limits, not a general exporter memory quota.
 `draco_decode` varies the compressed payload, accessor layout, and independent output and work
 budgets through the direct decoder API.
+`image_codec_transcode` exercises bounded raster decoding, texture resizing, and six output
+targets. It verifies each emitted KTX2 Zstandard mip level and replays a mipmapped seed through
+Strict GLB export and import.
 The checked-in corpora also serve as deterministic regressions. The input protocols, readback
 invariants, and checksum command are in the [fuzz workspace README](../../fuzz/README.md).
 
@@ -29,7 +33,7 @@ pass its filename to the corresponding target. Copy checked-in seeds to a scratc
 collecting generated inputs outside a scheduled run. Keep a minimized reproducer when a crash
 adds coverage the existing corpus lacks.
 
-The weekly [Scheduled Fuzz workflow](../../.github/workflows/fuzz.yml) runs all 12 targets
+The weekly [Scheduled Fuzz workflow](../../.github/workflows/fuzz.yml) runs all 13 targets
 under AddressSanitizer. `fbx_import`, `collada_import`, `usd_import`, and `draco_decode` each
 get 600 seconds and a 16 KiB input limit. `export_roundtrip` also gets 600 seconds, with
 16 KiB plus five framing bytes. Other targets get 120 seconds and 8,196 bytes. The workflow

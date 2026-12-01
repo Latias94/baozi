@@ -1,5 +1,7 @@
 # Format Support
 
+[Standards and clause-level gaps](standards-compliance.md) · [Tool comparison](comparison.md)
+
 All import profiles in the `0.1.0` candidate are enabled by `all-formats`, included by default
 in `baozi`. These are bounded runtime profiles, not complete implementations of every source
 format. `ImportMode::Lenient` is the default. `ImportMode::Strict` rejects recoverable deviations
@@ -9,7 +11,7 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 | Format | Feature | Profile | Details |
 | --- | --- | --- | --- |
 | glTF 2.0 / GLB | `format-gltf` | Sparse and quantized geometry, skin/morph and pointer animation, PBR, variants, instancing, meshopt, WebP and Basis KTX2. Optional `draco` adds budgeted Draco 2.2 mesh decoding. | [glTF](gltf.md) |
-| VRM 1.0 | `format-vrm` | GLB avatar, MToon, humanoid, expressions, SpringBone | [VRM](gltf.md#vrm-10) |
+| VRM 1.0 | `format-vrm` | GLB avatar, MToon, humanoid, expressions, authored SpringBone data and node constraints. The optional evaluator applies node constraints, not spring simulation. | [VRM](gltf.md#vrm-10) |
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII, polygon layers, transform pivots, skin clusters, blend shapes, animation, materials and textures, cameras and lights | [FBX](fbx.md) |
 | COLLADA 1.4 / 1.5 | `format-collada` | Indexed corner attributes, node instances, common shaders, skin and position morph controllers, scoped animation, cameras and lights | [COLLADA](collada.md) |
 | OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8.0, and USDZ. Ordered transforms, mesh primvars, static point instancing, Preview Surface and MaterialX networks, linear UsdSkel, and blend shapes | [OpenUSD](usd.md) |
@@ -17,6 +19,10 @@ within a supported profile. Neither mode bypasses resource limits or backend aut
 | OBJ / MTL | `format-obj` | Polygon, line and point geometry, Wavefront materials, sidecar textures | [OBJ](obj.md) |
 | PLY | `format-ply` | ASCII and little/big-endian binary, F64 and custom attributes | [PLY](ply.md) |
 | STL | `format-stl` | ASCII and binary triangle meshes | [STL](stl.md) |
+
+Planned import profiles include VRM 0.x (E3), more OpenUSD Crate versions and composition
+(E4), deeper FBX material and animation coverage (E5), and BVH, URDF and MJCF (E6).
+[Current behavior and planned gaps](standards-compliance.md)
 
 ## Export
 
@@ -46,5 +52,25 @@ entity, and `inspect --quality` reports topology and surface measurements. `list
 `list-deps` report the source structure before a full geometry import. `diff --pose-at` compares
 sampled poses, and `convert --bake-frame` writes a sampled static pose. `convert --preset gpu`
 conditions geometry in the target format's default space. `--loss-policy` controls export
-independently of the `--strict` import flag. WebP and KTX2 texture output require glTF or GLB.
-`--mipmaps` requires KTX2. [CLI usage](../../crates/baozi-cli/README.md)
+independently of the `--strict` import flag. [CLI usage](../../crates/baozi-cli/README.md)
+
+## E2 texture delivery
+
+The facade's `image-codec` feature enables the texture pass. It is separate from import
+format features and the writer. Library callers choose a `TextureTranscoder` target.
+The CLI ships with the codec enabled and resolves its preset and flags before conversion.
+[Codec API](../../crates/baozi-image-codec/README.md) · [CLI texture tests](../../crates/baozi-cli/tests/convert_textures.rs)
+
+| Choice | Library behavior | CLI behavior |
+| --- | --- | --- |
+| KTX2 UASTC and Zstd | `TextureTranscoder::ktx2_uastc()` defaults to no supercompression and no mipmaps. `ktx2_uastc_zstd()` opts in to Zstd per level. The current `ruzstd` backend uses its `Fastest` preset. | `--texture-format ktx2` defaults to `--ktx2-supercompression zstd`. Choose `none` to write plain UASTC. Mipmaps are opt-in unless using the Web preset with KTX2. |
+| JPEG and Web routing | `jpeg()` encodes opaque sRGB or linear color. `web()` uses JPEG for that same case and lossless WebP otherwise. Quality defaults to 85. `with_jpeg_quality` clamps to `1..=100`. | `--texture-format jpeg` or `web` selects the target. `--jpeg-quality` accepts `1..=100` for these targets. |
+| Max texture size | `with_max_dimension(Some(size))` opts into downscaling. The filter uses linear light for sRGB, premultiplied weighting for opacity and vector renormalization for normals. Mixed-use images that need resizing are rejected. KTX2 keeps base dimensions block-aligned. | `--max-texture-size` caps the longer side of supported raster images. `--preset web` defaults to 2048. The CLI derives decode byte ceilings from the effective import limits. |
+| Preserve | `preserve()` leaves suitable images within the cap unchanged. When resizing, supported JPEG and WebP inputs keep their format and other supported raster inputs become PNG. No cap means no resize. | `--texture-format preserve` is the default without the Web preset and the Web preset's default for non-glTF outputs. The destination writer still applies its own image and loss rules. |
+| Web preset | No equivalent library-wide default. Compose the geometry pipeline and texture pass explicitly. | `--preset web` uses the realtime-quality geometry pipeline, output space conversion and optimization passes. For `.gltf`/`.glb`, it defaults to `--compress meshopt` and `--texture-format web`. For other outputs it sets no glTF compression and uses `preserve` with the same size cap. Explicit flags override preset choices. |
+
+`web`, `webp` and `ktx2` texture selections require glTF or GLB output.
+`--mipmaps` and `--ktx2-supercompression` require KTX2. Set `--mipmaps false`
+to turn off the mip chain when selecting KTX2 with the Web preset. A target runtime
+needs support for any required Meshopt, WebP or Basis KTX2 extension used by the output.
+[Texture standards and evidence](standards-compliance.md#other-formats-and-texture-standards)

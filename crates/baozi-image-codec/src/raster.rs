@@ -8,7 +8,7 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 use crate::decode::DecodeContext;
-use crate::{DecodeLimits, Rgba, pixels, zeroed};
+use crate::{DecodeLimits, Dimensions, Rgba, pixels, zeroed};
 
 mod jpeg;
 mod webp;
@@ -111,23 +111,52 @@ impl Format {
         }
     }
 
-    pub(crate) fn matches_native_mime(self, media_type: Option<&str>) -> bool {
-        let Some(media_type) = media_type else {
-            return true;
-        };
-        media_type.eq_ignore_ascii_case("application/octet-stream")
-            || match self {
-                Self::Png => media_type.eq_ignore_ascii_case("image/png"),
-                Self::Jpeg => {
-                    media_type.eq_ignore_ascii_case("image/jpeg")
-                        || media_type.eq_ignore_ascii_case("image/jpg")
+    fn matches_native_mime(self, media_type: Option<&str>) -> bool {
+        media_type.is_none_or(|media_type| {
+            media_type.eq_ignore_ascii_case("application/octet-stream")
+                || match self {
+                    Self::Png => media_type.eq_ignore_ascii_case("image/png"),
+                    Self::Jpeg => {
+                        media_type.eq_ignore_ascii_case("image/jpeg")
+                            || media_type.eq_ignore_ascii_case("image/jpg")
+                    }
+                    _ => false,
                 }
-                _ => false,
-            }
+        })
     }
 
     fn invalid(self, detail: impl fmt::Display) -> PostProcessError {
         PostProcessError::invalid(format!("{self}: {detail}"))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Passthrough {
+    None,
+    Native { maximum: u32 },
+    Preserve { maximum: u32 },
+}
+
+impl Passthrough {
+    pub(crate) fn maximum(self, format: Format, media_type: Option<&str>) -> Option<u32> {
+        match self {
+            Self::Native { maximum }
+                if matches!(format, Format::Png | Format::Jpeg)
+                    && format.matches_native_mime(media_type) =>
+            {
+                Some(maximum)
+            }
+            Self::Preserve { maximum } => Some(maximum),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn allows_non_core_jpeg(self) -> bool {
+        matches!(self, Self::Preserve { .. })
+    }
+
+    pub(crate) fn keeps_pixels(self, dimensions: Dimensions) -> bool {
+        matches!(self, Self::Preserve { maximum } if dimensions.longest() <= maximum)
     }
 }
 
@@ -136,13 +165,25 @@ pub(crate) fn decode(
     request: DecodeContext<'_>,
     format: Format,
     bytes: &[u8],
-    allow_passthrough: bool,
+    passthrough_maximum: Option<u32>,
+    allow_non_core_jpeg: bool,
 ) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let rgba = match format {
-        Format::Png => return decode_png(limits, request, bytes, allow_passthrough),
-        Format::Jpeg => return decode_jpeg(limits, request, bytes, allow_passthrough),
+        Format::Png => return decode_png(limits, request, bytes, passthrough_maximum),
+        Format::Jpeg => {
+            return decode_jpeg(
+                limits,
+                request,
+                bytes,
+                passthrough_maximum,
+                allow_non_core_jpeg,
+            );
+        }
         Format::WebP => {
-            let bytes = webp::checked_payload(bytes, limits, request)?;
+            let Some(bytes) = webp::checked_payload(bytes, limits, request, passthrough_maximum)?
+            else {
+                return Ok(None);
+            };
             let decoder =
                 WebPDecoder::new(Cursor::new(bytes)).map_err(|error| format.invalid(error))?;
             decode_image(limits, request, format, decoder, Alpha::Preserve)?
@@ -150,12 +191,29 @@ pub(crate) fn decode(
         Format::Bmp => {
             let decoder =
                 BmpDecoder::new(Cursor::new(bytes)).map_err(|error| format.invalid(error))?;
+            if can_preserve(limits, request, &decoder, passthrough_maximum)? {
+                return Ok(None);
+            }
             decode_image(limits, request, format, decoder, Alpha::Preserve)?
         }
-        Format::Tga => decode_tga(limits, request, bytes)?,
+        Format::Tga => return decode_tga(limits, request, bytes, passthrough_maximum),
         Format::Dds => return Err(format.invalid("expected raster image")),
     };
     Ok(Some(rgba))
+}
+
+fn can_preserve(
+    limits: DecodeLimits,
+    request: DecodeContext<'_>,
+    decoder: &impl ImageDecoder,
+    maximum: Option<u32>,
+) -> Result<bool, PostProcessError> {
+    let Some(maximum) = maximum else {
+        return Ok(false);
+    };
+    let (width, height) = decoder.dimensions();
+    let dimensions = request.dimensions(limits, width, height)?;
+    Ok(dimensions.longest() <= maximum)
 }
 
 enum Alpha {
@@ -211,7 +269,7 @@ fn decode_png(
     limits: DecodeLimits,
     request: DecodeContext<'_>,
     bytes: &[u8],
-    allow_passthrough: bool,
+    passthrough_maximum: Option<u32>,
 ) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let invalid = |error: png::DecodingError| Format::Png.invalid(error);
     let bytes = without_alignment_padding(bytes);
@@ -228,7 +286,7 @@ fn decode_png(
     let dimensions = request.dimensions(limits, info.width, info.height)?;
     check_static_png(request, bytes)?;
     let mut reader = decoder.read_info().map_err(invalid)?;
-    if allow_passthrough {
+    if passthrough_maximum.is_some_and(|maximum| dimensions.longest() <= maximum) {
         reader.finish().map_err(invalid)?;
         request.check_cancelled()?;
         return Ok(None);
@@ -319,13 +377,16 @@ fn decode_jpeg(
     limits: DecodeLimits,
     request: DecodeContext<'_>,
     bytes: &[u8],
-    allow_passthrough: bool,
+    passthrough_maximum: Option<u32>,
+    allow_non_core_jpeg: bool,
 ) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let bytes = without_alignment_padding(bytes);
     let mut metadata = jpeg::MetadataWork::default();
     let (frame, scan_data) = jpeg_header(bytes, limits, request, &mut metadata)?;
     request.check_cancelled()?;
-    if allow_passthrough && matches!(frame.components.len(), 1 | 3) {
+    if passthrough_maximum.is_some_and(|maximum| frame.dimensions.longest() <= maximum)
+        && (allow_non_core_jpeg || matches!(frame.components.len(), 1 | 3))
+    {
         return Ok(None);
     }
 
@@ -546,7 +607,8 @@ fn decode_tga(
     limits: DecodeLimits,
     request: DecodeContext<'_>,
     bytes: &[u8],
-) -> Result<Rgba<'static>, PostProcessError> {
+    passthrough_maximum: Option<u32>,
+) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let malformed = || Format::Tga.invalid("invalid or truncated header");
     let mut header = *bytes.first_chunk::<18>().ok_or_else(malformed)?;
     let color_map = matches!(header[2], 1 | 9);
@@ -567,6 +629,9 @@ fn decode_tga(
     }
     let decoder = TgaDecoder::new(header.as_slice().chain(&bytes[header.len()..]))
         .map_err(|error| Format::Tga.invalid(error))?;
+    if passthrough_maximum.is_some_and(|maximum| u32::from(width.max(height)) <= maximum) {
+        return Ok(None);
+    }
     let alpha = if decoder.original_color_type() == ExtendedColorType::A8 {
         Alpha::Only
     } else if header[17] & 0xf == 0 {
@@ -589,5 +654,5 @@ fn decode_tga(
             top.swap_with_slice(bottom);
         }
     }
-    Ok(rgba)
+    Ok(Some(rgba))
 }

@@ -1,63 +1,65 @@
+use std::borrow::Cow;
+
 use baozi_core::SharedBytes;
 use baozi_postprocess::{ImageTranscodeRequest, PostProcessError, TranscodedImage};
 
-use crate::{DecodeLimits, Dimensions, Rgba};
+use crate::{DecodeLimits, Dimensions, Ktx2Supercompression, Rgba, resize};
 
 mod container;
-mod mipmaps;
 mod uastc;
+mod zstd;
 
 #[cfg(test)]
 mod tests;
 
-const BLOCK_SIDE: u32 = 4;
+pub(crate) const BLOCK_SIDE: u32 = 4;
 const BLOCK_BYTES: usize = 16;
+
+#[derive(Default)]
+pub(crate) struct Encoding {
+    pub(crate) resized_base: Option<Dimensions>,
+    pub(crate) srgb: bool,
+    pub(crate) normal_map: bool,
+    pub(crate) premultiply_alpha: bool,
+    pub(crate) mipmaps: bool,
+    pub(crate) supercompression: Ktx2Supercompression,
+}
 
 pub(crate) fn encode(
     request: ImageTranscodeRequest<'_>,
     limits: DecodeLimits,
     rgba: Rgba<'_>,
-    srgb: bool,
-    normal_map: bool,
-    mipmaps: bool,
+    encoding: Encoding,
 ) -> Result<TranscodedImage, PostProcessError> {
     request.check_cancelled()?;
     let source = limits.dimensions(rgba.dimensions.width, rgba.dimensions.height)?;
     if rgba.bytes.len() != source.rgba_bytes() {
         return Err(PostProcessError::invalid("invalid KTX2 source RGBA length"));
     }
-    let base = limits.dimensions(block_aligned(source.width)?, block_aligned(source.height)?)?;
-    let resize_base = base.width != source.width || base.height != source.height;
-    let layout = container::Layout::new(base, limits, mipmaps, request.max_output_bytes)?;
-    check_pixel_working_set(limits, source, resize_base, layout.levels())?;
-
-    let mut output = allocate_output(request, layout.byte_len())?;
-    let srgb = srgb && !normal_map;
-    let filter = mipmaps::Filter::new(srgb, normal_map);
-    let mut size = source;
-    let mut work: Option<Vec<u8>> = None;
-    let mut has_alpha = false;
-
-    for (index, level) in layout.levels().iter().enumerate() {
-        if index != 0 || resize_base {
-            work = Some(filter.resize(
-                size,
-                work.as_deref().unwrap_or(rgba.bytes.as_ref()),
-                level.size,
-                || request.check_cancelled(),
-            )?);
-        }
-        size = level.size;
-        has_alpha |= encode_level(
+    let base = if let Some(base) = encoding.resized_base {
+        base
+    } else {
+        limits.dimensions(block_aligned(source.width)?, block_aligned(source.height)?)?
+    };
+    let srgb = encoding.srgb && !encoding.normal_map;
+    let filter = resize::Filter::new(srgb, encoding.normal_map, encoding.premultiply_alpha);
+    let supercompressed = matches!(encoding.supercompression, Ktx2Supercompression::Zstd { .. });
+    let mut layout = container::Layout::new(base, limits, encoding.mipmaps, supercompressed)?;
+    let output_limit = request.max_output_bytes.min(isize::MAX as usize);
+    let (mut output, has_alpha) = if supercompressed {
+        encode_compressed(request, limits, rgba, &filter, &mut layout, output_limit)?
+    } else {
+        let mut output = allocate_output(request, layout.place_levels(output_limit)?)?;
+        let has_alpha = encode_levels(
             request,
-            size,
-            work.as_deref().unwrap_or(rgba.bytes.as_ref()),
-            level.data_mut(&mut output),
+            limits,
+            rgba,
+            &filter,
+            layout.levels_mut(),
+            |level, pixels| encode_level(request, level.size, pixels, level.data_mut(&mut output)),
         )?;
-    }
-
-    drop(work);
-    drop(rgba);
+        (output, has_alpha)
+    };
     layout.write_header(&mut output, srgb, has_alpha);
     request.check_cancelled()?;
     let image = TranscodedImage::new(SharedBytes::from(output), "image/ktx2");
@@ -65,29 +67,87 @@ pub(crate) fn encode(
     Ok(image)
 }
 
+fn encode_compressed(
+    request: ImageTranscodeRequest<'_>,
+    limits: DecodeLimits,
+    rgba: Rgba<'_>,
+    filter: &resize::Filter,
+    layout: &mut container::Layout,
+    output_limit: usize,
+) -> Result<(Vec<u8>, bool), PostProcessError> {
+    let mut remaining = output_limit
+        .checked_sub(layout.data_start())
+        .ok_or_else(|| container::budget_error(output_limit))?;
+    let mut encoded = Vec::new();
+    encoded.try_reserve_exact(layout.levels().len())?;
+    let has_alpha = encode_levels(
+        request,
+        limits,
+        rgba,
+        filter,
+        layout.levels_mut(),
+        |level, pixels| {
+            let (compressed, has_alpha) =
+                zstd::encode_level(request, level.size, pixels, level.raw_length, remaining)?;
+            level.length = compressed.len();
+            remaining -= level.length;
+            encoded.push(compressed);
+            Ok(has_alpha)
+        },
+    )?;
+    let length = layout.place_levels(output_limit)?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(length)?;
+    output.resize(layout.data_start(), 0);
+    for mip in encoded.into_iter().rev() {
+        for chunk in mip.chunks(64 * 1024) {
+            request.check_cancelled()?;
+            output.extend_from_slice(chunk);
+        }
+    }
+    Ok((output, has_alpha))
+}
+
+fn encode_levels(
+    request: ImageTranscodeRequest<'_>,
+    limits: DecodeLimits,
+    mut rgba: Rgba<'_>,
+    filter: &resize::Filter,
+    levels: &mut [container::Level],
+    mut encode: impl FnMut(&mut container::Level, &[u8]) -> Result<bool, PostProcessError>,
+) -> Result<bool, PostProcessError> {
+    let mut has_alpha = false;
+    // Borrowed raw pixels remain owned by the scene after we replace this view.
+    let borrowed_bytes = match &rgba.bytes {
+        Cow::Borrowed(bytes) => bytes.len(),
+        Cow::Owned(_) => 0,
+    };
+    for level in levels {
+        if level.size.width != rgba.dimensions.width || level.size.height != rgba.dimensions.height
+        {
+            let input_bytes = match &rgba.bytes {
+                Cow::Borrowed(_) => borrowed_bytes,
+                Cow::Owned(bytes) => borrowed_bytes
+                    .checked_add(bytes.len())
+                    .ok_or_else(|| limits.pixel_limit())?,
+            };
+            resize::check_planes(limits, input_bytes, level.size)?;
+            let bytes = filter.resize(rgba.dimensions, &rgba.bytes, level.size, || {
+                request.check_cancelled()
+            })?;
+            rgba = Rgba {
+                dimensions: level.size,
+                bytes: Cow::Owned(bytes),
+            };
+        }
+        has_alpha |= encode(level, &rgba.bytes)?;
+    }
+    Ok(has_alpha)
+}
+
 fn block_aligned(size: u32) -> Result<u32, PostProcessError> {
     size.checked_next_multiple_of(BLOCK_SIDE)
         .ok_or_else(|| PostProcessError::invalid("KTX2 block-aligned dimensions overflow"))
-}
-
-fn check_pixel_working_set(
-    limits: DecodeLimits,
-    source: Dimensions,
-    resize_base: bool,
-    levels: &[container::Level],
-) -> Result<(), PostProcessError> {
-    let source_bytes = source.rgba_bytes();
-    let mut previous_work_bytes = 0usize;
-    for level in levels.iter().skip(usize::from(!resize_base)) {
-        let next_work_bytes = level.size.rgba_bytes();
-        let total = source_bytes
-            .checked_add(previous_work_bytes)
-            .and_then(|sum| sum.checked_add(next_work_bytes))
-            .ok_or_else(|| limits.pixel_limit())?;
-        limits.check_pixel_bytes(total)?;
-        previous_work_bytes = next_work_bytes;
-    }
-    Ok(())
 }
 
 fn allocate_output(
@@ -106,16 +166,38 @@ fn allocate_output(
     Ok(bytes)
 }
 
+pub(super) fn encode_block(
+    size: Dimensions,
+    rgba: &[u8],
+    index: usize,
+    has_alpha: &mut bool,
+) -> [u8; BLOCK_BYTES] {
+    let width = size.width as usize;
+    let height = size.height as usize;
+    let block_side = BLOCK_SIDE as usize;
+    let blocks_wide = size.width.div_ceil(BLOCK_SIDE) as usize;
+    let block_x = (index % blocks_wide) * block_side;
+    let block_y = (index / blocks_wide) * block_side;
+    let mut pixels = [[0; 4]; 16];
+
+    for (row, block_row) in pixels.chunks_exact_mut(block_side).enumerate() {
+        let row_start = (block_y + row).min(height - 1) * width;
+        for (column, pixel) in block_row.iter_mut().enumerate() {
+            let x_coord = (block_x + column).min(width - 1);
+            pixel.copy_from_slice(&rgba[(row_start + x_coord) * 4..][..4]);
+            *has_alpha |= pixel[3] != 255;
+        }
+    }
+
+    uastc::encode(&pixels)
+}
+
 fn encode_level(
     request: ImageTranscodeRequest<'_>,
     size: Dimensions,
     rgba: &[u8],
     output: &mut [u8],
 ) -> Result<bool, PostProcessError> {
-    let width = size.width as usize;
-    let height = size.height as usize;
-    let block_side = BLOCK_SIDE as usize;
-    let blocks_wide = size.width.div_ceil(BLOCK_SIDE) as usize;
     let mut has_alpha = false;
 
     for (index, destination) in output
@@ -125,20 +207,7 @@ fn encode_level(
         .enumerate()
     {
         request.check_cancelled()?;
-        let block_x = (index % blocks_wide) * block_side;
-        let block_y = (index / blocks_wide) * block_side;
-        let mut pixels = [[0; 4]; 16];
-
-        for (row, block_row) in pixels.chunks_exact_mut(block_side).enumerate() {
-            let row_start = (block_y + row).min(height - 1) * width;
-            for (column, pixel) in block_row.iter_mut().enumerate() {
-                let x_coord = (block_x + column).min(width - 1);
-                pixel.copy_from_slice(&rgba[(row_start + x_coord) * 4..][..4]);
-                has_alpha |= pixel[3] != 255;
-            }
-        }
-
-        destination.copy_from_slice(&uastc::encode(&pixels));
+        destination.copy_from_slice(&encode_block(size, rgba, index, &mut has_alpha));
     }
     Ok(has_alpha)
 }

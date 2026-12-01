@@ -10,16 +10,18 @@ license = "MIT OR Apache-2.0"
 cargo-fuzz = true
 
 [features]
-fuzzing = ["dep:libfuzzer-sys", "dep:rawzip"]
+fuzzing = ["dep:libfuzzer-sys", "dep:rawzip", "dep:ruzstd"]
 
 [dependencies]
-baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess", "export", "eval"] }
+baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess", "export", "eval", "image-codec"] }
 baozi-draco = { path = "../crates/baozi-draco", version = "0.1.0" }
 libfuzzer-sys = { version = "0.4", optional = true }
 rawzip = { version = "0.5.3", optional = true }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true }
 
 [dev-dependencies]
 rawzip = "0.5.3"
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "stl_import"
@@ -112,6 +114,14 @@ bench = false
 [[bin]]
 name = "draco_decode"
 path = "fuzz_targets/draco_decode.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_codec_transcode"
+path = "fuzz_targets/image_codec_transcode.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

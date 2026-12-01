@@ -1,20 +1,64 @@
-use baozi_postprocess::PostProcessError;
+use std::borrow::Cow;
 
-use crate::Dimensions;
+use baozi_postprocess::{ImageTextureUsage, ImageTranscodeRequest, PostProcessError};
 
-pub(super) struct Filter {
+use crate::{DecodeLimits, Dimensions, Rgba};
+
+pub(crate) fn rescale<'a>(
+    request: ImageTranscodeRequest<'_>,
+    limits: DecodeLimits,
+    source: Rgba<'a>,
+    target: Dimensions,
+) -> Result<Rgba<'a>, PostProcessError> {
+    check_planes(limits, source.dimensions.rgba_bytes(), target)?;
+    let bytes =
+        Filter::for_request(request).resize(source.dimensions, &source.bytes, target, || {
+            request.check_cancelled()
+        })?;
+    drop(source);
+    Ok(Rgba {
+        dimensions: target,
+        bytes: Cow::Owned(bytes),
+    })
+}
+
+pub(crate) fn check_planes(
+    limits: DecodeLimits,
+    input_bytes: usize,
+    target: Dimensions,
+) -> Result<(), PostProcessError> {
+    let bytes = input_bytes
+        .checked_add(target.rgba_bytes())
+        .ok_or_else(|| limits.pixel_limit())?;
+    limits.check_pixel_bytes(bytes)
+}
+
+pub(crate) struct Filter {
     srgb: Option<[f64; 256]>,
     normal_map: bool,
+    premultiply_alpha: bool,
 }
 
 impl Filter {
-    pub(super) fn new(srgb: bool, normal_map: bool) -> Self {
+    pub(crate) fn new(srgb: bool, normal_map: bool, premultiply_alpha: bool) -> Self {
         let srgb = (srgb && !normal_map)
             .then(|| std::array::from_fn(|index| srgb_to_linear(index as f64 / 255.0)));
-        Self { srgb, normal_map }
+        Self {
+            srgb,
+            normal_map,
+            premultiply_alpha: premultiply_alpha && !normal_map,
+        }
     }
 
-    pub(super) fn resize(
+    pub(crate) fn for_request(request: ImageTranscodeRequest<'_>) -> Self {
+        Self::new(
+            request.usage == ImageTextureUsage::SrgbColor,
+            request.usage == ImageTextureUsage::Normal,
+            request.alpha_is_opacity(),
+        )
+    }
+
+    pub(crate) fn resize(
         &self,
         source: Dimensions,
         rgba: &[u8],
@@ -27,6 +71,7 @@ impl Filter {
         let source_width = source.width as usize;
         let area = f64::from(source.width) * f64::from(source.height);
 
+        let mut samples = 0usize;
         for row in 0..target.height {
             let vertical = Footprint::new(row, source.height, target.height);
             for column in 0..target.width {
@@ -40,6 +85,10 @@ impl Filter {
                     let row_start = source_row * source_width;
                     let vertical_weight = vertical.coverage(source_row);
                     for source_column in horizontal.indices() {
+                        samples = samples.wrapping_add(1);
+                        if samples.is_multiple_of(4096) {
+                            check_cancelled()?;
+                        }
                         let weight = vertical_weight * horizontal.coverage(source_column);
                         let start = (row_start + source_column) * 4;
                         self.accumulate(&mut sums, &rgba[start..][..4], weight);
@@ -52,6 +101,13 @@ impl Filter {
     }
 
     fn accumulate(&self, sums: &mut [f64; 4], pixel: &[u8], weight: f64) {
+        let alpha = f64::from(pixel[3]);
+        sums[3] += alpha * weight;
+        let weight = if self.premultiply_alpha {
+            alpha * weight
+        } else {
+            weight
+        };
         for (sum, &sample) in sums[..3].iter_mut().zip(&pixel[..3]) {
             let value = match &self.srgb {
                 Some(table) => table[sample as usize],
@@ -60,17 +116,19 @@ impl Filter {
             };
             *sum += value * weight;
         }
-        sums[3] += f64::from(pixel[3]) * weight;
     }
 
     fn finish(&self, [red, green, blue, alpha]: [f64; 4], area: f64) -> [u8; 4] {
         let rgb = [red, green, blue];
+        let color_area = if self.premultiply_alpha { alpha } else { area };
         let rgb = if self.normal_map {
             normalize(rgb)
+        } else if color_area == 0.0 {
+            [0.0; 3]
         } else if self.srgb.is_some() {
-            rgb.map(|sum| linear_to_srgb(sum / area) * 255.0)
+            rgb.map(|sum| linear_to_srgb(sum / color_area) * 255.0)
         } else {
-            rgb.map(|sum| sum / area)
+            rgb.map(|sum| sum / color_area)
         };
         let [red, green, blue] = rgb.map(quantize);
         [red, green, blue, quantize(alpha / area)]

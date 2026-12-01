@@ -274,7 +274,7 @@ fn decoded_rgba<'a>(
     limits: DecodeLimits,
     context: DecodeContext<'_>,
 ) -> Result<Rgba<'a>, PostProcessError> {
-    let rgba = rgba(source, limits, context, false)?.ok_or_else(|| {
+    let rgba = rgba(source, limits, context, raster::Passthrough::None)?.ok_or_else(|| {
         PostProcessError::invalid(match source {
             ImageData::External { uri, .. } => format!("unresolved image reference {uri}"),
             _ => "unsupported encoded image format".to_owned(),
@@ -288,7 +288,7 @@ pub(crate) fn rgba<'a>(
     source: &'a ImageData,
     limits: DecodeLimits,
     context: DecodeContext<'_>,
-    native_passthrough: bool,
+    passthrough: raster::Passthrough,
 ) -> Result<Option<Rgba<'a>>, PostProcessError> {
     context.check_cancelled()?;
     match source {
@@ -307,12 +307,18 @@ pub(crate) fn rgba<'a>(
                     limits.max_input_bytes
                 )));
             }
+            let maximum = passthrough.maximum(format, media_type.as_deref());
             if matches!(format, raster::Format::Dds) {
-                return dds::decode(limits, context, bytes).map(Some);
+                return dds::decode(limits, context, bytes, maximum);
             }
-            let passthrough =
-                native_passthrough && format.matches_native_mime(media_type.as_deref());
-            raster::decode(limits, context, format, bytes, passthrough)
+            raster::decode(
+                limits,
+                context,
+                format,
+                bytes,
+                maximum,
+                passthrough.allows_non_core_jpeg(),
+            )
         }
         ImageData::Pixels {
             width,
@@ -321,6 +327,10 @@ pub(crate) fn rgba<'a>(
             bytes,
         } => {
             let dimensions = context.dimensions(limits, *width, *height)?;
+            if passthrough.keeps_pixels(dimensions) {
+                pixels::validate_raw(dimensions, *format, bytes)?;
+                return Ok(None);
+            }
             pixels::raw(limits, context, dimensions, *format, bytes).map(Some)
         }
         _ => Ok(None),

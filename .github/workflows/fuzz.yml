@@ -44,6 +44,7 @@ jobs:
           - edit_lifecycle
           - export_roundtrip
           - draco_decode
+          - image_codec_transcode
         include:
           - target: fbx_import
             seconds: 600

@@ -45,31 +45,43 @@ fn prepare(scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessE
 }
 ```
 
-Choose `TextureTranscoder::png()`, `TextureTranscoder::webp()` for lossless VP8L, or
-`TextureTranscoder::ktx2_uastc()` for lossy GPU block compression. These targets can be embedded in
-glTF or GLB. WebP and KTX2 use `EXT_texture_webp` and `KHR_texture_basisu`, respectively.
+Choose `TextureTranscoder::png()`, `TextureTranscoder::jpeg()` (lossy RGB8 for opaque color
+images), `TextureTranscoder::webp()` (lossless VP8L), `TextureTranscoder::web()` (lossy JPEG for
+opaque color images and lossless WebP for alpha, normal, and data maps),
+`TextureTranscoder::preserve()` (keep images within a dimension ceiling and re-encode only resized
+inputs in a compatible format), `TextureTranscoder::ktx2_uastc()`, or
+`TextureTranscoder::ktx2_uastc_zstd()` for GPU block compression. Configure optional downscaling
+with `with_max_dimension`, JPEG quality with `with_jpeg_quality` (clamped to `1..=100`, default 85),
+KTX2 supercompression with `with_ktx2_supercompression(Ktx2Supercompression::zstd())`, and input
+limits from `DecodeLimits::from_import_limits`. WebP and KTX2 glTF payloads use `EXT_texture_webp`
+and `KHR_texture_basisu`, respectively.
 
 The PNG target keeps core glTF PNG and JPEG with compatible MIME declarations byte for byte by
-default. It checks static PNG chunk framing and critical CRCs, or JPEG segment framing, frame
-component fields, the first-scan header, and the end-of-image marker. Set
-`with_native_passthrough(false)` to encode every supported embedded input as PNG. JPEG passthrough
-does not decode entropy-coded data. JPEG decoding reads the encoded bytes from a borrowed slice.
-JPEG inputs with a declared APP0 segment length of six are rejected even in passthrough mode
-because the JPEG decoder does not preserve that segment boundary. Standard JFIF is unaffected.
-Subsampled sequential multi-scan inputs may be kept as JPEG but return an error when
-decoding to pixels. Pixel decoding uses strict JPEG marker handling and reports malformed scans.
-Pixel decoding limits sequential images to one scan, separate component scans to the number
-of components, and progressive images to 100 scans. Retained APP1, APP2 and APP13 metadata
-and the decoder's metadata scratch share a 4 MiB work limit and count toward the pixel memory
-budget. Extended XMP has additional fragment and marker limits. JPEG passthrough preserves
-metadata in the original bytes.
+default when they already fit within `with_max_dimension`. It checks static PNG chunk framing and
+critical CRCs, or JPEG segment framing, frame component fields, the first-scan header, and the
+end-of-image marker. Set `with_native_passthrough(false)` to encode every supported embedded input
+as PNG (stripping uniformly opaque alpha to RGB8). JPEG passthrough does not decode entropy-coded
+data. JPEG decoding reads the encoded bytes from a borrowed slice. JPEG inputs with a declared APP0
+segment length of six are rejected even in passthrough mode because the JPEG decoder does not
+preserve that segment boundary. Standard JFIF is unaffected. Subsampled sequential multi-scan inputs
+may be kept as JPEG but return an error when decoding to pixels. Pixel decoding uses strict JPEG
+marker handling and reports malformed scans. Pixel decoding limits sequential images to one scan,
+separate component scans to the number of components, and progressive images to 100 scans. Retained
+APP1, APP2 and APP13 metadata and the decoder's metadata scratch share a 4 MiB work limit and count
+toward the pixel memory budget. Extended XMP has additional fragment and marker limits. JPEG
+passthrough preserves metadata in the original bytes.
 
-KTX2 output uses uncompressed UASTC 4×4 blocks and tags the transfer function based on material
-usage. It resamples each nonaligned source axis to the next multiple of four without changing
-the texture's UV extent. `with_mipmaps(true)` adds a full mip chain through 1×1. The box filter
-averages color in linear space and renormalizes normal-map directions. The KTX2 target cannot
-assign conflicting transfer or filtering semantics to one image. Use separate images for such
-bindings. Unbound KTX2 images are treated as linear data.
+KTX2 output encodes UASTC 4×4 blocks and supports uncompressed payloads
+(`Ktx2Supercompression::None`, 16-byte mip alignment) or per-mip Zstandard frames
+(`Ktx2Supercompression::Zstd`, `supercompressionScheme = 2`, 1-byte mip alignment). It tags the
+transfer function based on material usage and resamples each nonaligned source axis to a multiple of
+four without changing the texture's UV extent (rounding down to multiples of four when
+`with_max_dimension` clamps oversized inputs). `with_mipmaps(true)` adds a full mip chain through
+1×1. Downscaling and mip generation use an area-weighted box filter that averages sRGB color in
+linear light, premultiplies RGB by alpha only when all bindings use straight-alpha opacity
+(`ImageTranscodeRequest::alpha_is_opacity()`), and renormalizes tangent-space normal directions.
+KTX2 and downscaling reject images with conflicting `ImageTextureUsage::Mixed` usages; use separate
+images for such bindings. Unbound KTX2 images are treated as linear data.
 
 Byte signatures take priority over MIME and the original URI suffix, except that BMP signature
 detection requires at least 14 bytes and no conflicting specific MIME declaration. Empty MIME and
@@ -86,9 +98,9 @@ Decoding produces straight-alpha RGBA8 in top-to-bottom row order. Encoded grays
 RGB. Raw R and RG layouts preserve their red and green lanes and fill absent color lanes with zero.
 Opaque inputs receive alpha 255. The codec maps unsigned 16-bit values to the nearest 8-bit value.
 Raw float channels must be finite in `[0, 1]` and are rounded to the nearest 8-bit value. Raw
-multibyte channels are little-endian. Except during KTX2 resampling, no color transfer is applied.
-There is no gamut conversion, tone mapping or EXIF orientation. Replacements omit source color
-profiles and other file metadata. The pass preserves scene metadata, image IDs and the original
+multibyte channels are little-endian. Except during downscaling and KTX2 resampling, no color
+transfer is applied. There is no gamut conversion, tone mapping or EXIF orientation. Replacements
+omit source color profiles and other file metadata. The pass preserves scene metadata, image IDs and the original
 URI. Animated PNG and WebP are unsupported. TGA support covers the variants accepted by `image`
 with a zero-based palette, if present, and non-interleaved rows.
 
@@ -116,12 +128,15 @@ the predictor and color transform maps and the color-index palette. The cap rese
 the smallest permitted tile size (4×4) and the largest palette (256 RGBA entries). It also reserves
 the larger of the transient entropy image (4-byte pixels and 2-byte indices per tile) and the
 extracted alpha plane because those allocations do not overlap. Entropy tables, color caches and
-other codec-internal scratch space are outside this pixel-plane cap. WebP encoding also checks
-the input and encoder work planes. Its upstream encoder builds the compressed frame internally
-before handing bytes to the budgeted sink. PNG and WebP enforce the pass's remaining aggregate
-output budget at the sink. KTX2 checks its complete container size before allocating it.
-Cancellation is polled at available stage, row, block-row and output boundaries. Third-party
-pixel decode and WebP entropy encoding run synchronously before returning control.
+other codec-internal scratch space are outside this pixel-plane cap. WebP encoding checks the input and encoder work planes (its upstream encoder builds the compressed
+frame internally before handing bytes to the budgeted sink). JPEG encoding checks the input and
+RGB8 staging plane (7 bytes/pixel) and streams 8×8 blocks directly to the budgeted sink. PNG, JPEG,
+and WebP enforce the pass's remaining aggregate output budget at the sink. Uncompressed KTX2 checks
+its complete container size before allocating; Zstandard KTX2 streams UASTC 4×4 blocks directly into
+the per-mip Zstandard encoder under the remaining output budget without allocating an uncompressed
+mip buffer. Cancellation is polled at available stage, row, block, and output boundaries.
+Third-party pixel decode and WebP entropy encoding run synchronously before returning control.
 
 The crate targets Rust 1.95 and `wasm32-unknown-unknown`. It uses the Rust `image`, `image-webp`,
-`png`, `zune-jpeg`, and `rusty_dds` dependencies without an external encoder or decoder.
+`png`, `zune-jpeg`, `rusty_dds`, and `ruzstd` dependencies without an external C/C++ encoder or
+decoder.

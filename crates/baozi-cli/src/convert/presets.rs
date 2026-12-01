@@ -1,0 +1,234 @@
+use baozi::export::formats::gltf::GltfCompression;
+use baozi::image_codec::{DecodeLimits, Ktx2Supercompression, TextureTranscoder};
+use baozi::postprocess::SimplifyMesh;
+use baozi::{ImportLimits, Pipeline, PostProcessFlags as Flags, SceneSpace};
+use clap::ValueEnum;
+
+use super::Convert;
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Preset {
+    None,
+    Fast,
+    Quality,
+    Max,
+    Gpu,
+    Web,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Compression {
+    None,
+    Quantize,
+    Meshopt,
+}
+
+impl From<Compression> for GltfCompression {
+    fn from(compression: Compression) -> Self {
+        match compression {
+            Compression::None => Self::None,
+            Compression::Quantize => Self::Quantized,
+            Compression::Meshopt => Self::Meshopt,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum TextureFormat {
+    Preserve,
+    Png,
+    Jpeg,
+    Webp,
+    Web,
+    Ktx2,
+}
+
+impl TextureFormat {
+    pub(super) const fn requires_gltf(self) -> bool {
+        matches!(self, Self::Webp | Self::Ktx2 | Self::Web)
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Supercompression {
+    None,
+    Zstd,
+}
+
+impl From<Supercompression> for Ktx2Supercompression {
+    fn from(compression: Supercompression) -> Self {
+        match compression {
+            Supercompression::None => Self::None,
+            Supercompression::Zstd => Self::zstd(),
+        }
+    }
+}
+
+pub(super) struct PresetOptions {
+    pub(super) gltf_output: bool,
+    pub(super) compress: Compression,
+    pub(super) texture_format: TextureFormat,
+    optimize: Option<bool>,
+    mipmaps: bool,
+    max_texture_size: Option<u32>,
+    ktx2_supercompression: Option<Supercompression>,
+    jpeg_quality: Option<u8>,
+}
+
+impl PresetOptions {
+    pub(super) fn resolve(args: &Convert) -> Self {
+        let gltf_output = args.is_gltf_output();
+        let web = matches!(args.preset, Preset::Web);
+        let (compression, texture_format) = if web && gltf_output {
+            (Compression::Meshopt, TextureFormat::Web)
+        } else {
+            (Compression::None, TextureFormat::Preserve)
+        };
+        let texture_format = args.texture_format.unwrap_or(texture_format);
+        let ktx2 = matches!(texture_format, TextureFormat::Ktx2);
+
+        Self {
+            gltf_output,
+            compress: args.compress.unwrap_or(compression),
+            texture_format,
+            optimize: args.optimize.or(web.then_some(true)),
+            mipmaps: args.mipmaps.unwrap_or(web && ktx2),
+            max_texture_size: args.max_texture_size.or(web.then_some(2048)),
+            ktx2_supercompression: args
+                .ktx2_supercompression
+                .or(ktx2.then_some(Supercompression::Zstd)),
+            jpeg_quality: args.jpeg_quality,
+        }
+    }
+
+    pub(super) fn check_texture_flags(&self, args: &Convert) -> Result<(), &'static str> {
+        if matches!(self.texture_format, TextureFormat::Ktx2) {
+            if self.max_texture_size.is_some_and(|size| size < 4) {
+                return Err("--max-texture-size must be at least 4 with --texture-format ktx2.");
+            }
+        } else {
+            if self.mipmaps || args.mipmaps.is_some() {
+                return Err("--mipmaps requires --texture-format ktx2.");
+            }
+            if self.ktx2_supercompression.is_some() {
+                return Err("--ktx2-supercompression requires --texture-format ktx2.");
+            }
+        }
+        let encodes_jpeg = matches!(
+            self.texture_format,
+            TextureFormat::Jpeg | TextureFormat::Web
+        ) || matches!(self.texture_format, TextureFormat::Preserve)
+            && self.max_texture_size.is_some();
+        if self.jpeg_quality.is_some() && !encodes_jpeg {
+            return Err(
+                "--jpeg-quality requires --texture-format jpeg or web, or preserve with --max-texture-size.",
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn pipeline(&self, args: &Convert, limits: ImportLimits) -> Option<Pipeline> {
+        let default_space = self.default_space(args);
+        let mut target_space = args
+            .space
+            .filter(|_| !self.gltf_output)
+            .map(SceneSpace::from);
+        if !self.gltf_output
+            && let Some(unit) = args.unit
+        {
+            target_space
+                .get_or_insert(default_space)
+                .unit_scale_to_meters = Some(unit.meters());
+        }
+        let mut flags = Flags::empty();
+        flags.set(Flags::FLIP_UVS, args.flip_uvs);
+        let optimize = self.optimize == Some(true);
+        if optimize {
+            flags.insert(
+                Flags::REMOVE_REDUNDANT_MATERIALS
+                    | Flags::OPTIMIZE_GRAPH
+                    | Flags::OPTIMIZE_MESHES
+                    | Flags::OPTIMIZE_VERTEX_CACHE
+                    | Flags::OPTIMIZE_OVERDRAW
+                    | Flags::OPTIMIZE_VERTEX_FETCH,
+            );
+        }
+        flags.set(
+            Flags::TRIANGULATE,
+            args.simplify.is_some()
+                || optimize && (self.gltf_output || args.writes("stl") || args.writes("3mf")),
+        );
+
+        let transcoder = self.transcoder(limits);
+        let mut pipeline = match args.preset {
+            Preset::None if flags.is_empty() && target_space.is_none() && transcoder.is_none() => {
+                return None;
+            }
+            Preset::None => Pipeline::new(),
+            Preset::Fast => Pipeline::realtime_fast(),
+            Preset::Quality => Pipeline::realtime_quality(),
+            Preset::Max if self.optimize == Some(false) => Pipeline::realtime_quality().with_flags(
+                Flags::FIX_INFACING_NORMALS
+                    | Flags::BAKE_TEXTURE_TRANSFORMS
+                    | Flags::SPLIT_BY_BONE_COUNT
+                    | Flags::SPLIT_LARGE_MESHES,
+            ),
+            Preset::Max => Pipeline::max_quality(),
+            Preset::Gpu => Pipeline::for_gpu(target_space.take().unwrap_or(default_space)),
+            Preset::Web => Pipeline::realtime_quality()
+                .with_target_space(target_space.take().unwrap_or(default_space)),
+        }
+        .with_flags(flags);
+        if let Some(ratio) = args.simplify {
+            pipeline = if ratio == 0.0 {
+                pipeline.with_simplify(SimplifyMesh::default().with_target_triangles(Some(0)))
+            } else {
+                pipeline.with_simplify_ratio(ratio)
+            };
+        }
+        if let Some(space) = target_space {
+            pipeline = pipeline.with_target_space(space);
+        }
+        if let Some(transcoder) = transcoder {
+            const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
+            let output_cap = usize::try_from(limits.max_total_bytes)
+                .unwrap_or(usize::MAX)
+                .min(DEFAULT_MAX_OUTPUT_BYTES);
+            pipeline = pipeline.with(transcoder.into_pass().with_max_output_bytes(output_cap));
+        }
+        Some(pipeline)
+    }
+
+    fn default_space(&self, args: &Convert) -> SceneSpace {
+        if !matches!(args.preset, Preset::Gpu | Preset::Web) {
+            SceneSpace::UNKNOWN
+        } else if self.gltf_output || ["usda", "usdc", "usdz"].iter().any(|ext| args.writes(ext)) {
+            SceneSpace::GLTF
+        } else if args.writes("3mf") {
+            SceneSpace::BLENDER
+        } else {
+            SceneSpace::WGPU
+        }
+    }
+
+    fn transcoder(&self, limits: ImportLimits) -> Option<TextureTranscoder> {
+        let mut transcoder = match self.texture_format {
+            TextureFormat::Preserve if self.max_texture_size.is_none() => return None,
+            TextureFormat::Preserve => TextureTranscoder::preserve(),
+            TextureFormat::Png => TextureTranscoder::png().with_native_passthrough(false),
+            TextureFormat::Jpeg => TextureTranscoder::jpeg(),
+            TextureFormat::Webp => TextureTranscoder::webp(),
+            TextureFormat::Web => TextureTranscoder::web(),
+            TextureFormat::Ktx2 => TextureTranscoder::ktx2_uastc().with_mipmaps(self.mipmaps),
+        }
+        .with_max_dimension(self.max_texture_size)
+        .with_limits(DecodeLimits::from_import_limits(limits));
+        if let Some(compression) = self.ktx2_supercompression {
+            transcoder = transcoder.with_ktx2_supercompression(compression.into());
+        }
+        if let Some(quality) = self.jpeg_quality {
+            transcoder = transcoder.with_jpeg_quality(quality);
+        }
+        Some(transcoder)
+    }
+}

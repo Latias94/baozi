@@ -6,6 +6,9 @@ pub mod draco_decode;
 pub mod edit_lifecycle;
 pub mod export_roundtrip;
 
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod image_codec_transcode;
+
 #[path = "../fuzz_targets/support.rs"]
 pub mod support;
 

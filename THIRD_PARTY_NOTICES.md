@@ -111,12 +111,14 @@ closure on Linux, macOS, and Windows by enabling the feature.
 | `image` 0.25.10, `image-webp` 0.2.4, `png` 0.18.1, `fdeflate` 0.3.7, `quick-error` 2.0.1, `syn` 1.0.109 | `MIT OR Apache-2.0` |
 | `moxcms` 0.8.1, `pxfm` 0.1.30 | `BSD-3-Clause OR Apache-2.0` |
 | `zune-jpeg` 0.5.15, `zune-core` 0.5.4 | `MIT OR Apache-2.0 OR Zlib` |
-| `rusty_dds` 0.11.6, `bcdec_rs` 0.2.1, `enum-primitive-derive` 0.2.2 | `MIT` |
+| `rusty_dds` 0.11.6, `bcdec_rs` 0.2.1, `enum-primitive-derive` 0.2.2, `ruzstd` 0.9.1 | `MIT` |
 | `byteorder` 1.5.0, `byteorder-lite` 0.1.0 | `Unlicense OR MIT` |
 | `miniz_oxide` 0.8.9 | `MIT OR Zlib OR Apache-2.0` |
 
 The JPEG decoder uses `zune-jpeg` directly. Its package and `zune-core` both include
 `LICENSE-APACHE`, `LICENSE-MIT`, and `LICENSE-ZLIB`, which the CLI bundler collects.
+KTX2 Zstandard supercompression uses `ruzstd` (no default features, `std` enabled, zero extra
+transitive dependencies), whose package includes `LICENSE` (MIT).
 
 The `bcdec_rs` archive also omits its
 [MIT license](https://github.com/ScanMountGoat/image_dds/blob/5e1ef829f8c44980e21bdcda2e1ffb574b81b57b/LICENSE).

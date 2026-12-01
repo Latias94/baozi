@@ -1,9 +1,11 @@
-use baozi_core::SharedBytes;
-
-use baozi_core::{Image, ImageData, ImageId, MetadataValue, PixelFormat, Scene, Texture};
+use baozi_core::{
+    AlphaMode, BlendMode, Image, ImageData, ImageId, Material, MetadataValue, PixelFormat, Scene,
+    SharedBytes, Texture, TextureBinding, TextureRole,
+};
 use baozi_postprocess::{
-    CancellationToken, ImageTranscodeRequest, ImageTranscoder, PassContext, Pipeline,
-    PostProcessError, PostProcessErrorKind, PostProcessPass, TranscodeImages, TranscodedImage,
+    CancellationToken, ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PassContext,
+    Pipeline, PostProcessError, PostProcessErrorKind, PostProcessPass, TranscodeImages,
+    TranscodedImage,
 };
 
 // Uncompressed TGA and PNG for the same single RGB pixel.
@@ -18,7 +20,10 @@ const PNG: &[u8] = &[
     0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
-struct Plugin<F>(F);
+struct Plugin<F> {
+    transcode: F,
+    parallel: bool,
+}
 
 impl<F> ImageTranscoder for Plugin<F>
 where
@@ -26,11 +31,15 @@ where
         + Send
         + Sync,
 {
+    fn supports_parallel_transcode(&self) -> bool {
+        self.parallel
+    }
+
     fn transcode(
         &self,
         request: ImageTranscodeRequest<'_>,
     ) -> Result<Option<TranscodedImage>, PostProcessError> {
-        (self.0)(request)
+        (self.transcode)(request)
     }
 }
 
@@ -40,7 +49,10 @@ fn pass(
     + Sync
     + 'static,
 ) -> TranscodeImages {
-    TranscodeImages::new(Plugin(plugin))
+    TranscodeImages::new(Plugin {
+        transcode: plugin,
+        parallel: false,
+    })
 }
 
 fn external(uri: &str) -> Image {
@@ -52,6 +64,187 @@ fn external(uri: &str) -> Image {
 
 fn png() -> TranscodedImage {
     TranscodedImage::new(SharedBytes::from(PNG), "image/png")
+}
+
+#[test]
+fn alpha_is_opacity_only_for_masked_or_blended_base_color_and_diffuse() {
+    use ImageTextureUsage::{Data, Normal, SrgbColor, Unbound};
+    use TextureRole::{BaseColor, ClearcoatNormal, Diffuse, Emissive, Opacity, SpecularGlossiness};
+
+    let mask = AlphaMode::Mask { cutoff: 0.5 };
+    let blend = AlphaMode::Blend(BlendMode::Alpha);
+    let opaque = AlphaMode::Opaque;
+    for (role, alpha_mode, usage, alpha_is_opacity) in [
+        (Some(BaseColor), mask, SrgbColor, true),
+        (Some(BaseColor), blend, SrgbColor, true),
+        (Some(Diffuse), mask, SrgbColor, true),
+        (Some(Diffuse), blend, SrgbColor, true),
+        (Some(BaseColor), opaque, SrgbColor, false),
+        (Some(Diffuse), opaque, SrgbColor, false),
+        (Some(SpecularGlossiness), blend, SrgbColor, false),
+        (Some(Emissive), mask, SrgbColor, false),
+        (Some(TextureRole::Normal), mask, Normal, false),
+        (Some(ClearcoatNormal), blend, Normal, false),
+        (Some(Opacity), blend, Data, false),
+        (None, blend, Unbound, false),
+    ] {
+        let mut scene = Scene::new();
+        let image = scene.add_image(external("single.tga"));
+        let texture = scene.add_texture(Texture::new(image));
+        scene.add_material(Material {
+            alpha_mode,
+            bindings: role
+                .into_iter()
+                .map(|role| TextureBinding::new(role, texture))
+                .collect(),
+            ..Material::default()
+        });
+
+        pass(move |request| {
+            assert_eq!(
+                (request.usage, request.alpha_is_opacity()),
+                (usage, alpha_is_opacity),
+                "{role:?} on {alpha_mode:?}",
+            );
+            Ok(Some(png()))
+        })
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+        assert!(matches!(&scene.images[0].data, ImageData::Encoded { .. }));
+    }
+}
+
+#[test]
+fn combines_opacity_across_materials_and_textures_sharing_images() {
+    use ImageTextureUsage::{Mixed, SrgbColor};
+    use TextureRole::{BaseColor, Diffuse, MetallicRoughness, Normal, SpecularGlossiness};
+
+    let mut scene = Scene::new();
+    let mut masked = Material {
+        alpha_mode: AlphaMode::Mask { cutoff: 0.5 },
+        ..Material::default()
+    };
+    let mut blended = Material {
+        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
+        ..Material::default()
+    };
+    let mut premultiplied = Material {
+        alpha_mode: AlphaMode::Blend(BlendMode::PremultipliedAlpha),
+        ..Material::default()
+    };
+    let mut opaque = Material::default();
+    for (uri, masked_role, blended_role, opaque_role) in [
+        ("shared-opacity.tga", BaseColor, Diffuse, BaseColor),
+        (
+            "shared-glossiness.tga",
+            BaseColor,
+            SpecularGlossiness,
+            Diffuse,
+        ),
+        ("mixed-opacity.tga", Normal, Diffuse, BaseColor),
+        (
+            "mixed-glossiness.tga",
+            MetallicRoughness,
+            SpecularGlossiness,
+            Diffuse,
+        ),
+    ] {
+        let image = scene.add_image(external(uri));
+        let texture = scene.add_texture(Texture::new(image));
+        let alias = scene.add_texture(Texture::new(image));
+        masked
+            .bindings
+            .push(TextureBinding::new(masked_role, alias));
+        blended
+            .bindings
+            .push(TextureBinding::new(blended_role, texture));
+        if uri != "shared-opacity.tga" {
+            opaque
+                .bindings
+                .push(TextureBinding::new(opaque_role, texture));
+        }
+    }
+    let premul_image = scene.add_image(external("premul.tga"));
+    let premul_tex = scene.add_texture(Texture::new(premul_image));
+    premultiplied
+        .bindings
+        .push(TextureBinding::new(BaseColor, premul_tex));
+
+    let rgb_only_image = scene.add_image(external("rgb-only.tga"));
+    let rgb_only_tex = scene.add_texture(Texture::new(rgb_only_image));
+    let mut rgb_only_binding = TextureBinding::new(BaseColor, rgb_only_tex);
+    rgb_only_binding.swizzle = baozi_core::TextureChannelSwizzle::RGB;
+    masked.bindings.push(rgb_only_binding);
+
+    let shared_opaque_image = scene.add_image(external("shared-opaque.tga"));
+    let shared_opaque_tex = scene.add_texture(Texture::new(shared_opaque_image));
+    masked
+        .bindings
+        .push(TextureBinding::new(BaseColor, shared_opaque_tex));
+    opaque
+        .bindings
+        .push(TextureBinding::new(BaseColor, shared_opaque_tex));
+
+    scene.materials = vec![masked, blended, premultiplied, opaque];
+
+    let transcode = TranscodeImages::new(Plugin {
+        parallel: true,
+        transcode: |request: ImageTranscodeRequest<'_>| {
+            let ImageData::External { uri, .. } = request.source else {
+                panic!("expected external source image");
+            };
+            let (usage, alpha_is_opacity, bytes, media_type) = match uri.as_str() {
+                "shared-opacity.tga" => (SrgbColor, true, PNG, "image/png"),
+                "shared-glossiness.tga" => (Mixed, false, TGA, "image/x-tga"),
+                "mixed-opacity.tga" => (Mixed, false, TGA, "image/x-tga"),
+                "mixed-glossiness.tga" => (Mixed, false, TGA, "image/x-tga"),
+                "premul.tga" => (SrgbColor, false, PNG, "image/png"),
+                "rgb-only.tga" => (SrgbColor, false, PNG, "image/png"),
+                "shared-opaque.tga" => (SrgbColor, false, PNG, "image/png"),
+                _ => panic!("unexpected source image {uri}"),
+            };
+            assert_eq!(
+                (request.usage, request.alpha_is_opacity()),
+                (usage, alpha_is_opacity),
+                "{uri}",
+            );
+            if bytes.len() > request.max_output_bytes {
+                return Err(PostProcessError::invalid("replacement exceeds allowance"));
+            }
+            Ok(Some(TranscodedImage::new(
+                SharedBytes::from(bytes),
+                media_type,
+            )))
+        },
+    })
+    .with_max_output_bytes(4 * PNG.len() + 3 * TGA.len());
+
+    let mut serial = scene.clone();
+    transcode
+        .run(&mut serial, &mut PassContext::default())
+        .unwrap();
+    assert!(
+        serial
+            .images
+            .iter()
+            .all(|image| matches!(&image.data, ImageData::Encoded { .. }))
+    );
+
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    {
+        // The first image needs more than half the total limit, so the speculative batch retries.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        transcode
+            .run(
+                &mut scene,
+                &mut PassContext::default().with_thread_pool(&pool),
+            )
+            .unwrap();
+        assert_eq!(scene.images, serial.images);
+    }
 }
 
 #[test]

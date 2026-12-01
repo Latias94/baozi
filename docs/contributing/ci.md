@@ -34,9 +34,10 @@ cargo +1.95.0 check --locked -p baozi --no-default-features --features parallel 
 
 Install the WASM target with `rustup target add --toolchain 1.95.0 wasm32-unknown-unknown`.
 
-The 12 fuzz targets have separate AddressSanitizer smoke jobs and a
+The 13 fuzz targets have separate AddressSanitizer smoke jobs and a
 [scheduled campaign](../../.github/workflows/fuzz.yml). The smoke matrix includes
-`draco_decode`, alongside format, registry, edit-lifecycle and export-roundtrip targets.
+`draco_decode` and `image_codec_transcode`, alongside format, registry, edit lifecycle,
+and export round-trip targets.
 [Fuzzing](fuzzing.md)
 
 The Rust and wild-corpus jobs pin Python 3.13. The hygiene, package and registry tools use the

@@ -57,9 +57,18 @@ fn rgba(image: &Image) -> (u32, u32, Vec<u8>) {
         .unwrap();
     let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut pixels).unwrap();
-    assert_eq!(info.color_type, png::ColorType::Rgba);
     assert_eq!(info.bit_depth, png::BitDepth::Eight);
     reader.finish().unwrap();
+    if info.color_type == png::ColorType::Rgb {
+        pixels = pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect();
+    } else {
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+    }
     (info.width, info.height, pixels)
 }
 

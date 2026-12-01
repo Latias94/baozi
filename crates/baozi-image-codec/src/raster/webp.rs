@@ -9,7 +9,8 @@ pub(super) fn checked_payload<'a>(
     bytes: &'a [u8],
     limits: DecodeLimits,
     request: DecodeContext<'_>,
-) -> Result<&'a [u8], PostProcessError> {
+    passthrough_maximum: Option<u32>,
+) -> Result<Option<&'a [u8]>, PostProcessError> {
     let malformed = || Format::WebP.invalid("invalid or truncated RIFF chunks");
     let [
         b'R',
@@ -113,17 +114,20 @@ pub(super) fn checked_payload<'a>(
         first = false;
     }
     let (dimensions, lossless) = frame.ok_or_else(malformed)?;
+    let alpha = if !lossless && has_alpha {
+        Some(alpha.ok_or_else(malformed)?)
+    } else {
+        None
+    };
+    if passthrough_maximum.is_some_and(|maximum| dimensions.longest() <= maximum) {
+        return Ok(None);
+    }
     if lossless {
         check_lossless_planes(limits, dimensions, has_alpha)?;
     } else {
-        let alpha = if has_alpha {
-            Some(alpha.ok_or_else(malformed)?)
-        } else {
-            None
-        };
         check_lossy_planes(limits, dimensions, alpha)?;
     }
-    Ok(&bytes[..end])
+    Ok(Some(&bytes[..end]))
 }
 
 fn check_lossless_planes(

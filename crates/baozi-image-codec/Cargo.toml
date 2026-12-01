@@ -22,14 +22,13 @@ parallel = ["dep:rayon", "baozi-postprocess/parallel"]
 baozi-core.workspace = true
 baozi-import.workspace = true
 baozi-postprocess.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["bmp", "tga", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "tga", "webp"] }
 image-webp = "0.2.4"
 png = { version = "0.18", default-features = false }
 rusty_dds = { version = "0.11.6", default-features = false, features = ["decode"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 zune-jpeg = { version = "0.5", default-features = false }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = { workspace = true, optional = true }
 
-[dev-dependencies]
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }

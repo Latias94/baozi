@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use baozi_core::{Image, ImageData, PixelFormat, Scene};
 use baozi_postprocess::{ImageTranscoder, Pipeline, PostProcessErrorKind, TranscodeImages};
 
-use super::mipmaps::Filter;
 use super::*;
+use crate::resize::Filter;
 
 #[derive(Default)]
 struct Settings {
@@ -13,6 +13,7 @@ struct Settings {
     srgb: bool,
     normal_map: bool,
     mipmaps: bool,
+    supercompression: Ktx2Supercompression,
 }
 
 impl ImageTranscoder for Settings {
@@ -37,9 +38,13 @@ impl ImageTranscoder for Settings {
             request,
             self.limits,
             rgba,
-            self.srgb,
-            self.normal_map,
-            self.mipmaps,
+            Encoding {
+                srgb: self.srgb,
+                normal_map: self.normal_map,
+                mipmaps: self.mipmaps,
+                supercompression: self.supercompression,
+                ..Encoding::default()
+            },
         )
         .map(Some)
     }
@@ -94,7 +99,7 @@ fn resize(
     normal_map: bool,
 ) -> Vec<u8> {
     let limits = DecodeLimits::default();
-    Filter::new(srgb, normal_map)
+    Filter::new(srgb, normal_map, false)
         .resize(
             limits.dimensions(source[0], source[1]).unwrap(),
             pixels.as_flattened(),
@@ -156,6 +161,72 @@ fn writes_exact_ktx2_framing_and_srgb_dfd() {
     );
     assert_eq!(&dfd[32..36], &[0; 4]);
     assert_eq!(&bytes[220..224], &[0; 4]);
+}
+
+#[test]
+fn zstd_levels_are_contiguous_and_inflate_to_the_uncompressed_uastc_blocks() {
+    use std::io::Read;
+
+    let size = [32, 16];
+    let pixels = [217, 64, 13, 255].repeat(32 * 16);
+    let settings = |supercompression| Settings {
+        mipmaps: true,
+        srgb: true,
+        supercompression,
+        ..Settings::default()
+    };
+    let plain = transcode(
+        size,
+        pixels.clone(),
+        settings(Ktx2Supercompression::None),
+        usize::MAX,
+    )
+    .unwrap();
+    let zstd = settings(Ktx2Supercompression::zstd());
+    let compressed = transcode(size, pixels.clone(), zstd, usize::MAX).unwrap();
+    let count = read_u32(&compressed, 40) as usize;
+    assert_eq!(count, 6);
+    assert_eq!(read_u32(&compressed, 44), 2);
+    assert_eq!(
+        [read_u64(&compressed, 64), read_u64(&compressed, 72)],
+        [0, 0]
+    );
+    let mut next = (read_u32(&compressed, 48) + read_u32(&compressed, 52)) as usize;
+    assert!(!next.is_multiple_of(16));
+    for mip in (0..count).rev() {
+        let entry = 80 + mip * 24;
+        assert_eq!(read_u64(&compressed, entry), next as u64);
+        let frame = level_bytes(&compressed, mip);
+        let expected = level_bytes(&plain, mip);
+        assert_eq!(read_u64(&compressed, entry + 16), expected.len() as u64);
+        let mut inflated = Vec::new();
+        ruzstd::decoding::StreamingDecoder::new(frame)
+            .unwrap()
+            .read_to_end(&mut inflated)
+            .unwrap();
+        assert_eq!(inflated, expected);
+        next += frame.len();
+    }
+    assert_eq!(next, compressed.len());
+    assert!(compressed.len() < plain.len());
+    assert_eq!(
+        transcode(
+            size,
+            pixels.clone(),
+            settings(Ktx2Supercompression::zstd()),
+            next
+        )
+        .unwrap(),
+        compressed
+    );
+    let error = transcode(
+        size,
+        pixels,
+        settings(Ktx2Supercompression::zstd()),
+        next - 1,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("output budget"));
 }
 
 #[test]
@@ -275,6 +346,23 @@ fn srgb_color_uses_linear_light_without_gamma_correcting_alpha() {
         [188, 188, 188, 128]
     );
     assert_eq!(resize([2, 1], [1, 1], &pixels, false, false), [128; 4]);
+
+    let limits = DecodeLimits::default();
+    let source = limits.dimensions(2, 1).unwrap();
+    let target = limits.dimensions(1, 1).unwrap();
+    let filter = Filter::new(true, false, true);
+    assert_eq!(
+        filter
+            .resize(source, pixels.as_flattened(), target, || Ok(()))
+            .unwrap(),
+        [255, 255, 255, 128]
+    );
+    assert_eq!(
+        filter
+            .resize(source, &[200, 10, 50, 0, 5, 25, 255, 0], target, || Ok(()))
+            .unwrap(),
+        [0; 4]
+    );
 }
 
 #[test]
@@ -307,7 +395,7 @@ fn filtering_checks_for_cancellation_during_rows() {
     let source = limits.dimensions(5, 5).unwrap();
     let target = limits.dimensions(8, 8).unwrap();
     let mut polls = 0;
-    let error = Filter::new(false, false)
+    let error = Filter::new(false, false, false)
         .resize(source, &[255; 100], target, || {
             polls += 1;
             if polls == 3 {

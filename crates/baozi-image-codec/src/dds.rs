@@ -13,7 +13,8 @@ pub(crate) fn decode(
     limits: DecodeLimits,
     request: DecodeContext<'_>,
     bytes: &[u8],
-) -> Result<Rgba<'static>, PostProcessError> {
+    passthrough_maximum: Option<u32>,
+) -> Result<Option<Rgba<'static>>, PostProcessError> {
     let mut dds = DdsView::parse(bytes).map_err(invalid)?;
     if dds.is_cubemap()
         || dds
@@ -55,16 +56,19 @@ pub(crate) fn decode(
     dds.surface(SubresourceId::mip_layer(levels - 1, 0))
         .map_err(invalid)?;
     request.check_cancelled()?;
+    if passthrough_maximum.is_some_and(|maximum| dimensions.longest() <= maximum) {
+        return Ok(None);
+    }
     let pixels = match layout {
         Layout::Rgba8 { signed_channels } => {
             decode_rgba8(request, dimensions, &dds, alpha, signed_channels)?
         }
         Layout::FloatRows => decode_float_rows(request, limits, dimensions, &dds, alpha)?,
     };
-    Ok(Rgba {
+    Ok(Some(Rgba {
         dimensions,
         bytes: Cow::Owned(pixels),
-    })
+    }))
 }
 
 fn invalid(error: impl fmt::Display) -> PostProcessError {

@@ -74,19 +74,22 @@ new companions and restore replaced ones.
 
 - `--space wgpu|vulkan|opengl|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
 - `--unit mm|cm|m|in` overrides the target length unit, including the unit selected by `--space`. An asset with unknown source units is labeled without rescaling its coordinates. Use `--unit m` or omit the option for glTF and GLB, which always store lengths in meters.
-- `--preset none|fast|quality|max|gpu` selects a postprocessing preset. `none` is the default. `fast`, `quality`, and `max` use the corresponding real-time and maximum-quality pipelines. `gpu` uses `Pipeline::for_gpu`, including position narrowing, vertex-domain attributes, a four-weight skin limit, and metallic-roughness material fitting. It defaults to glTF axes for glTF, GLB, and OpenUSD, native axes for 3MF, and wgpu space for other outputs. Explicit `--space` and `--unit` override the default where supported. The export loss policy applies after conditioning.
-- `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF.
+- `--preset none|fast|quality|max|gpu|web` selects a postprocessing preset. `none` is the default. `fast`, `quality`, and `max` use the corresponding real-time and maximum-quality pipelines. `gpu` uses `Pipeline::for_gpu`, including position narrowing, vertex-domain attributes, a four-weight skin limit, and metallic-roughness material fitting. `web` uses the `quality` pipeline with space conversion, optimization, and a 2048-pixel texture cap. For glTF and GLB it defaults to Meshopt and the `web` texture format. For other outputs it defaults to `preserve` and leaves geometry compression off. Both `gpu` and `web` default to glTF axes for glTF, GLB, and OpenUSD, native axes for 3MF, and wgpu space for other outputs. Explicit `--space` and `--unit` override the default where supported. The export loss policy applies after conditioning.
+- `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF. Use `--optimize=false` to disable these optimization passes for a preset.
 - `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence.
 - `--scene INDEX` imports a zero-based glTF, GLB, or VRM source scene.
-- `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. The default is `none`.
-- `--texture-format preserve|png|webp|ktx2` transcodes supported textures after geometry processing. `preserve` is the default and leaves image encodings unchanged. `png` explicitly converts supported images, including JPEG, to PNG. The lossless WebP and KTX2 UASTC targets require `.gltf` or `.glb` output.
-- `--mipmaps` generates a full mip chain down to 1×1 and requires `--texture-format ktx2`. Without this flag, generated KTX2 textures contain only the base level.
+- `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. It defaults to `meshopt` with the `web` preset and to `none` otherwise.
+- `--texture-format preserve|png|jpeg|webp|web|ktx2` transcodes supported textures after geometry processing. `preserve` is the default outside the `web` preset's glTF and GLB outputs. It leaves images within the size cap unchanged. Resized JPEG and WebP images keep their encoding, and other resized images become PNG. `png` converts supported images to PNG, `jpeg` encodes opaque color maps, and `web` selects JPEG for opaque color maps and lossless WebP for other maps. The `web`, `webp`, and KTX2 UASTC targets require `.gltf` or `.glb` output.
+- `--max-texture-size PIXELS` caps the longest texture side while preserving its aspect ratio within pixel rounding. The minimum is 1 pixel. KTX2 requires at least 4 pixels and aligns resized images to 4×4 blocks. Outside the `web` preset, resizing is opt-in.
+- `--ktx2-supercompression none|zstd` selects KTX2 supercompression and defaults to `zstd` for KTX2.
+- `--mipmaps` generates a full KTX2 mip chain down to 1×1. The `web` preset enables mipmaps when you select `--texture-format ktx2`. Use `--mipmaps=false` to write only the base level, which is the default for KTX2 with other presets.
+- `--jpeg-quality QUALITY` sets the JPEG quality for the `jpeg` and `web` texture formats, and for JPEGs resized in `preserve` mode. The range is 1 to 100 and the default is 85.
 - `--simplify RATIO` triangulates surfaces and targets that fraction of each indexed triangle list. `0` requests maximum simplification. Boundary, seam, and topology constraints can retain more triangles than requested.
 - `--bake-frame SEC` samples the first animation, or the rest pose when there is no clip, and exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. It deforms authored face and corner normals by splitting vertices along attribute seams where needed. VRM SpringBone metadata is retained.
 - `--gltf-buffer auto|embedded|separate` controls buffer placement for `.gltf`. `auto` chooses a sibling `.bin` for file export. GLB stores its buffer in its binary chunk.
 - `--gltf-images embedded|separate` controls image placement for glTF and GLB. `embedded` is the default, and `separate` writes images next to the primary file.
 - `--stl-ascii` and `--ply-ascii` select text output for their respective formats.
-- `--max-file-bytes` and `--max-total-bytes` override the byte budgets for import. `--max-vertices`, `--max-indices`, and `--max-meshes` cap geometry at import and again at baking, before optional postprocessing and export. The bake counts materialized meshes, their vertices after welding, and their explicit indices. Placements that share a baked mesh count its geometry once.
+- `--max-file-bytes` and `--max-total-bytes` override the byte budgets for import. Both also cap encoded input during texture transcoding, and `--max-total-bytes` caps per-image decoder memory. `--max-vertices`, `--max-indices`, and `--max-meshes` cap geometry at import and again at baking, before optional postprocessing and export. The bake counts materialized meshes, their vertices after welding, and their explicit indices. Placements that share a baked mesh count its geometry once.
 - `--overwrite` allows atomic replacement of conflicting regular sidecars.
 - `--progress` reports import, baking, postprocessing, and export progress to stderr. Press Ctrl-C to request cancellation.
 - `--strict` enables strict import.
@@ -94,11 +97,13 @@ new companions and restore replaced ones.
 
 `baozi convert model.3mf model.glb --strict --loss-policy lenient` validates the input in Strict mode and reports any export losses as warnings.
 
-To convert OBJ textures such as TGA or DDS and compress geometry in the same command:
+The `web` preset can convert OBJ textures such as TGA or DDS and compress geometry in the same command.
 
 ```sh
-baozi convert model.obj model.glb --compress meshopt --texture-format webp
-baozi convert model.obj model.glb --compress meshopt --texture-format ktx2 --mipmaps
+baozi convert model.obj model.glb --preset web
+baozi convert model.obj model.glb --preset web --texture-format ktx2
+baozi convert model.obj model.glb --preset web --texture-format ktx2 --mipmaps=false --ktx2-supercompression none
+baozi convert model.obj model.glb --preset web --texture-format jpeg --jpeg-quality 90 --compress none
 ```
 
 Meshopt-compressed geometry requires `EXT_meshopt_compression`. Transcoded WebP and KTX2

@@ -1,3 +1,5 @@
+mod presets;
+
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -6,11 +8,11 @@ use baozi::export::formats::gltf::{GltfBufferLayout, GltfCompression, GltfImageL
 use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
 use baozi::export::{ExportMode, Exporter, SidecarPolicy};
 use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
-use baozi::image_codec::TextureTranscoder;
-use baozi::postprocess::{PassContext, PostProcessProgress, SimplifyMesh};
-use baozi::{CancellationToken, ImportLimits, Pipeline, PostProcessFlags, SceneSpace};
+use baozi::postprocess::{PassContext, PostProcessProgress};
+use baozi::{CancellationToken, ImportLimits, SceneSpace};
 use clap::{Args, ValueEnum};
 
+use self::presets::{Compression, Preset, PresetOptions, Supercompression, TextureFormat};
 use crate::{bake, finite_seconds, importer, read, write_import_diagnostics};
 
 #[derive(Args)]
@@ -28,15 +30,15 @@ pub(crate) struct Convert {
     /// Target length unit. glTF and GLB use meters.
     #[arg(long, value_enum)]
     unit: Option<Unit>,
-    /// Geometry processing preset.
+    /// Geometry and texture processing preset.
     #[arg(long, value_enum, default_value_t = Preset::None)]
     preset: Preset,
     /// Reflect V when postprocessing does not set a target UV origin.
     #[arg(long)]
     flip_uvs: bool,
-    /// Optimize materials, hierarchy, draw order, and vertex locality.
-    #[arg(long)]
-    optimize: bool,
+    /// Optimize materials, hierarchy, draw order, and vertex locality. Use --optimize=false to disable.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    optimize: Option<bool>,
     /// Import using Baozi's strict mode.
     #[arg(long)]
     strict: bool,
@@ -47,14 +49,23 @@ pub(crate) struct Convert {
     #[arg(long)]
     scene: Option<usize>,
     /// Geometry encoding for glTF or GLB.
-    #[arg(long, value_enum, default_value_t = Compression::None)]
-    compress: Compression,
-    /// Texture encoding to apply before export. WebP and KTX2 require glTF or GLB.
-    #[arg(long, value_enum, default_value_t = TextureFormat::Preserve)]
-    texture_format: TextureFormat,
-    /// Generate a full mip chain down to 1x1. Requires --texture-format ktx2.
-    #[arg(long)]
-    mipmaps: bool,
+    #[arg(long, value_enum)]
+    compress: Option<Compression>,
+    /// Texture encoding before export. Web, WebP, and KTX2 require glTF or GLB.
+    #[arg(long, value_enum)]
+    texture_format: Option<TextureFormat>,
+    /// Generate a full KTX2 mip chain down to 1x1. Use --mipmaps=false for the base level only.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    mipmaps: Option<bool>,
+    /// Maximum output texture width or height in pixels. KTX2 requires at least 4.
+    #[arg(long, value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(1..))]
+    max_texture_size: Option<u32>,
+    /// Supercompression for KTX2 textures. Defaults to zstd for KTX2.
+    #[arg(long, value_enum)]
+    ktx2_supercompression: Option<Supercompression>,
+    /// JPEG quality from 1 to 100 when encoding or resizing JPEG textures. Defaults to 85.
+    #[arg(long, value_name = "QUALITY", value_parser = clap::value_parser!(u8).range(1..=100))]
+    jpeg_quality: Option<u8>,
     /// Target fraction of triangles to keep, from 0 to 1.
     #[arg(long, value_parser = simplify_ratio)]
     simplify: Option<f32>,
@@ -85,10 +96,10 @@ pub(crate) struct Convert {
 
 #[derive(Args)]
 struct Limits {
-    /// Maximum number of bytes in one input or embedded resource.
+    /// Maximum number of bytes in one input, embedded resource, or encoded texture source.
     #[arg(long)]
     max_file_bytes: Option<u64>,
-    /// Maximum cumulative input and decoder bytes.
+    /// Maximum cumulative import bytes and ceiling for per-image texture decoding.
     #[arg(long)]
     max_total_bytes: Option<u64>,
     /// Maximum number of vertices in the imported or baked scene.
@@ -102,8 +113,8 @@ struct Limits {
     max_meshes: Option<usize>,
 }
 
-impl From<Limits> for ImportLimits {
-    fn from(overrides: Limits) -> Self {
+impl From<&Limits> for ImportLimits {
+    fn from(overrides: &Limits) -> Self {
         let defaults = Self::default();
         defaults
             .with_max_file_bytes(overrides.max_file_bytes.unwrap_or(defaults.max_file_bytes))
@@ -158,40 +169,6 @@ impl From<LossPolicy> for ExportMode {
             LossPolicy::Strict => Self::Strict,
         }
     }
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Preset {
-    None,
-    Fast,
-    Quality,
-    Max,
-    Gpu,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Compression {
-    None,
-    Quantize,
-    Meshopt,
-}
-
-impl From<Compression> for GltfCompression {
-    fn from(compression: Compression) -> Self {
-        match compression {
-            Compression::None => Self::None,
-            Compression::Quantize => Self::Quantized,
-            Compression::Meshopt => Self::Meshopt,
-        }
-    }
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum TextureFormat {
-    Preserve,
-    Png,
-    Webp,
-    Ktx2,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -259,10 +236,8 @@ impl Convert {
     }
 
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
-        if self.mipmaps && !matches!(self.texture_format, TextureFormat::Ktx2) {
-            return Err("--mipmaps requires --texture-format ktx2.");
-        }
-        if self.is_gltf_output() {
+        let options = PresetOptions::resolve(self);
+        if options.gltf_output {
             if !matches!(self.space, None | Some(Space::Gltf)) {
                 return Err(
                     "glTF and GLB outputs use glTF conventions. Omit --space or use --space gltf.",
@@ -274,17 +249,15 @@ impl Convert {
             if self.writes("glb") && matches!(self.gltf_buffer, Buffer::Separate) {
                 return Err("A separate glTF buffer requires .gltf output.");
             }
-        } else if matches!(
-            self.texture_format,
-            TextureFormat::Webp | TextureFormat::Ktx2
-        ) {
-            return Err("WebP and KTX2 texture formats require .gltf or .glb output.");
-        } else if !matches!(self.compress, Compression::None)
+        } else if options.texture_format.requires_gltf() {
+            return Err("Web, WebP, and KTX2 texture formats require .gltf or .glb output.");
+        } else if !matches!(options.compress, Compression::None)
             || !matches!(self.gltf_buffer, Buffer::Embedded)
             || !matches!(self.gltf_images, Images::Embedded)
         {
             return Err("Compression and glTF resource placement require .gltf or .glb output.");
         }
+        options.check_texture_flags(self)?;
         if self.stl_ascii && !self.writes("stl") {
             return Err("--stl-ascii requires .stl output.");
         }
@@ -294,85 +267,15 @@ impl Convert {
         Ok(())
     }
 
-    fn pipeline(&self) -> Option<Pipeline> {
-        use PostProcessFlags as Flags;
-
-        let gltf_output = self.is_gltf_output();
-        let gpu_space =
-            if gltf_output || ["usda", "usdc", "usdz"].iter().any(|ext| self.writes(ext)) {
-                SceneSpace::GLTF
-            } else if self.writes("3mf") {
-                SceneSpace::BLENDER
-            } else {
-                SceneSpace::WGPU
-            };
-        let mut target_space = self.space.filter(|_| !gltf_output).map(SceneSpace::from);
-        if !gltf_output && let Some(unit) = self.unit {
-            target_space
-                .get_or_insert(match self.preset {
-                    Preset::Gpu => gpu_space,
-                    _ => SceneSpace::UNKNOWN,
-                })
-                .unit_scale_to_meters = Some(unit.meters());
-        }
-        let mut flags = Flags::empty();
-        flags.set(Flags::FLIP_UVS, self.flip_uvs);
-        if self.optimize {
-            flags.insert(
-                Flags::REMOVE_REDUNDANT_MATERIALS
-                    | Flags::OPTIMIZE_GRAPH
-                    | Flags::OPTIMIZE_MESHES
-                    | Flags::OPTIMIZE_VERTEX_CACHE
-                    | Flags::OPTIMIZE_OVERDRAW
-                    | Flags::OPTIMIZE_VERTEX_FETCH,
-            );
-        }
-        flags.set(
-            Flags::TRIANGULATE,
-            self.simplify.is_some()
-                || self.optimize && (gltf_output || self.writes("stl") || self.writes("3mf")),
-        );
-        let transcoder = match self.texture_format {
-            TextureFormat::Preserve => None,
-            TextureFormat::Png => Some(TextureTranscoder::png().with_native_passthrough(false)),
-            TextureFormat::Webp => Some(TextureTranscoder::webp()),
-            TextureFormat::Ktx2 => Some(TextureTranscoder::ktx2_uastc().with_mipmaps(self.mipmaps)),
-        };
-        let mut pipeline = match self.preset {
-            Preset::None if flags.is_empty() && target_space.is_none() && transcoder.is_none() => {
-                return None;
-            }
-            Preset::None => Pipeline::new(),
-            Preset::Fast => Pipeline::realtime_fast(),
-            Preset::Quality => Pipeline::realtime_quality(),
-            Preset::Max => Pipeline::max_quality(),
-            Preset::Gpu => Pipeline::for_gpu(target_space.take().unwrap_or(gpu_space)),
-        }
-        .with_flags(flags);
-        if let Some(ratio) = self.simplify {
-            pipeline = if ratio == 0.0 {
-                pipeline.with_simplify(SimplifyMesh::default().with_target_triangles(Some(0)))
-            } else {
-                pipeline.with_simplify_ratio(ratio)
-            };
-        }
-        if let Some(space) = target_space {
-            pipeline = pipeline.with_target_space(space);
-        }
-        if let Some(transcoder) = transcoder {
-            pipeline = pipeline.with(transcoder.into_pass());
-        }
-        Some(pipeline)
-    }
-
     pub(crate) fn run(
         self,
         cancellation: &CancellationToken,
         stdout: &mut impl Write,
         stderr: &mut impl Write,
     ) -> Result<(), Box<dyn Error>> {
-        let pipeline = self.pipeline();
-        let limits = self.limits.into();
+        let options = PresetOptions::resolve(&self);
+        let limits = ImportLimits::from(&self.limits);
+        let pipeline = options.pipeline(&self, limits);
         let mut importer = importer(self.strict, cancellation).with_limits(limits);
         if let Some(index) = self.scene {
             importer = importer.with_option(
@@ -419,7 +322,7 @@ impl Convert {
             .with_cancellation(cancellation.clone())
             .with_mode(self.loss_policy.into())
             .with_option(GltfBufferLayout::from(self.gltf_buffer))
-            .with_option(GltfCompression::from(self.compress))
+            .with_option(GltfCompression::from(options.compress))
             .with_option(GltfImageLayout::from(self.gltf_images));
         if self.overwrite {
             exporter = exporter.with_option(SidecarPolicy::Overwrite);

@@ -203,7 +203,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, fbx_import, collada_import, usd_import, registry_detection, edit_lifecycle, export_roundtrip, draco_decode]
+        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, fbx_import, collada_import, usd_import, registry_detection, edit_lifecycle, export_roundtrip, draco_decode, image_codec_transcode]
     env:
       FUZZ_TARGET: ${{ matrix.target }}
     steps:

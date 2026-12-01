@@ -7,6 +7,20 @@ use image::ColorType;
 use crate::decode::DecodeContext;
 use crate::{DecodeLimits, Dimensions, Rgba};
 
+pub(crate) fn validate_raw(
+    dimensions: Dimensions,
+    format: PixelFormat,
+    bytes: &[u8],
+) -> Result<(), PostProcessError> {
+    let bpp = format.bytes_per_pixel();
+    if dimensions.pixels.checked_mul(bpp) != Some(bytes.len()) {
+        return Err(PostProcessError::invalid(
+            "raw image pixel byte count does not match its layout",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn raw<'a>(
     limits: DecodeLimits,
     request: DecodeContext<'_>,
@@ -14,12 +28,8 @@ pub(crate) fn raw<'a>(
     format: PixelFormat,
     bytes: &'a [u8],
 ) -> Result<Rgba<'a>, PostProcessError> {
+    validate_raw(dimensions, format, bytes)?;
     let bpp = format.bytes_per_pixel();
-    if dimensions.pixels.checked_mul(bpp) != Some(bytes.len()) {
-        return Err(PostProcessError::invalid(
-            "raw image pixel byte count does not match its layout",
-        ));
-    }
     let bytes = if format == PixelFormat::Rgba8 {
         Cow::Borrowed(bytes)
     } else {

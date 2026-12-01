@@ -2,10 +2,10 @@ use baozi_core::SharedBytes;
 use std::io::Cursor;
 
 use baozi_core::{
-    Image, ImageData, ImageId, Material, PixelFormat, Scene, Texture, TextureBinding, TextureId,
-    TextureRole,
+    AlphaMode, CancellationToken, ColorInterpretation, Image, ImageData, ImageId, Material,
+    PixelFormat, Scene, Texture, TextureBinding, TextureId, TextureRole,
 };
-use baozi_image_codec::TextureTranscoder;
+use baozi_image_codec::{DecodeLimits, TextureTranscoder, decode_image_rgba8};
 use baozi_postprocess::{PassContext, PostProcessPass};
 
 fn image(width: u32, height: u32, bytes: Vec<u8>) -> Image {
@@ -26,6 +26,214 @@ fn encoded<'a>(image: &'a Image, mime: &str) -> &'a [u8] {
     };
     assert_eq!(media_type.as_deref(), Some(mime));
     bytes
+}
+
+fn run(codec: TextureTranscoder, scene: &mut Scene) {
+    codec
+        .into_pass()
+        .run(scene, &mut PassContext::default())
+        .unwrap();
+}
+
+fn bind(scene: &mut Scene, image: ImageId, role: TextureRole) -> &mut TextureBinding {
+    let texture = scene.add_texture(Texture::new(image));
+    if scene.materials.is_empty() {
+        scene.materials.push(Material::default());
+    }
+    scene.materials[0]
+        .bindings
+        .push(TextureBinding::new(role, texture));
+    scene.materials[0].bindings.last_mut().unwrap()
+}
+
+#[test]
+fn web_routes_from_source_opacity_and_color_usage() {
+    let mut scene = Scene::new();
+    let opaque = [56, 104, 183, 255].repeat(16);
+    let mut translucent = opaque.clone();
+    translucent[3] = 254; // Rounds to opaque after a 4×4 to 1×1 resize.
+    scene.images = vec![image(4, 4, opaque); 6];
+    scene.images[2] = image(4, 4, translucent);
+    bind(&mut scene, ImageId(0), TextureRole::BaseColor);
+    bind(&mut scene, ImageId(1), TextureRole::Diffuse).color_interpretation =
+        ColorInterpretation::LinearColor;
+    bind(&mut scene, ImageId(2), TextureRole::BaseColor);
+    bind(&mut scene, ImageId(3), TextureRole::Normal);
+    bind(&mut scene, ImageId(4), TextureRole::Occlusion);
+
+    run(
+        TextureTranscoder::web().with_max_dimension(Some(1)),
+        &mut scene,
+    );
+    for (index, image) in scene.images.iter().enumerate() {
+        let expected = if index < 2 {
+            "image/jpeg"
+        } else {
+            "image/webp"
+        };
+        encoded(image, expected);
+        let pixels =
+            decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new()).unwrap();
+        assert_eq!((pixels.width, pixels.height), (1, 1));
+    }
+}
+
+#[test]
+fn jpeg_rejects_alpha_and_non_color_data_and_honors_the_output_ceiling() {
+    let mut scene = Scene::new();
+    scene
+        .images
+        .push(image(8, 8, [56, 104, 183, 255].repeat(64)));
+    let mut rejected = scene.clone();
+    let codec = TextureTranscoder::jpeg();
+    let pass = codec.clone().into_pass();
+    assert!(
+        pass.run(&mut rejected, &mut PassContext::default())
+            .unwrap_err()
+            .to_string()
+            .contains("opaque color")
+    );
+    bind(&mut rejected, ImageId(0), TextureRole::BaseColor);
+    rejected.images[0] = image(8, 8, [56, 104, 183, 1].repeat(64));
+    assert!(
+        pass.run(&mut rejected, &mut PassContext::default())
+            .unwrap_err()
+            .to_string()
+            .contains("opaque color")
+    );
+
+    bind(&mut scene, ImageId(0), TextureRole::BaseColor);
+    let mut full = scene.clone();
+    run(codec.clone(), &mut full);
+    let size = encoded(&full.images[0], "image/jpeg").len();
+    let mut exact = scene.clone();
+    codec
+        .clone()
+        .into_pass()
+        .with_max_output_bytes(size)
+        .run(&mut exact, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(exact.images, full.images);
+    let original = scene.images.clone();
+    let error = codec
+        .into_pass()
+        .with_max_output_bytes(size - 1)
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap_err();
+    assert!(error.to_string().contains("output budget"), "{error}");
+    assert_eq!(scene.images, original);
+}
+
+#[test]
+fn preserve_keeps_in_range_images_and_resizes_png_jpeg_and_webp_in_their_original_encoding() {
+    let source = image(8, 4, [50, 100, 200, 255].repeat(32));
+    let mut images = Vec::new();
+    for (codec, mime) in [
+        (TextureTranscoder::png(), "image/png"),
+        (TextureTranscoder::jpeg(), "image/jpeg"),
+        (TextureTranscoder::webp(), "image/webp"),
+    ] {
+        let mut scene = Scene::new();
+        scene.images.push(source.clone());
+        bind(&mut scene, ImageId(0), TextureRole::BaseColor);
+        run(codec, &mut scene);
+        encoded(&scene.images[0], mime);
+        images.push((scene.images.remove(0), mime));
+    }
+    let mut scene = Scene::new();
+    scene
+        .images
+        .extend(images.iter().map(|(image, _)| image.clone()));
+    let parked = scene.images.clone();
+    TextureTranscoder::preserve()
+        .with_max_dimension(Some(8))
+        .into_pass()
+        .with_max_output_bytes(0)
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(scene.images, parked);
+    run(
+        TextureTranscoder::preserve().with_max_dimension(Some(4)),
+        &mut scene,
+    );
+    for (image, (_, mime)) in scene.images.iter().zip(images) {
+        encoded(image, mime);
+        let pixels =
+            decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new()).unwrap();
+        assert_eq!((pixels.width, pixels.height), (4, 2));
+    }
+    let mut png_target = Scene::new();
+    png_target.images.extend(parked.into_iter().take(2));
+    run(
+        TextureTranscoder::png().with_max_dimension(Some(4)),
+        &mut png_target,
+    );
+    for image in &png_target.images {
+        let decoder = png::Decoder::new(Cursor::new(encoded(image, "image/png")))
+            .read_info()
+            .unwrap();
+        assert_eq!((decoder.info().width, decoder.info().height), (4, 2));
+        assert_eq!(decoder.info().color_type, png::ColorType::Rgb);
+    }
+}
+
+#[test]
+fn downscaling_uses_opacity_only_for_masked_or_blended_base_color() {
+    let mut scene = Scene::new();
+    let samples = [0, 0, 0, 0, 255, 255, 255, 255].to_vec();
+    scene
+        .images
+        .extend((0..2).map(|_| image(2, 1, samples.clone())));
+    bind(&mut scene, ImageId(0), TextureRole::BaseColor);
+    bind(&mut scene, ImageId(1), TextureRole::SpecularGlossiness);
+    scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+    run(
+        TextureTranscoder::png().with_max_dimension(Some(1)),
+        &mut scene,
+    );
+    for (image, expected) in scene
+        .images
+        .iter()
+        .zip([[255, 255, 255, 128], [188, 188, 188, 128]])
+    {
+        let pixels =
+            decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new()).unwrap();
+        assert_eq!(pixels.bytes.as_ref(), expected);
+    }
+}
+
+#[test]
+fn ktx2_resize_stays_within_an_unaligned_maximum_and_mixed_resizes_fail() {
+    let mut scene = Scene::new();
+    scene
+        .images
+        .push(image(17, 11, [32, 64, 128, 255].repeat(17 * 11)));
+    bind(&mut scene, ImageId(0), TextureRole::BaseColor);
+    let mut ktx = scene.clone();
+    run(
+        TextureTranscoder::ktx2_uastc_zstd().with_max_dimension(Some(15)),
+        &mut ktx,
+    );
+    let bytes = encoded(&ktx.images[0], "image/ktx2");
+    assert_eq!([field(bytes, 20), field(bytes, 24)], [12, 4]);
+
+    bind(&mut scene, ImageId(0), TextureRole::Occlusion);
+    let original = scene.images.clone();
+    let error = TextureTranscoder::web()
+        .with_max_dimension(Some(15))
+        .into_pass()
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("mixed texture usages"),
+        "{error}"
+    );
+    assert_eq!(scene.images, original);
+    run(
+        TextureTranscoder::web().with_max_dimension(Some(17)),
+        &mut scene,
+    );
+    encoded(&scene.images[0], "image/webp");
 }
 
 #[test]
