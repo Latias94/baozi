@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#12161d"/>
+  <path d="M12 42c0 5.5 9 9.5 20 9.5s20-4 20-9.5v4.5c0 5.5-9 9.5-20 9.5s-20-4-20-9.5V42z" fill="#c98a3d"/>
+  <ellipse cx="32" cy="42" rx="20" ry="9" fill="#e0a458" opacity="0.28"/>
+  <path d="M15 39c0-11 7.2-19 14.2-21.8 1-.4 1.6-1.8 2.8-1.8s1.8 1.4 2.8 1.8C41.8 20 49 28 49 39c0 5-7.6 8.5-17 8.5S15 44 15 39z" fill="#f6efe2"/>
+  <path d="M32 15.8c-2 4.4-6.2 8.2-10.2 10.6M32 15.8c2 4.4 6.2 8.2 10.2 10.6M32 15.8c-.4 5.2-1.8 9.8-3.8 12.8M32 15.8c.4 5.2 1.8 9.8 3.8 12.8" stroke="#d5c1a3" stroke-width="2" stroke-linecap="round"/>
+  <ellipse cx="32" cy="15.8" rx="3.4" ry="2" fill="#e9dcc7"/>
+</svg>

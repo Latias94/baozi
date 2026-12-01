@@ -2,4 +2,9 @@
 /repo-ref
 /fuzz/target
 /fuzz/artifacts
+/web/dist
+/web/demo/wasm/target
+/web/demo/wasm/pkg
+/web/demo/app/node_modules
+/web/demo/app/dist
 __pycache__/

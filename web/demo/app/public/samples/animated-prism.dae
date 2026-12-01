@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><author>Baozi Web Demo</author></contributor>
+    <unit name="meter" meter="1.0"/>
+    <up_axis>Y_UP</up_axis>
+  </asset>
+  <library_effects>
+    <effect id="prism-fx">
+      <profile_COMMON>
+        <technique sid="common">
+          <phong>
+            <diffuse><color>0.22 0.62 0.96 1.0</color></diffuse>
+            <specular><color>0.85 0.92 1.0 1.0</color></specular>
+            <shininess><float>72.0</float></shininess>
+          </phong>
+        </technique>
+      </profile_COMMON>
+    </effect>
+    <effect id="base-fx">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert>
+            <diffuse><color>0.24 0.26 0.30 1.0</color></diffuse>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_materials>
+    <material id="prism-mat" name="CobaltPrism"><instance_effect url="#prism-fx"/></material>
+    <material id="base-mat" name="PedestalMat"><instance_effect url="#base-fx"/></material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="prism-geo" name="DiamondPrism">
+      <mesh>
+        <source id="prism-pos">
+          <float_array id="prism-pos-arr" count="18">
+            0 0.85 0
+            0.55 0 0
+            0 0 0.55
+            -0.55 0 0
+            0 0 -0.55
+            0 -0.85 0
+          </float_array>
+          <technique_common>
+            <accessor source="#prism-pos-arr" count="6" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="prism-verts"><input semantic="POSITION" source="#prism-pos"/></vertices>
+        <triangles material="prism-sym" count="8">
+          <input semantic="VERTEX" source="#prism-verts" offset="0"/>
+          <p>0 2 1  0 3 2  0 4 3  0 1 4  5 1 2  5 2 3  5 3 4  5 4 1</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="base-geo" name="Pedestal">
+      <mesh>
+        <source id="base-pos">
+          <float_array id="base-pos-arr" count="24">
+            -0.75 -1.15 -0.75  0.75 -1.15 -0.75  0.75 -1.15 0.75  -0.75 -1.15 0.75
+            -0.65 -0.95 -0.65  0.65 -0.95 -0.65  0.65 -0.95 0.65  -0.65 -0.95 0.65
+          </float_array>
+          <technique_common>
+            <accessor source="#base-pos-arr" count="8" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="base-verts"><input semantic="POSITION" source="#base-pos"/></vertices>
+        <triangles material="base-sym" count="12">
+          <input semantic="VERTEX" source="#base-verts" offset="0"/>
+          <p>4 7 6 4 6 5  0 1 2 0 2 3  0 4 5 0 5 1  1 5 6 1 6 2  2 6 7 2 7 3  3 7 4 3 4 0</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_animations>
+    <animation id="prism-spin">
+      <source id="spin-time">
+        <float_array id="spin-time-arr" count="5">0 1 2 3 4</float_array>
+        <technique_common><accessor source="#spin-time-arr" count="5" stride="1"><param name="TIME" type="float"/></accessor></technique_common>
+      </source>
+      <source id="spin-angle">
+        <float_array id="spin-angle-arr" count="5">0 90 180 270 360</float_array>
+        <technique_common><accessor source="#spin-angle-arr" count="5" stride="1"><param name="ANGLE" type="float"/></accessor></technique_common>
+      </source>
+      <source id="spin-interp">
+        <Name_array id="spin-interp-arr" count="5">LINEAR LINEAR LINEAR LINEAR LINEAR</Name_array>
+        <technique_common><accessor source="#spin-interp-arr" count="5" stride="1"><param name="INTERPOLATION" type="Name"/></accessor></technique_common>
+      </source>
+      <sampler id="spin-sampler">
+        <input semantic="INPUT" source="#spin-time"/>
+        <input semantic="OUTPUT" source="#spin-angle"/>
+        <input semantic="INTERPOLATION" source="#spin-interp"/>
+      </sampler>
+      <channel source="#spin-sampler" target="PrismNode/rotY.ANGLE"/>
+    </animation>
+  </library_animations>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="AnimatedPrism">
+      <node id="PedestalNode" name="Pedestal">
+        <instance_geometry url="#base-geo">
+          <bind_material><technique_common><instance_material symbol="base-sym" target="#base-mat"/></technique_common></bind_material>
+        </instance_geometry>
+      </node>
+      <node id="PrismNode" name="FloatingPrism">
+        <rotate sid="rotY">0 1 0 0</rotate>
+        <instance_geometry url="#prism-geo">
+          <bind_material><technique_common><instance_material symbol="prism-sym" target="#prism-mat"/></technique_common></bind_material>
+        </instance_geometry>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>

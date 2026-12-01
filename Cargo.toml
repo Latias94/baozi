@@ -23,7 +23,7 @@ members = [
     "tools/consumers/assets",
     "tools/consumers/render-wgpu",
 ]
-exclude = ["fuzz", "integrations/baozi-bevy"]
+exclude = ["fuzz", "integrations/baozi-bevy", "web/demo/wasm"]
 
 [workspace.package]
 version = "0.1.0"

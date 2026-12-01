@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Baozi — Pure-Rust 3D Asset Import, Conditioning &amp; Export</title>
+    <meta
+      name="description"
+      content="Memory-safe, pure-Rust 3D asset import, geometry conditioning, evaluation, texture transcoding, and export. Try the interactive WebAssembly workbench in your browser."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="./">
+          <img src="./favicon.svg" alt="" width="28" height="28" />
+          <span class="brand-name">baozi</span>
+          <span class="version-pill">v0.1.0</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a class="nav-link nav-link-primary" href="./demo/">Live WASM Demo</a>
+          <a class="nav-link" href="https://docs.rs/baozi" target="_blank" rel="noreferrer">docs.rs</a>
+          <a class="nav-link" href="https://crates.io/crates/baozi" target="_blank" rel="noreferrer">crates.io</a>
+          <a class="nav-link" href="https://github.com/Latias94/baozi" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="eyebrow-row">
+              <span class="badge badge-amber">#![forbid(unsafe_code)]</span>
+              <span class="badge badge-teal">9 Import Formats / 6 Export Formats</span>
+              <span class="badge">Native + WASM + Bevy 0.20</span>
+            </div>
+            <h1>Pure-Rust 3D asset pipeline built for untrusted files and modern GPUs.</h1>
+            <p class="lead">
+              Import glTF + Draco, OpenUSD (<code>.usdz</code>/<code>.usdc</code>/<code>.usda</code>),
+              FBX, COLLADA, 3MF, VRM 1.0, OBJ, PLY, and STL with strict byte budgets, run QEM LOD
+              simplification, meshlet partitioning, and KTX2 UASTC transcoding, then export directly
+              to GLB, USDZ, or CAD formats.
+            </p>
+            <div class="cta-row">
+              <a class="btn btn-primary" href="./demo/">
+                Open Interactive WASM Workbench
+                <span aria-hidden="true">-&gt;</span>
+              </a>
+              <button class="cmd-chip" id="copy-cargo" type="button" title="Copy cargo add command">
+                <code>cargo add baozi</code>
+                <span class="copy-hint" id="copy-hint">Copy</span>
+              </button>
+            </div>
+            <p class="micro-note">
+              The live workbench at <code>/demo/</code> runs 100% locally inside your browser's
+              WebAssembly sandbox. No models are uploaded to any server.
+            </p>
+          </div>
+
+          <div class="hero-card" aria-label="Architecture overview">
+            <div class="card-header">
+              <span class="dot dot-amber"></span>
+              <span class="dot dot-teal"></span>
+              <span class="dot dot-muted"></span>
+              <span class="card-title">baozi_pipeline.rs</span>
+            </div>
+            <pre class="code-preview"><code><span class="kw">use</span> baozi::{
+    Importer, ImportLimits, ImportMode,
+    Pipeline, PostProcessFlags, Exporter,
+};
+<span class="kw">use</span> baozi::export::formats::GltfCompression;
+
+<span class="kw">let</span> limits = ImportLimits::default()
+    .with_max_total_bytes(<span class="num">256</span> * <span class="num">1024</span> * <span class="num">1024</span>);
+
+<span class="kw">let mut</span> report = Importer::default()
+    .with_mode(ImportMode::Strict)
+    .with_limits(limits)
+    .read_file(<span class="str">"character.usdz"</span>)?;
+
+Pipeline::for_gpu(baozi::SceneSpace::WGPU)
+    .with_simplify_ratio(<span class="num">0.5</span>)
+    .run(&amp;<span class="kw">mut</span> report.scene)?;
+
+<span class="kw">let</span> (glb, _) = Exporter::default()
+    .with_option(GltfCompression::Meshopt)
+    .export_to_bytes(<span class="str">"ready.glb"</span>, &amp;report.scene)?;</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <h2>Built from first principles for engines, tools, and browsers</h2>
+            <p>Zero C/C++ toolchains. Explicit budgets, deterministic geometry checks, and clean ownership.</p>
+          </div>
+          <div class="feature-grid">
+            <article class="feature-card">
+              <h3>Bounded, Safe Parsing</h3>
+              <p>
+                Every importer runs under <code>#![forbid(unsafe_code)]</code> with explicit
+                <code>ImportLimits</code>, cooperative <code>CancellationToken</code>, and
+                switchable <code>Strict</code> / <code>Lenient</code> diagnostics.
+              </p>
+            </article>
+            <article class="feature-card">
+              <h3>GPU Conditioning &amp; Meshlets</h3>
+              <p>
+                Coordinate conversion (glTF, wgpu, Vulkan, Unity, Unreal, Blender), MikkTSpace
+                tangents, QEM simplification, vertex-cache/overdraw passes, and GPU meshlets.
+              </p>
+            </article>
+            <article class="feature-card">
+              <h3>Quality &amp; Capability Audits</h3>
+              <p>
+                Verify watertightness, non-manifold edges, double-precision surface area and signed
+                volume, canonical geometry SHA-256 hashes, and target engine whitelists.
+              </p>
+            </article>
+            <article class="feature-card">
+              <h3>Portable Texture &amp; Archive I/O</h3>
+              <p>
+                In-memory <code>MemoryAssetIo</code> and bounded <code>ZipAssetIo</code> pair with
+                pure-Rust PNG, WebP, and KTX2 UASTC (+ mipmaps) transcoding on native and WASM.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <h2>Format coverage</h2>
+            <p>All 9 importers and 6 exporters compile to <code>wasm32-unknown-unknown</code> out of the box.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="format-table">
+              <thead>
+                <tr>
+                  <th>Format</th>
+                  <th>Extensions</th>
+                  <th>Import</th>
+                  <th>Export</th>
+                  <th>Key Capabilities</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>glTF 2.0 / VRM 1.0</strong></td>
+                  <td><code>.glb</code> <code>.gltf</code> <code>.vrm</code></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td>Draco 2.2 decoding, <code>EXT_meshopt_compression</code>, PBR extensions, animations, VRM 1.0</td>
+                </tr>
+                <tr>
+                  <td><strong>OpenUSD</strong></td>
+                  <td><code>.usdz</code> <code>.usdc</code> <code>.usda</code></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td>Crate 0.8 binary + ASCII, 64-byte-aligned USDZ, UsdSkel + blend shapes, MaterialX</td>
+                </tr>
+                <tr>
+                  <td><strong>FBX</strong></td>
+                  <td><code>.fbx</code></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td><span class="tag">Import only</span></td>
+                  <td>Binary &amp; ASCII, pivots, skins, blend shapes, animations, custom properties</td>
+                </tr>
+                <tr>
+                  <td><strong>COLLADA</strong></td>
+                  <td><code>.dae</code></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td><span class="tag">Import only</span></td>
+                  <td>Hierarchy, controllers, morphs, animations, Phong/Lambert materials</td>
+                </tr>
+                <tr>
+                  <td><strong>3MF</strong></td>
+                  <td><code>.3mf</code></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td>CAD/3D-printing assemblies, materials, watertight verification</td>
+                </tr>
+                <tr>
+                  <td><strong>OBJ / MTL</strong></td>
+                  <td><code>.obj</code> <code>.mtl</code></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td>Multi-file sidecars, polygons, smoothing groups, PBR &amp; legacy materials</td>
+                </tr>
+                <tr>
+                  <td><strong>PLY &amp; STL</strong></td>
+                  <td><code>.ply</code> <code>.stl</code></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td><span class="tag tag-ok">Yes</span></td>
+                  <td>ASCII &amp; binary, vertex colors, double-precision CAD metrics</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="bottom-cta">
+            <a class="btn btn-primary" href="./demo/">Try all formats live in /demo/ -&gt;</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>Baozi — Dual-licensed under MIT OR Apache-2.0.</span>
+        <span>
+          <a href="./demo/">Interactive Demo</a>
+          <span class="sep">/</span>
+          <a href="https://github.com/Latias94/baozi" target="_blank" rel="noreferrer">Repository</a>
+          <span class="sep">/</span>
+          <a href="https://docs.rs/baozi" target="_blank" rel="noreferrer">Documentation</a>
+        </span>
+      </div>
+    </footer>
+
+    <script>
+      const btn = document.getElementById("copy-cargo");
+      const hint = document.getElementById("copy-hint");
+      if (btn && hint) {
+        btn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText("cargo add baozi");
+            hint.textContent = "Copied";
+            setTimeout(() => {
+              hint.textContent = "Copy";
+            }, 1600);
+          } catch {
+            hint.textContent = "cargo add baozi";
+          }
+        });
+      }
+    </script>
+  </body>
+</html>

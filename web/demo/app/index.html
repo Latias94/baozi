@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Baozi WASM Workbench — 3D Asset Inspector &amp; Transcoder</title>
+    <meta
+      name="description"
+      content="Inspect, audit, simplify, meshlet-partition, and transcode 3D assets locally in WebAssembly with pure-Rust Baozi."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  </head>
+  <body>
+    <div id="app" class="workbench">
+      <header class="topbar">
+        <div class="topbar-left">
+          <a class="brand" href="../" title="Back to Baozi home">
+            <img src="./favicon.svg" alt="" width="24" height="24" />
+            <span class="brand-name">baozi</span>
+            <span class="brand-sub">/demo</span>
+          </a>
+          <div class="sample-picker" role="group" aria-label="Curated samples">
+            <label for="sample-select" class="sr-only">Curated sample</label>
+            <select id="sample-select" class="select-compact"></select>
+            <button id="open-files-btn" class="btn-ghost" type="button" title="Open local files or ZIP">
+              Open Files / ZIP
+            </button>
+            <input
+              id="file-input"
+              type="file"
+              multiple
+              hidden
+              accept=".glb,.gltf,.vrm,.usdz,.usdc,.usda,.usd,.fbx,.dae,.3mf,.obj,.mtl,.ply,.stl,.zip,.bin,.png,.jpg,.jpeg,.webp,.tga,.bmp,.dds,.ktx2"
+            />
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="privacy-badge" title="All parsing, conditioning, and exporting run locally in WebAssembly">
+            <span class="live-dot"></span>
+            100% Local WASM / Zero Upload
+          </span>
+          <a class="top-link" href="../">Home</a>
+          <a class="top-link" href="https://docs.rs/baozi" target="_blank" rel="noreferrer">Docs</a>
+          <a class="top-link" href="https://github.com/Latias94/baozi" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </header>
+
+      <div id="progress-track" class="progress-track" hidden>
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+
+      <main class="workspace">
+        <section class="viewport-pane" id="drop-zone" aria-label="3D Viewport">
+          <canvas id="viewport-canvas"></canvas>
+
+          <div class="viewport-toolbar">
+            <div class="seg-group" id="shading-modes" role="group" aria-label="Shading mode">
+              <button class="seg-btn active" data-mode="pbr" type="button">PBR</button>
+              <button class="seg-btn" data-mode="wireframe" type="button">Wireframe</button>
+              <button class="seg-btn" data-mode="normals" type="button">Normals</button>
+              <button class="seg-btn" data-mode="uv" type="button">UV</button>
+              <button class="seg-btn" data-mode="meshlets" type="button">Meshlets</button>
+            </div>
+            <div class="seg-group">
+              <button class="seg-btn active" id="toggle-grid" type="button" title="Toggle ground grid">Grid</button>
+              <button class="seg-btn" id="toggle-bounds" type="button" title="Toggle bounding box">Bounds</button>
+              <button class="seg-btn" id="reset-camera" type="button" title="Reset camera framing (R)">Reset</button>
+            </div>
+          </div>
+
+          <div id="viewport-hud" class="viewport-hud">
+            <span id="hud-format">Initializing WASM...</span>
+          </div>
+
+          <div id="meshlet-hud" class="meshlet-hud" hidden></div>
+
+          <div id="anim-dock" class="anim-dock" hidden>
+            <div class="anim-row">
+              <button id="anim-play-btn" class="btn-icon" type="button" title="Play or pause animation">Pause</button>
+              <select id="anim-clip-select" class="select-compact"></select>
+              <input id="anim-scrubber" type="range" min="0" max="1" step="0.001" value="0" />
+              <span id="anim-time" class="mono-dim">0.00 / 0.00s</span>
+            </div>
+            <div id="morph-row" class="morph-row" hidden></div>
+          </div>
+
+          <div id="drop-overlay" class="drop-overlay" hidden>
+            <div class="drop-card">
+              <strong>Drop 3D model, folder, or ZIP archive</strong>
+              <span>glTF / GLB / VRM / USDZ / USDA / USDC / FBX / COLLADA / 3MF / OBJ+MTL / PLY / STL</span>
+            </div>
+          </div>
+
+          <div id="error-banner" class="error-banner" hidden></div>
+        </section>
+
+        <aside class="inspector-pane" aria-label="Asset Inspector">
+          <div class="tab-bar" role="tablist">
+            <button class="tab-btn active" data-tab="overview" role="tab" type="button">Overview</button>
+            <button class="tab-btn" data-tab="scene" role="tab" type="button">Scene</button>
+            <button class="tab-btn" data-tab="quality" role="tab" type="button">Quality</button>
+            <button class="tab-btn" data-tab="audit" role="tab" type="button">Audit</button>
+            <button class="tab-btn" data-tab="pipeline" role="tab" type="button">Export</button>
+            <button class="tab-btn" data-tab="diff" role="tab" type="button">Diff</button>
+          </div>
+          <div id="inspector-body" class="inspector-body">
+            <div class="empty-state">Loading Baozi WebAssembly runtime...</div>
+          </div>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
