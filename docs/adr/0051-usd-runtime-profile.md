@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-28
+updated: 2026-12-01
 authors:
   - Codex
 decision_type: architecture
@@ -82,9 +83,23 @@ approximate the affected opinion, arc, or object when the resulting scene is val
 | --- | --- |
 | Placement and space | Compose `Xform` ops in `xformOpOrder`, including supported translate, rotate, scale, quaternion, and matrix ops, in the documented USD matrix convention. Respect inverse ops and stack resets. Map `upAxis` and `metersPerUnit` to `SceneSpace` with stock Pixar defaults (Y-up, 0.01 m per unit) for absent metadata. Handle `Mesh.orientation` per mesh and keep any face-varying data aligned with its corners. |
 | Mesh | Decode polygon counts, indices, points, normals, `primvars:st` and named texture coordinates, and `primvars:displayColor`. Validate the declared interpolation domain and indexed primvar indirection. Preserve face material assignments through `GeomSubset`. Render a control cage in Lenient mode only with a diagnostic when the authored subdivision surface is unsupported. |
-| Shading | Resolve direct and inherited `UsdShade` material bindings, including `strongerThanDescendants`. Project `UsdPreviewSurface` networks with `UsdUVTexture`, `UsdPrimvarReader_float2`, and `UsdTransform2d`, retaining representable UV sets, transforms, texture channels, address modes, and color interpretation. Apply the loss policy to unrepresentable shader inputs or connections. |
-| Animation and skin | Map representable node and skeletal `timeSamples` to `AnimationClip` in seconds using USD's effective time-code rate. Rebase samples to the clip start and derive the duration from the authored range and retained samples. Resolve `SkelRoot`, `Skeleton`, `SkelAnimation`, and `SkelBindingAPI` for linear-blend skinning, including inherited bindings, joint remapping, rest and bind transforms, `geomBindTransform`, and joint influences. Apply the loss policy to animated matrix ops, unsupported animated attributes, USD blend shapes, and dual-quaternion skinning. |
-| Camera and lights | Map centered perspective and orthographic `Camera` data, ideal directional `DistantLight`, `SphereLight` with `treatAsPoint` or zero radius, and rectangular `RectLight` where their emission is representable. Apply the loss policy to authored distant-light angular extent and finite spherical and disk shapes. Lenient mode can approximate finite spherical and disk emitters with point lights. [Current light model](../../crates/baozi-core/src/light.rs) · [UsdLux schema](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdLux/schema.usda) |
+| Shading | Resolve direct and inherited `UsdShade` material bindings, including `strongerThanDescendants`. Project `UsdPreviewSurface` networks with `UsdUVTexture`, `UsdPrimvarReader_float2`, and `UsdTransform2d`, retaining representable UV sets, transforms, texture channels, address modes, and color interpretation. Project the supported MaterialX Standard Surface and USD Preview Surface networks described below. |
+| Animation and skin | Map representable node and skeletal `timeSamples` to `AnimationClip` in seconds using USD's effective time-code rate. Rebase samples to the clip start and derive the duration from the authored range and retained samples. Resolve `SkelRoot`, `Skeleton`, `SkelAnimation`, and `SkelBindingAPI` for linear-blend skinning, including inherited bindings, joint remapping, rest and bind transforms, `geomBindTransform`, and joint influences. Animated matrix ops, unsupported animated attributes, and dual-quaternion skinning follow the loss policy. |
+| Blend shapes | Project `UsdSkel` blend shapes to relative morph targets. Validate dense or indexed sparse position offsets and optional normal offsets and remap them across vertex seams and material subsets. Match default and sampled `SkelAnimation` weights by token and project them into mesh target order. In-between shapes fail in Strict mode. Lenient emits `usd.skel_blend_shape_inbetweens` and retains the primary shape and its weights. Normal offsets require vertex-domain base normals on the projected primitive. [Blend shape projection](../../crates/baozi-format-usd/src/skel/blendshapes.rs) · [Weight projection](../../crates/baozi-format-usd/src/skel/animation.rs) |
+| Point instancing | Project static `PointInstancer` placements with mesh prototypes as batches that share geometry. Compose each placement with its prototype transforms and retain affine matrices where the result includes shear. Filter `invisibleIds` by authored signed IDs, using source row ordinals when `ids` is absent or empty. Animated placements, nonempty `inactiveIds` list opinions, and unsupported prototype composition fail in Strict mode. Lenient diagnoses and skips the affected batch. [Instancer projection](../../crates/baozi-format-usd/src/stage/instancer.rs) · [Prototype profile](../../crates/baozi-format-usd/src/stage/instancer/prototype.rs) |
+| Camera and lights | Map centered perspective and orthographic `Camera` data, ideal directional `DistantLight`, `SphereLight` with `treatAsPoint` or zero radius, and rectangular `RectLight` where their emission is representable. A nonzero distant-light angular diameter, including the schema default of 0.53 degrees, follows the loss policy. Lenient can approximate the distant emitter as an ideal directional light and finite spherical and disk emitters as point lights. [Current light model](../../crates/baozi-core/src/light.rs) · [UsdLux schema](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdLux/schema.usda) |
+
+The MaterialX 1.39.3 surface profile projects supported image, texture-coordinate, place2d,
+normal-map, multiply, and constant nodes when their result fits the canonical material and texture
+bindings. Standard Surface also maps supported clearcoat, sheen, specular, IOR, transmission, and
+emission inputs. For an unconnected coordinate input the image node uses UV0 and
+`ND_place2d_vector2` uses the constant `(0, 0)`. Unsupported shader inputs, operations, or
+connections fail in Strict mode and are diagnosed in Lenient mode. [MaterialX projection](../../crates/baozi-format-usd/src/material/materialx.rs) · [OpenUSD format guide](../formats/usd.md#materials-and-composition)
+
+Static inherited visibility suppresses descendant renderables across transform resets while
+retaining the hierarchy for transforms and skinning. Animated visibility fails in Strict mode.
+Lenient reports `usd.visibility_animation` and uses the default-time visibility.
+[Visibility regressions](../../crates/baozi-format-usd/tests/visual_projection.rs)
 
 Each prim can project one unambiguous reference or payload to an explicit prim path or the target
 layer's `defaultPrim`. An external arc resolves relative to its declaring layer in the caller's
@@ -199,6 +214,10 @@ local and external arcs. The Crate reader tests assert binary `quatf[]` and `hal
 `matrix4d[]` bind transforms. The shared importer tests compare scene data and animated bounds
 for mesh and skeletal motion across USDA, USDC, and USDZ.
 [Crate tests](../../crates/baozi-format-usd/src/usdc/tests.rs) · [Material binding tests](../../crates/baozi-format-usd/tests/material_inheritance.rs) · [Cross-encoding tests](../../crates/baozi-format-usd/tests/usd.rs)
+
+Dedicated regressions cover blend shape remaps at seams and subsets, in-between loss diagnostics,
+point-instancer masks and unsupported prototypes, and MaterialX shader projection and losses.
+[Blend shape tests](../../crates/baozi-format-usd/tests/blendshapes.rs) · [Point instancer tests](../../crates/baozi-format-usd/tests/point_instancer.rs) · [MaterialX tests](../../crates/baozi-format-usd/tests/materialx.rs)
 
 The pinned Pixar OpenUSD v25.11 `lbs.usda` comparison ran in Strict mode after removing the four
 out-of-profile prims from the fixture. Each encoding matched 384 world-space positions across

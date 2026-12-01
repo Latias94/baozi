@@ -115,10 +115,18 @@ rejects the empty STL, Lenient readback must return an empty scene with the corr
 
 ## Draco request frame
 
-The prefix contains a flag byte, little-endian `u16` position and index counts, and one-byte
-Draco IDs for `NORMAL`, `POSITION`, `TEXCOORD_0`, and `_EXTRA`, in that order. Bits 0–7 select
-triangle strips, unindexed output, normals, UVs, `u32` rather than `u16` indices, a one-byte-short
-output budget, tighter scratch and work limits, and a normalized `u8` color-shaped attribute.
+The ten-byte prefix contains a flag byte, little-endian `u16` position and index counts, one-byte
+Draco IDs for `NORMAL`, `POSITION`, `TEXCOORD_0`, and `_EXTRA` in that order, and a layout byte.
+Flag bits 0–7 select triangle strips, unindexed output, normals, UVs, 32-bit instead of 16-bit
+indices, a one-byte-short output budget, tighter scratch and work limits, and a normalized `u8`
+custom attribute.
+
+| Layout bits in byte 9 | Meaning |
+| --- | --- |
+| 0–1 | `00` selects F32 `POSITION`, `01` selects unnormalized I16, `10` selects normalized U16, and `11` selects normalized I8. All positions have three components. |
+| 2 | Use `u8` indices when output is indexed, overriding the flag byte's index width. |
+| 3–4 | With `_EXTRA` enabled, `00` selects `VEC4` and `01`, `10`, and `11` select `MAT2`, `MAT3`, and `MAT4`, with four-byte alignment for matrix columns. |
+
 The harness reserves the packed output first and checks that the shared byte budget has only
 that charge left after every decode, whether it succeeds or fails. The deterministic seed
 test applies both smaller limits without changing the Draco payloads.

@@ -2,7 +2,7 @@
 
 **Date**: 2026-11-27  
 **Baseline Commit**: `1fd76508` (`main`, post-v2 fearless architecture reset)  
-**Architecture Authority**: [ADR 0049: Fearless Pre-Release Architecture Reset and Rust Ecosystem Foundation](../adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)  
+**Architecture Authority**: [ADR 0049: Fearless Pre-Release Architecture Reset and Rust Ecosystem Foundation](../../adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)\
 **Target Executor**: Autonomous coding agent (Codex), executed sequentially milestone-by-milestone (`W1.1` → `W1.5` → `W2.1` → `W2.6`)  
 **Reference Oracles**:
 - `repo-ref/assimp` (3MF, OBJ/MTL, PLY, STL, glTF2, PostProcessing behavioral reference; **keep clean-room `MIT OR Apache-2.0` licensing for all Baozi code**)

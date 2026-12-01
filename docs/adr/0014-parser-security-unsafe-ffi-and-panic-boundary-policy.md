@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-10-31
+updated: 2026-12-01
 authors:
   - Codex
 decision_type: architecture
@@ -14,7 +14,6 @@ related:
   - docs/adr/0002-runtime-concurrency-observability.md
   - docs/adr/0018-parser-tooling-and-format-owned-parser-policy.md
   - docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md
-  - docs/adr/0033-operation-control-and-observability.md
   - docs/security/parser-threat-model.md
 tracers:
   - crates/baozi-import/src/registry.rs
@@ -48,10 +47,9 @@ reading unrelated memory. Adversarial code requires process isolation owned by t
 
 ## Decision
 
-First-party parser paths must fail safely within resource limits and support fuzzing. The policy
-requires an unwind boundary for trusted extensions to preserve failure evidence. A caught panic
-remains a defect. Unsafe and FFI are allowed only in isolated, opt-in, reviewed boundaries. No Baozi API
-claims to sandbox in-process code.
+First-party parser paths must fail safely within resource limits and support fuzzing. Baozi calls
+trusted extensions and telemetry callbacks in process. Panics follow the build's panic strategy,
+and recovery belongs to the host. Unsafe and FFI require isolated, opt-in, reviewed boundaries.
 
 ```mermaid
 flowchart TD
@@ -61,9 +59,11 @@ flowchart TD
     Builder --> Validate[Central validation]
     Validate --> Result[Validated result or structured failure]
 
-    Extension[Trusted in-process extension] --> Unwind[Unwind boundary]
-    Unwind --> Validate
-    Extension -. ambient process authority .-> Host[Host process]
+    Extension[Trusted importer] --> Call[In-process call]
+    Call -->|Returned scene| Validate
+    Call -->|Returned error| Result
+    Call -->|Unwind| Host[Host process]
+    Telemetry[Trusted telemetry callback] -->|Unwind| Host
 
     Adversarial[Adversarial parser or oracle] --> Sandbox[Host-owned subprocess sandbox]
     Sandbox --> Wire[Bounded untrusted result]
@@ -106,21 +106,30 @@ public extension.
 
 ## Panic Boundary
 
-First-party parser panics are defects and become minimized regression tests. `catch_unwind` is not
-parser control flow.
+First-party parser panics are defects and become minimized regression tests. Parser failures use
+structured errors. Baozi's calls into trusted extensions and telemetry are direct. With
+`panic = "unwind"`, a panic from these calls propagates through the invoking operation. With
+`panic = "abort"`, it terminates the process. Normal error reporting applies to returned errors.
 
-The policy requires the facade to invoke object-safe extension code behind an unwind boundary when the build uses
-`panic = "unwind"`. A caught payload is discarded, converted to a bounded backend failure, and the
-report retains stage, diagnostics, detection evidence, and resource statistics. The boundary must
-not expose panic text that can contain secrets or unbounded attacker data.
+- `FormatImporter` probing, discovery, and import, caller-provided `AssetIo`,
+  `GltfImportExtension::read`, and `DracoDecoder::decode_with_budget`. The import facade validates
+  returned scenes and checks final limits before returning success.
+  [Importer trait](../../crates/baozi-import/src/format.rs) · [Import driver](../../crates/baozi-import/src/registry.rs) · [Asset IO](../../crates/baozi-import/src/io.rs) · [glTF import extension](../../crates/baozi-format-gltf/src/extensions.rs) · [Draco decoder](../../crates/baozi-format-gltf/src/draco.rs)
+- `FormatExporter`, `GltfExportExtension::export`, `ExportSink`, and `PostProcessPass`. A pipeline pass
+  edits the scene in place, and a sink controls publication and cleanup of its outputs.
+  [Export driver](../../crates/baozi-export/src/registry.rs) · [glTF export extension](../../crates/baozi-export/src/formats/gltf/extensions.rs) · [Export sink](../../crates/baozi-export/src/sink.rs) · [Pass trait](../../crates/baozi-postprocess/src/pipeline.rs)
+- Progress callbacks from `ImportOptions::with_progress`, `ExportOptions::with_progress`, and
+  `PassContext::with_progress`, plus `ObservingAssetIo` read observers. These callbacks run
+  synchronously at the point of notification. File and sink exports report completion after
+  publication. [Import progress](../../crates/baozi-import/src/context.rs) · [Export progress](../../crates/baozi-export/src/options.rs) · [File publication](../../crates/baozi-export/src/registry/file.rs) · [Pass progress](../../crates/baozi-postprocess/src/context.rs) · [Read observers](../../crates/baozi-import/src/io/observing.rs)
 
-This boundary has explicit limits:
-
-- it cannot catch `panic = "abort"`
-- it cannot catch process aborts, stack overflow, OOM abort, signals, access violations, or UB
-- it does not roll back extension side effects
-- `UnwindSafe` is not evidence that hostile code is isolated
-- poisoned shared state remains a host concern
+An application that needs to recover from an unwind owns the `catch_unwind` boundary around its
+callback or job. After an unwind, a final report may be unavailable, scene edits may be partial,
+and output or other side effects may already be visible. The host owns recovery for its plugin,
+callback, and application state, including any poisoned locks. Reuse that state only after its
+invariants have been checked or restored. Use a host-owned bounded process for workloads that
+require isolation from aborts, native faults, or adversarial code.
+[Parser threat model](../security/parser-threat-model.md#panic-and-recovery)
 
 ## Unsafe Policy
 
@@ -197,8 +206,8 @@ Those boundaries determine which availability guarantees an application can make
   default.
 - Hostile strings are escaped for control characters and truncated with explicit evidence.
 - Failure reports preserve useful source identity without revealing an absolute scope root.
-- Telemetry callbacks are trusted host code; callback panics are contained where possible and never
-  run while security-critical locks are held.
+- The host controls panic-hook output and any logging of propagated payloads. Ordinary Baozi
+  diagnostics are assembled from returned errors and explicit diagnostic events.
 
 ## Fuzz and Regression Gates
 
@@ -267,7 +276,7 @@ Decision: chosen.
 | Malformed input | no panic, hang, invalid success, or unbounded growth | fixtures, fuzz, and scale tests |
 | Admission boundary | baseline-unsafe parser/backend paths have no first-party registration, inventory entry, or facade feature | negative inventory and feature-graph fixtures |
 | Checked work | input-sized loops and allocations have explicit budgets | review and counter assertions |
-| Extension boundary | invalid or unwind-panicking importers never return validated success | facade contract tests |
+| Extension boundary | successful importer returns pass validation, and trusted-code unwinds propagate to the host | facade validation and direct-call inspection |
 | Unsafe visibility | Baozi-owned exceptions have ADR, safety comments, tests, and fuzz evidence | lint and audit |
 | Dependency closure | security-sensitive resolved packages, features, sources, and checksums match their admission record | lockfile admission checker |
 | Default FFI | absent from default dependency and feature trees | `cargo tree -e features` |
@@ -279,7 +288,7 @@ Decision: chosen.
 
 | Risk | Severity | Likelihood | Mitigation |
 | --- | --- | --- | --- |
-| Panic boundary is mistaken for a sandbox | Critical | Medium | explicit non-goal and subprocess guidance |
+| Host assumes an unwind rolls back changes or isolates native code | Critical | Medium | host-owned recovery, explicit publication caveats, and process isolation for untrusted code |
 | Opaque parser allocates before Baozi admission | High | Medium | disable/unregister until finite preflight bounds or process isolation exist; allowance and RSS maturity tests are not waivers |
 | Host runs too many individually bounded imports | High | High | host queue/concurrency admission and process limits |
 | Unsafe dependency regresses | Critical | Low | exact resolved-closure gate, advisory/license audit, upgrade re-admission, and fuzz/sanitizer gates |

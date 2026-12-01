@@ -29,7 +29,7 @@ geometry or materials.
 
 ## Native package export
 
-Enable `baozi/export` with `baozi/format-3mf`, or register `baozi_export::formats::ThreeMfExporter`.
+Enable `baozi/export-3mf` or register `baozi_export::formats::ThreeMfExporter`.
 The exporter writes one OPC package with its relationships, content types, model, and referenced
 PNG or JPEG parts. It preserves supported native length units, indexed triangle surfaces, shared
 objects, build and component transforms, display materials, and corner colors or textured UVs.

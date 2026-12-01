@@ -1,7 +1,7 @@
 # Baozi Fearless Architecture Reset Plan (v2 Ecosystem Foundation)
 
 **Date**: 2026-11-26  
-**Authority**: [ADR 0049: Fearless Pre-Release Architecture Reset and Rust Ecosystem Foundation](../adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)  
+**Authority**: [ADR 0049: Fearless Pre-Release Architecture Reset and Rust Ecosystem Foundation](../../adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)\
 **Target Executor**: Autonomous coding agent (Codex) executing milestone-by-milestone (`M0` → `M7`)  
 **Reference Oracle**: `repo-ref/assimp` (architecture & behavioral reference only; keep clean-room `MIT OR Apache-2.0` licensing for all Baozi code)
 

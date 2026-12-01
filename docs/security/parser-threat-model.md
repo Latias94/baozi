@@ -6,6 +6,17 @@ authenticate the asset, sandbox the caller, or certify that its contents are saf
 Importer, exporter and post-process plugins, extension handlers, and callbacks run as trusted
 application code. Baozi's `forbid(unsafe_code)` does not extend to dependencies or caller code.
 
+## Panic and recovery
+
+Host-provided plugins, IO and sink backends, and progress and read-observer callbacks run directly
+in process. With `panic = "unwind"`, their panics propagate through the invoking operation.
+Structured diagnostics and failure reports apply to ordinary return paths. An interrupted pass
+may leave partial scene edits, and export completion callbacks can unwind after files have been
+published. The host owns any unwind boundary, recovery of poisoned application state, and cleanup
+of externally visible effects. First-party parser panics are defects. Use a bounded worker process
+when the host needs isolation from aborts, native faults, or untrusted code.
+[Panic policy and call sites](../adr/0014-parser-security-unsafe-ffi-and-panic-boundary-policy.md#panic-boundary)
+
 ## Import admission
 
 The driver checks cancellation and primary file and byte limits before probing. Automatic
@@ -147,11 +158,11 @@ but the upstream encoder can allocate its compressed frame before calling that s
 `TextureTranscoder::ktx2_uastc()` checks block-aligned dimensions, mip layout and container
 size before allocating encoded output. KTX2 is an output target, not a raw decoder.
 The passes do not fetch external images and stage replacements before changing scene images.
-JPEG preflight checks frame dimensions, component and sampling layouts, and the working-space
-bound for scanlines, coefficient planes, and color conversion before pixel decode with
-`zune-jpeg` 0.5. The decoder header must agree with the preflight. The pixel-plane cap covers
-specified working allocations. The host must allow for additional codec-internal scratch and
-for synchronous codec calls that cannot be interrupted.
+JPEG preflight checks frame dimensions, component and sampling layouts, scan counts, and the
+work budget for scanlines, coefficient planes, color conversion, and retained metadata before
+pixel decode with `zune-jpeg` 0.5. The decoder header must agree with the preflight. The host must
+allow for additional codec-internal scratch and for synchronous codec calls that cannot be
+interrupted.
 [Image codec limits](../../crates/baozi-image-codec/README.md) ·
 [JPEG preflight](../../crates/baozi-image-codec/src/raster/jpeg.rs)
 

@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-01
+updated: 2026-12-01
 authors:
   - Codex
 decision_type: architecture
@@ -41,67 +41,52 @@ morphs, skinning, and palettes from that data. Applications own playback, blendi
 ### Skin And Influences
 
 A `Skin` owns an ordered joint palette and an optional source-declared skeleton-root hint. Every
-joint entry references a `NodeId`. The validated palette has exactly one inverse-bind matrix per
-joint; when a format normatively defaults a missing matrix to identity, the importer materializes
-that identity and records the default in provenance. The skin declares its matrix-space contract;
-the canonical contract is:
+joint entry references a unique `NodeId` and has one inverse-bind matrix mapping mesh-local bind
+space to joint-local bind space. A format that defines identity as the default, such as glTF,
+materializes that matrix for each joint. COLLADA folds the bind-shape matrix into the inverse
+binds, and OpenUSD composes each inverse bind with `geomBindTransform`. Both keep the base geometry
+in mesh-local space. [Skin model](../../crates/baozi-core/src/deform.rs) · [glTF palette](../../crates/baozi-format-gltf/src/scene.rs) · [COLLADA skin controller](../../crates/baozi-format-collada/src/controllers/skin.rs) · [UsdSkel projection](../../crates/baozi-format-usd/src/skel.rs)
 
-- input position: logical-mesh local bind space
-- inverse bind: mesh local bind space to joint local bind space
-- current joint transform: joint local space to scene space
-- output: owning mesh-instance local space
-
-For mesh instance transform `M`, joint scene transform `Jj`, inverse bind `Bj`, position `p`, and
-weights `wj`, the instance-local result is:
+Let `M` be the sampled world transform of the instance's owning node, `P` an optional batch
+placement (identity for an unbatched instance), `Jj` the sampled joint world transform, `Bj` the
+inverse bind, `p` the mesh-local position after morphing, and `wj` its weights.
 
 ```text
-p_instance = inverse(M) * sum(wj * Jj * Bj * p)
+p_world_unbatched = sum(wj * Jj * Bj * p)
+p_mesh = inverse(M) * sum(wj * Jj * Bj * p)
+p_world_batched = M * P * p_mesh
 ```
 
-Here `M` is the current local-to-scene transform of the mesh instance's owning node; `MeshInstance`
-does not introduce a second transform. Evaluation helpers fail on a singular `M`.
+`ScenePose::skin_palette_world` supplies `Jj * Bj`. `ScenePose::skin_palette_for_instance` supplies
+the mesh-local palette used when a draw also applies its model transform. A finite inverse of `M`
+is required for the mesh-local palette and for CPU evaluation of batched skinning. Vertices without
+active influences follow the ordinary placement transform. [Pose palettes](../../crates/baozi-eval/src/pose.rs) · [Deformation](../../crates/baozi-eval/src/deform.rs)
 
-A source with a bind-shape or other correction matrix stores that typed correction and its declared
-from/to spaces; it is not folded silently into vertices. Unknown or contradictory spaces are a
-validation/import error unless a format-specific recovery policy records the exact repair.
+Inverse-bind matrices must be finite and affine. Their fourth row must compare equal to
+`[0, 0, 0, 1]`, including signed zero in the first three entries. Canonical validation admits
+shear, reflection, and singular linear parts. Format-specific restrictions apply at import.
+[Core validation](../../crates/baozi-core/src/validate.rs) · [glTF 2.0 skin contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#skins-overview)
 
-Inverse-bind and correction matrices are finite affine maps between the declared affine spaces.
-Their fourth row is exactly `[0, 0, 0, 1]` under numeric equality; signed zero is admitted and all
-authored scalar bits are preserved. Shear, reflection, and singular linear parts are valid source
-data. Validation does not require a TRS decomposition or invertibility. Projective matrices are
-rejected: the canonical skin equation does not define a projective divide. This is also consistent
-with the [glTF 2.0 skin contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#skins-overview),
-which requires finite inverse-bind matrices with that fourth row. Format-specific restrictions
-remain checked at the admitted import boundary in addition to canonical validation.
+`InfluenceRows` stores variable-length rows in parallel `joints` and `weights` arrays. Joint indices
+are palette-local and `f32` weights are finite and nonnegative. Core validation allows zero weights,
+repeated joint indices, and non-unit sums. The glTF importer requires paired contiguous sets and
+unique positive-weight joints, retains their lane counts, and applies the profile's weight-sum
+tolerance and normalization. [glTF profile](../formats/gltf.md) · [glTF weight checks](../../crates/baozi-format-gltf/src/mesh.rs)
 
-Vertex influences are variable-length compressed rows: `vertex_offsets` has `vertex_count + 1`
-entries and a flat influence array stores palette-local joint index, finite non-negative `f32`
-weight, and source order for deterministic ties. Core raw rows do not require unit sums or unique
-palette joints. A format adapter enforces stricter source requirements and diagnoses preserved
-sum discrepancies under its profile. Zero weights may be preserved; compaction may remove them.
-The [glTF profile](../formats/gltf.md) requires contiguous paired sets,
-unique positive-weight joints, exact all-integer sums, and a summary diagnostic for F32 sum
-discrepancies. It retains every set/lane without normalizing or truncating the canonical rows.
+The `u32` `offsets` array has `vertex_count + 1` entries. It starts at zero, is nondecreasing,
+and ends at the length of both flat arrays. Equal consecutive offsets denote an empty row. Import
+checks and charges counts and byte products before allocating the rows.
 
-The row contract is exact: offsets are `u32`, the first offset is zero, offsets are non-decreasing,
-the final offset equals the flat influence count, and every offset is in range. There is one row per
-primitive vertex. Source order is a unique bounded ordinal within each row and survives reordering so
-ties remain deterministic. Counts, offsets, influence cells, and their byte products are checked and
-charged before allocation.
+An explicit `LimitBoneWeights` pass drops zero weights, combines repeated joints, and limits each
+row to its strongest influences, breaking equal-weight ties by joint index. It normalizes the
+retained positive weights. Fixed-width packing is a renderer-facing choice.
+[Weight limiting](../../crates/baozi-postprocess/src/passes/bone_weights.rs)
 
-Fixed-four or fixed-eight layouts are explicit lossy postprocess outputs. Compaction declares the
-limit and minimum weight, sorts by descending weight with joint/source-order tie rules, reports
-dropped weight mass, and renormalizes only when requested.
-
-Influence indices are interpreted relative to each mesh instance's selected skin, not one skin owned
-by the logical mesh. For every instance that selects a skin, every joint index in every primitive of
-its logical mesh must be in that skin's palette. Two instances may therefore use different palette
-nodes or orderings while sharing the same numeric influence rows. An instance with no skin is valid;
-its influence rows remain inert source data and no palette is invented. Selecting a skin for geometry
-with no influence rows is also structurally valid. A singular instance transform may be preserved as
-source data, but an instance-local palette/evaluation helper returns a typed error instead of
-manufacturing an inverse. The skeleton-root hint does not replace joint-node references or relax
-graph validation.
+Each mesh instance may select its own skin. When it does, each joint index in the shared logical
+mesh must be in that skin's palette. Two instances may use different palette nodes or orderings
+with the same numeric influence rows. An instance without a skin leaves its influence rows inert.
+Selecting a skin for geometry with no influence rows is also structurally valid. The skeleton-root
+hint is separate from the required palette references.
 
 ```mermaid
 flowchart LR
@@ -117,40 +102,43 @@ flowchart LR
 
 ### Morph Targets And Instances
 
-A logical mesh owns an ordered `MorphTargetDefinition` list and an equally sized finite default-weight
-`f32` vector. Definitions carry target identity, optional name, and provenance. The current canonical
-producer contract is relative deltas, matching glTF: each primitive carries position, normal, and
-three-component tangent deltas keyed by target; tangent handedness is not morphed. Each delta payload
-is finite `F32 x 3` over that primitive's Vertex domain and can be dense or sparse under ADR 0030.
-Every delta descriptor requires a corresponding base attribute on the same primitive, including
-an explicitly empty sparse delta. Central validation checks this independently of importer or edit
-entry points. Normal replacement rejects retained Normal deltas, and Tangent removal rejects
-retained Tangent deltas; Position-only morphs remain usable through those normal edits. Tangent
-generation conservatively rejects any authored geometric morph delta until an explicit rebasing
-contract exists. A preserve-existing no-op retains the original Scene and needs no rebasing.
-Absolute/replacement or normalized morph methods do not gain concrete variants until a supported
-producer defines their combination semantics and fixtures.
+A logical mesh owns ordered `MorphTargetInfo` entries and an equally sized vector of finite `f32`
+default weights. Every primitive has one `MorphTargetDeltas` entry per target slot, with optional
+position, normal, and three-component tangent payloads. Tangent handedness stays in the base
+tangent. Payloads are finite `f32` triples in the Vertex domain. Dense rows follow primitive
+vertex order and sparse rows use strictly increasing vertex indices. A normal or tangent payload,
+including an empty sparse payload, requires a corresponding vertex-domain base attribute.
+Normal generation preserves authored morph normals and their base normals. Tangent generation
+preserves existing tangents on primitives with morph normals or tangents and skips generation
+there. [Attribute domains](0030-logical-mesh-primitive-and-attribute-domain.md) · [Validation](../../crates/baozi-core/src/validate.rs) · [Normal pass](../../crates/baozi-postprocess/src/passes/normals.rs) · [Tangent pass](../../crates/baozi-postprocess/src/passes/tangents.rs)
 
-Missing deltas for a target on a primitive mean zero deformation, not a different target list. A
-scene `MeshInstance` may provide a full override vector whose count matches the logical mesh target
-count; override and animated morph-weight values are finite `f32`. Effective weight precedence for
-evaluation is animation sample, then instance override, then logical-mesh default. Baozi stores these
-sources separately and does not bake the effective value into import output.
+`MorphMode::Relative` stores offsets, as in glTF and OpenUSD. `MorphMode::Absolute` stores
+replacement values, as used for COLLADA `NORMALIZED` position morphs. For each vertex attribute,
+evaluation begins at the original base value and adds every weighted contribution.
+
+```text
+relative contribution = weight * offset
+absolute contribution = weight * (replacement - original_base)
+```
+
+An omitted payload or sparse row contributes zero in either mode. Both modes can contribute to
+the same mesh, using the original base for each absolute target. Evaluation uses the authored
+weights directly and applies morphs before skinning. Writers that encode offsets can lower
+absolute targets by subtracting the base, with narrowing handled by the writer's loss policy.
+[COLLADA morph controller](../../crates/baozi-format-collada/src/controllers/morph.rs) · [Blend evaluation](../../crates/baozi-eval/src/deform.rs) · [glTF morph export](../../crates/baozi-export/src/formats/gltf/geometry/deformation.rs) · [USD morph export](../../crates/baozi-export/src/formats/usd/deform/morph.rs)
+
+A `MeshInstance` may provide a complete override vector in the mesh's target order. Evaluation
+starts from that vector when present, otherwise from the logical-mesh defaults. Animation can
+overlay the entire vector or individual slots. Overrides and sampled weights are finite `f32`.
 
 ### Animation
 
-Time domains, interpolation, curve kinds, and extrapolation use shared domain types in authoring,
-storage, and public readers. One retained animation owner holds clips, channel bindings, curves,
-time tracks, and their scalar and text pools. A channel binds a curve to a node component or mesh
-instance. Multiple bindings can use one curve, and curves can refer to one time track. Producers
-number curves and tracks in first-use order. Construction writes and validates each unique payload
-once. Central validation checks actual target eligibility, value width, and duplicate bindings.
-Edits that leave animation unchanged share the complete owner. Coordinate conversion transforms
-each affected curve once and keeps its bindings and time-track sharing.
-
-An `AnimationClip` declares a source time domain and owns channels. Key times and duration are
-finite `f64` values in the authored domain. The time domain records seconds, frames with a rate, or
-ticks with an optional ticks-per-second rate. Import preserves the authored time domain and keys.
+`Scene` owns `AnimationClip` values. A clip owns ordered `AnimationChannel` values, and each
+channel owns its target, timestamps, sample payload, and interpolation and extrapolation rules.
+The canonical clock is `f64` seconds. Each channel has at least one finite timestamp and its
+timestamps strictly increase within `[0, duration]`. The finite, nonnegative clip duration is
+stored separately and may extend beyond the final key. Importers convert source ticks, frames,
+or time codes to seconds as required by their format. [Animation types](../../crates/baozi-core/src/animation.rs) · [Channel validation](../../crates/baozi-core/src/validate.rs)
 
 #### Base Pose And Authored Transform
 
@@ -159,63 +147,47 @@ channel overlays only its named component on a TRS-authored node; components wit
 the materialized base-pose values. Evaluating a clip produces an evaluation result and never mutates
 the stored base pose, provenance, or authored representation.
 
-Matrix-authored nodes have no implicit TRS animation target. A format that permits a matrix together
-with component animation must either lower that node to TRS through a documented, provenance-bearing
-representation-loss path authorized by the caller, or reject it before canonical construction. glTF
-already excludes that combination. `Matrix` is not a channel target variant and no evaluator may
-decompose a matrix merely because a component channel is requested.
+Node component channels require stored `AuthoredTransform::Trs`. An importer must explicitly
+project a source representation to TRS before binding a component channel. A channel targeting a
+matrix-authored node's TRS component fails central validation.
 
-Every channel carries its own binding facts.
+#### Targets And Sample Layout
 
-- a current producer-backed target: node translation, node rotation, node scale, or mesh-instance
-  morph weights
-- pre- and post-extrapolation behavior from source/default value, constant, linear, and repeat
-- a curve with a time track, typed values, and step, linear, or cubic interpolation
-- provenance and bounded source timing metadata
+| `AnimationTarget` variant | One payload entry |
+| --- | --- |
+| `NodeTranslation(NodeId)` | `Vec3` in scene length units |
+| `NodeRotation(NodeId)` | `Quat` in `[x, y, z, w]` order |
+| `NodeScale(NodeId)` | Dimensionless `Vec3` |
+| `NodeEulerRotation { node, order }` | `Vec3` of radians in `[x, y, z]` order, with the target's intrinsic `EulerOrder` |
+| `MeshInstanceMorphWeights(MeshInstanceId)` | `MorphWeights` group in logical-mesh target order |
+| `SparseMorphWeight { instance, target_index }` | `Scalar` for one target slot |
+| `Pointer(String)` | A typed payload whose interpretation follows the addressed property |
 
-`SourceDefault` extrapolation is target-specific and immutable. For a node component it evaluates to
-that component of the materialized TRS base pose. For mesh-instance morph weights it evaluates to the
-instance override when present, otherwise to the logical-mesh default weights. It never means zero,
-the nearest key, or mutable state left by another clip. A format with a different source-defined
-behavior must select the matching concrete extrapolation or an admitted namespaced extrapolation
-instead of overloading `SourceDefault`. glTF clamps before and after the key interval to its first
-and last key values; both extrapolation tags are therefore `Constant`, independently of the node
-base pose, mesh default weights or instance weight override.
+Validation rejects duplicate targets within a clip. Euler and quaternion channels for the same
+node conflict because they write the same rotation. A grouped morph channel conflicts with any
+sparse channel for the same instance. Sparse channels can coexist when their slots differ. Pointers
+must be nonempty and distinct by string.
 
-Within one clip, `(target owner, target semantic)` is unique. Two channels cannot both write the same
-node translation, rotation, or scale, or the same mesh-instance morph-weight vector. Baozi does not
-invent precedence or blending inside one canonical clip; duplicate targets are rejected or resolved
-by an explicit format recovery before canonical construction.
+Step, Linear, and quaternion-only Slerp use one payload entry per key. `CubicSpline` stores the
+incoming derivative per second, sample, and outgoing derivative per second at each key. `Bezier`
+stores the incoming control value, sample, and outgoing control value. Values are finite `f32`.
+Quaternion key samples must have nonzero norm. Evaluation takes the shortest spherical arc for
+linear and spherical rotation channels, and normalizes a cubic component curve's sampled rotation.
+Quaternion derivatives and control values retain their authored four components. Format adapters
+apply their source-format unit-length rules to keys. [Animation sampling](../../crates/baozi-eval/src/animation.rs)
 
-Current channel payloads are closed and have deterministic per-key cardinality:
+One extrapolation rule applies on both sides of a channel's key interval. `Clamp` holds the endpoint
+values, as glTF requires. `Linear` extends the endpoint behavior, and `Repeat` and `PingPong` use the
+key interval. `SourceDefault` keeps the authored TRS component or morph weight, using the instance
+override before the mesh default. Evaluation resets the pose to authored inputs before applying each
+clip. [Pose evaluation](../../crates/baozi-eval/src/pose.rs)
 
-| Target | Sample value | Values per key | Cubic tangent payload |
-| --- | --- | --- | --- |
-| node translation | `Vec3<f32>` | one | finite `Vec3<f32>` in/out derivatives |
-| node rotation | finite nonzero authored `Quat<f32>` | one | finite `Vec4<f32>` in/out component derivatives |
-| node scale | `Vec3<f32>` | one | finite `Vec3<f32>` in/out derivatives |
-| mesh-instance morph weights | bounded `Vec<f32>` | logical-mesh morph-target count | equally sized finite `Vec<f32>` in/out derivatives |
-
-Step and linear curves have one sample per key. Cubic-spline curves have exactly one in tangent,
-sample value, and out tangent per key. Times and clip duration are
-`f64`; sample values, morph weights, and tangents are `f32`. A clip duration is finite and
-non-negative, while key times may be any finite authored values in their declared time domain.
-
-Target identity uses dense `NodeId` or `MeshInstanceId`, not a name. Material, visibility, camera,
-light, matrix, and arbitrary property channel variants are not added until a supported importer can
-produce and validate them. Extensibility comes from validated namespaced target/property descriptors
-with explicit owner and payload schema, not producerless concrete enum variants.
-
-Quaternion sample values preserve authored signs and amplitudes and require finite, nonzero
-components. Source-format unit-length restrictions belong to the format adapter. Effective
-rotation uses temporary F64 normalization, and shortest-path handling remains sampling policy
-rather than silently rewriting keys.
-Their cubic `Vec4` derivatives are not quaternions and are never normalized. Sample normalization
-outside an adapter's source envelope requires explicit format recovery and a diagnostic.
-Normalization of an evaluated temporary rotation does not mutate authored values. Cubic-spline channel
-cardinality and tangent interpretation are validated per value type. Duplicate times must
-be rejected or resolved by an explicit format recovery policy with a diagnostic before entering the
-canonical clip.
+Core validation can retain opaque `Pointer` targets. `GltfAnimationPointer` resolves supported
+whole scalar and vector properties for material factors and texture bindings, punctual lights, and
+cameras using current scene IDs. `SceneEvaluator::evaluate_pointers_at` samples these channels in
+clip order separately from the pose, and `SourceDefault` uses the addressed property's authored
+value. The evaluator reports unsupported opaque paths, missing properties, or invalid samples.
+[Pointer profile](../../crates/baozi-core/src/animation/pointer.rs) · [Pointer evaluation](../../crates/baozi-eval/src/pose.rs)
 
 ## Considered Options
 
@@ -229,17 +201,17 @@ import. Rejected.
 This avoids conversion complexity, but leaks parser types and prevents common validation,
 postprocess, and snapshots. Rejected.
 
-### Option C: Variable deformer data and typed source-time channels
+### Option C: Variable deformer data and typed channels in `f64` seconds
 
 This preserves authoring truth while keeping renderer conversion explicit and measurable. Chosen.
 
 ## Consequences
 
-- The canonical glTF importer preserves skins, node TRS tracks, and morph weights without fixed-four
-  pruning or `f32` time conversion.
+- The canonical glTF importer keeps all admitted skin influence lanes and stores node TRS and
+  morph-weight times as `f64` seconds.
 - Mesh instances, rather than logical meshes, own skin selection and morph overrides.
-- Renderer-ready palettes and sampled transforms remain helper/postprocess products with loss and
-  remap reports.
+- Sampled palettes and transforms are evaluation results. The authored scene remains available for
+  inspection and export.
 - New channel target classes require a real producer, invariant definition, and fixture before
   joining the canonical model.
 
@@ -247,38 +219,40 @@ This preserves authoring truth while keeping renderer conversion explicit and me
 
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
-| Matrix-space ambiguity produces plausible wrong deformation | Critical | Store explicit from/to spaces and validate full skinned fixtures against an external oracle. |
+| Matrix-space ambiguity produces plausible wrong deformation | Critical | Define each palette's input and output spaces and verify deformed fixtures against an external oracle. |
 | Variable influences increase memory | Medium | Use checked compressed rows and charge influence cells before allocation. |
-| Sparse morph streams are misaligned across primitives | High | Validate target IDs, logical counts, sparse indices, and zero-default semantics centrally. |
-| Source interpolation cannot be sampled by Baozi | Medium | Preserve a bounded namespaced descriptor and report unsupported evaluation rather than approximating. |
+| Sparse morph streams are misaligned across primitives | High | Validate target counts, base attributes, and sparse indices centrally, then treat omitted rows as unchanged for that target. |
+| Source interpolation cannot be sampled by Baozi | Medium | Apply the format's documented loss policy before constructing a channel. |
 
 ## Success Metrics
 
 | Metric | Target | Measurement |
 | --- | --- | --- |
-| Influence fidelity | Zero, four, and over-four rows retain all source cells before explicit compaction | raw fixtures and dropped-mass reports |
-| Time fidelity | `f64` source times remain distinct while all value/tangent cardinalities match their target schema | long-time step/linear/cubic fixtures |
+| Influence fidelity | Zero, four, and over-four rows remain representable in the canonical model | raw fixture and weight-limiting tests |
+| Time fidelity | Distinct `f64` key times survive storage while all value, derivative, and control cardinalities match the target schema | long-time step/linear/cubic fixtures |
 | Validation complexity | Skin palettes, rows, morph cells, and animation keys validate in `O(nodes + instances + cells)` work | deterministic scale counters |
 
 ## Acceptance Criteria
 
-- A vertex with zero, four, and more than four source influences round-trips raw import without
-  truncation; explicit compaction reports deterministic dropped mass.
+- Rows with zero, four, and more than four influences survive canonical storage. Explicit weight
+  limiting selects joints deterministically and normalizes retained positive weights.
 - A skin fixture validates the matrix equation under a non-identity mesh-instance transform and
   non-identity inverse binds.
 - Two instances of one logical mesh retain different skin and morph overrides.
 - The same influence rows validate against each selected skin independently; a too-short palette
   fails only the candidate scene, while an unskinned instance invents no palette.
-- Dense and sparse morph fixtures produce equivalent expanded deltas without changing defaults.
-- `f64` key times closer than `f32` precision remain distinct, sorted, and source-domain accurate.
-- Cubic rotation samples require finite nonzero authored quaternions while their finite `Vec4` derivatives are accepted
-  without normalization; morph tangent vectors match target count exactly.
-- Invalid joint rows, palette indices, target counts, time domains, interpolation payloads, and
+- Dense and sparse relative and absolute morphs combine against the same original base, including
+  vertices omitted from a sparse target.
+- Key times in seconds that differ below `f32` precision remain distinct in `f64`.
+- Cubic rotation key samples require finite quaternions with nonzero norm. Cubic derivatives and
+  Bézier control values retain their authored components. Grouped weight payloads match target count.
+- Invalid joint rows, palette indices, target counts, timestamps, interpolation payloads, and
   target IDs fail before a validated scene is published.
-- Translation-only, rotation-only, and scale-only channels retain the other base-pose TRS components;
-  matrix-authored nodes reject component-target channels unless a format-owned authorized lowering
-  record exists.
-- Duplicate `(target owner, target semantic)` channels fail before publication; no storage order or
-  source order becomes an implicit blend rule.
+- Translation-only, rotation-only, and scale-only channels retain the other base-pose TRS
+  components. Central validation rejects component channels targeting matrix-authored nodes.
+- Duplicate targets, overlapping grouped and sparse morph channels, and competing Euler and
+  quaternion channels fail before publication.
 - `SourceDefault` extrapolation resolves to the immutable target base value, including instance-then-
   logical-mesh fallback for morph weights, and never observes another evaluation result.
+- Supported glTF pointers return typed samples without mutating the addressed property. Opaque
+  pointer strings can be stored and produce an unsupported evaluation error.

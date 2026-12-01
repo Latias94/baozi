@@ -147,6 +147,7 @@ jobs:
           - archive
           - fs
           - postprocess
+          - fingerprint
           - parallel
           - export
           - export-gltf
