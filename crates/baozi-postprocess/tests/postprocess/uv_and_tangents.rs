@@ -307,25 +307,24 @@ fn flip_uvs_reflects_every_channel_and_the_full_texture_transform() {
         strength: 0.5,
         rotation: 0.75,
     };
-    scene.materials.push(Material {
-        anisotropy: Some(anisotropy),
-        bindings: vec![{
-            let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
-            binding.blend_op = TextureBlendOp::Multiply;
-            binding.transform = TextureTransform {
-                offset: Vec2::new(0.125, -0.375),
-                rotation: 0.75,
-                scale: Vec2::new(2.0, 0.5),
-                pivot: Vec2::new(0.25, 0.125),
-            };
-            binding.uv_set = 0;
-            binding.swizzle = TextureChannelSwizzle::RGBA;
-            binding.color_interpretation = ColorInterpretation::SrgbColor;
-            binding.strength = 1.0;
-            binding
-        }],
-        ..Default::default()
+    let mut material = Material::default();
+    material.anisotropy = Some(anisotropy);
+    material.bindings.push({
+        let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+        binding.blend_op = TextureBlendOp::Multiply;
+        binding.transform = TextureTransform {
+            offset: Vec2::new(0.125, -0.375),
+            rotation: 0.75,
+            scale: Vec2::new(2.0, 0.5),
+            pivot: Vec2::new(0.25, 0.125),
+        };
+        binding.uv_set = 0;
+        binding.swizzle = TextureChannelSwizzle::RGBA;
+        binding.color_interpretation = ColorInterpretation::SrgbColor;
+        binding.strength = 1.0;
+        binding
     });
+    scene.materials.push(material);
 
     FlipUVs
         .run(&mut scene, &mut PassContext::default())

@@ -164,12 +164,11 @@ impl<'a> Materials<'a> {
                     return Err(location.error(message));
                 }
                 location.warn(ctx, "obj.material_missing", message);
-                Material {
-                    name: Some(name),
-                    shading_model: ShadingModel::LegacyPhong,
-                    legacy: Some(LegacyMaterial::default()),
-                    ..Material::default()
-                }
+                let mut material = Material::default();
+                material.name = Some(name);
+                material.shading_model = ShadingModel::LegacyPhong;
+                material.legacy = Some(LegacyMaterial::default());
+                material
             };
             scene.materials.push(material);
         }

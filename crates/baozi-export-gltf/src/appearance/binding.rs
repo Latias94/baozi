@@ -5,8 +5,8 @@ use baozi_core::{
 use serde_json::{Value, json};
 
 use super::material::{
-    ANISOTROPY, CLEARCOAT, IRIDESCENCE, MTOON, PBR, SHEEN, SPEC_GLOSS, SPECULAR, TRANSMISSION,
-    VOLUME,
+    ANISOTROPY, CLEARCOAT, DIFFUSE_TRANSMISSION, IRIDESCENCE, MTOON, PBR, SHEEN, SPEC_GLOSS,
+    SPECULAR, TRANSMISSION, VOLUME,
 };
 use super::{
     Builder, JsonObject, Target, appearance_host_object, appearance_object, extension_metadata_key,
@@ -123,6 +123,22 @@ pub(super) const SLOTS: &[(TextureRole, Slot)] = &[
     (
         Transmission,
         Slot::data(Ext(TRANSMISSION), "transmissionTexture", Swizzle::RED),
+    ),
+    (
+        DiffuseTransmission,
+        Slot::data(
+            Ext(DIFFUSE_TRANSMISSION),
+            "diffuseTransmissionTexture",
+            Swizzle::ALPHA,
+        ),
+    ),
+    (
+        DiffuseTransmissionColor,
+        Slot::color(
+            Ext(DIFFUSE_TRANSMISSION),
+            "diffuseTransmissionColorTexture",
+            Swizzle::RGB,
+        ),
     ),
     (
         Thickness,

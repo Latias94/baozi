@@ -32,10 +32,9 @@ fn pinned_ply_stl_and_3mf_match_glb_readback() {
             .unwrap_or_else(|error| panic!("{path}: {error}"))
             .scene;
         scene.materials.clear();
-        let material = scene.add_material(Material {
-            double_sided: true,
-            ..Material::default()
-        });
+        let mut mat = Material::default();
+        mat.double_sided = true;
+        let material = scene.add_material(mat);
         for primitive in scene
             .meshes
             .iter_mut()
@@ -68,11 +67,10 @@ fn closed_obj_box_culls_by_winding_through_glb() {
         .scene;
     scene.space = SceneSpace::WGPU;
     scene.materials.clear();
-    let material = scene.add_material(Material {
-        shading_model: ShadingModel::Unlit,
-        double_sided: false,
-        ..Material::default()
-    });
+    let mut mat = Material::default();
+    mat.shading_model = ShadingModel::Unlit;
+    mat.double_sided = false;
+    let material = scene.add_material(mat);
     let near_face = [1.0, 0.0, 0.0, 1.0];
     let far_face = [0.0, 0.0, 1.0, 1.0];
     let primitive = &mut scene.meshes[0].primitives[0];

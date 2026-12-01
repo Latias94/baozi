@@ -1,5 +1,7 @@
 #![cfg(feature = "vrm")]
 
+#[path = "vrm/v0.rs"]
+mod v0;
 #[path = "vrm/validation.rs"]
 mod validation;
 

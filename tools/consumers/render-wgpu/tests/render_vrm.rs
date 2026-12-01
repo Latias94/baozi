@@ -22,10 +22,9 @@ fn vrm_avatar_and_animated_morph_match_glb_readback() {
         .unwrap()
         .scene;
     assert!(scene.vrm.is_some());
-    let material = scene.add_material(Material {
-        double_sided: true,
-        ..Material::default()
-    });
+    let mut mat = Material::default();
+    mat.double_sided = true;
+    let material = scene.add_material(mat);
     scene.meshes[0].primitives[0].material = Some(material);
     scene.meshes[0].primitives[0].morph_deltas[0].positions =
         Some(MorphDelta::Dense(vec![[0.75, 0.0, 0.0]; 3]));

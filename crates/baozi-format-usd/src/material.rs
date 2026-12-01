@@ -78,14 +78,9 @@ impl Materials {
         }
         let id = MaterialId::try_from(scene.materials.len())
             .map_err(|_| crate::invalid("material IDs exceed u32"))?;
-        push(
-            &mut scene.materials,
-            Material {
-                double_sided: true,
-                ..Material::default()
-            },
-            budget,
-        )?;
+        let mut material = Material::default();
+        material.double_sided = true;
+        push(&mut scene.materials, material, budget)?;
         self.default_double_sided = Some(id);
         Ok(id)
     }
@@ -172,12 +167,10 @@ impl Materials {
                 "negative IOR cannot be represented",
             )?;
         }
-        let mut material = Material {
-            name: Some(copy_text(&network.prim(target).name, network.ctx)?),
-            ior: Some(ior.max(0.0)),
-            double_sided,
-            ..Material::default()
-        };
+        let mut material = Material::default();
+        material.name = Some(copy_text(&network.prim(target).name, network.ctx)?);
+        material.ior = Some(ior.max(0.0));
+        material.double_sided = double_sided;
         let mut bindings = [None; INPUTS.len()];
         for (slot, sample) in samples.into_iter().enumerate() {
             if (matches!(slot, COAT_ROUGHNESS | COAT_NORMAL)

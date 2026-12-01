@@ -94,23 +94,22 @@ fn measured_cache_budget_can_reject_a_geometrically_better_order() {
 fn an_order_sensitive_base_or_variant_preserves_the_entire_draw() {
     let mut scene = scene_with(Vec::new());
     let opaque = scene.add_material(Material::default());
-    let blended = scene.add_material(Material {
-        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-        ..Material::default()
-    });
-    let transmissive = scene.add_material(Material {
-        transmission: Some(TransmissionFactors { factor: 0.5 }),
-        ..Material::default()
-    });
+    let mut blended_mat = Material::default();
+    blended_mat.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    let blended = scene.add_material(blended_mat);
+    let mut transmissive_mat = Material::default();
+    transmissive_mat.transmission = Some(TransmissionFactors { factor: 0.5 });
+    let transmissive = scene.add_material(transmissive_mat);
     let image = scene.add_image(Image::new(ImageData::External {
         uri: "transmission.png".into(),
         media_type: None,
     }));
     let texture = scene.add_texture(Texture::new(image));
-    let textured = scene.add_material(Material {
-        bindings: vec![TextureBinding::new(TextureRole::Transmission, texture)],
-        ..Material::default()
-    });
+    let mut textured_mat = Material::default();
+    textured_mat
+        .bindings
+        .push(TextureBinding::new(TextureRole::Transmission, texture));
+    let textured = scene.add_material(textured_mat);
     let first = scene.add_material_variant(MaterialVariant::new("First"));
     let second = scene.add_material_variant(MaterialVariant::new("Second"));
     let assignments = [
@@ -144,10 +143,8 @@ fn an_order_sensitive_base_or_variant_preserves_the_entire_draw() {
 #[test]
 fn overdraw_optimizer_preserves_base_and_variant_order_for_animated_transmission() {
     let mut scene = scene_with(Vec::new());
-    let zero_transmission = Material {
-        transmission: Some(TransmissionFactors { factor: 0.0 }),
-        ..Material::default()
-    };
+    let mut zero_transmission = Material::default();
+    zero_transmission.transmission = Some(TransmissionFactors { factor: 0.0 });
     let opaque = scene.add_material(zero_transmission.clone());
     let animated = scene.add_material(zero_transmission);
     let variant = scene.add_material_variant(MaterialVariant::new("Animated transmission"));

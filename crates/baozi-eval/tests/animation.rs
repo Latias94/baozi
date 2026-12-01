@@ -503,3 +503,57 @@ fn pointer_is_unsupported_and_nonfinite_samples_are_errors() {
         Err(EvalError::NonFinite(_))
     ));
 }
+
+#[test]
+fn pointer_evaluation_supports_dispersion_and_diffuse_transmission() {
+    let mut scene = Scene::new();
+    let mut material = Material::default();
+    material.dispersion = Some(0.2);
+    material.diffuse_transmission = Some(baozi_core::DiffuseTransmissionFactors::new(
+        0.5,
+        [0.25, 0.5, 0.75],
+    ));
+    scene.add_material(material);
+    let mut dispersion = AnimationChannel::new(
+        AnimationTarget::Pointer(
+            "/materials/0/extensions/KHR_materials_dispersion/dispersion".into(),
+        ),
+        AnimationInterpolation::Linear,
+        vec![1.0, 2.0],
+        AnimationValues::Scalar(vec![0.4, 0.8]),
+    );
+    dispersion.extrapolation = AnimationExtrapolation::SourceDefault;
+    let mut dt_factor = AnimationChannel::new(
+        AnimationTarget::Pointer(
+            "/materials/0/extensions/KHR_materials_diffuse_transmission/diffuseTransmissionFactor"
+                .into(),
+        ),
+        AnimationInterpolation::Linear,
+        vec![1.0, 2.0],
+        AnimationValues::Scalar(vec![0.25, 0.75]),
+    );
+    dt_factor.extrapolation = AnimationExtrapolation::SourceDefault;
+    let mut dt_color = AnimationChannel::new(
+        AnimationTarget::Pointer(
+            "/materials/0/extensions/KHR_materials_diffuse_transmission/diffuseTransmissionColorFactor"
+                .into(),
+        ),
+        AnimationInterpolation::Linear,
+        vec![1.0, 2.0],
+        AnimationValues::Vec3(vec![[0.0, 0.5, 1.0], [1.0, 0.5, 0.0]]),
+    );
+    dt_color.extrapolation = AnimationExtrapolation::SourceDefault;
+    let clip = scene.add_animation(AnimationClip::new(
+        2.0,
+        vec![dispersion, dt_factor, dt_color],
+    ));
+    let evaluator = SceneEvaluator::new();
+    let before = evaluator.evaluate_pointers_at(&scene, clip, 0.0).unwrap();
+    assert_eq!(before[0].1, AnimationPointerValue::Scalar(0.2));
+    assert_eq!(before[1].1, AnimationPointerValue::Scalar(0.5));
+    assert_eq!(before[2].1, AnimationPointerValue::Vec3([0.25, 0.5, 0.75]));
+    let mid = evaluator.evaluate_pointers_at(&scene, clip, 1.5).unwrap();
+    assert_eq!(mid[0].1, AnimationPointerValue::Scalar(0.6));
+    assert_eq!(mid[1].1, AnimationPointerValue::Scalar(0.5));
+    assert_eq!(mid[2].1, AnimationPointerValue::Vec3([0.5, 0.5, 0.5]));
+}

@@ -722,15 +722,14 @@ fn gltf_reports_space_assumptions_and_unit_conversion() {
         unit_scale_to_meters: Some(0.01),
         ..SceneSpace::GLTF
     };
-    scene.materials.push(Material {
-        shading_model: ShadingModel::Toon,
-        toon: Some({
-            let mut toon = ToonFactors::default();
-            toon.outline_width = 0.2;
-            toon
-        }),
-        ..Material::default()
+    let mut toon_material = Material::default();
+    toon_material.shading_model = ShadingModel::Toon;
+    toon_material.toon = Some({
+        let mut toon = ToonFactors::default();
+        toon.outline_width = 0.2;
+        toon
     });
+    scene.materials.push(toon_material);
     scene.meshes[0].primitives[0].material = Some(MaterialId(0));
     scene.lights.push({
         let mut light = Light::default();
@@ -1001,13 +1000,11 @@ fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
         }];
         primitive
     });
-    scene.materials = vec![
-        Material::default(),
-        Material {
-            name: Some("Cloth".into()),
-            ..Material::default()
-        },
-    ];
+    scene.materials = vec![Material::default(), {
+        let mut material = Material::default();
+        material.name = Some("Cloth".into());
+        material
+    }];
     scene.material_variants = vec![{
         let mut variant = MaterialVariant::default();
         variant.name = Some("Blue".into());
@@ -1218,43 +1215,41 @@ fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() 
         image
     }];
     scene.textures = vec![Texture::new(ImageId(0))];
-    let material = Material {
-        pbr_metallic_roughness: Some(baozi_core::PbrMetallicRoughness::default()),
-        emissive: [0.25, 0.125, 0.5],
-        emissive_strength: 2.0,
-        ior: Some(1.625),
-        clearcoat: Some(baozi_core::ClearcoatFactors {
-            factor: 0.5,
-            roughness: 0.125,
-        }),
-        sheen: Some(baozi_core::SheenFactors {
-            color: [0.25, 0.5, 0.75],
-            roughness: 0.5,
-        }),
-        specular: Some(baozi_core::SpecularFactors::default()),
-        transmission: Some(baozi_core::TransmissionFactors { factor: 0.25 }),
-        volume: Some(baozi_core::VolumeFactors {
-            thickness: 0.5,
-            ..baozi_core::VolumeFactors::default()
-        }),
-        anisotropy: Some(baozi_core::AnisotropyFactors {
-            strength: 0.5,
-            rotation: 0.25,
-        }),
-        iridescence: Some(baozi_core::IridescenceFactors {
-            factor: 0.5,
-            ..baozi_core::IridescenceFactors::default()
-        }),
-        bindings: vec![{
-            let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
-            binding.transform = baozi_core::TextureTransform {
-                offset: [0.25, 0.5].into(),
-                ..baozi_core::TextureTransform::default()
-            };
-            binding
-        }],
-        ..Material::default()
-    };
+    let mut material = Material::default();
+    material.pbr_metallic_roughness = Some(baozi_core::PbrMetallicRoughness::default());
+    material.emissive = [0.25, 0.125, 0.5];
+    material.emissive_strength = 2.0;
+    material.ior = Some(1.625);
+    material.clearcoat = Some(baozi_core::ClearcoatFactors {
+        factor: 0.5,
+        roughness: 0.125,
+    });
+    material.sheen = Some(baozi_core::SheenFactors {
+        color: [0.25, 0.5, 0.75],
+        roughness: 0.5,
+    });
+    material.specular = Some(baozi_core::SpecularFactors::default());
+    material.transmission = Some(baozi_core::TransmissionFactors { factor: 0.25 });
+    material.volume = Some(baozi_core::VolumeFactors {
+        thickness: 0.5,
+        ..baozi_core::VolumeFactors::default()
+    });
+    material.anisotropy = Some(baozi_core::AnisotropyFactors {
+        strength: 0.5,
+        rotation: 0.25,
+    });
+    material.iridescence = Some(baozi_core::IridescenceFactors {
+        factor: 0.5,
+        ..baozi_core::IridescenceFactors::default()
+    });
+    material.bindings.push({
+        let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
+        binding.transform = baozi_core::TextureTransform {
+            offset: [0.25, 0.5].into(),
+            ..baozi_core::TextureTransform::default()
+        };
+        binding
+    });
     scene.materials = vec![material];
     let (glb, _) = exporter().export_to_bytes("material.glb", &scene).unwrap();
     let document = assert_glb(&glb);
@@ -1327,11 +1322,12 @@ fn textured_triangle(bytes: &[u8], media_type: &str) -> Scene {
         uri: None,
     })];
     scene.textures = vec![Texture::new(ImageId(0))];
-    scene.materials = vec![Material {
-        pbr_metallic_roughness: Some(baozi_core::PbrMetallicRoughness::default()),
-        bindings: vec![TextureBinding::new(TextureRole::BaseColor, TextureId(0))],
-        ..Material::default()
-    }];
+    let mut material = Material::default();
+    material.pbr_metallic_roughness = Some(baozi_core::PbrMetallicRoughness::default());
+    material
+        .bindings
+        .push(TextureBinding::new(TextureRole::BaseColor, TextureId(0)));
+    scene.materials = vec![material];
     scene
 }
 

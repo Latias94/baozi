@@ -57,12 +57,16 @@ pub enum SceneFeature {
     Emissive,
     /// A surface index of refraction or legacy optical density.
     Ior,
+    /// Chromatic dispersion strength (`KHR_materials_dispersion`).
+    Dispersion,
     /// Standalone specular factors or a specular texture role.
     Specular,
     /// Clearcoat factors or maps.
     Clearcoat,
     /// Transmission factors or a transmission map.
     Transmission,
+    /// Lambertian diffuse transmission factors or maps.
+    DiffuseTransmission,
     /// Volume factors or a thickness map.
     Volume,
     /// Sheen factors or maps.
@@ -460,9 +464,11 @@ fn inspect_material(material: &Material, entity: FeatureEntity, report: &mut Sce
             (Unlit, material.shading_model == ShadingModel::Unlit),
             (Emissive, emissive),
             (Ior, ior.is_some()),
+            (Dispersion, material.dispersion.is_some()),
             (Specular, material.specular.is_some()),
             (Clearcoat, material.clearcoat.is_some()),
             (Transmission, material.transmission.is_some()),
+            (DiffuseTransmission, material.diffuse_transmission.is_some()),
             (Volume, material.volume.is_some()),
             (Sheen, material.sheen.is_some()),
             (Anisotropy, material.anisotropy.is_some()),
@@ -492,6 +498,7 @@ fn texture_role_feature(role: TextureRole) -> Option<SceneFeature> {
         Specular | SpecularFactor | SpecularColor => Feature::Specular,
         Clearcoat | ClearcoatRoughness | ClearcoatNormal => Feature::Clearcoat,
         Transmission => Feature::Transmission,
+        DiffuseTransmission | DiffuseTransmissionColor => Feature::DiffuseTransmission,
         Thickness => Feature::Volume,
         SheenColor | SheenRoughness => Feature::Sheen,
         Anisotropy => Feature::Anisotropy,

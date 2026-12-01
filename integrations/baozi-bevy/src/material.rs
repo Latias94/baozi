@@ -708,11 +708,9 @@ mod tests {
             rewrite.pixel([150, 200, 225, 255], true),
             [225, 150, 200, 255]
         );
-        let material = Material {
-            emissive: [0.75, 0.5, 0.25],
-            emissive_strength: 2.0,
-            ..Material::default()
-        };
+        let mut material = Material::default();
+        material.emissive = [0.75, 0.5, 0.25];
+        material.emissive_strength = 2.0;
         assert_eq!(
             emission(&material, binding.strength).unwrap(),
             LinearRgba::rgb(6.0, 4.0, 2.0),

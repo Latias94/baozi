@@ -1,0 +1,576 @@
+mod expressions;
+mod spring;
+
+use std::collections::{BTreeMap, HashMap};
+use std::mem::size_of;
+
+use baozi_core::{MaterialId, MetadataValue, NodeId};
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
+use serde::{Deserialize, Deserializer, de};
+
+use super::{
+    ImportedVrm, Reader, VrmAvatar, VrmData, VrmFirstPerson, VrmHumanBone, VrmHumanoid, VrmLookAt,
+    VrmLookAtKind, VrmLookAtRange, VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta,
+    VrmSpecVersion, avatar, constraints, spring_bone,
+};
+use crate::schema::{Document, id};
+use expressions::{RawV0BlendShapeMaster, convert_expressions};
+use spring::{RawV0SecondaryAnimation, convert_secondary_animation};
+
+pub(crate) const NAME: &str = "VRM";
+
+pub(crate) fn has_v0(doc: &Document) -> bool {
+    doc.extensions
+        .as_ref()
+        .is_some_and(|exts| exts.contains_key(NAME))
+}
+
+pub(crate) fn has_v1(doc: &Document) -> bool {
+    doc.extensions
+        .as_ref()
+        .is_some_and(|exts| exts.contains_key(avatar::NAME) || exts.contains_key(spring_bone::NAME))
+        || doc.nodes.iter().any(|node| {
+            node.extensions
+                .as_ref()
+                .is_some_and(|exts| exts.contains_key(constraints::NAME))
+        })
+}
+
+pub(super) fn sentinel_index<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<usize>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawInt {
+        Int(i64),
+        Float(f64),
+    }
+    let Some(value) = Option::<RawInt>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let int = match value {
+        RawInt::Int(v) => v,
+        RawInt::Float(v)
+            if v.is_finite() && v.fract() == 0.0 && v >= -1.0 && v <= (i64::MAX as f64) =>
+        {
+            v as i64
+        }
+        RawInt::Float(v) => {
+            return Err(de::Error::custom(format!(
+                "expected an integer or -1 sentinel, got {v}"
+            )));
+        }
+    };
+    if int == -1 {
+        Ok(None)
+    } else if int >= 0 {
+        usize::try_from(int)
+            .map(Some)
+            .map_err(|_| de::Error::custom("index out of usize range"))
+    } else {
+        Err(de::Error::custom(format!(
+            "index must be nonnegative or -1, got {int}"
+        )))
+    }
+}
+
+pub(super) fn sentinel_index_vec<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Option<usize>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Item(#[serde(deserialize_with = "sentinel_index")] Option<usize>);
+    let Some(items) = Option::<Vec<Item>>::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items.into_iter().map(|item| item.0).collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawV0Document {
+    spec_version: Option<String>,
+    meta: Option<RawV0Meta>,
+    humanoid: Option<RawV0Humanoid>,
+    first_person: Option<RawV0FirstPerson>,
+    blend_shape_master: Option<RawV0BlendShapeMaster>,
+    secondary_animation: Option<RawV0SecondaryAnimation>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawV0Meta {
+    title: Option<String>,
+    version: Option<String>,
+    author: Option<String>,
+    contact_information: Option<String>,
+    reference: Option<String>,
+    #[serde(default, deserialize_with = "sentinel_index")]
+    texture: Option<usize>,
+    allowed_user_name: Option<String>,
+    // Official VRM 0.x spec contains the "Ussage" typo; accept both spellings.
+    violent_ussage_name: Option<String>,
+    violent_usage_name: Option<String>,
+    sexual_ussage_name: Option<String>,
+    sexual_usage_name: Option<String>,
+    commercial_ussage_name: Option<String>,
+    commercial_usage_name: Option<String>,
+    other_permission_url: Option<String>,
+    license_name: Option<String>,
+    other_license_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawV0Humanoid {
+    human_bones: Option<Vec<RawV0HumanBone>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawV0HumanBone {
+    bone: Option<String>,
+    #[serde(default, deserialize_with = "sentinel_index")]
+    node: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RawVec3 {
+    x: Option<f32>,
+    y: Option<f32>,
+    z: Option<f32>,
+}
+
+impl RawVec3 {
+    pub(super) fn to_array(&self) -> Option<[f32; 3]> {
+        let arr = [
+            self.x.unwrap_or(0.0),
+            self.y.unwrap_or(0.0),
+            self.z.unwrap_or(0.0),
+        ];
+        arr.iter().all(|v| v.is_finite()).then_some(arr)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawV0FirstPerson {
+    #[serde(default, deserialize_with = "sentinel_index")]
+    first_person_bone: Option<usize>,
+    first_person_bone_offset: Option<RawVec3>,
+    mesh_annotations: Option<Vec<RawV0MeshAnnotation>>,
+    look_at_type_name: Option<String>,
+    look_at_horizontal_inner: Option<RawV0DegreeMap>,
+    look_at_horizontal_outer: Option<RawV0DegreeMap>,
+    look_at_vertical_down: Option<RawV0DegreeMap>,
+    look_at_vertical_up: Option<RawV0DegreeMap>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawV0MeshAnnotation {
+    #[serde(default, deserialize_with = "sentinel_index")]
+    mesh: Option<usize>,
+    first_person_flag: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawV0DegreeMap {
+    x_range: Option<f32>,
+    y_range: Option<f32>,
+    curve: Option<Vec<f32>>,
+}
+
+pub(super) fn read(
+    doc: &Document,
+    nodes: &[Option<NodeId>],
+    materials: &[Option<MaterialId>],
+    budget: &crate::budget::DecodeBudget,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Option<ImportedVrm>, ImportError> {
+    let Some(raw_json) = doc.extensions.as_ref().and_then(|exts| exts.get(NAME)) else {
+        return Ok(None);
+    };
+    let raw: RawV0Document = serde_json::from_str(raw_json.get())
+        .map_err(|error| ImportError::invalid_data(format!("VRM: {error}")))?;
+    let spec_version = raw.spec_version.unwrap_or_else(|| "0.0".into());
+    if !spec_version.starts_with("0.") {
+        report(
+            ctx,
+            format!("VRM: unsupported specVersion {spec_version:?}"),
+        )?;
+    }
+
+    let mesh_nodes = build_mesh_node_map(doc);
+    let material_names = build_material_name_map(doc);
+
+    let (meta, mut thumbnail_source) = match raw.meta {
+        Some(raw_meta) => convert_meta(raw_meta, doc, ctx)?,
+        None => (None, None),
+    };
+    let humanoid = raw
+        .humanoid
+        .map(|h| convert_humanoid(h, doc, ctx))
+        .transpose()?;
+    let (first_person, look_at) = match raw.first_person {
+        Some(fp) => convert_first_person(fp, doc, &mesh_nodes, ctx)?,
+        None => (None, None),
+    };
+    let expressions = raw
+        .blend_shape_master
+        .map(|bsm| convert_expressions(bsm, doc, &mesh_nodes, &material_names, ctx))
+        .transpose()?
+        .filter(|e| !e.preset.is_empty() || !e.custom.is_empty());
+
+    let mut avatar = VrmAvatar::new(spec_version.clone());
+    avatar.meta = meta;
+    avatar.humanoid = humanoid;
+    avatar.first_person = first_person;
+    avatar.look_at = look_at;
+    avatar.expressions = expressions;
+
+    let mut profile = if avatar.meta.is_some()
+        || avatar.humanoid.is_some()
+        || avatar.first_person.is_some()
+        || avatar.look_at.is_some()
+        || avatar.expressions.is_some()
+    {
+        Some(avatar)
+    } else {
+        None
+    };
+
+    let mut spring_bone = raw
+        .secondary_animation
+        .map(|sa| convert_secondary_animation(sa, &spec_version, doc, ctx))
+        .transpose()?
+        .filter(|sb| {
+            !sb.colliders.is_empty() || !sb.collider_groups.is_empty() || !sb.springs.is_empty()
+        });
+
+    let reader = Reader { doc, budget, ctx };
+    let mut dropped_avatar = false;
+    let mut dropped_spring = false;
+    if let Some(av) = &profile {
+        dropped_avatar =
+            reader.check_references(av.referenced_nodes().map(|n| n.0), nodes, "VRM node", NAME)?;
+        dropped_avatar |= reader.check_references(
+            av.referenced_materials().map(|m| m.0),
+            materials,
+            "VRM material",
+            NAME,
+        )?;
+        if avatar::loses_required_bone(av, nodes) {
+            profile = None;
+            thumbnail_source = None;
+        }
+    }
+    if let Some(sb) = &mut spring_bone {
+        dropped_spring =
+            reader.check_references(sb.referenced_nodes().map(|n| n.0), nodes, "VRM node", NAME)?;
+        sb.springs.retain(|spring| {
+            spring
+                .center
+                .is_none_or(|center| nodes.get(center.index()).is_some_and(Option::is_some))
+        });
+        budget.charge_arrays(&[
+            (sb.colliders.len(), size_of::<Option<u32>>()),
+            (sb.collider_groups.len(), size_of::<Option<u32>>()),
+        ])?;
+    }
+
+    let mut data = VrmData::new(VrmSpecVersion::V0);
+    data.avatar = profile;
+    data.spring_bone = spring_bone;
+    ctx.check_cancelled()?;
+    data.remap_references(
+        |source| nodes.get(source.index()).copied().flatten(),
+        |source| materials.get(source.index()).copied().flatten(),
+        Some,
+    )?;
+    if dropped_avatar {
+        ctx.warn(Diagnostic::warning(
+            "gltf.vrm_avatar_reference",
+            "omitted VRM 0.x avatar data that references nodes or materials outside the selected scene",
+        ));
+    }
+    if dropped_spring {
+        ctx.warn(Diagnostic::warning(
+            "gltf.vrm_spring",
+            "omitted VRM 0.x spring data that references nodes outside the selected scene",
+        ));
+    }
+    if data.is_empty() {
+        return Ok(None);
+    }
+    budget.charge_arrays(&[(1, size_of::<VrmData>())])?;
+    Ok(Some(ImportedVrm {
+        thumbnail_source,
+        data,
+    }))
+}
+
+fn convert_meta(
+    raw: RawV0Meta,
+    doc: &Document,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(Option<VrmMeta>, Option<usize>), ImportError> {
+    let mut meta = VrmMeta::default();
+    meta.name = raw.title.filter(|s| !s.is_empty());
+    meta.version = raw.version.filter(|s| !s.is_empty());
+    if let Some(author) = raw.author.filter(|s| !s.is_empty()) {
+        meta.authors.push(author);
+    }
+    meta.contact_information = raw.contact_information.filter(|s| !s.is_empty());
+    if let Some(reference) = raw.reference.filter(|s| !s.is_empty()) {
+        meta.references.push(reference);
+    }
+    meta.avatar_permission = raw.allowed_user_name.as_deref().map(|v| match v {
+        "OnlyAuthor" => "onlyAuthor".into(),
+        "ExplicitlyLicensedPerson" => "onlySeparatelyLicensedPerson".into(),
+        "Everyone" => "everyone".into(),
+        other => other.into(),
+    });
+    let violent = raw.violent_ussage_name.or(raw.violent_usage_name);
+    meta.allow_excessively_violent_usage = parse_allow(violent.as_deref());
+    let sexual = raw.sexual_ussage_name.or(raw.sexual_usage_name);
+    meta.allow_excessively_sexual_usage = parse_allow(sexual.as_deref());
+    let commercial = raw.commercial_ussage_name.or(raw.commercial_usage_name);
+    meta.commercial_usage = commercial.as_deref().map(|v| match v {
+        "Allow" => "corporation".into(),
+        "Disallow" => "personalNonProfit".into(),
+        other => other.into(),
+    });
+    if let Some(url) = raw.other_permission_url.filter(|s| !s.is_empty()) {
+        meta.metadata
+            .insert("otherPermissionUrl".into(), MetadataValue::String(url));
+    }
+    if let Some(license) = raw.license_name.filter(|s| !s.is_empty()) {
+        meta.metadata
+            .insert("licenseName".into(), MetadataValue::String(license));
+    }
+    meta.other_license_url = raw.other_license_url.filter(|s| !s.is_empty());
+
+    let mut thumbnail = None;
+    if let Some(texture_index) = raw.texture {
+        if let Some(tex) = doc.textures.get(texture_index) {
+            if let Some(image_index) = resolve_texture_image(tex) {
+                if image_index < doc.images.len() {
+                    thumbnail = Some(image_index);
+                } else {
+                    report(
+                        ctx,
+                        format!(
+                            "VRM meta.texture {texture_index} references image {image_index} out of range"
+                        ),
+                    )?;
+                }
+            } else {
+                report(
+                    ctx,
+                    format!("VRM meta.texture {texture_index} has no image source"),
+                )?;
+            }
+        } else {
+            report(
+                ctx,
+                format!("VRM meta.texture index {texture_index} is out of range"),
+            )?;
+        }
+    }
+    Ok((Some(meta), thumbnail))
+}
+
+fn resolve_texture_image(tex: &crate::materials::RawTexture) -> Option<usize> {
+    if let Some(source) = tex.source {
+        return Some(source);
+    }
+    #[derive(Deserialize)]
+    struct SourceExt {
+        source: Option<usize>,
+    }
+    for name in [crate::schema::WEBP, crate::schema::BASISU] {
+        if let Some(raw) = tex.extensions.as_ref().and_then(|e| e.get(name))
+            && let Ok(ext) = serde_json::from_str::<SourceExt>(raw.get())
+            && let Some(source) = ext.source
+        {
+            return Some(source);
+        }
+    }
+    None
+}
+
+fn parse_allow(value: Option<&str>) -> Option<bool> {
+    match value? {
+        "Allow" => Some(true),
+        "Disallow" => Some(false),
+        _ => None,
+    }
+}
+
+fn convert_humanoid(
+    raw: RawV0Humanoid,
+    doc: &Document,
+    ctx: &mut ImportContext<'_>,
+) -> Result<VrmHumanoid, ImportError> {
+    let mut human_bones = BTreeMap::new();
+    for entry in raw.human_bones.unwrap_or_default() {
+        ctx.check_cancelled()?;
+        let (Some(bone_name), Some(node_index)) = (entry.bone, entry.node) else {
+            continue;
+        };
+        if node_index >= doc.nodes.len() {
+            report(
+                ctx,
+                format!("VRM humanoid bone {bone_name:?} node {node_index} is out of range"),
+            )?;
+            continue;
+        }
+        let canonical = normalize_v0_bone_name(&bone_name);
+        human_bones.insert(canonical.into(), VrmHumanBone::new(NodeId(id(node_index)?)));
+    }
+    Ok(VrmHumanoid::new(human_bones))
+}
+
+fn normalize_v0_bone_name(name: &str) -> &str {
+    match name {
+        "leftThumbProximal" => "leftThumbMetacarpal",
+        "leftThumbIntermediate" => "leftThumbProximal",
+        "rightThumbProximal" => "rightThumbMetacarpal",
+        "rightThumbIntermediate" => "rightThumbProximal",
+        other => other,
+    }
+}
+
+fn convert_first_person(
+    raw: RawV0FirstPerson,
+    doc: &Document,
+    mesh_nodes: &HashMap<usize, Vec<usize>>,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(Option<VrmFirstPerson>, Option<VrmLookAt>), ImportError> {
+    let mut annotations = Vec::new();
+    for entry in raw.mesh_annotations.unwrap_or_default() {
+        ctx.check_cancelled()?;
+        let Some(mesh_index) = entry.mesh else {
+            continue;
+        };
+        if mesh_index >= doc.meshes.len() {
+            report(
+                ctx,
+                format!("VRM firstPerson meshAnnotation mesh {mesh_index} is out of range"),
+            )?;
+            continue;
+        }
+        let kind = match entry.first_person_flag.as_deref().unwrap_or("Auto") {
+            "Auto" => VrmMeshAnnotationKind::Auto,
+            "Both" => VrmMeshAnnotationKind::Both,
+            "ThirdPersonOnly" => VrmMeshAnnotationKind::ThirdPersonOnly,
+            "FirstPersonOnly" => VrmMeshAnnotationKind::FirstPersonOnly,
+            other => {
+                report(
+                    ctx,
+                    format!("VRM firstPerson unknown mesh annotation flag {other:?}"),
+                )?;
+                VrmMeshAnnotationKind::Auto
+            }
+        };
+        if let Some(nodes_for_mesh) = mesh_nodes.get(&mesh_index) {
+            for &node_index in nodes_for_mesh {
+                annotations.push(VrmMeshAnnotation::new(NodeId(id(node_index)?), kind));
+            }
+        }
+    }
+    let first_person = if annotations.is_empty() && raw.first_person_bone.is_none() {
+        None
+    } else {
+        let mut fp = VrmFirstPerson::new(annotations);
+        if let Some(bone) = raw.first_person_bone {
+            fp.metadata
+                .insert("firstPersonBone".into(), MetadataValue::Uint(bone as u64));
+        }
+        Some(fp)
+    };
+
+    let mut look_at = VrmLookAt::default();
+    let mut has_look_at = false;
+    if let Some(offset) = raw
+        .first_person_bone_offset
+        .as_ref()
+        .and_then(RawVec3::to_array)
+    {
+        look_at.offset_from_head_bone = Some(offset);
+        has_look_at = true;
+    }
+    if let Some(kind_name) = raw.look_at_type_name.as_deref() {
+        look_at.kind = match kind_name {
+            "Bone" => Some(VrmLookAtKind::Bone),
+            "BlendShape" => Some(VrmLookAtKind::Expression),
+            other => {
+                report(ctx, format!("VRM unknown lookAtTypeName {other:?}"))?;
+                None
+            }
+        };
+        has_look_at |= look_at.kind.is_some();
+    }
+    look_at.range_map_horizontal_inner = convert_degree_map(raw.look_at_horizontal_inner);
+    look_at.range_map_horizontal_outer = convert_degree_map(raw.look_at_horizontal_outer);
+    look_at.range_map_vertical_down = convert_degree_map(raw.look_at_vertical_down);
+    look_at.range_map_vertical_up = convert_degree_map(raw.look_at_vertical_up);
+    has_look_at |= look_at.range_map_horizontal_inner.is_some()
+        || look_at.range_map_horizontal_outer.is_some()
+        || look_at.range_map_vertical_down.is_some()
+        || look_at.range_map_vertical_up.is_some();
+
+    Ok((first_person, has_look_at.then_some(look_at)))
+}
+
+fn convert_degree_map(raw: Option<RawV0DegreeMap>) -> Option<VrmLookAtRange> {
+    let raw = raw?;
+    let mut range = VrmLookAtRange::default();
+    range.input_max_value = raw.x_range.filter(|v| v.is_finite());
+    range.output_scale = raw.y_range.filter(|v| v.is_finite());
+    if let Some(curve) = raw.curve
+        && curve.iter().all(|v| v.is_finite())
+    {
+        range.metadata.insert(
+            "curve".into(),
+            MetadataValue::Array(
+                curve
+                    .into_iter()
+                    .map(|v| MetadataValue::Float(f64::from(v)))
+                    .collect(),
+            ),
+        );
+    }
+    Some(range)
+}
+
+fn build_mesh_node_map(doc: &Document) -> HashMap<usize, Vec<usize>> {
+    let mut map: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (node_idx, node) in doc.nodes.iter().enumerate() {
+        if let Some(mesh_idx) = node.mesh {
+            map.entry(mesh_idx).or_default().push(node_idx);
+        }
+    }
+    map
+}
+
+fn build_material_name_map(doc: &Document) -> HashMap<&str, Vec<usize>> {
+    let mut map: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (mat_idx, mat) in doc.materials.iter().enumerate() {
+        if let Some(name) = mat.name.as_deref() {
+            map.entry(name).or_default().push(mat_idx);
+        }
+    }
+    map
+}
+
+pub(super) fn report(ctx: &mut ImportContext<'_>, message: String) -> Result<(), ImportError> {
+    if ctx.mode() == ImportMode::Strict {
+        Err(ImportError::invalid_data(message))
+    } else {
+        ctx.warn(Diagnostic::warning("gltf-vrm0", message));
+        Ok(())
+    }
+}

@@ -174,16 +174,14 @@ fn read_material<'tree>(
         )?;
     }
 
-    let mut material = Material {
-        name: object
-            .name()
-            .map(|name| copy_string(name, context))
-            .transpose()?,
-        double_sided: props
-            .integer_any(&["DoubleSided", "double_sided", "main|DoubleSided"])?
-            .is_some_and(|value| value != 0),
-        ..Material::default()
-    };
+    let mut material = Material::default();
+    material.name = object
+        .name()
+        .map(|name| copy_string(name, context))
+        .transpose()?;
+    material.double_sided = props
+        .integer_any(&["DoubleSided", "double_sided", "main|DoubleSided"])?
+        .is_some_and(|value| value != 0);
     authored.capture_user_metadata(&mut material.metadata, budget, context)?;
     let mut uv_sets = NamedUvSets::default();
     for (source, slot) in slots {

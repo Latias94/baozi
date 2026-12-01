@@ -1,13 +1,13 @@
 # Standards compliance and gaps
 
-This is a living matrix for the `0.1.0` candidate at Wave E2. It describes the built-in
+This is a living matrix for the `0.1.0` candidate at Wave E3. It describes the built-in
 profiles and links to the tests or implementation behind each claim. A supported row covers
 the behavior named in its cells. Upstream specifications define the full contract. Import
 uses Lenient mode by default. Strict import rejects recoverable deviations. Export loss
 policy is independent. Both import modes enforce structural checks and resource limits.
 [Feature and writer overview](support-matrix.md) · [Maturity and evidence policy][maturity]
 
-`Planned E3` through `Planned E7` track work for the named wave. `Out of profile` means the
+`Planned E4` through `Planned E7` track work for the named wave. `Out of profile` means the
 current loader or writer excludes the behavior. `Not Planned (P2/Draft)` records an upstream
 item outside the release scope. An em dash means there is no native implementation for that
 stage, or that the stage does not apply. `InvalidData` is an import error kind. Quoted
@@ -50,15 +50,15 @@ Strict rejecting the loss. Registered custom handlers can supply their own mappi
 
 | Standard / Clause / Extension | Import | IR / Eval / Postprocess | Export | Strict / Lenient Behavior & Diagnostic Code | Evidence (Test / Oracle) | Gap / Priority |
 | --- | --- | --- | --- | --- | --- | --- |
-| `KHR_animation_pointer` | Whole floating-point material, texture-transform, camera and punctual-light properties | Typed paths and independent `evaluate_pointers_at` sampling | Supported targets | Unsupported optional targets can be omitted in Lenient with `gltf-animation-pointer`. Export loss uses `gltf.animation_pointer`. | [Import scope and types][gltf-pointer-import], [sampling][eval-animation], [pointer writer][gltf-pointer-export] | Supported subset. E3 adds targets for new PBR fields. |
+| `KHR_animation_pointer` | Whole floating-point material, texture-transform, camera and punctual-light properties (including dispersion and diffuse transmission) | Typed paths and independent `evaluate_pointers_at` sampling | Supported targets | Unsupported optional targets can be omitted in Lenient with `gltf-animation-pointer`. Export loss uses `gltf.animation_pointer`. | [Import scope and types][gltf-pointer-import], [sampling][eval-animation], [pointer writer][gltf-pointer-export] | Supported subset |
 | `KHR_draco_mesh_compression` | Optional `draco` decoder or configured custom decoder | Projected mesh attributes | Uncompressed, quantized or meshopt output from decoded geometry | Required Draco fails without a decoder. Optional Draco can use ordinary accessor fallback. Lenient stale extrema use `gltf-draco-accessor-bounds`. | [Extension integration][gltf-draco], [Google-derived cases][draco-decode] | Decode profile only |
 | `KHR_gaussian_splatting` | Extension policy | — | — | Extension policy | [Pinned registry][gltf-registry] | Not Planned (P2/Draft) |
 | `KHR_interactivity` | Extension policy | — | — | Extension policy | [Ratified specification](https://github.com/KhronosGroup/glTF/blob/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos/KHR_interactivity/Specification.adoc) | Not Planned (P2/Draft) |
 | `KHR_lights_punctual` | Directional, point and spot lights | Typed color, intensity, range and cones | Supported lights and placements | Strict checks extension placement. Export can report `gltf.optics_basis`. | [Legal hosts][gltf-compat], [light readback][gltf-export] | Supported profile |
 | `KHR_materials_anisotropy` | Strength, rotation and texture | Typed factors, binding and rotation animation | Factors and compatible binding | Strict checks extension hosts and representability. | [Material import][gltf-material-import], [PBR and animated rotation round trips][gltf-export] | Supported profile |
 | `KHR_materials_clearcoat` | Factor, roughness and coat textures | Typed lobe, including a separate normal binding | Factors and compatible bindings | Strict checks extension hosts and representability. | [Material import][gltf-material-import], [PBR round trip][gltf-export] | Supported profile |
-| `KHR_materials_diffuse_transmission` | Extension policy | — | — | Extension policy | [Release candidate][gltf-diffuse] | Planned E3. Factors, alpha-channel transmission texture, color texture and pointer targets. |
-| `KHR_materials_dispersion` | Extension policy | — | — | Extension policy | [Pinned registry][gltf-registry] | Planned E3. Typed factor, pointer target and round trip. |
+| `KHR_materials_diffuse_transmission` | Factor, RGB color factor, alpha-channel transmission texture and sRGB color texture | Typed `DiffuseTransmissionFactors`, binding roles, `SceneFeature::DiffuseTransmission`, pointer sampling and material dedup | Factors and compatible bindings without synthesizing dummy specular transmission when paired with volume | Strict rejects out-of-range color factors. Lenient clamps with `gltf-diffuse-transmission-color-range`. | [Release candidate][gltf-diffuse], [Material import][gltf-material-import], [volume interaction][gltf-modern-materials], [pointer sampling][eval-animation] | Supported profile |
+| `KHR_materials_dispersion` | Nonnegative finite dispersion strength | Typed `Material::dispersion`, `SceneFeature::Dispersion`, pointer sampling and material dedup | Writes dispersion factor | Both reject negative or non-finite values. | [Pinned registry][gltf-registry], [Material import][gltf-material-import], [dispersion export][gltf-modern-materials], [pointer sampling][eval-animation] | Supported profile |
 | `KHR_materials_emissive_strength` | Factor | Typed emissive multiplier | Writes multiplier | Both check the factor range. | [Material range cases][gltf-material-import], [PBR round trip][gltf-export] | Supported profile |
 | `KHR_materials_ior` | Factor | Typed IOR | Writes IOR | Strict checks declaration and host. | [Material import][gltf-material-import], [PBR round trip][gltf-export] | Supported profile |
 | `KHR_materials_iridescence` | Factor, IOR, thickness range and textures | Typed factors and texture roles | Factors and compatible bindings | Strict checks extension hosts and representability. | [Material import][gltf-material-import], [PBR round trip][gltf-export] | Supported profile |
@@ -68,14 +68,14 @@ Strict rejecting the loss. Registered custom handlers can supply their own mappi
 | `KHR_materials_transmission` | Factor and texture | Typed factor and binding | Factor and compatible binding | Strict checks extension hosts and representability. | [Material import][gltf-material-import], [PBR round trip][gltf-export] | Supported profile |
 | `KHR_materials_unlit` | Selects unlit shading | Typed unlit model | Writes the unlit declaration | Strict checks declaration and host. | [Material import][gltf-material-import], [unlit emission][gltf-material-export] | Supported profile |
 | `KHR_materials_variants` | Root catalog and primitive mappings, including variant-only materials | Typed variant-to-material mapping | Writes surviving variants and mappings | Invalid and duplicate IDs are rejected. | [Variant import][gltf-variants], [variant round trip][gltf-export] | Supported profile |
-| `KHR_materials_volume` | Thickness, attenuation and texture | Typed factors and binding | Factors and compatible binding | The writer includes the required transmission declaration for the current specular-transmission profile. | [Material import][gltf-material-import], [volume output][gltf-material-export] | Supported profile |
+| `KHR_materials_volume` | Thickness, attenuation and texture | Typed factors and binding | Factors and compatible binding | The writer includes `KHR_materials_transmission` only when `KHR_materials_diffuse_transmission` is absent. | [Material import][gltf-material-import], [volume output][gltf-material-export] | Supported profile |
 | `KHR_mesh_quantization` | Normalized and unnormalized integer mesh attributes | Typed projected values | Opt-in quantized geometry | Strict export can reject precision loss. Lenient reports `gltf.quantization`. | [Quantized import][gltf-mesh], [compression round trips][gltf-compression] | Supported profile |
 | `KHR_node_hoverability` | Extension policy | — | — | Extension policy | [Pinned registry][gltf-registry] | Not Planned (P2/Draft) |
 | `KHR_node_selectability` | Extension policy | — | — | Extension policy | [Pinned registry][gltf-registry] | Not Planned (P2/Draft) |
 | `KHR_node_visibility` | Extension policy | — | — | Extension policy | [Pinned registry][gltf-registry] | Not Planned (P2/Draft) |
 | `KHR_texture_basisu` | Validates supported KTX2 framing and retains encoded bytes | Encoded resource and bindings | Embedded or external Basis KTX2 | Invalid required payloads fail. Lenient can select a usable fallback with `gltf-texture-source`. | [KTX2 import][gltf-material-import], [modern texture round trip][gltf-modern], [extension specification][gltf-basisu] | Supported container profile. See E2 codec rows below. |
 | `KHR_texture_transform` | Per-binding UV transforms and UV-set overrides | Typed transform, pointer sampling and eligible UV baking | Writes representable binding transforms | Strict checks texture-info hosts. Unsupported binding or UV combinations can be export losses. | [Legal hosts][gltf-compat], [texture transform round trip][gltf-export] | Supported profile |
-| `KHR_xmp_json_ld` | Extension policy | Raw metadata where Lenient retains the host | Unhandled metadata follows export loss policy | Extension policy | [Pinned registry][gltf-registry], [metadata loss][gltf-losses] | Planned E3. Root packets, seven host types, reference validation and deduplicated writeback. |
+| `KHR_xmp_json_ld` | Root `packets` and all 7 reference hosts (`asset`, `scene`, `node`, `mesh`, `material`, `image`, `animation`) | Resolved JSON-LD packet metadata attached directly to owning entities (composition-safe) with budgeted fanout | Deduplicates packets into root `packets` and emits per-host references across all 7 valid hosts | Strict validates all document hosts, `@context` maps and valid host types. Lenient recovers with `gltf-xmp` / `gltf-extension-host`. Export warns `gltf.xmp_packet` on invalid packets. | [Pinned registry][gltf-registry], [XMP import][gltf-xmp-import], [XMP round trip][gltf-xmp-export] | Supported profile |
 | `EXT_mesh_gpu_instancing` | TRS instance attributes | Placement batches, bounds and space remapping | Writes eligible TRS batches | Lenient can repair invalid rotations. Validated custom instance attributes can be omitted with a diagnostic. | [Instance import][gltf-instancing], [round trip][gltf-export] | Supported TRS profile |
 | `EXT_meshopt_compression` | Built-in `meshopt` feature decodes supported attribute and index modes | Decoded buffer views share the import byte budget | Optional meshopt encoding | With codec disabled, required fails and optional needs a usable fallback. | [Meshopt import tests][gltf-meshopt], [strict meshopt round trip][gltf-compression] | Supported profile |
 | `EXT_texture_webp` | Validates supported WebP framing and retains encoded bytes | Encoded resource and bindings | Embedded or external WebP. Codec produces lossless WebP. | Invalid required payloads fail. Lenient can select a usable fallback with `gltf-texture-source`. | [Modern texture round trip][gltf-modern], [codec tests][texture-targets] | Supported profile |
@@ -84,7 +84,7 @@ Strict rejecting the loss. Registered custom handlers can supply their own mappi
 | `EXT_mesh_manifold` | Extension policy | — | — | Extension policy | [Multi-vendor entries][gltf-registry] | Not Planned (P2/Draft) |
 | `KHR_materials_pbrSpecularGlossiness` | Archived material workflow with core fallback when provided | Typed legacy specular-glossiness factors and bindings | Writes the authored workflow when representable | Import checks factors and texture bindings. | [Import and fallback tests][gltf-material-import], [workflow writer][gltf-material-writer], [archived entries][gltf-registry] | Supported legacy profile |
 | `KHR_techniques_webgl` | Extension policy | — | — | Extension policy | [Archived entries][gltf-registry] | Not Planned (P2/Draft) |
-| `KHR_xmp` | Extension policy | — | — | Extension policy | [Archived entries][gltf-registry] | Not Planned (P2/Draft). E3 targets `KHR_xmp_json_ld`. |
+| `KHR_xmp` | Extension policy | — | — | Extension policy | [Archived entries][gltf-registry] | Not Planned (P2/Draft). `KHR_xmp_json_ld` is supported instead. |
 | `KHR_accessor_float64` | Extension policy | — | — | Extension policy | [Review draft](https://github.com/KhronosGroup/glTF/pull/2397) | Not Planned (P2/Draft) |
 | `KHR_audio_emitter` | Extension policy | — | — | Extension policy | [Community draft](https://omigroup.github.io/gltf-extensions/KHR_audio_emitter/) | Not Planned (P2/Draft) |
 | `KHR_audio_graph` | Extension policy | — | — | Extension policy | [Proposal](https://github.com/KhronosGroup/glTF/pull/2421) | Not Planned (P2/Draft) |
@@ -98,24 +98,24 @@ Strict rejecting the loss. Registered custom handlers can supply their own mappi
 
 ## VRM 0.x and 1.0
 
-`format-vrm` enables typed avatar, constraint and spring data through the glTF reader.
-`baozi-eval/vrm` enables constraint evaluation. The facade activates that evaluator feature
-when both `format-vrm` and `eval` are selected. These cells describe the avatar payload;
-rendering expressions, look-at and MToon shading is the consumer's responsibility.
-[VRM profile](gltf.md#vrm-10) · [Facade feature definitions][facade]
+`format-vrm` enables typed avatar, constraint and spring data for both VRM 0.x (`extensions.VRM`)
+and VRM 1.0 (`VRMC_*`) through the glTF reader. `baozi-eval/vrm` enables both `VrmConstraints` and
+real-time Verlet `VrmSpringBoneSolver`. The facade activates that evaluator feature when both
+`format-vrm` and `eval` are selected. Rendering expressions, look-at and MToon shading remains the
+consumer's responsibility. [VRM profile](gltf.md#vrm-0x-and-10) · [Facade feature definitions][facade]
 
 | Standard / Clause / Extension | Import | IR / Eval / Postprocess | Export | Strict / Lenient Behavior & Diagnostic Code | Evidence (Test / Oracle) | Gap / Priority |
 | --- | --- | --- | --- | --- | --- | --- |
-| VRM 0.x `meta` | Extension policy for `VRM` | `VrmSpecVersion::V0` can label manually constructed data | Native 0.x writer absent | Typed V0 data yields `gltf.vrm_version`. Lenient glTF export detaches it into extras. | [0.x specification][vrm0], [V0 export loss test][gltf-losses] | Planned E3 import. Includes usage permissions and thumbnail texture-to-image resolution. |
-| VRM 0.x `humanoid` | Extension policy for `VRM` | — | — | Extension policy | [0.x specification][vrm0] | Planned E3. Bone-array mapping, sentinel handling and thumb-name normalization. |
-| VRM 0.x `firstPerson` / look-at | Extension policy for `VRM` | — | — | Extension policy | [0.x specification][vrm0] | Planned E3. Mesh annotations and authored look-at ranges. |
-| VRM 0.x `blendShapeMaster` | Extension policy for `VRM` | — | — | Extension policy | [0.x specification][vrm0] | Planned E3. Expression presets, morph weights and supported material binds. |
-| VRM 0.x `secondaryAnimation` | Extension policy for `VRM` | — | — | Extension policy | [0.x specification][vrm0] | Planned E3. Convert bone groups and sphere colliders into typed SpringBone data. |
-| VRM 0.x `materialProperties` | Extension policy for `VRM` | — | — | Extension policy | [0.x specification][vrm0], [MToon version comparison][vrm-mtoon-versions] | Planned E3. MToon and Unlit shader mapping alongside core glTF materials. |
+| VRM 0.x `meta` | Attribution, spec-typo usage permissions (`*UssageName`), and `meta.texture` glTF texture-to-image thumbnail resolution | Typed `VrmMeta` (`VrmSpecVersion::V0`) with `ImageId` remapping | Native 0.x writer absent | Typed V0 data yields `gltf.vrm_version`; Lenient glTF export detaches into extras. Hybrid `VRM` + `VRMC_vrm` fails Strict and warns `gltf-vrm-hybrid` in Lenient. | [0.x specification][vrm0], [V0 import][vrm0-import], [V0 export loss test][gltf-losses] | Supported import profile |
+| VRM 0.x `humanoid` | Bone-array mapping, `-1` sentinel skipping and VRM 0.x thumb-bone normalization | Typed `VrmHumanoid` with `NodeId` remapping | See V0 export row | Out-of-range nodes fail Strict and warn `gltf-vrm0` in Lenient. | [0.x specification][vrm0], [V0 import][vrm0-import] | Supported import profile |
+| VRM 0.x `firstPerson` / look-at | `meshAnnotations` (`mesh -> NodeId` fanout), `firstPersonBoneOffset`, `lookAtTypeName` and degree maps | Typed `VrmFirstPerson` and `VrmLookAt` | See V0 export row | Out-of-range meshes or unknown flags fail Strict and warn `gltf-vrm0` in Lenient. | [0.x specification][vrm0], [V0 import][vrm0-import] | Supported import profile |
+| VRM 0.x `blendShapeMaster` | Preset normalization (`joy->happy`, `a->aa`, etc.), `weight / 100`, `mesh -> NodeId` fanout, `materialValues` and `_MainTex_ST` UV conversion | Typed `VrmExpressions` with node/material ID remapping | See V0 export row | Invalid mesh/target/weight values fail Strict and recover with `gltf-vrm0` in Lenient. | [0.x specification][vrm0], [V0 import][vrm0-import] | Supported import profile |
+| VRM 0.x `secondaryAnimation` | `stiffiness` (`stiffness` alias in Lenient), sphere `colliderGroups`, empty-group compaction and root-bone hierarchy chain expansion | Typed `VrmSpringBone` evaluated by `VrmSpringBoneSolver` | See V0 export row | Strict requires spec `stiffiness` and valid ranges; Lenient clamps with `gltf-vrm0`. | [0.x specification][vrm0], [V0 import][vrm0-import], [SpringBone solver][vrm-spring-eval] | Supported import and runtime solver profile |
+| VRM 0.x `materialProperties` | `VRM/MToon`, `VRM/Unlit*`, and `VRM_USE_GLTFSHADER` applied before texture ID compaction | Typed `ToonFactors`, MToon texture bindings (`Swizzle::GREEN`/`BLUE`) and canonical `VRMC_materials_mtoon` metadata | MToon materials export cleanly via `VRMC_materials_mtoon` | Out-of-range texture indices fail Strict and warn `gltf-vrm0-material` in Lenient. | [0.x specification][vrm0], [MToon version comparison][vrm-mtoon-versions], [V0 import][vrm0-import] | Supported import profile |
 | `VRMC_vrm` metadata and humanoid | Authored bones, avatar metadata and thumbnail | Typed bones and image IDs. Scene editing remaps IDs and drops the avatar if an authored required bone is removed. | Supported avatar profile with metadata and humanoid | Missing required scene references fail. Optional out-of-scene references can be diagnosed as `gltf.vrm_avatar_reference`. | [VRM 1.0 specification][vrm1], [avatar import][vrm-import], [remapping][vrm-core], [VRM round trip][gltf-export] | Supports partial authored humanoid maps |
 | `VRMC_vrm` first-person, look-at and expressions | Mesh annotations, look-at settings, morph and material binds | Typed avatar entries. Arena remaps preserve surviving targets. | Writes supported entries with the exported IDs | Omitted entries can report `gltf.vrm_avatar_reference` on export. | [VRM 1.0 specification][vrm1], [avatar import][vrm-import], [material remapping][vrm-material-remap], [generated-node round trip][gltf-export] | Authored data profile |
 | `VRMC_materials_mtoon` | MToon factors and texture slots | Typed toon material and binding roles | Supported MToon values and slots | Export diagnoses unsupported bindings or metadata as appearance losses. | [MToon specification][vrm-mtoon], [MToon import][vrm-import], [MToon emission][gltf-material-export] | Authored material profile |
-| `VRMC_springBone` | Joints, collider groups and sphere/capsule colliders | Typed data and reference remapping | Writes supported spring data | Required references outside the selected scene fail. Optional dropped chains can report `gltf.vrm_spring`. | [SpringBone specification][vrm-spring], [spring import][vrm-import], [typed remapping][vrm-core], [VRM round trip][gltf-export] | Planned E3 runtime `VrmSpringBoneSolver`. Import and export already retain authored data. |
+| `VRMC_springBone` | Joints, collider groups and sphere/capsule colliders | Typed data, reference remapping, and real-time Verlet `VrmSpringBoneSolver` (gravity, stiffness, `center` inertia frame, sphere/capsule colliders, skin palette refresh) | Writes supported spring data | Required references outside the selected scene fail. Optional dropped chains can report `gltf.vrm_spring`. | [SpringBone specification][vrm-spring], [spring import][vrm-import], [typed remapping][vrm-core], [SpringBone solver][vrm-spring-eval], [VRM round trip][gltf-export] | Supported profile |
 | `VRMC_node_constraint` | Roll, aim and rotation constraints | `VrmConstraints` evaluates in the authored basis. Typed IDs remap during scene edits. | Writes supported bindings | Dependency cycles fail. `gltf.vrm_constraint` covers dropped or unrepresentable bindings. | [Constraint specification][vrm-constraint], [constraint import][vrm-import], [pose tests][vrm-eval], [VRM round trip][gltf-export] | Supported constraint profile |
 
 ## OpenUSD runtime profile
@@ -236,6 +236,7 @@ with an independent validator. [Zstd framing test][ktx2-zstd-test]
 [gltf-scene]: ../../crates/baozi-format-gltf/tests/gltf/scene.rs
 [gltf-material-import]: ../../crates/baozi-format-gltf/tests/gltf/materials.rs
 [gltf-material-export]: ../../crates/baozi-export-gltf/src/appearance/tests.rs
+[gltf-modern-materials]: ../../crates/baozi-export-gltf/tests/gltf_modern_materials.rs
 [gltf-material-writer]: ../../crates/baozi-export-gltf/src/appearance/material.rs
 [gltf-custom-import]: ../../crates/baozi-format-gltf/tests/extensions.rs
 [gltf-pointer-import]: ../../crates/baozi-format-gltf/tests/animation_pointer.rs
@@ -248,6 +249,8 @@ with an independent validator. [Zstd framing test][ktx2-zstd-test]
 [gltf-losses]: ../../crates/baozi/tests/gltf_export_losses.rs
 [gltf-modern]: ../../crates/baozi/tests/gltf_modern_textures.rs
 [gltf-compression]: ../../crates/baozi/tests/gltf_compression.rs
+[gltf-xmp-import]: ../../crates/baozi-format-gltf/tests/xmp.rs
+[gltf-xmp-export]: ../../crates/baozi/tests/gltf_xmp.rs
 [eval-animation]: ../../crates/baozi-eval/tests/animation.rs
 [vrm0]: https://github.com/vrm-c/vrm-specification/blob/94e82dd346fa6cf0337c4421728640e5252dd38e/specification/0.0/README.md
 [vrm1]: https://github.com/vrm-c/vrm-specification/blob/94e82dd346fa6cf0337c4421728640e5252dd38e/specification/VRMC_vrm-1.0/README.md
@@ -256,8 +259,10 @@ with an independent validator. [Zstd framing test][ktx2-zstd-test]
 [vrm-spring]: https://github.com/vrm-c/vrm-specification/blob/94e82dd346fa6cf0337c4421728640e5252dd38e/specification/VRMC_springBone-1.0/README.md
 [vrm-constraint]: https://github.com/vrm-c/vrm-specification/blob/94e82dd346fa6cf0337c4421728640e5252dd38e/specification/VRMC_node_constraint-1.0/README.md
 [vrm-import]: ../../crates/baozi-format-gltf/tests/vrm.rs
+[vrm0-import]: ../../crates/baozi-format-gltf/tests/vrm/v0.rs
 [vrm-core]: ../../crates/baozi-core/tests/vrm.rs
 [vrm-eval]: ../../crates/baozi-eval/tests/constraints.rs
+[vrm-spring-eval]: ../../crates/baozi-eval/tests/spring_bone.rs
 [vrm-material-remap]: ../../crates/baozi-postprocess/tests/postprocess/appearance_optimization.rs
 [usd-adr]: ../adr/0051-usd-runtime-profile.md
 [usd-oracle]: ../testing/usd-oracle.md

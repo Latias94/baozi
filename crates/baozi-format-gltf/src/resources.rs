@@ -240,6 +240,9 @@ impl<'a> Resources<'a> {
             decoded.name = image.name.clone();
             decoded.source_index = crate::provenance::index(index)?;
             decoded.metadata = doc.metadata(image.extras.as_deref(), image.extensions.as_ref())?;
+            if let Some(packet) = doc.xmp.resolve(image.extensions.as_ref(), ctx)? {
+                decoded.metadata.insert(crate::xmp::NAME.into(), packet);
+            }
             scene.images.push(decoded);
             external_paths.push(path);
         }

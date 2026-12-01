@@ -233,27 +233,23 @@ fn specular_glossiness_fits_khronos_factors_and_retains_non_equivalent_textures(
     let texture = add_texture(&mut scene);
     let mut diffuse = TextureBinding::new(TextureRole::Diffuse, texture);
     diffuse.strength = 0.75;
-    let original = Material {
-        shading_model: ShadingModel::PbrSpecularGlossiness,
-        alpha_mode: AlphaMode::Mask { cutoff: 0.3 },
-        pbr_specular_glossiness: Some(PbrSpecularGlossiness {
-            diffuse: [0.5, 0.2, 0.1, 0.42],
-            specular: [0.3, 0.2, 0.1],
-            glossiness: 0.7,
-        }),
-        emissive: [0.5, 0.0, 0.0],
-        bindings: vec![
-            diffuse,
-            TextureBinding::new(TextureRole::SpecularGlossiness, texture),
-            TextureBinding::new(TextureRole::Normal, texture),
-        ],
-        ..Material::default()
-    };
+    let mut original = Material::default();
+    original.shading_model = ShadingModel::PbrSpecularGlossiness;
+    original.alpha_mode = AlphaMode::Mask { cutoff: 0.3 };
+    original.pbr_specular_glossiness = Some(PbrSpecularGlossiness {
+        diffuse: [0.5, 0.2, 0.1, 0.42],
+        specular: [0.3, 0.2, 0.1],
+        glossiness: 0.7,
+    });
+    original.emissive = [0.5, 0.0, 0.0];
+    original.bindings = vec![
+        diffuse,
+        TextureBinding::new(TextureRole::SpecularGlossiness, texture),
+        TextureBinding::new(TextureRole::Normal, texture),
+    ];
     let id = scene.add_material(original.clone());
-    let unlit = Material {
-        shading_model: ShadingModel::Unlit,
-        ..original.clone()
-    };
+    let mut unlit = original.clone();
+    unlit.shading_model = ShadingModel::Unlit;
     let unlit_id = scene.add_material(unlit.clone());
     let pipeline = Pipeline::new().with(ConvertMaterialsToMetallicRoughness);
     let warnings = pipeline.run(&mut scene).unwrap();
@@ -298,19 +294,17 @@ fn specular_glossiness_fits_khronos_factors_and_retains_non_equivalent_textures(
 fn legacy_material_maps_shininess_opacity_and_specular_without_relabeling_textures() {
     let mut scene = Scene::new();
     let texture = add_texture(&mut scene);
-    let mut original = Material {
-        shading_model: ShadingModel::LegacyPhong,
-        legacy: Some(LegacyMaterial {
-            diffuse: [0.25, 0.5, 0.75],
-            specular: [0.04; 3],
-            shininess: 30.0,
-            opacity: 0.6,
-            emissive: [1.5, 0.0, 0.0],
-            optical_density: Some(1.25),
-            ..LegacyMaterial::default()
-        }),
-        ..Material::default()
-    };
+    let mut original = Material::default();
+    original.shading_model = ShadingModel::LegacyPhong;
+    original.legacy = Some(LegacyMaterial {
+        diffuse: [0.25, 0.5, 0.75],
+        specular: [0.04; 3],
+        shininess: 30.0,
+        opacity: 0.6,
+        emissive: [1.5, 0.0, 0.0],
+        optical_density: Some(1.25),
+        ..LegacyMaterial::default()
+    });
     for role in [
         TextureRole::Diffuse,
         TextureRole::Specular,

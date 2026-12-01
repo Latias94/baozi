@@ -256,18 +256,16 @@ impl Definition {
             || self.anisotropy.is_some()
             || metallic_map
             || has_map(TextureRole::Roughness);
-        let mut material = Material {
-            name: Some(name),
-            legacy: Some(self.legacy),
-            emissive: self.legacy.emissive,
-            ior: self.legacy.optical_density,
-            sheen,
-            clearcoat,
-            anisotropy: self.anisotropy,
-            shading_model: ShadingModel::LegacyPhong,
-            metadata: self.metadata,
-            ..Material::default()
-        };
+        let mut material = Material::default();
+        material.name = Some(name);
+        material.legacy = Some(self.legacy);
+        material.emissive = self.legacy.emissive;
+        material.ior = self.legacy.optical_density;
+        material.sheen = sheen;
+        material.clearcoat = clearcoat;
+        material.anisotropy = self.anisotropy;
+        material.shading_model = ShadingModel::LegacyPhong;
+        material.metadata = self.metadata;
         if pbr {
             let [r, g, b] = self.legacy.diffuse.map(|component| component.min(1.));
             material.shading_model = ShadingModel::PbrMetallicRoughness;

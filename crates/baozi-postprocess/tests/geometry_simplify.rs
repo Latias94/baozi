@@ -305,12 +305,11 @@ fn keeps_an_authored_hard_normal_seam_on_shared_geometry() {
 #[test]
 fn keeps_the_matching_boundary_between_material_draws() {
     let mut scene = scene_with(vec![flat_patch(-(GRID_CELLS as f32)), flat_patch(0.0)]);
+    let mut emissive = Material::default();
+    emissive.emissive = [1.0, 0.0, 0.0];
     let materials = [
         scene.add_material(Material::default()),
-        scene.add_material(Material {
-            emissive: [1.0, 0.0, 0.0],
-            ..Default::default()
-        }),
+        scene.add_material(emissive),
     ];
     let originals = &mut scene.meshes[0].primitives;
     for (primitive, material) in originals.iter_mut().zip(materials) {

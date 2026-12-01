@@ -209,9 +209,11 @@ fn check_material(
         || material.emissive != [0.0; 3]
         || material.emissive_strength != 1.0
         || material.ior.is_some()
+        || material.dispersion.is_some()
         || material.specular.is_some()
         || material.clearcoat.is_some()
         || material.transmission.is_some()
+        || material.diffuse_transmission.is_some()
         || material.volume.is_some()
         || material.sheen.is_some()
         || material.anisotropy.is_some()

@@ -199,13 +199,15 @@ fn write_material(
         )?;
     }
     if material.pbr_specular_glossiness.is_some()
+        || material.dispersion.is_some()
         || material.specular.is_some()
         || material.transmission.is_some()
+        || material.diffuse_transmission.is_some()
         || material.volume.is_some()
         || material.iridescence.is_some()
         || material.toon.is_some()
     {
-        ctx.warn_loss("obj.material_extensions", "MTL cannot store specular-glossiness, dielectric specular, transmission, volume, iridescence, or toon factors")?;
+        ctx.warn_loss("obj.material_extensions", "MTL cannot store specular-glossiness, dispersion, dielectric specular, transmission, diffuse transmission, volume, iridescence, or toon factors")?;
     }
     if material.double_sided {
         ctx.warn_loss(

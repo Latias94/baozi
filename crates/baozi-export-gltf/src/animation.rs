@@ -124,6 +124,11 @@ pub(super) fn write<'scene>(
         }
         animation.insert("channels".into(), Value::Array(channels));
         animation.insert("samplers".into(), Value::Array(samplers));
+        builder.attach_xmp(
+            &mut animation,
+            &clip.metadata,
+            &format!("animation {}", animations.len()),
+        )?;
         animations.push(Value::Object(animation));
     }
     builder.array("animations", animations);

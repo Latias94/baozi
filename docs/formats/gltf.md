@@ -30,11 +30,17 @@ are recorded in the camera's local axes.
 
 Supported extensions include `KHR_mesh_quantization`, `KHR_lights_punctual`,
 `KHR_texture_transform`, `KHR_materials_unlit`, `KHR_materials_emissive_strength`,
-`KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_materials_ior`, `KHR_materials_specular`,
-`KHR_materials_transmission`, `KHR_materials_volume`, `KHR_materials_anisotropy`,
-`KHR_materials_iridescence`, `KHR_materials_pbrSpecularGlossiness`,
-`EXT_mesh_gpu_instancing`, `KHR_materials_variants`, `KHR_texture_basisu`, and
-`EXT_texture_webp`. WebP and Basis KTX2 are retained as encoded image bytes.
+`KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_materials_ior`, `KHR_materials_dispersion`,
+`KHR_materials_specular`, `KHR_materials_transmission`, `KHR_materials_diffuse_transmission`,
+`KHR_materials_volume`, `KHR_materials_anisotropy`, `KHR_materials_iridescence`,
+`KHR_materials_pbrSpecularGlossiness`, `EXT_mesh_gpu_instancing`, `KHR_materials_variants`,
+`KHR_xmp_json_ld`, `KHR_texture_basisu`, and `EXT_texture_webp`. WebP and Basis KTX2 are retained
+as encoded image bytes.
+
+`KHR_xmp_json_ld` resolves root JSON-LD packets onto all seven valid host objects (`asset`,
+`scene`, `node`, `mesh`, `material`, `image`, and `animation`) using entity metadata
+(`asset.KHR_xmp_json_ld`, `gltf.scene["KHR_xmp_json_ld"]`, and `entity.metadata["KHR_xmp_json_ld"]`)
+and deduplicates packets back into root `extensions.KHR_xmp_json_ld.packets` on export.
 
 Instance transforms are attached to the mesh placement and contribute to scene bounds.
 Custom instance accessors participate in layout and count validation and emit a diagnostic
@@ -68,19 +74,24 @@ Lenient mode reports stale Draco accessor extrema and uses the decoded geometry.
 a decoder, optional Draco assets need readable uncompressed accessors to fall back. An
 implicit all-zero accessor needs explicit zero `min` and `max` values.
 
-## VRM 1.0
+## VRM 0.x and 1.0
 
 Enable `baozi/format-vrm` (included in `all-formats`) or standalone `baozi-format-gltf/vrm`
-for VRM 1.0 GLB avatars. MToon materials are represented as toon factors and texture
-bindings. `Scene::vrm` holds the avatar profile, SpringBone settings, and authored node
-constraints. Their references are typed scene IDs. Scene editing and optimization remap
-those IDs when they compact the arenas. Embedded thumbnails can be retained without
-opening a new external dependency. Required extensions report an error when the selected
-scene omits their node or material references. Optional VRM references outside the selected
-scene are filtered with a diagnostic. Import and export accept partial authored humanoid maps.
-Scene selection and subtree extraction clear the avatar profile if they remove an authored
-bone required by VRM 1.0. `baozi-eval` can apply the node constraints in their authored basis.
-SpringBone simulation belongs to the consumer.
+for VRM 1.0 (`VRMC_vrm`, `VRMC_springBone`, `VRMC_node_constraint`, `VRMC_materials_mtoon`) and
+VRM 0.x (`extensions.VRM`) GLB avatars. Both versions populate the same typed `Scene::vrm` model
+(`VrmSpecVersion::V0` or `VrmSpecVersion::V1`). MToon 0.x and 1.0 materials are represented as
+typed `ToonFactors` and texture bindings. `Scene::vrm` holds the avatar profile, SpringBone
+settings, and authored node constraints with typed scene IDs that scene editing and optimization
+remap automatically. Embedded thumbnails (including VRM 0.x `meta.texture` glTF texture-to-image
+indirection) can be retained without opening a new external dependency. Hybrid documents declaring
+both `VRM` and `VRMC_vrm` fail in Strict mode and prefer VRM 1.0 with a diagnostic in Lenient mode.
+Required extensions report an error when the selected scene omits their node or material
+references. Optional VRM references outside the selected scene are filtered with a diagnostic.
+Import and export accept partial authored humanoid maps; scene selection and subtree extraction
+clear the avatar profile if they remove an authored bone required by VRM 1.0. `baozi-eval` (with
+feature `vrm`) evaluates both `VrmConstraints` and real-time Verlet `VrmSpringBoneSolver` in the
+authored glTF basis. glTF export writes native VRM 1.0 extensions and reports `gltf.vrm_version`
+for `VrmSpecVersion::V0` payloads instead of silently stamping them as VRM 1.0.
 
 ## Export
 

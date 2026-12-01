@@ -251,10 +251,8 @@ fn optimized_mirrored_placement_keeps_single_sided_coverage() {
 }
 
 fn quad() -> Scene {
-    let mut material = Material {
-        shading_model: ShadingModel::Unlit,
-        ..Default::default()
-    };
+    let mut material = Material::default();
+    material.shading_model = ShadingModel::Unlit;
     factors(&mut material, [0.25, 0.5, 0.75, 1.0]);
     Scene {
         space: SceneSpace::GLTF,

@@ -28,6 +28,7 @@ enum SupportedExtension {
     Variants,
     Draco,
     Root,
+    Xmp,
     Material(&'static str, &'static [&'static str]),
 }
 
@@ -47,6 +48,7 @@ const MATERIAL_EXTENSIONS: &[(&str, &[&str])] = &[
     ("KHR_materials_unlit", &[]),
     ("KHR_materials_emissive_strength", &[]),
     ("KHR_materials_ior", &[]),
+    ("KHR_materials_dispersion", &[]),
     (
         "KHR_materials_clearcoat",
         &[
@@ -64,6 +66,13 @@ const MATERIAL_EXTENSIONS: &[(&str, &[&str])] = &[
         &["specularTexture", "specularColorTexture"],
     ),
     ("KHR_materials_transmission", &["transmissionTexture"]),
+    (
+        "KHR_materials_diffuse_transmission",
+        &[
+            "diffuseTransmissionTexture",
+            "diffuseTransmissionColorTexture",
+        ],
+    ),
     ("KHR_materials_volume", &["thicknessTexture"]),
     ("KHR_materials_anisotropy", &["anisotropyTexture"]),
     (
@@ -89,7 +98,8 @@ impl SupportedExtension {
             "VRMC_node_constraint" if cfg!(feature = "vrm") => Self::Node,
             crate::variants::NAME => Self::Variants,
             crate::draco::EXTENSION => Self::Draco,
-            "VRMC_vrm" | "VRMC_springBone" if cfg!(feature = "vrm") => Self::Root,
+            crate::xmp::NAME => Self::Xmp,
+            "VRM" | "VRMC_vrm" | "VRMC_springBone" if cfg!(feature = "vrm") => Self::Root,
             _ => {
                 let &(name, fields) = MATERIAL_EXTENSIONS.iter().find(|&&(key, _)| key == name)?;
                 Self::Material(name, fields)
@@ -110,6 +120,13 @@ impl SupportedExtension {
             | (Self::Variants, Entity(Document | Primitive))
             | (Self::Draco, Entity(Primitive))
             | (Self::Root, Entity(Document))
+            | (
+                Self::Xmp,
+                Entity(Document | Node | Mesh | Material | Animation)
+                | ExtensionHost::Asset
+                | ExtensionHost::Scene
+                | ExtensionHost::Image,
+            )
             | (Self::Material(..), Entity(Material)) => None,
             (Self::DeclarationOnly, _) => Some("only valid in the extension declaration lists"),
             (Self::PunctualLights, _) => Some("expected the document root or a node"),
@@ -121,6 +138,9 @@ impl SupportedExtension {
             (Self::Variants, _) => Some("expected the document root or a mesh primitive"),
             (Self::Draco, _) => Some("expected a mesh primitive"),
             (Self::Root, _) => Some("expected the document root"),
+            (Self::Xmp, _) => Some(
+                "expected the document root, asset, scene, node, mesh, material, image, or animation",
+            ),
             (Self::Material(..), _) => Some("expected a material"),
         }
     }
@@ -251,6 +271,9 @@ pub(crate) struct JsonKey<'a>(#[serde(borrow)] pub(crate) Cow<'a, str>);
 #[derive(Clone, Copy)]
 enum ExtensionHost {
     Entity(GltfExtensionHost),
+    Asset,
+    Scene,
+    Image,
     Buffer,
     BufferView,
     AnimationTarget,
@@ -277,9 +300,24 @@ impl JsonPath<'_> {
             )
     }
 
+    fn in_xmp_packets(mut self) -> bool {
+        loop {
+            match self {
+                Self::Field(
+                    Self::Field(Self::Field(Self::Root, "extensions"), crate::xmp::NAME),
+                    "packets",
+                ) => return true,
+                Self::Field(parent, _) | Self::Index(parent, _) => self = *parent,
+                Self::Root => return false,
+            }
+        }
+    }
+
     pub(crate) fn extensions_parent(self) -> Option<Self> {
         match self {
-            Self::Field(parent, "extensions") if !parent.is_vrm_custom_expressions() => {
+            Self::Field(parent, "extensions")
+                if !parent.is_vrm_custom_expressions() && !parent.in_xmp_packets() =>
+            {
                 Some(*parent)
             }
             _ => None,
@@ -287,7 +325,11 @@ impl JsonPath<'_> {
     }
 
     pub(crate) fn is_extras(self) -> bool {
-        matches!(self, Self::Field(parent, "extras") if !parent.is_vrm_custom_expressions())
+        matches!(
+            self,
+            Self::Field(parent, "extras")
+                if !parent.is_vrm_custom_expressions() && !parent.in_xmp_packets()
+        )
     }
 
     fn extension_site(self) -> Option<GltfExtensionSite> {
@@ -460,7 +502,7 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        if self.strict {
+        if self.strict && !self.path.in_xmp_packets() {
             Err(E::custom("glTF fields must be omitted instead of null"))
         } else {
             Ok(())
@@ -516,6 +558,13 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
             let site = parent.extension_site();
             let host = match (site, parent) {
                 (Some(site), _) => ExtensionHost::Entity(site.host()),
+                (_, JsonPath::Field(JsonPath::Root, "asset")) => ExtensionHost::Asset,
+                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "scenes"), _)) => {
+                    ExtensionHost::Scene
+                }
+                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "images"), _)) => {
+                    ExtensionHost::Image
+                }
                 (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "buffers"), _)) => {
                     ExtensionHost::Buffer
                 }

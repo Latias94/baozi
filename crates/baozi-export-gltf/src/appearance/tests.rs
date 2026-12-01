@@ -281,27 +281,25 @@ fn unsupported_image_does_not_shift_material_or_leave_a_dangling_binding() {
     let mut texture = scene.textures[0].clone();
     texture.image = ImageId(1);
     scene.textures.push(texture);
-    scene.materials = vec![
-        Material::default(),
-        Material {
-            bindings: vec![
-                {
-                    let mut binding = base_color();
-                    binding.texture = TextureId(1);
-                    binding.swizzle = Swizzle::RGB;
-                    binding
-                },
-                {
-                    let mut binding = base_color();
-                    binding.role = TextureRole::Occlusion;
-                    binding.swizzle = Swizzle::RED;
-                    binding.color_interpretation = ColorInterpretation::Data;
-                    binding
-                },
-            ],
-            ..Default::default()
-        },
-    ];
+    scene.materials = vec![Material::default(), {
+        let mut material = Material::default();
+        material.bindings = vec![
+            {
+                let mut binding = base_color();
+                binding.texture = TextureId(1);
+                binding.swizzle = Swizzle::RGB;
+                binding
+            },
+            {
+                let mut binding = base_color();
+                binding.role = TextureRole::Occlusion;
+                binding.swizzle = Swizzle::RED;
+                binding.color_interpretation = ColorInterpretation::Data;
+                binding
+            },
+        ];
+        material
+    }];
     let (doc, report) = export(&scene, ExportMode::Lenient);
     assert_eq!(
         doc["images"],
@@ -342,38 +340,37 @@ fn unsupported_image_does_not_shift_material_or_leave_a_dangling_binding() {
 #[test]
 fn pivot_and_texture_extras_round_trip_in_their_gltf_slots() {
     let mut scene = texture_scene();
-    scene.materials.push(Material {
-        bindings: vec![{
-            let mut binding = base_color();
-            binding.transform = TextureTransform {
-                pivot: Vec2::new(0.25, 0.5),
-                scale: Vec2::new(2.0, 0.5),
-                ..TextureTransform::IDENTITY
-            };
-            binding.uv_set = 2;
-            binding
-        }],
-        metadata: MetadataMap::from([(
-            "pbrMetallicRoughness".into(),
-            MetadataValue::Map(MetadataMap::from([
-                ("extras".into(), MetadataValue::String("pbr".into())),
-                (
-                    "baseColorTexture".into(),
-                    MetadataValue::Map(MetadataMap::from([
-                        ("extras".into(), MetadataValue::Int(17)),
-                        (
-                            TRANSFORM.into(),
-                            MetadataValue::Map(MetadataMap::from([(
-                                "extras".into(),
-                                MetadataValue::Bool(true),
-                            )])),
-                        ),
-                    ])),
-                ),
-            ])),
-        )]),
-        ..Default::default()
+    let mut material = Material::default();
+    material.bindings.push({
+        let mut binding = base_color();
+        binding.transform = TextureTransform {
+            pivot: Vec2::new(0.25, 0.5),
+            scale: Vec2::new(2.0, 0.5),
+            ..TextureTransform::IDENTITY
+        };
+        binding.uv_set = 2;
+        binding
     });
+    material.metadata = MetadataMap::from([(
+        "pbrMetallicRoughness".into(),
+        MetadataValue::Map(MetadataMap::from([
+            ("extras".into(), MetadataValue::String("pbr".into())),
+            (
+                "baseColorTexture".into(),
+                MetadataValue::Map(MetadataMap::from([
+                    ("extras".into(), MetadataValue::Int(17)),
+                    (
+                        TRANSFORM.into(),
+                        MetadataValue::Map(MetadataMap::from([(
+                            "extras".into(),
+                            MetadataValue::Bool(true),
+                        )])),
+                    ),
+                ])),
+            ),
+        ])),
+    )]);
+    scene.materials.push(material);
     let (doc, report) = export(&scene, ExportMode::Strict);
     assert!(report.diagnostics.is_empty());
     assert_eq!(doc["extensionsUsed"], json!([TRANSFORM]));
@@ -408,50 +405,49 @@ fn pivot_and_texture_extras_round_trip_in_their_gltf_slots() {
 #[test]
 fn mtoon_uses_typed_textures_and_only_restores_safe_source_properties() {
     let mut scene = texture_scene();
-    scene.materials.push(Material {
-        shading_model: ShadingModel::Toon,
-        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-        toon: Some({
-            let mut toon = ToonFactors::default();
-            toon.outline_width = 0.125;
-            toon
-        }),
-        bindings: vec![{
-            let mut binding = base_color();
-            binding.role = TextureRole::ShadeColor;
-            binding.swizzle = Swizzle::RGB;
-            binding
-        }],
-        metadata: MetadataMap::from([(
-            MTOON.into(),
-            MetadataValue::Map(MetadataMap::from([
-                (
-                    "outlineWidthMode".into(),
-                    MetadataValue::String("screenCoordinates".into()),
-                ),
-                (
-                    "uvAnimationScrollXSpeedFactor".into(),
-                    MetadataValue::Float(0.375),
-                ),
-                ("renderQueueOffsetNumber".into(), MetadataValue::Int(-2)),
-                (
-                    "shadeMultiplyTexture".into(),
-                    MetadataValue::Map(MetadataMap::from([
-                        ("index".into(), MetadataValue::Uint(913)),
-                        ("extras".into(), MetadataValue::Bool(false)),
-                    ])),
-                ),
-                (
-                    "futureTexture".into(),
-                    MetadataValue::Map(MetadataMap::from([(
-                        "index".into(),
-                        MetadataValue::Uint(913),
-                    )])),
-                ),
-            ])),
-        )]),
-        ..Default::default()
+    let mut material = Material::default();
+    material.shading_model = ShadingModel::Toon;
+    material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    material.toon = Some({
+        let mut toon = ToonFactors::default();
+        toon.outline_width = 0.125;
+        toon
     });
+    material.bindings.push({
+        let mut binding = base_color();
+        binding.role = TextureRole::ShadeColor;
+        binding.swizzle = Swizzle::RGB;
+        binding
+    });
+    material.metadata = MetadataMap::from([(
+        MTOON.into(),
+        MetadataValue::Map(MetadataMap::from([
+            (
+                "outlineWidthMode".into(),
+                MetadataValue::String("screenCoordinates".into()),
+            ),
+            (
+                "uvAnimationScrollXSpeedFactor".into(),
+                MetadataValue::Float(0.375),
+            ),
+            ("renderQueueOffsetNumber".into(), MetadataValue::Int(-2)),
+            (
+                "shadeMultiplyTexture".into(),
+                MetadataValue::Map(MetadataMap::from([
+                    ("index".into(), MetadataValue::Uint(913)),
+                    ("extras".into(), MetadataValue::Bool(false)),
+                ])),
+            ),
+            (
+                "futureTexture".into(),
+                MetadataValue::Map(MetadataMap::from([(
+                    "index".into(),
+                    MetadataValue::Uint(913),
+                )])),
+            ),
+        ])),
+    )]);
+    scene.materials.push(material);
     let (doc, report) = export(&scene, ExportMode::Lenient);
     assert_eq!(doc["extensionsUsed"], json!([MTOON]));
     let toon = &doc["materials"][0]["extensions"][MTOON];
@@ -480,24 +476,23 @@ fn duplicate_swizzle_and_unknown_extension_losses_keep_valid_texture_slots() {
         "VENDOR_alternate".into(),
         MetadataValue::String(r#"{"source":42}"#.into()),
     );
-    scene.materials.push(Material {
-        bindings: vec![
-            base_color(),
-            {
-                let mut binding = base_color();
-                binding.uv_set = 1;
-                binding
-            },
-            {
-                let mut binding = base_color();
-                binding.role = TextureRole::Occlusion;
-                binding.swizzle = Swizzle::ALPHA;
-                binding.color_interpretation = ColorInterpretation::Data;
-                binding
-            },
-        ],
-        ..Default::default()
-    });
+    let mut material = Material::default();
+    material.bindings = vec![
+        base_color(),
+        {
+            let mut binding = base_color();
+            binding.uv_set = 1;
+            binding
+        },
+        {
+            let mut binding = base_color();
+            binding.role = TextureRole::Occlusion;
+            binding.swizzle = Swizzle::ALPHA;
+            binding.color_interpretation = ColorInterpretation::Data;
+            binding
+        },
+    ];
+    scene.materials.push(material);
     let (doc, report) = export(&scene, ExportMode::Lenient);
     assert_eq!(doc["textures"][0], json!({"source":0}));
     assert_eq!(
@@ -522,40 +517,43 @@ fn duplicate_swizzle_and_unknown_extension_losses_keep_valid_texture_slots() {
 fn volume_and_obj_illum_zero_are_written_with_valid_extension_combinations() {
     let mut scene = texture_scene();
     scene.materials = vec![
-        Material {
-            volume: Some(VolumeFactors {
+        {
+            let mut material = Material::default();
+            material.volume = Some(VolumeFactors {
                 thickness: 0.25,
                 ..VolumeFactors::default()
-            }),
-            ..Default::default()
+            });
+            material
         },
-        Material {
-            shading_model: ShadingModel::LegacyPhong,
-            legacy: Some(LegacyMaterial {
+        {
+            let mut material = Material::default();
+            material.shading_model = ShadingModel::LegacyPhong;
+            material.legacy = Some(LegacyMaterial {
                 diffuse: [0.25, 0.5, 0.75],
                 ..LegacyMaterial::default()
-            }),
-            metadata: MetadataMap::from([("obj:illum".into(), MetadataValue::Int(0))]),
-            bindings: vec![{
+            });
+            material.metadata = MetadataMap::from([("obj:illum".into(), MetadataValue::Int(0))]);
+            material.bindings.push({
                 let mut binding = base_color();
                 binding.role = TextureRole::Diffuse;
                 binding
-            }],
-            ..Default::default()
+            });
+            material
         },
-        Material {
-            pbr_metallic_roughness: Some(PbrMetallicRoughness {
+        {
+            let mut material = Material::default();
+            material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
                 metallic: 0.0,
                 ..PbrMetallicRoughness::default()
-            }),
-            bindings: vec![{
+            });
+            material.bindings.push({
                 let mut binding = base_color();
                 binding.role = TextureRole::Roughness;
                 binding.swizzle = Swizzle::GREEN;
                 binding.color_interpretation = ColorInterpretation::Data;
                 binding
-            }],
-            ..Default::default()
+            });
+            material
         },
     ];
     let (doc, report) = export(&scene, ExportMode::Strict);

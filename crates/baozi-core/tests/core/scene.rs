@@ -183,8 +183,9 @@ fn populated_scene() -> Scene {
             instance.metadata = MetadataMap::new();
             instance
         }],
-        materials: vec![Material {
-            bindings: vec![{
+        materials: vec![{
+            let mut material = Material::default();
+            material.bindings.push({
                 let mut binding = TextureBinding::new(TextureRole::BaseColor, TextureId(0));
                 binding.blend_op = TextureBlendOp::Multiply;
                 binding.transform = TextureTransform::default();
@@ -193,8 +194,8 @@ fn populated_scene() -> Scene {
                 binding.color_interpretation = ColorInterpretation::SrgbColor;
                 binding.strength = 1.0;
                 binding
-            }],
-            ..Default::default()
+            });
+            material
         }],
         material_variants: Vec::new(),
         images: [

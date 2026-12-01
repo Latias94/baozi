@@ -27,7 +27,7 @@ pub(crate) struct RawAnimation {
     name: Option<String>,
     channels: Vec<RawChannel>,
     samplers: Vec<RawSampler>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
     extras: Option<Box<RawValue>>,
 }
 
@@ -143,6 +143,9 @@ pub(crate) fn read_animations(
         clip.name = raw.name.clone();
         clip.source_index = crate::provenance::index(index)?;
         clip.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        if let Some(packet) = doc.xmp.resolve(raw.extensions.as_ref(), ctx)? {
+            clip.metadata.insert(crate::xmp::NAME.into(), packet);
+        }
         if let Some(name) = raw
             .name
             .as_deref()

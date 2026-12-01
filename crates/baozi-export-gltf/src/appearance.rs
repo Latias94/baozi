@@ -164,8 +164,9 @@ fn write_image(
         image.name.as_deref(),
         &image.metadata,
         &location,
-        |_| false,
+        |key| key == super::xmp::EXTENSION,
     )?;
+    builder.attach_xmp(&mut row, &image.metadata, &location)?;
     if storage == GltfImageLayout::SeparateFiles {
         let stem = format!("{}_image_{index}", builder.ctx.sidecar_stem());
         let name = builder.ctx.reserve_sidecar_name(&stem, format.extension);

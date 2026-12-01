@@ -7,7 +7,7 @@ use baozi_core::{
 
 use crate::EvalError;
 
-mod rotation;
+pub(crate) mod rotation;
 
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -228,7 +228,7 @@ impl VrmConstraints {
     }
 }
 
-fn check_space(space: SceneSpace) -> Result<(), EvalError> {
+pub(crate) fn check_space(space: SceneSpace) -> Result<(), EvalError> {
     let gltf = SceneSpace::GLTF;
     if (space.handedness.is_some() && space.handedness != gltf.handedness)
         || (space.up_axis.is_some() && space.up_axis != gltf.up_axis)

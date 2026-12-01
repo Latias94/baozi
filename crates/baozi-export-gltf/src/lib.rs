@@ -13,6 +13,7 @@ mod graph;
 mod meshopt;
 mod options;
 mod vrm;
+mod xmp;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -96,6 +97,7 @@ fn build_document(
     animation::write(&mut builder, scene, &graph, materials, source_space)?;
     vrm::write(&mut builder, scene, &mut graph)?;
     graph.finish(&mut builder, scene)?;
+    builder.finish_xmp();
     let extensions = std::mem::take(&mut builder.extensions);
     let builder = extensions.apply(builder, scene, &meshes)?;
     builder.finish(glb, options.buffer_layout)
@@ -259,6 +261,7 @@ struct Builder<'ctx, 'options> {
     bin: Vec<u8>,
     #[cfg(feature = "meshopt")]
     fallback_len: usize,
+    xmp: xmp::XmpRegistry,
     used: BTreeSet<Cow<'static, str>>,
     required: BTreeSet<Cow<'static, str>>,
 }
@@ -281,16 +284,22 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             bin: Vec::new(),
             #[cfg(feature = "meshopt")]
             fallback_len: 0,
+            xmp: xmp::XmpRegistry::default(),
             used: BTreeSet::new(),
             required: BTreeSet::new(),
         }
     }
 
     fn document_metadata(&mut self, metadata: &'ctx MetadataMap) -> Result<(), ExportError> {
+        let mut asset_xmp = None;
         for (source_key, value) in metadata {
             let (location, key) = source_key
                 .strip_prefix("asset.")
                 .map_or(("document", source_key.as_str()), |key| ("asset", key));
+            if location == "asset" && key == xmp::EXTENSION {
+                asset_xmp = Some(value);
+                continue;
+            }
             if extension_metadata_key(key) {
                 self.extension_metadata(
                     (location == "document").then_some(GltfExtensionTarget::Document),
@@ -315,6 +324,9 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             }
         }
         asset.entry("generator").or_insert(json!("baozi"));
+        if let Some(value) = asset_xmp {
+            self.xmp.attach(self.ctx, &mut asset, value, "asset")?;
+        }
         let rest = metadata
             .iter()
             .filter(|(key, value)| match (key.as_str(), value) {
@@ -377,7 +389,18 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         metadata: &'ctx MetadataMap,
         location: &str,
     ) -> Result<Map<String, Value>, ExportError> {
+        let allows_xmp = matches!(
+            target,
+            Some(
+                GltfExtensionTarget::Node(_)
+                    | GltfExtensionTarget::Mesh(_)
+                    | GltfExtensionTarget::Animation(_)
+            )
+        );
         for (key, value) in metadata {
+            if allows_xmp && key == xmp::EXTENSION {
+                continue;
+            }
             if extension_metadata_key(key) {
                 self.extension_metadata(target, key, value, "gltf.extension_metadata", location)?;
             }
@@ -387,6 +410,44 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 || matches!(target, Some(GltfExtensionTarget::Node(_)))
                     && self.extensions.defers_extras(key))
         })
+    }
+
+    fn scene_object(
+        &mut self,
+        name: Option<&str>,
+        metadata: &'ctx MetadataMap,
+    ) -> Result<Map<String, Value>, ExportError> {
+        for (key, value) in metadata {
+            if key == xmp::EXTENSION {
+                continue;
+            }
+            if extension_metadata_key(key) {
+                self.extension_metadata(None, key, value, "gltf.extension_metadata", "scene")?;
+            }
+        }
+        let mut output =
+            object_with_metadata(self.ctx, name, metadata, |key| !extension_metadata_key(key))?;
+        self.attach_xmp(&mut output, metadata, "scene")?;
+        Ok(output)
+    }
+
+    fn attach_xmp(
+        &mut self,
+        owner: &mut Map<String, Value>,
+        metadata: &MetadataMap,
+        location: &str,
+    ) -> Result<(), ExportError> {
+        if let Some(value) = metadata.get(xmp::EXTENSION) {
+            self.xmp.attach(self.ctx, owner, value, location)?;
+        }
+        Ok(())
+    }
+
+    fn finish_xmp(&mut self) {
+        let packets = self.xmp.take_packets();
+        if !packets.is_empty() {
+            self.root_extension(xmp::EXTENSION, json!({ "packets": packets }));
+        }
     }
 
     fn omit_extension_host(&mut self, target: GltfExtensionTarget) -> Result<(), ExportError> {

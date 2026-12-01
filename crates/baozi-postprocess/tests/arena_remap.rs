@@ -285,10 +285,9 @@ fn material_deduplication_composes_with_later_pruning() {
     let mut scene = Scene::new();
     let canonical = scene.add_material(Material::default());
     let alias = scene.add_material(Material::default());
-    let different = scene.add_material(Material {
-        name: Some("different".into()),
-        ..Material::default()
-    });
+    let mut different_mat = Material::default();
+    different_mat.name = Some("different".into());
+    let different = scene.add_material(different_mat);
     let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle(0.0)]));
     scene[mesh].primitives[0].material = Some(alias);
 

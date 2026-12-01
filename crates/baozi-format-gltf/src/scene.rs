@@ -33,7 +33,7 @@ pub(crate) struct RawScene {
     name: Option<String>,
     #[serde(default, deserialize_with = "integer::optional_vec")]
     nodes: Option<Vec<usize>>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
     extras: Option<Box<RawValue>>,
 }
 
@@ -58,7 +58,7 @@ pub(crate) struct RawNode {
 }
 
 impl RawNode {
-    fn children(&self) -> &[usize] {
+    pub(crate) fn children(&self) -> &[usize] {
         self.children.as_deref().unwrap_or_default()
     }
 }
@@ -98,7 +98,11 @@ pub(crate) fn read_scene(
     let mut inferred_roots = Vec::new();
     let roots = if let Some(selected) = selected {
         scene.name.clone_from(&selected.name);
-        let properties = doc.metadata(selected.extras.as_deref(), selected.extensions.as_ref())?;
+        let mut properties =
+            doc.metadata(selected.extras.as_deref(), selected.extensions.as_ref())?;
+        if let Some(packet) = doc.xmp.resolve(selected.extensions.as_ref(), ctx)? {
+            properties.insert(crate::xmp::NAME.into(), packet);
+        }
         if !properties.is_empty() {
             scene
                 .metadata
@@ -152,6 +156,9 @@ pub(crate) fn read_scene(
         node.transform = transform(raw, index, ctx)?;
         node.source_index = crate::provenance::index(index)?;
         node.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        if let Some(packet) = doc.xmp.resolve(raw.extensions.as_ref(), ctx)? {
+            node.metadata.insert(crate::xmp::NAME.into(), packet);
+        }
         let gpu_instancing = raw
             .extensions
             .as_ref()

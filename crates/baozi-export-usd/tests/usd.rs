@@ -748,46 +748,35 @@ fn authored_unsupported_material_factors_are_reported_even_at_defaults() {
     let mut scene = triangle_scene();
     let id = scene.add_material(Material::default());
     scene.meshes[0].primitives[0].material = Some(id);
-    let specular = Material {
-        shading_model: ShadingModel::PbrSpecularGlossiness,
-        pbr_metallic_roughness: Some(PbrMetallicRoughness::default()),
-        pbr_specular_glossiness: Some(PbrSpecularGlossiness::default()),
-        ..Material::default()
-    };
+    let mut specular = Material::default();
+    specular.shading_model = ShadingModel::PbrSpecularGlossiness;
+    specular.pbr_metallic_roughness = Some(PbrMetallicRoughness::default());
+    specular.pbr_specular_glossiness = Some(PbrSpecularGlossiness::default());
+    let mut non_primary_spec = Material::default();
+    non_primary_spec.pbr_specular_glossiness = Some(PbrSpecularGlossiness::default());
+    let mut non_primary_phong = Material::default();
+    non_primary_phong.legacy = Some(LegacyMaterial::default());
+    let mut toon_mat = Material::default();
+    toon_mat.toon = Some(ToonFactors::default());
+    let mut dispersion_mat = Material::default();
+    dispersion_mat.dispersion = Some(0.1);
+    let mut diffuse_tx_mat = Material::default();
+    diffuse_tx_mat.diffuse_transmission =
+        Some(baozi_core::DiffuseTransmissionFactors::new(0.25, [1.0; 3]));
+    let mut non_primary_mr = specular.clone();
+    non_primary_mr.pbr_metallic_roughness = Some(PbrMetallicRoughness {
+        metallic: 0.25,
+        ..PbrMetallicRoughness::default()
+    });
     for (material, loss) in [
         (Material::default(), None),
-        (specular.clone(), None),
-        (
-            Material {
-                pbr_specular_glossiness: Some(PbrSpecularGlossiness::default()),
-                ..Material::default()
-            },
-            Some("non-primary specular-glossiness"),
-        ),
-        (
-            Material {
-                legacy: Some(LegacyMaterial::default()),
-                ..Material::default()
-            },
-            Some("non-primary Phong"),
-        ),
-        (
-            Material {
-                toon: Some(ToonFactors::default()),
-                ..Material::default()
-            },
-            Some("toon"),
-        ),
-        (
-            Material {
-                pbr_metallic_roughness: Some(PbrMetallicRoughness {
-                    metallic: 0.25,
-                    ..PbrMetallicRoughness::default()
-                }),
-                ..specular
-            },
-            Some("non-primary metallic-roughness"),
-        ),
+        (specular, None),
+        (non_primary_spec, Some("non-primary specular-glossiness")),
+        (non_primary_phong, Some("non-primary Phong")),
+        (toon_mat, Some("toon")),
+        (dispersion_mat, Some("dispersion")),
+        (diffuse_tx_mat, Some("diffuse transmission")),
+        (non_primary_mr, Some("non-primary metallic-roughness")),
     ] {
         let model = material.shading_model.clone();
         scene[id] = material;

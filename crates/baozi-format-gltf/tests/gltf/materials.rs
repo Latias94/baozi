@@ -67,10 +67,12 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
         "KHR_materials_unlit",
         "KHR_materials_emissive_strength",
         "KHR_materials_ior",
+        "KHR_materials_dispersion",
         "KHR_materials_clearcoat",
         "KHR_materials_sheen",
         "KHR_materials_specular",
         "KHR_materials_transmission",
+        "KHR_materials_diffuse_transmission",
         "KHR_materials_volume",
         "KHR_materials_anisotropy",
         "KHR_materials_iridescence",
@@ -91,6 +93,7 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
             "extensions": {
                 "KHR_materials_emissive_strength":{"emissiveStrength":4},
                 "KHR_materials_ior":{},
+                "KHR_materials_dispersion":{"dispersion":0.125},
                 "KHR_materials_clearcoat":{
                     "clearcoatFactor":0.5, "clearcoatRoughnessFactor":0.25,
                     "clearcoatTexture":{"index":0}, "clearcoatRoughnessTexture":{"index":0},
@@ -105,6 +108,12 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
                     "specularTexture":{"index":0}, "specularColorTexture":{"index":0}
                 },
                 "KHR_materials_transmission":{"transmissionFactor":0.5,"transmissionTexture":{"index":0}},
+                "KHR_materials_diffuse_transmission":{
+                    "diffuseTransmissionFactor":0.375,
+                    "diffuseTransmissionColorFactor":[0.5,0.75,0.25],
+                    "diffuseTransmissionTexture":{"index":0},
+                    "diffuseTransmissionColorTexture":{"index":0}
+                },
                 "KHR_materials_volume":{
                     "thicknessFactor":2, "attenuationColor":[0.5,1,1], "thicknessTexture":{"index":0}
                 },
@@ -155,10 +164,13 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
     assert_eq!(pbr.emissive, [0.25, 0.5, 0.75]);
     assert_eq!(pbr.emissive_strength, 4.0);
     assert_eq!(pbr.ior, Some(1.5));
+    assert_eq!(pbr.dispersion, Some(0.125));
     assert_eq!(pbr.clearcoat.unwrap().roughness, 0.25);
     assert_eq!(pbr.sheen.unwrap().color, [0.5, 0.25, 0.125]);
     assert_eq!(pbr.specular.unwrap().factor, 0.625);
     assert_eq!(pbr.transmission.unwrap().factor, 0.5);
+    assert_eq!(pbr.diffuse_transmission.unwrap().factor, 0.375);
+    assert_eq!(pbr.diffuse_transmission.unwrap().color, [0.5, 0.75, 0.25]);
     assert_eq!(pbr.volume.unwrap().thickness, 2.0);
     assert_eq!(pbr.volume.unwrap().attenuation_distance, None);
     assert_eq!(pbr.anisotropy.unwrap().rotation, 0.5);
@@ -196,6 +208,8 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
         (SpecularFactor, One([Alpha]), Data, 1.0),
         (SpecularColor, Swizzle::RGB, SrgbColor, 1.0),
         (Transmission, Swizzle::RED, Data, 1.0),
+        (DiffuseTransmission, One([Alpha]), Data, 1.0),
+        (DiffuseTransmissionColor, Swizzle::RGB, SrgbColor, 1.0),
         (Thickness, One([Green]), Data, 1.0),
         (Anisotropy, Swizzle::RGB, Data, 1.0),
         (Iridescence, Swizzle::RED, Data, 1.0),
@@ -203,7 +217,7 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
         (Diffuse, Swizzle::RGBA, SrgbColor, 1.0),
         (SpecularGlossiness, Swizzle::RGBA, SrgbColor, 1.0),
     ];
-    assert_eq!(pbr.bindings.len(), 17);
+    assert_eq!(pbr.bindings.len(), 19);
     assert_eq!(spec_gloss.bindings.len(), 2);
     for (binding, layout) in pbr
         .bindings
@@ -222,6 +236,54 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
             layout
         );
     }
+}
+
+#[test]
+fn dispersion_and_diffuse_transmission_validate_ranges() {
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    doc["meshes"][0]["primitives"][0]["material"] = json!(0);
+    doc["extensionsUsed"] = json!([
+        "KHR_materials_dispersion",
+        "KHR_materials_diffuse_transmission"
+    ]);
+    doc["materials"] = json!([{
+        "extensions": {
+            "KHR_materials_dispersion": {"dispersion": -0.1}
+        }
+    }]);
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let error = read(&importer().with_mode(mode), &doc).unwrap_err();
+        assert!(error.to_string().contains("dispersion"), "{error}");
+    }
+
+    doc["materials"] = json!([{
+        "extensions": {
+            "KHR_materials_diffuse_transmission": {
+                "diffuseTransmissionFactor": 0.5,
+                "diffuseTransmissionColorFactor": [1.5, 0.25, 0.5]
+            }
+        }
+    }]);
+    let error = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap_err();
+    assert!(
+        error.to_string().contains("diffuseTransmissionColorFactor"),
+        "{error}"
+    );
+    let report = read(&importer().with_mode(ImportMode::Lenient), &doc).unwrap();
+    assert_eq!(
+        report.scene.materials[0]
+            .diffuse_transmission
+            .unwrap()
+            .color,
+        [1.0, 0.25, 0.5]
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == "gltf-diffuse-transmission-color-range")
+    );
 }
 
 #[test]

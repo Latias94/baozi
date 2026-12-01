@@ -1,0 +1,46 @@
+{
+  "asset": {
+    "version": "2.0",
+    "extensions": { "KHR_xmp_json_ld": { "packet": 0 } }
+  },
+  "extensionsUsed": ["KHR_xmp_json_ld"],
+  "extensions": {
+    "KHR_xmp_json_ld": {
+      "packets": [
+        {
+          "@context": { "dc": "http://purl.org/dc/elements/1.1/" },
+          "dc:title": "Fuzz XMP Asset"
+        },
+        {
+          "@context": { "dc": "http://purl.org/dc/elements/1.1/" },
+          "dc:creator": ["Baozi"]
+        }
+      ]
+    }
+  },
+  "scene": 0,
+  "scenes": [{
+    "nodes": [0],
+    "extensions": { "KHR_xmp_json_ld": { "packet": 1 } }
+  }],
+  "nodes": [{
+    "mesh": 0,
+    "extensions": { "KHR_xmp_json_ld": { "packet": 0 } }
+  }],
+  "meshes": [{
+    "primitives": [{ "mode": 0, "attributes": { "POSITION": 0 }, "material": 0 }],
+    "extensions": { "KHR_xmp_json_ld": { "packet": 1 } }
+  }],
+  "materials": [{
+    "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } },
+    "extensions": { "KHR_xmp_json_ld": { "packet": 0 } }
+  }],
+  "textures": [{ "source": 0 }],
+  "images": [{
+    "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC",
+    "extensions": { "KHR_xmp_json_ld": { "packet": 1 } }
+  }],
+  "accessors": [
+    { "type": "VEC3", "componentType": 5126, "count": 1, "min": [0, 0, 0], "max": [0, 0, 0] }
+  ]
+}

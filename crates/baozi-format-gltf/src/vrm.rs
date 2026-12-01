@@ -5,6 +5,8 @@
 mod avatar;
 mod constraints;
 mod spring_bone;
+mod v0;
+pub(crate) mod v0_materials;
 mod value;
 
 pub use baozi_core::vrm::*;
@@ -51,6 +53,20 @@ pub(crate) fn read(
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Option<ImportedVrm>, ImportError> {
+    let has_v0 = v0::has_v0(doc);
+    let has_v1 = v0::has_v1(doc);
+    if has_v0 && has_v1 {
+        let message = "glTF document declares both VRM 0.x (VRM) and VRM 1.0 (VRMC_*) extensions";
+        if ctx.mode() == baozi_import::ImportMode::Strict {
+            return Err(ImportError::invalid_data(message));
+        }
+        ctx.warn(Diagnostic::warning(
+            "gltf-vrm-hybrid",
+            format!("{message}; preferring VRM 1.0"),
+        ));
+    } else if has_v0 {
+        return v0::read(doc, nodes, materials, budget, ctx);
+    }
     let reader = Reader { doc, budget, ctx };
     let mut data = VrmData::new(VrmSpecVersion::V1);
     let mut dropped_avatar = false;

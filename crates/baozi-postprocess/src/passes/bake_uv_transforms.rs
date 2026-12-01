@@ -659,8 +659,9 @@ mod tests {
                     primitive
                 }])],
                 materials: vec![
-                    Material {
-                        bindings: vec![{
+                    {
+                        let mut material = Material::default();
+                        material.bindings.push({
                             let mut binding =
                                 TextureBinding::new(TextureRole::BaseColor, TextureId(0));
                             binding.blend_op = TextureBlendOp::Replace;
@@ -670,15 +671,16 @@ mod tests {
                             binding.swizzle = TextureChannelSwizzle::RGB;
                             binding.color_interpretation = ColorInterpretation::SrgbColor;
                             binding
-                        }],
-                        ..Default::default()
+                        });
+                        material
                     },
-                    Material {
-                        anisotropy: Some(AnisotropyFactors {
+                    {
+                        let mut material = Material::default();
+                        material.anisotropy = Some(AnisotropyFactors {
                             strength,
                             rotation: 0.0,
-                        }),
-                        ..Default::default()
+                        });
+                        material
                     },
                 ],
                 material_variants: vec![MaterialVariant::default()],

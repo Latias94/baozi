@@ -2,7 +2,7 @@ use baozi_core::{AuthoredTransform, Mat4, Quat, Vec3};
 
 use crate::EvalError;
 
-pub(super) fn local_rotation(local: AuthoredTransform) -> Result<Quat, EvalError> {
+pub(crate) fn local_rotation(local: AuthoredTransform) -> Result<Quat, EvalError> {
     match local {
         AuthoredTransform::Trs { rotation, .. } => rotation.normalize().ok_or(
             EvalError::InvalidData("invalid VRM constraint local rotation"),
@@ -74,7 +74,7 @@ pub(super) fn aim(
     Ok(shortest_arc(from, to) * rest)
 }
 
-pub(super) fn replace(
+pub(crate) fn replace(
     local: AuthoredTransform,
     rest: Quat,
     rotation: Quat,
@@ -105,7 +105,7 @@ pub(super) fn replace(
     }
 }
 
-fn shortest_arc(from: Vec3, to: Vec3) -> Quat {
+pub(crate) fn shortest_arc(from: Vec3, to: Vec3) -> Quat {
     let cross = from.cross(to);
     let dot = f64::from(from.dot(to));
     let cross = cross.to_array().map(f64::from);
@@ -145,7 +145,7 @@ fn length(vector: [f64; 3]) -> f64 {
         .sqrt()
 }
 
-fn matrix_rotation(matrix: Mat4) -> Result<Quat, EvalError> {
+pub(crate) fn matrix_rotation(matrix: Mat4) -> Result<Quat, EvalError> {
     if !matrix.is_finite() || !matrix.is_affine() {
         return Err(EvalError::InvalidData(
             "invalid VRM constraint local matrix",

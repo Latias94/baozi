@@ -37,7 +37,7 @@ pub(crate) struct RawMesh {
     pub name: Option<String>,
     pub weights: Option<Vec<f32>>,
     pub primitives: Vec<RawPrimitive>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
     extras: Option<Box<RawValue>>,
 }
 
@@ -156,6 +156,9 @@ pub(crate) fn read_mesh(
     mesh.name = raw.name.clone();
     mesh.source_index = crate::provenance::index(index)?;
     mesh.metadata = document.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    if let Some(packet) = document.xmp.resolve(raw.extensions.as_ref(), ctx)? {
+        mesh.metadata.insert(crate::xmp::NAME.into(), packet);
+    }
     if let Some(weights) = &raw.weights
         && (weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()))
     {

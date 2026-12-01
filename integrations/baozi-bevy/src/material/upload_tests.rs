@@ -149,18 +149,16 @@ fn texture_scene(bytes: SharedBytes, format: PixelFormat) -> Scene {
     scene.textures = vec![Texture::new(ImageId(0)), sampled];
 
     let binding = |role| TextureBinding::new(role, TextureId(0));
-    let first = Material {
-        bindings: vec![
-            binding(TextureRole::BaseColor),
-            binding(TextureRole::Emissive),
-            binding(TextureRole::Normal),
-        ],
-        ..Material::default()
-    };
-    let last_direct = Material {
-        bindings: vec![TextureBinding::new(TextureRole::BaseColor, TextureId(1))],
-        ..Material::default()
-    };
+    let mut first = Material::default();
+    first.bindings = vec![
+        binding(TextureRole::BaseColor),
+        binding(TextureRole::Emissive),
+        binding(TextureRole::Normal),
+    ];
+    let mut last_direct = Material::default();
+    last_direct
+        .bindings
+        .push(TextureBinding::new(TextureRole::BaseColor, TextureId(1)));
 
     let mut metallic = binding(TextureRole::Metallic);
     metallic.swizzle = TextureChannelSwizzle::BLUE;
@@ -170,16 +168,14 @@ fn texture_scene(bytes: SharedBytes, format: PixelFormat) -> Scene {
     occlusion.swizzle = TextureChannelSwizzle::BLUE;
     let mut unsupported = binding(TextureRole::Normal);
     unsupported.uv_set = 2;
-    let later = Material {
-        bindings: vec![
-            binding(TextureRole::BaseColor),
-            metallic,
-            roughness,
-            occlusion,
-            unsupported,
-        ],
-        ..Material::default()
-    };
+    let mut later = Material::default();
+    later.bindings = vec![
+        binding(TextureRole::BaseColor),
+        metallic,
+        roughness,
+        occlusion,
+        unsupported,
+    ];
     scene.materials = vec![first, last_direct, later];
 
     let primitives = (0..3)

@@ -51,6 +51,7 @@ impl MaterialVariant {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Material {
     /// Optional display name of the material.
     pub name: Option<String>,
@@ -72,12 +73,16 @@ pub struct Material {
     pub emissive_strength: f32,
     /// Finite, nonnegative index of refraction, including the glTF zero sentinel and OBJ `Ni`.
     pub ior: Option<f32>,
+    /// Finite, nonnegative chromatic dispersion strength (`20 / Abbe number`).
+    pub dispersion: Option<f32>,
     /// Optional strength and tint of dielectric specular reflection.
     pub specular: Option<SpecularFactors>,
     /// Optional weight and roughness of the clear coating.
     pub clearcoat: Option<ClearcoatFactors>,
     /// Optional surface light transmission factor.
     pub transmission: Option<TransmissionFactors>,
+    /// Optional Lambertian diffuse light transmission factors.
+    pub diffuse_transmission: Option<DiffuseTransmissionFactors>,
     /// Optional thickness and absorption of the transmitting medium.
     pub volume: Option<VolumeFactors>,
     /// Optional color and roughness of the sheen layer.
@@ -124,6 +129,7 @@ impl Material {
             && self.emissive.into_iter().all(nonnegative_finite)
             && nonnegative_finite(self.emissive_strength)
             && self.ior.is_none_or(nonnegative_finite)
+            && self.dispersion.is_none_or(nonnegative_finite)
             && self.pbr_metallic_roughness.is_none_or(|factors| {
                 factors.base_color.into_iter().all(unit)
                     && unit(factors.metallic)
@@ -157,6 +163,9 @@ impl Material {
                 .clearcoat
                 .is_none_or(|factors| unit(factors.factor) && unit(factors.roughness))
             && self.transmission.is_none_or(|factors| unit(factors.factor))
+            && self
+                .diffuse_transmission
+                .is_none_or(DiffuseTransmissionFactors::is_valid)
             && self.volume.is_none_or(|factors| {
                 nonnegative_finite(factors.thickness)
                     && factors
@@ -196,9 +205,11 @@ impl Default for Material {
             emissive: [0.0; 3],
             emissive_strength: 1.0,
             ior: None,
+            dispersion: None,
             specular: None,
             clearcoat: None,
             transmission: None,
+            diffuse_transmission: None,
             volume: None,
             sheen: None,
             anisotropy: None,
@@ -451,6 +462,37 @@ impl Default for IridescenceFactors {
             ior: 1.3,
             thickness_min: 100.0,
             thickness_max: 400.0,
+        }
+    }
+}
+
+/// Lambertian diffuse light transmission parameters (`KHR_materials_diffuse_transmission`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct DiffuseTransmissionFactors {
+    /// Percentage of non-specularly reflected light transmitted through the surface, in `[0, 1]`.
+    pub factor: f32,
+    /// Linear RGB color multiplier for diffusely transmitted light, with each channel in `[0, 1]`.
+    pub color: [f32; 3],
+}
+
+impl DiffuseTransmissionFactors {
+    /// Creates diffuse transmission factors with the given weight and linear RGB color.
+    pub const fn new(factor: f32, color: [f32; 3]) -> Self {
+        Self { factor, color }
+    }
+
+    fn is_valid(self) -> bool {
+        unit(self.factor) && self.color.into_iter().all(unit)
+    }
+}
+
+impl Default for DiffuseTransmissionFactors {
+    fn default() -> Self {
+        Self {
+            factor: 0.0,
+            color: [1.0; 3],
         }
     }
 }

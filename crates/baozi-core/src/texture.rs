@@ -421,6 +421,10 @@ pub enum TextureRole {
     ClearcoatNormal,
     /// Scalar transmission factor.
     Transmission,
+    /// Scalar diffuse transmission factor.
+    DiffuseTransmission,
+    /// Color of diffusely transmitted light.
+    DiffuseTransmissionColor,
     /// Scalar control of the transmitting medium's thickness.
     Thickness,
     /// Color of the sheen layer.
@@ -474,6 +478,7 @@ impl TextureRole {
             | Self::Specular
             | Self::SpecularColor
             | Self::Emissive
+            | Self::DiffuseTransmissionColor
             | Self::SheenColor
             | Self::ShadeColor
             | Self::Matcap
@@ -491,6 +496,7 @@ impl TextureRole {
             | Self::Clearcoat
             | Self::ClearcoatRoughness
             | Self::Transmission
+            | Self::DiffuseTransmission
             | Self::Thickness
             | Self::SheenRoughness
             | Self::Height

@@ -126,13 +126,15 @@ fn bakes_distinct_transforms_once_across_base_and_variant_materials() {
         ..Default::default()
     });
     scene.materials = vec![
-        Material {
-            bindings: vec![rotation, offset],
-            ..Default::default()
+        {
+            let mut material = Material::default();
+            material.bindings = vec![rotation, offset];
+            material
         },
-        Material {
-            bindings: vec![binding(TextureTransform::IDENTITY), rotation],
-            ..Default::default()
+        {
+            let mut material = Material::default();
+            material.bindings = vec![binding(TextureTransform::IDENTITY), rotation];
+            material
         },
     ];
 
@@ -210,13 +212,17 @@ fn shared_material_is_specialized_only_for_distinct_primitive_layouts() {
         binding
     };
     scene.materials = vec![
-        Material {
-            bindings: vec![binding_on_uv1(transform)],
-            ..Default::default()
+        {
+            let mut material = Material::default();
+            material.bindings.push(binding_on_uv1(transform));
+            material
         },
-        Material {
-            bindings: vec![binding_on_uv1(TextureTransform::IDENTITY)],
-            ..Default::default()
+        {
+            let mut material = Material::default();
+            material
+                .bindings
+                .push(binding_on_uv1(TextureTransform::IDENTITY));
+            material
         },
     ];
 
@@ -254,11 +260,9 @@ fn uv_baking_keeps_vrm_expression_targets_on_their_authored_material() {
         offset: Vec2::new(0.25, 0.5),
         ..Default::default()
     });
-    let material = Material {
-        bindings: vec![authored],
-        source_index: Some(9),
-        ..Default::default()
-    };
+    let mut material = Material::default();
+    material.bindings.push(authored);
+    material.source_index = Some(9);
     scene.materials = vec![material.clone(), material];
     let mut expression = VrmExpression::default();
     expression
@@ -299,32 +303,22 @@ fn material_compaction_remaps_variants_resources_and_vrm_targets() {
         add_texture(&mut scene, "unused");
         add_texture(&mut scene, "used")
     };
-    let modifiable = Material {
-        bindings: vec![{
-            let mut binding = binding(TextureTransform::IDENTITY);
-            binding.texture = used_texture;
-            binding
-        }],
-        emissive: [-0.0; 3],
-        metadata: MetadataMap::from([("signedZero".into(), MetadataValue::Float(-0.0))]),
-        source_index: Some(1),
-        ..Default::default()
-    };
-    let equivalent = Material {
-        emissive: [0.0; 3],
-        metadata: MetadataMap::from([("signedZero".into(), MetadataValue::Float(0.0))]),
-        source_index: Some(2),
-        ..modifiable.clone()
-    };
-    scene.materials = vec![
-        Material::default(),
-        modifiable,
-        equivalent.clone(),
-        Material {
-            source_index: Some(3),
-            ..equivalent
-        },
-    ];
+    let mut modifiable = Material::default();
+    modifiable.bindings.push({
+        let mut binding = binding(TextureTransform::IDENTITY);
+        binding.texture = used_texture;
+        binding
+    });
+    modifiable.emissive = [-0.0; 3];
+    modifiable.metadata = MetadataMap::from([("signedZero".into(), MetadataValue::Float(-0.0))]);
+    modifiable.source_index = Some(1);
+    let mut equivalent = modifiable.clone();
+    equivalent.emissive = [0.0; 3];
+    equivalent.metadata = MetadataMap::from([("signedZero".into(), MetadataValue::Float(0.0))]);
+    equivalent.source_index = Some(2);
+    let mut third = equivalent.clone();
+    third.source_index = Some(3);
+    scene.materials = vec![Material::default(), modifiable, equivalent, third];
     let primitive = &mut scene.meshes[0].primitives[0];
     primitive.material = Some(MaterialId(1));
     primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(2))];
@@ -401,23 +395,30 @@ fn material_compaction_remaps_variants_resources_and_vrm_targets() {
 fn deduplication_can_keep_unreferenced_materials_and_resources() {
     let mut scene = Scene::default();
     add_texture(&mut scene, "unused");
+    let mut clearcoat = Material::default();
+    clearcoat.clearcoat = Some(ClearcoatFactors::default());
+    let mut named = Material::default();
+    named.name = Some("named".into());
+    let mut dispersed = Material::default();
+    dispersed.dispersion = Some(0.1);
+    let mut diffuse_tx = Material::default();
+    diffuse_tx.diffuse_transmission = Some(baozi_core::DiffuseTransmissionFactors::new(
+        0.5,
+        [1.0, 0.5, 0.25],
+    ));
     scene.materials = vec![
         Material::default(),
         Material::default(),
-        Material {
-            clearcoat: Some(ClearcoatFactors::default()),
-            ..Default::default()
-        },
-        Material {
-            name: Some("named".into()),
-            ..Default::default()
-        },
+        clearcoat,
+        named,
+        dispersed,
+        diffuse_tx,
     ];
     Pipeline::new()
         .with(RemoveRedundantMaterials::default().with_prune_unused(false))
         .run(&mut scene)
         .unwrap();
-    assert_eq!(scene.materials.len(), 3);
+    assert_eq!(scene.materials.len(), 5);
     assert_eq!(
         (
             scene.textures.len(),
@@ -444,10 +445,9 @@ fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
             ..Default::default()
         },
     );
-    scene.materials.push(Material {
-        bindings: vec![binding(TextureTransform::IDENTITY), normal],
-        ..Default::default()
-    });
+    let mut material = Material::default();
+    material.bindings = vec![binding(TextureTransform::IDENTITY), normal];
+    scene.materials.push(material);
 
     let mut manual = scene.clone();
     Pipeline::new()
@@ -524,14 +524,16 @@ fn max_quality_retains_normal_transform_when_untextured_anisotropy_conflicts() {
             rotation: 0.25,
         };
         scene.materials = vec![
-            Material {
-                bindings: vec![normal],
-                anisotropy: same_material.then_some(anisotropy),
-                ..Default::default()
+            {
+                let mut material = Material::default();
+                material.bindings.push(normal);
+                material.anisotropy = same_material.then_some(anisotropy);
+                material
             },
-            Material {
-                anisotropy: (!same_material).then_some(anisotropy),
-                ..Default::default()
+            {
+                let mut material = Material::default();
+                material.anisotropy = (!same_material).then_some(anisotropy);
+                material
             },
         ];
 
@@ -586,21 +588,23 @@ fn max_quality_only_bakes_a_shared_tangent_space_transform_across_variants() {
         let clearcoat = tangent_binding(TextureRole::ClearcoatNormal, variant_transform);
         let anisotropy = tangent_binding(TextureRole::Anisotropy, variant_transform);
         scene.materials = vec![
-            Material {
-                bindings: vec![normal, binding(TextureTransform::IDENTITY)],
-                ..Default::default()
+            {
+                let mut material = Material::default();
+                material.bindings = vec![normal, binding(TextureTransform::IDENTITY)];
+                material
             },
-            Material {
-                bindings: vec![clearcoat, anisotropy],
-                clearcoat: Some(ClearcoatFactors {
+            {
+                let mut material = Material::default();
+                material.bindings = vec![clearcoat, anisotropy];
+                material.clearcoat = Some(ClearcoatFactors {
                     factor: 1.0,
                     roughness: 0.2,
-                }),
-                anisotropy: Some(AnisotropyFactors {
+                });
+                material.anisotropy = Some(AnisotropyFactors {
                     strength: 0.5,
                     rotation: 0.25,
-                }),
-                ..Default::default()
+                });
+                material
             },
         ];
 
@@ -666,10 +670,9 @@ fn max_quality_bakes_color_without_changing_the_default_tangent_uv() {
         let original_uvs = primitive.texcoords[0].values.clone();
         let mut scene = scene_with(primitive);
         add_texture(&mut scene, "color");
-        scene.materials.push(Material {
-            bindings: vec![binding(transform)],
-            ..Default::default()
-        });
+        let mut material = Material::default();
+        material.bindings.push(binding(transform));
+        scene.materials.push(material);
 
         let diagnostics = Pipeline::max_quality().run(&mut scene).unwrap();
 
@@ -714,13 +717,11 @@ fn max_quality_deduplicates_baked_materials_before_merging_draws() {
     let mut scene = scene_with(first);
     scene.meshes[0].primitives.push(second);
     add_texture(&mut scene, "tile");
-    let material = Material {
-        bindings: vec![binding(TextureTransform {
-            offset: Vec2::new(0.5, 0.5),
-            ..Default::default()
-        })],
+    let mut material = Material::default();
+    material.bindings.push(binding(TextureTransform {
+        offset: Vec2::new(0.5, 0.5),
         ..Default::default()
-    };
+    }));
     scene.materials = vec![material.clone(), material];
 
     Pipeline::max_quality().run(&mut scene).unwrap();

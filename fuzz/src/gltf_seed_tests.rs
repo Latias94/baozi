@@ -364,3 +364,43 @@ fn aligned_skin_morph_animation_and_texture_seed_imports_without_recovery() {
     );
     assert_eq!(scene.materials[0].bindings.len(), 1);
 }
+
+#[test]
+fn e3_seeds_import_vrm0_modern_pbr_and_xmp_in_strict_mode() {
+    let vrm0 = read_gltf(
+        include_bytes!("../corpus/gltf_import/vrm0_avatar.gltf"),
+        ImportMode::Strict,
+    )
+    .unwrap();
+    assert!(vrm0.diagnostics.is_empty());
+    crate::support::assert_scene_reads(&vrm0.scene);
+    assert_eq!(
+        vrm0.scene.vrm.as_deref().unwrap().spec_version,
+        baozi::scene::vrm::VrmSpecVersion::V0
+    );
+
+    let modern = read_gltf(
+        include_bytes!("../corpus/gltf_import/materials_dispersion_diffuse_transmission.gltf"),
+        ImportMode::Strict,
+    )
+    .unwrap();
+    assert!(modern.diagnostics.is_empty());
+    assert_eq!(modern.scene.materials[0].dispersion, Some(0.125));
+    assert_eq!(
+        modern.scene.materials[0]
+            .diffuse_transmission
+            .unwrap()
+            .factor,
+        0.5
+    );
+
+    let xmp = read_gltf(
+        include_bytes!("../corpus/gltf_import/xmp_json_ld.gltf"),
+        ImportMode::Strict,
+    )
+    .unwrap();
+    assert!(xmp.diagnostics.is_empty());
+    assert!(xmp.scene.metadata.contains_key("asset.KHR_xmp_json_ld"));
+    assert!(xmp.scene.nodes[0].metadata.contains_key("KHR_xmp_json_ld"));
+    assert!(xmp.scene.images[0].metadata.contains_key("KHR_xmp_json_ld"));
+}

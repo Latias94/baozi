@@ -43,6 +43,7 @@ impl Graph {
                 &node.metadata,
                 "node",
             )?;
+            builder.attach_xmp(&mut output, &node.metadata, &format!("node {}", id.index()))?;
             transform(builder, &mut output, node.transform)?;
             if !node.children.is_empty() {
                 output.insert(
@@ -379,7 +380,7 @@ impl Graph {
             Some(MetadataValue::Map(metadata)) => metadata,
             _ => &EMPTY,
         };
-        let mut output = builder.entity_object(scene.name.as_deref(), metadata, "scene")?;
+        let mut output = builder.scene_object(scene.name.as_deref(), metadata)?;
         if !self.roots.is_empty() {
             output.insert("nodes".into(), json!(self.roots));
         }

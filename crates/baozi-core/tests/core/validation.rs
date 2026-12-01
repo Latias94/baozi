@@ -27,14 +27,13 @@ fn texture_binding(
 
 #[test]
 fn material_preserves_nonnegative_ior_and_requires_unit_sheen_color() {
+    let mut material = Material::default();
+    material.sheen = Some(SheenFactors {
+        color: [0.0, 0.5, 1.0],
+        roughness: 1.0,
+    });
     let mut scene = Scene {
-        materials: vec![Material {
-            sheen: Some(SheenFactors {
-                color: [0.0, 0.5, 1.0],
-                roughness: 1.0,
-            }),
-            ..Default::default()
-        }],
+        materials: vec![material],
         ..Default::default()
     };
     for ior in [0.0, 0.5, 1.5] {
@@ -77,12 +76,11 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
         toon.outline_color = [2.0; 3];
         toon
     };
+    let mut material = Material::default();
+    material.shading_model = ShadingModel::Toon;
+    material.toon = Some(valid);
     let mut scene = Scene {
-        materials: vec![Material {
-            shading_model: ShadingModel::Toon,
-            toon: Some(valid),
-            ..Default::default()
-        }],
+        materials: vec![material],
         ..Default::default()
     };
     assert_eq!(scene.validate(), Ok(()));
@@ -221,11 +219,13 @@ fn texture_strength_checks_role_specific_ranges() {
         (Matcap, Swizzle::RGB, SrgbColor, false),
         (Rim, Swizzle::RGB, SrgbColor, false),
         (OutlineWidth, Swizzle::RED, Data, false),
+        (DiffuseTransmission, Swizzle::RED, Data, false),
+        (DiffuseTransmissionColor, Swizzle::RGB, SrgbColor, false),
     ] {
-        let mut material = Material {
-            bindings: vec![texture_binding(role, swizzle, color)],
-            ..Default::default()
-        };
+        let mut material = Material::default();
+        material
+            .bindings
+            .push(texture_binding(role, swizzle, color));
         for (strength, valid) in [
             (0.0, true),
             (2.0, true),
@@ -236,13 +236,43 @@ fn texture_strength_checks_role_specific_ranges() {
             assert_eq!(material.is_valid(), valid, "{role:?} strength {strength}");
         }
     }
-    let mut material = Material {
-        bindings: vec![texture_binding(Occlusion, Swizzle::RED, Data)],
-        ..Default::default()
-    };
+    let mut material = Material::default();
+    material
+        .bindings
+        .push(texture_binding(Occlusion, Swizzle::RED, Data));
     for (strength, valid) in [(0.0, true), (1.0, true), (-0.1, false), (1.01, false)] {
         material.bindings[0].strength = strength;
         assert_eq!(material.is_valid(), valid, "occlusion strength {strength}");
+    }
+}
+
+#[test]
+fn material_validates_dispersion_and_diffuse_transmission() {
+    let mut scene = Scene {
+        materials: vec![Material::default()],
+        ..Default::default()
+    };
+    for dispersion in [0.0, 0.25, 2.5] {
+        scene.materials[0].dispersion = Some(dispersion);
+        assert_eq!(scene.validate(), Ok(()));
+    }
+    for dispersion in [-0.01, f32::INFINITY, f32::NAN] {
+        scene.materials[0].dispersion = Some(dispersion);
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidMaterial(0)));
+    }
+    scene.materials[0].dispersion = Some(0.1);
+    scene.materials[0].diffuse_transmission = Some(DiffuseTransmissionFactors::default());
+    assert_eq!(scene.validate(), Ok(()));
+    for invalid in [
+        DiffuseTransmissionFactors::new(-0.01, [1.0; 3]),
+        DiffuseTransmissionFactors::new(1.01, [1.0; 3]),
+        DiffuseTransmissionFactors::new(f32::NAN, [1.0; 3]),
+        DiffuseTransmissionFactors::new(0.5, [-0.1, 0.5, 0.5]),
+        DiffuseTransmissionFactors::new(0.5, [0.5, 1.0_f32.next_up(), 0.5]),
+        DiffuseTransmissionFactors::new(0.5, [0.5, 0.5, f32::INFINITY]),
+    ] {
+        scene.materials[0].diffuse_transmission = Some(invalid);
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidMaterial(0)));
     }
 }
 

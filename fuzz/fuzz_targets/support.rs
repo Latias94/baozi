@@ -425,6 +425,16 @@ pub fn assert_scene_reads(scene: &Scene) {
         assert!(scene.node(instance.node).is_some());
         assert!(scene.mesh(instance.mesh).is_some());
     }
+    if scene
+        .vrm
+        .as_deref()
+        .is_some_and(|vrm| vrm.spring_bone.is_some())
+        && let Ok(mut pose) = baozi::eval::ScenePose::from_rest(scene)
+        && let Ok(mut solver) = baozi::eval::VrmSpringBoneSolver::new(scene, &pose)
+    {
+        let _ = solver.step(scene, &mut pose, 1.0 / 60.0);
+        let _ = solver.reset(scene, &pose);
+    }
 }
 
 #[cfg(test)]

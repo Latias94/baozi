@@ -22,6 +22,7 @@ mod schema;
 mod variants;
 #[cfg(feature = "vrm")]
 pub mod vrm;
+mod xmp;
 
 pub use draco::{
     DracoAccessorFormat, DracoAccessorRequest, DracoAccessorShape, DracoAttributeRequest,
@@ -179,6 +180,7 @@ impl FormatImporter for GltfImporter {
         };
         let events = std::mem::take(&mut inspection.custom);
         check_extensions(&doc, inspection, &events, &mut scene, ctx)?;
+        doc.xmp = xmp::XmpPackets::read(&doc, ctx)?;
         if let Some(generator) = &doc.asset.generator {
             scene.metadata.insert(
                 "asset.generator".into(),
@@ -195,6 +197,11 @@ impl FormatImporter for GltfImporter {
             doc.metadata(doc.asset.extras.as_deref(), doc.asset.extensions.as_ref())?
         {
             scene.metadata.insert(format!("asset.{key}"), value);
+        }
+        if let Some(packet) = doc.xmp.resolve(doc.asset.extensions.as_ref(), ctx)? {
+            scene
+                .metadata
+                .insert(format!("asset.{}", xmp::NAME), packet);
         }
         let resources = resources::Resources::new(&doc, bin, ctx)?;
         variants::read(&doc, &mut scene, resources.budget(), ctx)?;

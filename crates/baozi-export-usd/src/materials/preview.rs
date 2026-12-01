@@ -338,10 +338,20 @@ fn warn_omitted(
             "dielectric specular",
         ),
         (
+            material.dispersion.is_some_and(|value| value != 0.0),
+            "dispersion",
+        ),
+        (
             material
                 .transmission
                 .is_some_and(|factors| factors.factor != 0.0),
             "transmission",
+        ),
+        (
+            material
+                .diffuse_transmission
+                .is_some_and(|factors| factors.factor != 0.0),
+            "diffuse transmission",
         ),
         (
             material

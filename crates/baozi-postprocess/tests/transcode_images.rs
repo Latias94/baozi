@@ -91,14 +91,13 @@ fn alpha_is_opacity_only_for_masked_or_blended_base_color_and_diffuse() {
         let mut scene = Scene::new();
         let image = scene.add_image(external("single.tga"));
         let texture = scene.add_texture(Texture::new(image));
-        scene.add_material(Material {
-            alpha_mode,
-            bindings: role
-                .into_iter()
-                .map(|role| TextureBinding::new(role, texture))
-                .collect(),
-            ..Material::default()
-        });
+        let mut material = Material::default();
+        material.alpha_mode = alpha_mode;
+        material.bindings = role
+            .into_iter()
+            .map(|role| TextureBinding::new(role, texture))
+            .collect();
+        scene.add_material(material);
 
         pass(move |request| {
             assert_eq!(
@@ -120,18 +119,12 @@ fn combines_opacity_across_materials_and_textures_sharing_images() {
     use TextureRole::{BaseColor, Diffuse, MetallicRoughness, Normal, SpecularGlossiness};
 
     let mut scene = Scene::new();
-    let mut masked = Material {
-        alpha_mode: AlphaMode::Mask { cutoff: 0.5 },
-        ..Material::default()
-    };
-    let mut blended = Material {
-        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-        ..Material::default()
-    };
-    let mut premultiplied = Material {
-        alpha_mode: AlphaMode::Blend(BlendMode::PremultipliedAlpha),
-        ..Material::default()
-    };
+    let mut masked = Material::default();
+    masked.alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+    let mut blended = Material::default();
+    blended.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    let mut premultiplied = Material::default();
+    premultiplied.alpha_mode = AlphaMode::Blend(BlendMode::PremultipliedAlpha);
     let mut opaque = Material::default();
     for (uri, masked_role, blended_role, opaque_role) in [
         ("shared-opacity.tga", BaseColor, Diffuse, BaseColor),

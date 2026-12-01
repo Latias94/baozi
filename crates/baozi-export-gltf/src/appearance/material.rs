@@ -16,11 +16,13 @@ pub(super) const PBR: &str = "pbrMetallicRoughness";
 const UNLIT: &str = "KHR_materials_unlit";
 const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 const IOR: &str = "KHR_materials_ior";
+const DISPERSION: &str = "KHR_materials_dispersion";
 pub(super) const SPEC_GLOSS: &str = "KHR_materials_pbrSpecularGlossiness";
 pub(super) const CLEARCOAT: &str = "KHR_materials_clearcoat";
 pub(super) const SHEEN: &str = "KHR_materials_sheen";
 pub(super) const SPECULAR: &str = "KHR_materials_specular";
 pub(super) const TRANSMISSION: &str = "KHR_materials_transmission";
+pub(super) const DIFFUSE_TRANSMISSION: &str = "KHR_materials_diffuse_transmission";
 pub(super) const VOLUME: &str = "KHR_materials_volume";
 pub(super) const ANISOTROPY: &str = "KHR_materials_anisotropy";
 pub(super) const IRIDESCENCE: &str = "KHR_materials_iridescence";
@@ -30,11 +32,13 @@ const MATERIAL_EXTENSIONS: &[&str] = &[
     UNLIT,
     EMISSIVE_STRENGTH,
     IOR,
+    DISPERSION,
     SPEC_GLOSS,
     CLEARCOAT,
     SHEEN,
     SPECULAR,
     TRANSMISSION,
+    DIFFUSE_TRANSMISSION,
     VOLUME,
     ANISOTROPY,
     IRIDESCENCE,
@@ -125,6 +129,7 @@ pub(super) fn write<'scene>(
         &location,
         |field| {
             field == PBR
+                || field == crate::xmp::EXTENSION
                 || MATERIAL_EXTENSIONS.contains(&field)
                 || binding::is_slot_field(Group::Material, field)
         },
@@ -225,7 +230,7 @@ pub(super) fn write<'scene>(
         }
     }
 
-    if row.extensions.contains_key(VOLUME) {
+    if row.extensions.contains_key(VOLUME) && !row.extensions.contains_key(DIFFUSE_TRANSMISSION) {
         // A zero transmission factor keeps an otherwise independent volume inactive.
         row.extensions.entry(TRANSMISSION).or_default();
     }
@@ -267,6 +272,7 @@ pub(super) fn write<'scene>(
         row.core
             .insert("extensions".into(), Value::Object(extensions));
     }
+    builder.attach_xmp(&mut row.core, &material.metadata, &location)?;
     Ok(row.core)
 }
 
@@ -449,6 +455,14 @@ fn write_lobes(
             )?;
         }
     }
+    if let Some(dispersion) = material.dispersion {
+        row.extension(
+            ctx,
+            location,
+            DISPERSION,
+            [("dispersion", json!(dispersion))],
+        )?;
+    }
     if let Some(factors) = material.clearcoat {
         row.extension(
             ctx,
@@ -488,6 +502,17 @@ fn write_lobes(
             location,
             TRANSMISSION,
             [("transmissionFactor", json!(factors.factor))],
+        )?;
+    }
+    if let Some(factors) = material.diffuse_transmission {
+        row.extension(
+            ctx,
+            location,
+            DIFFUSE_TRANSMISSION,
+            [
+                ("diffuseTransmissionFactor", json!(factors.factor)),
+                ("diffuseTransmissionColorFactor", json!(factors.color)),
+            ],
         )?;
     }
     if let Some(factors) = material.volume {

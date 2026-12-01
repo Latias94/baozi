@@ -205,32 +205,34 @@ fn mtl_keeps_legacy_and_pbr_factors_and_shares_a_packed_texture_sidecar() {
     });
     scene.meshes[0].primitives.push(triangle());
     scene.materials = vec![
-        Material {
-            name: Some("old paint".into()),
-            shading_model: ShadingModel::LegacyPhong,
-            legacy: Some(LegacyMaterial {
+        {
+            let mut material = Material::default();
+            material.name = Some("old paint".into());
+            material.shading_model = ShadingModel::LegacyPhong;
+            material.legacy = Some(LegacyMaterial {
                 ambient: [0.125; 3],
                 emissive: [0.0625; 3],
                 shininess: 32.0,
                 optical_density: Some(1.5),
                 ..LegacyMaterial::default()
-            }),
-            ior: Some(1.5),
-            ..Material::default()
+            });
+            material.ior = Some(1.5);
+            material
         },
-        Material {
-            name: Some("clear paint".into()),
-            alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-            pbr_metallic_roughness: Some(PbrMetallicRoughness {
+        {
+            let mut material = Material::default();
+            material.name = Some("clear paint".into());
+            material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+            material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
                 base_color: [0.5, 0.25, 1.0, 0.75],
                 metallic: 0.625,
                 roughness: 0.375,
-            }),
-            clearcoat: Some(ClearcoatFactors {
+            });
+            material.clearcoat = Some(ClearcoatFactors {
                 factor: 0.5,
                 roughness: 0.25,
-            }),
-            bindings: vec![{
+            });
+            material.bindings.push({
                 let mut binding = TextureBinding::new(TextureRole::MetallicRoughness, TextureId(0));
                 binding.transform = TextureTransform {
                     offset: Vec2::new(0.25, 0.125),
@@ -238,8 +240,8 @@ fn mtl_keeps_legacy_and_pbr_factors_and_shares_a_packed_texture_sidecar() {
                     ..TextureTransform::IDENTITY
                 };
                 binding
-            }],
-            ..Material::default()
+            });
+            material
         },
     ];
     let image_bytes = b"\x89PNG\r\n\x1a\nfixture";

@@ -102,6 +102,8 @@ pub(crate) struct Document {
     pub registered_extensions: ImportExtensions,
     #[serde(skip)]
     pub draco_decoder: Option<std::sync::Arc<dyn crate::DracoDecoder>>,
+    #[serde(skip)]
+    pub xmp: crate::xmp::XmpPackets,
 }
 
 fn optional_vec<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -192,7 +194,7 @@ pub(crate) fn extension<T: serde::de::DeserializeOwned>(
         .transpose()
 }
 
-fn metadata_value(value: serde_json::Value) -> MetadataValue {
+pub(crate) fn metadata_value(value: serde_json::Value) -> MetadataValue {
     use serde_json::Value;
     match value {
         Value::Null => MetadataValue::Null,

@@ -252,11 +252,12 @@ fn textured_material_draws_keep_their_matching_seam_and_skin_rows() {
     }));
     let texture = scene.add_texture(Texture::new(image));
     let materials = [0.0, 1.0].map(|red| {
-        scene.add_material(Material {
-            emissive: [red, 0.0, 0.0],
-            bindings: vec![TextureBinding::new(TextureRole::BaseColor, texture)],
-            ..Material::default()
-        })
+        let mut material = Material::default();
+        material.emissive = [red, 0.0, 0.0];
+        material
+            .bindings
+            .push(TextureBinding::new(TextureRole::BaseColor, texture));
+        scene.add_material(material)
     });
     let uv_for = |position: [f32; 3], draw: usize| {
         [position[0] / 8.0 + (1 - draw) as f32, position[1] / 8.0]

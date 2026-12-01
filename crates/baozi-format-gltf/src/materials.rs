@@ -33,7 +33,7 @@ type TextureStrengthSlots = [bool; POINTER_TEXTURE_STRENGTHS.len()];
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawMaterial {
-    name: Option<String>,
+    pub(crate) name: Option<String>,
     pbr_metallic_roughness: Option<RawMetallicRoughness>,
     normal_texture: Option<RawTextureInfo>,
     occlusion_texture: Option<RawTextureInfo>,
@@ -43,7 +43,7 @@ pub(crate) struct RawMaterial {
     alpha_cutoff: Option<f32>,
     double_sided: Option<bool>,
     extras: Option<Box<RawValue>>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 impl RawMaterial {
@@ -73,7 +73,7 @@ pub(crate) struct RawSampler {
     #[serde(default, deserialize_with = "integer::optional")]
     wrap_t: Option<u32>,
     extras: Option<Box<RawValue>>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
@@ -82,9 +82,9 @@ pub(crate) struct RawTexture {
     #[serde(default, deserialize_with = "integer::optional")]
     sampler: Option<usize>,
     #[serde(default, deserialize_with = "integer::optional")]
-    source: Option<usize>,
+    pub(crate) source: Option<usize>,
     extras: Option<Box<RawValue>>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +105,7 @@ struct RawTextureInfo {
     scale: Option<f32>,
     strength: Option<f32>,
     extras: Option<Box<RawValue>>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 macro_rules! appearance_properties {
@@ -219,6 +219,8 @@ pub(crate) fn read_appearance(
         "glTF materials",
     )?;
     let texture_table = TextureTable { doc };
+    #[cfg(feature = "vrm")]
+    let v0_materials = crate::vrm::v0_materials::load(doc, ctx)?;
     let mut material_ids = Vec::new();
     try_reserve(&mut material_ids, materials.len(), "glTF material IDs")?;
     for (index, (raw, &keep)) in doc.materials.iter().zip(&materials).enumerate() {
@@ -228,9 +230,13 @@ pub(crate) fn read_appearance(
         }
         ctx.check_cancelled()?;
         material_ids.push(Some(MaterialId(id(scene.materials.len())?)));
-        scene
-            .materials
-            .push(read_material(index, raw, &texture_table, ctx)?);
+        #[cfg_attr(not(feature = "vrm"), allow(unused_mut))]
+        let mut material = read_material(index, raw, &texture_table, ctx)?;
+        #[cfg(feature = "vrm")]
+        if let Some(props) = v0_materials.get(index) {
+            crate::vrm::v0_materials::apply(props, doc, &mut material, ctx)?;
+        }
+        scene.materials.push(material);
     }
     let mut textures = selected(
         doc.textures.len(),
@@ -401,21 +407,22 @@ fn read_material(
             "glTF alphaCutoff must be finite and nonnegative",
         ));
     }
-    let mut material = Material {
-        name: raw.name.clone(),
-        alpha_mode: match raw.alpha_mode {
-            Some(RawAlphaMode::Mask) => AlphaMode::Mask {
-                cutoff: raw.alpha_cutoff.unwrap_or(0.5),
-            },
-            Some(RawAlphaMode::Blend) => AlphaMode::Blend(BlendMode::Alpha),
-            Some(RawAlphaMode::Opaque) | None => AlphaMode::Opaque,
+    let mut material = Material::default();
+    material.name = raw.name.clone();
+    material.alpha_mode = match raw.alpha_mode {
+        Some(RawAlphaMode::Mask) => AlphaMode::Mask {
+            cutoff: raw.alpha_cutoff.unwrap_or(0.5),
         },
-        double_sided: raw.double_sided.unwrap_or_default(),
-        emissive: emissive.map(|channel| channel as f32),
-        source_index: crate::provenance::index(index)?,
-        metadata: doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
-        ..Material::default()
+        Some(RawAlphaMode::Blend) => AlphaMode::Blend(BlendMode::Alpha),
+        Some(RawAlphaMode::Opaque) | None => AlphaMode::Opaque,
     };
+    material.double_sided = raw.double_sided.unwrap_or_default();
+    material.emissive = emissive.map(|channel| channel as f32);
+    material.source_index = crate::provenance::index(index)?;
+    material.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    if let Some(packet) = doc.xmp.resolve(raw.extensions.as_ref(), ctx)? {
+        material.metadata.insert(crate::xmp::NAME.into(), packet);
+    }
     if let Some(pbr) = &raw.pbr_metallic_roughness {
         material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
             base_color: pbr.base_color_factor.unwrap_or([1.0; 4]),
@@ -534,6 +541,8 @@ fn binding_layout(role: TextureRole) -> Result<(&'static str, Option<Swizzle>), 
         SpecularFactor => ("specularTexture", Some(Swizzle::ALPHA)),
         SpecularColor => ("specularColorTexture", None),
         Transmission => ("transmissionTexture", None),
+        DiffuseTransmission => ("diffuseTransmissionTexture", Some(Swizzle::ALPHA)),
+        DiffuseTransmissionColor => ("diffuseTransmissionColorTexture", None),
         Thickness => ("thicknessTexture", Some(Swizzle::GREEN)),
         Anisotropy => ("anisotropyTexture", None),
         Iridescence => ("iridescenceTexture", None),

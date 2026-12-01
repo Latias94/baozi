@@ -245,14 +245,12 @@ fn cache_optimizer_remaps_fetch_without_reordering_order_sensitive_faces() {
     let input = interleaved_fan();
     let mut scene = scene_with(input.clone());
     let opaque = scene.add_material(Material::default());
-    let blended = scene.add_material(Material {
-        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-        ..Material::default()
-    });
-    let transmissive = scene.add_material(Material {
-        transmission: Some(TransmissionFactors { factor: 0.5 }),
-        ..Material::default()
-    });
+    let mut blended_mat = Material::default();
+    blended_mat.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    let blended = scene.add_material(blended_mat);
+    let mut transmissive_mat = Material::default();
+    transmissive_mat.transmission = Some(TransmissionFactors { factor: 0.5 });
+    let transmissive = scene.add_material(transmissive_mat);
     let variant = scene.add_material_variant(MaterialVariant::new("Blended"));
 
     for (label, material, variants) in [
@@ -289,10 +287,8 @@ fn cache_optimizer_remaps_fetch_without_reordering_order_sensitive_faces() {
 fn cache_optimizer_preserves_base_and_variant_order_for_animated_transmission() {
     let input = interleaved_fan();
     let mut scene = scene_with(input.clone());
-    let zero_transmission = Material {
-        transmission: Some(TransmissionFactors { factor: 0.0 }),
-        ..Material::default()
-    };
+    let mut zero_transmission = Material::default();
+    zero_transmission.transmission = Some(TransmissionFactors { factor: 0.0 });
     let opaque = scene.add_material(zero_transmission.clone());
     let animated = scene.add_material(zero_transmission);
     let variant = scene.add_material_variant(MaterialVariant::new("Animated transmission"));

@@ -316,9 +316,11 @@ impl PartialEq for MaterialKey<'_> {
                 && a.emissive == b.emissive
                 && a.emissive_strength == b.emissive_strength
                 && a.ior == b.ior
+                && a.dispersion == b.dispersion
                 && a.specular == b.specular
                 && a.clearcoat == b.clearcoat
                 && a.transmission == b.transmission
+                && a.diffuse_transmission == b.diffuse_transmission
                 && a.volume == b.volume
                 && a.sheen == b.sheen
                 && a.anisotropy == b.anisotropy
@@ -344,9 +346,11 @@ impl Hash for MaterialKey<'_> {
             emissive,
             emissive_strength,
             ior,
+            dispersion,
             specular,
             clearcoat,
             transmission,
+            diffuse_transmission,
             volume,
             sheen,
             anisotropy,
@@ -399,6 +403,7 @@ impl Hash for MaterialKey<'_> {
         emissive.map(f32_bits).hash(state);
         f32_bits(*emissive_strength).hash(state);
         ior.map(f32_bits).hash(state);
+        dispersion.map(f32_bits).hash(state);
         specular
             .map(|f| (f32_bits(f.factor), f.color.map(f32_bits)))
             .hash(state);
@@ -406,6 +411,9 @@ impl Hash for MaterialKey<'_> {
             .map(|f| (f32_bits(f.factor), f32_bits(f.roughness)))
             .hash(state);
         transmission.map(|f| f32_bits(f.factor)).hash(state);
+        diffuse_transmission
+            .map(|f| (f32_bits(f.factor), f.color.map(f32_bits)))
+            .hash(state);
         volume
             .map(|f| {
                 (

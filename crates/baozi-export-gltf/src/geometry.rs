@@ -118,6 +118,7 @@ fn write_mesh<'scene>(
         builder.omit_extension_host(target)?;
         return Ok(None);
     }
+    builder.attach_xmp(&mut output, &mesh.metadata, &format!("mesh {id}"))?;
     output.insert("primitives".into(), Value::Array(primitives));
     if !mesh.morph_targets.is_empty() {
         output.insert("weights".into(), json!(mesh.default_morph_weights));

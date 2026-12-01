@@ -54,23 +54,24 @@ fn audits_all_features_and_filters_only_whitelisted_ones() {
     scene[texture].metadata = nested_metadata();
     let mut binding = TextureBinding::new(TextureRole::BaseColor, texture);
     binding.transform.offset = Vec2::new(0.5, 0.0);
-    let material = scene.add_material(Material {
-        pbr_specular_glossiness: Some(Default::default()),
-        legacy: Some(Default::default()),
-        emissive: [0.25, 0.0, 0.0],
-        ior: Some(1.5),
-        specular: Some(Default::default()),
-        clearcoat: Some(Default::default()),
-        transmission: Some(Default::default()),
-        volume: Some(Default::default()),
-        sheen: Some(Default::default()),
-        anisotropy: Some(Default::default()),
-        iridescence: Some(Default::default()),
-        toon: Some(Default::default()),
-        bindings: vec![binding],
-        metadata: nested_metadata(),
-        ..Material::default()
-    });
+    let mut mat = Material::default();
+    mat.pbr_specular_glossiness = Some(Default::default());
+    mat.legacy = Some(Default::default());
+    mat.emissive = [0.25, 0.0, 0.0];
+    mat.ior = Some(1.5);
+    mat.specular = Some(Default::default());
+    mat.clearcoat = Some(Default::default());
+    mat.transmission = Some(Default::default());
+    mat.volume = Some(Default::default());
+    mat.sheen = Some(Default::default());
+    mat.anisotropy = Some(Default::default());
+    mat.iridescence = Some(Default::default());
+    mat.dispersion = Some(0.1);
+    mat.diffuse_transmission = Some(DiffuseTransmissionFactors::new(0.5, [1.0; 3]));
+    mat.toon = Some(Default::default());
+    mat.bindings.push(binding);
+    mat.metadata = nested_metadata();
+    let material = scene.add_material(mat);
     let variant = scene.add_material_variant(MaterialVariant::new("A"));
     let unused_variant = scene.add_material_variant(MaterialVariant::new("B"));
     scene[unused_variant].metadata = nested_metadata();
@@ -244,9 +245,11 @@ fn audits_all_features_and_filters_only_whitelisted_ones() {
         (LegacyMaterial, &[material_entity]),
         (Emissive, &[material_entity]),
         (Ior, &[material_entity]),
+        (Dispersion, &[material_entity]),
         (Specular, &[material_entity]),
         (Clearcoat, &[material_entity]),
         (Transmission, &[material_entity]),
+        (DiffuseTransmission, &[material_entity]),
         (Volume, &[material_entity]),
         (Sheen, &[material_entity]),
         (Anisotropy, &[material_entity]),
@@ -369,12 +372,19 @@ fn material_texture_roles_and_shading_models_can_author_a_feature_without_factor
         (Role::Rim, Some(Feature::Toon)),
         (Role::OutlineWidth, Some(Feature::Toon)),
         (Role::UvAnimationMask, Some(Feature::Toon)),
+        (
+            Role::DiffuseTransmission,
+            Some(Feature::DiffuseTransmission),
+        ),
+        (
+            Role::DiffuseTransmissionColor,
+            Some(Feature::DiffuseTransmission),
+        ),
     ];
     let materials = bindings.map(|(role, expected)| {
-        let id = scene.add_material(Material {
-            bindings: vec![TextureBinding::new(role, texture)],
-            ..Material::default()
-        });
+        let mut mat = Material::default();
+        mat.bindings.push(TextureBinding::new(role, texture));
+        let id = scene.add_material(mat);
         (id, expected)
     });
     let models = [
@@ -387,24 +397,21 @@ fn material_texture_roles_and_shading_models_can_author_a_feature_without_factor
         (ShadingModel::Toon, Feature::Toon),
     ];
     let model_materials = models.map(|(shading_model, expected)| {
-        let id = scene.add_material(Material {
-            shading_model,
-            ..Material::default()
-        });
+        let mut mat = Material::default();
+        mat.shading_model = shading_model;
+        let id = scene.add_material(mat);
         (id, Some(expected))
     });
-    let legacy = scene.add_material(Material {
-        legacy: Some(LegacyMaterial {
-            optical_density: Some(1.5),
-            emissive: [0.5, 0.0, 0.0],
-            ..LegacyMaterial::default()
-        }),
-        ..Material::default()
+    let mut legacy_mat = Material::default();
+    legacy_mat.legacy = Some(LegacyMaterial {
+        optical_density: Some(1.5),
+        emissive: [0.5, 0.0, 0.0],
+        ..LegacyMaterial::default()
     });
-    let gain = scene.add_material(Material {
-        emissive_strength: 0.0,
-        ..Material::default()
-    });
+    let legacy = scene.add_material(legacy_mat);
+    let mut gain_mat = Material::default();
+    gain_mat.emissive_strength = 0.0;
+    let gain = scene.add_material(gain_mat);
     scene.validate().unwrap();
 
     let report = scene.inspect_features();

@@ -1,7 +1,7 @@
 use baozi_core::{
-    AnisotropyFactors, ClearcoatFactors, IridescenceFactors, Material, MetadataMap, MetadataValue,
-    PbrSpecularGlossiness, ShadingModel, SheenFactors, SpecularFactors, TextureRole,
-    TransmissionFactors, VolumeFactors,
+    AnisotropyFactors, ClearcoatFactors, DiffuseTransmissionFactors, IridescenceFactors, Material,
+    MetadataMap, MetadataValue, PbrSpecularGlossiness, ShadingModel, SheenFactors, SpecularFactors,
+    TextureRole, TransmissionFactors, VolumeFactors,
 };
 use baozi_import::{Diagnostic, ImportContext, ImportError};
 use serde::Deserialize;
@@ -20,6 +20,9 @@ appearance_properties! {
     }
     struct RawIor {
         ior: f32,
+    }
+    struct RawDispersion {
+        dispersion: f32,
     }
     struct RawClearcoat {
         clearcoat_factor: f32,
@@ -43,6 +46,12 @@ appearance_properties! {
     struct RawTransmission {
         transmission_factor: f32,
         transmission_texture: RawTextureInfo,
+    }
+    struct RawDiffuseTransmission {
+        diffuse_transmission_factor: f32,
+        diffuse_transmission_color_factor: [f64; 3],
+        diffuse_transmission_texture: RawTextureInfo,
+        diffuse_transmission_color_texture: RawTextureInfo,
     }
     struct RawVolume {
         thickness_factor: f32,
@@ -95,6 +104,17 @@ pub(super) fn read_extensions(
             ));
         }
         material.ior = Some(ior);
+        keep_metadata(&mut material.metadata, name, raw.metadata(doc)?);
+    }
+    let name = "KHR_materials_dispersion";
+    if let Some(raw) = extension::<RawDispersion>(extensions, name)? {
+        let dispersion = raw.dispersion.unwrap_or_default();
+        if !dispersion.is_finite() || dispersion < 0.0 {
+            return Err(ImportError::invalid_data(
+                "glTF dispersion must be finite and nonnegative",
+            ));
+        }
+        material.dispersion = Some(dispersion);
         keep_metadata(&mut material.metadata, name, raw.metadata(doc)?);
     }
     let name = "KHR_materials_clearcoat";
@@ -161,6 +181,36 @@ pub(super) fn read_extensions(
             material,
             Some((name, raw.metadata(doc)?)),
             &[(Transmission, raw.transmission_texture.as_ref())],
+        )?;
+    }
+    let name = "KHR_materials_diffuse_transmission";
+    if let Some(raw) = extension::<RawDiffuseTransmission>(extensions, name)? {
+        let mut color = raw.diffuse_transmission_color_factor.unwrap_or([1.0; 3]);
+        check_color_factor(&color, "diffuseTransmissionColorFactor", ctx.mode())?;
+        if color.iter().any(|&channel| channel > 1.0) {
+            color = color.map(|channel| channel.min(1.0));
+            ctx.warn(Diagnostic::warning(
+                "gltf-diffuse-transmission-color-range",
+                "clamped glTF diffuseTransmissionColorFactor components above one",
+            ));
+        }
+        material.diffuse_transmission = Some(DiffuseTransmissionFactors::new(
+            raw.diffuse_transmission_factor.unwrap_or_default(),
+            color.map(|channel| channel as f32),
+        ));
+        textures.bind(
+            material,
+            Some((name, raw.metadata(doc)?)),
+            &[
+                (
+                    DiffuseTransmission,
+                    raw.diffuse_transmission_texture.as_ref(),
+                ),
+                (
+                    DiffuseTransmissionColor,
+                    raw.diffuse_transmission_color_texture.as_ref(),
+                ),
+            ],
         )?;
     }
     let name = "KHR_materials_volume";

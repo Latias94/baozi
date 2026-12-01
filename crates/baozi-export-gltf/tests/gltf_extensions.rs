@@ -594,11 +594,10 @@ fn consumes_extension_metadata_on_all_emitted_host_types() {
         )])),
     );
     scene.add_material(material);
-    let mut toon = Material {
-        shading_model: ShadingModel::Toon,
-        bindings: vec![TextureBinding::new(TextureRole::ShadeColor, texture)],
-        ..Material::default()
-    };
+    let mut toon = Material::default();
+    toon.shading_model = ShadingModel::Toon;
+    toon.bindings
+        .push(TextureBinding::new(TextureRole::ShadeColor, texture));
     toon.metadata.insert(
         MTOON.into(),
         MetadataValue::Map(MetadataMap::from([(

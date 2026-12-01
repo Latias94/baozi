@@ -577,10 +577,9 @@ fn palette_packing_keeps_a_whole_draw_when_it_fits_on_its_own() {
 #[test]
 fn reports_when_a_transparent_draw_needs_separate_palette_fragments() {
     let mut scene = two_triangles();
-    scene.materials.push(Material {
-        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-        ..Default::default()
-    });
+    let mut material = Material::default();
+    material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    scene.materials.push(material);
     let primitive = &mut scene.meshes[0].primitives[0];
     primitive.material = Some(MaterialId(0));
     primitive.influences = Some(influences(&[

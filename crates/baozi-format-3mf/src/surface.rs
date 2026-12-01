@@ -374,14 +374,13 @@ impl<'package> SurfaceAssets<'package> {
 }
 
 fn display_material(base_color: [f32; 4]) -> Material {
-    Material {
-        pbr_metallic_roughness: Some(PbrMetallicRoughness {
-            base_color,
-            metallic: 0.0,
-            roughness: 1.0,
-        }),
-        ..Default::default()
-    }
+    let mut material = Material::default();
+    material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
+        base_color,
+        metallic: 0.0,
+        roughness: 1.0,
+    });
+    material
 }
 
 fn property_values<T>(

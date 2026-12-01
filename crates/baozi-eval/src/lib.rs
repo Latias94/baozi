@@ -15,6 +15,8 @@ pub mod pack;
 mod pose;
 pub mod quality;
 mod spatial;
+#[cfg(feature = "vrm")]
+mod spring_bone;
 
 pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};
 #[cfg(feature = "derive")]
@@ -23,6 +25,8 @@ pub use deform::EvaluatedPrimitive;
 pub use error::EvalError;
 pub use pose::{SceneEvaluator, ScenePose};
 pub use spatial::{WorldCameraFrame, WorldLightFrame, world_camera_frame, world_light_frame};
+#[cfg(feature = "vrm")]
+pub use spring_bone::VrmSpringBoneSolver;
 
 #[cfg(all(doctest, feature = "derive"))]
 #[doc = include_str!("../tests/vertex_layout_derive_ui.md")]

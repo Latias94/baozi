@@ -386,13 +386,11 @@ fn material_changes_and_sortable_draws_keep_their_original_boundaries() {
         triangle(12.),
         triangle(14.),
     ]);
-    scene.materials = vec![
-        Material::default(),
-        Material {
-            alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
-            ..Default::default()
-        },
-    ];
+    scene.materials = vec![Material::default(), {
+        let mut material = Material::default();
+        material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+        material
+    }];
     scene.material_variants.push(MaterialVariant::default());
     let draws = &mut scene.meshes[0].primitives;
     draws[1].material = Some(MaterialId(0));

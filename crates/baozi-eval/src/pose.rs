@@ -157,7 +157,23 @@ impl ScenePose {
         Ok(())
     }
 
-    fn update_worlds(&mut self, scene: &Scene) -> Result<(), EvalError> {
+    #[cfg(feature = "vrm")]
+    pub(crate) fn locals_mut(&mut self) -> &mut [AuthoredTransform] {
+        &mut self.locals
+    }
+
+    #[cfg(feature = "vrm")]
+    pub(crate) fn check_scene_match(&self, scene: &Scene) -> Result<(), EvalError> {
+        if self.sampled_arenas != Some(scene_arenas(scene))
+            || self.locals.len() != scene.nodes.len()
+            || self.worlds.len() != scene.nodes.len()
+        {
+            return Err(EvalError::InvalidData("pose does not match the scene"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update_worlds(&mut self, scene: &Scene) -> Result<(), EvalError> {
         if self.locals.iter().any(|local| !local.is_valid()) {
             return Err(EvalError::InvalidData("invalid sampled local transform"));
         }

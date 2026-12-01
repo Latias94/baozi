@@ -65,10 +65,9 @@ def Mesh "Offscreen" {
         ),
     );
     crate_.space.unit_scale_to_meters = Some(1.0);
-    let two_sided = crate_.add_material(Material {
-        double_sided: true,
-        ..Material::default()
-    });
+    let mut mat = Material::default();
+    mat.double_sided = true;
+    let two_sided = crate_.add_material(mat);
     for primitive in crate_
         .meshes
         .iter_mut()

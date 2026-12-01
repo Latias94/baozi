@@ -182,10 +182,8 @@ fn read_effect(
     let ior = float(shader, "index_of_refraction", &params)?;
     let emission = color(shader, "emission", &params, [0.0; 3])?;
 
-    let mut material = Material {
-        ior,
-        ..Material::default()
-    };
+    let mut material = Material::default();
+    material.ior = ior;
     if constant {
         material.shading_model = ShadingModel::Unlit;
         if emission.into_iter().any(|channel| channel > 1.0) {
