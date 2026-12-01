@@ -135,12 +135,10 @@ async fn stage(
 pub async fn load_glb(page_url: &str, asset_url: &str) -> Result<Vec<u8>, JsValue> {
     let page = AssetPath::new(page_url).map_err(js_error)?;
     let primary = page.resolve_uri_same_origin(asset_url).map_err(js_error)?;
-    let limits = ImportLimits {
-        max_files: 128,
-        max_file_bytes: 64 * 1024 * 1024,
-        max_total_bytes: 256 * 1024 * 1024,
-        ..ImportLimits::default()
-    };
+    let limits = ImportLimits::default()
+        .with_max_files(128)
+        .with_max_file_bytes(64 * 1024 * 1024)
+        .with_max_total_bytes(256 * 1024 * 1024);
     let importer = Importer::default().with_mode(ImportMode::Strict).with_limits(limits);
     let mut remaining = limits.max_total_bytes;
     let mut io = BrowserAssets::default();
