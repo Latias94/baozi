@@ -282,16 +282,21 @@ function bundleLimits(limits: ImportLimits | undefined) {
   return { maxFiles, maxFileBytes, maxTotalBytes };
 }
 
-function snapshotFiles(files: unknown, limits: ReturnType<typeof bundleLimits>): [string[], Uint8Array[]] {
+function snapshotFiles(
+  files: unknown,
+  limits: ReturnType<typeof bundleLimits>,
+  validatePath: (path: string) => void,
+): [string[], Uint8Array[]] {
   const { maxFiles, maxFileBytes, maxTotalBytes } = limits;
   const paths: string[] = [];
-  const values: unknown[] = [];
+  const inputs: unknown[] = [];
+  const payloads: Uint8Array[] = [];
   let remainingBytes = maxTotalBytes;
   const invalidFiles = "loadBundle expects a file Record or an iterable of [path, Uint8Array] pairs.";
   const checkCount = (count: number) => {
     if (count > maxFiles) throw limitExceeded(`loadBundle exceeds the file limit of ${maxFiles}.`);
   };
-  const checkedPayload = (value: unknown): Uint8Array => {
+  const readPayload = (value: unknown) => {
     const payload = inputView(value, "loadBundle");
     const length = typedArrayLength.call(payload) as number;
     if (length > maxFileBytes) {
@@ -301,11 +306,8 @@ function snapshotFiles(files: unknown, limits: ReturnType<typeof bundleLimits>):
       throw limitExceeded(`loadBundle exceeds the total byte limit of ${maxTotalBytes}.`);
     }
     remainingBytes -= length;
-    return payload;
-  };
-  const readPayload = (value: unknown) => {
-    checkedPayload(value);
-    values.push(value);
+    payloads.push(payload.slice());
+    inputs.push(value);
   };
   try {
     if (files === null || (typeof files !== "object" && typeof files !== "function")) {
@@ -321,6 +323,7 @@ function snapshotFiles(files: unknown, limits: ReturnType<typeof bundleLimits>):
         }
         const path: unknown = entry[0];
         if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
+        validatePath(path);
         paths.push(path);
         readPayload(entry[1]);
       }
@@ -329,18 +332,18 @@ function snapshotFiles(files: unknown, limits: ReturnType<typeof bundleLimits>):
         if (!Object.prototype.propertyIsEnumerable.call(files, path)) continue;
         if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
         checkCount(paths.length + 1);
+        validatePath(path);
         paths.push(path);
       }
       for (const path of paths) readPayload(files[path]);
     } else {
       throw invalidOptions(invalidFiles);
     }
+    for (const input of inputs) inputView(input, "loadBundle");
   } catch (cause) {
     rethrowOptionsError("Could not read bundle files.", cause);
   }
-  // Later getters or iterator steps can invalidate earlier views. Check after all have run.
-  remainingBytes = maxTotalBytes;
-  return [paths, values.map(checkedPayload)];
+  return [paths, payloads];
 }
 
 function requireNumber(value: unknown, label: string): void {
@@ -424,7 +427,9 @@ export class SceneHandle implements Disposable {
     }
     const snapshot = snapshotOptions(options, true);
     const limits = bundleLimits(snapshot?.limits as ImportLimits | undefined);
-    const [paths, payloads] = snapshotFiles(files, limits);
+    const validatePath = (path: string) => callWasm(() => WasmScene.validateBundlePath(path));
+    validatePath(primary);
+    const [paths, payloads] = snapshotFiles(files, limits, validatePath);
     return SceneHandle.#importResult(() => WasmScene.loadBundle(primary, paths, payloads, snapshot));
   }
 

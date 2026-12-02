@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import urllib.request
 import zipfile
 
@@ -93,8 +94,12 @@ SHOWCASE_MANIFEST = [
         "file": "dragon-attenuation.glb",
         "tag": "GLASS",
         "summary": "Refractive dragon showcasing KHR_materials_transmission, volume attenuation, IOR, and dense Meshlets.",
-        "credit": "Stanford / Wayfair / Khronos glTF-Sample-Assets",
-        "license": "CC-BY-4.0",
+        "credit": (
+            "Stanford University Computer Graphics Laboratory (original dragon, 1996), "
+            "Morgan McGuire (conversion and cleanup, 2017), and Adobe (cloth backdrop, 2021). "
+            "Distributed by Khronos glTF Sample Assets."
+        ),
+        "license": "Stanford Graphics Library terms (LicenseRef-Stanford-Graphics, dragon) AND CC0-1.0 (cloth backdrop)",
         "lighting": "studio",
     },
     {
@@ -113,8 +118,11 @@ SHOWCASE_MANIFEST = [
         "file": "fox-animated.glb",
         "tag": "ANIM",
         "summary": "Rigged character with Survey, Walk, and Run skeletal animation clips.",
-        "credit": "PixelMannen / Tomas Mariancik",
-        "license": "CC0-1.0",
+        "credit": (
+            "PixelMannen (original model, 2014), tomkranis (rigging and animation, 2014), "
+            "and @AsoboStudio and @scurest (glTF conversion, 2017)"
+        ),
+        "license": "CC0-1.0 (original model) AND CC-BY-4.0 (rigging, animations, and glTF conversion)",
         "lighting": "warm",
     },
     {
@@ -279,6 +287,9 @@ def build_app(install_ci: bool) -> None:
 
 
 def assemble(include_showcase: bool, locked: bool) -> None:
+    from scripts.bundle_cli_licenses import workbench_license_notices
+
+    notices = workbench_license_notices(WASM_DIR, APP_DIR / "node_modules" / "three")
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
     DIST_DIR.mkdir(parents=True)
@@ -291,6 +302,7 @@ def assemble(include_showcase: bool, locked: bool) -> None:
             shutil.copy2(entry, target)
 
     shutil.copytree(APP_DIR / "dist", DIST_DIR / "demo")
+    (DIST_DIR / "THIRD_PARTY_NOTICES.md").write_text(notices, encoding="utf-8")
     if include_showcase:
         stage_showcase_samples(DIST_DIR / "demo" / "samples", locked=locked)
     (DIST_DIR / ".nojekyll").write_text("", encoding="utf-8")
@@ -312,4 +324,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(WEB_DIR.parent))
     main()

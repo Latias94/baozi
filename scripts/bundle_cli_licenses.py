@@ -229,6 +229,24 @@ def cli_license_notices(target: str, root: Path = ROOT) -> str:
     return "\n".join([heading, *dependency_notices(selected_dependencies(root, target))])
 
 
+def markdown_crate_notices(packages: Iterable[dict]) -> Iterator[str]:
+    dependencies = (package for package in packages if package["source"] is not None)
+    for entry in dependency_notices(dependencies):
+        title, _, terms = entry.partition("\n")
+        yield f"## {title}\n\n~~~text\n{terms}~~~\n"
+
+
+def workbench_license_notices(wasm_dir: Path, three_dir: Path) -> str:
+    dependencies = selected_dependencies(wasm_dir, "wasm32-unknown-unknown", package_name="baozi-web-demo")
+    three_license = read_notice(three_dir.resolve(), "LICENSE")
+    return "\n".join([
+        "# Third-Party Notices\n\n"
+        "License and notice texts for the Baozi Workbench's locked WASM dependencies and Three.js.\n",
+        *markdown_crate_notices(dependencies),
+        f"## Three.js\n\n~~~text\n{three_license.rstrip()}\n~~~\n",
+    ])
+
+
 def binding_license_notices(binding: str, root: Path = ROOT) -> str:
     package = f"baozi-{binding}"
     target = "wasm32-unknown-unknown" if binding == "wasm" else "all"
@@ -237,16 +255,13 @@ def binding_license_notices(binding: str, root: Path = ROOT) -> str:
         root / "bindings" / package, target, package_name=package, cargo_flags=cargo_flags,
     )
     scope = f"`{target}`" if binding == "wasm" else "all Cargo targets with `extension-module` enabled"
-    sections = [
+    return "\n".join([
         "# Third-Party Notices\n\n"
         f"This file includes the license and notice texts of {package}'s locked third-party\n"
         f"normal dependencies for {scope}.\n\n"
-        f"Regenerate with `python3.13 scripts/bundle_cli_licenses.py --binding {binding}`.\n"
-    ]
-    for entry in dependency_notices(dependency for dependency in dependencies if dependency["source"] is not None):
-        title, _, terms = entry.partition("\n")
-        sections.append(f"## {title}\n\n~~~text\n{terms}~~~\n")
-    return "\n".join(sections)
+        f"Regenerate with `python3.13 scripts/bundle_cli_licenses.py --binding {binding}`.\n",
+        *markdown_crate_notices(dependencies),
+    ])
 
 
 def main(argv: list[str] | None = None) -> None:

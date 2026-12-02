@@ -12,7 +12,8 @@ import {
   type ShadingMode,
 } from "./types";
 import { AnimationDock } from "./ui/animation-dock";
-import { fmtBytes, fmtInt, renderInspector, type PanelState } from "./ui/panels";
+import { fmtBytes, fmtInt } from "./ui/panel-format";
+import { renderInspector, type PanelState } from "./ui/panels";
 import { StudioViewport } from "./viewport/viewer";
 import { BaoziWorkerClient } from "./worker/client";
 
@@ -71,7 +72,7 @@ let workerReadyPromise: Promise<unknown> | null = null;
 let currentBundle: InputFileEntry[] = [];
 let currentPrimaryHint: string | null = null;
 let currentShading: ShadingMode = "pbr";
-let meshletsBuiltForRevision = -1;
+let meshletScene: { builtFor: string | null; pending: boolean } | null = null;
 let sceneRevision = 0;
 let gridVisible = true;
 let boundsVisible = false;
@@ -101,7 +102,10 @@ const spinBtn = document.getElementById("toggle-spin") as HTMLButtonElement;
 
 const viewport = new StudioViewport(
   canvas,
-  (time, duration) => animationDock.updateTime(time, duration),
+  (time, duration) => {
+    animationDock.updateTime(time, duration);
+    if (currentShading === "meshlets") void activateMeshletOverlay();
+  },
   (enabled) => {
     autoRotate = enabled;
     spinBtn.classList.toggle("active", enabled);
@@ -110,9 +114,9 @@ const viewport = new StudioViewport(
 const animationDock = new AnimationDock(viewport);
 
 function populateSampleSelect(): void {
-  sampleSelect.innerHTML = state.samples
-    .map((s) => `<option value="${s.id}">[${s.tag}] ${s.label}</option>`)
-    .join("");
+  sampleSelect.replaceChildren(...state.samples.map((sample) =>
+    new Option(`[${sample.tag}] ${sample.label}`, sample.id),
+  ));
 }
 
 async function loadManifest(): Promise<void> {
@@ -346,6 +350,8 @@ async function runLoadBundle(
   preserveCamera = false,
 ): Promise<void> {
   worker.abortPending("Superseded by new asset load");
+  meshletScene = null;
+  meshletHud.hidden = true;
   clearError();
   currentBundle = files;
   currentPrimaryHint = primaryHint;
@@ -368,11 +374,9 @@ async function runLoadBundle(
     state.busyLabel = null;
     sceneRevision++;
     const rev = sceneRevision;
-    meshletsBuiltForRevision = -1;
-    meshletHud.hidden = true;
-
     const anim = await viewport.loadPreviewGlb(previewGlb, preserveCamera);
     animationDock.configure(anim);
+    meshletScene = { builtFor: null, pending: false };
 
     if (currentShading === "meshlets") {
       await activateMeshletOverlay();
@@ -399,6 +403,8 @@ async function runLoadBundle(
 }
 
 async function runApplyPipeline(pipe: PipelineConfig): Promise<void> {
+  meshletScene = null;
+  meshletHud.hidden = true;
   clearError();
   showProgress(0.35);
   try {
@@ -408,10 +414,9 @@ async function runApplyPipeline(pipe: PipelineConfig): Promise<void> {
     state.lastElapsedMs = elapsedMs;
     sceneRevision++;
     const rev = sceneRevision;
-    meshletsBuiltForRevision = -1;
-
     const anim = await viewport.loadPreviewGlb(previewGlb, true);
     animationDock.configure(anim);
+    meshletScene = { builtFor: null, pending: false };
     if (currentShading === "meshlets") {
       await activateMeshletOverlay();
     } else {
@@ -451,28 +456,42 @@ async function runExportDownload(pipe: PipelineConfig, exp: ExportConfig): Promi
 }
 
 async function activateMeshletOverlay(): Promise<void> {
-  if (!state.inspection) return;
-  if (meshletsBuiltForRevision === sceneRevision) {
-    viewport.setShadingMode("meshlets");
-    meshletHud.hidden = false;
+  const scene = meshletScene;
+  if (!scene || currentShading !== "meshlets") return;
+  const visibility = viewport.meshletVisibility;
+  if (scene.builtFor === visibility) {
+    if (meshletHud.hidden) {
+      viewport.setShadingMode("meshlets");
+      meshletHud.hidden = false;
+    }
     return;
   }
+  if (scene.pending) return;
+  scene.pending = true;
   showProgress(0.4);
   try {
-    const built = await worker.buildMeshlets(64, 124, 0.5);
+    const built = await worker.buildMeshlets(visibility);
+    if (meshletScene !== scene || currentShading !== "meshlets" || viewport.meshletVisibility !== visibility) return;
     viewport.setMeshletOverlay(
       new Float32Array(built.positions),
       new Float32Array(built.normals),
       new Float32Array(built.colors),
     );
-    meshletsBuiltForRevision = sceneRevision;
+    scene.builtFor = visibility;
     showMeshletHud(built.stats, built.elapsedMs);
   } catch (err) {
+    if (meshletScene !== scene || currentShading !== "meshlets") return;
     showError(`Meshlet build failed: ${err instanceof Error ? err.message : String(err)}`);
     setActiveShadingButton("pbr");
     viewport.setShadingMode("pbr");
   } finally {
-    hideProgress();
+    scene.pending = false;
+    if (meshletScene === scene) {
+      hideProgress();
+      if (currentShading === "meshlets" && viewport.meshletVisibility !== visibility) {
+        void activateMeshletOverlay();
+      }
+    }
   }
 }
 

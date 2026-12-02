@@ -28,6 +28,7 @@ pub fn build_scene_meshlets(
     max_vertices: usize,
     max_triangles: usize,
     cone_weight: f32,
+    preview_visibility: &[(usize, bool)],
 ) -> Result<MeshletGeometryPayload, String> {
     let mut working = scene.clone();
     Pipeline::from_flags(PostProcessFlags::TRIANGULATE)
@@ -41,7 +42,13 @@ pub fn build_scene_meshlets(
         .with_cone_weight(cone_weight.clamp(0.0, 1.0));
 
     let worlds = working.compute_world_transforms();
-    let visible = working.compute_effective_visibility();
+    let overrides: BTreeMap<_, _> = preview_visibility.iter().copied().collect();
+    let visible = working.compute_effective_visibility_with(|node| {
+        overrides
+            .get(&node.index())
+            .copied()
+            .unwrap_or(working[node].visible)
+    });
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut colors = Vec::new();
@@ -177,3 +184,4 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
         _ => [v, p, q],
     }
 }
+use std::collections::BTreeMap;

@@ -34,6 +34,7 @@ export type WorkerPayload =
       maxVertices: number;
       maxTriangles: number;
       coneWeight: number;
+      visibility: string;
     }
   | { op: "export"; pipe: PipelineConfig; exportConfig: ExportConfig }
   | {
@@ -133,7 +134,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
 
     if (msg.op === "meshlets") {
-      const statsJson = wb.build_meshlets(msg.maxVertices, msg.maxTriangles, msg.coneWeight);
+      const statsJson = wb.build_meshlets(msg.maxVertices, msg.maxTriangles, msg.coneWeight, msg.visibility);
       const stats = JSON.parse(statsJson);
       const pos = wb.take_meshlet_positions();
       const nrm = wb.take_meshlet_normals();

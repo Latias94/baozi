@@ -1,18 +1,30 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { BooleanKeyframeTrack, InterpolateDiscrete } from "three";
+import { BooleanKeyframeTrack, BoxGeometry, Group, InterpolateDiscrete, Mesh } from "three";
 import { PreviewAnimation } from "../src/viewport/preview-animation.ts";
-import { createPreviewLoader } from "../src/viewport/preview-gltf.ts";
+import { visibleMeshBounds } from "../src/viewport/preview-bounds.ts";
+import { createPreviewLoader, previewVisibility, unsupportedPointerTracks } from "../src/viewport/preview-gltf.ts";
 
 function seedGlb(edit = () => {}) {
   const document = JSON.parse(readFileSync(
     new URL("../../../../fuzz/corpus/gltf_import/node_visibility.gltf", import.meta.url),
     "utf8",
   ));
-  const binary = Buffer.from(document.buffers[0].uri.split(",")[1], "base64");
+  let binary = Buffer.from(document.buffers[0].uri.split(",")[1], "base64");
   delete document.buffers[0].uri;
-  edit(document);
+  edit(document, (values, type, size = 1) => {
+    const byteOffset = Math.ceil(binary.length / 4) * 4;
+    const data = Buffer.alloc(values.length * 4);
+    values.forEach((value, index) => data.writeFloatLE(value, index * 4));
+    binary = Buffer.concat([binary, Buffer.alloc(byteOffset - binary.length), data]);
+    const bufferView = document.bufferViews.length;
+    document.bufferViews.push({ buffer: 0, byteOffset, byteLength: data.length });
+    const accessor = document.accessors.length;
+    document.accessors.push({ bufferView, componentType: 5126, count: values.length / size, type });
+    return accessor;
+  });
+  document.buffers[0].byteLength = binary.length;
 
   const json = Buffer.from(JSON.stringify(document));
   const jsonLength = Math.ceil(json.length / 4) * 4;
@@ -46,6 +58,7 @@ test("preview playback and scrubbing both sample the final visibility key", asyn
 
   const animation = new PreviewAnimation(scene);
   animation.select(clip);
+  assert.deepEqual(JSON.parse(previewVisibility(scene)), [[0, false]]);
   animation.advance(0.75);
   assert.equal(parent.visible, false);
   animation.advance(0.375);
@@ -59,6 +72,7 @@ test("preview playback and scrubbing both sample the final visibility key", asyn
   assert.equal(parent.visible, false);
   animation.seek(1);
   assert.equal(parent.visible, true);
+  assert.deepEqual(JSON.parse(previewVisibility(scene)), [[0, true]]);
   assert.equal(child.parent, parent);
   animation.seek(0);
   assert.equal(parent.visible, false);
@@ -103,4 +117,89 @@ test("visibility animation preserves hierarchy, lights, and authored state on cl
   animation.select(animations[1]);
   assert.equal(parent.visible, false);
   assert.deepEqual(visibleAttachments(), []);
+});
+
+test("a mixed clip previews material factors for its full duration", async () => {
+  const glb = seedGlb((document, accessor) => {
+    document.meshes[0].primitives[0].mode = 4;
+    document.meshes[0].primitives[0].material = 0;
+    document.accessors[0].count = 3;
+    document.materials = [{ alphaMode: "BLEND", emissiveFactor: [0.25, 0.25, 0.25] }];
+    const input = accessor([0, 4], "SCALAR");
+    const animation = document.animations[0];
+    const addTrack = (pointer, output, interpolation) => {
+      const sampler = animation.samplers.length;
+      animation.samplers.push({ input, output, interpolation });
+      animation.channels.push({
+        sampler,
+        target: { path: "pointer", extensions: { KHR_animation_pointer: { pointer } } },
+      });
+    };
+    const pbr = "/materials/0/pbrMetallicRoughness";
+    addTrack(`${pbr}/baseColorFactor`, accessor([1, 0, 0, 1, 0, 0, 1, 0.5], "VEC4", 4));
+    addTrack("/materials/0/emissiveFactor", accessor([0, 0, 0, 0, 1, 0], "VEC3", 3));
+    addTrack(`${pbr}/metallicFactor`, accessor([0, 0.5], "SCALAR"), "STEP");
+    addTrack(`${pbr}/roughnessFactor`, accessor([0, 0, 0, 0, 1, 0], "SCALAR"), "CUBICSPLINE");
+  });
+  const { scene, animations } = await createPreviewLoader().parseAsync(glb, "");
+  const [parent] = scene.children;
+  const [{ material }] = parent.children;
+  const [clip] = animations;
+  const animation = new PreviewAnimation(scene);
+  assert.equal(clip.duration, 4);
+  assert.equal(unsupportedPointerTracks(clip), 0);
+  animation.select(clip);
+  animation.advance(0.75);
+  assert.equal(parent.visible, false);
+  animation.advance(0.25);
+  assert.equal(parent.visible, true);
+  assert.deepEqual(material.color.toArray(), [0.75, 0, 0.25]);
+  assert.equal(material.roughness, 0.15625);
+  animation.seek(2);
+  assert.equal(parent.visible, true);
+  assert.deepEqual(material.color.toArray(), [0.5, 0, 0.5]);
+  assert.deepEqual(material.emissive.toArray(), [0, 0.5, 0]);
+  assert.equal(material.opacity, 0.75);
+  assert.equal(material.metalness, 0);
+  animation.seek(4);
+  assert.equal(material.metalness, 0.5);
+  animation.stop();
+  assert.deepEqual(material.emissive.toArray(), [0.25, 0.25, 0.25]);
+});
+
+test("unbound pointer tracks still set the clip duration", async () => {
+  const glb = seedGlb((document, accessor) => {
+    document.animations[0].channels.push({
+      sampler: 1,
+      target: { path: "pointer", extensions: { KHR_animation_pointer: { pointer: "/materials/0/alphaCutoff" } } },
+    });
+    document.animations[0].samplers.push({
+      input: accessor([0, 6], "SCALAR"),
+      output: accessor([0, 1], "SCALAR"),
+    });
+  });
+  const { animations: [clip] } = await createPreviewLoader().parseAsync(glb, "");
+  assert.equal(clip.duration, 6);
+  assert.equal(unsupportedPointerTracks(clip), 1);
+});
+
+test("stage and Fit bounds exclude hidden descendants, even after their parent is revealed", async () => {
+  const { scene, animations: [clip] } = await createPreviewLoader().parseAsync(seedGlb(), "");
+  const [parent] = scene.children;
+  const near = new Mesh(new BoxGeometry(2, 2, 2));
+  parent.add(near);
+  const hidden = new Group();
+  hidden.visible = false;
+  const distant = new Mesh(near.geometry);
+  distant.position.x = 10_000;
+  hidden.add(distant);
+  parent.add(hidden);
+
+  const animation = new PreviewAnimation(scene);
+  animation.select(clip);
+  assert.equal(visibleMeshBounds(scene), null);
+  animation.seek(1);
+  assert.deepEqual(visibleMeshBounds(scene).max.toArray(), [1, 1, 1]);
+  hidden.visible = true;
+  assert.deepEqual(visibleMeshBounds(scene).max.toArray(), [10_001, 1, 1]);
 });

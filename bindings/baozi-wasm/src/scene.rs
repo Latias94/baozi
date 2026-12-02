@@ -100,7 +100,7 @@ pub(crate) fn load_bundle<T: InputBytes>(
         .map_err(Into::into)
 }
 
-fn bundle_path(path: &str) -> Result<AssetPath, Failure> {
+pub(crate) fn bundle_path(path: &str) -> Result<AssetPath, Failure> {
     AssetPath::new(path).map_err(|error| {
         Failure::new(
             "import",

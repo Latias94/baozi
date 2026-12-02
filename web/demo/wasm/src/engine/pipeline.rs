@@ -2,7 +2,10 @@ use baozi::export::formats::{GltfBufferLayout, GltfCompression, UsdEncoding, Usd
 use baozi::export::{ExportMode, ExportOptions, Exporter};
 use baozi::image_codec::{DecodeLimits, TextureTranscoder};
 use baozi::postprocess::{PassContext, Pipeline, PostProcessFlags, SimplifyMesh};
-use baozi::scene::{AnimationTarget, GltfAnimationPointer, GltfPointerHost, Scene, SceneSpace};
+use baozi::scene::{
+    AnimationTarget, AuthoredTransform, GltfAnimationPointer, GltfPointerHost, MeshInstanceId,
+    MetadataValue, Node, Scene, SceneSpace,
+};
 use serde::{Deserialize, Serialize};
 
 use super::inspect::{DiagnosticDto, diagnostic_dto, total_image_bytes};
@@ -316,6 +319,28 @@ pub fn build_preview_glb(scene: &Scene) -> Result<Vec<u8>, String> {
         }
     }
 
+    for clip in &mut preview.animations {
+        let mut extras = match clip.metadata.remove("extras") {
+            Some(MetadataValue::Map(extras)) => extras,
+            _ => Default::default(),
+        };
+        extras.insert(
+            "baoziPreviewDuration".into(),
+            MetadataValue::Float(clip.duration),
+        );
+        let omitted = clip.channels.iter().filter(|channel| {
+            matches!(&channel.target, AnimationTarget::Pointer(path) if GltfAnimationPointer::parse(path).is_none())
+        }).count();
+        extras.insert(
+            "baoziPreviewOmittedPointerTracks".into(),
+            MetadataValue::Uint(omitted as u64),
+        );
+        clip.metadata
+            .insert("extras".into(), MetadataValue::Map(extras));
+    }
+
+    expand_reflected_preview_instances(&mut preview);
+
     let options = ExportOptions::default()
         .with_mode(ExportMode::Lenient)
         .with_option(GltfCompression::None);
@@ -323,6 +348,95 @@ pub fn build_preview_glb(scene: &Scene) -> Result<Vec<u8>, String> {
         .export_to_bytes_with("preview.glb", &preview, &options)
         .map_err(|err| format!("preview GLB generation failed: {err}"))?;
     Ok(bytes)
+}
+
+fn expand_reflected_preview_instances(scene: &mut Scene) {
+    let mut skinned_expansions = Vec::new();
+    for index in 0..scene.mesh_instances.len() {
+        let is_skinned = scene.mesh_instances[index].skin.is_some();
+        let Some(transforms) = scene.mesh_instances[index].instance_transforms.as_mut() else {
+            continue;
+        };
+        if !transforms
+            .iter()
+            .any(|local| local.to_matrix().determinant3x3_f64() < 0.0)
+        {
+            continue;
+        }
+        if !is_skinned {
+            // Non-TRS unskinned batches expand into ordinary glTF child nodes so Three.js
+            // selects front-face winding per node instead of sharing one InstancedMesh culling mode.
+            for local in transforms.iter_mut() {
+                *local = AuthoredTransform::Matrix(local.to_matrix());
+            }
+        } else {
+            let expanded = std::mem::take(transforms);
+            let source_id = MeshInstanceId(index as u32);
+            let source = scene.mesh_instances[index].clone();
+            skinned_expansions.push((source_id, source, expanded));
+        }
+    }
+    for (source_id, source, transforms) in skinned_expansions {
+        let owner = source.node;
+        let owner_weights_pointer = format!("/nodes/{}/weights", owner.index());
+        let mut children = Vec::with_capacity(transforms.len());
+        for local in transforms {
+            let mut node = Node::new();
+            node.transform = local;
+            let Ok(child) = scene.add_child_node(owner, node) else {
+                continue;
+            };
+            let Ok(instance_id) = scene.add_mesh_instance(child, source.mesh) else {
+                continue;
+            };
+            scene[instance_id].skin = source.skin;
+            scene[instance_id].morph_weights = source.morph_weights.clone();
+            scene[instance_id].metadata = source.metadata.clone();
+            children.push((child, instance_id));
+        }
+        if !children.is_empty() {
+            for clip in &mut scene.animations {
+                let mut cloned = Vec::new();
+                for channel in &clip.channels {
+                    match &channel.target {
+                        AnimationTarget::MeshInstanceMorphWeights(id) if *id == source_id => {
+                            for &(_, instance_id) in &children {
+                                let mut next = channel.clone();
+                                next.target =
+                                    AnimationTarget::MeshInstanceMorphWeights(instance_id);
+                                cloned.push(next);
+                            }
+                        }
+                        AnimationTarget::SparseMorphWeight {
+                            instance,
+                            target_index,
+                        } if *instance == source_id => {
+                            for &(_, instance_id) in &children {
+                                let mut next = channel.clone();
+                                next.target = AnimationTarget::SparseMorphWeight {
+                                    instance: instance_id,
+                                    target_index: *target_index,
+                                };
+                                cloned.push(next);
+                            }
+                        }
+                        AnimationTarget::Pointer(path) if path == &owner_weights_pointer => {
+                            for &(child, _) in &children {
+                                let mut next = channel.clone();
+                                next.target = AnimationTarget::Pointer(format!(
+                                    "/nodes/{}/weights",
+                                    child.index()
+                                ));
+                                cloned.push(next);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                clip.channels.extend(cloned);
+            }
+        }
+    }
 }
 
 fn preview_attachment_mask(scene: &Scene) -> Vec<bool> {

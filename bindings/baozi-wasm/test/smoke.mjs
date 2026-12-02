@@ -387,6 +387,24 @@ test("snapshots cross-realm bundle maps, records, options, and typed arrays", as
   }
 });
 
+test("snapshots each bundle payload before advancing a buffer-reusing iterator", async (t) => {
+  const first = await readSeed("obj_import/triangle.obj");
+  const second = new TextEncoder().encode(first.toString().replace("v 1 0 0", "v 9 0 0"));
+  assert.equal(first.length, second.length);
+  assert.notDeepEqual(new Uint8Array(first), second);
+  const scratch = new Uint8Array(first.length + 2).subarray(1, -1);
+  function* files() {
+    scratch.set(first);
+    yield ["first.obj", scratch];
+    scratch.set(second);
+    yield ["second.obj", scratch];
+  }
+
+  const { scene } = loadBundle("first.obj", files());
+  t.after(() => scene.free());
+  assert.deepEqual([...scene.positions(0, 0)], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+});
+
 test("rejects bundle payloads detached before or during snapshotting", async () => {
   const invalid = hasError("options", "options.invalid");
   const bytes = new Uint8Array(await readSeed("obj_import/triangle.obj"));

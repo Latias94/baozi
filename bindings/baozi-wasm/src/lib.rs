@@ -24,7 +24,8 @@ use self::options::{
 };
 use self::report::{Bounds, LoadInfo, MeshInfo, PrimitiveInfo, SourceReport, Summary, diagnostics};
 use self::scene::{
-    InputBytes, SceneState, allocation, check_input, copy_input, index, load, load_bundle,
+    InputBytes, SceneState, allocation, bundle_path, check_input, copy_input, index, load,
+    load_bundle,
 };
 
 /// Owns one validated Baozi scene and its browser resource limits.
@@ -47,6 +48,13 @@ impl WasmScene {
             load(name, bytes, options, limits)?,
             limits,
         ))
+    }
+
+    /// Checks a bundle path before the JavaScript facade snapshots its payload.
+    #[wasm_bindgen(js_name = validateBundlePath)]
+    pub fn validate_bundle_path(path: &str) -> Result<(), JsValue> {
+        bundle_path(path)?;
+        Ok(())
     }
 
     /// Imports a primary asset and resolves relative dependencies from the supplied bundle.

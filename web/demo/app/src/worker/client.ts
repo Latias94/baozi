@@ -127,6 +127,7 @@ export class BaoziWorkerClient {
   }
 
   public buildMeshlets(
+    visibility: string,
     maxVertices = 64,
     maxTriangles = 124,
     coneWeight = 0.5,
@@ -137,7 +138,7 @@ export class BaoziWorkerClient {
     colors: ArrayBuffer;
     elapsedMs: number;
   }> {
-    return this.call({ op: "meshlets", maxVertices, maxTriangles, coneWeight });
+    return this.call({ op: "meshlets", maxVertices, maxTriangles, coneWeight, visibility });
   }
 
   public exportScene(

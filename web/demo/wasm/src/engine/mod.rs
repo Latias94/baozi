@@ -232,13 +232,20 @@ impl WorkbenchSession {
         max_vertices: usize,
         max_triangles: usize,
         cone_weight: f32,
+        preview_visibility: &[(usize, bool)],
     ) -> Result<MeshletGeometryPayload, String> {
         let scene = self
             .active_scene
             .as_ref()
             .or(self.original_scene.as_ref())
             .ok_or_else(|| "no scene loaded".to_owned())?;
-        build_scene_meshlets(scene, max_vertices, max_triangles, cone_weight)
+        build_scene_meshlets(
+            scene,
+            max_vertices,
+            max_triangles,
+            cone_weight,
+            preview_visibility,
+        )
     }
 
     pub fn export(

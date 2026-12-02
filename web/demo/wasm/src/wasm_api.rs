@@ -93,10 +93,13 @@ impl WasmWorkbench {
         max_vertices: usize,
         max_triangles: usize,
         cone_weight: f32,
+        visibility_json: &str,
     ) -> Result<String, JsValue> {
+        let visibility: Vec<(usize, bool)> = serde_json::from_str(visibility_json)
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
         let built = self
             .session
-            .build_meshlets(max_vertices, max_triangles, cone_weight)
+            .build_meshlets(max_vertices, max_triangles, cone_weight, &visibility)
             .map_err(|err| JsValue::from_str(&err))?;
         self.last_meshlet_positions = built.positions;
         self.last_meshlet_normals = built.normals;

@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
+use baozi::eval::{SceneEvaluator, ScenePose};
 use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
 use baozi::scene::{
-    AnimationInterpolation, AnimationTarget, AnimationValues, ImageData, Light, LightKind,
-    TextureBinding, TextureId, TextureRole,
+    AnimationClipId, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
+    ImageData, Light, LightKind, Material, Quat, TextureBinding, TextureId, TextureRole, Vec3,
 };
 use baozi::{CancellationToken, load_bytes};
 use baozi_web_demo::engine::pipeline::{
@@ -126,7 +127,7 @@ fn visibility_filters_workbench_previews_and_meshlets() {
         assert_eq!(preview[visible].lights.len(), 1);
     }
 
-    let meshlets = session.build_meshlets(64, 124, 0.5).unwrap();
+    let meshlets = session.build_meshlets(64, 124, 0.5, &[]).unwrap();
     assert_eq!(meshlets.stats.total_triangles, 1);
     assert_eq!(meshlets.positions.len(), 9);
 }
@@ -211,6 +212,118 @@ fn animated_visibility_keeps_meshes_and_lights_on_the_preview_subtree() {
 }
 
 #[test]
+fn meshlets_follow_the_preview_visibility_sample() {
+    let mut document: serde_json::Value = serde_json::from_slice(NODE_VISIBILITY_SEED).unwrap();
+    document["meshes"][0]["primitives"][0]["mode"] = 4.into();
+    document["accessors"][0] = serde_json::json!({
+        "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3",
+        "min": [0, 0, 0], "max": [1, 1, 0]
+    });
+    document["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "buffer": 1, "byteLength": 36, "target": 34962
+        }));
+    document["buffers"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "uri": "triangle.bin", "byteLength": 36
+        }));
+    document["nodes"][0]["children"] = serde_json::json!([1, 2]);
+    document["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "mesh": 0, "translation": [10000, 0, 0],
+            "extensions": { "KHR_node_visibility": { "visible": false } }
+        }));
+    let triangle = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let mut session = WorkbenchSession::new();
+    let loaded = session
+        .load_files(
+            vec![
+                (
+                    "animated.gltf".into(),
+                    serde_json::to_vec(&document).unwrap(),
+                ),
+                ("triangle.bin".into(), triangle),
+            ],
+            Some("animated.gltf".into()),
+            &LoadConfig::default(),
+            |_, _| {},
+        )
+        .unwrap();
+    let preview = load_bytes("preview.glb", &loaded.preview_glb)
+        .unwrap()
+        .scene;
+    let root = preview.roots[0].index();
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::default();
+    for (time, triangles) in [(0.0, 0), (1.0, 1), (0.0, 0)] {
+        evaluator
+            .evaluate_clip(&preview, AnimationClipId(0), time, &mut pose)
+            .unwrap();
+        let overrides = [(root, pose.local_visibility()[root])];
+        let overlay = session.build_meshlets(64, 124, 0.5, &overrides).unwrap();
+        assert_eq!(overlay.stats.total_triangles, triangles);
+        assert_eq!(overlay.positions.len(), 9 * triangles);
+        assert!(
+            overlay
+                .positions
+                .iter()
+                .all(|&position| position.abs() <= 1.0)
+        );
+    }
+}
+
+#[test]
+fn preview_unrolls_mixed_mirrored_instances_to_use_node_winding() {
+    let mut scene = load_bytes(
+        "triangle.obj",
+        include_bytes!("../../../../fuzz/corpus/obj_import/triangle.obj"),
+    )
+    .unwrap()
+    .scene;
+    let material = scene.add_material(Material::default());
+    scene.meshes[0].primitives[0].material = Some(material);
+    let direct = AuthoredTransform::IDENTITY;
+    let reflected = AuthoredTransform::Trs {
+        translation: Vec3::new(4.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(-1.0, 1.0, 1.0),
+    };
+    scene.mesh_instances[0].instance_transforms = Some(vec![direct, reflected]);
+
+    let glb = build_preview_glb(&scene).unwrap();
+    let preview = load_bytes("preview.glb", &glb).unwrap().scene;
+    assert_eq!(preview.mesh_instances.len(), 2);
+    assert!(
+        preview
+            .mesh_instances
+            .iter()
+            .all(|instance| instance.instance_transforms.is_none())
+    );
+    assert!(!preview.materials[0].double_sided);
+    let worlds = preview.compute_world_transforms();
+    let mut placements: Vec<_> = preview
+        .placements(&worlds)
+        .map(|placement| {
+            (
+                placement.transform.transform_point3(Vec3::ZERO).x,
+                placement.transform.determinant3x3_f64(),
+            )
+        })
+        .collect();
+    placements.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(placements, [(0.0, 1.0), (4.0, -1.0)]);
+}
+
+#[test]
 fn all_curated_samples_load_inspect_meshlet_and_export() {
     let strict_samples = [
         ("baozi-steamer.glb", "gltf", true),
@@ -255,7 +368,7 @@ fn all_curated_samples_load_inspect_meshlet_and_export() {
         }
 
         let meshlets = session
-            .build_meshlets(64, 124, 0.5)
+            .build_meshlets(64, 124, 0.5, &[])
             .unwrap_or_else(|e| panic!("meshlets failed on {file}: {e}"));
         assert!(meshlets.stats.meshlet_count > 0);
         assert!(!meshlets.positions.is_empty());

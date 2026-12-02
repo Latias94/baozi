@@ -11,6 +11,8 @@ import {
 } from "../types";
 import { exportDefaults, exportSpaceError, isGltfExport } from "../export-settings";
 import { generateRustSnippet } from "./codegen";
+import { escapeHtml, fillTextSlots, fmtBytes, fmtInt } from "./panel-format";
+import { renderScene } from "./scene-panel";
 
 export interface PanelCallbacks {
   onLoadConfigChange: (next: LoadConfig) => void;
@@ -43,9 +45,10 @@ export function renderInspector(
   cb: PanelCallbacks,
 ): void {
   if (!state.inspection) {
-    root.innerHTML = `<div class="empty-state">${escapeHtml(
-      state.busyLabel || "Drop a 3D model or pick a sample above to inspect it in WebAssembly.",
-    )}</div>`;
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = state.busyLabel || "Drop a 3D model or pick a sample above to inspect it in WebAssembly.";
+    root.replaceChildren(empty);
     return;
   }
 
@@ -114,7 +117,7 @@ function renderOverview(root: HTMLElement, state: PanelState, cb: PanelCallbacks
         </label>
       </div>
       <div class="kv-grid compact-kv">
-        <div><span>Primary</span><strong class="mono">${escapeHtml(ins.primary_name)}</strong></div>
+        <div><span>Primary</span><strong class="mono" data-primary-name></strong></div>
         <div><span>Elapsed</span><strong class="mono">${state.lastElapsedMs.toFixed(1)} ms</strong></div>
         <div><span>Space</span><strong class="mono">${escapeHtml(ins.space)}</strong></div>
         <div><span>Bounds</span><strong class="mono">${
@@ -174,7 +177,7 @@ function renderOverview(root: HTMLElement, state: PanelState, cb: PanelCallbacks
                   <div class="diag-msg">${escapeHtml(d.message)}</div>
                   ${
                     d.asset || d.location
-                      ? `<div class="diag-loc mono">${escapeHtml([d.asset, d.location].filter(Boolean).join(" @ "))}</div>`
+                      ? `<div class="diag-loc mono"></div>`
                       : ""
                   }
                 </li>`,
@@ -190,7 +193,7 @@ function renderOverview(root: HTMLElement, state: PanelState, cb: PanelCallbacks
           .map(
             (o) => `<li>
               <span class="obs-status obs-${o.status}">${o.status}</span>
-              <span class="mono obs-path">${escapeHtml(o.path)}</span>
+              <span class="mono obs-path"></span>
               <span class="mono muted">${o.bytes !== null ? fmtBytes(o.bytes) : "-"}</span>
             </li>`,
           )
@@ -198,6 +201,12 @@ function renderOverview(root: HTMLElement, state: PanelState, cb: PanelCallbacks
       </ul>
     </section>
   `;
+
+  fillTextSlots(root, "[data-primary-name]", [ins.primary_name]);
+  fillTextSlots(root, ".diag-loc", ins.diagnostics
+    .filter((diag) => diag.asset || diag.location)
+    .map((diag) => [diag.asset, diag.location].filter(Boolean).join(" @ ")));
+  fillTextSlots(root, ".obs-path", ins.observations.map((entry) => entry.path));
 
   root.querySelector<HTMLInputElement>("#opt-strict")?.addEventListener("change", (ev) => {
     cb.onLoadConfigChange({
@@ -211,104 +220,6 @@ function renderOverview(root: HTMLElement, state: PanelState, cb: PanelCallbacks
       capture_custom_properties: (ev.target as HTMLInputElement).checked,
     });
   });
-}
-
-function renderScene(root: HTMLElement, ins: SceneInspectionDto): void {
-  root.innerHTML = `
-    ${
-      ins.scene_metadata.length > 0
-        ? `<section class="panel-card">
-            <h3>Scene Metadata (${ins.scene_metadata.length})</h3>
-            <div class="meta-chips">
-              ${ins.scene_metadata
-                .map((m) => `<div class="meta-row"><code class="meta-k">${escapeHtml(m.key)}</code><span class="mono">${escapeHtml(m.value)}</span></div>`)
-                .join("")}
-            </div>
-          </section>`
-        : ""
-    }
-
-    <section class="panel-card">
-      <h3>Hierarchy &amp; Canonical Node Paths (${ins.nodes.length})</h3>
-      <div class="tree-list">
-        ${ins.nodes
-          .slice(0, 200)
-          .map(
-            (n) => `<div class="tree-item" style="padding-left:${8 + Math.min(n.depth, 8) * 14}px">
-              <div class="tree-main">
-                <span class="tree-name">${escapeHtml(n.name)}</span>
-                <span class="pill">${n.transform_kind}</span>
-                ${n.mesh_count > 0 ? `<span class="pill pill-teal">${n.mesh_count} mesh</span>` : ""}
-                ${n.camera_count > 0 ? `<span class="pill">${n.camera_count} cam</span>` : ""}
-                ${n.light_count > 0 ? `<span class="pill">${n.light_count} light</span>` : ""}
-              </div>
-              <div class="tree-path mono">${escapeHtml(n.canonical_path)}</div>
-              ${
-                n.metadata.length > 0
-                  ? `<div class="tree-meta">${n.metadata
-                      .map((m) => `<code>${escapeHtml(m.key)}=${escapeHtml(m.value)}</code>`)
-                      .join(" ")}</div>`
-                  : ""
-              }
-            </div>`,
-          )
-          .join("")}
-      </div>
-    </section>
-
-    <section class="panel-card">
-      <h3>Materials (${ins.materials.length})</h3>
-      ${
-        ins.materials.length === 0
-          ? `<p class="muted-note">No authored materials (using default vertex/surface shading).</p>`
-          : `<div class="card-stack">${ins.materials
-              .map((m) => {
-                const sw = m.base_color
-                  ? `rgb(${Math.round(m.base_color[0] * 255)}, ${Math.round(m.base_color[1] * 255)}, ${Math.round(m.base_color[2] * 255)})`
-                  : "#64748b";
-                return `<div class="sub-card">
-                  <div class="sub-head">
-                    <span class="swatch" style="background:${sw}"></span>
-                    <strong>${escapeHtml(m.name)}</strong>
-                    <span class="pill">${escapeHtml(m.shading_model)}</span>
-                  </div>
-                  <div class="sub-meta mono">
-                    ${m.metallic !== null ? `M:${m.metallic.toFixed(2)} R:${(m.roughness ?? 0).toFixed(2)}` : ""}
-                    ${m.double_sided ? "DoubleSided" : "SingleSided"}
-                    ${m.alpha_mode !== "Opaque" ? `Alpha:${m.alpha_mode}` : ""}
-                  </div>
-                  ${
-                    m.texture_roles.length > 0 || m.lobes.length > 0
-                      ? `<div class="pill-row">${m.texture_roles
-                          .map((r) => `<span class="pill pill-teal">${escapeHtml(r)}</span>`)
-                          .join("")}${m.lobes
-                          .map((l) => `<span class="pill pill-amber">${escapeHtml(l)}</span>`)
-                          .join("")}</div>`
-                      : ""
-                  }
-                </div>`;
-              })
-              .join("")}</div>`
-      }
-    </section>
-
-    <section class="panel-card">
-      <h3>Images (${ins.images.length})</h3>
-      ${
-        ins.images.length === 0
-          ? `<p class="muted-note">No embedded or referenced images.</p>`
-          : `<ul class="obs-list">${ins.images
-              .map(
-                (img) => `<li>
-                  <span class="pill">${escapeHtml(img.storage)}</span>
-                  <span class="mono obs-path">${escapeHtml(img.name)}</span>
-                  <span class="mono muted">${escapeHtml(img.media_type || "-")} / ${fmtBytes(img.bytes)}</span>
-                </li>`,
-              )
-              .join("")}</ul>`
-      }
-    </section>
-  `;
 }
 
 function renderQuality(
@@ -608,7 +519,7 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
       ${
         state.lastExportMeta
           ? `<div class="delta-box mono">
-              <div>Exported: <strong>${escapeHtml(state.lastExportMeta.filename)}</strong> (${fmtBytes(state.lastExportMeta.byte_len)})</div>
+              <div>Exported: <strong data-export-name></strong> (${fmtBytes(state.lastExportMeta.byte_len)})</div>
               <div>Sidecars: ${state.lastExportMeta.sidecar_count}${state.lastExportMeta.packaged_as_zip ? " (bundled in ZIP)" : ""} / Diagnostics: ${state.lastExportMeta.diagnostics.length}</div>
             </div>`
           : ""
@@ -624,6 +535,7 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
     </section>
   `;
 
+  fillTextSlots(root, "[data-export-name]", [state.lastExportMeta?.filename ?? ""]);
   const textureSelect = root.querySelector<HTMLSelectElement>("#pipe-tex")!;
   const sizeInput = root.querySelector<HTMLInputElement>("#pipe-max-texture-size")!;
   const mipSelect = root.querySelector<HTMLSelectElement>("#pipe-mips")!;
@@ -742,13 +654,11 @@ function renderDiff(root: HTMLElement, state: PanelState, cb: PanelCallbacks): v
     <section class="panel-card">
       <h3>Compare Active Scene Against Another Asset</h3>
       <p class="muted-note">
-        Active left baseline: <strong class="mono">${escapeHtml(ins.primary_name)}</strong>
+        Active left baseline: <strong class="mono" data-primary-name></strong>
         (${fmtInt(ins.counts.triangles)} tris).
       </p>
       <div class="diff-controls">
-        <select id="diff-sample-select" class="select-full">
-          ${state.samples.map((s) => `<option value="${s.file}">${escapeHtml(s.label)}</option>`).join("")}
-        </select>
+        <select id="diff-sample-select" class="select-full"></select>
         <div class="diff-actions">
           <button id="diff-sample-btn" class="btn-secondary" type="button">Compare Sample</button>
           <button id="diff-upload-btn" class="btn-ghost" type="button">Pick Local File...</button>
@@ -762,7 +672,7 @@ function renderDiff(root: HTMLElement, state: PanelState, cb: PanelCallbacks): v
         ? `<section class="panel-card">
             <div class="status-banner ${d.identical_geometry_hash ? "banner-ok" : "banner-warn"}">
               <strong>${d.identical_geometry_hash ? "Identical Canonical Geometry Hash" : `${d.difference_count} Structural Differences Found`}</strong>
-              <span class="mono">${escapeHtml(d.left_name)} vs ${escapeHtml(d.right_name)}</span>
+              <span class="mono" data-comparison-names></span>
             </div>
             ${
               d.differences.length > 0
@@ -795,10 +705,11 @@ function renderDiff(root: HTMLElement, state: PanelState, cb: PanelCallbacks): v
     }
   `;
 
-  root.querySelector("#diff-sample-btn")?.addEventListener("click", () => {
-    const file = root.querySelector<HTMLSelectElement>("#diff-sample-select")!.value;
-    cb.onDiffSample(file);
-  });
+  fillTextSlots(root, "[data-primary-name]", [ins.primary_name]);
+  if (d) fillTextSlots(root, "[data-comparison-names]", [`${d.left_name} vs ${d.right_name}`]);
+  const samples = root.querySelector<HTMLSelectElement>("#diff-sample-select")!;
+  samples.replaceChildren(...state.samples.map((sample) => new Option(sample.label, sample.file)));
+  root.querySelector("#diff-sample-btn")?.addEventListener("click", () => cb.onDiffSample(samples.value));
   const fileInput = root.querySelector<HTMLInputElement>("#diff-file-input");
   root.querySelector("#diff-upload-btn")?.addEventListener("click", () => fileInput?.click());
   fileInput?.addEventListener("change", () => {
@@ -813,22 +724,4 @@ function statBox(label: string, value: string, warn = false): string {
     <span class="stat-label">${label}</span>
     <strong class="stat-val mono">${value}</strong>
   </div>`;
-}
-
-export function fmtInt(n: number): string {
-  return n.toLocaleString("en-US");
-}
-
-export function fmtBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }

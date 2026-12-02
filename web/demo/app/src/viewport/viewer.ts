@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { LightingPreset, ShadingMode } from "../types";
 import { PreviewAnimation } from "./preview-animation";
-import { createPreviewLoader } from "./preview-gltf";
+import { visibleMeshBounds } from "./preview-bounds";
+import { createPreviewLoader, previewVisibility, unsupportedPointerTracks } from "./preview-gltf";
 
 export interface MorphHandle {
   name: string;
@@ -12,7 +13,7 @@ export interface MorphHandle {
 }
 
 export interface ViewportAnimationState {
-  clips: Array<{ name: string; duration: number }>;
+  clips: Array<{ name: string; duration: number; unsupportedPointerTracks: number }>;
   morphs: MorphHandle[];
 }
 
@@ -367,10 +368,8 @@ export class StudioViewport {
       this.isPlaying = true;
     }
 
-    this.rebuildBoundsAndStage();
-    if (!preserveCamera) {
-      this.resetCamera();
-    }
+    if (preserveCamera) this.rebuildBoundsAndStage(this.computeModelBox());
+    else this.resetCamera();
 
     if (this.shadingMode !== "meshlets") {
       this.applyShadingToModel(this.shadingMode);
@@ -382,9 +381,14 @@ export class StudioViewport {
       clips: this.clips.map((c, idx) => ({
         name: c.name || `Clip #${idx}`,
         duration: c.duration,
+        unsupportedPointerTracks: unsupportedPointerTracks(c),
       })),
       morphs: this.morphHandles,
     };
+  }
+
+  public get meshletVisibility(): string {
+    return previewVisibility(this.modelRoot?.children[0]);
   }
 
   public setMeshletOverlay(positions: Float32Array, normals: Float32Array, colors: Float32Array): void {
@@ -493,10 +497,17 @@ export class StudioViewport {
 
   public resetCamera(): void {
     const box = this.computeModelBox();
-    if (!box || box.isEmpty()) {
+    this.rebuildBoundsAndStage(box);
+    if (!box) {
+      this.camera.near = 0.01;
+      this.camera.far = 2000;
+      this.camera.updateProjectionMatrix();
       this.camera.position.set(2.4, 1.8, 3.0);
       this.controls.target.set(0, 0.3, 0);
+      this.controls.minDistance = 0;
+      this.controls.maxDistance = Infinity;
       this.controls.update();
+      this.dirty = true;
       return;
     }
     const center = box.getCenter(new THREE.Vector3());
@@ -519,19 +530,15 @@ export class StudioViewport {
   }
 
   private computeModelBox(): THREE.Box3 | null {
-    if (!this.modelRoot) return null;
-    this.modelRoot.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(this.modelRoot);
-    return box.isEmpty() ? null : box;
+    return visibleMeshBounds(this.modelRoot?.children[0]);
   }
 
-  private rebuildBoundsAndStage(): void {
+  private rebuildBoundsAndStage(box: THREE.Box3 | null): void {
     if (this.boxHelper) {
       this.scene.remove(this.boxHelper);
       this.boxHelper.dispose();
       this.boxHelper = null;
     }
-    const box = this.computeModelBox();
     if (!box) return;
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
