@@ -1,0 +1,141 @@
+name: Publish Python baozi3d (OIDC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify wheels and sdist without uploading to PyPI"
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: publish-pypi-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-wheels:
+    name: Build wheel (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64
+            manylinux: auto
+          - runner: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: auto
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            manylinux: ""
+          - runner: windows-2025
+            target: x64
+            manylinux: ""
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: bindings/baozi-python
+          target: ${{ matrix.target }}
+          args: --release --locked --out dist
+          sccache: "false"
+          manylinux: ${{ matrix.manylinux }}
+      - name: Verify built wheel integrity and run pytest
+        working-directory: bindings/baozi-python
+        shell: bash
+        run: |
+          python - <<'PY'
+          from email.parser import BytesParser
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          (wheel,) = Path("dist").glob("*.whl")
+          assert wheel.name.startswith("baozi3d-"), wheel.name
+          assert "-cp39-abi3-" in wheel.name, wheel.name
+          with ZipFile(wheel) as archive:
+              files = set(archive.namelist())
+              assert not any(p.endswith((".pyc", ".pyo")) or "/__pycache__/" in p for p in files)
+              (metadata_path,) = (p for p in files if p.endswith(".dist-info/METADATA"))
+              metadata = BytesParser().parsebytes(archive.read(metadata_path))
+              assert metadata["Name"] == "baozi3d", metadata["Name"]
+              licenses = metadata_path.removesuffix("METADATA") + "licenses/"
+              required = {"baozi3d/py.typed", "baozi3d/_baozi3d.pyi"}
+              required.update(licenses + n for n in ("LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"))
+              assert required <= files, f"Missing wheel files: {sorted(required - files)}"
+          PY
+          python -m venv .venv
+          if [[ -f .venv/Scripts/activate ]]; then
+            source .venv/Scripts/activate
+          else
+            source .venv/bin/activate
+          fi
+          python -m pip install 'numpy>=2,<3' 'pytest>=8,<9' dist/*.whl
+          python -m pytest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: baozi3d-wheel-${{ matrix.target }}
+          path: bindings/baozi-python/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  build-sdist:
+    name: Build source distribution
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: bindings/baozi-python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: baozi3d-sdist
+          path: bindings/baozi-python/dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish baozi3d to PyPI via Trusted Publishing
+    needs: [build-wheels, build-sdist]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/baozi3d/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: baozi3d-*
+          merge-multiple: true
+          path: dist
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

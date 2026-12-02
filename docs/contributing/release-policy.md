@@ -83,4 +83,5 @@ with `python3 scripts/check_registry_state.py --release --manifest "$APPROVED_RE
 Verify the released train from a fresh registry-only consumer before
 retiring the noncanonical `0.0.1` placeholder.
 [Registry rehearsal and retirement](../release/registry-rehearsal.md) ·
+[OIDC Trusted Publishing setup](../release/trusted-publishing.md) ·
 [Registry authority](../adr/0006-public-api-versioning-and-crate-stability-policy.md#existing-registry-state-and-canonical-release-train)

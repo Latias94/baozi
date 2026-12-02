@@ -1,0 +1,124 @@
+name: Publish @baozi/wasm to npm (OIDC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, test, and pack @baozi/wasm without publishing to npm"
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, test, and pack @baozi/wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: bindings/baozi-wasm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: bindings/baozi-wasm/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/baozi-wasm
+          shared-key: bindings-wasm
+          save-if: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack,cargo-deny@0.20.2
+      - run: cargo deny --locked --all-features --config ../../deny.toml check
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --locked
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run test:types
+      - run: npm test
+      - name: Pack and verify the release tarball
+        run: |
+          mkdir -p pack-out
+          npm pack --pack-destination pack-out --json > pack-out/pack.json
+          node -e '
+            const assert = require("node:assert/strict");
+            const { readFileSync } = require("node:fs");
+            const [pack] = JSON.parse(readFileSync("pack-out/pack.json", "utf8"));
+            const files = new Set(pack.files.map(({ path }) => path));
+            for (const path of [
+              "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md",
+              "dist/index.js", "dist/index.d.ts", "dist/bundler.js", "dist/web.js", "dist/node.js",
+              "dist/wasm/baozi_wasm_bg.wasm", "dist/wasm/baozi_wasm_bg.js",
+              ...["bundler", "web", "nodejs"].map(target => "dist/wasm/" + target + "/baozi_wasm.js"),
+            ]) {
+              assert(files.has(path), "Missing npm package file: " + path);
+            }
+            assert.equal([...files].filter(path => path.endsWith(".wasm")).length, 1);
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: baozi-wasm-tarball
+          path: bindings/baozi-wasm/pack-out/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish @baozi/wasm to npm via Trusted Publishing
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@baozi/wasm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v7
+        with:
+          name: baozi-wasm-tarball
+          path: pack-out
+      - name: Verify npm CLI supports OIDC Trusted Publishing
+        run: |
+          npm --version
+          node -e '
+            const [maj, min, pat] = require("node:child_process")
+              .execFileSync("npm", ["--version"], { encoding: "utf8" })
+              .trim().split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            if (!ok) throw new Error("npm >= 11.5.1 is required for OIDC Trusted Publishing");
+          '
+      - name: Publish tarball with SLSA provenance
+        run: |
+          shopt -s nullglob
+          tarballs=(pack-out/*.tgz)
+          if [[ ${#tarballs[@]} -ne 1 ]]; then
+            echo "Expected exactly one tarball, found ${#tarballs[@]}" >&2
+            exit 1
+          fi
+          npm publish "${tarballs[0]}" --provenance --access public

@@ -1,0 +1,158 @@
+name: Publish Rust Crates (OIDC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify packaging and dry-run publish without writing to crates.io"
+        type: boolean
+        required: true
+        default: true
+      skip_already_published:
+        description: "Skip crates whose current workspace version already exists on crates.io"
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: publish-crates-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify lockstep packages and consumer checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-msrv
+          save-if: "false"
+      - name: Verify workspace hygiene and version alignment
+        run: |
+          python3 scripts/check_hygiene.py
+          python3 scripts/check_registry_state.py --draft
+      - name: Package all 22 lockstep crates and verify consumer readback
+        run: cargo run --locked -p ci -- package --toolchain 1.95.0
+
+  publish:
+    name: Publish 22 crates to crates.io via Trusted Publishing
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/baozi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-msrv
+          save-if: "false"
+      - name: Check ref and release version
+        id: meta
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$DRY_RUN" != "true" && "$REF_TYPE" == "tag" && "$REF_NAME" != "v$version" ]]; then
+            echo "Tag $REF_NAME does not match workspace version v$version" >&2
+            exit 1
+          fi
+      - name: Authenticate with crates.io via OIDC Trusted Publishing
+        if: ${{ !inputs.dry_run }}
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish lockstep release train in dependency order
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          SKIP_PUBLISHED: ${{ inputs.skip_already_published }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          sys.path.insert(0, "scripts")
+          import check_registry_state
+
+          dry_run = os.environ["DRY_RUN"] == "true"
+          skip_published = os.environ["SKIP_PUBLISHED"] == "true"
+          version = os.environ["RELEASE_VERSION"]
+          order = list(check_registry_state.PUBLISH_ORDER)
+
+          def is_published(crate: str, target_version: str) -> bool:
+              url = f"https://crates.io/api/v1/crates/{crate}/{target_version}"
+              request = urllib.request.Request(
+                  url, headers={"User-Agent": "baozi-release-workflow (https://github.com/Latias94/baozi)"}
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      data = json.loads(response.read().decode("utf-8"))
+                      return data.get("version", {}).get("num") == target_version
+              except urllib.error.HTTPError as error:
+                  if error.code == 404:
+                      return False
+                  raise
+
+          def wait_until_indexed(crate: str, target_version: str, timeout_seconds: int = 180) -> None:
+              deadline = time.monotonic() + timeout_seconds
+              while time.monotonic() < deadline:
+                  if is_published(crate, target_version):
+                      return
+                  time.sleep(5)
+              raise SystemExit(f"Timed out waiting for {crate} {target_version} on crates.io")
+
+          if dry_run:
+              print(f"Dry run complete: verified {len(order)} crates for {version} in topological order:")
+              for index, crate in enumerate(order, 1):
+                  print(f"  {index:2d}. {crate} {version}")
+              sys.exit(0)
+
+          for index, crate in enumerate(order, 1):
+              if skip_published and is_published(crate, version):
+                  print(f"[{index}/{len(order)}] Skipping already published {crate} {version}")
+                  continue
+              print(f"[{index}/{len(order)}] Publishing {crate} {version}...", flush=True)
+              subprocess.run(
+                  ["cargo", "publish", "--locked", "--all-features", "-p", crate],
+                  check=True,
+              )
+              if index < len(order):
+                  wait_until_indexed(crate, version)
+          PY
