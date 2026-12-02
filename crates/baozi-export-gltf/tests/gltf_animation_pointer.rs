@@ -9,6 +9,7 @@ use baozi_core::{
 };
 use baozi_eval::{SceneEvaluator, ScenePose};
 use baozi_export::{ExportErrorKind, ExportMode, ExportOptions};
+use baozi_postprocess::{ConvertSpace, PassContext, PostProcessPass};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -16,6 +17,9 @@ const EXTENSION: &str = "KHR_animation_pointer";
 const ROUGHNESS: &str = "/materials/0/pbrMetallicRoughness/roughnessFactor";
 const UV_OFFSET: &str =
     "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset";
+const UV_SCALE: &str =
+    "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/scale";
+const IOR: &str = "/materials/0/extensions/KHR_materials_ior/ior";
 
 fn pointer(path: &str, values: AnimationValues) -> AnimationChannel {
     AnimationChannel::new(
@@ -355,10 +359,49 @@ fn exported_target_materializes_identity_texture_transform_and_its_default_facto
 }
 
 #[test]
-fn uv_origin_conversion_does_not_silently_export_stale_pointer_samples() {
+fn direct_uv_origin_conversion_matches_explicit_space_conversion() {
+    for channel in [
+        textured_scene().animations[0].channels[0].clone(),
+        pointer(
+            UV_SCALE,
+            AnimationValues::Vec2(vec![[1.0, 0.5], [1.0, 1.5]]),
+        ),
+    ] {
+        let mut scene = textured_scene();
+        scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+        scene.animations[0].channels = vec![channel];
+        let mut converted = scene.clone();
+        let mut ctx = PassContext::new();
+        ConvertSpace::gltf().run(&mut converted, &mut ctx).unwrap();
+        assert!(ctx.diagnostics().is_empty());
+        let exporter = common::exporter();
+        let options = ExportOptions::new().with_mode(ExportMode::Strict);
+        let (direct, report) = exporter
+            .export_to_bytes_with("uv.gltf", &scene, &options)
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        let (explicit, report) = exporter
+            .export_to_bytes_with("uv.gltf", &converted, &options)
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(direct, explicit);
+        let doc: Value = serde_json::from_slice(&direct).unwrap();
+        let channels = doc["animations"][0]["channels"].as_array().unwrap();
+        assert_eq!(channels.len(), converted.animations[0].channels.len());
+        assert!(doc.pointer(UV_OFFSET).is_some());
+    }
+}
+
+#[test]
+fn uv_origin_conversion_diagnoses_only_tracks_with_inexact_conversion() {
     let mut scene = textured_scene();
     scene.space.uv_origin = Some(UvOrigin::BottomLeft);
-    scene.animations[0].channels.push(scalar(ROUGHNESS));
+    let mut inexact = scene.animations[0].clone();
+    inexact.channels.push(scalar(
+        "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation",
+    ));
+    inexact.channels.push(scalar(ROUGHNESS));
+    scene.add_animation(inexact);
     let exporter = common::exporter();
     let error = exporter
         .export_to_bytes_with(
@@ -382,12 +425,58 @@ fn uv_origin_conversion_does_not_silently_export_stale_pointer_samples() {
     assert_eq!(report.diagnostics.len(), 1);
     assert_eq!(report.diagnostics[0].code, "gltf.animation_pointer");
     let doc: Value = serde_json::from_slice(&bytes).unwrap();
-    let channels = doc["animations"][0]["channels"].as_array().unwrap();
+    let exact = doc["animations"][0]["channels"].as_array().unwrap();
+    assert_eq!(exact.len(), 1);
+    assert_eq!(
+        exact[0]["target"]["extensions"][EXTENSION]["pointer"],
+        UV_OFFSET
+    );
+    let channels = doc["animations"][1]["channels"].as_array().unwrap();
     assert_eq!(channels.len(), 1);
     assert_eq!(
         channels[0]["target"]["extensions"][EXTENSION]["pointer"],
         ROUGHNESS
     );
+}
+
+#[test]
+fn export_rejects_ior_animation_with_static_or_animated_zero() {
+    for (base, first, valid) in [(0.0, 1.0, false), (1.5, 0.0, false), (1.0, 1.0, true)] {
+        let mut scene = scene();
+        scene.materials[0].ior = Some(base);
+        scene.add_animation(AnimationClip::new(
+            2.0,
+            vec![
+                pointer(IOR, AnimationValues::Scalar(vec![first, 1.5])),
+                scalar(ROUGHNESS),
+            ],
+        ));
+        assert_eq!(
+            SceneEvaluator::new()
+                .evaluate_pointers_at(&scene, baozi_core::AnimationClipId(0), 0.0)
+                .is_ok(),
+            valid,
+        );
+        let exporter = common::exporter();
+        let strict = exporter.export_to_bytes_with(
+            "ior.gltf",
+            &scene,
+            &ExportOptions::new().with_mode(ExportMode::Strict),
+        );
+        if valid {
+            assert!(strict.unwrap().1.diagnostics.is_empty());
+        } else {
+            assert_eq!(strict.unwrap_err().code(), "gltf.animation_pointer");
+        }
+        let (bytes, report) = exporter.export_to_bytes("ior.gltf", &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), usize::from(!valid));
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc.pointer(IOR), Some(&json!(base)));
+        assert_eq!(
+            doc["animations"][0]["channels"].as_array().unwrap().len(),
+            1 + usize::from(valid)
+        );
+    }
 }
 
 #[test]

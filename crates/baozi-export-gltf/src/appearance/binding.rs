@@ -277,13 +277,10 @@ pub(super) fn write<'scene>(
 
     let source_mtoon = slot.group == Ext(MTOON);
     let mut info = appearance_host_object(builder, target, None, metadata, location, |field| {
-        field == TRANSFORM
-            || source_mtoon && matches!(field, "index" | "texCoord" | "scale" | "extensions")
+        matches!(field, TRANSFORM | "texCoord")
+            || source_mtoon && matches!(field, "index" | "scale" | "extensions")
     })?;
     info.insert("index".into(), json!(texture));
-    if binding.uv_set != 0 {
-        info.insert("texCoord".into(), json!(binding.uv_set));
-    }
     if let Some(field) = slot.strength.filter(|_| binding.strength != 1.0) {
         info.insert(field.into(), json!(binding.strength));
     }
@@ -313,10 +310,22 @@ pub(super) fn write<'scene>(
     } else {
         metadata_map(metadata, TRANSFORM)
     };
+    let has_uv_override = texture_coordinate(transform_metadata).is_some();
+    let core_uv = if has_uv_override {
+        texture_coordinate(metadata)
+    } else {
+        (binding.uv_set != 0).then_some(binding.uv_set)
+    };
+    if let Some(core_uv) = core_uv {
+        info.insert("texCoord".into(), json!(core_uv));
+    }
     let mut transform =
         appearance_object(builder.ctx, None, transform_metadata, location, |field| {
-            source_mtoon && matches!(field, "offset" | "rotation" | "scale" | "texCoord")
+            field == "texCoord" || source_mtoon && matches!(field, "offset" | "rotation" | "scale")
         })?;
+    if has_uv_override {
+        transform.insert("texCoord".into(), json!(binding.uv_set));
+    }
     if offset != [0.0; 2] {
         transform.insert("offset".into(), json!(offset));
     }
@@ -335,6 +344,19 @@ pub(super) fn write<'scene>(
         );
     }
     Ok(Some(info))
+}
+
+fn texture_coordinate(metadata: &MetadataMap) -> Option<u32> {
+    match metadata.get("texCoord")? {
+        MetadataValue::Uint(value) => u32::try_from(*value).ok(),
+        MetadataValue::Int(value) => u32::try_from(*value).ok(),
+        MetadataValue::Float(value)
+            if (0.0..=f64::from(u32::MAX)).contains(value) && value.fract() == 0.0 =>
+        {
+            Some(*value as u32)
+        }
+        _ => None,
+    }
 }
 
 fn folded_offset(transform: TextureTransform) -> Option<[f32; 2]> {

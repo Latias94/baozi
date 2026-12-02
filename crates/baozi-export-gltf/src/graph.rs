@@ -275,65 +275,56 @@ impl Graph {
             }
             Ok(host)
         };
-        match &instance.instance_transforms {
-            None => Ok(vec![placement(self, builder, None)?]),
-            Some(transforms) if transforms.is_empty() => {
+        let transforms = match instance.instance_transforms.as_deref() {
+            None => return Ok(vec![placement(self, builder, None)?]),
+            Some([]) => {
                 builder.ctx.warn_loss("gltf.zero_placements", "glTF has no zero-placement mesh instance; retained the mesh definition without drawing it")?;
-                Ok(Vec::new())
+                return Ok(Vec::new());
             }
-            Some(transforms)
-                if transforms
-                    .iter()
-                    .all(|local| matches!(local, AuthoredTransform::Trs { .. })) =>
-            {
-                let host = placement(self, builder, None)?;
-                let mut translations = Vec::with_capacity(transforms.len());
-                let mut rotations = Vec::with_capacity(transforms.len());
-                let mut scales = Vec::with_capacity(transforms.len());
-                for &local in transforms {
+            Some(transforms) => transforms,
+        };
+        if instance.skin.is_none()
+            && transforms
+                .iter()
+                .any(|local| !matches!(local, AuthoredTransform::Trs { .. }))
+        {
+            return transforms
+                .iter()
+                .map(|&local| {
                     builder.ctx.check_cancelled()?;
-                    let AuthoredTransform::Trs {
-                        translation,
-                        rotation,
-                        scale,
-                    } = local
-                    else {
-                        unreachable!()
-                    };
-                    translations.push(translation.to_array());
-                    rotations.push(rotation_array(rotation));
-                    scales.push(scale.to_array());
-                }
-                // Keep at least one accessor to carry the count of all-identity instances.
-                let translations = builder.f32_rows(&translations, "VEC3", None)?;
-                let rotations = builder.f32_rows(&rotations, "VEC4", None)?;
-                let scales = builder.f32_rows(&scales, "VEC3", None)?;
-                let attributes = json!({
-                    "TRANSLATION": builder.accessor(translations), "ROTATION": builder.accessor(rotations), "SCALE": builder.accessor(scales),
-                });
-                builder.require(INSTANCING);
-                extension(
-                    &mut self.nodes[host],
-                    INSTANCING,
-                    json!({"attributes": attributes}),
-                );
-                Ok(vec![host])
-            }
-            Some(transforms) => {
-                if instance.skin.is_some() {
-                    builder.ctx.warn_loss("gltf.skinned_matrix_instance", "glTF cannot place matrix instances of a skinned mesh; exported the base skin placement")?;
-                    Ok(vec![placement(self, builder, None)?])
-                } else {
-                    transforms
-                        .iter()
-                        .map(|&local| {
-                            builder.ctx.check_cancelled()?;
-                            placement(self, builder, Some(local))
-                        })
-                        .collect()
-                }
-            }
+                    placement(self, builder, Some(local))
+                })
+                .collect();
         }
+
+        let mut translations = Vec::with_capacity(transforms.len());
+        let mut rotations = Vec::with_capacity(transforms.len());
+        let mut scales = Vec::with_capacity(transforms.len());
+        for &local in transforms {
+            builder.ctx.check_cancelled()?;
+            let Some((translation, rotation, scale)) = instance_trs(local) else {
+                builder.ctx.warn_loss("gltf.skinned_matrix_instance", "glTF requires skinned instance matrices to decompose exactly into TRS; exported the base skin placement")?;
+                return Ok(vec![placement(self, builder, None)?]);
+            };
+            translations.push(translation);
+            rotations.push(rotation);
+            scales.push(scale);
+        }
+        let host = placement(self, builder, None)?;
+        // Keep at least one accessor to carry the count of all-identity instances.
+        let translations = builder.f32_rows(&translations, "VEC3", None)?;
+        let rotations = builder.f32_rows(&rotations, "VEC4", None)?;
+        let scales = builder.f32_rows(&scales, "VEC3", None)?;
+        let attributes = json!({
+            "TRANSLATION": builder.accessor(translations), "ROTATION": builder.accessor(rotations), "SCALE": builder.accessor(scales),
+        });
+        builder.require(INSTANCING);
+        extension(
+            &mut self.nodes[host],
+            INSTANCING,
+            json!({"attributes": attributes}),
+        );
+        Ok(vec![host])
     }
 
     fn child(&mut self, parent: usize, child: Map<String, Value>) -> usize {
@@ -619,11 +610,8 @@ fn transform(
                     "glTF node transforms cannot represent shear; removed shear",
                 )?;
             }
-            let [x, y, z, translation] = matrix.columns;
-            let columns = [x, y, z].map(|[x, y, z, _]| DVec3::new(x.into(), y.into(), z.into()));
-            if shear || columns.contains(&DVec3::ZERO) {
-                let [x, y, z, _] = translation;
-                return transform(builder, node, decompose(columns, [x, y, z].into())?);
+            if shear || matrix.columns[..3].contains(&[0.0; 4]) {
+                return transform(builder, node, decompose(matrix)?);
             }
             node.insert("matrix".into(), json!(flatten(matrix)));
         }
@@ -638,10 +626,32 @@ fn transform(
     Ok(())
 }
 
-fn decompose(
-    columns: [DVec3; 3],
-    translation: baozi_core::Vec3,
-) -> Result<AuthoredTransform, ExportError> {
+fn instance_trs(local: AuthoredTransform) -> Option<([f32; 3], [f32; 4], [f32; 3])> {
+    let trs = match local {
+        AuthoredTransform::Matrix(matrix) => decompose(matrix).ok()?,
+        _ => local,
+    };
+    let AuthoredTransform::Trs {
+        translation,
+        rotation,
+        scale,
+    } = trs
+    else {
+        return None;
+    };
+    let rotation = rotation_array(rotation);
+    // Check the matrix using the same quaternion components that will be written.
+    if let AuthoredTransform::Matrix(matrix) = local
+        && Mat4::from_trs(translation, rotation.into(), scale) != matrix
+    {
+        return None;
+    }
+    Some((translation.to_array(), rotation, scale.to_array()))
+}
+
+fn decompose(matrix: Mat4) -> Result<AuthoredTransform, ExportError> {
+    let [x, y, z, [tx, ty, tz, _]] = matrix.columns;
+    let columns = [x, y, z].map(|[x, y, z, _]| DVec3::new(x.into(), y.into(), z.into()));
     let mut axes = [DVec3::ZERO; 3];
     let mut lengths = [0.0; 3];
     for (i, column) in columns.into_iter().enumerate() {
@@ -691,7 +701,7 @@ fn decompose(
         ));
     }
     Ok(AuthoredTransform::Trs {
-        translation,
+        translation: [tx, ty, tz].into(),
         rotation,
         scale: scale.into(),
     })

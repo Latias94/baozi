@@ -180,6 +180,22 @@ impl FormatImporter for GltfImporter {
         };
         let events = std::mem::take(&mut inspection.custom);
         check_extensions(&doc, inspection, &events, &mut scene, ctx)?;
+        if let Some(required) = doc
+            .extensions_required
+            .as_ref()
+            .filter(|names| !names.is_empty())
+        {
+            scene.metadata.insert(
+                "gltf.extensionsRequired".into(),
+                MetadataValue::Array(
+                    required
+                        .iter()
+                        .cloned()
+                        .map(MetadataValue::String)
+                        .collect(),
+                ),
+            );
+        }
         doc.xmp = xmp::XmpPackets::read(&doc, ctx)?;
         if let Some(generator) = &doc.asset.generator {
             scene.metadata.insert(
@@ -214,15 +230,6 @@ impl FormatImporter for GltfImporter {
             .any(|event| matches!(event.site, Animation(_)));
         let mut graph = scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
         let mut appearance = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
-        scene::read_animations(
-            &doc,
-            &resources,
-            &mut graph,
-            &appearance,
-            &mut scene,
-            ctx,
-            project_animations,
-        )?;
         #[cfg(feature = "vrm")]
         let vrm = vrm::read(
             &doc,
@@ -241,6 +248,16 @@ impl FormatImporter for GltfImporter {
             vrm.attach(&images.ids, &mut scene);
         }
         appearance.validate_images(&mut scene, &images.external_paths, ctx)?;
+        // Lenient image validation can remove bindings that animation pointers target.
+        scene::read_animations(
+            &doc,
+            &resources,
+            &mut graph,
+            &appearance,
+            &mut scene,
+            ctx,
+            project_animations,
+        )?;
         let projection = extensions::Projection {
             graph: &graph,
             appearance: &appearance,

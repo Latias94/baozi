@@ -44,19 +44,28 @@ fn strict_rejects_sheared_node_matrices_and_lenient_preserves_them() {
 }
 
 #[test]
-fn strict_keeps_zero_scale_affine_node_matrices() {
+fn zero_scale_matrix_is_rejected_in_strict_and_retained_in_lenient() {
     let matrix = [
         0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 7.0, 8.0, 9.0, 1.0,
     ];
     let doc = json!({
         "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"matrix":matrix}]
     });
-    let report = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap();
-    assert!(report.diagnostics.is_empty());
+    let strict = importer().with_mode(ImportMode::Strict);
+    let error = read(&strict, &doc).unwrap_err();
+    assert!(error.to_string().contains("zero scale column"), "{error}");
+    let report = read(&importer().with_mode(ImportMode::Lenient), &doc).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "gltf-node-matrix-non-trs");
     assert_eq!(
         report.scene.nodes[0].transform,
         AuthoredTransform::Matrix(Mat4::from(matrix))
     );
+
+    let mut unselected = doc;
+    unselected["nodes"] = json!([{}, {"matrix": matrix}]);
+    let error = read(&strict, &unselected).unwrap_err();
+    assert!(error.to_string().contains("node 1 matrix"), "{error}");
 }
 
 #[test]
@@ -213,6 +222,36 @@ fn animation_decode_limits_precede_opening_external_buffers() {
             } if *limit == maximum && *actual == total),
             "{error}"
         );
+    }
+}
+
+#[test]
+fn animation_sampler_input_bounds_are_required_in_strict_mode() {
+    let source = json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{}, {}],
+        "accessors":[
+            {"count":1,"type":"SCALAR","componentType":5126,"min":[0],"max":[0]},
+            {"count":1,"type":"VEC3","componentType":5126}
+        ],
+        "animations":[{"samplers":[{"input":0,"output":1}],
+            "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]
+    });
+    let strict = importer().with_mode(ImportMode::Strict);
+    let report = read(&strict, &source).unwrap();
+    assert!(report.diagnostics.is_empty());
+    for missing in ["min", "max"] {
+        let mut doc = source.clone();
+        doc["accessors"][0].as_object_mut().unwrap().remove(missing);
+        let error = read(&strict, &doc).unwrap_err();
+        assert!(error.to_string().contains("missing min/max"), "{error}");
+        let report = read(&importer(), &doc).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "gltf-animation-input-bounds");
+        assert_eq!(report.scene.animations[0].channels[0].timestamps, [0.0]);
+
+        doc["animations"][0]["channels"][0]["target"]["node"] = json!(1);
+        let error = read(&strict, &doc).unwrap_err();
+        assert!(error.to_string().contains("missing min/max"), "{error}");
     }
 }
 

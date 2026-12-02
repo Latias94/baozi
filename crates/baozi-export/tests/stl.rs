@@ -304,6 +304,58 @@ fn polygon_fans_keep_original_face_normals_and_skip_linear_geometry() {
 }
 
 #[test]
+fn concave_polygons_keep_their_area_and_winding() {
+    let mut polygon = Primitive::new(
+        TopologyKind::Polygons,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 3.0, 0.0],
+            [2.0, 3.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 3.0, 0.0],
+            [0.0, 3.0, 0.0],
+        ]
+        .into(),
+    );
+    polygon.polygon_face_sizes = Some(vec![8]);
+    let mut scene = scene_with(vec![polygon]);
+    let exporter = Exporter::default();
+    let clockwise: Vec<_> = (0..8).rev().collect();
+    let mut closed_clockwise = clockwise.clone();
+    closed_clockwise.push(clockwise[0]);
+    for (indices, winding, sign) in [
+        (None, None, 1.0),
+        (Some(clockwise), None, -1.0),
+        (
+            Some(closed_clockwise),
+            Some(FrontFaceWinding::Clockwise),
+            1.0,
+        ),
+    ] {
+        let polygon = &mut scene.meshes[0].primitives[0];
+        polygon.polygon_face_sizes = Some(vec![indices.as_ref().map_or(8, |row| row.len() as u32)]);
+        polygon.indices = indices;
+        let authored = [0.0, 0.0, 2.0 * sign];
+        polygon.normals = Some(TypedAttribute::new(AttributeDomain::Face, vec![authored]));
+        scene.space.front_face_winding = winding;
+        let (bytes, report) = exporter.export_to_bytes("concave.stl", &scene).unwrap();
+        assert_eq!(report.diagnostics[0].code, "stl.triangulation");
+        let facets = binary_facets(&bytes);
+        assert_eq!(facets.len(), 6);
+        let mut area = 0.0;
+        for [normal, [ax, ay, _], [bx, by, _], [cx, cy, _]] in facets {
+            let twice_area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            assert!(twice_area * sign > 0.0);
+            assert_eq!(normal, authored);
+            area += 0.5 * twice_area;
+        }
+        assert_eq!(area, 7.0 * sign);
+    }
+}
+
+#[test]
 fn strip_fan_and_declared_winding_expand_into_oriented_facets() {
     let [a, b, c] = TRIANGLE;
     let d = [1.0, 1.0, 0.0];

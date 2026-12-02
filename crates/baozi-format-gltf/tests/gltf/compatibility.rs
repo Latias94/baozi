@@ -18,7 +18,7 @@ fn strict_checks_extensions_on_all_gltf_properties_before_projection() {
         "cameras":[{"type":"perspective", "perspective":{"yfov":1,"znear":0.1}}],
         "accessors":[
             {"count":3,"type":"VEC3","componentType":5126},
-            {"count":3,"type":"SCALAR","componentType":5126}
+            {"count":3,"type":"SCALAR","componentType":5126,"min":[0],"max":[0]}
         ],
         "images":[{"uri":"unused.png"}], "textures":[{"source":0,"sampler":0}], "samplers":[{}],
         "materials":[{

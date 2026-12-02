@@ -1,6 +1,8 @@
 mod avatar;
 mod spring;
 
+use std::collections::BTreeMap;
+
 use baozi_core::vrm::{
     VrmAimAxis, VrmConstraintKind, VrmNodeConstraintBinding, VrmRollAxis, VrmSpecVersion,
 };
@@ -8,7 +10,9 @@ use baozi_core::{MetadataMap, Scene};
 use baozi_export::{ExportContext, ExportError};
 use serde_json::{Map, Value};
 
-use super::{Builder, extension, graph::Graph, metadata_value, object_extras};
+use super::{
+    Builder, extension, geometry::MaterialUses, graph::Graph, metadata_value, object_extras,
+};
 
 const AVATAR: &str = "VRMC_vrm";
 const SPRING: &str = "VRMC_springBone";
@@ -18,6 +22,7 @@ pub(super) fn write(
     builder: &mut Builder<'_, '_>,
     scene: &Scene,
     graph: &mut Graph,
+    materials: &MaterialUses,
 ) -> Result<(), ExportError> {
     let Some(vrm) = scene.vrm.as_deref().filter(|vrm| !vrm.is_empty()) else {
         return Ok(());
@@ -34,6 +39,11 @@ pub(super) fn write(
         }
     }
     if let Some(avatar) = &vrm.avatar {
+        let material_destinations = if is_v1 && avatar.referenced_materials().next().is_some() {
+            materials.destinations(builder.ctx)?
+        } else {
+            BTreeMap::new()
+        };
         let ids = avatar::OutputIds {
             scene,
             nodes: &graph.nodes,
@@ -44,13 +54,15 @@ pub(super) fn write(
                 .and_then(Value::as_array)
                 .map(Vec::as_slice),
             images: &builder.image_ids,
+            material_destinations: &material_destinations,
         };
-        let (payload, missing) = avatar::write(builder.ctx, avatar, &ids)?;
+        let use_extension = is_v1 && avatar.humanoid.is_some() && avatar.meta.is_some();
+        let (payload, missing) = avatar::write(builder.ctx, avatar, &ids, !use_extension)?;
         if !is_v1 {
             detached.insert("avatar".into(), payload);
         } else {
             let payload = clean_payload(builder, payload, AVATAR)?;
-            if avatar.humanoid.is_some() && avatar.meta.is_some() {
+            if use_extension {
                 if missing {
                     builder.ctx.warn_loss(
                         "gltf.vrm_avatar_reference",

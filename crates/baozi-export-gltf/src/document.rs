@@ -12,7 +12,16 @@ use baozi_export::{ExportContext, ExportError};
 
 impl Builder<'_, '_> {
     pub(super) fn view(&mut self, bytes: &[u8], target: Option<u32>) -> Result<usize, ExportError> {
-        self.write_view(bytes.len(), target, None, |output, ctx| {
+        self.copy_view(bytes, target, None)
+    }
+
+    fn copy_view(
+        &mut self,
+        bytes: &[u8],
+        target: Option<u32>,
+        stride: Option<usize>,
+    ) -> Result<usize, ExportError> {
+        self.write_view(bytes.len(), target, stride, |output, ctx| {
             for chunk in bytes.chunks(COPY_CHUNK_BYTES) {
                 ctx.check_cancelled()?;
                 output.extend_from_slice(chunk);
@@ -67,9 +76,11 @@ impl Builder<'_, '_> {
         target: Option<u32>,
     ) -> Result<Value, ExportError> {
         if cfg!(target_endian = "little") {
-            let view = self.view(bytemuck::cast_slice(rows.as_flattened()), target)?;
+            let width = size_of::<[f32; N]>();
+            let stride = vertex_stride(target, width)?;
+            let view = self.copy_view(bytemuck::cast_slice(rows.as_flattened()), target, stride)?;
             #[cfg(feature = "meshopt")]
-            self.compress_attributes(view, rows.len(), size_of::<[f32; N]>())?;
+            self.compress_attributes(view, rows.len(), width)?;
             Ok(accessor_value(view, rows.len(), kind, 5126, false))
         } else {
             self.rows(rows.as_flattened(), N, kind, 5126, target, f32::to_le_bytes)
@@ -91,27 +102,23 @@ impl Builder<'_, '_> {
         } else {
             width
         };
+        let vertex_stride = vertex_stride(target, stride)?;
         let count = values.len() / lanes;
         let length = count
             .checked_mul(stride)
             .ok_or_else(|| invalid("glTF accessor byte length overflow"))?;
-        let view = self.write_view(
-            length,
-            target,
-            (stride != width).then_some(stride),
-            |bin, ctx| {
-                for chunk in values.chunks(lanes * CHECK_ROWS) {
-                    ctx.check_cancelled()?;
-                    for row in chunk.chunks_exact(lanes) {
-                        for &value in row {
-                            bin.extend_from_slice(&to_bytes(value));
-                        }
-                        bin.resize(bin.len() + stride - width, 0);
+        let view = self.write_view(length, target, vertex_stride, |bin, ctx| {
+            for chunk in values.chunks(lanes * CHECK_ROWS) {
+                ctx.check_cancelled()?;
+                for row in chunk.chunks_exact(lanes) {
+                    for &value in row {
+                        bin.extend_from_slice(&to_bytes(value));
                     }
+                    bin.resize(bin.len() + stride - width, 0);
                 }
-                Ok(())
-            },
-        )?;
+            }
+            Ok(())
+        })?;
         #[cfg(feature = "meshopt")]
         if target != Some(INDEX_BUFFER) {
             self.compress_attributes(view, count, stride)?;
@@ -176,6 +183,21 @@ impl Builder<'_, '_> {
             bin,
         })
     }
+}
+
+pub(super) fn vertex_stride(
+    target: Option<u32>,
+    stride: usize,
+) -> Result<Option<usize>, ExportError> {
+    if target != Some(VERTEX_BUFFER) {
+        return Ok(None);
+    }
+    if !(4..=252).contains(&stride) || !stride.is_multiple_of(4) {
+        return Err(invalid(
+            "glTF vertex byte stride must be a multiple of 4 in 4..=252",
+        ));
+    }
+    Ok(Some(stride))
 }
 
 pub(super) fn buffer_view(

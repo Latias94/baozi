@@ -247,13 +247,15 @@ impl Accessor {
 
     pub(crate) fn can_use_backing_data(&self, excluded_view: usize, buffers: &Buffers<'_>) -> bool {
         let available = |view| view != excluded_view && buffers.has_view_backing(view);
-        let explicit_zeros = [&self.min, &self.max].into_iter().all(|bound| {
-            bound.as_ref().is_some_and(|values| {
+        // Without a buffer view, an accessor starts at zero. Authored bounds may
+        // describe the compressed payload instead, in which case it is not a fallback.
+        let implicit_zeros = [&self.min, &self.max].into_iter().all(|bound| {
+            bound.as_ref().is_none_or(|values| {
                 values.len() == self.shape.lanes()
                     && values.iter().all(|&value| self.bound(value) == 0.0)
             })
         });
-        (self.buffer_view.is_some() || self.sparse.is_some() || explicit_zeros)
+        (self.buffer_view.is_some() || self.sparse.is_some() || implicit_zeros)
             && self.buffer_view.is_none_or(available)
             && self.sparse.as_ref().is_none_or(|sparse| {
                 available(sparse.indices.buffer_view) && available(sparse.values.buffer_view)
@@ -382,12 +384,10 @@ impl Span {
             .checked_add(offset)
             .ok_or_else(|| invalid("accessor offset overflow"))?;
         let stride = desc.byte_stride.unwrap_or(layout.stride);
+        // Vertex rows stay four-byte spaced inside the view. Absolute offsets follow component alignment.
         if !offset.is_multiple_of(layout.width)
             || !absolute.is_multiple_of(layout.alignment)
-            || (vertex
-                && (!offset.is_multiple_of(4)
-                    || !absolute.is_multiple_of(4)
-                    || (count > 1 && !stride.is_multiple_of(4))))
+            || (vertex && (!offset.is_multiple_of(4) || (count > 1 && !stride.is_multiple_of(4))))
             || desc.byte_stride.is_some_and(|stride| {
                 !vertex
                     || !(4..=252).contains(&stride)
@@ -423,6 +423,10 @@ impl Span {
         Ok(Source {
             bytes,
             stride: self.stride,
+            #[cfg(feature = "meshopt")]
+            quaternion_filtered: buffers.is_quaternion_filtered(self.view),
+            #[cfg(not(feature = "meshopt"))]
+            quaternion_filtered: false,
         })
     }
 
@@ -442,12 +446,21 @@ impl Span {
 struct Source<'a> {
     bytes: &'a [u8],
     stride: usize,
+    quaternion_filtered: bool,
+}
+
+struct SourceRow<'a> {
+    bytes: &'a [u8],
+    quaternion_filtered: bool,
 }
 
 impl<'a> Source<'a> {
-    fn row(self, row: usize) -> &'a [u8] {
+    fn row(self, row: usize) -> SourceRow<'a> {
         // Span::new checked the start and occupied length of the last row.
-        &self.bytes[row * self.stride..]
+        SourceRow {
+            bytes: &self.bytes[row * self.stride..],
+            quaternion_filtered: self.quaternion_filtered,
+        }
     }
 }
 

@@ -143,6 +143,14 @@ impl Views {
     }
 }
 
+impl Buffers<'_> {
+    pub(crate) fn is_quaternion_filtered(&self, index: usize) -> bool {
+        self.compressed
+            .get(index)
+            .is_some_and(|view| view.compression.filter == Some(Filter::Quaternion))
+    }
+}
+
 pub(super) struct CompressedView {
     compression: Compression,
     length: usize,

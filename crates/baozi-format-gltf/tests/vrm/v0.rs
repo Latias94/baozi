@@ -421,6 +421,135 @@ fn vrm0_first_person_bone_sentinel_uses_the_default_reference_frame() {
 }
 
 #[test]
+fn vrm0_explicit_main_texture_overrides_the_core_binding() {
+    let mut document = vrm0_document();
+    for index in [0, 1] {
+        document["materials"][index]["pbrMetallicRoughness"] =
+            json!({ "baseColorTexture": { "index": 3 } });
+        document["extensions"]["VRM"]["materialProperties"][index]["textureProperties"]["_MainTex"] =
+            json!(0.0);
+    }
+    document["extensions"]["VRM"]["materialProperties"][0]["textureProperties"]["_BumpMap"] =
+        json!(-1.0);
+
+    let scene = read(ImportMode::Strict, &document).unwrap().scene;
+    for material in &scene.materials[..2] {
+        let mut bindings = material.bindings_for(TextureRole::BaseColor);
+        let binding = bindings.next().unwrap();
+        assert!(bindings.next().is_none());
+        let texture = &scene.textures[binding.texture.index()];
+        assert_eq!(
+            scene.images[texture.image.index()].name.as_deref(),
+            Some("albedo")
+        );
+    }
+    assert!(scene.materials[0].binding(TextureRole::Normal).is_none());
+}
+
+#[test]
+fn vrm0_invalid_texture_indices_preserve_neighboring_material_rows_in_lenient_mode() {
+    for index in [
+        json!(0.5),
+        json!(-2),
+        json!(4_294_967_296.0),
+        json!(4.0),
+        json!("0"),
+    ] {
+        let mut document = vrm0_document();
+        document["materials"][0]["pbrMetallicRoughness"] =
+            json!({ "baseColorTexture": { "index": 1 } });
+        document["extensions"]["VRM"]["materialProperties"][0]["textureProperties"]["_MainTex"] =
+            index.clone();
+        let error = read(ImportMode::Strict, &document).unwrap_err();
+        assert!(error.to_string().contains("texture"), "{index}: {error}");
+
+        let report = read(ImportMode::Lenient, &document).unwrap();
+        assert!(report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "gltf-vrm0-material" && diagnostic.message.contains("texture")
+        }));
+        let scene = report.scene;
+        let material = &scene.materials[0];
+        assert_eq!(material.shading_model, ShadingModel::PbrMetallicRoughness);
+        let binding = material.binding(TextureRole::BaseColor).unwrap();
+        let texture = &scene.textures[binding.texture.index()];
+        assert_eq!(
+            scene.images[texture.image.index()].name.as_deref(),
+            Some("outline")
+        );
+        assert_eq!(scene.materials[1].shading_model, ShadingModel::Unlit);
+        assert!(scene.materials[1].binding(TextureRole::BaseColor).is_some());
+        assert_eq!(
+            scene.materials[2].pbr_metallic_roughness.unwrap().metallic,
+            0.75
+        );
+    }
+}
+
+#[test]
+fn vrm0_checks_texture_indices_on_unreferenced_material_rows() {
+    let mut document = vrm0_document();
+    document["materials"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({}));
+    document["extensions"]["VRM"]["materialProperties"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"shader": "VRM/MToon", "textureProperties": {"_MainTex": 4.0}}));
+    let error = read(ImportMode::Strict, &document).unwrap_err();
+    assert!(
+        error.to_string().contains("materialProperties[3]"),
+        "{error}"
+    );
+    let report = read(ImportMode::Lenient, &document).unwrap();
+    assert_eq!(report.scene.materials.len(), 3);
+    assert_eq!(report.scene.materials[0].shading_model, ShadingModel::Toon);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "gltf-vrm0-material"
+            && diagnostic.message.contains("_MainTex texture index 4")
+    }));
+}
+
+#[test]
+fn vrm0_imports_an_independent_node_constraint_in_strict_mode() {
+    let mut document = vrm0_document();
+    let name = "VRMC_node_constraint";
+    document["extensionsUsed"] = json!(["VRM", name]);
+    document["extensionsRequired"] = json!([name]);
+    document["nodes"][2]["extensions"] = json!({(name): {
+        "specVersion": "1.0", "constraint": {"rotation": {"source": 1}}
+    }});
+
+    let report = read(ImportMode::Strict, &document).unwrap();
+    let vrm = report.scene.vrm.as_deref().unwrap();
+    assert_eq!(vrm.spec_version, VrmSpecVersion::V0);
+    assert!(vrm.avatar.is_some());
+    assert_eq!(report.scene.materials[0].shading_model, ShadingModel::Toon);
+    let [binding] = vrm.node_constraints.as_slice() else {
+        panic!("expected the standalone node constraint");
+    };
+    assert_eq!(binding.node, NodeId(2));
+    assert_eq!(binding.constraint.source, NodeId(1));
+}
+
+#[test]
+fn vrm0_accepts_the_independent_spring_bone_extension_in_strict_mode() {
+    let mut document = vrm0_document();
+    document["extensionsUsed"] = json!(["VRM", "VRMC_springBone"]);
+    document["extensions"]["VRMC_springBone"] = json!({
+        "specVersion": "1.0", "springs": [{"joints": [{"node": 5}]}]
+    });
+
+    let report = read(ImportMode::Strict, &document).unwrap();
+    let vrm = report.scene.vrm.as_deref().unwrap();
+    assert_eq!(vrm.spec_version, VrmSpecVersion::V0);
+    assert!(vrm.avatar.is_some());
+    let spring_bone = vrm.spring_bone.as_ref().unwrap();
+    assert_eq!(spring_bone.spec_version, "1.0");
+    assert_eq!(spring_bone.springs[0].joints[0].node, NodeId(5));
+}
+
+#[test]
 fn vrm0_hybrid_and_lenient_real_world_quirks() {
     let mut hybrid = vrm0_document();
     hybrid["extensionsUsed"] = json!(["VRM", "VRMC_vrm"]);
@@ -429,7 +558,12 @@ fn vrm0_hybrid_and_lenient_real_world_quirks() {
         "meta": { "name": "V1 Wins", "authors": ["Bob"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
         "humanoid": { "humanBones": { "hips": { "node": 0 } } }
     });
-    assert!(read(ImportMode::Strict, &hybrid).is_err());
+    let error = read(ImportMode::Strict, &hybrid).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("declares both VRM 0.x (VRM) and VRM 1.0 (VRMC_vrm)")
+    );
     let report = read(ImportMode::Lenient, &hybrid).unwrap();
     assert!(
         report

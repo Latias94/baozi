@@ -4,7 +4,7 @@ use super::{Builder, GltfCompression, INDEX_BUFFER, VERTEX_BUFFER, invalid};
 use baozi_export::{ExportContext, ExportError};
 
 #[cfg(feature = "meshopt")]
-use super::{accessor_value, aligned, buffer_view, extension, meshopt};
+use super::{accessor_value, aligned, buffer_view, document::vertex_stride, extension, meshopt};
 #[cfg(feature = "meshopt")]
 use serde_json::json;
 
@@ -150,7 +150,7 @@ impl Builder<'_, '_> {
                     mode,
                     filter: "NONE",
                 };
-                let view = self.push_meshopt_view(layout, &encoded, Some(INDEX_BUFFER), None)?;
+                let view = self.push_meshopt_view(layout, &encoded, Some(INDEX_BUFFER))?;
                 return Ok(accessor_value(
                     view,
                     indices.len(),
@@ -260,16 +260,12 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         let target = original["target"].as_u64().map(|target| target as u32);
-        let stride_property = original["byteStride"]
-            .as_u64()
-            .map(|stride| stride as usize);
         self.views.pop();
         self.bin.truncate(offset);
         self.push_meshopt_view(
             EncodedView::attributes(count, stride, "NONE"),
             &encoded,
             target,
-            stride_property,
         )?;
         Ok(())
     }
@@ -279,8 +275,8 @@ impl Builder<'_, '_> {
         layout: EncodedView,
         encoded: &[u8],
         target: Option<u32>,
-        stride_property: Option<usize>,
     ) -> Result<usize, ExportError> {
+        let stride_property = vertex_stride(target, layout.stride)?;
         let uncompressed_offset = aligned(self.fallback_len)?;
         let uncompressed = layout
             .count
@@ -394,8 +390,7 @@ impl Builder<'_, '_> {
         let stride = 8;
         let encoded = meshopt::encode_attributes(bytes, stride, || self.ctx.check_cancelled())?;
         let layout = EncodedView::attributes(count, stride, filter);
-        let view =
-            self.push_meshopt_view(layout, &encoded, target, (kind == "VEC3").then_some(stride))?;
+        let view = self.push_meshopt_view(layout, &encoded, target)?;
         Ok(accessor_value(view, count, kind, 5122, true))
     }
 
@@ -436,7 +431,7 @@ impl Builder<'_, '_> {
             return Ok(None);
         }
         let layout = EncodedView::attributes(rows.len(), stride, "EXPONENTIAL");
-        let view = self.push_meshopt_view(layout, &encoded, target, None)?;
+        let view = self.push_meshopt_view(layout, &encoded, target)?;
         Ok(Some(accessor_value(view, rows.len(), kind, 5126, false)))
     }
 }

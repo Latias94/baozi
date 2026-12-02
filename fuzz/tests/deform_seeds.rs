@@ -11,33 +11,35 @@ const INVALID: &[u8] = include_bytes!("../corpus/fbx_import/deform-inbetween-inv
 const INSTANCE: MeshInstanceId = MeshInstanceId(0);
 
 #[test]
-fn additive_seed_evaluates_joint_displacements_and_mesh_remainder() {
-    for mode in [ImportMode::Strict, ImportMode::Lenient] {
-        let report = read_fbx(ADDITIVE, mode).unwrap();
-        assert!(report.diagnostics.is_empty());
-        let scene = &report.scene;
-        let instance = &scene[INSTANCE];
-        let skin = &scene[instance.skin.unwrap()];
-        assert_eq!(skin.joints[2], instance.node);
-        let rows = scene[instance.mesh].primitives[0]
-            .influences
-            .as_ref()
-            .unwrap();
-        assert_eq!(
-            rows.row(0).unwrap(),
-            (&[0, 1, 2][..], &[0.25, 0.5, 0.25][..])
-        );
+fn additive_seed_rejects_multi_cluster_additive_in_strict_and_recovers_in_lenient() {
+    let error = read_fbx(ADDITIVE, ImportMode::Strict).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("multiple nonzero Additive clusters"),
+        "{error}"
+    );
 
-        let pose = ScenePose::from_rest(scene).unwrap();
-        let mut evaluated = EvaluatedPrimitive::default();
-        SceneEvaluator::new()
-            .deform_positions_at(scene, &pose, INSTANCE, 0, 0, &mut evaluated)
-            .unwrap();
-        assert_eq!(
-            evaluated.positions,
-            [[0.5, 0.0, 0.0], [3.0, 0.0, 0.0], [2.5, 1.0, 0.0]]
-        );
-    }
+    let report = read_fbx(ADDITIVE, ImportMode::Lenient).unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == "fbx.skin_additive"),
+        "{:?}",
+        report.diagnostics
+    );
+    let scene = &report.scene;
+    let instance = &scene[INSTANCE];
+    assert!(instance.skin.is_none());
+    assert!(scene[instance.mesh].primitives[0].influences.is_none());
+
+    let pose = ScenePose::from_rest(scene).unwrap();
+    let mut evaluated = EvaluatedPrimitive::default();
+    SceneEvaluator::new()
+        .deform_positions_at(scene, &pose, INSTANCE, 0, 0, &mut evaluated)
+        .unwrap();
+    assert_eq!(evaluated.positions.len(), 3);
 }
 
 #[test]

@@ -224,17 +224,18 @@ pub(crate) fn read_appearance(
     let mut material_ids = Vec::new();
     try_reserve(&mut material_ids, materials.len(), "glTF material IDs")?;
     for (index, (raw, &keep)) in doc.materials.iter().zip(&materials).enumerate() {
+        ctx.check_cancelled()?;
+        material_extensions::check_compatibility(raw.extensions.as_ref(), ctx)?;
         if !keep {
             material_ids.push(None);
             continue;
         }
-        ctx.check_cancelled()?;
         material_ids.push(Some(MaterialId(id(scene.materials.len())?)));
         #[cfg_attr(not(feature = "vrm"), allow(unused_mut))]
         let mut material = read_material(index, raw, &texture_table, ctx)?;
         #[cfg(feature = "vrm")]
         if let Some(props) = v0_materials.get(index) {
-            crate::vrm::v0_materials::apply(props, doc, &mut material, ctx)?;
+            crate::vrm::v0_materials::apply(props, &mut material)?;
         }
         scene.materials.push(material);
     }
@@ -424,6 +425,19 @@ fn read_material(
         material.metadata.insert(crate::xmp::NAME.into(), packet);
     }
     if let Some(pbr) = &raw.pbr_metallic_roughness {
+        let mut metadata = pbr.metadata(doc)?;
+        if raw
+            .extensions
+            .as_ref()
+            .is_some_and(|extensions| extensions.contains_key(material_extensions::SPEC_GLOSS))
+        {
+            let authored = u64::from(pbr.base_color_factor.is_some())
+                | (u64::from(pbr.metallic_factor.is_some()) << 1)
+                | (u64::from(pbr.roughness_factor.is_some()) << 2);
+            if authored != 0b111 {
+                metadata.insert("gltf.authoredFactors".into(), MetadataValue::Uint(authored));
+            }
+        }
         material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
             base_color: pbr.base_color_factor.unwrap_or([1.0; 4]),
             metallic: pbr.metallic_factor.unwrap_or(1.0),
@@ -431,7 +445,7 @@ fn read_material(
         });
         textures.bind(
             &mut material,
-            Some(("pbrMetallicRoughness", pbr.metadata(doc)?)),
+            Some(("pbrMetallicRoughness", metadata)),
             &[
                 (BaseColor, pbr.base_color_texture.as_ref()),
                 (MetallicRoughness, pbr.metallic_roughness_texture.as_ref()),
@@ -495,8 +509,16 @@ impl TextureTable<'_> {
             binding.uv_set = info.tex_coord.unwrap_or_default();
             let name = "KHR_texture_transform";
             if let Some(raw) = extension::<RawTextureTransform>(info.extensions.as_ref(), name)? {
-                binding.uv_set = raw.tex_coord.unwrap_or(binding.uv_set);
-                keep_metadata(&mut details, name, raw.metadata(self.doc)?);
+                let mut transform_metadata = raw.metadata(self.doc)?;
+                if let Some(override_uv) = raw.tex_coord {
+                    if let Some(core_uv) = info.tex_coord {
+                        details.insert("texCoord".into(), MetadataValue::Uint(core_uv.into()));
+                    }
+                    transform_metadata
+                        .insert("texCoord".into(), MetadataValue::Uint(override_uv.into()));
+                    binding.uv_set = override_uv;
+                }
+                keep_metadata(&mut details, name, transform_metadata);
                 binding.transform = TextureTransform {
                     offset: raw.offset.map_or(Vec2::ZERO, Vec2::from),
                     rotation: raw.rotation.unwrap_or_default(),

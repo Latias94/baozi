@@ -131,6 +131,8 @@ impl VrmSpringBoneSolver {
         let worlds = rest_pose.worlds();
         let mut chains = Vec::new();
         chains.try_reserve_exact(spring_bone.springs.len())?;
+        let uses_legacy_tail =
+            spec_version == VrmSpecVersion::V0 && spring_bone.spec_version != "1.0";
 
         for spring in &spring_bone.springs {
             if let Some(center) = spring.center
@@ -160,7 +162,7 @@ impl VrmSpringBoneSolver {
                 validate_joint(scene, joint)?;
             }
 
-            let segment_count = if spec_version == VrmSpecVersion::V0 {
+            let segment_count = if uses_legacy_tail {
                 spring.joints.len()
             } else {
                 spring.joints.len().saturating_sub(1)

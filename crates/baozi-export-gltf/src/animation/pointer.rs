@@ -10,14 +10,14 @@ use super::super::graph::VISIBILITY;
 use super::{Builder, CHECK_ROWS, Graph, MaterialUses, POINTER_EXTENSION};
 use baozi_export::{ExportContext, ExportError};
 
-pub(super) struct Projection {
-    material_uses: Option<MaterialUses>,
+pub(super) struct Projection<'a> {
+    material_uses: Option<&'a MaterialUses>,
     materials: BTreeMap<usize, BTreeSet<usize>>,
     source_space: SceneSpace,
 }
 
-impl Projection {
-    pub(super) fn new(materials: MaterialUses, source_space: SceneSpace) -> Self {
+impl<'a> Projection<'a> {
+    pub(super) fn new(materials: &'a MaterialUses, source_space: SceneSpace) -> Self {
         Self {
             material_uses: Some(materials),
             materials: BTreeMap::new(),
@@ -57,6 +57,12 @@ impl Projection {
                 format!("{pointer} has no supported authored or default value"),
             );
         };
+        if !pointer.is_bool() && !pointer.accepts_animated_value(base.as_slice()) {
+            return omit(
+                builder.ctx,
+                format!("{pointer} cannot be animated with its authored base value"),
+            );
+        }
         if !accepts_samples(builder.ctx, pointer, channel)? {
             return omit(
                 builder.ctx,
@@ -71,7 +77,7 @@ impl Projection {
         let mut targets = Vec::new();
         if let GltfPointerHost::Material(id) = pointer.host() {
             if let Some(uses) = self.material_uses.take() {
-                self.materials = uses.animation_destinations(builder.ctx)?;
+                self.materials = uses.destinations(builder.ctx)?;
             }
             if let Some(destinations) = self.materials.get(&id.index()) {
                 for &index in destinations {
@@ -211,16 +217,13 @@ fn requires_space_conversion(
     target: SceneSpace,
 ) -> bool {
     let units = differs(source.unit_scale_to_meters, target.unit_scale_to_meters);
-    let uv = differs(source.uv_origin, target.uv_origin);
     let axes = differs(source.handedness, target.handedness)
         || differs(source.up_axis, target.up_axis)
         || differs(source.front_axis, target.front_axis);
     let name = pointer.property_name();
-    let parent = pointer.parent_path();
     match pointer.host() {
         GltfPointerHost::Material(_) => {
-            (uv && parent.ends_with("/KHR_texture_transform"))
-                || (units && matches!(name, "attenuationDistance" | "thicknessFactor"))
+            units && matches!(name, "attenuationDistance" | "thicknessFactor")
         }
         GltfPointerHost::Camera(_) => {
             (units && matches!(name, "znear" | "zfar"))
@@ -307,7 +310,7 @@ fn check_keys<T>(
             .iter()
             .skip(stride / 2)
             .step_by(stride)
-            .any(|value| !pointer.accepts_value(components(value)))
+            .any(|value| !pointer.accepts_animated_value(components(value)))
         {
             return Ok(false);
         }

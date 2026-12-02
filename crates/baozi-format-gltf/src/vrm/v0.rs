@@ -2,16 +2,14 @@ mod expressions;
 mod spring;
 
 use std::collections::{BTreeMap, HashMap};
-use std::mem::size_of;
 
-use baozi_core::{MaterialId, MetadataValue, NodeId};
+use baozi_core::{MetadataValue, NodeId};
 use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
 use serde::{Deserialize, Deserializer, de};
 
 use super::{
-    ImportedVrm, Reader, VrmAvatar, VrmData, VrmFirstPerson, VrmHumanBone, VrmHumanoid, VrmLookAt,
-    VrmLookAtKind, VrmLookAtRange, VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta,
-    VrmSpecVersion, avatar, constraints, spring_bone,
+    VrmAvatar, VrmData, VrmFirstPerson, VrmHumanBone, VrmHumanoid, VrmLookAt, VrmLookAtKind,
+    VrmLookAtRange, VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta, VrmSpecVersion, avatar,
 };
 use crate::schema::{Document, id};
 use expressions::{RawV0BlendShapeMaster, convert_expressions};
@@ -19,21 +17,10 @@ use spring::{RawV0SecondaryAnimation, convert_secondary_animation};
 
 pub(crate) const NAME: &str = "VRM";
 
-pub(crate) fn has_v0(doc: &Document) -> bool {
+pub(super) fn has_v1_avatar(doc: &Document) -> bool {
     doc.extensions
         .as_ref()
-        .is_some_and(|exts| exts.contains_key(NAME))
-}
-
-pub(crate) fn has_v1(doc: &Document) -> bool {
-    doc.extensions
-        .as_ref()
-        .is_some_and(|exts| exts.contains_key(avatar::NAME) || exts.contains_key(spring_bone::NAME))
-        || doc.nodes.iter().any(|node| {
-            node.extensions
-                .as_ref()
-                .is_some_and(|exts| exts.contains_key(constraints::NAME))
-        })
+        .is_some_and(|exts| exts.contains_key(avatar::NAME))
 }
 
 pub(super) fn sentinel_index<'de, D: Deserializer<'de>>(
@@ -183,16 +170,11 @@ struct RawV0DegreeMap {
 }
 
 pub(super) fn read(
+    payload: &str,
     doc: &Document,
-    nodes: &[Option<NodeId>],
-    materials: &[Option<MaterialId>],
-    budget: &crate::budget::DecodeBudget,
     ctx: &mut ImportContext<'_>,
-) -> Result<Option<ImportedVrm>, ImportError> {
-    let Some(raw_json) = doc.extensions.as_ref().and_then(|exts| exts.get(NAME)) else {
-        return Ok(None);
-    };
-    let raw: RawV0Document = serde_json::from_str(raw_json.get())
+) -> Result<(VrmData, Option<usize>), ImportError> {
+    let raw: RawV0Document = serde_json::from_str(payload)
         .map_err(|error| ImportError::invalid_data(format!("VRM: {error}")))?;
     let spec_version = raw.spec_version.unwrap_or_else(|| "0.0".into());
     if !spec_version.starts_with("0.") {
@@ -205,7 +187,7 @@ pub(super) fn read(
     let mesh_nodes = build_mesh_node_map(doc);
     let material_names = build_material_name_map(doc);
 
-    let (meta, mut thumbnail_source) = match raw.meta {
+    let (meta, thumbnail_source) = match raw.meta {
         Some(raw_meta) => convert_meta(raw_meta, doc, ctx)?,
         None => (None, None),
     };
@@ -230,18 +212,15 @@ pub(super) fn read(
     avatar.look_at = look_at;
     avatar.expressions = expressions;
 
-    let mut profile = if avatar.meta.is_some()
+    let has_avatar = avatar.meta.is_some()
         || avatar.humanoid.is_some()
         || avatar.first_person.is_some()
         || avatar.look_at.is_some()
-        || avatar.expressions.is_some()
-    {
-        Some(avatar)
-    } else {
-        None
-    };
+        || avatar.expressions.is_some();
 
-    let mut spring_bone = raw
+    let mut data = VrmData::new(VrmSpecVersion::V0);
+    data.avatar = has_avatar.then_some(avatar);
+    data.spring_bone = raw
         .secondary_animation
         .map(|sa| convert_secondary_animation(sa, &spec_version, doc, ctx))
         .transpose()?
@@ -249,66 +228,7 @@ pub(super) fn read(
             !sb.colliders.is_empty() || !sb.collider_groups.is_empty() || !sb.springs.is_empty()
         });
 
-    let reader = Reader { doc, budget, ctx };
-    let mut dropped_avatar = false;
-    let mut dropped_spring = false;
-    if let Some(av) = &profile {
-        dropped_avatar =
-            reader.check_references(av.referenced_nodes().map(|n| n.0), nodes, "VRM node", NAME)?;
-        dropped_avatar |= reader.check_references(
-            av.referenced_materials().map(|m| m.0),
-            materials,
-            "VRM material",
-            NAME,
-        )?;
-        if avatar::loses_required_bone(av, nodes) {
-            profile = None;
-            thumbnail_source = None;
-        }
-    }
-    if let Some(sb) = &mut spring_bone {
-        dropped_spring =
-            reader.check_references(sb.referenced_nodes().map(|n| n.0), nodes, "VRM node", NAME)?;
-        sb.springs.retain(|spring| {
-            spring
-                .center
-                .is_none_or(|center| nodes.get(center.index()).is_some_and(Option::is_some))
-        });
-        budget.charge_arrays(&[
-            (sb.colliders.len(), size_of::<Option<u32>>()),
-            (sb.collider_groups.len(), size_of::<Option<u32>>()),
-        ])?;
-    }
-
-    let mut data = VrmData::new(VrmSpecVersion::V0);
-    data.avatar = profile;
-    data.spring_bone = spring_bone;
-    ctx.check_cancelled()?;
-    data.remap_references(
-        |source| nodes.get(source.index()).copied().flatten(),
-        |source| materials.get(source.index()).copied().flatten(),
-        Some,
-    )?;
-    if dropped_avatar {
-        ctx.warn(Diagnostic::warning(
-            "gltf.vrm_avatar_reference",
-            "omitted VRM 0.x avatar data that references nodes or materials outside the selected scene",
-        ));
-    }
-    if dropped_spring {
-        ctx.warn(Diagnostic::warning(
-            "gltf.vrm_spring",
-            "omitted VRM 0.x spring data that references nodes outside the selected scene",
-        ));
-    }
-    if data.is_empty() {
-        return Ok(None);
-    }
-    budget.charge_arrays(&[(1, size_of::<VrmData>())])?;
-    Ok(Some(ImportedVrm {
-        thumbnail_source,
-        data,
-    }))
+    Ok((data, thumbnail_source))
 }
 
 fn convert_meta(

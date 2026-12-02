@@ -1,11 +1,12 @@
 mod common;
 
 use baozi_core::{
-    AuthoredTransform, LogicalMesh, Mat4, Node, Primitive, Quat, Scene, SceneSpace, TopologyKind,
-    Vec3,
+    AuthoredTransform, InfluenceRows, LogicalMesh, Mat4, Node, Primitive, Quat, Scene, SceneSpace,
+    Skin, SkinId, TopologyKind, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, ExportOptions};
 use baozi_postprocess::{OptimizeGraph, Pipeline};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 fn scene(matrix: Mat4) -> Scene {
@@ -117,4 +118,61 @@ fn strict_export_represents_zero_scale_as_explicit_trs() {
         doc["nodes"][0],
         json!({"scale": [0.0, 2.0, 3.0], "translation": [7.0, 8.0, 9.0]})
     );
+}
+
+#[test]
+fn strict_export_keeps_both_skinned_matrix_translations() {
+    let mut scene = scene(Mat4::IDENTITY);
+    let owner = scene.roots[0];
+    let joint = scene.add_root_node(Node::new());
+    scene
+        .skins
+        .push(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    );
+    primitive.influences = Some(InfluenceRows {
+        offsets: vec![0, 1, 2, 3],
+        joints: vec![0; 3],
+        weights: vec![1.0; 3],
+    });
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let instance = scene.add_mesh_instance(owner, mesh).unwrap();
+    let placements = [[2.0, 3.0, 4.0], [-5.0, 6.0, 7.0]];
+    scene[instance].skin = Some(SkinId(0));
+    scene[instance].instance_transforms = Some(
+        placements
+            .into_iter()
+            .map(|translation| {
+                AuthoredTransform::Matrix(Mat4::from_trs(
+                    translation.into(),
+                    Quat::IDENTITY,
+                    Vec3::ONE,
+                ))
+            })
+            .collect(),
+    );
+
+    let (bytes, report) = common::exporter()
+        .export_to_bytes_with(
+            "skinned-instances.gltf",
+            &scene,
+            &ExportOptions::new().with_mode(ExportMode::Strict),
+        )
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    let host = &doc["nodes"][0];
+    assert_eq!(host["skin"], 0);
+    let attributes = &host["extensions"]["EXT_mesh_gpu_instancing"]["attributes"];
+    let translations = &doc["accessors"][attributes["TRANSLATION"].as_u64().unwrap() as usize];
+    assert_eq!(translations["count"], 2);
+    let view = &doc["bufferViews"][translations["bufferView"].as_u64().unwrap() as usize];
+    let offset = view["byteOffset"].as_u64().unwrap() as usize;
+    let uri = doc["buffers"][0]["uri"].as_str().unwrap();
+    let bin = STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
+    let actual = bin[offset..offset + 24].as_chunks::<4>().0;
+    let expected = placements.into_iter().flatten().map(f32::to_le_bytes);
+    assert!(actual.iter().copied().eq(expected));
 }

@@ -64,10 +64,11 @@ pub(super) fn flip_animations(
     scene: &mut Scene,
     ctx: &mut PassContext<'_>,
     pass: &'static str,
+    uv_animation_loss: impl FnMut(usize, usize) -> Result<(), PostProcessError>,
 ) -> Result<(), PostProcessError> {
     // Resolve the authored material values before the bindings themselves are flipped.
     let mut clips = std::mem::take(&mut scene.animations);
-    let result = flip_clips(scene, &mut clips, ctx, pass);
+    let result = flip_clips(scene, &mut clips, ctx, pass, uv_animation_loss);
     scene.animations = clips;
     result
 }
@@ -77,8 +78,9 @@ fn flip_clips(
     clips: &mut [AnimationClip],
     ctx: &mut PassContext<'_>,
     pass: &'static str,
+    mut uv_animation_loss: impl FnMut(usize, usize) -> Result<(), PostProcessError>,
 ) -> Result<(), PostProcessError> {
-    for clip in clips {
+    for (clip_index, clip) in clips.iter_mut().enumerate() {
         ctx.check_cancelled()?;
         let mut slot_indices = HashMap::<(MaterialId, &'static str), usize>::new();
         let mut slots = Vec::<Channels>::new();
@@ -109,22 +111,20 @@ fn flip_clips(
         for channels in slots {
             ctx.check_cancelled()?;
             let paths = channels.paths(clip);
-            let Some(base) = BaseValues::resolve(scene, &paths) else {
-                warn(
-                    ctx,
-                    pass,
-                    &paths.offset,
-                    "has no unambiguous zero-pivot binding; values were retained without UV conversion",
-                );
-                continue;
+            let reason = if let Some(base) = BaseValues::resolve(scene, &paths) {
+                if channels.flip(clip, base, &paths.offset, ctx)? {
+                    continue;
+                }
+                "could not preserve the exact UV offset curve; the offset correction uses the authored rotation and scale"
+            } else {
+                "has no unambiguous zero-pivot binding; values were retained without UV conversion"
             };
-            if !channels.flip(clip, base, &paths.offset, ctx)? {
-                warn(
-                    ctx,
-                    pass,
-                    &paths.offset,
-                    "could not preserve the exact UV offset curve; the offset correction uses the authored rotation and scale",
-                );
+            warn(ctx, pass, &paths.offset, reason);
+            for index in [channels.offset, channels.scale, channels.rotation]
+                .into_iter()
+                .flatten()
+            {
+                uv_animation_loss(clip_index, index)?;
             }
         }
     }
@@ -206,7 +206,7 @@ impl Channels {
     }
 
     fn flip(
-        self,
+        &self,
         clip: &mut AnimationClip,
         base: BaseValues,
         offset_path: &str,

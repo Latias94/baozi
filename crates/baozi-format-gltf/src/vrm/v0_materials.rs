@@ -1,22 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use baozi_core::{
     AlphaMode, BlendMode, ColorInterpretation, Material, MetadataMap, MetadataValue,
     PbrMetallicRoughness, ShadingModel, TextureBinding, TextureChannelSwizzle as Swizzle,
     TextureId, TextureRole, TextureTransform, ToonFactors, Vec2,
 };
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
-use serde::Deserialize;
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, util::alloc::try_reserve};
+use serde::{Deserialize, Deserializer, de};
+use serde_json::value::RawValue;
 
-use crate::schema::{Document, id};
+use crate::{integer, schema::Document};
 
 #[derive(Deserialize)]
-struct RawV0RootMaterials {
-    #[serde(default, rename = "materialProperties")]
-    material_properties: Option<Vec<RawV0MaterialProperty>>,
+struct RawV0RootMaterials<'a> {
+    #[serde(borrow, default, rename = "materialProperties")]
+    material_properties: Option<Vec<&'a RawValue>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawV0MaterialProperty {
     #[allow(dead_code)]
@@ -28,14 +29,32 @@ pub(crate) struct RawV0MaterialProperty {
     #[serde(default)]
     pub(crate) vector_properties: Option<HashMap<String, Vec<f32>>>,
     #[serde(default)]
-    pub(crate) texture_properties: Option<HashMap<String, i64>>,
+    texture_properties: Option<BTreeMap<String, RawTextureIndex>>,
+}
+
+struct RawTextureIndex(Option<TextureId>);
+
+impl<'de> Deserialize<'de> for RawTextureIndex {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let token = <&RawValue>::deserialize(input)?.get();
+        let magnitude = token.strip_prefix('-').unwrap_or(token);
+        let integer::Integer(index) = serde_json::from_str::<integer::Integer<u32>>(magnitude)
+            .map_err(|error| de::Error::custom(format!("VRM texture index: {error}")))?;
+        match (token.starts_with('-'), index) {
+            (true, 1) => Ok(Self(None)),
+            (true, 2..) => Err(de::Error::custom(
+                "VRM texture index must be nonnegative or -1",
+            )),
+            _ => Ok(Self(Some(TextureId(index)))),
+        }
+    }
 }
 
 pub(crate) fn load(
     doc: &Document,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Vec<RawV0MaterialProperty>, ImportError> {
-    if super::v0::has_v1(doc) {
+    if super::v0::has_v1_avatar(doc) {
         return Ok(Vec::new());
     }
     let Some(raw) = doc
@@ -45,7 +64,7 @@ pub(crate) fn load(
     else {
         return Ok(Vec::new());
     };
-    let parsed: RawV0RootMaterials = match serde_json::from_str(raw.get()) {
+    let parsed: RawV0RootMaterials<'_> = match serde_json::from_str(raw.get()) {
         Ok(parsed) => parsed,
         Err(error) => {
             if ctx.mode() == ImportMode::Strict {
@@ -72,14 +91,43 @@ pub(crate) fn load(
         }
         ctx.warn(Diagnostic::warning("gltf-vrm0-material", message));
     }
-    Ok(props)
+    let mut materials = Vec::new();
+    try_reserve(&mut materials, props.len(), "VRM 0.x materialProperties")?;
+    for (index, raw) in props.into_iter().enumerate() {
+        ctx.check_cancelled()?;
+        let material = serde_json::from_str::<RawV0MaterialProperty>(raw.get())
+            .map_err(|error| error.to_string())
+            .and_then(|material| {
+                for (name, &RawTextureIndex(texture)) in
+                    material.texture_properties.iter().flatten()
+                {
+                    if let Some(index) = texture.map(TextureId::index)
+                        && index >= doc.textures.len()
+                    {
+                        return Err(format!("{name} texture index {index} is out of range"));
+                    }
+                }
+                Ok(material)
+            });
+        materials.push(match material {
+            Ok(material) => material,
+            Err(error) => {
+                let message = format!("VRM 0.x materialProperties[{index}]: {error}");
+                if ctx.mode() == ImportMode::Strict {
+                    return Err(ImportError::invalid_data(message));
+                }
+                ctx.warn(Diagnostic::warning("gltf-vrm0-material", message));
+                // Keep this slot aligned with the glTF material table.
+                RawV0MaterialProperty::default()
+            }
+        });
+    }
+    Ok(materials)
 }
 
 pub(crate) fn apply(
     props: &RawV0MaterialProperty,
-    doc: &Document,
     material: &mut Material,
-    ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
     let Some(shader) = props.shader.as_deref() else {
         return Ok(());
@@ -89,18 +137,18 @@ pub(crate) fn apply(
         "VRM/UnlitTexture" => {
             material.shading_model = ShadingModel::Unlit;
             material.alpha_mode = AlphaMode::Opaque;
-            return apply_unlit_textures(props, doc, material, ctx);
+            return apply_unlit_textures(props, material);
         }
         "VRM/UnlitCutout" => {
             material.shading_model = ShadingModel::Unlit;
             let cutoff = float_prop(props, "_Cutoff").unwrap_or(0.5).max(0.0);
             material.alpha_mode = AlphaMode::Mask { cutoff };
-            return apply_unlit_textures(props, doc, material, ctx);
+            return apply_unlit_textures(props, material);
         }
         "VRM/UnlitTransparent" | "VRM/UnlitTransparentZWrite" => {
             material.shading_model = ShadingModel::Unlit;
             material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
-            return apply_unlit_textures(props, doc, material, ctx);
+            return apply_unlit_textures(props, material);
         }
         "VRM/MToon" => {}
         _ => return Ok(()),
@@ -339,9 +387,7 @@ pub(crate) fn apply(
             swizzle,
             strength,
             apply_uv.then_some(uv_transform).flatten(),
-            doc,
             material,
-            ctx,
         )?;
     }
     if let Some(transform) = uv_transform {
@@ -358,9 +404,7 @@ pub(crate) fn apply(
 
 fn apply_unlit_textures(
     props: &RawV0MaterialProperty,
-    doc: &Document,
     material: &mut Material,
-    ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
     let uv_transform = main_tex_transform(props);
     bind_texture(
@@ -371,9 +415,7 @@ fn apply_unlit_textures(
         Swizzle::RGBA,
         1.0,
         uv_transform,
-        doc,
         material,
-        ctx,
     )
 }
 
@@ -386,40 +428,35 @@ fn bind_texture(
     swizzle: Swizzle,
     strength: f32,
     transform: Option<TextureTransform>,
-    doc: &Document,
     material: &mut Material,
-    ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
-    let Some(&raw_index) = props
+    let Some(texture) = props
         .texture_properties
         .as_ref()
         .and_then(|map| map.get(name))
+        .and_then(|index| index.0)
     else {
         return Ok(());
     };
-    if raw_index < 0 {
-        return Ok(());
-    }
-    let index = raw_index as usize;
-    if index >= doc.textures.len() {
-        let message = format!("VRM 0.x {name} texture index {index} is out of range");
-        if ctx.mode() == ImportMode::Strict {
-            return Err(ImportError::invalid_data(message));
-        }
-        ctx.warn(Diagnostic::warning("gltf-vrm0-material", message));
-        return Ok(());
-    }
-    if material.bindings.iter().any(|binding| binding.role == role) {
-        return Ok(());
-    }
-    let mut binding = TextureBinding::new(role, TextureId(id(index)?));
+    let mut binding = TextureBinding::new(role, texture);
     binding.color_interpretation = color;
     binding.swizzle = swizzle;
     binding.strength = strength;
     if let Some(transform) = transform {
         binding.transform = transform;
     }
-    material.bindings.push(binding);
+    match material
+        .bindings
+        .iter_mut()
+        .find(|binding| binding.role == role)
+    {
+        Some(core_binding) if role == TextureRole::BaseColor => *core_binding = binding,
+        Some(_) => {}
+        None => {
+            try_reserve(&mut material.bindings, 1, "VRM texture bindings")?;
+            material.bindings.push(binding);
+        }
+    }
     Ok(())
 }
 

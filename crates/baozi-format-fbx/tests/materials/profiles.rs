@@ -284,6 +284,7 @@ const ARNOLD: &str = r#"
                 P: "custom|rough", "Float", "", "", 0.375
                 P: "Maya|specularIOR", "Float", "", "", 1.625
                 P: "Maya|transmission", "Float", "", "", 0.625
+                P: "Maya|transmissionDispersion", "Float", "", "", 40
                 P: "Maya|transmissionColor", "Color", "", "", 1,0.5,0.25
                 P: "Maya|transmissionDepth", "Float", "", "", 6
                 P: "Maya|specularAnisotropy", "Float", "", "", 0.75
@@ -330,6 +331,7 @@ fn arnold_binding_table_projects_values_and_texture_semantics() {
     assert_eq!(material.clearcoat.unwrap().roughness, 0.1);
     assert_eq!(material.ior, Some(1.625));
     assert_eq!(material.transmission.unwrap().factor, 0.625);
+    assert_eq!(material.dispersion, Some(0.5));
     let volume = material.volume.unwrap();
     assert_eq!(volume.attenuation_color, [1.0, 0.5, 0.25]);
     assert_eq!(volume.attenuation_distance, Some(6.0));

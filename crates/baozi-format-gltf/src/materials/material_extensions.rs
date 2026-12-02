@@ -3,7 +3,7 @@ use baozi_core::{
     MetadataMap, MetadataValue, PbrSpecularGlossiness, ShadingModel, SheenFactors, SpecularFactors,
     TextureRole, TransmissionFactors, VolumeFactors,
 };
-use baozi_import::{Diagnostic, ImportContext, ImportError};
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -12,6 +12,20 @@ use crate::schema::{Document, Extensions, extension};
 use super::{
     RawTextureInfo, TextureTable, appearance_properties, check_color_factor, keep_metadata,
 };
+
+pub(super) const SPEC_GLOSS: &str = "KHR_materials_pbrSpecularGlossiness";
+const METALLIC_ROUGHNESS_EXTENSIONS: &[&str] = &[
+    "KHR_materials_ior",
+    "KHR_materials_dispersion",
+    "KHR_materials_clearcoat",
+    "KHR_materials_sheen",
+    "KHR_materials_specular",
+    "KHR_materials_transmission",
+    "KHR_materials_diffuse_transmission",
+    "KHR_materials_volume",
+    "KHR_materials_anisotropy",
+    "KHR_materials_iridescence",
+];
 
 appearance_properties! {
     struct RawUnlit {}
@@ -81,6 +95,26 @@ appearance_properties! {
     }
 }
 
+pub(super) fn check_compatibility(
+    extensions: Option<&Extensions>,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    let Some(extensions) = extensions.filter(|extensions| extensions.contains_key(SPEC_GLOSS))
+    else {
+        return Ok(());
+    };
+    for &incompatible in METALLIC_ROUGHNESS_EXTENSIONS {
+        if extensions.contains_key(incompatible) {
+            let message = format!("glTF {SPEC_GLOSS} cannot be combined with {incompatible}");
+            if ctx.mode() == ImportMode::Strict {
+                return Err(ImportError::invalid_data(message));
+            }
+            ctx.warn(Diagnostic::warning("gltf-material-extension", message));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read_extensions(
     extensions: Option<&Extensions>,
     material: &mut Material,
@@ -95,6 +129,50 @@ pub(super) fn read_extensions(
         material.emissive_strength = raw.emissive_strength.unwrap_or(1.0);
         keep_metadata(&mut material.metadata, name, raw.metadata(doc)?);
     }
+    if let Some(raw) = extension::<RawSpecularGlossiness>(extensions, SPEC_GLOSS)? {
+        material.shading_model = ShadingModel::PbrSpecularGlossiness;
+        material.pbr_specular_glossiness = Some(PbrSpecularGlossiness {
+            diffuse: raw.diffuse_factor.unwrap_or([1.0; 4]),
+            specular: raw.specular_factor.unwrap_or([1.0; 3]),
+            glossiness: raw.glossiness_factor.unwrap_or(1.0),
+        });
+        textures.bind(
+            material,
+            Some((SPEC_GLOSS, raw.metadata(doc)?)),
+            &[
+                (Diffuse, raw.diffuse_texture.as_ref()),
+                (SpecularGlossiness, raw.specular_glossiness_texture.as_ref()),
+            ],
+        )?;
+    } else {
+        read_metallic_roughness_extensions(extensions, material, textures, ctx)?;
+    }
+    let name = "KHR_materials_unlit";
+    if let Some(raw) = extension::<RawUnlit>(extensions, name)? {
+        material.shading_model = ShadingModel::Unlit;
+        let details = raw.metadata(doc)?;
+        if extensions.is_some_and(|extensions| extensions.contains_key("VRMC_materials_mtoon")) {
+            material
+                .metadata
+                .insert(name.into(), MetadataValue::Map(details));
+        } else {
+            keep_metadata(&mut material.metadata, name, details);
+        }
+    }
+    #[cfg(feature = "vrm")]
+    read_mtoon(extensions, material, textures, ctx)?;
+    Ok(())
+}
+
+fn read_metallic_roughness_extensions(
+    extensions: Option<&Extensions>,
+    material: &mut Material,
+    textures: &TextureTable<'_>,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    use TextureRole::*;
+
+    let doc = textures.doc;
     let name = "KHR_materials_ior";
     if let Some(raw) = extension::<RawIor>(extensions, name)? {
         let ior = raw.ior.unwrap_or(1.5);
@@ -263,37 +341,6 @@ pub(super) fn read_extensions(
             ],
         )?;
     }
-    let name = "KHR_materials_pbrSpecularGlossiness";
-    if let Some(raw) = extension::<RawSpecularGlossiness>(extensions, name)? {
-        material.shading_model = ShadingModel::PbrSpecularGlossiness;
-        material.pbr_specular_glossiness = Some(PbrSpecularGlossiness {
-            diffuse: raw.diffuse_factor.unwrap_or([1.0; 4]),
-            specular: raw.specular_factor.unwrap_or([1.0; 3]),
-            glossiness: raw.glossiness_factor.unwrap_or(1.0),
-        });
-        textures.bind(
-            material,
-            Some((name, raw.metadata(doc)?)),
-            &[
-                (Diffuse, raw.diffuse_texture.as_ref()),
-                (SpecularGlossiness, raw.specular_glossiness_texture.as_ref()),
-            ],
-        )?;
-    }
-    let name = "KHR_materials_unlit";
-    if let Some(raw) = extension::<RawUnlit>(extensions, name)? {
-        material.shading_model = ShadingModel::Unlit;
-        let details = raw.metadata(doc)?;
-        if extensions.is_some_and(|extensions| extensions.contains_key("VRMC_materials_mtoon")) {
-            material
-                .metadata
-                .insert(name.into(), MetadataValue::Map(details));
-        } else {
-            keep_metadata(&mut material.metadata, name, details);
-        }
-    }
-    #[cfg(feature = "vrm")]
-    read_mtoon(extensions, material, textures, ctx)?;
     Ok(())
 }
 

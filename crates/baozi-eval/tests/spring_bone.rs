@@ -155,6 +155,25 @@ fn v0_terminal_joint_uses_a_seven_centimeter_tail_and_resets() {
 }
 
 #[test]
+fn standalone_spring_bone_keeps_v1_terminal_behavior_on_a_v0_avatar() {
+    let (mut scene, _root, _head, tip) =
+        horizontal_chain_scene(VrmSpecVersion::V0, 0.0, 0.0, 0.0, false);
+    let spring_bone = scene.vrm.as_mut().unwrap().spring_bone.as_mut().unwrap();
+    spring_bone.spec_version = "1.0".into();
+    spring_bone.springs[0]
+        .joints
+        .last_mut()
+        .unwrap()
+        .gravity_power = 0.07;
+
+    let mut pose = ScenePose::from_rest(&scene).unwrap();
+    let rest = pose.worlds()[tip];
+    let mut solver = VrmSpringBoneSolver::new(&scene, &pose).unwrap();
+    solver.step(&scene, &mut pose, 1.0).unwrap();
+    assert_eq!(pose.worlds()[tip], rest);
+}
+
+#[test]
 fn intermediate_node_worlds_match_a_direct_chain() {
     let (direct, _root, head, tip) =
         horizontal_chain_scene(VrmSpecVersion::V1, 0.5, 2.0, 0.4, false);

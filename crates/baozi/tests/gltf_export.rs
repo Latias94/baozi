@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use baozi::export::formats::{
-    GltfBufferLayout, GltfExportExtension, GltfExportExtensionContext, GltfExportExtensions,
-    GltfExtensionTarget, GltfImageLayout,
+    GltfBufferLayout, GltfCompression, GltfExportExtension, GltfExportExtensionContext,
+    GltfExportExtensions, GltfExtensionTarget, GltfImageLayout,
 };
 use baozi::export::{
     ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportOption,
@@ -1259,6 +1259,65 @@ fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
 }
 
 #[test]
+fn gltf_vertex_strides_match_float_and_quantized_rows() {
+    let mut data = primitive();
+    data.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
+    ));
+    data.texcoords.push(TexcoordChannel {
+        name: Some("TEXCOORD_0".into()),
+        domain: AttributeDomain::Vertex,
+        values: TexcoordValues::Vec2(vec![[0.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+    });
+    let scene = triangle_scene(data);
+    let (glb, report) = exporter()
+        .with_option(GltfCompression::Quantized)
+        .export_to_bytes("quantized.glb", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let document = assert_glb(&glb);
+    let attributes = &document["meshes"][0]["primitives"][0]["attributes"];
+    for (semantic, component, stride) in [
+        ("POSITION", 5126, 12),
+        ("NORMAL", 5122, 8),
+        ("TEXCOORD_0", 5123, 4),
+    ] {
+        let accessor = &document["accessors"][attributes[semantic].as_u64().unwrap() as usize];
+        let view = &document["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        assert_eq!(accessor["componentType"], component, "{semantic}");
+        assert_eq!(view["byteStride"], stride, "{semantic}");
+        assert_eq!(view["byteLength"], 3 * stride, "{semantic}");
+    }
+    let copy = validate_gltf_output("quantized.glb", &glb);
+    let actual = &copy.meshes[0].primitives[0];
+    let expected = &scene.meshes[0].primitives[0];
+    assert_eq!(actual.normals, expected.normals);
+    assert_eq!(actual.texcoords, expected.texcoords);
+}
+
+#[test]
+fn gltf_meshopt_vertex_view_declares_its_decoded_stride() {
+    let scene = triangle_scene(Primitive::new(
+        TopologyKind::Points,
+        vec![[0.0_f32, 0.0, 1.0]; 64].into(),
+    ));
+    let (bytes, report) = exporter()
+        .with_option(GltfCompression::Meshopt)
+        .export_to_bytes("compressed.gltf", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let position = &document["meshes"][0]["primitives"][0]["attributes"]["POSITION"];
+    let accessor = &document["accessors"][position.as_u64().unwrap() as usize];
+    let view = &document["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+    let compressed = &view["extensions"]["EXT_meshopt_compression"];
+    assert_eq!(compressed["filter"], "EXPONENTIAL");
+    assert_eq!(view["byteStride"], 12);
+    assert_eq!(view["byteStride"], compressed["byteStride"]);
+}
+
+#[test]
 fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
     let mut data = primitive();
     data.normals = Some(TypedAttribute {
@@ -1321,6 +1380,11 @@ fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
     let (glb, _) = exporter().export_to_bytes("deformed.glb", &scene).unwrap();
     let document = assert_glb(&glb);
     let primitive = &document["meshes"][0]["primitives"][0];
+    let joints = primitive["attributes"]["JOINTS_0"].as_u64().unwrap() as usize;
+    let joints_view = document["accessors"][joints]["bufferView"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(document["bufferViews"][joints_view]["byteStride"], 8);
     assert!(primitive["attributes"]["JOINTS_1"].is_number());
     let morph = primitive["targets"][0]["POSITION"].as_u64().unwrap() as usize;
     assert_eq!(document["accessors"][morph]["sparse"]["count"], 1);
@@ -1337,8 +1401,7 @@ fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
         assert_eq!(input["max"], json!([max]));
     }
     assert_eq!(document["meshes"][0]["weights"], json!([0.25]));
-    khronos("deformed.glb", &glb);
-    let copy = without_source_indices(importer().read_bytes("deformed.glb", &glb).unwrap().scene);
+    let copy = without_source_indices(validate_gltf_output("deformed.glb", &glb));
     assert_eq!(
         copy.meshes[0].primitives[0].morph_deltas,
         scene.meshes[0].primitives[0].morph_deltas

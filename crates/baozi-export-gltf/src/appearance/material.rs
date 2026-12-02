@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use super::binding::{self, Group};
 use super::{
-    Builder, JsonObject, Target, appearance_host_object, appearance_object, metadata_map, mtoon,
+    Builder, JsonObject, Target, TextureSource, appearance_host_object, appearance_object,
+    metadata_map, mtoon,
 };
 use baozi_export::{ExportContext, ExportError};
 
@@ -116,7 +117,7 @@ impl MaterialRow {
 
 pub(super) fn write<'scene>(
     builder: &mut Builder<'scene, '_>,
-    texture_ids: &[Option<usize>],
+    texture_ids: &[Option<TextureSource>],
     index: usize,
     material: &'scene Material,
 ) -> Result<JsonObject, ExportError> {
@@ -134,13 +135,14 @@ pub(super) fn write<'scene>(
                 || binding::is_slot_field(Group::Material, field)
         },
     )?;
-    let pbr = appearance_object(
-        builder.ctx,
-        None,
-        metadata_map(&material.metadata, PBR),
-        &location,
-        |field| binding::is_slot_field(Group::Pbr, field),
-    )?;
+    let pbr_metadata = metadata_map(&material.metadata, PBR);
+    let authored_factors = match pbr_metadata.get("gltf.authoredFactors") {
+        Some(MetadataValue::Uint(mask)) if *mask < 0b111 => Some(*mask),
+        _ => None,
+    };
+    let pbr = appearance_object(builder.ctx, None, pbr_metadata, &location, |field| {
+        field == "gltf.authoredFactors" || binding::is_slot_field(Group::Pbr, field)
+    })?;
     let mut row = MaterialRow {
         core,
         pbr,
@@ -149,12 +151,33 @@ pub(super) fn write<'scene>(
     };
     let pbr = pbr_factors(builder.ctx, material, &location)?;
     if let Some(factors) = pbr {
-        row.pbr
-            .insert("baseColorFactor".into(), json!(factors.base_color));
-        row.pbr
-            .insert("metallicFactor".into(), json!(factors.metallic));
-        row.pbr
-            .insert("roughnessFactor".into(), json!(factors.roughness));
+        for (index, (field, value, is_default)) in [
+            (
+                "baseColorFactor",
+                json!(factors.base_color),
+                factors.base_color == [1.0; 4],
+            ),
+            (
+                "metallicFactor",
+                json!(factors.metallic),
+                factors.metallic == 1.0,
+            ),
+            (
+                "roughnessFactor",
+                json!(factors.roughness),
+                factors.roughness == 1.0,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if row.model != Model::SpecGloss
+                || !is_default
+                || authored_factors.is_none_or(|mask| mask & (1 << index) != 0)
+            {
+                row.pbr.insert(field.into(), value);
+            }
+        }
     }
     if material.double_sided {
         row.core.insert("doubleSided".into(), json!(true));
@@ -237,7 +260,7 @@ pub(super) fn write<'scene>(
     if row.model == Model::Toon && material.metadata.contains_key(UNLIT) {
         row.extensions.entry(UNLIT).or_default();
     }
-    if !row.pbr.is_empty() {
+    if !row.pbr.is_empty() || (authored_factors.is_some() && pbr.is_some()) {
         row.core.insert(PBR.into(), Value::Object(row.pbr));
     }
     let mut extensions = JsonObject::new();
@@ -557,7 +580,7 @@ fn write_lobes(
 fn write_bindings<'scene>(
     builder: &mut Builder<'scene, '_>,
     row: &mut MaterialRow,
-    texture_ids: &[Option<usize>],
+    texture_ids: &[Option<TextureSource>],
     (material_index, material): (usize, &'scene Material),
     pbr: PbrMetallicRoughness,
     location: &str,
@@ -610,7 +633,7 @@ fn write_bindings<'scene>(
             )?;
             continue;
         }
-        let Some(texture) = texture_ids[binding.texture.index()] else {
+        let Some(source) = texture_ids[binding.texture.index()] else {
             builder.ctx.warn_loss(
                 "gltf.texture_missing",
                 format!("{location} references a texture whose image could not be exported"),
@@ -624,6 +647,11 @@ fn write_bindings<'scene>(
             )?;
             continue;
         }
+        let Some(texture) =
+            source.binding_index(builder.ctx, binding.color_interpretation, &location)?
+        else {
+            continue;
+        };
         let metadata = slot.metadata(&material.metadata);
         let target = Target::TextureInfo {
             material: material_index,

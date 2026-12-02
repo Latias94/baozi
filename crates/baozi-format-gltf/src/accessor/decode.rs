@@ -7,7 +7,9 @@ use crate::budget::{DecodeBudget, decoded_array};
 use crate::resources::{Buffers, DecodeContext};
 use crate::schema::{Document, item};
 
-use super::{Accessor, Component, Layout, Shape, Source, Span, bounds_mismatch, invalid};
+use super::{
+    Accessor, Component, Layout, Shape, Source, SourceRow, Span, bounds_mismatch, invalid,
+};
 
 #[derive(Clone, Copy)]
 struct SparseData<'a> {
@@ -72,7 +74,7 @@ impl SparseSpans {
             if row.is_multiple_of(4096) {
                 ctx.check_cancelled()?;
             }
-            let target = self.component.raw(indices.row(row), 0) as usize;
+            let target = self.component.raw(indices.row(row).bytes, 0) as usize;
             if target >= count || previous.is_some_and(|last| last >= target) {
                 return Err(invalid("sparse indices must be increasing and in range"));
             }
@@ -88,13 +90,27 @@ impl SparseSpans {
 }
 
 impl<'a> SparseData<'a> {
-    fn entries(self) -> impl Iterator<Item = (u32, &'a [u8])> {
+    fn entries(self) -> impl Iterator<Item = (u32, SourceRow<'a>)> {
         (0..self.count).map(move |row| {
             (
-                self.component.raw(self.indices.row(row), 0) as u32,
+                self.component.raw(self.indices.row(row).bytes, 0) as u32,
                 self.values.row(row),
             )
         })
+    }
+}
+
+struct Extrema<const N: usize> {
+    min: [f64; N],
+    max: [f64; N],
+}
+
+impl<const N: usize> Extrema<N> {
+    fn empty() -> Self {
+        Self {
+            min: [f64::INFINITY; N],
+            max: [f64::NEG_INFINITY; N],
+        }
     }
 }
 
@@ -182,6 +198,7 @@ impl<'a> AccessorData<'a> {
             base: Some(Source {
                 bytes,
                 stride: layout.stride,
+                quaternion_filtered: false,
             }),
             sparse,
             divisor,
@@ -216,7 +233,7 @@ impl<'a> AccessorData<'a> {
                 .peek()
                 .is_some_and(|&(target, _)| target as usize == row)
             {
-                patches.next().map(|(_, bytes)| bytes)
+                patches.next().map(|(_, row)| row)
             } else {
                 self.base.map(|base| base.row(row))
             }
@@ -226,7 +243,7 @@ impl<'a> AccessorData<'a> {
 
     fn visit(
         &self,
-        rows: impl Iterator<Item = Option<&'a [u8]>>,
+        rows: impl Iterator<Item = Option<SourceRow<'a>>>,
         missing_zeros: bool,
         complete: bool,
         ctx: &mut impl DecodeContext,
@@ -235,28 +252,37 @@ impl<'a> AccessorData<'a> {
         let check_bounds = complete && (self.base.is_some() || self.sparse.is_some());
         let check_min = check_bounds && self.accessor.min.is_some();
         let check_max = check_bounds && self.accessor.max.is_some();
-        let mut min = [f64::INFINITY; 16];
-        let mut max = [f64::NEG_INFINITY; 16];
+        let quaternion_encoding = self.accessor.encoding() == (Shape::Vec4, Component::I16, true);
+        let mut exact = Extrema::<16>::empty();
+        let mut quaternion = Extrema::<16>::empty();
         if missing_zeros {
-            min.fill(0.0);
-            max.fill(0.0);
+            exact.min.fill(0.0);
+            exact.max.fill(0.0);
         }
         let mut components = [0.0; 16];
         let values = &mut components[..self.accessor.shape.lanes()];
-        for (row, bytes) in rows.enumerate() {
+        for (row, data) in rows.enumerate() {
             if row.is_multiple_of(4096) {
                 ctx.check_cancelled()?;
             }
+            let extrema = if quaternion_encoding
+                && data.as_ref().is_some_and(|row| row.quaternion_filtered)
+            {
+                &mut quaternion
+            } else {
+                &mut exact
+            };
+            let bytes = data.map(|row| row.bytes);
             for (lane, value) in values.iter_mut().enumerate() {
                 let raw = bytes.map_or(0.0, |bytes| self.layout.raw(bytes, lane));
                 if !raw.is_finite() {
                     return Err(self.non_finite());
                 }
                 if check_min {
-                    min[lane] = min[lane].min(raw);
+                    extrema.min[lane] = extrema.min[lane].min(raw);
                 }
                 if check_max {
-                    max[lane] = max[lane].max(raw);
+                    extrema.max[lane] = extrema.max[lane].max(raw);
                 }
                 // Widen before division so each normalized integer rounds only once to f32.
                 *value = self
@@ -266,22 +292,42 @@ impl<'a> AccessorData<'a> {
             emit(row, values)?;
         }
         if check_bounds {
-            self.check_extrema(&min, &max, ctx)?;
+            self.check_extrema(&exact, &quaternion, ctx)?;
         }
         Ok(())
     }
 
-    fn check_extrema(
+    fn check_extrema<const N: usize>(
         &self,
-        min: &[f64],
-        max: &[f64],
+        exact: &Extrema<N>,
+        quaternion: &Extrema<N>,
         ctx: &mut impl DecodeContext,
     ) -> Result<(), ImportError> {
         let mut rounded = false;
-        for (declared, observed) in [(&self.accessor.min, min), (&self.accessor.max, max)] {
-            for (&bound, &actual) in declared.iter().flatten().zip(observed) {
+        type Compare = fn(f64, f64) -> f64;
+        for (declared, exact, filtered, compare) in [
+            (
+                &self.accessor.min,
+                &exact.min,
+                &quaternion.min,
+                f64::min as Compare,
+            ),
+            (&self.accessor.max, &exact.max, &quaternion.max, f64::max),
+        ] {
+            for (&bound, (&fixed, &filtered)) in
+                declared.iter().flatten().zip(exact.iter().zip(filtered))
+            {
                 let bound = self.accessor.bound(bound);
+                let actual = compare(fixed, filtered);
                 if bound == actual {
+                    continue;
+                }
+                // Quaternion reconstruction can differ by one raw i16 step. Sparse patches and
+                // implicit zeros still constrain the extrema exactly.
+                if filtered.is_finite()
+                    && (compare(fixed, filtered - 1.0)..=compare(fixed, filtered + 1.0))
+                        .contains(&bound)
+                {
                     continue;
                 }
                 if self.draco && ctx.mode() == ImportMode::Lenient {
@@ -351,7 +397,14 @@ impl<'a> AccessorData<'a> {
                 }
                 values.extend_from_slice(chunk);
             }
-            self.check_extrema(&min.map(f64::from), &max.map(f64::from), ctx)?;
+            self.check_extrema(
+                &Extrema {
+                    min: min.map(f64::from),
+                    max: max.map(f64::from),
+                },
+                &Extrema::empty(),
+                ctx,
+            )?;
             return Ok(values);
         }
         self.for_each(ctx, |_, row| {
@@ -376,9 +429,9 @@ impl<'a> AccessorData<'a> {
             ])?;
             let mut indices = decoded_array(sparse.count, "morph indices")?;
             let mut values = decoded_array(sparse.count, "morph values")?;
-            let rows = sparse.entries().map(|(index, bytes)| {
+            let rows = sparse.entries().map(|(index, row)| {
                 indices.push(index);
-                Some(bytes)
+                Some(row)
             });
             self.visit(
                 rows,

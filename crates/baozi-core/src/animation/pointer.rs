@@ -148,11 +148,20 @@ impl GltfAnimationPointer {
         self.property == Property::NodeVisibility
     }
 
-    /// Checks the shape, finiteness and individual component range of a property value.
-    /// Spline derivatives are not property values.
+    /// Checks the shape, finiteness and component range of a static property value.
+    /// Material IOR accepts zero for specular-glossiness compatibility.
     pub fn accepts_value(self, components: &[f32]) -> bool {
-        let field = self.property.descriptor();
-        components.len() == field.components && components.iter().all(|&v| field.limits.accepts(v))
+        self.property.descriptor().accepts(components)
+    }
+
+    /// Checks the shape, finiteness and component range of an animated key value.
+    /// Material IOR must be at least one. Spline derivatives may lie outside the key value range.
+    pub fn accepts_animated_value(self, components: &[f32]) -> bool {
+        let mut field = self.property.descriptor();
+        if matches!(field.limits, Limits::Ior) {
+            field.limits = Limits::AtLeastOne;
+        }
+        field.accepts(components)
     }
 
     /// Resolves the current authored value, or returns `None` for an unavailable property.
@@ -257,6 +266,12 @@ struct Field {
     limits: Limits,
 }
 
+impl Field {
+    fn accepts(&self, components: &[f32]) -> bool {
+        components.len() == self.components && components.iter().all(|&v| self.limits.accepts(v))
+    }
+}
+
 macro_rules! fields {
     ($name:ident { $($variant:ident = ($parent:literal, $key:literal, $components:literal, $limits:ident)),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -356,5 +371,30 @@ impl LightField {
             ) => AnimationPointerValue::Scalar(outer_cone_angle),
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GltfAnimationPointer;
+
+    #[test]
+    fn material_ior_accepts_the_zero_sentinel_only_as_a_static_value() {
+        let pointer =
+            GltfAnimationPointer::parse("/materials/0/extensions/KHR_materials_ior/ior").unwrap();
+        for (value, base, animated) in [
+            (0.0, true, false),
+            (0.5, false, false),
+            (1.0, true, true),
+            (1.5, true, true),
+            (f32::INFINITY, false, false),
+        ] {
+            assert_eq!(pointer.accepts_value(&[value]), base);
+            assert_eq!(pointer.accepts_animated_value(&[value]), animated);
+        }
+        assert!(!pointer.accepts_animated_value(&[1.0; 2]));
+
+        let cutoff = GltfAnimationPointer::parse("/materials/0/alphaCutoff").unwrap();
+        assert!(cutoff.accepts_animated_value(&[0.0]));
     }
 }

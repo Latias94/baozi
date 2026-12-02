@@ -23,8 +23,7 @@ use baozi_core::{
     FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind, ValidationError,
 };
 use baozi_postprocess::{
-    ConvertSpace, PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass as _,
-    Triangulate,
+    ConvertSpace, PassContext, PostProcessError, PostProcessErrorKind, Triangulate,
 };
 use serde_json::{Map, Value, json};
 
@@ -93,27 +92,44 @@ fn build_document(
     }
     let source_space = scene.space;
     let converted = adapt_scene(scene, ctx)?;
-    let scene = converted.as_ref();
+    let scene = converted.scene.as_ref();
     let extensions = RegisteredExtensions::prepare(ctx)?;
     let mut builder = Builder::new(ctx, options.compression, extensions);
     builder.document_metadata(&scene.metadata)?;
     appearance::write(&mut builder, scene, options.image_layout)?;
     let (meshes, materials) = geometry::write(&mut builder, scene)?;
-    appearance::require_spec_gloss_without_fallback(&mut builder)?;
     let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
-    animation::write(&mut builder, scene, &mut graph, materials, source_space)?;
-    vrm::write(&mut builder, scene, &mut graph)?;
+    animation::write(
+        &mut builder,
+        scene,
+        &mut graph,
+        &materials,
+        source_space,
+        &converted.uv_animation_losses,
+    )?;
+    appearance::require_spec_gloss_without_fallback(&mut builder)?;
+    vrm::write(&mut builder, scene, &mut graph, &materials)?;
     graph.finish(&mut builder, scene)?;
     builder.finish_xmp();
     let extensions = std::mem::take(&mut builder.extensions);
-    let builder = extensions.apply(builder, scene, &meshes)?;
+    let mut builder = extensions.apply(builder, scene, &meshes)?;
+    builder.require_authored_extensions(&scene.metadata)?;
     builder.finish(glb, options.buffer_layout)
+}
+
+struct AdaptedScene<'a> {
+    scene: Cow<'a, Scene>,
+    uv_animation_losses: Vec<(usize, usize)>,
 }
 
 fn adapt_scene<'a>(
     scene: &'a Scene,
     ctx: &mut ExportContext<'_>,
-) -> Result<Cow<'a, Scene>, ExportError> {
+) -> Result<AdaptedScene<'a>, ExportError> {
+    let borrowed = || AdaptedScene {
+        scene: Cow::Borrowed(scene),
+        uv_animation_losses: Vec::new(),
+    };
     let topologies = || {
         scene
             .meshes
@@ -123,7 +139,7 @@ fn adapt_scene<'a>(
     let polygons = topologies().any(|topology| topology == TopologyKind::Polygons);
     let convert_space = scene.space != SceneSpace::GLTF;
     if !polygons && !convert_space {
-        return Ok(Cow::Borrowed(scene));
+        return Ok(borrowed());
     }
     if polygons {
         ctx.warn_loss(
@@ -225,7 +241,7 @@ fn adapt_scene<'a>(
             .is_identity(scene.space)
             .map_err(adaptation_error)?
         {
-            return Ok(Cow::Borrowed(scene));
+            return Ok(borrowed());
         }
     }
     let mut converted = scene.clone();
@@ -233,11 +249,13 @@ fn adapt_scene<'a>(
     if polygons {
         Triangulate::polygons(&mut converted, &mut passes).map_err(adaptation_error)?;
     }
-    if convert_space {
+    let uv_animation_losses = if convert_space {
         ConvertSpace::gltf()
-            .run(&mut converted, &mut passes)
-            .map_err(adaptation_error)?;
-    }
+            .run_with_uv_animation_losses(&mut converted, &mut passes)
+            .map_err(adaptation_error)?
+    } else {
+        Vec::new()
+    };
     ctx.check_cancelled()?;
     GltfExporter
         .validate_scene(&converted)
@@ -248,7 +266,10 @@ fn adapt_scene<'a>(
             ctx.warn_loss("gltf.adaptation", diagnostic.message)?;
         }
     }
-    Ok(Cow::Owned(converted))
+    Ok(AdaptedScene {
+        scene: Cow::Owned(converted),
+        uv_animation_losses,
+    })
 }
 
 fn adaptation_error(error: PostProcessError) -> ExportError {
@@ -339,7 +360,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         let rest = metadata
             .iter()
             .filter(|(key, value)| match (key.as_str(), value) {
-                ("extras" | "asset.extras", _)
+                ("extras" | "asset.extras" | "gltf.extensionsRequired", _)
                 | ("gltf.scene", MetadataValue::Map(_))
                 | ("asset.generator" | "asset.copyright", MetadataValue::String(_)) => false,
                 _ => {
@@ -471,6 +492,20 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
     fn require(&mut self, name: &'static str) {
         self.extend(name);
         self.required.insert(Cow::Borrowed(name));
+    }
+
+    fn require_authored_extensions(&mut self, metadata: &MetadataMap) -> Result<(), ExportError> {
+        if let Some(MetadataValue::Array(names)) = metadata.get("gltf.extensionsRequired") {
+            for name in names {
+                self.ctx.check_cancelled()?;
+                if let MetadataValue::String(name) = name
+                    && let Some(emitted) = self.used.get(name.as_str())
+                {
+                    self.required.insert(emitted.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn root_extension(&mut self, name: &'static str, value: Value) {

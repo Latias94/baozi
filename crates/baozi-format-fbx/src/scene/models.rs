@@ -17,6 +17,8 @@ pub(crate) struct Model {
     pub(crate) transform: ModelTransform,
     pub(crate) targets: [NodeId; 3],
     pub(crate) translation_offset: [f64; 3],
+    pub(super) show_attachments: bool,
+    inherits_visibility: bool,
     anchor: NodeId,
     animated: bool,
     rotation_animated: bool,
@@ -95,10 +97,9 @@ pub(super) fn read_models(
             .map(|name| copy_string(name, context))
             .transpose()?;
         node.transform = transform.local();
-        let authored = PropertySet::new(object.element, None);
-        let show = authored.integer("Show")?;
-        let visibility = authored.number("Visibility")?;
-        node.visible = show != Some(0) && visibility != Some(0.0);
+        let show_attachments = properties.integer("Show")? != Some(0);
+        node.visible = properties.number("Visibility")? != Some(0.0);
+        let inherits_visibility = properties.integer("Visibility Inheritance")? != Some(0);
         properties.capture_user_metadata(&mut node.metadata, budget, context)?;
         let id = NodeId::try_from(scene.nodes.len()).map_err(|_| invalid("node ID exceeds u32"))?;
         scene.nodes.push(node);
@@ -109,6 +110,8 @@ pub(super) fn read_models(
             transform,
             targets: [id; 3],
             translation_offset: [0.0; 3],
+            show_attachments,
+            inherits_visibility,
             anchor: id,
             animated: false,
             rotation_animated: false,

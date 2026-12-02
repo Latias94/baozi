@@ -268,6 +268,60 @@ fn one_vertex_can_fit_in_a_view_shorter_than_its_stride() {
 }
 
 #[test]
+fn normalized_byte_vertex_accessors_allow_a_two_byte_offset_with_four_byte_stride() {
+    let importer = importer(ImportMode::Strict);
+    let bytes = [0, 0, 0x80, 0x81, 0, 0x7f, 1, 3, 0xff, 0x7f];
+    for (component, expected) in [
+        (
+            5120,
+            vec![
+                -1.0,
+                -1.0,
+                0.0,
+                1.0,
+                1.0 / 127.0,
+                3.0 / 127.0,
+                -1.0 / 127.0,
+                1.0,
+            ],
+        ),
+        (
+            5121,
+            bytes[2..]
+                .iter()
+                .map(|&byte| f32::from(byte) / 255.0)
+                .collect(),
+        ),
+    ] {
+        let accessor = json!({"bufferView":0,"byteOffset":0,
+            "type":"VEC4","componentType":component,"count":2,"normalized":true});
+        let mut document = custom_attribute_document(2, accessor, &bytes);
+        document["bufferViews"][0]["byteOffset"] = json!(2);
+        document["bufferViews"][0]["byteLength"] = json!(bytes.len() - 2);
+        document["bufferViews"][0]["byteStride"] = json!(4);
+        let report = read(&importer, &document).unwrap();
+        assert_eq!(
+            report.scene.meshes[0].primitives[0].custom_attributes[0].data,
+            CustomAttributeData::F32(expected.clone())
+        );
+
+        let misaligned_accessor = json!({"bufferView":0,"byteOffset":2,
+            "type":"VEC4","componentType":component,"count":2,"normalized":true});
+        let mut invalid = custom_attribute_document(2, misaligned_accessor, &bytes);
+        invalid["bufferViews"][0]["byteOffset"] = json!(0);
+        invalid["bufferViews"][0]["byteLength"] = json!(bytes.len());
+        invalid["bufferViews"][0]["byteStride"] = json!(4);
+        let error = read(&importer, &invalid).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid accessor alignment or byte stride"),
+            "component {component}: {error}"
+        );
+    }
+}
+
+#[test]
 fn short_vertex_views_still_require_valid_strides_and_spans() {
     let importer = importer(ImportMode::Strict);
     let document = strided_vertex_document();

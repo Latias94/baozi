@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_core::vrm::{
     VrmAvatar, VrmExpression, VrmExpressionOverride, VrmFirstPerson, VrmHumanoid, VrmLookAt,
@@ -16,6 +16,7 @@ pub(super) struct OutputIds<'a> {
     pub instance_nodes: &'a [Vec<usize>],
     pub meshes: Option<&'a [Value]>,
     pub images: &'a [Option<usize>],
+    pub material_destinations: &'a BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl OutputIds<'_> {
@@ -41,6 +42,7 @@ pub(super) fn write(
     ctx: &mut ExportContext<'_>,
     value: &VrmAvatar,
     ids: &OutputIds<'_>,
+    detached: bool,
 ) -> Result<(Value, bool), ExportError> {
     let mut output = object(ctx, &value.metadata)?;
     let mut missing = false;
@@ -66,7 +68,7 @@ pub(super) fn write(
         value
             .first_person
             .as_ref()
-            .map(|value| first_person(ctx, value, ids, &mut missing))
+            .map(|value| first_person(ctx, value, ids, detached, &mut missing))
             .transpose()?,
     );
     optional(
@@ -166,9 +168,14 @@ fn first_person(
     ctx: &mut ExportContext<'_>,
     value: &VrmFirstPerson,
     ids: &OutputIds<'_>,
+    detached: bool,
     missing: &mut bool,
 ) -> Result<Value, ExportError> {
     let mut output = object(ctx, &value.metadata)?;
+    if detached && let Some(bone) = value.first_person_bone {
+        // The exported graph starts with the source nodes in arena order.
+        field(&mut output, "firstPersonBone", bone.index());
+    }
     let mut annotations = Vec::new();
     for value in &value.mesh_annotations {
         ctx.check_cancelled()?;
@@ -323,7 +330,6 @@ fn expression(
 
     let mut colors = Vec::new();
     for value in &value.material_color_binds {
-        let mut binding = object(ctx, &value.metadata)?;
         let kind = match value.kind {
             VrmMaterialColorKind::Color => "color",
             VrmMaterialColorKind::EmissionColor => "emissionColor",
@@ -338,10 +344,20 @@ fn expression(
                 ));
             }
         };
-        field(&mut binding, "material", value.material.index());
-        field(&mut binding, "type", kind);
-        field(&mut binding, "targetValue", json!(value.target_value));
-        colors.push(Value::Object(binding));
+        let material = value.material.index();
+        let destinations = ids.material_destinations.get(&material);
+        for destination in destinations
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(destinations.is_none().then_some(material))
+        {
+            let mut binding = object(ctx, &value.metadata)?;
+            field(&mut binding, "material", destination);
+            field(&mut binding, "type", kind);
+            field(&mut binding, "targetValue", json!(value.target_value));
+            colors.push(Value::Object(binding));
+        }
     }
     optional(
         &mut output,

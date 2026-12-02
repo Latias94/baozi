@@ -142,9 +142,17 @@ impl<'a> Projection<'a> {
         let Some(projected) = host.and_then(|host| pointer.with_host(host)) else {
             return Ok(Resolution::OutsideScene);
         };
-        if projected.base_value(scene).is_none() {
+        let Some(base) = projected.base_value(scene) else {
             return Err(ImportError::invalid_data(format!(
                 "{pointer} has no supported authored or default value"
+            )));
+        };
+        // A static zero IOR locks the material into specular-glossiness compatibility mode.
+        if projected.accepts_value(base.as_slice())
+            && !projected.accepts_animated_value(base.as_slice())
+        {
+            return Err(ImportError::invalid_data(format!(
+                "{pointer} has a static IOR of zero and cannot be animated"
             )));
         }
         Ok(Resolution::Retained(ResolvedTarget::Pointer(projected)))
@@ -191,11 +199,9 @@ pub(super) fn read_values(
     let output = item(&doc.accessors, index, "animation pointer output accessor")?;
     let (shape, component, normalized) = output.encoding();
     if pointer.is_bool() {
-        if (shape, component, normalized) != (Shape::Scalar, Component::U8, false)
-            || output.count() != count
-        {
+        if (shape, component) != (Shape::Scalar, Component::U8) || output.count() != count {
             return Err(ImportError::invalid_data(format!(
-                "animation pointer output accessor {index} must be non-normalized SCALAR UNSIGNED_BYTE with one value per key for {pointer}"
+                "animation pointer output accessor {index} must be SCALAR UNSIGNED_BYTE with one value per key for {pointer}"
             )));
         }
         let mut values = resources
@@ -254,7 +260,7 @@ fn rows<const N: usize>(
             .iter()
             .skip(stride / 2)
             .step_by(stride)
-            .any(|row: &[f32; N]| !pointer.accepts_value(row))
+            .any(|row: &[f32; N]| !pointer.accepts_animated_value(row))
         {
             return Err(ImportError::invalid_data(format!(
                 "animation pointer sample is outside the valid range for {pointer}"

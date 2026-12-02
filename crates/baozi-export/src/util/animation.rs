@@ -14,7 +14,7 @@ const MULTI_AXIS_SPAN: f64 = 0.05;
 /// For linear interpolation, extra keys keep fast single-axis spins and approximate
 /// simultaneous rotation about multiple axes to within 0.001 radians. The latter
 /// emits a representation loss using `approximation_code`. Tracks that use a different
-/// interpolation or target return `None`.
+/// interpolation or target return `None`. Input timestamps must be finite and strictly increasing.
 ///
 /// # Errors
 ///
@@ -36,6 +36,16 @@ pub fn lower_euler_rotation(
     };
     if channel.timestamps.len() != angles.len() || angles.is_empty() {
         return Err(ExportError::invalid_data("invalid Euler key count"));
+    }
+    let mut previous_time = f64::NEG_INFINITY;
+    for &time in &channel.timestamps {
+        ctx.check_cancelled()?;
+        if !time.is_finite() || time <= previous_time {
+            return Err(ExportError::invalid_data(
+                "Euler input times must be finite and strictly increasing",
+            ));
+        }
+        previous_time = time;
     }
     let mut count = 1;
     let mut approximated = false;
@@ -138,4 +148,45 @@ fn reserve<T>(count: usize) -> Result<Vec<T>, ExportError> {
 
 fn too_many_keys() -> ExportError {
     ExportError::invalid_data("resampled Euler rotation exceeds the output key capacity")
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::{EulerOrder, NodeId};
+
+    use super::*;
+    use crate::{ExportErrorKind, ExportOptions};
+
+    #[test]
+    fn euler_timestamps_must_be_finite_and_strictly_increasing() {
+        let options = ExportOptions::new();
+        let mut ctx = ExportContext::new("animation.gltf", &options, false);
+        let invalid_times: &[&[f64]] = &[
+            &[f64::NAN],
+            &[f64::INFINITY],
+            &[f64::NEG_INFINITY],
+            &[0.0, f64::NAN],
+            &[0.0, f64::INFINITY],
+            &[0.0, 0.0],
+            &[1.0, 0.0],
+        ];
+        for interpolation in [AnimationInterpolation::Step, AnimationInterpolation::Linear] {
+            for &times in invalid_times {
+                let channel = AnimationChannel::new(
+                    AnimationTarget::NodeEulerRotation {
+                        node: NodeId(0),
+                        order: EulerOrder::Xyz,
+                    },
+                    interpolation,
+                    times.to_vec(),
+                    AnimationValues::Vec3(vec![[0.0; 3]; times.len()]),
+                );
+                let error = lower_euler_rotation(&channel, &mut ctx, "test.euler").unwrap_err();
+                assert!(
+                    matches!(error.kind(), ExportErrorKind::InvalidData(message) if message.contains("finite and strictly increasing")),
+                    "{interpolation:?} {times:?}: {error}"
+                );
+            }
+        }
+    }
 }

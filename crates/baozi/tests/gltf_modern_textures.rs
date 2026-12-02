@@ -3,7 +3,9 @@
 use baozi::export::{
     ExportErrorKind, ExportMode, ExportOptions, Exporter, formats::GltfImageLayout,
 };
-use baozi_core::{ImageData, ImageId, MetadataValue};
+use baozi_core::{
+    AnimationTarget, ImageData, ImageId, MetadataValue, TextureBinding, TextureId, TextureRole,
+};
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{FormatRegistry, ImportMode, Importer};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -226,6 +228,201 @@ fn modern_texture_headers_and_mime_are_checked_in_both_directions() {
             }
         }
     }
+}
+
+#[test]
+fn extended_webp_requires_a_nonempty_image_chunk_inside_riff() {
+    let (extension, mime, fixture) = MODERN_TEXTURES[0];
+    let simple = STANDARD.decode(fixture).unwrap();
+    let canvas = b"VP8X\x0a\0\0\0\0\0\0\0\x03\0\0\x03\0\0";
+    let riff = |chunks: &[&[u8]]| {
+        let mut image = b"RIFF\0\0\0\0WEBP".to_vec();
+        for chunk in chunks {
+            image.extend_from_slice(chunk);
+        }
+        let length = (image.len() as u32) - 8;
+        image[4..8].copy_from_slice(&length.to_le_bytes());
+        image
+    };
+    let importer = strict_importer();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let extended = riff(&[canvas, &simple[12..]]);
+    let (doc, bin) = textured_triangle(extension, mime, &extended);
+    let mut scene = importer
+        .read_bytes("extended.glb", &glb(&doc, &bin))
+        .unwrap()
+        .scene;
+    assert_eq!(scene.images[0].data, encoded_image(mime, &extended));
+    exporter.export_to_bytes("extended.glb", &scene).unwrap();
+
+    let mut animated_canvas = *canvas;
+    animated_canvas[8] = 0x02;
+    let animation = b"ANIM\x06\0\0\0\0\0\0\0\0\0";
+    let mut frame = b"ANMF\0\0\0\0".to_vec();
+    frame.extend_from_slice(&[0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 1, 0, 0, 0]);
+    frame.extend_from_slice(&simple[12..]);
+    let length = (frame.len() as u32) - 8;
+    frame[4..8].copy_from_slice(&length.to_le_bytes());
+    let animated = riff(&[&animated_canvas, animation, &frame]);
+    let (doc, bin) = textured_triangle(extension, mime, &animated);
+    let report = importer
+        .read_bytes("animated.glb", &glb(&doc, &bin))
+        .unwrap();
+    assert_eq!(report.scene.images[0].data, encoded_image(mime, &animated));
+    exporter
+        .export_to_bytes("animated.glb", &report.scene)
+        .unwrap();
+
+    let shell = riff(&[canvas]);
+    let empty_payload = riff(&[canvas, b"VP8L\0\0\0\0"]);
+    let outside_riff = [shell.as_slice(), &simple[12..]].concat();
+    for image in [shell, empty_payload, outside_riff] {
+        let (doc, bin) = textured_triangle(extension, mime, &image);
+        let error = importer
+            .read_bytes("invalid.glb", &glb(&doc, &bin))
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid WebP header"), "{error}");
+        scene.images[0].data = encoded_image(mime, &image);
+        let error = exporter.export_to_bytes("invalid.glb", &scene).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "gltf.image",
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn basis_ktx2_transfer_follows_each_binding_even_when_the_image_is_shared() {
+    let (extension, mime, fixture) = MODERN_TEXTURES[1];
+    let mut image = STANDARD.decode(fixture).unwrap();
+    let dfd_offset = u32::from_le_bytes(image[48..52].try_into().unwrap()) as usize;
+    let strict_import = strict_importer();
+    let lenient_import = strict_importer().with_mode(ImportMode::Lenient);
+    let strict_export = Exporter::default().with_mode(ExportMode::Strict);
+    let lenient_export = Exporter::default().with_mode(ExportMode::Lenient);
+    let (doc, bin) = textured_triangle(extension, mime, &image);
+    let scene = strict_import
+        .read_bytes("texture.glb", &glb(&doc, &bin))
+        .unwrap()
+        .scene;
+
+    for normal_texture in [0, 1] {
+        let mut scene = scene.clone();
+        if normal_texture == 1 {
+            scene.textures.push(scene.textures[0].clone());
+        }
+        scene.materials[0].bindings.push(TextureBinding::new(
+            TextureRole::Normal,
+            TextureId(normal_texture),
+        ));
+        for (transfer, missing, retained) in [
+            (2, TextureRole::Normal, TextureRole::BaseColor),
+            (1, TextureRole::BaseColor, TextureRole::Normal),
+        ] {
+            image[dfd_offset + 14] = transfer;
+            let (mut doc, bin) = textured_triangle(extension, mime, &image);
+            if normal_texture == 1 {
+                let texture = doc["textures"][0].clone();
+                doc["textures"].as_array_mut().unwrap().push(texture);
+            }
+            doc["materials"][0]["normalTexture"] = json!({"index": normal_texture});
+            let input = glb(&doc, &bin);
+            let error = strict_import.read_bytes("texture.glb", &input).unwrap_err();
+            assert!(
+                error.to_string().contains("KTX2 DFD transfer function"),
+                "{error}"
+            );
+            assert!(
+                error.to_string().contains(&format!("{missing:?}")),
+                "{error}"
+            );
+
+            let report = lenient_import.read_bytes("texture.glb", &input).unwrap();
+            assert_eq!(report.diagnostics.len(), 1);
+            assert_eq!(report.diagnostics[0].code, "gltf-texture-transfer");
+            let bindings = &report.scene.materials[0].bindings;
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].role, retained);
+            assert_eq!(report.scene.images[0].data, encoded_image(mime, &image));
+
+            scene.images[0].data = encoded_image(mime, &image);
+            let error = strict_export
+                .export_to_bytes("texture.glb", &scene)
+                .unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "gltf.texture_transfer",
+                    ..
+                }
+            ));
+            let (bytes, report) = lenient_export
+                .export_to_bytes("texture.glb", &scene)
+                .unwrap();
+            assert_eq!(report.diagnostics.len(), 1);
+            assert_eq!(report.diagnostics[0].code, "gltf.texture_transfer");
+            let copy = strict_import.read_bytes("texture.glb", &bytes).unwrap();
+            assert!(copy.diagnostics.is_empty());
+            let bindings = &copy.scene.materials[0].bindings;
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].role, retained);
+        }
+    }
+}
+
+#[test]
+fn a_dropped_ktx2_binding_also_drops_its_texture_animation_pointer() {
+    const POINTER: &str = "KHR_animation_pointer";
+    const ROUGHNESS: &str = "/materials/0/pbrMetallicRoughness/roughnessFactor";
+    let (extension, mime, fixture) = MODERN_TEXTURES[1];
+    let image = STANDARD.decode(fixture).unwrap();
+    let (mut doc, mut bin) = textured_triangle(extension, mime, &image);
+    let offset = bin.len();
+    bin.extend(
+        [0.0_f32, 1.0, 0.25, 0.75]
+            .into_iter()
+            .flat_map(f32::to_le_bytes),
+    );
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    doc["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer": 0, "byteOffset": offset, "byteLength": 8}),
+        json!({"buffer": 0, "byteOffset": offset + 8, "byteLength": 8}),
+    ]);
+    doc["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView": 3, "count": 2, "type": "SCALAR", "componentType": 5126, "min": [0], "max": [1]}),
+        json!({"bufferView": 4, "count": 2, "type": "SCALAR", "componentType": 5126}),
+    ]);
+    doc["materials"][0]["normalTexture"] = json!({"index": 0, "scale": 0.5});
+    doc["extensionsUsed"] = json!([extension, POINTER]);
+    let channels = ["/materials/0/normalTexture/scale", ROUGHNESS].map(|pointer| json!({
+        "sampler": 0, "target": {"path": "pointer", "extensions": {(POINTER): {"pointer": pointer}}}
+    }));
+    doc["animations"] = json!([{
+        "samplers": [{"input": 2, "output": 3}],
+        "channels": channels
+    }]);
+
+    let report = strict_importer()
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("animated.glb", &glb(&doc, &bin))
+        .unwrap();
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .map(|row| row.code)
+            .collect::<Vec<_>>(),
+        ["gltf-texture-transfer", "gltf-animation-pointer"]
+    );
+    let channels = &report.scene.animations[0].channels;
+    assert_eq!(channels.len(), 1);
+    assert_eq!(
+        channels[0].target,
+        AnimationTarget::Pointer(ROUGHNESS.into())
+    );
 }
 
 #[test]

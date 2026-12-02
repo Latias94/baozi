@@ -9,6 +9,9 @@ use baozi_import::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+#[path = "animation_pointer/rules.rs"]
+mod rules;
+
 const POINTER: &str = "KHR_animation_pointer";
 const VISIBILITY: &str = "KHR_node_visibility";
 const VISIBLE: &str = "/nodes/1/extensions/KHR_node_visibility/visible";
@@ -526,10 +529,14 @@ fn visibility_extension_checks_payload_types_hosts_and_strict_fields() {
             );
         }
     }
-    for payload in [json!({"visible": null}), json!({"typo": false})] {
+    for (payload, expected) in [
+        (json!({"visible": null}), "must be omitted instead of null"),
+        (json!({"typo": false}), "unknown KHR_node_visibility field"),
+    ] {
         let mut doc = visibility_document();
         doc["nodes"][1]["extensions"][VISIBILITY] = payload;
-        assert!(read(&doc, ImportMode::Strict).is_err());
+        let error = read(&doc, ImportMode::Strict).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
         assert!(read(&doc, ImportMode::Lenient).unwrap().scene.nodes[0].visible);
     }
     let mut doc = visibility_document();
@@ -578,7 +585,6 @@ fn visibility_pointer_checks_authored_parent_interpolation_and_accessor_encoding
         );
     }
     for (key, value) in [
-        ("normalized", json!(true)),
         ("componentType", json!(5120)),
         ("componentType", json!(5126)),
         ("type", json!("VEC2")),
@@ -591,7 +597,7 @@ fn visibility_pointer_checks_authored_parent_interpolation_and_accessor_encoding
             read(&doc, ImportMode::Strict)
                 .unwrap_err()
                 .to_string()
-                .contains("non-normalized SCALAR UNSIGNED_BYTE")
+                .contains("SCALAR UNSIGNED_BYTE")
         );
     }
 }

@@ -132,12 +132,19 @@ fn read_attachments<'tree>(
                 push(&mut slots, material, context)?;
             }
         }
-        let mut attachment = None;
+        // FBX Show affects meshes and lights but leaves cameras on the visible host.
+        let mut attachments = [None; 2];
         for object in links() {
             context.check_cancelled()?;
             match (object.kind(), object.subtype()) {
                 ("Geometry", "Mesh") => {
-                    let host = attachment_node(&mut attachment, model, scene, context)?;
+                    let host = attachment_node(
+                        &mut attachments,
+                        model,
+                        scene,
+                        model.show_attachments,
+                        context,
+                    )?;
                     let mesh = meshes.mesh(object, &slots, scene, budget, context, queue)?;
                     let projection = &mut meshes.projections[mesh.index()];
                     if projection
@@ -156,7 +163,8 @@ fn read_attachments<'tree>(
                     push(&mut projection.instances, instance, context)?;
                 }
                 ("NodeAttribute", "Camera" | "Light") => {
-                    let host = attachment_node(&mut attachment, model, scene, context)?;
+                    let visible = object.subtype() == "Camera" || model.show_attachments;
+                    let host = attachment_node(&mut attachments, model, scene, visible, context)?;
                     visuals.attach(object, host, scene, doc, budget, context)?;
                 }
                 ("Geometry", "Shape") => {}
@@ -177,19 +185,23 @@ fn read_attachments<'tree>(
 }
 
 fn attachment_node(
-    attachment: &mut Option<NodeId>,
+    attachments: &mut [Option<NodeId>; 2],
     model: &Model,
     scene: &mut Scene,
+    visible: bool,
     context: &ImportContext<'_>,
 ) -> Result<NodeId, ImportError> {
+    let attachment = &mut attachments[usize::from(!visible)];
     if let Some(node) = *attachment {
         return Ok(node);
     }
     let transform = model.transform.geometric();
-    let node = if transform.to_matrix() == Mat4::IDENTITY {
+    let node = if visible && transform.to_matrix() == Mat4::IDENTITY {
         model.node
     } else {
-        child_node(scene, model.node, transform, context)?
+        let node = child_node(scene, model.node, transform, context)?;
+        scene[node].visible = visible;
+        node
     };
     *attachment = Some(node);
     Ok(node)

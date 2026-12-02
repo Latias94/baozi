@@ -141,17 +141,18 @@ pub(super) fn write_weights(
             let row = &influences[offset[0]..offset[1]];
             (set * 4..set * 4 + 4).map(|lane| row.get(lane).copied().unwrap_or_default())
         });
-        let joints = builder.write_view(vertices * 8, Some(VERTEX_BUFFER), None, |bin, ctx| {
-            for (index, (joint, _)) in rows.clone().enumerate() {
-                if index % 1024 == 0 {
-                    ctx.check_cancelled()?;
+        let joints =
+            builder.write_view(vertices * 8, Some(VERTEX_BUFFER), Some(8), |bin, ctx| {
+                for (index, (joint, _)) in rows.clone().enumerate() {
+                    if index % 1024 == 0 {
+                        ctx.check_cancelled()?;
+                    }
+                    bin.extend_from_slice(&joint.to_le_bytes());
                 }
-                bin.extend_from_slice(&joint.to_le_bytes());
-            }
-            Ok(())
-        })?;
+                Ok(())
+            })?;
         let weights =
-            builder.write_view(vertices * 16, Some(VERTEX_BUFFER), None, |bin, ctx| {
+            builder.write_view(vertices * 16, Some(VERTEX_BUFFER), Some(16), |bin, ctx| {
                 for (index, (_, weight)) in rows.enumerate() {
                     if index % 1024 == 0 {
                         ctx.check_cancelled()?;

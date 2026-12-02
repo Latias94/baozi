@@ -299,6 +299,12 @@ fn triangle_seeds_agree_on_geometry_and_report_only_loaded_assets() {
 
 #[test]
 fn lenient_mode_still_rejects_cycles_shared_children_and_misaligned_skin_data() {
+    // Shift WEIGHTS_0 (FLOAT VEC4) from byteOffset 68 to 66 so total offset violates 4-byte FLOAT alignment.
+    let misaligned_skin = include_str!("../corpus/gltf_import/skinned_data_uri.gltf").replacen(
+        r#""byteOffset":68"#,
+        r#""byteOffset":66"#,
+        1,
+    );
     for (seed, detail) in [
         (
             include_bytes!("../corpus/gltf_import/node_self_cycle.gltf").as_slice(),
@@ -308,10 +314,7 @@ fn lenient_mode_still_rejects_cycles_shared_children_and_misaligned_skin_data() 
             include_bytes!("../corpus/gltf_import/node_shared_child.gltf").as_slice(),
             "multiple incoming child links",
         ),
-        (
-            include_bytes!("../corpus/gltf_import/skinned_data_uri.gltf").as_slice(),
-            "invalid accessor alignment",
-        ),
+        (misaligned_skin.as_bytes(), "invalid accessor alignment"),
     ] {
         let error = read_gltf(seed, ImportMode::Lenient).unwrap_err();
         assert!(
@@ -319,6 +322,12 @@ fn lenient_mode_still_rejects_cycles_shared_children_and_misaligned_skin_data() 
             "{error:?}"
         );
     }
+    let valid_skin = read_gltf(
+        include_bytes!("../corpus/gltf_import/skinned_data_uri.gltf"),
+        ImportMode::Lenient,
+    )
+    .unwrap();
+    assert_eq!(valid_skin.scene.skins.len(), 1);
 }
 
 #[test]

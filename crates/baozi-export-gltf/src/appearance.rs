@@ -5,8 +5,8 @@ mod mtoon;
 mod tests;
 
 use baozi_core::{
-    Image, ImageData, MetadataMap, MetadataValue, MipmapFilter, Sampler, Scene, TexelFilter,
-    TextureAddressMode, TextureRole,
+    ColorInterpretation, Image, ImageData, MetadataMap, MetadataValue, MipmapFilter, Sampler,
+    Scene, TexelFilter, TextureAddressMode, TextureRole,
 };
 use serde_json::{Map, Value, json};
 
@@ -137,7 +137,10 @@ pub(super) fn write<'scene>(
         if let Some(sampler) = texture.sampler {
             row.insert("sampler".into(), json!(sampler.index()));
         }
-        texture_ids.push(Some(textures.len()));
+        texture_ids.push(Some(TextureSource {
+            index: textures.len(),
+            basis_transfer: format.basis_transfer,
+        }));
         textures.push(Value::Object(row));
     }
     builder.array("textures", textures);
@@ -228,23 +231,63 @@ struct ImageFormat {
     media_type: &'static str,
     extension: &'static str,
     texture_extension: Option<&'static str>,
+    basis_transfer: Option<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct TextureSource {
+    index: usize,
+    basis_transfer: Option<u8>,
+}
+
+impl TextureSource {
+    fn binding_index(
+        self,
+        ctx: &mut ExportContext<'_>,
+        color: ColorInterpretation,
+        location: &str,
+    ) -> Result<Option<usize>, ExportError> {
+        if let Some(transfer) = self.basis_transfer
+            && !matches!(
+                (transfer, color),
+                (DFD_SRGB, ColorInterpretation::SrgbColor)
+                    | (
+                        DFD_LINEAR,
+                        ColorInterpretation::LinearColor | ColorInterpretation::Data
+                    )
+            )
+        {
+            ctx.warn_loss(
+                "gltf.texture_transfer",
+                format!(
+                    "{location} uses Basis KTX2 DFD transfer function {transfer}, which disagrees with {color:?}"
+                ),
+            )?;
+            return Ok(None);
+        }
+        Ok(Some(self.index))
+    }
 }
 
 fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
-    let (media_type, extension, texture_extension) =
+    let (media_type, extension, texture_extension, basis_transfer) =
         if let Some((media_type, extension)) = png_or_jpeg(bytes) {
-            (media_type, extension, None)
+            (media_type, extension, None, None)
         } else if webp_header(bytes).is_some() {
-            ("image/webp", "webp", Some("EXT_texture_webp"))
-        } else if basis_ktx2_header(bytes).is_some() {
-            ("image/ktx2", "ktx2", Some("KHR_texture_basisu"))
+            ("image/webp", "webp", Some("EXT_texture_webp"), None)
         } else {
-            return None;
+            (
+                "image/ktx2",
+                "ktx2",
+                Some("KHR_texture_basisu"),
+                Some(basis_ktx2_header(bytes)?),
+            )
         };
     Some(ImageFormat {
         media_type,
         extension,
         texture_extension,
+        basis_transfer,
     })
 }
 
@@ -267,9 +310,11 @@ fn png_or_jpeg(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
 }
 
 const KTX2_MAGIC: &[u8; 12] = b"\xabKTX 20\xbb\r\n\x1a\n";
+const DFD_LINEAR: u8 = 1;
+const DFD_SRGB: u8 = 2;
 
 // Keep these container checks aligned with baozi-format-gltf's texture extension reader.
-fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
+fn basis_ktx2_header(bytes: &[u8]) -> Option<u8> {
     const UNCOMPRESSED: u32 = 0;
     const BASIS_LZ: u32 = 1;
     const ZSTANDARD: u32 = 2;
@@ -379,7 +424,8 @@ fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
         }
         end = offset.checked_add(usize::try_from(length).ok()?)?;
     }
-    alignment_tail(bytes, end)
+    alignment_tail(bytes, end)?;
+    Some(dfd[14])
 }
 
 fn check_section_start(bytes: &[u8], end: usize, offset: usize, alignment: usize) -> Option<()> {
@@ -431,8 +477,10 @@ fn webp_header(bytes: &[u8]) -> Option<()> {
     if !matches!(chunks.get(..4)?, b"VP8 " | b"VP8L" | b"VP8X") || little_u32(chunks, 4)? == 0 {
         return None;
     }
+    let mut has_image = false;
     while !chunks.is_empty() {
         let length = usize::try_from(little_u32(chunks, 4)?).ok()?;
+        has_image |= length != 0 && matches!(chunks.get(..4)?, b"VP8 " | b"VP8L" | b"ANMF");
         let data_end = 8usize.checked_add(length)?;
         let padding = length % 2;
         if padding != 0 && *chunks.get(data_end)? != 0 {
@@ -440,7 +488,7 @@ fn webp_header(bytes: &[u8]) -> Option<()> {
         }
         chunks = chunks.get(data_end.checked_add(padding)?..)?;
     }
-    Some(())
+    has_image.then_some(())
 }
 
 fn alignment_tail(bytes: &[u8], end: usize) -> Option<()> {

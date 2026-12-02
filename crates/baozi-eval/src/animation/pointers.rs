@@ -21,6 +21,13 @@ pub(crate) fn sample(
         let base = pointer.base_value(scene).ok_or(EvalError::InvalidData(
             "animation pointer property is undefined",
         ))?;
+        if pointer.accepts_value(base.as_slice())
+            && !pointer.accepts_animated_value(base.as_slice())
+        {
+            return Err(EvalError::InvalidData(
+                "animation pointer cannot be animated with its authored base value",
+            ));
+        }
         let value = sample_channel(channel, time, pointer, base)?;
         output.try_reserve(1)?;
         output.push((pointer, value));
@@ -96,7 +103,7 @@ fn components<const N: usize>(
 ) -> Result<[f32; N], EvalError> {
     check_sample_count(rows.len(), count)?;
     let Some(sample) = sample else {
-        check_value(pointer, &base)?;
+        check_value(&base, pointer.accepts_value(&base))?;
         return Ok(base);
     };
     let source_keys = match sample {
@@ -105,7 +112,7 @@ fn components<const N: usize>(
         Sample::Cubic { first_sample, .. } => [Some(first_sample), Some(first_sample + stride)],
     };
     for index in source_keys.into_iter().flatten() {
-        check_value(pointer, &rows[index])?;
+        check_value(&rows[index], pointer.accepts_animated_value(&rows[index]))?;
     }
     let mut value = [0.0; N];
     for (part, sampled) in value.iter_mut().zip(sample.components(rows)) {
@@ -114,11 +121,11 @@ fn components<const N: usize>(
     Ok(value)
 }
 
-fn check_value(pointer: GltfAnimationPointer, value: &[f32]) -> Result<(), EvalError> {
+fn check_value(value: &[f32], accepted: bool) -> Result<(), EvalError> {
     if value.iter().any(|component| !component.is_finite()) {
         return Err(EvalError::NonFinite("animation sample"));
     }
-    if !pointer.accepts_value(value) {
+    if !accepted {
         return Err(EvalError::InvalidData(
             "animation pointer value is outside its property range",
         ));

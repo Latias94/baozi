@@ -15,7 +15,7 @@ use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{SceneProjection, is_unit, quaternion_length};
+use super::{SceneProjection, is_unit, matrix_translation_trs, quaternion_length};
 use crate::accessor::{AccessorData, Component, Shape};
 use crate::budget::{DECODED_BYTES, DecodeBudget};
 use crate::integer;
@@ -59,38 +59,131 @@ struct RawSampler {
 #[derive(PartialEq, Eq, Hash)]
 enum SourceTarget<'a> {
     Node(usize, &'a str),
+    WeightElement(usize, u32),
     Pointer(Cow<'a, str>),
 }
 
 impl<'a> SourceTarget<'a> {
-    fn from_pointer(path: Cow<'a, str>) -> Self {
-        fn node_property(path: &str) -> Option<(usize, &'static str)> {
-            let (index, property) = path.strip_prefix("/nodes/")?.split_once('/')?;
-            if (index.len() > 1 && index.starts_with('0'))
-                || !index.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                return None;
-            }
-            let index = index.parse::<u32>().ok()? as usize;
-            let property = match property {
-                "translation" => "translation",
-                "rotation" => "rotation",
-                "scale" => "scale",
-                "weights" => "weights",
-                _ => return None,
-            };
-            Some((index, property))
+    fn read(target: &'a RawTarget) -> Result<Option<Self>, ImportError> {
+        if pointer::is_pointer(target) {
+            return pointer::read_path(target).map(|path| Some(Self::from_pointer(path)));
         }
-        match node_property(&path) {
-            Some((index, property)) => Self::Node(index, property),
-            None => Self::Pointer(path),
+        Ok(target.node.map(|node| Self::Node(node, &target.path)))
+    }
+
+    fn from_pointer(path: Cow<'a, str>) -> Self {
+        if let Some(target) = Self::node_pointer(&path) {
+            return target;
+        }
+        Self::Pointer(path)
+    }
+
+    fn node_pointer(path: &str) -> Option<Self> {
+        let (index, property) = path.strip_prefix("/nodes/")?.split_once('/')?;
+        let node = canonical_index(index)? as usize;
+        let property = match property {
+            "translation" => "translation",
+            "rotation" => "rotation",
+            "scale" => "scale",
+            "weights" => "weights",
+            _ => {
+                let index = canonical_index(property.strip_prefix("weights/")?)?;
+                return Some(Self::WeightElement(node, index));
+            }
+        };
+        Some(Self::Node(node, property))
+    }
+}
+
+fn canonical_index(index: &str) -> Option<u32> {
+    if (index.len() > 1 && index.starts_with('0'))
+        || !index.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    index.parse().ok()
+}
+
+fn validate_targets(
+    animation: &RawAnimation,
+    index: usize,
+    ctx: &ImportContext<'_>,
+) -> Result<(), ImportError> {
+    // Check overlaps across the entire animation before resolving any pointer.
+    let mut targets = HashSet::new();
+    let mut nodes_with_weight_elements = HashSet::new();
+    for channel in &animation.channels {
+        ctx.check_cancelled()?;
+        let Ok(Some(target)) = SourceTarget::read(&channel.target) else {
+            continue;
+        };
+        let overlapping_node = match target {
+            SourceTarget::Node(node, "weights") => {
+                nodes_with_weight_elements.contains(&node).then_some(node)
+            }
+            SourceTarget::WeightElement(node, _) => {
+                if !nodes_with_weight_elements.contains(&node) {
+                    try_reserve_set(
+                        &mut nodes_with_weight_elements,
+                        1,
+                        "glTF weight target nodes",
+                    )?;
+                    nodes_with_weight_elements.insert(node);
+                }
+                targets
+                    .contains(&SourceTarget::Node(node, "weights"))
+                    .then_some(node)
+            }
+            _ => None,
+        };
+        if let Some(node) = overlapping_node {
+            return Err(ImportError::invalid_data(format!(
+                "animation {index} has overlapping weights targets for the whole array and an element on node {node}"
+            )));
+        }
+        try_reserve_set(&mut targets, 1, "glTF animation target set")?;
+        if !targets.insert(target) {
+            return Err(ImportError::invalid_data(format!(
+                "animation {index} targets the same property twice"
+            )));
         }
     }
+    Ok(())
+}
+
+fn check_input_bounds(
+    doc: &Document,
+    animation: &RawAnimation,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    for sampler in &animation.samplers {
+        ctx.check_cancelled()?;
+        if doc
+            .accessors
+            .get(sampler.input)
+            .is_some_and(|input| !input.has_bounds())
+        {
+            let message = format!(
+                "animation input accessor {} is missing min/max",
+                sampler.input
+            );
+            if ctx.mode() == ImportMode::Strict {
+                return Err(ImportError::invalid_data(message));
+            }
+            ctx.warn(Diagnostic::warning("gltf-animation-input-bounds", message));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
 enum ResolvedTarget<'a> {
-    Node(NodeId, &'a str, bool),
+    Node {
+        node: NodeId,
+        path: &'a str,
+        pointer: bool,
+        matrix_authored: bool,
+    },
     Pointer(GltfAnimationPointer),
 }
 
@@ -127,46 +220,41 @@ pub(crate) fn read_animations(
     }
     for (index, raw) in doc.animations.iter().enumerate() {
         ctx.check_cancelled()?;
+        validate_targets(raw, index, ctx)?;
+        check_input_bounds(doc, raw, ctx)?;
         let mut projected = HashMap::new();
-        let mut targets = HashSet::new();
         let mut retained = 0;
         let mut omitted = 0;
         let mut duration = 0.0f64;
         for (channel_index, channel) in raw.channels.iter().enumerate() {
             ctx.check_cancelled()?;
-            let target = &channel.target;
-            let is_pointer = pointer::is_pointer(target);
-            let source = if is_pointer {
-                match pointer::read_path(target) {
-                    Ok(path) => SourceTarget::from_pointer(path),
-                    Err(reason) => {
-                        pointers.report_loss(ctx, index, channel_index, &reason)?;
-                        duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
-                        continue;
-                    }
+            let is_pointer = pointer::is_pointer(&channel.target);
+            let source = match SourceTarget::read(&channel.target) {
+                Ok(Some(source)) => source,
+                Ok(None) => continue,
+                Err(reason) => {
+                    pointers.report_loss(ctx, index, channel_index, &reason)?;
+                    duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
+                    continue;
                 }
-            } else if let Some(source) = target.node {
-                SourceTarget::Node(source, &target.path)
-            } else {
-                continue;
             };
-            let resolution = match &source {
+            let resolution = match source {
                 SourceTarget::Node(source, path) => {
-                    match *item(&graph.nodes, *source, "animation target node")? {
-                        Some(node) => Ok(Resolution::Retained(ResolvedTarget::Node(
-                            node, path, is_pointer,
-                        ))),
+                    match *item(&graph.nodes, source, "animation target node")? {
+                        Some(node) => Ok(Resolution::Retained(ResolvedTarget::Node {
+                            node,
+                            path,
+                            pointer: is_pointer,
+                            matrix_authored: doc.nodes[source].matrix.is_some(),
+                        })),
                         None => Ok(Resolution::OutsideScene),
                     }
                 }
-                SourceTarget::Pointer(path) => pointers.resolve(path, graph, scene),
+                SourceTarget::WeightElement(node, element) => Err(ImportError::invalid_data(
+                    format!("targets unsupported weight element /nodes/{node}/weights/{element}"),
+                )),
+                SourceTarget::Pointer(path) => pointers.resolve(&path, graph, scene),
             };
-            try_reserve_set(&mut targets, 1, "glTF animation target set")?;
-            if !targets.insert(source) {
-                return Err(ImportError::invalid_data(format!(
-                    "animation {index} targets the same property twice"
-                )));
-            }
             match resolution {
                 Ok(Resolution::Retained(target)) => {
                     if is_pointer {
@@ -183,7 +271,6 @@ pub(crate) fn read_animations(
             }
             duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
         }
-        drop(targets);
         if retained == 0 {
             continue;
         }
@@ -219,10 +306,19 @@ pub(crate) fn read_animations(
                 target
             } else if pointer::is_pointer(&channel.target) {
                 continue;
-            } else if let Some(node) = channel.target.node.and_then(|source| graph.nodes[source]) {
-                ResolvedTarget::Node(node, &channel.target.path, false)
             } else {
-                continue;
+                let Some(source) = channel.target.node else {
+                    continue;
+                };
+                let Some(node) = graph.nodes[source] else {
+                    continue;
+                };
+                ResolvedTarget::Node {
+                    node,
+                    path: &channel.target.path,
+                    pointer: false,
+                    matrix_authored: doc.nodes[source].matrix.is_some(),
+                }
             };
             let sampler = item(&raw.samplers, channel.sampler, "animation sampler")?;
             let channel = read_channel(doc, resources, sampler, target, scene, budget, ctx)?;
@@ -251,7 +347,13 @@ fn declared_end(doc: &Document, animation: &RawAnimation, channel: &RawChannel) 
     (end.is_finite() && end >= 0.0).then_some(end)
 }
 
-fn target(scene: &Scene, node: NodeId, path: &str) -> Result<AnimationTarget, ImportError> {
+fn target(
+    scene: &mut Scene,
+    node: NodeId,
+    path: &str,
+    pointer: bool,
+    matrix_authored: bool,
+) -> Result<AnimationTarget, ImportError> {
     let target = match path {
         "translation" => AnimationTarget::NodeTranslation(node),
         "rotation" => AnimationTarget::NodeRotation(node),
@@ -268,7 +370,21 @@ fn target(scene: &Scene, node: NodeId, path: &str) -> Result<AnimationTarget, Im
             )));
         }
     };
-    match scene[node].transform {
+    let transform = &mut scene[node].transform;
+    if matrix_authored {
+        // Rotation and scale are undefined in the Object Model for a JSON matrix node.
+        if !pointer || path != "translation" {
+            return Err(ImportError::invalid_data(
+                "TRS animation targets a matrix-authored node",
+            ));
+        }
+        if let AuthoredTransform::Matrix(matrix) = *transform {
+            *transform = matrix_translation_trs(matrix).ok_or_else(|| {
+                ImportError::invalid_data("animation pointer translation requires a node matrix that can be decomposed to TRS without loss")
+            })?;
+        }
+    }
+    match *transform {
         AuthoredTransform::Trs { .. } => Ok(target),
         AuthoredTransform::Matrix(_) => Err(ImportError::invalid_data(
             "TRS animation targets a matrix-authored node",
@@ -284,12 +400,20 @@ fn read_channel(
     resources: &Resources<'_>,
     sampler: &RawSampler,
     projection: ResolvedTarget<'_>,
-    scene: &Scene,
+    scene: &mut Scene,
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<AnimationChannel, ImportError> {
     let (target, pointer_encoding) = match projection {
-        ResolvedTarget::Node(node, path, pointer) => (target(scene, node, path)?, pointer),
+        ResolvedTarget::Node {
+            node,
+            path,
+            pointer,
+            matrix_authored,
+        } => (
+            target(scene, node, path, pointer, matrix_authored)?,
+            pointer,
+        ),
         ResolvedTarget::Pointer(pointer) => (AnimationTarget::Pointer(pointer.to_string()), true),
     };
     let (interpolation, stride) = match sampler.interpolation.as_deref().unwrap_or("LINEAR") {

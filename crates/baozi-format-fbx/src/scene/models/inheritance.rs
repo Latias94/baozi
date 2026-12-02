@@ -24,10 +24,10 @@ pub(super) fn resolve(
         scene
             .roots
             .iter()
-            .map(|&node| (node, None::<(usize, InheritanceScale)>)),
+            .map(|&node| (node, None::<(usize, InheritanceScale)>, true)),
     );
     let mut visited = 0;
-    while let Some((anchor, parent)) = pending.pop() {
+    while let Some((anchor, parent, ancestors_visible)) = pending.pop() {
         ctx.check_cancelled()?;
         let parent_model = parent.map(|(index, _)| {
             let parent = &models.entries[index];
@@ -35,6 +35,19 @@ pub(super) fn resolve(
         });
         let inherited = parent.map(|(_, scale)| scale);
         let model = &mut models.entries[anchor.index()];
+        let visible = scene[model.node].visible;
+        if visible && !ancestors_visible && !model.inherits_visibility {
+            ctx.recover(
+                "fbx.visibility_inheritance",
+                format!(
+                    "FBX model {} uses Visibility Inheritance=0 under a hidden ancestor",
+                    model.source
+                ),
+                None,
+            )?;
+        }
+        // Lenient import keeps Baozi's inherited visibility when an override is unsupported.
+        let effective_visible = ancestors_visible && visible;
         let uniform = tracks.uniform(model.targets[2], model.transform.scale, stacks, ctx)?;
         let (local, mut scale, dynamic) = model.transform.resolve_inheritance(
             inherited,
@@ -102,7 +115,7 @@ pub(super) fn resolve(
             scene[model.node]
                 .children
                 .iter()
-                .map(|&node| (node, Some((anchor.index(), scale)))),
+                .map(|&node| (node, Some((anchor.index(), scale)), effective_visible)),
         );
     }
     if visited != models.entries.len() {

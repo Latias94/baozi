@@ -179,10 +179,7 @@ fn close_vec(actual: Vec3, expected: [f64; 3]) {
     }
 }
 
-#[test]
-fn model_visibility_uses_authored_show_and_visibility() {
-    let scene = read(
-        r#"
+const MODEL_VISIBILITY: &str = r#"
 Definitions: {
     ObjectType: "Model" {
         PropertyTemplate: "FbxNode" {
@@ -191,15 +188,14 @@ Definitions: {
     }
 }
 Objects: {
-    Model: 10, "Model::HiddenByShow", "Null" {
-        Show: 0
-        Properties70: { P: "Visibility", "Visibility", "", "A", 1 }
+    Model: 10, "Model::HiddenByTemplate", "Null" {}
+    Model: 11, "Model::Inherited", "Null" {
+        Properties70: { P: "Visibility", "Visibility", "", "A", 0.25 }
     }
-    Model: 11, "Model::Default", "Null" {}
     Model: 12, "Model::HiddenByVisibility", "Null" {
         Properties70: {
-            P: "Show", "bool", "", "", 1
             P: "Visibility", "Visibility", "", "A", 0.0
+            P: "Visibility Inheritance", "Visibility Inheritance", "", "", 0
         }
     }
     Model: 13, "Model::Visible", "Null" {
@@ -209,11 +205,14 @@ Objects: {
 Connections: {
     C: "OO", 10,0
     C: "OO", 11,10
-    C: "OO", 12,0
+    C: "OO", 12,11
     C: "OO", 13,0
 }
-"#,
-    );
+"#;
+
+#[test]
+fn visibility_uses_the_template_and_hides_descendants() {
+    let scene = read(MODEL_VISIBILITY);
     let authored: Vec<_> = scene.nodes.iter().map(|node| node.visible).collect();
     assert_eq!(authored, [false, true, false, true]);
     assert_eq!(
@@ -223,19 +222,110 @@ Connections: {
 }
 
 #[test]
-fn animated_pivot_keeps_visibility_on_the_named_model() {
-    let source = include_str!("fixtures/animation_linear.fbx").replace(
+fn visibility_inheritance_override_reports_an_effectively_hidden_ancestor() {
+    let body = MODEL_VISIBILITY.replace(
+        r#"P: "Visibility", "Visibility", "", "A", 0.0"#,
+        r#"P: "Visibility", "Visibility", "", "A", 1"#,
+    );
+    let input = format!("{HEADER}{body}");
+    let error = importer(ImportMode::Strict)
+        .read_bytes("visibility.fbx", input.as_bytes())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Visibility Inheritance=0"),
+        "{error}"
+    );
+
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("visibility.fbx", input.as_bytes())
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "fbx.visibility_inheritance");
+    assert!(report.diagnostics[0].message.contains("model 12"));
+    assert!(report.scene.nodes[2].visible);
+    assert_eq!(
+        report.scene.compute_effective_visibility(),
+        [false, false, false, true]
+    );
+    report.scene.validate().unwrap();
+}
+
+#[test]
+fn show_hides_own_mesh_and_light_without_hiding_the_child_model() {
+    let scene = read(
+        r#"
+Definitions: {
+    ObjectType: "Model" {
+        PropertyTemplate: "FbxNode" {
+            Properties70: { P: "Show", "bool", "", "", 0 }
+        }
+    }
+}
+Objects: {
+    Geometry: 1, "Geometry::Triangle", "Mesh" {
+        Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Model: 10, "Model::Parent", "Mesh" {}
+    Model: 11, "Model::Child", "Mesh" {
+        Show: 1
+        Properties70: { P: "Visibility Inheritance", "Visibility Inheritance", "", "", 0 }
+    }
+    NodeAttribute: 12, "NodeAttribute::Light", "Light" {}
+    NodeAttribute: 13, "NodeAttribute::Camera", "Camera" {}
+}
+Connections: {
+    C: "OO", 10,0
+    C: "OO", 11,10
+    C: "OO", 1,10
+    C: "OO", 1,11
+    C: "OO", 12,10
+    C: "OO", 13,10
+}
+"#,
+    );
+    let parent = scene.roots[0];
+    let hidden = scene.mesh_instances[0].node;
+    let child = scene.mesh_instances[1].node;
+    assert_eq!(scene[parent].name.as_deref(), Some("Parent"));
+    assert_eq!(scene[child].name.as_deref(), Some("Child"));
+    assert_eq!(scene[hidden].parent, Some(parent));
+    assert_eq!(scene[child].parent, Some(parent));
+    assert_eq!(scene[hidden].lights.len(), 1);
+    assert_eq!(scene[parent].cameras.len(), 1);
+    let visible = scene.compute_effective_visibility();
+    assert!(visible[parent.index()]);
+    assert!(!visible[hidden.index()]);
+    assert!(visible[child.index()]);
+}
+
+#[test]
+fn hidden_attachment_keeps_the_animated_pivot_mapping() {
+    let source = include_str!("fixtures/animation_linear.fbx");
+    let importer = importer(ImportMode::Strict);
+    let shown = importer
+        .read_bytes("animation.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    let hidden = source.replace(
         "            P: \"RotationPivot\"",
         "            P: \"Show\", \"bool\", \"\", \"\", 0\n            P: \"RotationPivot\"",
     );
-    let scene = importer(ImportMode::Strict)
-        .read_bytes("hidden-animation.fbx", source.as_bytes())
+    let scene = importer
+        .read_bytes("hidden-animation.fbx", hidden.as_bytes())
         .unwrap()
         .scene;
     let host = scene.mesh_instances[0].node;
-    assert_eq!(scene[host].name.as_deref(), Some("Animated"));
-    assert!(!scene[host].visible);
-    assert!(scene[scene.roots[0]].visible);
+    let model = shown.mesh_instances[0].node;
+    assert_eq!(scene[host].parent, Some(model));
+    assert_eq!(scene[model].name.as_deref(), Some("Animated"));
+    assert!(scene.is_node_visible(model));
+    assert!(!scene.is_node_visible(host));
+    assert_eq!(scene.animations, shown.animations);
+    assert_eq!(
+        scene.compute_world_transforms()[host],
+        shown.compute_world_transforms()[model]
+    );
 }
 
 #[test]
@@ -526,7 +616,7 @@ fn translation_only_compensation_keeps_descendant_scale_under_a_static_parent() 
         .replace(
             r#"P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3"#,
             r#"P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3
-            P: "Show", "bool", "", "", 0
+            P: "Visibility", "Visibility", "", "A", 0
             P: "Lcl Rotation", "Lcl Rotation", "", "A", 0,0,30"#,
         )
         .replace(

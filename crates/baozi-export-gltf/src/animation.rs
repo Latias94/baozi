@@ -29,12 +29,13 @@ pub(super) fn write<'scene>(
     builder: &mut Builder<'scene, '_>,
     scene: &'scene Scene,
     graph: &mut Graph,
-    materials: MaterialUses,
+    materials: &MaterialUses,
     source_space: SceneSpace,
+    uv_animation_losses: &[(usize, usize)],
 ) -> Result<(), ExportError> {
     let mut pointer_projection = pointer::Projection::new(materials, source_space);
     let mut animations = Vec::with_capacity(scene.animations.len());
-    for clip in &scene.animations {
+    for (clip_index, clip) in scene.animations.iter().enumerate() {
         builder.ctx.check_cancelled()?;
         let target = Target::Animation(animations.len());
         let mut animation = builder.host_object(
@@ -50,6 +51,7 @@ pub(super) fn write<'scene>(
         for (channel_index, mut channel) in clip.channels.iter().enumerate() {
             builder.ctx.check_cancelled()?;
             let lowered;
+            let mut collided = false;
             let target = match channel.target {
                 AnimationTarget::NodeTranslation(node) => {
                     ChannelTarget::Node(node.index(), "translation")
@@ -89,11 +91,21 @@ pub(super) fn write<'scene>(
                     let Some(nodes) = weights_nodes(graph, instance, builder.ctx)? else {
                         continue;
                     };
-                    lowered = group.synthesize(scene, instance, builder.ctx)?;
+                    (lowered, collided) = group.synthesize(scene, instance, builder.ctx)?;
                     channel = &lowered;
                     ChannelTarget::Weights(nodes)
                 }
                 AnimationTarget::Pointer(ref path) => {
+                    if uv_animation_losses
+                        .binary_search(&(clip_index, channel_index))
+                        .is_ok()
+                    {
+                        builder.ctx.warn_loss(
+                            "gltf.animation_pointer",
+                            format!("{path} requires animation value conversion into glTF space"),
+                        )?;
+                        continue;
+                    }
                     let targets =
                         pointer_projection.prepare(builder, scene, graph, channel, path)?;
                     if targets.is_empty() {
@@ -109,7 +121,7 @@ pub(super) fn write<'scene>(
                     continue;
                 }
             };
-            if let Some(sampler) = write_sampler(builder, channel)? {
+            if let Some(sampler) = write_sampler(builder, channel, collided)? {
                 let index = samplers.len();
                 samplers.push(sampler);
                 match target {
@@ -175,6 +187,7 @@ fn weights_nodes<'a>(
 fn write_sampler(
     builder: &mut Builder<'_, '_>,
     channel: &AnimationChannel,
+    collided: bool,
 ) -> Result<Option<Value>, ExportError> {
     let interpolation = match channel.interpolation {
         AnimationInterpolation::Step => "STEP",
@@ -210,7 +223,7 @@ fn write_sampler(
     }
     let mut times = Vec::with_capacity(channel.timestamps.len());
     let mut previous = f32::NEG_INFINITY;
-    let mut rounded = false;
+    let mut rounded = collided;
     for chunk in channel.timestamps.chunks(CHECK_ROWS) {
         builder.ctx.check_cancelled()?;
         for &source in chunk {
@@ -230,7 +243,11 @@ fn write_sampler(
     if rounded {
         builder.ctx.warn_loss(
             "gltf.animation_time_precision",
-            "glTF animation inputs store 32-bit timestamps",
+            if collided {
+                "merged morph animation keys with the same 32-bit glTF timestamp"
+            } else {
+                "glTF animation inputs store 32-bit timestamps"
+            },
         )?;
     }
     let source_cubic = matches!(

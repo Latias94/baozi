@@ -53,10 +53,13 @@ pub(crate) fn read(
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Option<ImportedVrm>, ImportError> {
-    let has_v0 = v0::has_v0(doc);
-    let has_v1 = v0::has_v1(doc);
-    if has_v0 && has_v1 {
-        let message = "glTF document declares both VRM 0.x (VRM) and VRM 1.0 (VRMC_*) extensions";
+    let v0_payload = doc
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get(v0::NAME));
+    let has_v1_avatar = v0::has_v1_avatar(doc);
+    if v0_payload.is_some() && has_v1_avatar {
+        let message = "glTF document declares both VRM 0.x (VRM) and VRM 1.0 (VRMC_vrm) avatars";
         if ctx.mode() == baozi_import::ImportMode::Strict {
             return Err(ImportError::invalid_data(message));
         }
@@ -64,39 +67,55 @@ pub(crate) fn read(
             "gltf-vrm-hybrid",
             format!("{message}; preferring VRM 1.0"),
         ));
-    } else if has_v0 {
-        return v0::read(doc, nodes, materials, budget, ctx);
     }
+    let (mut data, mut thumbnail_source) = if let Some(raw) = v0_payload.filter(|_| !has_v1_avatar)
+    {
+        v0::read(raw.get(), doc, ctx)?
+    } else {
+        let (profile, thumbnail_source) = avatar::read(&Reader { doc, budget, ctx })?;
+        let mut data = VrmData::new(VrmSpecVersion::V1);
+        data.avatar = profile;
+        (data, thumbnail_source)
+    };
     let reader = Reader { doc, budget, ctx };
-    let mut data = VrmData::new(VrmSpecVersion::V1);
+    let avatar_extension = if data.spec_version == VrmSpecVersion::V0 {
+        v0::NAME
+    } else {
+        avatar::NAME
+    };
     let mut dropped_avatar = false;
     let mut dropped_spring = false;
-    let (mut profile, mut thumbnail_source) = avatar::read(&reader)?;
-    if let Some(avatar) = &profile {
+    if let Some(avatar) = &data.avatar {
         dropped_avatar = reader.check_references(
             avatar.referenced_nodes().map(|id| id.0),
             nodes,
             "VRM node",
-            avatar::NAME,
+            avatar_extension,
         )?;
         dropped_avatar |= reader.check_references(
             avatar.referenced_materials().map(|id| id.0),
             materials,
             "VRM material",
-            avatar::NAME,
+            avatar_extension,
         )?;
         if avatar::loses_required_bone(avatar, nodes) {
-            profile = None;
+            data.avatar = None;
             thumbnail_source = None;
         }
     }
-    data.avatar = profile;
-    if let Some(mut spring_bone) = spring_bone::read(&reader)? {
+    // The standalone extension supplies spring data when it coexists with a legacy avatar.
+    let spring_extension = if let Some(spring_bone) = spring_bone::read(&reader)? {
+        data.spring_bone = Some(spring_bone);
+        spring_bone::NAME
+    } else {
+        v0::NAME
+    };
+    if let Some(spring_bone) = &mut data.spring_bone {
         dropped_spring = reader.check_references(
             spring_bone.referenced_nodes().map(|id| id.0),
             nodes,
             "VRM node",
-            spring_bone::NAME,
+            spring_extension,
         )?;
         // A centered spring cannot use its authored simulation space without its center.
         spring_bone.springs.retain(|spring| {
@@ -108,7 +127,6 @@ pub(crate) fn read(
             (spring_bone.colliders.len(), size_of::<Option<u32>>()),
             (spring_bone.collider_groups.len(), size_of::<Option<u32>>()),
         ])?;
-        data.spring_bone = Some(spring_bone);
     }
     data.node_constraints = constraints::read(&reader, nodes)?;
     let dropped_constraint = reader.check_references(
@@ -129,26 +147,23 @@ pub(crate) fn read(
         Some,
     )?;
     ctx.check_cancelled()?;
-    for (dropped, code, message) in [
-        (
-            dropped_avatar,
+    if dropped_avatar {
+        ctx.warn(Diagnostic::warning(
             "gltf.vrm_avatar_reference",
-            "omitted VRM avatar data that references nodes or materials outside the selected scene",
-        ),
-        (
-            dropped_spring,
+            format!("omitted {avatar_extension} avatar data that references nodes or materials outside the selected scene"),
+        ));
+    }
+    if dropped_spring {
+        ctx.warn(Diagnostic::warning(
             "gltf.vrm_spring",
-            "omitted VRM spring data that references nodes outside the selected scene",
-        ),
-        (
-            dropped_constraint,
+            format!("omitted {spring_extension} spring data that references nodes outside the selected scene"),
+        ));
+    }
+    if dropped_constraint {
+        ctx.warn(Diagnostic::warning(
             "gltf.vrm_constraint",
             "omitted a VRM constraint that references a driver outside the selected scene",
-        ),
-    ] {
-        if dropped {
-            ctx.warn(Diagnostic::warning(code, message));
-        }
+        ));
     }
     if data.is_empty() {
         return Ok(None);

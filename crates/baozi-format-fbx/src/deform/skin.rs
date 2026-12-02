@@ -81,11 +81,11 @@ pub(super) fn read<'tree, 'source>(
         let (model, geometric) = if model_hosts[host.index()] {
             (host, Mat4::IDENTITY)
         } else {
-            // Scene assembly gives geometric transforms their own attachment-only node.
+            // Geometry transforms and Show can place the mesh on an attachment child.
             (
                 scene[host]
                     .parent
-                    .ok_or_else(|| invalid("missing geometric attachment parent"))?,
+                    .ok_or_else(|| invalid("missing mesh attachment parent"))?,
                 scene[host].transform.to_matrix(),
             )
         };
@@ -236,7 +236,11 @@ impl SkinData {
                     continue;
                 }
                 context.recover(
-                    "fbx.skin_joint",
+                    if additive {
+                        "fbx.skin_additive"
+                    } else {
+                        "fbx.skin_joint"
+                    },
                     format!(
                         "FBX skin {} assigns multiple clusters to one joint",
                         skin.id
@@ -274,6 +278,13 @@ impl SkinData {
         let mut rows = Vec::new();
         let mode = mode.unwrap_or(LinkMode::Normalize);
         let normalize = mode == LinkMode::Normalize;
+        let additive = mode == LinkMode::Additive;
+        // TotalOne allows one binary32 step of rounding in the sum of authored weights.
+        let max_sum = if additive {
+            1.0
+        } else {
+            f64::from(1.0_f32.next_up())
+        };
         let mut read = 0;
         let mut written = 0;
         while let Some(&first) = weights.get(read) {
@@ -304,9 +315,20 @@ impl SkinData {
                     written += 1;
                 }
             }
-            // Authored binary32 weights can exceed one by one representable step.
-            if !normalize && sum > f64::from(1.0_f32.next_up()) {
-                let (code, mode) = if mode == LinkMode::Additive {
+            // Products of multiple nonzero Additive cluster transforms contain cross terms.
+            if additive && written - start > 1 {
+                context.recover(
+                    "fbx.skin_additive",
+                    format!(
+                        "FBX skin {} has multiple nonzero Additive clusters at control point {}",
+                        skin.id, first.point
+                    ),
+                    None,
+                )?;
+                return Ok(None);
+            }
+            if !normalize && sum > max_sum {
+                let (code, mode) = if additive {
                     ("fbx.skin_additive", "Additive")
                 } else {
                     ("fbx.skin_total_one", "TotalOne")
@@ -347,11 +369,7 @@ impl SkinData {
             joints,
             weights,
             rows,
-            mode: if mode == LinkMode::Additive {
-                LinkMode::TotalOne
-            } else {
-                mode
-            },
+            mode: if additive { LinkMode::TotalOne } else { mode },
         }))
     }
 

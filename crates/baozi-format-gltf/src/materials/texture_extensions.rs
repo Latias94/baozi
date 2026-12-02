@@ -1,4 +1,4 @@
-use baozi_core::{ImageData, MetadataMap, MetadataValue, Scene};
+use baozi_core::{ColorInterpretation, ImageData, MetadataMap, MetadataValue, Scene};
 use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{AssetPath, ImportContext, ImportError, SourceLocation};
 use serde::Deserialize;
@@ -186,9 +186,59 @@ pub(super) fn validate_images(
             Some((_, ImageFormat::Webp)) => uses.webp = true,
         }
     }
-    for (image, ((row, uses), path)) in scene.images.iter_mut().zip(uses).zip(paths).enumerate() {
+    for (image, ((row, uses), path)) in scene
+        .images
+        .iter_mut()
+        .zip(&mut uses)
+        .zip(paths)
+        .enumerate()
+    {
         ctx.check_cancelled()?;
         uses.validate(image, &mut row.data, path.as_ref(), ctx)?;
+    }
+    if uses.iter().any(|uses| uses.basis_transfer.is_some()) {
+        validate_binding_transfers(scene, &uses, paths, ctx)?;
+    }
+    Ok(())
+}
+
+fn validate_binding_transfers(
+    scene: &mut Scene,
+    uses: &[ImageUses],
+    paths: &[Option<AssetPath>],
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    for (index, material) in scene.materials.iter_mut().enumerate() {
+        ctx.check_cancelled()?;
+        let mut kept = 0;
+        for read in 0..material.bindings.len() {
+            let binding = material.bindings[read];
+            let image = scene.textures[binding.texture.index()].image.index();
+            let color = binding.color_interpretation;
+            if let Some(transfer) = uses[image].basis_transfer
+                && !matches!(
+                    (transfer, color),
+                    (DFD_SRGB, ColorInterpretation::SrgbColor)
+                        | (
+                            DFD_LINEAR,
+                            ColorInterpretation::LinearColor | ColorInterpretation::Data
+                        )
+                )
+            {
+                ctx.recover(
+                    "gltf-texture-transfer",
+                    format!(
+                        "material {index} {:?} binding uses Basis KTX2 DFD transfer function {transfer}, which disagrees with {color:?}",
+                        binding.role
+                    ),
+                    paths[image].clone().map(SourceLocation::new),
+                )?;
+                continue;
+            }
+            material.bindings[kept] = binding;
+            kept += 1;
+        }
+        material.bindings.truncate(kept);
     }
     Ok(())
 }
@@ -199,11 +249,12 @@ struct ImageUses {
     fallback: bool,
     basisu: bool,
     webp: bool,
+    basis_transfer: Option<u8>,
 }
 
 impl ImageUses {
     fn validate(
-        self,
+        &mut self,
         image: usize,
         data: &mut ImageData,
         path: Option<&AssetPath>,
@@ -251,10 +302,10 @@ impl ImageUses {
                 continue;
             }
             let (actual, header) = match format {
-                ImageFormat::Basisu => (
-                    basis_ktx2_header(bytes).and(Some("image/ktx2")),
-                    "Basis KTX2",
-                ),
+                ImageFormat::Basisu => {
+                    self.basis_transfer = basis_ktx2_header(bytes);
+                    (self.basis_transfer.and(Some("image/ktx2")), "Basis KTX2")
+                }
                 ImageFormat::Webp => (webp_header(bytes).and(Some("image/webp")), "WebP"),
                 ImageFormat::CoreFallback => (core_image_mime(bytes), "PNG or JPEG"),
             };
@@ -305,9 +356,11 @@ fn core_image_mime(bytes: &[u8]) -> Option<&'static str> {
 }
 
 const KTX2_MAGIC: &[u8; 12] = b"\xabKTX 20\xbb\r\n\x1a\n";
+const DFD_LINEAR: u8 = 1;
+const DFD_SRGB: u8 = 2;
 
 // Keep these container checks aligned with baozi-export's glTF writer.
-fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
+fn basis_ktx2_header(bytes: &[u8]) -> Option<u8> {
     const UNCOMPRESSED: u32 = 0;
     const BASIS_LZ: u32 = 1;
     const ZSTANDARD: u32 = 2;
@@ -417,7 +470,8 @@ fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
         }
         end = offset.checked_add(usize::try_from(length).ok()?)?;
     }
-    alignment_tail(bytes, end)
+    alignment_tail(bytes, end)?;
+    Some(dfd[14])
 }
 
 fn check_section_start(bytes: &[u8], end: usize, offset: usize, alignment: usize) -> Option<()> {
@@ -473,8 +527,10 @@ fn webp_header(bytes: &[u8]) -> Option<()> {
     if !matches!(chunks.get(..4)?, b"VP8 " | b"VP8L" | b"VP8X") || little_u32(chunks, 4)? == 0 {
         return None;
     }
+    let mut has_image = false;
     while !chunks.is_empty() {
         let length = usize::try_from(little_u32(chunks, 4)?).ok()?;
+        has_image |= length != 0 && matches!(chunks.get(..4)?, b"VP8 " | b"VP8L" | b"ANMF");
         let data_end = 8usize.checked_add(length)?;
         let padding = length % 2;
         if padding != 0 && *chunks.get(data_end)? != 0 {
@@ -482,7 +538,7 @@ fn webp_header(bytes: &[u8]) -> Option<()> {
         }
         chunks = chunks.get(data_end.checked_add(padding)?..)?;
     }
-    Some(())
+    has_image.then_some(())
 }
 
 fn alignment_tail(bytes: &[u8], end: usize) -> Option<()> {

@@ -794,3 +794,30 @@ fn scene_serde_round_trips_vrm_and_defaults_a_missing_field() {
     let decoded: Scene = serde_json::from_value(older).unwrap();
     assert!(decoded.vrm.is_none());
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn first_person_serde_preserves_the_bone_slot_in_positional_data() {
+    let mut first_person = VrmFirstPerson::new(vec![VrmMeshAnnotation::new(
+        NodeId(3),
+        VrmMeshAnnotationKind::Both,
+    )]);
+    first_person
+        .metadata
+        .insert("label".into(), MetadataValue::String("camera".into()));
+
+    for bone in [None, Some(NodeId(2))] {
+        first_person.first_person_bone = bone;
+        let mut encoded = serde_json::to_value(&first_person).unwrap();
+        let fields = encoded.as_object_mut().unwrap();
+        let slots = ["first_person_bone", "mesh_annotations", "metadata"]
+            .map(|key| fields.remove(key).unwrap());
+        let decoded: VrmFirstPerson =
+            serde_json::from_value(serde_json::Value::Array(slots.into())).unwrap();
+        assert_eq!(decoded, first_person);
+    }
+
+    let older: VrmFirstPerson =
+        serde_json::from_value(serde_json::json!({"mesh_annotations": []})).unwrap();
+    assert_eq!(older.first_person_bone, None);
+}

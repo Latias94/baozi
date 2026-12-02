@@ -254,33 +254,37 @@ fn total_one_accepts_one_f32_ulp_of_rounding() {
 }
 
 #[test]
-fn additive_accepts_one_f32_ulp_of_rounding() {
+fn additive_rejects_overlapping_nonzero_clusters_even_when_the_sum_is_below_one() {
     let skin = SKIN
         .replace(
             "SkinningType: \"Linear\"",
             "LinkMode: \"Additive\"\n        SkinningType: \"Linear\"",
         )
-        .replace("Weights: *2 { a: 2,1 }", "Weights: *2 { a: 0.5,0.5 }")
-        .replace(
-            "Weights: *3 { a: 6,1,9 }",
-            &format!(
-                "Weights: *3 {{ a: {},0.5,1 }}",
-                0.5 + f64::from(f32::EPSILON)
-            ),
-        );
+        .replace("Weights: *2 { a: 2,1 }", "Weights: *2 { a: 0.25,0.5 }")
+        .replace("Weights: *3 { a: 6,1,9 }", "Weights: *3 { a: 0.5,0,1 }");
     let source = fixture(&skin, SKIN_LINKS);
-    let report = importer(ImportMode::Strict)
-        .read_bytes("rounding.fbx", source.as_bytes())
-        .unwrap();
-    assert!(report.diagnostics.is_empty());
-    let rows = report.scene.meshes[0].primitives[0]
-        .influences
-        .as_ref()
-        .unwrap();
-    assert_eq!(
-        rows.row(0).unwrap(),
-        (&[0, 1][..], &[0.5, 0.5 + f32::EPSILON][..])
+    let error = importer(ImportMode::Strict)
+        .read_bytes("overlap.fbx", source.as_bytes())
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("multiple nonzero Additive clusters at control point 0"),
+        "{error}"
     );
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("overlap.fbx", source.as_bytes())
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "fbx.skin_additive");
+    assert!(report.scene.skins.is_empty());
+    assert!(
+        report.scene.meshes[0]
+            .primitives
+            .iter()
+            .all(|primitive| primitive.influences.is_none())
+    );
+    report.scene.validate().unwrap();
 }
 
 #[test]
@@ -388,21 +392,30 @@ fn additive_without_associate_model_keeps_the_per_instance_remainder() {
             "LinkMode: \"Additive\"\n        SkinningType: \"Linear\"",
         )
         .replace("Weights: *2 { a: 2,1 }", "Weights: *2 { a: 0.25,0.5 }")
-        .replace("Weights: *3 { a: 6,1,9 }", "Weights: *3 { a: 0.5,0.5,1 }");
-    let source = fixture(&skin, SKIN_LINKS).replace("\"A\", 10,0,0", "\"A\", 14,0,0");
+        .replace("Weights: *3 { a: 6,1,9 }", "Weights: *3 { a: 0,0,1 }");
+    let source = fixture(&skin, SKIN_LINKS)
+        .replace(r#""A", 10,0,0"#, r#""A", 14,0,0"#)
+        .replace(
+            r#"P: "GeometricTranslation", "Vector3D", "", "A", 2,0,0"#,
+            r#"P: "Show", "bool", "", "", 0"#,
+        );
     let report = importer(ImportMode::Strict)
         .read_bytes("additive.fbx", source.as_bytes())
         .unwrap();
     assert!(report.diagnostics.is_empty());
     let scene = report.scene;
+    let hidden = scene[MeshInstanceId(0)].node;
+    let model = scene[hidden].parent.unwrap();
+    assert_eq!(scene[model].name.as_deref(), Some("Mesh"));
+    assert!(scene.is_node_visible(model));
+    assert!(!scene.is_node_visible(hidden));
     let rows = scene.meshes[0].primitives[0].influences.as_ref().unwrap();
-    assert_eq!(
-        rows.row(0).unwrap(),
-        (&[0, 1, 2][..], &[0.25, 0.5, 0.25][..])
-    );
+    assert_eq!(rows.row(0).unwrap(), (&[0, 2][..], &[0.25, 0.75][..]));
     assert_eq!(rows.row(1).unwrap(), (&[2][..], &[1.0][..]));
-    assert_eq!(rows.row(2).unwrap(), (&[0, 1][..], &[0.5, 0.5][..]));
-    for (instance, expected) in [(MeshInstanceId(0), 8.0), (MeshInstanceId(1), 20.25)] {
+    assert_eq!(rows.row(2).unwrap(), (&[0, 2][..], &[0.5, 0.5][..]));
+    let second_part = scene.meshes[0].primitives[1].influences.as_ref().unwrap();
+    assert_eq!(second_part.row(1).unwrap(), (&[1][..], &[1.0][..]));
+    for (instance, expected) in [(MeshInstanceId(0), 4.0), (MeshInstanceId(1), 32.75)] {
         let skin = &scene[scene[instance].skin.unwrap()];
         assert_eq!(skin.joints[2], scene[instance].node);
         assert_eq!(skinned_x(&scene, instance, 0, 0), expected);
@@ -415,9 +428,15 @@ fn additive_rejects_overweight_rows_and_mixed_link_modes() {
         "SkinningType: \"Linear\"",
         "LinkMode: \"Additive\"\n        SkinningType: \"Linear\"",
     );
+    let overweight = skin
+        .replace(
+            "Weights: *2 { a: 2,1 }",
+            &format!("Weights: *2 {{ a: {},1 }}", f64::from(1.0_f32.next_up())),
+        )
+        .replace("Weights: *3 { a: 6,1,9 }", "Weights: *3 { a: 0,0,1 }");
     for (skin, code, reason) in [
         (
-            skin.clone(),
+            overweight,
             "fbx.skin_additive",
             "Additive weights greater than one",
         ),

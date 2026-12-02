@@ -469,6 +469,12 @@ fn apply_lobes(
             });
         }
     }
+    if let Some(abbe) = inputs
+        .number(TransmissionDispersion)?
+        .filter(|&abbe| abbe > 0.0)
+    {
+        material.dispersion = Some(narrow(20.0 / abbe)?);
+    }
     if extension(EnableVolume)? {
         let color = inputs
             .color(TransmissionColor)?

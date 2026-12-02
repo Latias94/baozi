@@ -102,9 +102,7 @@ fn a_compressed_view_in_an_unselected_scene_does_not_open_its_sidecar() {
 }
 
 #[cfg(feature = "meshopt")]
-#[test]
-fn decodes_filtered_positions_normals_and_instance_rotations_with_an_index_sequence() {
-    use baozi_core::AuthoredTransform;
+fn filtered_document() -> Value {
     const INSTANCING: &str = "EXT_mesh_gpu_instancing";
     const QUANTIZATION: &str = "KHR_mesh_quantization";
     // meshoptimizer v0 attribute streams with exponential, octahedral, and quaternion filters.
@@ -128,7 +126,7 @@ fn decodes_filtered_positions_normals_and_instance_rotations_with_an_index_seque
         }
         view
     });
-    let doc = json!({
+    json!({
         "asset": {"version": "2.0"},
         "extensionsUsed": [MESHOPT, INSTANCING, QUANTIZATION],
         "extensionsRequired": [MESHOPT, INSTANCING, QUANTIZATION],
@@ -145,7 +143,15 @@ fn decodes_filtered_positions_normals_and_instance_rotations_with_an_index_seque
             {"byteLength": 62}
         ],
         "bufferViews": views
-    });
+    })
+}
+
+#[cfg(feature = "meshopt")]
+#[test]
+fn decodes_filtered_positions_normals_and_instance_rotations_with_an_index_sequence() {
+    use baozi_core::AuthoredTransform;
+
+    let doc = filtered_document();
     let scene = importer()
         .read_bytes("filtered.gltf", &serde_json::to_vec(&doc).unwrap())
         .unwrap()
@@ -171,6 +177,68 @@ fn decodes_filtered_positions_normals_and_instance_rotations_with_an_index_seque
     let diagonal = std::f32::consts::FRAC_1_SQRT_2;
     assert_eq!([x, y], [0.0, 0.0]);
     assert!((z - diagonal).abs() < 1e-4 && (w - diagonal).abs() < 1e-4);
+}
+
+#[cfg(feature = "meshopt")]
+#[test]
+fn only_quaternion_filtered_bounds_allow_one_signed_short_step() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let read =
+        |doc: &Value| importer().read_bytes("filtered.gltf", &serde_json::to_vec(doc).unwrap());
+    let assert_bounds_error = |doc: &Value, index| {
+        let error = read(doc).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("accessor {index} min/max disagrees")),
+            "{error}"
+        );
+    };
+    let mut document = filtered_document();
+    // Both nonzero lanes of the decoded rotation are 23170 before normalization.
+    document["accessors"][2]["min"] = json!([0, 0, 23169, 23170]);
+    document["accessors"][2]["max"] = json!([0, 0, 23170, 23171]);
+    assert!(read(&document).unwrap().diagnostics.is_empty());
+
+    let mut two_steps = document.clone();
+    two_steps["accessors"][2]["min"][2] = json!(23168);
+    assert_bounds_error(&two_steps, 2);
+
+    let mut octahedral = document.clone();
+    octahedral["accessors"][1]["min"] = json!([0, 0, -128]);
+    assert_bounds_error(&octahedral, 1);
+
+    let mut unfiltered = document.clone();
+    unfiltered["bufferViews"][2]["extensions"][MESHOPT]["filter"] = json!("NONE");
+    let raw_rotation = [0i16, 0, 23170, 23170].map(i16::to_le_bytes).concat();
+    let uri = unfiltered["buffers"][0]["uri"].as_str().unwrap();
+    let mut source = STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
+    source[138..146].copy_from_slice(&raw_rotation);
+    unfiltered["buffers"][0]["uri"] = json!(format!(
+        "data:application/octet-stream;base64,{}",
+        STANDARD.encode(source)
+    ));
+    assert_bounds_error(&unfiltered, 2);
+
+    // A raw sparse patch replaces the only filtered row and must match exactly.
+    let mut patch = vec![0, 0];
+    patch.extend(raw_rotation);
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        STANDARD.encode(&patch)
+    );
+    document["buffers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"byteLength": patch.len(), "uri": uri}));
+    document["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer": 2, "byteLength": 1}),
+        json!({"buffer": 2, "byteOffset": 2, "byteLength": 8}),
+    ]);
+    document["accessors"][2]["sparse"] = json!({"count": 1,
+        "indices": {"bufferView": 4, "componentType": 5121}, "values": {"bufferView": 5}});
+    assert_bounds_error(&document, 2);
 }
 
 #[cfg(feature = "meshopt")]

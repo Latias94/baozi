@@ -6,6 +6,7 @@ use baozi_core::{
     AttributeDomain, LogicalMesh, Mat4, NormalTransform, Positions, Primitive, Scene, SceneSpace,
     TopologyKind,
 };
+use earcut::Earcut;
 
 use crate::util::{PlacementName, placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
@@ -58,17 +59,10 @@ impl FormatExporter for StlExporter {
         for placement in placements(scene, &worlds) {
             ctx.check_cancelled()?;
             let mesh = &scene[placement.mesh];
-            let count = losses.inspect(mesh);
-            if count == 0 {
+            if !losses.inspect(mesh) {
                 continue;
             }
             emitted_meshes[placement.mesh.index()] = true;
-            if encoding == StlEncoding::Binary {
-                binary_count = u32::try_from(count)
-                    .ok()
-                    .and_then(|count| binary_count.checked_add(count))
-                    .ok_or_else(|| invalid("binary STL facet count exceeds u32"))?;
-            }
             let mesh_name = mesh.name.as_deref();
             let node_name = placement.node.and_then(|node| {
                 emitted_nodes[node.index()] = true;
@@ -107,9 +101,14 @@ impl FormatExporter for StlExporter {
             .zip(emitted_meshes)
             .any(|(mesh, emitted)| !emitted && mesh.name.is_some());
 
-        // Validate facets before writing while keeping memory proportional to placements.
+        // Validate and count the emitted facets before writing the binary header.
         for solid in &solids {
             solid.for_each_facet(ctx, |facet| {
+                if encoding == StlEncoding::Binary {
+                    binary_count = binary_count
+                        .checked_add(1)
+                        .ok_or_else(|| invalid("binary STL facet count exceeds u32"))?;
+                }
                 losses.normals |= facet.normal_lost;
                 losses.precision |= facet.position_rounded;
                 Ok(())
@@ -140,8 +139,8 @@ struct Losses {
 }
 
 impl Losses {
-    fn inspect(&mut self, mesh: &LogicalMesh) -> usize {
-        let mut facets = 0;
+    fn inspect(&mut self, mesh: &LogicalMesh) -> bool {
+        let mut has_facets = false;
         for primitive in &mesh.primitives {
             self.attributes |= primitive.tangents.is_some()
                 || primitive.bitangents.is_some()
@@ -151,15 +150,14 @@ impl Losses {
                 || !primitive.custom_attributes.is_empty()
                 || primitive.bounds.is_some();
             let corners = primitive.corner_count();
-            let count = match primitive.topology {
+            let emits_facets = match primitive.topology {
                 TopologyKind::Triangles
                 | TopologyKind::TriangleStrip
-                | TopologyKind::TriangleFan => primitive.face_count(),
-                TopologyKind::Polygons if corners != 0 => {
-                    self.polygons = true;
-                    corners - 2 * primitive.face_count()
+                | TopologyKind::TriangleFan => primitive.face_count() != 0,
+                TopologyKind::Polygons => {
+                    self.polygons |= corners != 0;
+                    corners != 0
                 }
-                TopologyKind::Polygons => 0,
                 TopologyKind::Points
                 | TopologyKind::Lines
                 | TopologyKind::LineLoop
@@ -172,10 +170,10 @@ impl Losses {
                     continue;
                 }
             };
-            self.precision |= count != 0 && !matches!(primitive.positions, Positions::F32(_));
-            facets += count;
+            self.precision |= emits_facets && !matches!(primitive.positions, Positions::F32(_));
+            has_facets |= emits_facets;
         }
-        facets
+        has_facets
     }
 
     fn report(
@@ -202,7 +200,7 @@ impl Losses {
             (
                 self.polygons,
                 "stl.triangulation",
-                "STL fan-triangulates polygon faces",
+                "STL triangulates polygon faces",
             ),
             (
                 self.topology,
@@ -280,7 +278,7 @@ impl Solid<'_> {
     ) -> Result<(), ExportError> {
         for primitive in &self.mesh.primitives {
             ctx.check_cancelled()?;
-            for_each_triangle(primitive, |face, mut corners| {
+            for_each_triangle(primitive, &self.transform, ctx, |face, mut corners| {
                 ctx.check_cancelled()?;
                 if self.transform.reverse_winding {
                     corners.swap(1, 2);
@@ -330,6 +328,8 @@ struct Facet {
 
 fn for_each_triangle(
     primitive: &Primitive,
+    transform: &FacetTransform,
+    ctx: &ExportContext<'_>,
     mut visit: impl FnMut(usize, [usize; 3]) -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
     match primitive.topology {
@@ -346,16 +346,106 @@ fn for_each_triangle(
                 .polygon_face_sizes
                 .as_deref()
                 .expect("validated polygon sizes");
+            let mut earcut = Earcut::new();
+            let mut points = Vec::new();
+            let mut triangles = Vec::new();
             let mut start = 0;
             for (face, &size) in sizes.iter().enumerate() {
                 let end = start + size as usize;
-                for corner in start + 1..end - 1 {
-                    visit(face, [start, corner, corner + 1])?;
+                triangles.clear();
+                if size > 3 {
+                    points.clear();
+                    points
+                        .try_reserve(size as usize)
+                        .map_err(|_| invalid("could not reserve STL polygon positions"))?;
+                    let position = |corner| {
+                        let index = primitive.vertex_index(corner);
+                        transform.position(primitive.positions.get_f64(index))
+                    };
+                    // Project the same coordinates that will be written to the STL facets.
+                    let origin = position(start)?.0.map(f64::from);
+                    for corner in start..end {
+                        ctx.check_cancelled()?;
+                        let point = position(corner)?.0.map(f64::from);
+                        points.push(std::array::from_fn(|axis| point[axis] - origin[axis]));
+                    }
+                    triangulate_polygon(&points, &mut earcut, &mut triangles, ctx)?;
+                }
+                if triangles.is_empty() {
+                    for corner in start + 1..end - 1 {
+                        visit(face, [start, corner, corner + 1])?;
+                    }
+                } else {
+                    for corners in triangles.as_chunks::<3>().0 {
+                        visit(face, corners.map(|corner| start + corner))?;
+                    }
                 }
                 start = end;
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn triangulate_polygon(
+    points: &[[f64; 3]],
+    earcut: &mut Earcut<f64>,
+    triangles: &mut Vec<usize>,
+    ctx: &ExportContext<'_>,
+) -> Result<(), ExportError> {
+    let mut previous = points[points.len() - 1];
+    let mut normal = [0.0; 3];
+    for &point in points {
+        ctx.check_cancelled()?;
+        let area = cross(previous, point);
+        for axis in 0..3 {
+            normal[axis] += area[axis];
+        }
+        previous = point;
+    }
+    let axis = (0..3)
+        .max_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs()))
+        .expect("three normal axes");
+    let signed_area = normal[axis];
+    if signed_area == 0.0 {
+        return Ok(());
+    }
+    let project = |corner: usize| {
+        let point = points[corner];
+        [point[(axis + 1) % 3], point[(axis + 2) % 3]]
+    };
+    let turn = |a, b, c| {
+        let [[ax, ay], [bx, by], [cx, cy]] = [a, b, c].map(project);
+        (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    };
+    let count = points.len();
+    let mut strictly_convex = true;
+    for corner in 0..count {
+        ctx.check_cancelled()?;
+        if turn(corner, (corner + 1) % count, (corner + 2) % count) * signed_area <= 0.0 {
+            strictly_convex = false;
+            break;
+        }
+    }
+    // Preserve the existing fan order for strictly convex rings.
+    if strictly_convex {
+        return Ok(());
+    }
+    if count > (i32::MAX as usize) + 1 {
+        return Err(invalid("STL polygon exceeds earcut's vertex limit"));
+    }
+    earcut.earcut((0..count).map(project), &[], triangles);
+    ctx.check_cancelled()?;
+    if triangles.is_empty() {
+        return Err(invalid("could not triangulate STL polygon"));
+    }
+    for triangle in triangles.as_chunks_mut::<3>().0 {
+        ctx.check_cancelled()?;
+        let [a, b, c] = *triangle;
+        if turn(a, b, c) * signed_area < 0.0 {
+            triangle.swap(1, 2);
+        }
     }
     Ok(())
 }

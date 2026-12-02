@@ -116,10 +116,7 @@ pub struct VrmHumanBone {
 #[non_exhaustive]
 pub struct VrmFirstPerson {
     /// Explicit VRM 0.x first-person bone. `None` uses the default reference frame.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub first_person_bone: Option<NodeId>,
     /// Per-node visibility rules for meshes in the avatar.
     pub mesh_annotations: Vec<VrmMeshAnnotation>,

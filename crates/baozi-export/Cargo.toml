@@ -18,12 +18,13 @@ all-features = true
 [features]
 default = ["fs", "format-stl", "format-obj", "format-ply"]
 fs = ["dep:tempfile", "dep:libc", "dep:same-file"]
-format-stl = []
+format-stl = ["dep:earcut"]
 format-obj = []
 format-ply = []
 
 [dependencies]
 baozi-core.workspace = true
+earcut = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

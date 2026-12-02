@@ -50,7 +50,7 @@ fn adaptation_borrows_geometry_when_only_unused_uv_conventions_differ() {
             )])],
             ..Scene::default()
         };
-        let Cow::Borrowed(adapted) = adapt_scene(&scene, ctx).unwrap() else {
+        let Cow::Borrowed(adapted) = adapt_scene(&scene, ctx).unwrap().scene else {
             panic!("expected borrowed geometry for untextured scene");
         };
         assert!(std::ptr::eq(adapted, &scene));
@@ -60,7 +60,10 @@ fn adaptation_borrows_geometry_when_only_unused_uv_conventions_differ() {
                 baozi_core::AttributeDomain::Vertex,
                 baozi_core::TexcoordValues::Vec2(vec![[0.25, 0.0]]),
             ));
-        assert!(matches!(adapt_scene(&scene, ctx).unwrap(), Cow::Owned(_)));
+        assert!(matches!(
+            adapt_scene(&scene, ctx).unwrap().scene,
+            Cow::Owned(_)
+        ));
         Ok(())
     })
     .unwrap();

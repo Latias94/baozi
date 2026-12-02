@@ -380,15 +380,12 @@ fn required_or_placeholder_draco_reports_the_missing_decoder() {
     let error = read(&importer(), &required).unwrap_err();
     assert!(error.to_string().contains("with_draco_decoder"), "{error}");
 
-    for accessor in [0, 1, 3] {
-        let mut document = backed.clone();
-        document["accessors"][accessor]
-            .as_object_mut()
-            .unwrap()
-            .remove("bufferView");
-        let error = read(&importer(), &document).unwrap_err();
-        assert!(error.to_string().contains("with_draco_decoder"), "{error}");
-    }
+    backed["accessors"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("bufferView");
+    let error = read(&importer(), &backed).unwrap_err();
+    assert!(error.to_string().contains("with_draco_decoder"), "{error}");
 }
 
 #[test]
@@ -562,7 +559,7 @@ fn stale_draco_extrema_are_diagnostic_only_in_lenient_mode() {
 }
 
 #[test]
-fn optional_draco_can_fall_back_to_an_explicitly_zero_accessor() {
+fn optional_draco_can_fall_back_to_viewless_zero_accessors() {
     let mut document = document(false);
     add_fallback(&mut document);
     document["buffers"][0]["uri"] = json!("missing-compressed.bin");
@@ -571,9 +568,30 @@ fn optional_draco_can_fall_back_to_an_explicitly_zero_accessor() {
     document["accessors"][2] = json!({
         "type": "VEC2", "componentType": 5126, "count": 3, "min": [0, 0], "max": [0, 0]
     });
-    let scene = read(&importer(), &document).unwrap().scene;
-    assert_eq!(
-        scene.meshes[0].primitives[0].texcoords[0].values,
-        TexcoordValues::Vec2(vec![[0.0; 2]; 3])
-    );
+    for missing in [None, Some("min"), Some("max")] {
+        if let Some(bound) = missing {
+            document["accessors"][2]
+                .as_object_mut()
+                .unwrap()
+                .remove(bound);
+            document["accessors"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("bufferView");
+        }
+        for mode in [ImportMode::Strict, ImportMode::Lenient] {
+            let scene = read(&importer().with_mode(mode), &document).unwrap().scene;
+            let primitive = &scene.meshes[0].primitives[0];
+            assert_eq!(
+                primitive.texcoords[0].values,
+                TexcoordValues::Vec2(vec![[0.0; 2]; 3])
+            );
+            let indices = if missing.is_some() {
+                [0, 0, 0]
+            } else {
+                [0, 1, 2]
+            };
+            assert_eq!(primitive.indices.as_deref(), Some(indices.as_slice()));
+        }
+    }
 }

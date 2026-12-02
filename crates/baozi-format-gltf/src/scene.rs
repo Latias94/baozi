@@ -7,7 +7,7 @@ use std::mem::size_of;
 
 use baozi_core::{
     AuthoredTransform, CameraId, LightId, Mat4, MeshId, MeshInstance, MeshInstanceId,
-    MetadataValue, Node, NodeId, Quat, Scene, Skin, SkinId,
+    MetadataValue, Node, NodeId, Quat, Scene, Skin, SkinId, Vec3,
 };
 use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
@@ -371,14 +371,20 @@ fn transform(
                 "node {index} has both matrix and TRS"
             )));
         }
-        if !matrix.is_trs_decomposable() {
-            if !matrix.is_finite() || !matrix.is_affine() {
-                return Err(ImportError::invalid_data(format!(
-                    "node {index} matrix must be finite and affine"
-                )));
-            }
-            let message =
-                format!("node {index} matrix is not decomposable to TRS (contains shear)");
+        if !matrix.is_finite() || !matrix.is_affine() {
+            return Err(ImportError::invalid_data(format!(
+                "node {index} matrix must be finite and affine"
+            )));
+        }
+        let problem = if matrix.columns[..3].contains(&[0.0; 4]) {
+            Some("has a zero scale column")
+        } else if !matrix.is_trs_decomposable() {
+            Some("is not decomposable to TRS (contains shear)")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            let message = format!("node {index} matrix {problem}");
             if ctx.mode() == ImportMode::Strict {
                 return Err(ImportError::invalid_data(message));
             }
@@ -407,6 +413,82 @@ fn transform(
         rotation,
         scale: raw.scale.unwrap_or([1.0; 3]).into(),
     })
+}
+
+fn matrix_translation_trs(matrix: Mat4) -> Option<AuthoredTransform> {
+    if !matrix.is_trs_decomposable() {
+        return None;
+    }
+    let [x, y, z, [tx, ty, tz, _]] = matrix.columns;
+    let columns = [x, y, z].map(|[x, y, z, _]| Vec3::new(x, y, z));
+    let mut scale = columns.map(Vec3::length);
+    if scale.iter().any(|part| !part.is_finite()) {
+        return None;
+    }
+    let mut axes = columns.map(Vec3::normalize_or_zero);
+    let zeros = axes.map(|axis| axis == Vec3::ZERO);
+    let rotation = match zeros.into_iter().filter(|&zero| zero).count() {
+        3 => Quat::IDENTITY,
+        2 => {
+            // For a single nonzero axis, choose a stable perpendicular for the next axis.
+            let present = zeros.iter().position(|&zero| !zero)?;
+            let direction = axes[present].to_array();
+            let least_aligned =
+                (0..3).min_by(|&a, &b| direction[a].abs().total_cmp(&direction[b].abs()))?;
+            let mut reference = [0.0; 3];
+            reference[least_aligned] = 1.0;
+            let next = (present + 1) % 3;
+            axes[next] = axes[present].cross(reference.into()).normalize_or_zero();
+            axes[(present + 2) % 3] = axes[present].cross(axes[next]);
+            rotation_from_axes(axes)?
+        }
+        _ => {
+            // Fill the missing axis, or assign a reflection to the third scale component.
+            let normal = zeros.iter().position(|&zero| zero).unwrap_or(2);
+            let a = (normal + 1) % 3;
+            let b = (normal + 2) % 3;
+            let axis = axes[a].cross(axes[b]).normalize_or_zero();
+            scale[normal] = scale[normal].copysign(axes[normal].dot(axis));
+            axes[normal] = axis;
+            axes[b] = axis.cross(axes[a]);
+            rotation_from_axes(axes)?
+        }
+    };
+    let trs = AuthoredTransform::Trs {
+        translation: [tx, ty, tz].into(),
+        rotation,
+        scale: scale.into(),
+    };
+    // Check the linear block at each column's own scale to preserve small axes as well.
+    let recomposed = trs.to_matrix();
+    matrix.columns[..3]
+        .iter()
+        .zip(&recomposed.columns)
+        .zip(scale)
+        .all(|((original, rebuilt), scale)| {
+            let tolerance = f64::from(scale.abs()) * (8.0 * f64::from(f32::EPSILON));
+            original
+                .iter()
+                .zip(rebuilt)
+                .all(|(&a, &b)| (f64::from(a) - f64::from(b)).abs() <= tolerance)
+        })
+        .then_some(trs)
+}
+
+fn rotation_from_axes(axes: [Vec3; 3]) -> Option<Quat> {
+    let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = axes.map(|axis| axis.to_array());
+    let trace = xx + yy + zz;
+    // Use the largest diagonal for the near-half-turn cases to avoid cancellation.
+    let parts = if trace >= 0.0 {
+        [yz - zy, zx - xz, xy - yx, 1.0 + trace]
+    } else if xx >= yy && xx >= zz {
+        [1.0 + xx - yy - zz, xy + yx, xz + zx, yz - zy]
+    } else if yy >= zz {
+        [xy + yx, 1.0 - xx + yy - zz, yz + zy, zx - xz]
+    } else {
+        [xz + zx, yz + zy, 1.0 - xx - yy + zz, xy - yx]
+    };
+    Quat::from_array(parts).normalize()
 }
 
 fn quaternion_length(quaternion: [f32; 4]) -> f64 {

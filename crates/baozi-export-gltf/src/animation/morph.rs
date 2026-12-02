@@ -96,7 +96,7 @@ impl Group<'_> {
         scene: &Scene,
         id: MeshInstanceId,
         ctx: &mut ExportContext<'_>,
-    ) -> Result<AnimationChannel, ExportError> {
+    ) -> Result<(AnimationChannel, bool), ExportError> {
         let instance = &scene[id];
         let mesh = &scene[instance.mesh];
         let target_count = mesh.morph_targets.len();
@@ -120,6 +120,7 @@ impl Group<'_> {
                     lane,
                     channel,
                     values,
+                    base: base[lane],
                 });
             }
         }
@@ -160,7 +161,7 @@ impl Group<'_> {
         if !all_clamp {
             ctx.warn_loss(
                 "gltf.animation_extrapolation",
-                "glTF clamps animation outside the authored key interval",
+                "glTF clamps the combined morph animation outside its key interval",
             )?;
         }
 
@@ -169,19 +170,34 @@ impl Group<'_> {
             .checked_mul(if cubic { 3 } else { 1 })
             .ok_or_else(capacity_error)?;
         let key_limit = MAX_KEYS / stride;
-        let mut times = if cubic {
+        let (keys, collided) = if cubic {
             // Exact cubic synthesis already established a shared timeline.
             union_times(&tracks[..1], key_limit, ctx)?
         } else {
             union_times(&tracks, key_limit, ctx)?
         };
-        if !exact && interpolation == Interpolation::Linear {
-            times = resample_times(&tracks, times, key_limit, ctx)?;
-        }
+        let (interpolation, stride) = if cubic && keys.len() == 1 {
+            // Rounding can turn a cubic curve into one sample. Keep its value as a step.
+            (Interpolation::Step, target_count)
+        } else {
+            (interpolation, stride)
+        };
+        let cubic = interpolation == Interpolation::CubicSpline;
+        let times = if exact {
+            keys.into_iter().map(|key| key.time).collect()
+        } else {
+            resample_times(&tracks, &keys, key_limit, interpolation, ctx)?
+        };
         let count = times.len().checked_mul(stride).ok_or_else(capacity_error)?;
         let mut values = reserve(count)?;
-        for (key, &time) in times.iter().enumerate() {
+        for &time in &times {
             ctx.check_cancelled()?;
+            let cubic_key = cubic.then(|| {
+                first
+                    .timestamps
+                    .binary_search_by(|key| key.total_cmp(&time))
+                    .expect("retained cubic key")
+            });
             let start = values.len();
             if cubic {
                 values.resize(start + target_count, 0.0);
@@ -194,7 +210,7 @@ impl Group<'_> {
                 ctx.check_cancelled()?;
                 for track in chunk {
                     let offset = start + track.lane;
-                    if cubic {
+                    if let Some(key) = cubic_key {
                         for row in 0..3 {
                             values[offset + row * target_count] = track.values[3 * key + row];
                         }
@@ -204,14 +220,17 @@ impl Group<'_> {
                 }
             }
         }
-        Ok(AnimationChannel::new(
-            AnimationTarget::MeshInstanceMorphWeights(id),
-            interpolation,
-            times,
-            AnimationValues::MorphWeights {
-                target_count,
-                values,
-            },
+        Ok((
+            AnimationChannel::new(
+                AnimationTarget::MeshInstanceMorphWeights(id),
+                interpolation,
+                times,
+                AnimationValues::MorphWeights {
+                    target_count,
+                    values,
+                },
+            ),
+            collided,
         ))
     }
 }
@@ -220,6 +239,7 @@ struct Track<'a> {
     lane: usize,
     channel: &'a AnimationChannel,
     values: &'a [f32],
+    base: f32,
 }
 
 impl Track<'_> {
@@ -230,11 +250,60 @@ impl Track<'_> {
         )
     }
 
-    fn sample(&self, time: f64) -> Result<f32, ExportError> {
+    fn is_periodic(&self) -> bool {
+        matches!(
+            self.channel.extrapolation,
+            AnimationExtrapolation::Repeat | AnimationExtrapolation::PingPong
+        )
+    }
+
+    fn key_value_index(&self, key: usize) -> usize {
+        if self.is_curved() { 3 * key + 1 } else { key }
+    }
+
+    fn sample(&self, mut time: f64) -> Result<f32, ExportError> {
         let times = &self.channel.timestamps;
+        let first = times[0];
+        let last = times[times.len() - 1];
+        if time < first || time > last {
+            let before = time < first;
+            match self.channel.extrapolation {
+                AnimationExtrapolation::SourceDefault => return Ok(self.base),
+                AnimationExtrapolation::Linear
+                    if times.len() > 1 && self.channel.interpolation != Interpolation::Step =>
+                {
+                    return self.extend_linearly(time, before);
+                }
+                AnimationExtrapolation::Repeat | AnimationExtrapolation::PingPong
+                    if times.len() > 1 =>
+                {
+                    let span = last - first;
+                    let mirrored = self.channel.extrapolation == AnimationExtrapolation::PingPong;
+                    let scale = if mirrored && span > f64::MAX / 2.0 {
+                        0.5
+                    } else {
+                        1.0
+                    };
+                    let period = span * scale * if mirrored { 2.0 } else { 1.0 };
+                    let phase =
+                        ((time * scale) % period - (first * scale) % period).rem_euclid(period);
+                    let offset = if mirrored {
+                        phase.min(period - phase)
+                    } else {
+                        phase
+                    };
+                    time = (first + offset / scale).min(last);
+                }
+                _ => {
+                    return Ok(
+                        self.values[self.key_value_index(if before { 0 } else { times.len() - 1 })]
+                    );
+                }
+            }
+        }
         let right = times.partition_point(|&key| key <= time);
         let left = right.saturating_sub(1);
-        let sample = if self.is_curved() { left * 3 + 1 } else { left };
+        let sample = self.key_value_index(left);
         let start_value = self.values[sample];
         let interpolation = self.channel.interpolation;
         if right == 0
@@ -268,23 +337,118 @@ impl Track<'_> {
                     "unsupported sparse morph interpolation",
                 ));
             }
-        } as f32;
-        if !value.is_finite() {
-            return Err(ExportError::invalid_data(
-                "non-finite resampled morph weight",
-            ));
-        }
-        Ok(value)
+        };
+        finite_weight(value)
     }
 
-    fn has_step_edge(&self, time: f64) -> bool {
-        self.channel.interpolation == Interpolation::Step
-            && self
-                .channel
-                .timestamps
-                .binary_search_by(|key| key.total_cmp(&time))
-                .is_ok_and(|key| key != 0 && self.values[key - 1] != self.values[key])
+    fn extend_linearly(&self, time: f64, before: bool) -> Result<f32, ExportError> {
+        let times = &self.channel.timestamps;
+        let last = times.len() - 1;
+        let (edge, neighbor) = if before { (0, 1) } else { (last, last - 1) };
+        let index = self.key_value_index(edge);
+        let value = f64::from(self.values[index]);
+        let interval = times[neighbor] - times[edge];
+        let elapsed = time - times[edge];
+        let control = || f64::from(self.values[if before { index + 1 } else { index - 1 }]);
+        let (delta, factor) = match self.channel.interpolation {
+            Interpolation::CubicSpline => (control(), elapsed),
+            Interpolation::Bezier => (control() - value, 3.0 * (elapsed / interval)),
+            _ => (
+                f64::from(self.values[self.key_value_index(neighbor)]) - value,
+                elapsed / interval,
+            ),
+        };
+        finite_weight(if delta == 0.0 {
+            value
+        } else {
+            value + delta * factor
+        })
     }
+
+    fn authored_key(&self, index: usize, time: f64) -> TimeKey {
+        let first = index == 0;
+        let last = index == self.channel.timestamps.len() - 1;
+        let step = self.channel.interpolation == Interpolation::Step;
+        let mode = self.channel.extrapolation;
+        TimeKey {
+            time,
+            guard_before: (first
+                && matches!(
+                    mode,
+                    AnimationExtrapolation::Repeat | AnimationExtrapolation::SourceDefault
+                ))
+                || (step && !first && self.values[index - 1] != self.values[index]),
+            guard_after: last
+                && (matches!(
+                    mode,
+                    AnimationExtrapolation::Repeat | AnimationExtrapolation::SourceDefault
+                ) || (step && mode == AnimationExtrapolation::PingPong)),
+        }
+    }
+
+    fn append_periodic_keys(
+        &self,
+        min: f64,
+        max: f64,
+        keys: &mut Vec<TimeKey>,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let times = &self.channel.timestamps;
+        if !self.is_periodic() || times.len() < 2 {
+            return Ok(());
+        }
+        let first = times[0];
+        let last = times[times.len() - 1];
+        let span = last - first;
+        let start = ((min - first) / span).floor();
+        let end = ((max - first) / span).floor();
+        if end - start > MAX_KEYS as f64 {
+            return Err(capacity_error());
+        }
+        let repeat = self.channel.extrapolation == AnimationExtrapolation::Repeat;
+        let step = self.channel.interpolation == Interpolation::Step;
+        for cycle in start as i64..=end as i64 {
+            ctx.check_cancelled()?;
+            if cycle == 0 {
+                continue;
+            }
+            let mirrored = !repeat && cycle % 2 != 0;
+            for (chunk_index, chunk) in times.chunks(CHECK_ROWS).enumerate() {
+                ctx.check_cancelled()?;
+                for (index, &time) in chunk.iter().enumerate() {
+                    let offset = if mirrored { last - time } else { time - first };
+                    let time = span.mul_add(cycle as f64, first + offset);
+                    if !(min..=max).contains(&time) || (first..=last).contains(&time) {
+                        continue;
+                    }
+                    if keys.len() == MAX_KEYS {
+                        return Err(capacity_error());
+                    }
+                    keys.try_reserve(1).map_err(|_| capacity_error())?;
+                    let seam = repeat && (offset == 0.0 || offset == span);
+                    let index = chunk_index * CHECK_ROWS + index;
+                    let step_edge =
+                        step && index != 0 && self.values[index - 1] != self.values[index];
+                    keys.push(TimeKey {
+                        time,
+                        guard_before: seam || (step_edge && !mirrored),
+                        guard_after: seam || (step_edge && (mirrored || offset == span)),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn finite_weight(value: f64) -> Result<f32, ExportError> {
+    let value = value as f32;
+    if !value.is_finite() {
+        return Err(ExportError::invalid_data(
+            "non-finite resampled morph weight",
+        ));
+    }
+    Ok(value)
 }
 
 fn same_times(
@@ -307,97 +471,130 @@ fn same_times(
     Ok(true)
 }
 
+#[derive(Clone, Copy)]
+struct TimeKey {
+    time: f64,
+    guard_before: bool,
+    guard_after: bool,
+}
+
 fn union_times(
     tracks: &[Track<'_>],
     limit: usize,
     ctx: &ExportContext<'_>,
-) -> Result<Vec<f64>, ExportError> {
-    // The sum cannot exceed width * union length because each lane has unique key times.
+) -> Result<(Vec<TimeKey>, bool), ExportError> {
     let count = tracks.iter().try_fold(0_usize, |count, track| {
-        if track.channel.timestamps.len() > limit {
-            return Err(capacity_error());
-        }
         count
             .checked_add(track.channel.timestamps.len())
             .filter(|&count| count <= MAX_KEYS)
             .ok_or_else(capacity_error)
     })?;
     let mut times = reserve(count)?;
+    let (mut min, mut max) = (f64::INFINITY, 0.0_f64);
     for track in tracks {
-        for chunk in track.channel.timestamps.chunks(CHECK_ROWS) {
+        let keys = &track.channel.timestamps;
+        min = min.min(keys[0]);
+        max = max.max(keys[keys.len() - 1]);
+        for (chunk_index, chunk) in keys.chunks(CHECK_ROWS).enumerate() {
             ctx.check_cancelled()?;
-            times.extend_from_slice(chunk);
+            times.extend(
+                chunk.iter().enumerate().map(|(index, &time)| {
+                    track.authored_key(chunk_index * CHECK_ROWS + index, time)
+                }),
+            );
         }
     }
-    if tracks.len() > 1 {
-        times.sort_unstable_by(f64::total_cmp);
-        times.dedup();
+    for track in tracks {
+        track.append_periodic_keys(min, max, &mut times, ctx)?;
     }
+    times.sort_unstable_by(|a, b| a.time.total_cmp(&b.time));
+    let mut collided = false;
+    times.dedup_by(|later, earlier| {
+        if later.time as f32 != earlier.time as f32 {
+            return false;
+        }
+        collided |= later.time != earlier.time;
+        // Keep the last source time in the bucket so a step key is sampled on its new side.
+        earlier.time = later.time;
+        earlier.guard_before |= later.guard_before;
+        earlier.guard_after |= later.guard_after;
+        true
+    });
     ctx.check_cancelled()?;
     if times.len() > limit {
         return Err(capacity_error());
     }
-    Ok(times)
+    Ok((times, collided))
 }
 
 #[derive(Clone, Copy)]
 struct Interval {
     curved: bool,
-    step_guard: Option<f64>,
+    after_left: Option<f32>,
+    before_right: Option<f32>,
 }
 
 fn resample_times(
     tracks: &[Track<'_>],
-    times: Vec<f64>,
+    times: &[TimeKey],
     limit: usize,
+    interpolation: Interpolation,
     ctx: &ExportContext<'_>,
 ) -> Result<Vec<f64>, ExportError> {
     let mut spare = limit - times.len();
     if spare == 0 || times.len() < 2 {
-        return Ok(times);
+        return Ok(times.iter().map(|key| key.time).collect());
     }
     let mut intervals = reserve(times.len() - 1)?;
     let mut curved_count = 0;
     for pair in times.windows(2) {
         ctx.check_cancelled()?;
-        let (left, right) = (pair[0], pair[1]);
-        // Confine a mixed step/linear transition to adjacent glTF timestamps when possible.
-        let guard = (right as f32).next_down();
-        let step_guard = (spare > 0
-            && guard > left as f32
-            && tracks.iter().any(|track| track.has_step_edge(right)))
-        .then_some(f64::from(guard));
-        spare -= usize::from(step_guard.is_some());
-        let curved = tracks.iter().any(|track| {
-            let keys = &track.channel.timestamps;
-            track.is_curved() && keys[0] <= left && right <= keys[keys.len() - 1]
-        });
+        let (left, right) = (pair[0].time, pair[1].time);
+        // Confine discontinuities to adjacent glTF timestamps when possible.
+        let next = (left as f32).next_up();
+        let after_left = (spare > 0 && pair[0].guard_after && next < right as f32).then_some(next);
+        spare -= usize::from(after_left.is_some());
+        let previous = (right as f32).next_down();
+        let before_right = (spare > 0
+            && interpolation == Interpolation::Linear
+            && pair[1].guard_before
+            && previous > after_left.unwrap_or(left as f32))
+        .then_some(previous);
+        spare -= usize::from(before_right.is_some());
+        let curved = interpolation == Interpolation::Linear
+            && tracks.iter().any(|track| {
+                let keys = &track.channel.timestamps;
+                track.is_curved()
+                    && (track.is_periodic() || (keys[0] <= left && right <= keys[keys.len() - 1]))
+            });
         curved_count += usize::from(curved);
-        intervals.push(Interval { curved, step_guard });
+        intervals.push(Interval {
+            curved,
+            after_left,
+            before_right,
+        });
     }
     let max_cuts = spare.checked_div(curved_count).unwrap_or(0);
     let steps = 1 << (1 + max_cuts).min(MAX_SUBDIVISIONS).ilog2();
     let count = limit - spare + curved_count * (steps - 1);
-    if count == times.len() {
-        return Ok(times);
-    }
     let mut grid = reserve(count)?;
-    grid.push(times[0]);
+    grid.push(times[0].time);
     for (pair, interval) in times.windows(2).zip(intervals) {
         ctx.check_cancelled()?;
-        let (left, right) = (pair[0], pair[1]);
+        let (left, right) = (pair[0].time, pair[1].time);
+        grid.extend(interval.after_left.map(f64::from));
         if interval.curved {
-            let end = interval.step_guard.unwrap_or(right);
+            let end = interval.before_right.unwrap_or(right as f32);
             for cut in 1..steps {
                 let fraction = cut as f64 / steps as f64;
                 let time = (right - left).mul_add(fraction, left) as f32;
                 // Keep generated cuts representable and skip cuts collapsed by f32 spacing.
-                if time > *grid.last().expect("initialized grid") as f32 && time < end as f32 {
+                if time > *grid.last().expect("initialized grid") as f32 && time < end {
                     grid.push(f64::from(time));
                 }
             }
         }
-        grid.extend(interval.step_guard);
+        grid.extend(interval.before_right.map(f64::from));
         grid.push(right);
     }
     Ok(grid)

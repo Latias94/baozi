@@ -83,18 +83,31 @@ impl ConvertSpace {
             && !self.changes_front_winding(source)
             && !differs(source.uv_origin, target.uv_origin))
     }
-}
 
-impl PostProcessPass for ConvertSpace {
-    fn name(&self) -> &'static str {
-        "convert_space"
+    /// Converts the scene and returns the `(clip, channel)` indices of UV pointer tracks
+    /// whose original motion could only be approximated or was retained without conversion.
+    /// The indices refer to the converted scene and are independent of the diagnostic limit.
+    pub fn run_with_uv_animation_losses(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<Vec<(usize, usize)>, PostProcessError> {
+        let mut losses = Vec::new();
+        self.convert(scene, ctx, |clip, channel| {
+            losses.try_reserve(1)?;
+            losses.push((clip, channel));
+            Ok(())
+        })?;
+        losses.sort_unstable();
+        Ok(losses)
     }
 
-    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
-        SpaceMap::new(scene.space, self.target).map(|_| ())
-    }
-
-    fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+    fn convert(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+        uv_animation_loss: impl FnMut(usize, usize) -> Result<(), PostProcessError>,
+    ) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
         let source = scene.space;
         let (map, target) = SpaceMap::new(source, self.target)?;
@@ -131,7 +144,7 @@ impl PostProcessPass for ConvertSpace {
             map.convert_optics(&mut scene.cameras, &mut scene.lights, ctx)?;
         }
         if flip_uv {
-            texture::flip_animations(scene, ctx, self.name())?;
+            texture::flip_animations(scene, ctx, self.name(), uv_animation_loss)?;
         }
         if spatial || reverse || flip_uv {
             let convert = |primitive: &mut Primitive, ctx: &PassContext<'_>| {
@@ -178,6 +191,20 @@ impl PostProcessPass for ConvertSpace {
     }
 }
 
+impl PostProcessPass for ConvertSpace {
+    fn name(&self) -> &'static str {
+        "convert_space"
+    }
+
+    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
+        SpaceMap::new(scene.space, self.target).map(|_| ())
+    }
+
+    fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        self.convert(scene, ctx, |_, _| Ok(()))
+    }
+}
+
 /// Re-parameterizes all texture coordinates across V = 0.5 and changes the UV origin.
 ///
 /// This conjugates texture transforms without changing the image-up tangent frame.
@@ -193,7 +220,7 @@ impl PostProcessPass for FlipUVs {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        texture::flip_animations(scene, ctx, self.name())?;
+        texture::flip_animations(scene, ctx, self.name(), |_, _| Ok(()))?;
         for primitive in scene
             .meshes
             .iter_mut()

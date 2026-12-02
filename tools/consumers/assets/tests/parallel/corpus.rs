@@ -64,7 +64,6 @@ fn conditioning_and_export_are_byte_identical_across_the_reference_corpus() {
                 | "cube_tristrips.dae"
                 | "node_self_cycle.gltf"
                 | "node_shared_child.gltf"
-                | "skinned_data_uri.gltf"
                 | "crate-08.usda"
         ) {
             assert!(

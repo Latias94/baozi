@@ -269,7 +269,6 @@ fn bezier_morph_weights_report_resampling_and_non_clamp_extrapolation() {
         ),
     ];
     let mut authored = scene(tracks);
-    let clamped = authored.clone();
     authored.animations[0].channels[0].extrapolation = AnimationExtrapolation::Repeat;
     let copy = resampled(
         "bezier-morph.glb",
@@ -281,7 +280,169 @@ fn bezier_morph_weights_report_resampling_and_non_clamp_extrapolation() {
     );
     let channel = only_morph(&copy.animations[0]);
     assert!(channel.timestamps.len() > QUARTERS.len());
-    assert_pose_parity(&clamped, &copy, &channel.timestamps);
+    assert_pose_parity(&authored, &copy, &channel.timestamps);
+}
+
+#[test]
+fn sparse_morph_keys_that_round_to_the_same_float_keep_the_clip() {
+    let authored = scene(vec![
+        track(
+            0,
+            AnimationInterpolation::Linear,
+            &[0.0, 0.5, 1.0],
+            &[0.0, 0.75, 1.0],
+        ),
+        track(
+            1,
+            AnimationInterpolation::Linear,
+            &[0.25, 0.5 + f64::EPSILON, 0.75],
+            &[0.25, 0.5, 0.75],
+        ),
+    ]);
+    let name = "colliding-morph-keys.glb";
+    assert_eq!(
+        exporter()
+            .export_to_bytes(name, &authored)
+            .unwrap_err()
+            .code(),
+        "gltf.animation_time_precision"
+    );
+    let (glb, report) = Exporter::default()
+        .export_to_bytes(name, &authored)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+    assert_eq!(report.diagnostics[0].code, "gltf.animation_time_precision");
+    let copy = validate_gltf_output(name, &glb);
+    assert_eq!(only_morph(&copy.animations[0]).timestamps, QUARTERS);
+    assert_pose_parity(&authored, &copy, &QUARTERS);
+}
+
+#[test]
+fn cubic_morph_keys_collapsing_to_one_float_keep_the_last_sample() {
+    let authored = scene(vec![track(
+        0,
+        AnimationInterpolation::CubicSpline,
+        &[0.5, 0.5 + f64::EPSILON],
+        &[0.0, 0.125, 2.0, -1.0, 0.75, 0.0],
+    )]);
+    let name = "collapsed-cubic-morph.glb";
+    assert_eq!(
+        exporter()
+            .export_to_bytes(name, &authored)
+            .unwrap_err()
+            .code(),
+        "gltf.animation_time_precision"
+    );
+    let (glb, report) = Exporter::default()
+        .export_to_bytes(name, &authored)
+        .unwrap();
+    let codes: Vec<_> = report.diagnostics.iter().map(|item| item.code).collect();
+    assert_eq!(
+        codes,
+        ["gltf.animation_time_precision", "gltf.animation_duration"],
+        "{:?}",
+        report.diagnostics
+    );
+    assert_channel(&glb, "STEP");
+    let copy = validate_gltf_output(name, &glb);
+    let channel = only_morph(&copy.animations[0]);
+    assert_eq!(channel.timestamps, [0.5]);
+    assert_eq!(
+        channel.values,
+        AnimationValues::MorphWeights {
+            target_count: 3,
+            values: vec![0.75, 0.5, 0.375],
+        }
+    );
+}
+
+#[test]
+fn sparse_morph_union_samples_linear_continuation_and_ping_pong_turns() {
+    let mut ping_pong = track(
+        0,
+        AnimationInterpolation::Linear,
+        &[0.25, 0.375],
+        &[0.125, 0.25],
+    );
+    ping_pong.extrapolation = AnimationExtrapolation::PingPong;
+    let mut linear = track(
+        1,
+        AnimationInterpolation::Linear,
+        &[0.375, 0.625],
+        &[0.375, 0.625],
+    );
+    linear.extrapolation = AnimationExtrapolation::Linear;
+    let authored = scene(vec![
+        ping_pong,
+        linear,
+        track(2, AnimationInterpolation::Linear, &[0.0, 1.0], &[0.0, 1.0]),
+    ]);
+    let copy = resampled(
+        "extrapolated-morph.glb",
+        &authored,
+        &[
+            "gltf.animation_morph_resample",
+            "gltf.animation_extrapolation",
+        ],
+    );
+    let channel = only_morph(&copy.animations[0]);
+    assert_eq!(
+        channel.timestamps,
+        (0..=8).map(|i| f64::from(i) / 8.0).collect::<Vec<_>>()
+    );
+    assert_pose_parity(
+        &authored,
+        &copy,
+        &(0..=16).map(|i| f64::from(i) / 16.0).collect::<Vec<_>>(),
+    );
+}
+
+#[test]
+fn sparse_morph_union_keeps_repeat_seams_and_reversed_step_edges() {
+    let mut repeat = track(
+        0,
+        AnimationInterpolation::Linear,
+        &[0.375, 0.625],
+        &[0.125, 0.875],
+    );
+    repeat.extrapolation = AnimationExtrapolation::Repeat;
+    let mut ping_pong = track(
+        1,
+        AnimationInterpolation::Step,
+        &[0.375, 0.5, 0.625],
+        &[0.875, 0.125, 0.5],
+    );
+    ping_pong.extrapolation = AnimationExtrapolation::PingPong;
+    let authored = scene(vec![
+        repeat,
+        ping_pong,
+        track(2, AnimationInterpolation::Linear, &[0.0, 1.0], &[0.0, 1.0]),
+    ]);
+    let copy = resampled(
+        "periodic-morph.glb",
+        &authored,
+        &[
+            "gltf.animation_morph_resample",
+            "gltf.animation_extrapolation",
+        ],
+    );
+    let keys = &only_morph(&copy.animations[0]).timestamps;
+    assert_pose_parity(&authored, &copy, keys);
+    assert_pose_parity(
+        &authored,
+        &copy,
+        &[0.0625, 0.1875, 0.5625, 0.6875, 0.8125, 0.9375],
+    );
+    for guard in [
+        0.625_f32.next_up(),
+        0.75_f32.next_up(),
+        0.875_f32.next_down(),
+    ] {
+        assert!(
+            keys.contains(&f64::from(guard)),
+            "missing guard near {guard}"
+        );
+    }
 }
 
 #[test]

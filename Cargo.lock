@@ -199,6 +199,7 @@ name = "baozi-export"
 version = "0.1.0"
 dependencies = [
  "baozi-core",
+ "earcut",
  "libc",
  "same-file",
  "tempfile",

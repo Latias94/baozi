@@ -168,3 +168,126 @@ fn specular_glossiness_is_required_when_a_placement_loses_its_fallback_texture()
         scene.materials[0].pbr_specular_glossiness
     );
 }
+
+#[test]
+fn authored_required_extensions_survive_strict_round_trip_when_still_emitted() {
+    const POINTER: &str = "KHR_animation_pointer";
+    let mut scene = spec_gloss_scene();
+    scene[NodeId(0)].visible = false;
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer(format!("/nodes/0/extensions/{NODE_VISIBILITY}/visible")),
+            AnimationInterpolation::Step,
+            vec![0.0, 1.0],
+            AnimationValues::Bool(vec![false, true]),
+        )],
+    ));
+    let name = "required.gltf";
+    let mut source: Value =
+        serde_json::from_slice(&exporter().export_to_bytes(name, &scene).unwrap().0).unwrap();
+    source["materials"][0]["pbrMetallicRoughness"] = json!({"metallicFactor": 1.0});
+    let required = [POINTER, SPEC_GLOSS, NODE_VISIBILITY];
+    source["extensionsRequired"] = json!(required);
+
+    let mut imported = validate_gltf_output(name, &serde_json::to_vec(&source).unwrap());
+    assert_eq!(
+        imported.metadata.get("gltf.extensionsRequired"),
+        Some(&MetadataValue::Array(
+            required
+                .map(|name| MetadataValue::String(name.into()))
+                .into()
+        )),
+    );
+    for expected in [json!(required), json!([SPEC_GLOSS, NODE_VISIBILITY])] {
+        let (bytes, report) = exporter().export_to_bytes(name, &imported).unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["extensionsRequired"], expected);
+        assert!(doc.pointer("/extras/gltf.extensionsRequired").is_none());
+        assert_eq!(
+            doc["materials"][0]["pbrMetallicRoughness"],
+            source["materials"][0]["pbrMetallicRoughness"]
+        );
+        validate_gltf_output(name, &bytes);
+        imported.animations.clear();
+    }
+}
+
+#[test]
+fn spec_gloss_with_empty_or_extras_only_pbr_has_no_authored_fallback() {
+    let name = "defaulted-pbr.gltf";
+    let (bytes, _) = exporter()
+        .export_to_bytes(name, &spec_gloss_scene())
+        .unwrap();
+    let mut source = serde_json::from_slice::<Value>(&bytes).unwrap();
+    source.as_object_mut().unwrap().remove("extensionsRequired");
+    for pbr in [json!({}), json!({"extras": {"source": "defaulted"}})] {
+        source["materials"][0]["pbrMetallicRoughness"] = pbr.clone();
+        let input = validate_gltf_output(name, &serde_json::to_vec(&source).unwrap());
+        let (bytes, report) = exporter().export_to_bytes(name, &input).unwrap();
+        assert!(report.diagnostics.is_empty());
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["extensionsRequired"], json!([SPEC_GLOSS]));
+        assert_eq!(
+            doc["materials"][0]["pbrMetallicRoughness"].get("extras"),
+            pbr.get("extras")
+        );
+        for field in ["baseColorFactor", "metallicFactor", "roughnessFactor"] {
+            assert!(
+                doc["materials"][0]["pbrMetallicRoughness"]
+                    .get(field)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn spec_gloss_texture_transform_preserves_fallback_and_override_uv_sets() {
+    let name = "texture-uv-override.gltf";
+    let (bytes, _) = exporter()
+        .export_to_bytes(name, &spec_gloss_scene())
+        .unwrap();
+    let mut source = serde_json::from_slice::<Value>(&bytes).unwrap();
+    let path = format!("/materials/0/extensions/{SPEC_GLOSS}/diffuseTexture");
+    source.pointer_mut(&path).unwrap()["extensions"][TRANSFORM]["texCoord"] = json!(0);
+    let input = validate_gltf_output(name, &serde_json::to_vec(&source).unwrap());
+    assert_eq!(input.materials[0].bindings[0].uv_set, 0);
+    let (bytes, report) = exporter().export_to_bytes(name, &input).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let output: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(output.pointer(&path), source.pointer(&path));
+    validate_gltf_output(name, &bytes);
+}
+
+#[test]
+fn spec_gloss_rejects_metallic_roughness_only_extensions_in_strict_import() {
+    const IOR: &str = "KHR_materials_ior";
+    let (bytes, _) = exporter()
+        .export_to_bytes("incompatible.gltf", &spec_gloss_scene())
+        .unwrap();
+    let mut source: Value = serde_json::from_slice(&bytes).unwrap();
+    source["extensionsUsed"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(IOR));
+    source["materials"][0]["extensions"][IOR] = json!({"ior": 1.75});
+    let bytes = serde_json::to_vec(&source).unwrap();
+    let error = baozi::Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("incompatible.gltf", &bytes)
+        .unwrap_err();
+    assert!(error.to_string().contains(IOR));
+    let recovered = baozi::Importer::default()
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("incompatible.gltf", &bytes)
+        .unwrap();
+    assert_eq!(recovered.diagnostics.len(), 1);
+    assert_eq!(recovered.diagnostics[0].code, "gltf-material-extension");
+    assert_eq!(
+        recovered.scene.materials[0].shading_model,
+        ShadingModel::PbrSpecularGlossiness
+    );
+    assert_eq!(recovered.scene.materials[0].ior, None);
+}

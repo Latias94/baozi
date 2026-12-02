@@ -353,12 +353,12 @@ fn topology_mode(
 pub(super) struct MaterialUses(HashMap<(usize, usize), usize>);
 
 impl MaterialUses {
-    pub(super) fn animation_destinations(
-        self,
+    pub(super) fn destinations(
+        &self,
         ctx: &ExportContext<'_>,
     ) -> Result<BTreeMap<usize, BTreeSet<usize>>, ExportError> {
         let mut destinations: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        for (index, ((source, _), emitted)) in self.0.into_iter().enumerate() {
+        for (index, (&(source, _), &emitted)) in self.0.iter().enumerate() {
             if index % CHECK_ROWS == 0 {
                 ctx.check_cancelled()?;
             }
