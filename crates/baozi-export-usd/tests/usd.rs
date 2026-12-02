@@ -78,64 +78,105 @@ fn readback(assets: ExportedAssets) -> Scene {
 }
 
 #[test]
-fn all_encodings_preserve_authored_node_visibility() {
-    let mut scene = triangle_scene();
-    let hidden = scene.roots[0];
-    scene[hidden].visible = false;
-    scene.add_child_node(hidden, Node::new()).unwrap();
+fn all_encodings_keep_hidden_attachments_and_display_names_on_repeated_readback() {
+    let source = br#"#usda 1.0
+(defaultPrim = "Model"; metersPerUnit = 1)
+def Xform "Model" (displayName = "Stage Label") {
+    def Xform "Hidden" (displayName = "Closed Cabinet") {
+        token visibility = "invisible"
+        def Cube "Panel" (displayName = "Door Panel") {}
+        def Cube "Detached" (displayName = "Detached Door") {
+            uniform token[] xformOpOrder = ["!resetXformStack!"]
+        }
+        def Camera "Lens" (displayName = "Inspection Camera") {}
+        def DistantLight "Lamp" (displayName = "Blue Lamp") {
+            float inputs:angle = 0
+            color3f inputs:color = (0.25, 0.5, 1)
+        }
+    }
+}
+"#;
+    let initial = Importer::default()
+        .with_format(UsdImporter)
+        .with_mode(ImportMode::Strict)
+        .read_bytes("source.usda", source)
+        .unwrap();
+    assert!(initial.diagnostics.is_empty());
     let exporter = exporter().with_mode(ExportMode::Strict);
 
     for name in OUTPUTS {
-        let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
-        assert!(report.diagnostics.is_empty(), "{name}");
-        if name.ends_with(".usda") {
-            let text = std::str::from_utf8(&assets.primary).unwrap();
-            assert_eq!(text.matches(r#"token visibility = "invisible""#).count(), 1);
+        let mut scene = initial.scene.clone();
+        for _ in 0..2 {
+            let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+            assert!(report.diagnostics.is_empty(), "{name}");
+            if name.ends_with(".usda") {
+                let text = std::str::from_utf8(&assets.primary).unwrap();
+                assert_eq!(text.matches(r#"token visibility = "invisible""#).count(), 2);
+            }
+            scene = readback(assets);
+            scene.validate().unwrap();
+            assert_eq!(scene.name.as_deref(), Some("Stage Label"), "{name}");
+            assert_eq!(
+                scene
+                    .meshes
+                    .iter()
+                    .map(|mesh| mesh.name.as_deref())
+                    .collect::<Vec<_>>(),
+                [Some("Door Panel"), Some("Detached Door")],
+                "{name}"
+            );
+            assert_eq!(scene.mesh_instances.len(), 2, "{name}");
+            assert_eq!(scene.cameras.len(), 1, "{name}");
+            assert_eq!(
+                scene.cameras[0].name.as_deref(),
+                Some("Inspection Camera"),
+                "{name}"
+            );
+            assert_eq!(scene.lights.len(), 1, "{name}");
+            assert_eq!(scene.lights[0].name.as_deref(), Some("Blue Lamp"), "{name}");
+            assert_eq!(scene.lights[0].color, [0.25, 0.5, 1.0], "{name}");
+            let visibility = scene.compute_effective_visibility();
+            assert!(
+                scene.nodes_iter().all(|(id, node)| {
+                    (node.mesh_instances.is_empty()
+                        && node.cameras.is_empty()
+                        && node.lights.is_empty())
+                        || !visibility[id.index()]
+                }),
+                "{name}"
+            );
         }
-        let restored = readback(assets);
-        let hidden = restored[restored.roots[0]].children[0];
-        assert!(!restored[hidden].visible, "{name}");
-        assert_eq!(restored[hidden].children.len(), 2, "{name}");
+        let cabinet = scene
+            .nodes_iter()
+            .find(|(_, node)| node.name.as_deref() == Some("Closed Cabinet"))
+            .unwrap()
+            .0;
+        assert!(!scene[cabinet].visible, "{name}");
+        scene[cabinet].visible = true;
         assert!(
-            restored[hidden]
-                .children
-                .iter()
-                .all(|&child| restored[child].visible),
+            scene.is_node_visible(scene.mesh_instances[0].node),
             "{name}"
         );
-        assert!(restored.meshes.is_empty(), "{name}");
-    }
-}
-
-#[test]
-fn reports_camera_visibility_on_hidden_nodes_and_their_descendants() {
-    let mut scene = triangle_scene();
-    let hidden = scene.roots[0];
-    scene[hidden].visible = false;
-    let child = scene.add_child_node(hidden, Node::new()).unwrap();
-    let camera = scene.add_camera(Camera::new(CameraProjection::Orthographic {
-        xmag: 4.0,
-        ymag: 2.0,
-        znear: 0.25,
-        zfar: 100.0,
-    }));
-    let strict = exporter().with_mode(ExportMode::Strict);
-    let lenient = exporter().with_mode(ExportMode::Lenient);
-
-    for node in [hidden, child] {
-        scene[node].cameras.push(camera);
-        let error = strict.export_to_memory("camera.usda", &scene).unwrap_err();
-        assert_eq!(error.code(), "usd.camera_visibility");
-        let (assets, report) = lenient.export_to_memory("camera.usda", &scene).unwrap();
-        assert_eq!(report.diagnostics.len(), 1);
-        assert_eq!(report.diagnostics[0].code, "usd.camera_visibility");
         assert!(
-            std::str::from_utf8(&assets.primary)
-                .unwrap()
-                .contains("def Camera")
+            !scene.is_node_visible(scene.mesh_instances[1].node),
+            "{name}"
         );
-        assert!(readback(assets).cameras.is_empty());
-        scene[node].cameras.clear();
+        for node in &mut scene.nodes {
+            node.visible = true;
+        }
+        let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+        assert!(report.diagnostics.is_empty(), "{name}");
+        let scene = readback(assets);
+        assert_eq!(scene.mesh_instances.len(), 2, "{name}");
+        assert_eq!(scene.cameras.len(), 1, "{name}");
+        assert_eq!(scene.lights.len(), 1, "{name}");
+        assert!(
+            scene
+                .compute_effective_visibility()
+                .into_iter()
+                .all(|visible| visible),
+            "{name}"
+        );
     }
 }
 

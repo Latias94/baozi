@@ -82,7 +82,7 @@ pub(super) fn read<'a>(
     check("Draco seam tables", seams as u64, 64)?;
     if vertices == 0
         || vertices > corners
-        || vertices > request.vertex_count
+        || (request.indices.is_some() && vertices > request.vertex_count)
         || symbols > faces
         || faces > symbols.saturating_add(symbols / 3)
         || splits > symbols
@@ -145,11 +145,12 @@ pub(super) fn read<'a>(
     let seams = decoder.take_attribute_seam_corners();
     let max_points = if seams.is_empty() {
         base.num_vertices()
-    } else {
+    } else if request.indices.is_some() {
         request.vertex_count.min(corners as usize)
+    } else {
+        corners as usize
     };
     if base.num_faces() != faces
-        || max_points > request.vertex_count
         || (request.indices.is_some() && max_points != request.vertex_count)
     {
         return Err(invalid(

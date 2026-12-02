@@ -13,8 +13,10 @@ a MaterialX Standard Surface network. Their paired Crate layers use OpenUSD 25.1
 OpenUSD 25.11 `Sdf.Layer.CreateAnonymous`, `ImportFromString`, and `Export` with the same
 version override, preserving the case where the Crate omits the default `over` specifier.
 `point_instancer_masks.usda` covers empty IDs and authored signed 64-bit `inactiveIds` opinions.
-`inherited_visibility.usda` covers suppression across a transform reset and preservation of
-hidden hierarchy. Pixar OpenUSD 25.11 `ComputeVisibility()` reports the hidden scope and
+`relationship_list_ops.usda` and its Crate counterpart supply the stronger layer of a
+prototype relationship with independent delete, prepend, and append edits.
+`inherited_visibility.usda` covers hidden attachments, including a mesh detached by a
+transform reset. Pixar OpenUSD 25.11 `ComputeVisibility()` reports the hidden scope and
 all its descendants as `invisible` and the sibling mesh as `inherited`.
 `visual_defaults.usda` compares the supported camera and light schemas with omitted and
 explicit defaults. OpenUSD 25.11 returns equal attribute values for every prim pair,
@@ -27,6 +29,7 @@ USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat inherited_material.usda -o inhe
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat custom_properties.usda -o custom_properties.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat materialx_standard.usda -o materialx_standard.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat point_instancer_masks.usda -o point_instancer_masks.usdc
+USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat relationship_list_ops.usda -o relationship_list_ops.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat inherited_visibility.usda -o inherited_visibility.usdc
 USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0 usdcat visual_defaults.usda -o visual_defaults.usdc
 usdzip moving_mesh.usdz moving_mesh.usdc

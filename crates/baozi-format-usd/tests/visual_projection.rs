@@ -7,56 +7,96 @@ fn importer(mode: ImportMode) -> Importer {
 }
 
 #[test]
-fn inherited_visibility_suppresses_attachments_without_destroying_hierarchy() {
-    let importer = importer(ImportMode::Strict);
-    let mut scenes = Vec::new();
-    for (name, bytes) in [
-        (
-            "inherited_visibility.usda",
-            include_bytes!("fixtures/inherited_visibility.usda").as_slice(),
-        ),
-        (
-            "inherited_visibility.usdc",
-            include_bytes!("fixtures/inherited_visibility.usdc").as_slice(),
-        ),
+fn namespace_visibility_preserves_attachments_across_a_split_reset_stack() {
+    let source = br#"#usda 1.0
+def Xform "Hidden" {
+    token visibility = "invisible"
+    def Xform "Reset" {
+        double xformOp:translateX.timeSamples = {0: 1, 24: 2}
+        double xformOp:translateY = 3
+        uniform token[] xformOpOrder = ["!resetXformStack!", "xformOp:translateX", "xformOp:translateY"]
+        def Mesh "Panel" {
+            token visibility = "inherited"
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+        }
+        def Camera "Lens" {}
+        def DistantLight "Sun" {
+            float inputs:angle = 0
+        }
+    }
+    def Cube "AlsoHidden" {}
+}
+def Cube "Visible" {}
+"#;
+    let report = importer(ImportMode::Strict)
+        .read_bytes("visibility.usda", source)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let mut scene = report.scene;
+    scene.validate().unwrap();
+    assert_eq!(scene.mesh_instances.len(), 3);
+    assert_eq!(scene.cameras.len(), 1);
+    assert_eq!(scene.lights.len(), 1);
+    let named = |name| {
+        scene
+            .nodes_iter()
+            .find(|(_, node)| node.name.as_deref() == Some(name))
+            .unwrap()
+            .0
+    };
+    let hidden = named("Hidden");
+    let reset_root = scene[named("Reset")].parent.unwrap();
+    assert!(scene[reset_root].parent.is_none());
+    assert!(!scene[reset_root].visible);
+    let nested = named("AlsoHidden");
+    let detached = [named("Panel"), named("Lens"), named("Sun")];
+    assert!(scene.is_node_visible(named("Visible")));
+    assert!(detached.iter().all(|&id| scene[id].visible));
+    assert!(detached.iter().all(|&id| !scene.is_node_visible(id)));
+    assert!(!scene.is_node_visible(nested));
+
+    scene[hidden].visible = true;
+    assert!(scene.is_node_visible(nested));
+    assert!(detached.iter().all(|&id| !scene.is_node_visible(id)));
+    scene[reset_root].visible = true;
+    assert!(detached.iter().all(|&id| scene.is_node_visible(id)));
+}
+
+#[test]
+fn visibility_fixture_retains_hidden_mesh_light_and_camera_in_text_and_crate() {
+    let text = include_bytes!("fixtures/inherited_visibility.usda");
+    let binary = include_bytes!("fixtures/inherited_visibility.usdc");
+    for (name, source) in [
+        ("visibility.usda", text.as_slice()),
+        ("visibility.usdc", binary.as_slice()),
     ] {
-        let report = importer.read_bytes(name, bytes).unwrap();
+        let report = importer(ImportMode::Strict)
+            .read_bytes(name, source)
+            .unwrap();
         assert!(report.diagnostics.is_empty());
         let scene = report.scene;
-        scene.validate().unwrap();
-        assert_eq!(scene.meshes.len(), 1);
-        assert_eq!(scene.meshes[0].name.as_deref(), Some("VisibleMesh"));
-        assert_eq!(scene.mesh_instances.len(), 1);
-        assert!(scene.lights.is_empty());
-        assert!(scene.cameras.is_empty());
-        for (name, visible) in [
-            ("Hidden", false),
-            ("HiddenCamera", true),
-            ("HiddenMesh", true),
-            ("VisibleMesh", true),
-        ] {
-            let node = scene
-                .nodes
-                .iter()
-                .find(|node| node.name.as_deref() == Some(name))
-                .unwrap();
-            assert_eq!(node.visible, visible, "{name}");
-        }
-        let names = scene.canonical_node_paths();
-        assert!(
-            names
-                .iter()
-                .any(|path| path.ends_with("/Hidden/Rig/Skeleton"))
-        );
-        assert!(
-            names
-                .iter()
-                .any(|path| path.ends_with("/Hidden/HiddenCamera"))
-        );
-        assert!(names.iter().any(|path| path == "/HiddenMesh"));
-        scenes.push(scene);
+        let node = |name| {
+            scene
+                .nodes_iter()
+                .find(|(_, node)| node.name.as_deref() == Some(name))
+                .unwrap()
+                .0
+        };
+        let mesh = node("HiddenMesh");
+        let light = node("HiddenLight");
+        let camera = node("HiddenCamera");
+        assert_eq!(scene[mesh].mesh_instances.len(), 1);
+        assert_eq!(scene[light].lights.len(), 1);
+        assert_eq!(scene[camera].cameras.len(), 1);
+        assert!(scene[mesh].parent.is_none());
+        assert!(!scene[mesh].visible);
+        assert!(!scene.is_node_visible(light));
+        assert!(!scene.is_node_visible(camera));
+        assert!(scene.is_node_visible(node("VisibleMesh")));
     }
-    assert_eq!(scenes[0], scenes[1]);
 }
 
 #[test]
@@ -105,14 +145,14 @@ def RenderSettings "Settings" {
 
     let scene = report.scene;
     scene.validate().unwrap();
-    assert_eq!(scene.cameras.len(), 1);
-    assert_eq!(scene.cameras[0].name.as_deref(), Some("VisibleCamera"));
-    assert!(
-        scene
-            .canonical_node_paths()
-            .iter()
-            .any(|path| path == "/Reset/HiddenCamera")
-    );
+    assert_eq!(scene.cameras.len(), 2);
+    for (id, node) in scene
+        .nodes_iter()
+        .filter(|(_, node)| !node.cameras.is_empty())
+    {
+        let name = node.name.as_deref().unwrap();
+        assert_eq!(scene.is_node_visible(id), name == "VisibleCamera", "{name}");
+    }
 }
 
 #[test]
@@ -121,7 +161,7 @@ fn animated_visibility_reports_loss_and_uses_default_in_lenient_mode() {
 def Xform "Hidden" {
     token visibility = "invisible"
     token visibility.timeSamples = { 1: "inherited", 2: "invisible" }
-    def Mesh "NoGeometryNeeded" {
+    def Cube "HiddenGeometry" {
         token visibility = "inherited"
         token visibility.timeSamples = { 1: "invisible", 2: "inherited" }
     }
@@ -147,14 +187,21 @@ def Camera "Visible" {
             .iter()
             .all(|diagnostic| diagnostic.code == "usd.visibility_animation")
     );
-    assert!(report.scene.meshes.is_empty());
+    assert_eq!(report.scene.meshes.len(), 1);
+    assert!(
+        !report
+            .scene
+            .is_node_visible(report.scene.mesh_instances[0].node)
+    );
     assert_eq!(report.scene.cameras.len(), 1);
     assert_eq!(report.scene.nodes.len(), 3);
 
     let invalid = br#"#usda 1.0
 def Xform "Hidden" {
     token visibility = "invisible"
-    def Camera "Invalid" { token visibility = "visible" }
+    def Camera "Invalid" {
+        token visibility = "visible"
+    }
 }
 "#;
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
@@ -191,7 +238,15 @@ def Xform "Overridden" (references = @library.usda@</Off>) {
     assets.insert(root_path.clone(), root.as_slice());
     let importer = importer(ImportMode::Strict);
     let report = importer.read_asset(&assets, &root_path).unwrap();
-    assert_eq!(report.scene.cameras.len(), 1);
+    assert_eq!(report.scene.cameras.len(), 2);
+    assert_eq!(
+        report
+            .scene
+            .nodes_iter()
+            .filter(|(id, node)| !node.cameras.is_empty() && report.scene.is_node_visible(*id))
+            .count(),
+        1
+    );
     assert_eq!(
         report
             .scene
@@ -251,18 +306,17 @@ def "VisibleMount" (references = @library.usda@</InvisibleModel>) {
     for mode in [ImportMode::Strict, ImportMode::Lenient] {
         let report = importer(mode).read_asset(&assets, &path).unwrap();
         assert!(report.diagnostics.is_empty());
-        assert_eq!(report.scene.cameras.len(), 1);
-        assert_eq!(
-            report.scene.cameras[0].name.as_deref(),
-            Some("ReferencedVisibleCamera")
-        );
-        for name in ["LocalHiddenCamera", "ReferencedHiddenCamera"] {
-            assert!(
-                report
-                    .scene
-                    .nodes
-                    .iter()
-                    .any(|node| node.name.as_deref() == Some(name))
+        let scene = report.scene;
+        assert_eq!(scene.cameras.len(), 3);
+        for (id, node) in scene
+            .nodes_iter()
+            .filter(|(_, node)| !node.cameras.is_empty())
+        {
+            let name = node.name.as_deref().unwrap();
+            assert_eq!(
+                scene.is_node_visible(id),
+                name == "ReferencedVisibleCamera",
+                "{name}"
             );
         }
     }
@@ -292,14 +346,14 @@ def "Mount" (references = @camera.usda@</Lens>) {
         .unwrap();
     assert_eq!(report.diagnostics.len(), 1);
     assert_eq!(report.diagnostics[0].code, "usd.visibility_animation");
-    assert!(report.scene.cameras.is_empty());
-    assert!(
-        report
-            .scene
-            .nodes
-            .iter()
-            .any(|node| node.name.as_deref() == Some("Mount"))
-    );
+    assert_eq!(report.scene.cameras.len(), 1);
+    let (id, mount) = report
+        .scene
+        .nodes_iter()
+        .find(|(_, node)| node.name.as_deref() == Some("Mount"))
+        .unwrap();
+    assert_eq!(mount.cameras.len(), 1);
+    assert!(!report.scene.is_node_visible(id));
 }
 
 #[test]

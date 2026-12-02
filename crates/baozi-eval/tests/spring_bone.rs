@@ -1,6 +1,7 @@
 #![cfg(feature = "vrm")]
 
 use baozi_core::{
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AuthoredTransform, Mat4, Node, NodeId, Quat, Scene, SceneSpace, Skin, Vec3,
     vrm::{
         VrmCapsule, VrmCollider, VrmColliderGroup, VrmColliderShape, VrmData, VrmSpecVersion,
@@ -213,6 +214,47 @@ fn intermediate_node_worlds_match_a_direct_chain() {
 }
 
 #[test]
+fn animated_intermediate_supplies_live_tail_but_not_the_stiffness_direction() {
+    let (mut scene, _root, head, tip) =
+        horizontal_chain_scene(VrmSpecVersion::V1, 1.0, 0.0, 1.0, false);
+    let helper = scene[head].children[0];
+    scene
+        .vrm
+        .as_mut()
+        .unwrap()
+        .spring_bone
+        .as_mut()
+        .unwrap()
+        .springs[0]
+        .joints
+        .remove(1);
+    let quarter_turn = std::f32::consts::FRAC_1_SQRT_2;
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::NodeRotation(helper),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Quat(vec![
+                Quat::IDENTITY.to_array(),
+                [0.0, 0.0, quarter_turn, quarter_turn],
+            ]),
+        )],
+    ));
+    let mut pose = ScenePose::from_rest(&scene).unwrap();
+    let mut solver = VrmSpringBoneSolver::new(&scene, &pose).unwrap();
+    SceneEvaluator::new()
+        .evaluate_clip(&scene, clip, 1.0, &mut pose)
+        .unwrap();
+    solver.reset(&scene, &pose).unwrap();
+    solver.step(&scene, &mut pose, 1.0).unwrap();
+
+    let expected = Vec3::new(2.0, 1.0, 0.0).normalize_or_zero() * 2.0_f32.sqrt();
+    let actual = world_pos(&pose, tip) - world_pos(&pose, head);
+    assert!((actual - expected).length() < 1e-4, "{actual:?}");
+}
+
+#[test]
 fn stiffness_pulls_chain_back_and_reset_is_deterministic() {
     let (scene, _root, _head, tip) =
         horizontal_chain_scene(VrmSpecVersion::V1, 2.0, 1.0, 0.5, false);
@@ -277,6 +319,45 @@ fn center_node_eliminates_world_translation_lag() {
         lag_center < 1e-5,
         "center-space spring should have zero fake lag: {lag_center}"
     );
+}
+
+#[test]
+fn a_simulated_head_center_preserves_tail_history_in_world_space() {
+    for drag in [0.25, 1.0] {
+        let (world, _root, head, tip) =
+            horizontal_chain_scene(VrmSpecVersion::V1, 0.0, 1.0, drag, false);
+        let mid = world[head].children[0];
+        let mut centered = world.clone();
+        centered
+            .vrm
+            .as_mut()
+            .unwrap()
+            .spring_bone
+            .as_mut()
+            .unwrap()
+            .springs[0]
+            .center = Some(head);
+        centered.validate().unwrap();
+        let mut world_pose = ScenePose::from_rest(&world).unwrap();
+        let mut centered_pose = ScenePose::from_rest(&centered).unwrap();
+        let mut world_solver = VrmSpringBoneSolver::new(&world, &world_pose).unwrap();
+        let mut centered_solver = VrmSpringBoneSolver::new(&centered, &centered_pose).unwrap();
+
+        for dt in [1.0, 1e-6, 1e-6] {
+            world_solver.step(&world, &mut world_pose, dt).unwrap();
+            centered_solver
+                .step(&centered, &mut centered_pose, dt)
+                .unwrap();
+            for node in [mid, tip] {
+                let expected = world_pos(&world_pose, node);
+                let actual = world_pos(&centered_pose, node);
+                assert!(
+                    (actual - expected).length() < 1e-4,
+                    "node {node:?} at dt {dt} with drag {drag}: {actual:?} != {expected:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

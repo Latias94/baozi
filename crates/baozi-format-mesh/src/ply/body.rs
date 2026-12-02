@@ -5,9 +5,13 @@ use baozi_core::{
 use baozi_import::util::binary::BinaryReader;
 use baozi_import::{ImportContext, ImportError, ImportLimits, ImportMode};
 
+use crate::geometry_budget::array_bytes;
+
 use super::header::{Element, Encoding, Field, Header, Scalar, Shape};
 use super::lexer::{Mark, Text, copy_text};
-use super::{PlyOptions, poll, push, reserved, texcoords};
+use super::{
+    DECODED_BYTES, PlyOptions, STAGING_BYTES, decoded_array, poll, push, reserved, texcoords,
+};
 
 mod record;
 
@@ -154,9 +158,9 @@ impl Element<'_> {
                 )
             });
             output.positions = if wide {
-                Positions::F64(reserved(capacity, "PLY positions")?)
+                Positions::F64(decoded_array(ctx, capacity, "PLY positions")?)
             } else {
-                Positions::F32(reserved(capacity, "PLY positions")?)
+                Positions::F32(decoded_array(ctx, capacity, "PLY positions")?)
             };
             if let Some(uv) = self.channel_slots(
                 ctx,
@@ -165,9 +169,10 @@ impl Element<'_> {
                 "texcoords",
             )? {
                 self.bind(uv, Field::Uv);
-                output
-                    .texcoords
-                    .push(texcoords(domain, reserved(capacity, "PLY vertex UVs")?));
+                output.texcoords.push(texcoords(
+                    domain,
+                    decoded_array(ctx, capacity, "PLY vertex UVs")?,
+                ));
             }
         }
         if (kind == Kind::Vertex || !has_vertex_normals)
@@ -176,7 +181,7 @@ impl Element<'_> {
             self.bind(normal, Field::Normal);
             output.normals = Some(TypedAttribute {
                 domain,
-                values: reserved(capacity, "PLY normals")?,
+                values: decoded_array(ctx, capacity, "PLY normals")?,
             });
         }
         if let Some(rgba) = self.channel_slots(
@@ -218,7 +223,7 @@ impl Element<'_> {
                 } else {
                     ColorInterpretation::LinearColor
                 },
-                values: reserved(capacity, "PLY colors")?,
+                values: decoded_array(ctx, capacity, "PLY colors")?,
             });
         }
         let allow_unknown_list_properties = ctx
@@ -302,43 +307,29 @@ impl Element<'_> {
         if kind == Kind::Face && strict {
             indices.check(self.count.saturating_mul(3))?;
         }
-        let capacity = if matches!(body, Body::Binary(_)) {
-            match kind {
-                Kind::Face => self.count.min((indices.limit - indices.used) / 3),
-                Kind::Strip => 0,
-                _ => self.count,
-            }
+        let capacity = if matches!(body, Body::Binary(_))
+            && (kind == Kind::Vertex || kind == Kind::Face && strict)
+        {
+            self.count
         } else {
             0
         };
         let mut output = self.layout(ctx, kind, has_vertex_normals, capacity)?;
-        let mut record = Record::new(output.custom_attributes.len())?;
-        let mut sizes = reserved(
-            if kind == Kind::Face { capacity } else { 0 },
-            "PLY face sizes",
+        let byte_budget = ctx.budget();
+        let _record_bytes = byte_budget.reserve(
+            STAGING_BYTES,
+            array_bytes::<f64>(output.custom_attributes.len())?,
         )?;
-        let strip_attribute_width = if kind == Kind::Strip {
-            let mut width = usize::from(output.normals.is_some()) * std::mem::size_of::<[f32; 3]>()
-                + output.colors.len() * std::mem::size_of::<[f32; 4]>();
-            for attribute in &output.custom_attributes {
-                width += match &attribute.data {
-                    CustomAttributeData::F64(_) => std::mem::size_of::<f64>(),
-                    CustomAttributeData::F32(_)
-                    | CustomAttributeData::I32(_)
-                    | CustomAttributeData::U32(_) => std::mem::size_of::<u32>(),
-                    _ => {
-                        return Err(ImportError::invalid_data(
-                            "unsupported PLY custom attribute storage",
-                        ));
-                    }
-                };
-            }
-            width
+        let mut record = Record::new(output.custom_attributes.len())?;
+        let sizes_capacity = if kind == Kind::Face { capacity } else { 0 };
+        let mut size_bytes =
+            byte_budget.reserve(DECODED_BYTES, array_bytes::<u32>(sizes_capacity)?)?;
+        let mut sizes = reserved(sizes_capacity, "PLY face sizes")?;
+        let row_bytes = if capacity == 0 {
+            record_width(&output, kind)?
         } else {
             0
         };
-        let strip_attribute_limit =
-            usize::try_from(ctx.limits().max_total_bytes).unwrap_or(usize::MAX);
         let skip_blanks = !strict && !self.properties.is_empty();
         let mut warned_color_clamp = false;
         let mut skipped_faces = None;
@@ -355,6 +346,9 @@ impl Element<'_> {
                     continue;
                 }
                 polygon |= corners != 3;
+                if sizes.len() >= sizes_capacity {
+                    size_bytes.reserve_more(DECODED_BYTES, size_of::<u32>() as u64)?;
+                }
                 push(&mut sizes, corners as u32, "PLY face sizes")?;
             }
             if record.color_clamped && !warned_color_clamp {
@@ -366,20 +360,16 @@ impl Element<'_> {
                 warned_color_clamp = true;
             }
             if kind != Kind::Ignored && repetitions != 0 {
-                if strip_attribute_width != 0 {
-                    let bytes = output
-                        .face_count()
-                        .checked_mul(strip_attribute_width)
-                        .ok_or_else(|| {
-                            ImportError::invalid_data("PLY strip attribute size overflow")
-                        })?;
-                    ImportLimits::check_count(
-                        "PLY strip attribute bytes",
-                        bytes,
-                        strip_attribute_limit,
-                    )?;
-                }
+                let bytes = row_bytes.checked_mul(repetitions as u64).ok_or_else(|| {
+                    ImportError::invalid_data("PLY attribute byte count overflow")
+                })?;
+                let charge = (bytes != 0)
+                    .then(|| byte_budget.reserve(DECODED_BYTES, bytes))
+                    .transpose()?;
                 record.emit(ctx, &mut output, kind, repetitions)?;
+                if let Some(charge) = charge {
+                    charge.commit();
+                }
             }
         }
         if let Some((mark, count)) = skipped_faces {
@@ -392,6 +382,7 @@ impl Element<'_> {
         if polygon {
             output.topology = TopologyKind::Polygons;
             output.polygon_face_sizes = Some(sizes);
+            size_bytes.commit();
         }
         Ok(output)
     }
@@ -441,6 +432,36 @@ impl Indices {
     }
 }
 
+fn record_width(output: &Primitive, kind: Kind) -> Result<u64, ImportError> {
+    let mut width = usize::from(output.normals.is_some()) * size_of::<[f32; 3]>()
+        + output.colors.len() * size_of::<[f32; 4]>();
+    if kind == Kind::Vertex {
+        width += if matches!(output.positions, Positions::F64(_)) {
+            size_of::<[f64; 3]>()
+        } else {
+            size_of::<[f32; 3]>()
+        };
+        width += output.texcoords.len() * size_of::<[f32; 2]>();
+    }
+    for attribute in &output.custom_attributes {
+        let scalar = match &attribute.data {
+            CustomAttributeData::F64(_) => size_of::<f64>(),
+            CustomAttributeData::F32(_) => size_of::<f32>(),
+            CustomAttributeData::I32(_) => size_of::<i32>(),
+            CustomAttributeData::U32(_) => size_of::<u32>(),
+            _ => {
+                return Err(ImportError::invalid_data(
+                    "unsupported PLY custom attribute storage",
+                ));
+            }
+        };
+        width = width
+            .checked_add(scalar)
+            .ok_or_else(|| ImportError::invalid_data("PLY attribute byte count overflow"))?;
+    }
+    Ok(width as u64)
+}
+
 fn custom(
     ctx: &ImportContext<'_>,
     name: &str,
@@ -450,13 +471,13 @@ fn custom(
 ) -> Result<CustomAttribute, ImportError> {
     const RESOURCE: &str = "PLY custom scalar values";
     let data = match ty {
-        Scalar::F32 => CustomAttributeData::F32(reserved(capacity, RESOURCE)?),
-        Scalar::F64 => CustomAttributeData::F64(reserved(capacity, RESOURCE)?),
+        Scalar::F32 => CustomAttributeData::F32(decoded_array(ctx, capacity, RESOURCE)?),
+        Scalar::F64 => CustomAttributeData::F64(decoded_array(ctx, capacity, RESOURCE)?),
         Scalar::I8 | Scalar::I16 | Scalar::I32 => {
-            CustomAttributeData::I32(reserved(capacity, RESOURCE)?)
+            CustomAttributeData::I32(decoded_array(ctx, capacity, RESOURCE)?)
         }
         Scalar::U8 | Scalar::U16 | Scalar::U32 => {
-            CustomAttributeData::U32(reserved(capacity, RESOURCE)?)
+            CustomAttributeData::U32(decoded_array(ctx, capacity, RESOURCE)?)
         }
     };
     Ok(CustomAttribute {

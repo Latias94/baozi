@@ -106,13 +106,13 @@ pub(super) fn materialize(
     primitive.polygon_face_sizes = source.polygon_face_sizes.clone();
     primitive.smoothing_groups = source.smoothing_groups.clone();
     primitive.metadata = source.metadata.clone();
-    let reverse = if positions && evaluated.reflected_placement {
+    let reverse = if positions && evaluated.has_reflected_faces() {
         reflected_index_count(source)?
     } else {
         None
     };
     if let Some(count) = reverse {
-        reverse_connectivity(source, &mut primitive, count, cancellation)?;
+        reverse_connectivity(source, &mut primitive, evaluated, count, cancellation)?;
     } else {
         primitive.indices.clone_from(&source.indices);
         primitive.texcoords.clone_from(&source.texcoords);
@@ -140,6 +140,7 @@ fn reflected_index_count(source: &Primitive) -> Result<Option<usize>, EvalError>
 fn reverse_connectivity(
     source: &Primitive,
     output: &mut Primitive,
+    evaluated: &EvaluatedPrimitive,
     count: usize,
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
@@ -152,14 +153,22 @@ fn reverse_connectivity(
         output.topology = TopologyKind::Triangles;
         for face in 0..source.face_count() {
             checkpoint(cancellation, face)?;
-            let [a, b, c] = source
+            let mut triangle = source
                 .triangle_corners(face)
                 .expect("triangle strip or fan face");
-            corners.extend([a, c, b]);
+            if evaluated.is_face_reflected(face) {
+                triangle.swap(1, 2);
+            }
+            corners.extend(triangle);
         }
     } else {
         corners.extend(0..count);
-        crate::winding::reverse_faces(source, &mut corners, cancellation)?;
+        crate::winding::reverse_faces(
+            source,
+            &mut corners,
+            |face| evaluated.is_face_reflected(face),
+            cancellation,
+        )?;
     }
     let mut indices = Vec::new();
     indices.try_reserve_exact(count)?;
@@ -302,32 +311,32 @@ impl MeshBudget {
         primitive: &Primitive,
         options: &BakeOptions<'_>,
     ) -> Result<(), EvalError> {
-        self.charge_baked_primitive(primitive, false, options)
-    }
-
-    pub(super) fn charge_baked_primitive(
-        &mut self,
-        primitive: &Primitive,
-        reflected: bool,
-        options: &BakeOptions<'_>,
-    ) -> Result<(), EvalError> {
-        let vertices = primitive.positions.len();
-        let reflected_indices = if reflected {
-            reflected_index_count(primitive)?
-        } else {
-            None
-        };
-        let indices =
-            reflected_indices.unwrap_or_else(|| primitive.indices.as_ref().map_or(0, Vec::len));
         options.charge(
             &mut self.vertices,
-            vertices,
+            primitive.positions.len(),
             options.max_vertices,
             "baked vertices",
         )?;
         options.charge(
             &mut self.indices,
-            indices,
+            primitive.indices.as_ref().map_or(0, Vec::len),
+            options.max_indices,
+            "baked indices",
+        )
+    }
+
+    pub(super) fn charge_reflected_indices(
+        &mut self,
+        primitive: &Primitive,
+        options: &BakeOptions<'_>,
+    ) -> Result<(), EvalError> {
+        let authored = primitive.indices.as_ref().map_or(0, Vec::len);
+        let added = reflected_index_count(primitive)?
+            .unwrap_or(authored)
+            .saturating_sub(authored);
+        options.charge(
+            &mut self.indices,
+            added,
             options.max_indices,
             "baked indices",
         )

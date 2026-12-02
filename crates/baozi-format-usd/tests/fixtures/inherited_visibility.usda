@@ -21,14 +21,11 @@ def Xform "World"
             }
         }
 
-        def Camera "HiddenCamera"
-        {
-            float focalLength = -1
-        }
+        def Camera "HiddenCamera" {}
 
         def DistantLight "HiddenLight"
         {
-            float inputs:angle = 1
+            float inputs:angle = 0
         }
     }
 

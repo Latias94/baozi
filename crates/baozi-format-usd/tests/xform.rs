@@ -252,3 +252,55 @@ def Xform "World" {
         );
     }
 }
+
+#[test]
+fn the_last_reset_discards_earlier_ops_and_animation() {
+    let scene = strict_scene(
+        r#"#usda 1.0
+(timeCodesPerSecond = 20)
+def Xform "World" {
+    double xformOp:translateX = 100
+    uniform token[] xformOpOrder = ["xformOp:translateX"]
+    def Xform "Reset" {
+        double xformOp:translateY.timeSamples = {-20: 100, 80: 200}
+        double xformOp:translateX = 2
+        double xformOp:translateX.timeSamples = {10: 3, 30: 5}
+        uniform token[] xformOpOrder = ["xformOp:translateY", "!resetXformStack!", "xformOp:missing", "!resetXformStack!", "xformOp:translateX"]
+    }
+    def Xform "Identity" {
+        uniform token[] xformOpOrder = ["xformOp:missing", "!resetXformStack!"]
+    }
+}
+"#,
+    );
+    let [_, reset, identity] = scene.roots[..] else {
+        panic!("both reset prims must be transform roots");
+    };
+    assert_eq!(scene[reset].name.as_deref(), Some("Reset"));
+    assert_eq!(scene[identity].name.as_deref(), Some("Identity"));
+    let [clip] = scene.animations.as_slice() else {
+        panic!("expected the active translation clip");
+    };
+    assert_eq!(clip.duration, 1.0);
+    assert_eq!(clip.channels.len(), 1);
+    assert_eq!(clip.channels[0].timestamps, [0.0, 1.0]);
+    let mut pose = ScenePose::from_rest(&scene).unwrap();
+    assert_point(
+        "authored pose",
+        pose.worlds()[reset].transform_point3_f64([0.0; 3]),
+        [2.0, 0.0, 0.0],
+    );
+    assert_point(
+        "empty active order",
+        pose.worlds()[identity].transform_point3_f64([0.0; 3]),
+        [0.0; 3],
+    );
+    SceneEvaluator::new()
+        .evaluate_clip(&scene, AnimationClipId(0), 0.5, &mut pose)
+        .unwrap();
+    assert_point(
+        "sampled pose",
+        pose.worlds()[reset].transform_point3_f64([0.0; 3]),
+        [4.0, 0.0, 0.0],
+    );
+}

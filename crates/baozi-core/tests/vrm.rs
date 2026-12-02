@@ -248,12 +248,11 @@ fn subtree_projects_optional_entries_and_preserves_opaque_metadata_on_survivors(
     let mut scene = avatar_scene("Avatar");
     let vrm = scene.vrm.as_mut().unwrap();
     let spring_bone = vrm.spring_bone.as_mut().unwrap();
-    let mut retained_spring = spring_bone.springs[1].clone();
+    let retained_spring = &mut spring_bone.springs[1];
     retained_spring.center = Some(NodeId(1));
     retained_spring
         .metadata
         .insert("extras".into(), MetadataValue::Null);
-    spring_bone.springs.push(retained_spring);
 
     let legacy_shaped = MetadataValue::Map(MetadataMap::from([(
         "projection".into(),
@@ -679,6 +678,72 @@ fn spring_joints_must_descend_in_strict_order() {
             .springs[1]
             .joints = nodes.map(|id| VrmSpringJoint::new(NodeId(id))).into();
         assert_eq!(candidate.validate().is_ok(), valid, "chain {nodes:?}");
+    }
+}
+
+#[test]
+fn spring_chains_cannot_share_a_joint_or_a_skipped_bone() {
+    let mut scene = avatar_scene("Avatar");
+    let springs = &mut scene
+        .vrm
+        .as_mut()
+        .unwrap()
+        .spring_bone
+        .as_mut()
+        .unwrap()
+        .springs;
+    springs[1].joints = [NodeId(1), NodeId(3)].map(VrmSpringJoint::new).into();
+    scene.validate().unwrap();
+
+    for shared in [NodeId(1), NodeId(2), NodeId(3)] {
+        let mut invalid = scene.clone();
+        let springs = &mut invalid
+            .vrm
+            .as_mut()
+            .unwrap()
+            .spring_bone
+            .as_mut()
+            .unwrap()
+            .springs;
+        springs[0].joints[0].node = shared;
+        assert_eq!(
+            invalid.validate(),
+            Err(ValidationError::InvalidVrm(
+                "spring chains must not share joints or intermediate bones"
+            )),
+            "shared bone {shared:?}"
+        );
+    }
+}
+
+#[test]
+fn spring_center_cannot_descend_from_its_own_first_joint() {
+    let mut scene = avatar_scene("Avatar");
+    let side_branch = scene.add_child_node(NodeId(2), Node::new()).unwrap();
+    for (center, valid) in [
+        (NodeId(0), true),
+        (NodeId(1), true),
+        (NodeId(2), true),
+        (NodeId(3), false),
+        (side_branch, false),
+    ] {
+        scene
+            .vrm
+            .as_mut()
+            .unwrap()
+            .spring_bone
+            .as_mut()
+            .unwrap()
+            .springs[1]
+            .center = Some(center);
+        let expected = if valid {
+            Ok(())
+        } else {
+            Err(ValidationError::InvalidVrm(
+                "spring center must not be a strict descendant of the first joint",
+            ))
+        };
+        assert_eq!(scene.validate(), expected, "center {center:?}");
     }
 }
 

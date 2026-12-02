@@ -26,7 +26,7 @@ pub(crate) fn read_scene(
     package: &Package,
     context: &mut ImportContext<'_>,
 ) -> Result<Scene, ImportError> {
-    let mut counts = ParseCounts::default();
+    let mut counts = ParseCounts::new(context)?;
     let mut main = Model::read(package, package.main.clone(), context, &mut counts)?;
     let metadata = std::mem::take(&mut main.metadata);
     let mut scene = Scene {
@@ -40,7 +40,7 @@ pub(crate) fn read_scene(
         ..Default::default()
     };
     let root_units = main.units;
-    let mut surfaces = SurfaceAssets::new(package, root_units);
+    let mut surfaces = SurfaceAssets::new(package, root_units, context);
     let mut models = Vec::new();
     push(&mut models, main, "model parts")?;
     let mut part_indices = HashMap::new();

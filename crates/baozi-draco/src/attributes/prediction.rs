@@ -6,15 +6,49 @@ use super::compat::BackendInput;
 
 const MAX_OCTAHEDRAL_CORRECTION: u32 = (1 << 30) - 1;
 
+pub(super) enum IntegerKind {
+    Lanes(usize),
+    OctahedralNormal,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum NormalRange {
+    Predicted(u32),
+    Unpredicted(u32),
+}
+
+impl NormalRange {
+    pub(super) fn validate(self, bits: u8) -> Result<(), ImportError> {
+        let maximum = (1 << bits) - 1;
+        match self {
+            Self::Predicted(prediction_max) if prediction_max != maximum => Err(invalid(
+                "octahedral prediction range does not match the normal precision",
+            )),
+            Self::Unpredicted(largest) if largest >= maximum => Err(outside_normal_range()),
+            _ => Ok(()),
+        }
+    }
+}
+
+pub(super) struct IntegerPreflight {
+    pub(super) scratch: u64,
+    pub(super) needs_position: bool,
+    pub(super) normal_range: Option<NormalRange>,
+}
+
 pub(super) fn integers(
     stream: &mut Stream<'_>,
     rows: usize,
-    components: usize,
+    kind: IntegerKind,
     corners: usize,
     unrequested: bool,
     backend: &mut BackendInput<'_>,
     budget: &mut Budget,
-) -> Result<(u64, bool), ImportError> {
+) -> Result<IntegerPreflight, ImportError> {
+    let (components, normal) = match kind {
+        IntegerKind::Lanes(count) => (count, false),
+        IntegerKind::OctahedralNormal => (2, true),
+    };
     let method = stream.byte()?;
     let transform = match method {
         0xfe | 0xff => None,
@@ -36,7 +70,17 @@ pub(super) fn integers(
         .ok_or_else(|| invalid("attribute value count overflow"))?;
     budget.work(values as u64 * 12)?;
     let octahedral = matches!(transform, Some(2 | 3));
-    match stream.byte()? {
+    if normal && !octahedral && transform.is_some() {
+        return Err(invalid(
+            "invalid prediction transform for an octahedral normal",
+        ));
+    }
+    let symbol_limit = if octahedral {
+        Some(MAX_OCTAHEDRAL_CORRECTION)
+    } else {
+        normal.then_some((MAX_OCTAHEDRAL_CORRECTION - 1) * 2)
+    };
+    let symbols = match stream.byte()? {
         0 => {
             let width = usize::from(stream.byte()?);
             if width > 4 {
@@ -47,21 +91,22 @@ pub(super) fn integers(
                     .checked_mul(width)
                     .ok_or_else(|| invalid("direct integer size overflow"))?,
             )?;
-            if width == 4 && octahedral && raw.as_chunks::<4>().0.iter().any(|word| word[3] > 0x3f)
+            let mut range = rans::SymbolRange::default();
+            if let Some(limit) = symbol_limit
+                && width != 0
             {
-                return Err(invalid(
-                    "direct octahedral correction outside the prediction domain",
-                ));
+                for row in raw.chunks_exact(width) {
+                    let mut word = [0; 4];
+                    word[..width].copy_from_slice(row);
+                    range.observe(u32::from_le_bytes(word));
+                }
+                if range.largest > limit {
+                    return Err(outside_normal_range());
+                }
             }
+            range
         }
-        1 => rans::symbols(
-            stream,
-            rows,
-            components,
-            octahedral.then_some(MAX_OCTAHEDRAL_CORRECTION),
-            unrequested,
-            budget,
-        )?,
+        1 => rans::symbols(stream, rows, components, symbol_limit, unrequested, budget)?,
         _ => return Err(invalid("unknown attribute integer encoding")),
     };
 
@@ -96,6 +141,7 @@ pub(super) fn integers(
         _ => {}
     }
 
+    let mut prediction_max = None;
     match transform {
         None => {}
         Some(1) => {
@@ -113,6 +159,10 @@ pub(super) fn integers(
             {
                 return Err(invalid("invalid octahedral prediction range"));
             }
+            if symbols.largest > max as u32 {
+                return Err(outside_normal_range());
+            }
+            prediction_max = Some(max as u32);
             if transform == Some(2) {
                 backend.insert_center(*stream, max / 2, budget)?;
             }
@@ -123,5 +173,23 @@ pub(super) fn integers(
         budget.work(corners as u64 * 24)?;
         side_bytes = rows as u64;
     }
-    Ok((values as u64 * 12 + side_bytes, matches!(method, 5 | 6)))
+    let normal_range = if !normal {
+        None
+    } else if let Some(max) = prediction_max {
+        Some(NormalRange::Predicted(max))
+    } else {
+        if symbols.has_odd {
+            return Err(outside_normal_range());
+        }
+        Some(NormalRange::Unpredicted(symbols.largest / 2))
+    };
+    Ok(IntegerPreflight {
+        scratch: values as u64 * 12 + side_bytes,
+        needs_position: matches!(method, 5 | 6),
+        normal_range,
+    })
+}
+
+fn outside_normal_range() -> ImportError {
+    invalid("octahedral normal symbol outside the declared quantization range")
 }

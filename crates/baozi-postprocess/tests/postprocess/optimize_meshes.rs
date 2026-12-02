@@ -1,6 +1,8 @@
 use baozi_core::*;
 use baozi_postprocess::{OptimizeMeshes, Pipeline, PostProcessErrorKind};
 
+use super::{animate_transmission, animate_visibility};
+
 fn triangle(x: f32) -> Primitive {
     Primitive::new(
         TopologyKind::Triangles,
@@ -632,6 +634,49 @@ fn retains_shared_animated_skinned_and_placement_sensitive_meshes() {
         optimize(&mut scene, None);
         assert_eq!(scene, original);
     }
+}
+
+#[test]
+fn merges_mesh_placements_with_node_visibility_animation() {
+    let mut scene = attached_pair();
+    let node = NodeId(0);
+    animate_visibility(&mut scene, node);
+    let animations = scene.animations.clone();
+
+    let diagnostics = Pipeline::new()
+        .with(OptimizeMeshes::default())
+        .run(&mut scene)
+        .unwrap();
+
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(scene.meshes.len(), 1);
+    assert_eq!(scene.mesh_instances.len(), 1);
+    assert_eq!(scene[node].mesh_instances, [MeshInstanceId(0)]);
+    let [joined] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected the two triangle draws to merge");
+    };
+    assert_eq!(joined.face_count(), 2);
+    assert_eq!(joined.positions.get_f32(3), [2.0, 0.0, 0.0]);
+    assert_eq!(scene.animations, animations);
+    scene.validate().unwrap();
+}
+
+#[test]
+fn preserves_draw_boundaries_for_animated_transmission() {
+    let mut scene = attached_pair();
+    let material = animate_transmission(&mut scene);
+    for mesh in &mut scene.meshes {
+        mesh.primitives[0].material = Some(material);
+    }
+    let before = scene.clone();
+
+    let diagnostics = Pipeline::new()
+        .with(OptimizeMeshes::default())
+        .run(&mut scene)
+        .unwrap();
+
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(scene, before);
 }
 
 #[test]

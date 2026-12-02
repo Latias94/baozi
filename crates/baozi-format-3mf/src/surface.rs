@@ -11,15 +11,18 @@ use baozi_core::{
 };
 use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
-    AssetPath, Diagnostic, ImageLoadPolicy, ImportContext, ImportError, ImportLimits, ImportMode,
+    AssetPath, ByteReservation, DecodeBudget, Diagnostic, ImageLoadPolicy, ImportContext,
+    ImportError, ImportMode,
 };
 
 use crate::{
-    arena_id, invalid,
+    STAGING_BYTES, arena_id, invalid,
     model::{Model, Object, Resource, Triangle},
     opc::{Package, require_relationship},
     push, put, reserve,
 };
+
+const DECODED_BYTES: &str = "3MF decoded geometry bytes";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Style {
@@ -35,9 +38,121 @@ enum Corners {
     Uvs([[f32; 2]; 3]),
 }
 
-struct Group {
+struct Run {
+    style: Style,
     primitive: Primitive,
     vertices: HashMap<u32, u32>,
+    remap_bytes: ByteReservation,
+}
+
+impl Run {
+    fn new(
+        style: Style,
+        material: Option<MaterialId>,
+        context: &ImportContext<'_>,
+    ) -> Result<Self, ImportError> {
+        let channel_bytes = match style {
+            Style::Colors => size_of::<ColorChannel>(),
+            Style::Texture(_) => size_of::<TexcoordChannel>(),
+            _ => 0,
+        };
+        let charge = context.reserve_bytes(
+            DECODED_BYTES,
+            (size_of::<Primitive>() + channel_bytes) as u64,
+        )?;
+        let mut primitive = Primitive::new(TopologyKind::Triangles, Positions::F64(Vec::new()));
+        primitive.material = material;
+        primitive.indices = Some(Vec::new());
+        match style {
+            Style::Colors => push(
+                &mut primitive.colors,
+                ColorChannel {
+                    name: None,
+                    domain: AttributeDomain::Corner,
+                    color_space: ColorInterpretation::LinearColor,
+                    values: Vec::new(),
+                },
+                "primitive color channels",
+            )?,
+            Style::Texture(_) => push(
+                &mut primitive.texcoords,
+                TexcoordChannel {
+                    name: None,
+                    domain: AttributeDomain::Corner,
+                    values: TexcoordValues::Vec2(Vec::new()),
+                },
+                "primitive UV channels",
+            )?,
+            _ => {}
+        }
+        charge.commit();
+        Ok(Self {
+            style,
+            primitive,
+            vertices: HashMap::new(),
+            remap_bytes: context.budget().reserve(STAGING_BYTES, 0)?,
+        })
+    }
+
+    fn push_triangle(
+        &mut self,
+        triangle: &Triangle,
+        vertices: &[[f64; 3]],
+        scale: f64,
+        corners: Corners,
+        budget: &DecodeBudget,
+    ) -> Result<(), ImportError> {
+        let corner_bytes = match &corners {
+            Corners::Plain => 0,
+            Corners::Colors(_) => size_of::<[f32; 4]>(),
+            Corners::Uvs(_) => size_of::<[f32; 2]>(),
+        };
+        budget.charge_arrays(&[(3, size_of::<u32>() + corner_bytes)])?;
+        let Positions::F64(positions) = &mut self.primitive.positions else {
+            unreachable!()
+        };
+        let indices = self
+            .primitive
+            .indices
+            .as_mut()
+            .expect("indexed 3MF primitive");
+        try_reserve(indices, 3, "triangle indices")?;
+        for corner in triangle.vertices {
+            let mapped = if let Some(&index) = self.vertices.get(&corner) {
+                index
+            } else {
+                budget.count_geometry(1, 0)?;
+                let index = arena_id(positions.len())?;
+                let position = vertices[corner as usize].map(|value| value * scale);
+                if !position.iter().all(|value| value.is_finite()) {
+                    return Err(invalid("mesh position overflows in root model units"));
+                }
+                self.remap_bytes
+                    .reserve_more(STAGING_BYTES, size_of::<(u32, u32)>() as u64)?;
+                budget.charge_arrays(&[(1, size_of::<[f64; 3]>())])?;
+                push(positions, position, "primitive positions")?;
+                put(&mut self.vertices, corner, index, "primitive vertex remap")?;
+                index
+            };
+            indices.push(mapped);
+        }
+        match corners {
+            Corners::Plain => {}
+            Corners::Colors(colors) => {
+                let values = &mut self.primitive.colors[0].values;
+                try_reserve(values, 3, "corner colors")?;
+                values.extend(colors);
+            }
+            Corners::Uvs(uvs) => {
+                let TexcoordValues::Vec2(values) = &mut self.primitive.texcoords[0].values else {
+                    unreachable!()
+                };
+                try_reserve(values, 3, "corner UVs")?;
+                values.extend(uvs);
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct SurfaceAssets<'package> {
@@ -46,19 +161,24 @@ pub(crate) struct SurfaceAssets<'package> {
     materials: HashMap<(usize, Style), MaterialId>,
     images: HashMap<Cow<'package, AssetPath>, ImageId>,
     image_bytes: u64,
-    vertices: usize,
+    decoded: DecodeBudget,
     ignored: HashSet<(usize, u32)>,
 }
 
 impl<'package> SurfaceAssets<'package> {
-    pub(crate) fn new(package: &'package Package, root_units: f64) -> Self {
+    pub(crate) fn new(
+        package: &'package Package,
+        root_units: f64,
+        context: &ImportContext<'_>,
+    ) -> Self {
         Self {
             package,
             root_units,
             materials: HashMap::new(),
             images: HashMap::new(),
             image_bytes: 0,
-            vertices: 0,
+            decoded: DecodeBudget::new(*context.limits(), context.budget())
+                .with_resource(DECODED_BYTES),
             ignored: HashSet::new(),
         }
     }
@@ -76,97 +196,28 @@ impl<'package> SurfaceAssets<'package> {
             context.charge_embedded_bytes(name.len() as u64)?;
         }
         let scale = model.units / self.root_units;
-        let mut groups: Vec<Group> = Vec::new();
-        let mut lookup = HashMap::new();
+        let mut primitives = Vec::new();
+        let mut active: Option<Run> = None;
         for (index, triangle) in triangles.iter().enumerate() {
             if index.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
             let (style, corners) = self.style(part, model, object, triangle, context)?;
-            let slot = if let Some(&slot) = lookup.get(&style) {
-                slot
-            } else {
-                let mut primitive =
-                    Primitive::new(TopologyKind::Triangles, Positions::F64(Vec::new()));
-                primitive.material = self.material(part, model, style, scene, context)?;
-                primitive.indices = Some(Vec::new());
-                match style {
-                    Style::Colors => primitive.colors.push(ColorChannel {
-                        name: None,
-                        domain: AttributeDomain::Corner,
-                        color_space: ColorInterpretation::LinearColor,
-                        values: Vec::new(),
-                    }),
-                    Style::Texture(_) => primitive.texcoords.push(TexcoordChannel {
-                        name: None,
-                        domain: AttributeDomain::Corner,
-                        values: TexcoordValues::Vec2(Vec::new()),
-                    }),
-                    _ => {}
+            if active.as_ref().is_none_or(|run| run.style != style) {
+                if let Some(run) = active.take() {
+                    push(&mut primitives, run.primitive, "mesh primitives")?;
                 }
-                let index = groups.len();
-                push(
-                    &mut groups,
-                    Group {
-                        primitive,
-                        vertices: HashMap::new(),
-                    },
-                    "mesh primitives",
-                )?;
-                put(&mut lookup, style, index, "mesh property groups")?;
-                index
-            };
-            let group = &mut groups[slot];
-            let Positions::F64(positions) = &mut group.primitive.positions else {
-                unreachable!()
-            };
-            let indices = group
-                .primitive
-                .indices
+                let material = self.material(part, model, style, scene, context)?;
+                active = Some(Run::new(style, material, context)?);
+            }
+            active
                 .as_mut()
-                .expect("indexed 3MF primitive");
-            try_reserve(indices, 3, "triangle indices")?;
-            for corner in triangle.vertices {
-                let mapped = if let Some(&index) = group.vertices.get(&corner) {
-                    index
-                } else {
-                    self.vertices += 1;
-                    ImportLimits::check_count(
-                        "vertices",
-                        self.vertices,
-                        context.limits().max_vertices,
-                    )?;
-                    let index = arena_id(positions.len())?;
-                    let position = vertices[corner as usize].map(|value| value * scale);
-                    if !position.iter().all(|value| value.is_finite()) {
-                        return Err(invalid("mesh position overflows in root model units"));
-                    }
-                    push(positions, position, "primitive positions")?;
-                    put(&mut group.vertices, corner, index, "primitive vertex remap")?;
-                    index
-                };
-                indices.push(mapped);
-            }
-            match corners {
-                Corners::Plain => {}
-                Corners::Colors(colors) => {
-                    let values = &mut group.primitive.colors[0].values;
-                    try_reserve(values, 3, "corner colors")?;
-                    values.extend(colors);
-                }
-                Corners::Uvs(uvs) => {
-                    let TexcoordValues::Vec2(values) = &mut group.primitive.texcoords[0].values
-                    else {
-                        unreachable!()
-                    };
-                    try_reserve(values, 3, "corner UVs")?;
-                    values.extend(uvs);
-                }
-            }
+                .expect("3MF has an active material run")
+                .push_triangle(triangle, vertices, scale, corners, &self.decoded)?;
         }
-        let mut primitives = Vec::new();
-        try_reserve(&mut primitives, groups.len(), "mesh primitives")?;
-        primitives.extend(groups.into_iter().map(|group| group.primitive));
+        if let Some(run) = active {
+            push(&mut primitives, run.primitive, "mesh primitives")?;
+        }
         let mut mesh = LogicalMesh::new(primitives);
         mesh.name = object.name.clone();
         Ok(mesh)
@@ -203,7 +254,10 @@ impl<'package> SurfaceAssets<'package> {
                     .and_then(|(_, index)| index)
             })
             .ok_or_else(|| invalid("triangle property group has no first property index"))?;
-        let indices = [first, second.unwrap_or(first), third.unwrap_or(first)];
+        let indices = match (second, third) {
+            (Some(second), Some(third)) => [first, second, third],
+            _ => [first; 3],
+        };
         match model.resources.get(&group) {
             Some(Resource::Bases(values)) => {
                 property_values(values, indices)?;

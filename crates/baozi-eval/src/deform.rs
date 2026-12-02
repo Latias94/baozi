@@ -3,7 +3,7 @@ use baozi_core::{
     MeshInstanceId, Positions, Primitive, Scene,
 };
 
-use crate::{EvalError, SceneEvaluator, ScenePose, check_cancelled, checkpoint};
+use crate::{EvalError, SceneEvaluator, ScenePose, check_cancelled, checkpoint, winding};
 
 mod morphs;
 
@@ -18,17 +18,36 @@ use morphs::prepare_frames;
 pub struct EvaluatedPrimitive {
     /// Deformed positions in the source primitive's vertex order.
     pub positions: Vec<[f32; 3]>,
-    /// Whether the outer placement reverses front-face winding.
-    /// For skinned geometry this reflects the extra instance placement applied after skinning.
+    /// Whether the effective placement reverses front-face winding.
+    /// When faces differ, this is the skinned placement parity. Use
+    /// [`Self::is_face_reflected`] to resolve winding for each face.
     pub reflected_placement: bool,
     normals: Vec<[f32; 3]>,
     tangents: Vec<[f32; 4]>,
     has_normals: bool,
     has_tangents: bool,
     wide_positions: Vec<[f64; 3]>,
+    skinned_vertices: Vec<bool>,
+    face_reflections: Vec<bool>,
 }
 
 impl EvaluatedPrimitive {
+    /// Returns whether the source face at `face_index` needs its winding reversed.
+    ///
+    /// A face that falls back to rigid placement at every vertex uses the combined node
+    /// and instance transform. Other faces use the placement applied after skinning.
+    /// Returns [`Self::reflected_placement`] when no per-face result is stored for this index.
+    pub fn is_face_reflected(&self, face_index: usize) -> bool {
+        self.face_reflections
+            .get(face_index)
+            .copied()
+            .unwrap_or(self.reflected_placement)
+    }
+
+    pub(crate) fn has_reflected_faces(&self) -> bool {
+        self.reflected_placement || !self.face_reflections.is_empty()
+    }
+
     /// Returns unit normals, with zero rows for degenerate directions.
     pub fn normals(&self) -> Option<&[[f32; 3]]> {
         self.has_normals.then_some(self.normals.as_slice())
@@ -143,6 +162,8 @@ impl SceneEvaluator {
         scratch.wide_positions.clear();
         scratch.has_normals = false;
         scratch.has_tangents = false;
+        scratch.reflected_placement = false;
+        scratch.face_reflections.clear();
         if scene.mesh_instances.is_empty() {
             return Ok(scene.compute_bounds_f64());
         }
@@ -233,7 +254,15 @@ pub(crate) fn deform(
         out.tangents.clear();
         None
     };
-    out.reflected_placement = placement.is_reflected();
+    let (rigid_reflected, skinned_reflected) = placement.reflections();
+    let track_winding = rigid_reflected != skinned_reflected;
+    out.reflected_placement = skinned_reflected;
+    out.face_reflections.clear();
+    out.skinned_vertices.clear();
+    if track_winding {
+        out.skinned_vertices
+            .try_reserve_exact(primitive.positions.len())?;
+    }
     out.wide_positions.clear();
     let wide_positions = match (with_positions, &primitive.positions) {
         (false, _) => {
@@ -253,9 +282,14 @@ pub(crate) fn deform(
         _ => return Err(EvalError::Unsupported("position encoding")),
     };
 
+    let mut skinned_count = 0;
     for vertex in 0..primitive.positions.len() {
         checkpoint(cancellation, vertex)?;
         let skin_matrix = placement.skin_matrix(vertex)?;
+        if track_winding {
+            out.skinned_vertices.push(skin_matrix.is_some());
+            skinned_count += usize::from(skin_matrix.is_some());
+        }
         let linear = skin_matrix.unwrap_or(placement.world);
         if with_positions {
             let position = &mut out.positions[vertex];
@@ -286,6 +320,27 @@ pub(crate) fn deform(
             }
         }
     }
+    if track_winding && skinned_count == 0 {
+        out.reflected_placement = rigid_reflected;
+    } else if track_winding && skinned_count < primitive.positions.len() {
+        winding::collect_face_reflections(
+            primitive,
+            &out.skinned_vertices,
+            rigid_reflected,
+            cancellation,
+            &mut out.face_reflections,
+        )?;
+        if let Some(&first) = out.face_reflections.first()
+            && out
+                .face_reflections
+                .iter()
+                .all(|&reflected| reflected == first)
+        {
+            out.reflected_placement = first;
+            out.face_reflections.clear();
+        }
+    }
+    out.skinned_vertices.clear();
     out.wide_positions.clear();
     check_cancelled(cancellation)
 }
@@ -401,13 +456,14 @@ impl<'a> InstancePose<'a> {
             return Err(EvalError::InvalidData("invalid skin influence row layout"));
         }
         let skin_placement = if skin.is_some() && local.is_some() {
-            let inverse = self.inverse_skin_node.ok_or(EvalError::InvalidData(
-                "instanced skin requires an invertible mesh node transform",
-            ))?;
-            // The palette already maps into world space. Apply the extra placement in that basis.
-            Some(checked_affine(world * inverse, "skin placement transform")?)
+            self.inverse_skin_node
+                .ok_or(EvalError::InvalidData(
+                    "instanced skin requires an invertible mesh node transform",
+                ))
+                .and_then(|inverse| checked_affine(world * inverse, "skin placement transform"))
+                .map(Some)
         } else {
-            None
+            Ok(None)
         };
         Ok(PlacedPrimitive {
             world,
@@ -447,7 +503,7 @@ impl<'a> InstancePose<'a> {
 pub(crate) struct PlacedPrimitive<'a> {
     world: Mat4,
     skin: Option<(&'a [Mat4], &'a InfluenceRows)>,
-    skin_placement: Option<Mat4>,
+    skin_placement: Result<Option<Mat4>, EvalError>,
     cancellation: Option<&'a CancellationToken>,
 }
 
@@ -456,18 +512,22 @@ impl<'a> PlacedPrimitive<'a> {
         Self {
             world: Mat4::IDENTITY,
             skin: None,
-            skin_placement: None,
+            skin_placement: Ok(None),
             cancellation,
         }
     }
 
-    pub(crate) fn is_reflected(&self) -> bool {
-        let outer = if self.skin.is_some() {
-            self.skin_placement.unwrap_or(Mat4::IDENTITY)
+    fn reflections(&self) -> (bool, bool) {
+        let rigid = self.world.determinant3x3_f64() < 0.0;
+        let skinned = if self.skin.is_some_and(|(_, rows)| !rows.weights.is_empty()) {
+            matches!(
+                &self.skin_placement,
+                Ok(Some(matrix)) if matrix.determinant3x3_f64() < 0.0
+            )
         } else {
-            self.world
+            rigid
         };
-        outer.determinant3x3_f64() < 0.0
+        (rigid, skinned)
     }
 
     fn skin_matrix(&self, vertex: usize) -> Result<Option<Mat4>, EvalError> {
@@ -505,9 +565,8 @@ impl<'a> PlacedPrimitive<'a> {
         }
         // Retain authored weight sums, including the homogeneous lane used by the placement.
         let blend = Mat4::from(columns.map(|column| column.map(|value| value as f32)));
-        Ok(Some(
-            self.skin_placement.map_or(blend, |place| place * blend),
-        ))
+        let skin_placement = self.skin_placement.as_ref().map_err(Clone::clone)?;
+        Ok(Some(skin_placement.map_or(blend, |place| place * blend)))
     }
 }
 

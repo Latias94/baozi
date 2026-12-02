@@ -6,6 +6,7 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError};
 use crate::{
     copy_text, invalid,
     layer::{Prim, Value, push},
+    stage::prim_label,
     xform::{scalar, tuple},
 };
 
@@ -68,7 +69,7 @@ pub(crate) fn camera(
         }
     };
     let mut result = Camera::new(projection);
-    result.name = Some(copy_text(&prim.name, ctx)?);
+    result.name = Some(copy_text(prim_label(prim), ctx)?);
     if perspective {
         let mm_per_camera_unit = scene.space.unit_scale_to_meters.unwrap_or(0.01) * 100.0;
         result.physical_optics = Some(PhysicalOptics {
@@ -149,7 +150,7 @@ pub(crate) fn light(
         _ => return Err(invalid("unexpected light type")),
     };
     let mut result = Light::new(kind, color.map(|value| value as f32), intensity);
-    result.name = Some(copy_text(&prim.name, ctx)?);
+    result.name = Some(copy_text(prim_label(prim), ctx)?);
     if !result.is_valid() {
         return Err(invalid("light exceeds finite scene limits"));
     }

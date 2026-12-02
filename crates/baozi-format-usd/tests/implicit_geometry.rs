@@ -366,7 +366,10 @@ def Xform "World" {
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let scene = report.scene;
     scene.validate().unwrap();
-    assert_eq!(scene.meshes.len(), 2);
+    assert_eq!(scene.meshes.len(), 3);
+    let hidden = scene.mesh_instances[2].node;
+    assert_eq!(scene[hidden].name.as_deref(), Some("HiddenCone"));
+    assert!(!scene.is_node_visible(hidden));
     let cube = &scene.meshes[0];
     let primitive = &cube.primitives[0];
     bounds(primitive, [-2.0; 3], [2.0; 3]);
@@ -409,6 +412,109 @@ def Xform "World" {
 }
 
 #[test]
+fn inherits_display_components_independently_with_overrides_and_value_blocks() {
+    let scene = strict(
+        r#"#usda 1.0
+def Xform "Tinted" {
+    color3f[] primvars:displayColor = [(1, 0, 0), (0.25, 0.5, 1)] (
+        interpolation = "constant"
+        colorSpace = "srgb"
+    )
+    int[] primvars:displayColor:indices = [1]
+    float[] primvars:displayOpacity = [0.5]
+    def Cube "Inherited" {
+        uniform token[] xformOpOrder = ["!resetXformStack!"]
+        color3f[] primvars:displayColor
+    }
+    def Sphere "LocalOpacity" {
+        float[] primvars:displayOpacity = [0.25]
+    }
+    def Mesh "LocalVertexColor" {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1)] (
+            interpolation = "vertex"
+        )
+    }
+    def Mesh "BlockedColor" {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        color3f[] primvars:displayColor = None
+    }
+    def Xform "BlockedOpacity" {
+        float[] primvars:displayOpacity = None
+        def Cone "Opaque" {}
+        def Sphere "NoColorChannel" {
+            color3f[] primvars:displayColor = None
+        }
+    }
+    def Xform "NonConstant" {
+        color3f[] primvars:displayColor = [(0, 1, 0)] (interpolation = "vertex")
+        def Cube "OpacityOnly" {}
+    }
+}
+"#,
+    );
+    scene.validate().unwrap();
+    let colors = |name| {
+        &scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name.as_deref() == Some(name))
+            .unwrap()
+            .primitives[0]
+            .colors
+    };
+    for (name, rgba, color_space) in [
+        (
+            "Inherited",
+            [0.25, 0.5, 1.0, 0.5],
+            ColorInterpretation::SrgbColor,
+        ),
+        (
+            "LocalOpacity",
+            [0.25, 0.5, 1.0, 0.25],
+            ColorInterpretation::SrgbColor,
+        ),
+        (
+            "Opaque",
+            [0.25, 0.5, 1.0, 1.0],
+            ColorInterpretation::SrgbColor,
+        ),
+        (
+            "BlockedColor",
+            [1.0, 1.0, 1.0, 0.5],
+            ColorInterpretation::LinearColor,
+        ),
+        (
+            "OpacityOnly",
+            [1.0, 1.0, 1.0, 0.5],
+            ColorInterpretation::LinearColor,
+        ),
+    ] {
+        let [channel] = colors(name).as_slice() else {
+            panic!("{name}: expected a display color channel");
+        };
+        assert_eq!(channel.domain, AttributeDomain::Vertex, "{name}");
+        assert_eq!(channel.color_space, color_space, "{name}");
+        assert!(channel.values.iter().all(|&value| value == rgba), "{name}");
+    }
+    assert_eq!(
+        colors("LocalVertexColor")[0].values,
+        [
+            [1.0, 0.0, 0.0, 0.5],
+            [0.0, 1.0, 0.0, 0.5],
+            [0.0, 0.0, 1.0, 0.5]
+        ]
+    );
+    assert!(colors("NoColorChannel").is_empty());
+}
+
+#[test]
 fn shares_implicit_prototype_geometry_across_instancers_and_ordinary_placement() {
     let scene = strict(
         r#"#usda 1.0
@@ -424,7 +530,8 @@ def PointInstancer "First" {
         double height = 4
         uniform token axis = "Y"
         double3 xformOp:translate = (0, 0, 3)
-        uniform token[] xformOpOrder = ["xformOp:translate"]
+        double xformOp:translateY.timeSamples = {0: 10, 24: 30}
+        uniform token[] xformOpOrder = ["xformOp:translateY", "xformOp:missing", "!resetXformStack!", "xformOp:translate"]
     }
 }
 def PointInstancer "Second" {

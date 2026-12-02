@@ -10,7 +10,7 @@ use super::topology::{checked_vertex, checkpoint, collinear, finite_position, va
 use super::vertex_map::{Rows, VertexMap, filled, index32, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
-/// Corrects winding and authored normals independently on consistently oriented closed shells.
+/// Corrects winding and authored normals independently on orientable closed shells.
 /// Triangle primitives within each logical mesh can contribute faces to the same shell.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FixInfacingNormals;
@@ -97,7 +97,12 @@ fn repair_mesh(
     Ok(())
 }
 
-const INVALID_EDGE: i8 = 2;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeStatus {
+    Unmatched,
+    Matched,
+    Invalid,
+}
 
 #[derive(Clone, Copy, Default)]
 struct Repair {
@@ -125,7 +130,12 @@ impl SignedSum {
 struct Shell {
     frame: PositionFrame,
     volume: SignedSum,
-    alignment: SignedSum,
+}
+
+struct ClosedShells<Id> {
+    face_shells: Vec<Id>,
+    face_reversed: Vec<bool>,
+    shells: Vec<Shell>,
 }
 
 fn shell_repairs<Id: RowIndex>(
@@ -134,58 +144,63 @@ fn shell_repairs<Id: RowIndex>(
     invert_cross: bool,
     ctx: &PassContext<'_>,
 ) -> Result<Vec<Repair>, PostProcessError> {
-    let (face_shells, mut shells) = closed_shells::<Id>(primitives, face_count, ctx)?;
+    let ClosedShells {
+        face_shells,
+        face_reversed,
+        mut shells,
+    } = closed_shells::<Id>(primitives, face_count, ctx)?;
     if shells.is_empty() {
         return Ok(Vec::new());
     }
+    let mut normal_alignment = filled(face_count, None)?;
     for (primitive, range) in triangle_parts(primitives) {
         let normals = primitive.normals.as_ref();
         let invalid_normals = normals
             .is_some_and(|normals| normals.values.len() != primitive.domain_len(normals.domain));
-        for (face, &shell) in face_shells[range].iter().enumerate() {
+        for (face, global_face) in range.enumerate() {
             checkpoint(Some(ctx), face)?;
-            let Some(shell) = shells.get_mut(shell.index()) else {
+            let Some(shell) = shells.get_mut(face_shells[global_face].index()) else {
                 continue;
             };
             if invalid_normals {
                 return Err(PostProcessError::invalid("invalid triangle normal count"));
             }
-            let area = shell.frame.face_area(primitive, face, invert_cross);
+            let area =
+                shell
+                    .frame
+                    .face_area(primitive, face, invert_cross ^ face_reversed[global_face]);
             let point = primitive
                 .positions
                 .get_f64(primitive.vertex_index(3 * face));
             shell.volume.add(dot(shell.frame.point(point), area));
             if let Some(normals) = normals {
+                let mut alignment = SignedSum::default();
                 for corner in 3 * face..3 * face + 3 {
                     let vertex = primitive.vertex_index(corner);
                     let value = normals.values[attribute_row(normals.domain, corner, vertex)?];
                     if let Some(normal) = unit(value.map(f64::from)) {
-                        shell.alignment.add(dot(normal, area));
+                        alignment.add(dot(normal, area));
                     }
                 }
+                normal_alignment[global_face] = alignment.negative();
             }
         }
     }
     let mut decisions = reserved(shells.len())?;
     for (index, shell) in shells.into_iter().enumerate() {
         checkpoint(Some(ctx), index)?;
-        decisions.push(
-            shell
-                .volume
-                .negative()
-                .map_or(Repair::default(), |reverse| Repair {
-                    reverse,
-                    flip_normals: shell
-                        .alignment
-                        .negative()
-                        .is_some_and(|negative| negative != reverse),
-                }),
-        );
+        decisions.push(shell.volume.negative());
     }
     let mut repairs = reserved(face_shells.len())?;
     for (face, shell) in face_shells.into_iter().enumerate() {
         checkpoint(Some(ctx), face)?;
-        repairs.push(decisions.get(shell.index()).copied().unwrap_or_default());
+        repairs.push(match decisions.get(shell.index()) {
+            Some(&Some(reverse)) => Repair {
+                reverse: reverse ^ face_reversed[face],
+                flip_normals: normal_alignment[face].is_some_and(|negative| negative != reverse),
+            },
+            _ => Repair::default(),
+        });
     }
     Ok(repairs)
 }
@@ -194,10 +209,11 @@ fn closed_shells<Id: RowIndex>(
     primitives: &[Primitive],
     face_count: usize,
     ctx: &PassContext<'_>,
-) -> Result<(Vec<Id>, Vec<Shell>), PostProcessError> {
+) -> Result<ClosedShells<Id>, PostProcessError> {
     let mut parents = filled(face_count, Id::NONE)?;
+    let mut face_reversed = filled(face_count, false)?;
     let mut interner = PositionInterner::new();
-    let mut edges = HashMap::<(Id, Id), (Id, i8)>::new();
+    let mut edges = HashMap::<(Id, Id), (Id, bool, EdgeStatus)>::new();
     for (primitive, range) in triangle_parts(primitives) {
         let Some(position_ids) = shell_positions(
             primitive,
@@ -220,26 +236,34 @@ fn closed_shells<Id: RowIndex>(
                 position_ids.at(corner, primitive.vertex_index(corner))
             });
 
-            // Each geometric edge must have two incident faces traversing it oppositely.
             // Position IDs join material boundaries as well as unindexed or seam-split edges.
             edges.try_reserve(3)?;
             for (from, to) in [(a, b), (b, c), (c, a)] {
-                let (key, direction) = if from < to {
-                    ((from, to), 1)
-                } else {
-                    ((to, from), -1)
-                };
+                let forward = from < to;
+                let key = (from.min(to), from.max(to));
                 match edges.entry(key) {
                     Entry::Vacant(edge) => {
-                        edge.insert((face_id, direction));
+                        edge.insert((face_id, forward, EdgeStatus::Unmatched));
                     }
                     Entry::Occupied(mut edge) => {
-                        let (adjacent, side) = edge.get_mut();
-                        *side = if *side == -direction { 0 } else { INVALID_EDGE };
-                        let adjacent_root = root(&mut parents, *adjacent);
-                        let face_root = root(&mut parents, face_id);
-                        parents[face_root.max(adjacent_root).index()] =
-                            face_root.min(adjacent_root);
+                        let (adjacent, adjacent_forward, status) = edge.get_mut();
+                        let (adjacent_root, adjacent_reverse) =
+                            root_with_winding(&mut parents, &mut face_reversed, *adjacent);
+                        let (face_root, face_reverse) =
+                            root_with_winding(&mut parents, &mut face_reversed, face_id);
+                        let reverse =
+                            adjacent_reverse ^ face_reverse ^ (*adjacent_forward == forward);
+                        let consistent = adjacent_root != face_root || !reverse;
+                        if adjacent_root != face_root {
+                            let child = face_root.max(adjacent_root).index();
+                            parents[child] = face_root.min(adjacent_root);
+                            face_reversed[child] = reverse;
+                        }
+                        *status = if *status == EdgeStatus::Unmatched && consistent {
+                            EdgeStatus::Matched
+                        } else {
+                            EdgeStatus::Invalid
+                        };
                     }
                 }
             }
@@ -247,13 +271,18 @@ fn closed_shells<Id: RowIndex>(
     }
     drop(interner);
     if edges.is_empty() {
-        return Ok((parents, Vec::new()));
+        return Ok(ClosedShells {
+            face_shells: parents,
+            face_reversed,
+            shells: Vec::new(),
+        });
     }
     let mut closed = filled(parents.len(), true)?;
-    for (index, (face, side)) in edges.into_values().enumerate() {
+    for (index, (face, _, status)) in edges.into_values().enumerate() {
         checkpoint(Some(ctx), index)?;
-        if side != 0 {
-            closed[root(&mut parents, face).index()] = false;
+        if status != EdgeStatus::Matched {
+            let (root, _) = root_with_winding(&mut parents, &mut face_reversed, face);
+            closed[root.index()] = false;
         }
     }
 
@@ -263,7 +292,10 @@ fn closed_shells<Id: RowIndex>(
             checkpoint(Some(ctx), face)?;
             let shell = match parents[global_face] {
                 parent if parent == Id::NONE => Id::NONE,
-                parent if parent.index() < global_face => parents[parent.index()],
+                parent if parent.index() < global_face => {
+                    face_reversed[global_face] ^= face_reversed[parent.index()];
+                    parents[parent.index()]
+                }
                 _ if !closed[global_face] => Id::NONE,
                 _ => {
                     let shell = Id::from_id(bounds.len())?;
@@ -295,10 +327,13 @@ fn closed_shells<Id: RowIndex>(
                 scale: if scale > 0.0 { scale } else { 1.0 },
             },
             volume: SignedSum::default(),
-            alignment: SignedSum::default(),
         });
     }
-    Ok((parents, shells))
+    Ok(ClosedShells {
+        face_shells: parents,
+        face_reversed,
+        shells,
+    })
 }
 
 fn shell_positions<Id: RowIndex>(
@@ -334,13 +369,21 @@ fn shell_positions<Id: RowIndex>(
     Ok(ids)
 }
 
-fn root<Id: RowIndex>(parents: &mut [Id], mut face: Id) -> Id {
+fn root_with_winding<Id: RowIndex>(
+    parents: &mut [Id],
+    reversals: &mut [bool],
+    mut face: Id,
+) -> (Id, bool) {
+    let mut reversed = false;
     while parents[face.index()] != face {
-        let parent = parents[parents[face.index()].index()];
-        parents[face.index()] = parent;
-        face = parent;
+        let index = face.index();
+        let parent = parents[index].index();
+        parents[index] = parents[parent];
+        reversals[index] ^= reversals[parent];
+        reversed ^= reversals[index];
+        face = parents[index];
     }
-    face
+    (face, reversed)
 }
 
 #[derive(Clone, Copy)]

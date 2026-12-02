@@ -5,7 +5,7 @@ use baozi_core::{
     NormalTransform, Primitive, Scene, TangentBasis, TextureRole, Vec3,
 };
 
-use super::normals::{to_f32, unit};
+use super::normals::{dot, to_f32, unit};
 use super::scene_references::{is_pinned, node_pointer, vrm_nodes};
 use super::space::{map_positions, map_rows, reverse_winding};
 use super::topology::checkpoint;
@@ -277,17 +277,18 @@ pub(super) fn mesh_local_material_lengths(
 }
 
 pub(super) fn preserves_lengths(world: Mat4) -> bool {
-    let [x, y, z, _] = world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
-    let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    // Require an orthonormal linear block, including reflections. An uncertain scale stays
-    // on the placement so the same material lengths still work in every direction.
+    const GRAM_TOLERANCE: f64 = 4.0 * f32::EPSILON as f64;
+    let [column_x, column_y, column_z, _] =
+        world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+    let near_dot =
+        |left, right, expected: f64| (dot(left, right) - expected).abs() <= GRAM_TOLERANCE;
     world.is_affine()
-        && dot(x, x) == 1.0
-        && dot(y, y) == 1.0
-        && dot(z, z) == 1.0
-        && dot(x, y) == 0.0
-        && dot(x, z) == 0.0
-        && dot(y, z) == 0.0
+        && near_dot(column_x, column_x, 1.0)
+        && near_dot(column_y, column_y, 1.0)
+        && near_dot(column_z, column_z, 1.0)
+        && near_dot(column_x, column_y, 0.0)
+        && near_dot(column_x, column_z, 0.0)
+        && near_dot(column_y, column_z, 0.0)
 }
 
 pub(super) fn protected_nodes(

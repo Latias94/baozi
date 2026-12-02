@@ -299,19 +299,6 @@ fn warn_source_losses(
             lights[light.index()] = true;
         }
     }
-    if !cameras.is_empty()
-        && scene.nodes.iter().any(|node| !node.visible)
-        && scene
-            .compute_effective_visibility()
-            .into_iter()
-            .zip(&scene.nodes)
-            .any(|(visible, node)| !visible && !node.cameras.is_empty())
-    {
-        ctx.warn_loss(
-            "usd.camera_visibility",
-            "OpenUSD importers may omit cameras under invisible prims",
-        )?;
-    }
     for (unplaced, code, entity) in [
         (
             meshes

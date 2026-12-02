@@ -1,11 +1,7 @@
 use baozi_import::ImportError;
 
 use crate::{
-    layer::{
-        Field, ListOp, Reference, Value,
-        paths::{self, PathEdits},
-        push,
-    },
+    layer::{Field, ListOp, Reference, Value, push},
     usdc::{Reader, checkpoint, invalid, owned_name, size},
 };
 
@@ -87,7 +83,9 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
     pub(in crate::usdc) fn path_list(
         &self,
         rep: Rep,
-    ) -> Result<Option<(Value<'a>, Option<ListOp>)>, ImportError> {
+        name: &'static str,
+        edits: &mut Vec<Field<'a>>,
+    ) -> Result<Option<Value<'a>>, ImportError> {
         if rep.kind() != PATH_LIST || rep.is_array() {
             return Err(invalid(
                 "USDC relationship or connection is missing a path list",
@@ -95,56 +93,27 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
         }
         let mut reader = self.tables.value_reader(rep.payload())?;
         let mut header = ListHeader::read(&mut reader)?;
-        if header.empty() {
-            return Ok(header.explicit.then_some((Value::Array(Vec::new()), None)));
-        }
-        if header.bits.count_ones() > 1 {
-            return Ok(Some((self.combined_paths(&mut reader, header)?, None)));
+        if header.explicit {
+            return Ok(Some(if header.empty() {
+                Value::Array(Vec::new())
+            } else {
+                self.list_items(&mut reader, PATH_LIST)?
+            }));
         }
         for (bit, operation) in LIST_OPERATIONS {
             if header.take(bit) {
-                return Ok(Some((self.list_items(&mut reader, PATH_LIST)?, operation)));
+                push(
+                    edits,
+                    Field {
+                        name: std::borrow::Cow::Borrowed(name),
+                        value: self.list_items(&mut reader, PATH_LIST)?,
+                        operation,
+                    },
+                    self.budget,
+                )?;
             }
         }
-        Ok(header.explicit.then_some((Value::Array(Vec::new()), None)))
-    }
-
-    fn combined_paths(
-        &self,
-        reader: &mut Reader<'a>,
-        mut header: ListHeader,
-    ) -> Result<Value<'a>, ImportError> {
-        let mut groups = [&[][..]; LIST_OPERATIONS.len()];
-        for (i, (bit, _)) in LIST_OPERATIONS.into_iter().enumerate() {
-            if !header.take(bit) {
-                continue;
-            }
-            let count = reader.count()?;
-            let (ids, _) = reader.take(size(count, 4)?)?.as_chunks::<4>();
-            for (row, &id) in ids.iter().enumerate() {
-                checkpoint(self.ctx, row)?;
-                self.tables.require_path(u32::from_le_bytes(id))?;
-            }
-            groups[i] = ids;
-        }
-
-        let [_, added, prepended, appended, _, ordered] = groups;
-        paths::combine(
-            PathEdits {
-                added,
-                prepended,
-                appended,
-                ordered,
-            },
-            |&id| id,
-            |&id| {
-                self.tables
-                    .path(u32::from_le_bytes(id), self.ctx)
-                    .map(Value::Path)
-            },
-            self.budget,
-            self.ctx,
-        )
+        Ok(None)
     }
 
     pub(in crate::usdc) fn sublayers(

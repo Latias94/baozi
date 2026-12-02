@@ -98,6 +98,87 @@ const CHILD_REST: &str = "((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (6, 0, 0, 1
 const CHILD_ONLY: &str =
     "int[] primvars:skel:jointIndices = [1]\nfloat[] primvars:skel:jointWeights = [1]";
 
+#[test]
+fn meshless_skeleton_projects_joint_hierarchy_and_sampled_motion_without_bind_matrices() {
+    let scene = strict_scene(&format!(
+        r#"#usda 1.0
+(timeCodesPerSecond = 20)
+def SkelRoot "Rig" {{
+    double xformOp:translateX = 10
+    uniform token[] xformOpOrder = ["xformOp:translateX"]
+    def Skeleton "Skeleton" (prepend apiSchemas = ["SkelBindingAPI"]) {{
+        uniform token[] joints = ["Parent", "Parent/Child"]
+        uniform matrix4d[] restTransforms = [{IDENTITY}, {CHILD_REST}]
+        {}
+    }}
+}}
+"#,
+        motion("")
+    ));
+    scene.validate().unwrap();
+    assert!(scene.meshes.is_empty());
+    assert!(scene.skins.is_empty());
+    assert_eq!(scene.nodes.len(), 4);
+    let child = scene
+        .nodes_iter()
+        .find(|(_, node)| node.name.as_deref() == Some("Child"))
+        .unwrap()
+        .0;
+    assert_eq!(
+        scene.canonical_node_paths()[child.index()],
+        "/Rig/Skeleton/Parent/Child"
+    );
+    let [clip] = scene.animations.as_slice() else {
+        panic!("expected skeletal motion without a mesh");
+    };
+    assert_eq!(clip.duration, 1.0);
+    assert!(clip.channels.iter().any(|channel| {
+        channel.target == AnimationTarget::NodeTranslation(child)
+            && channel.timestamps == [0.0, 1.0]
+    }));
+    let mut pose = ScenePose::from_rest(&scene).unwrap();
+    assert_eq!(
+        pose.worlds()[child].transform_point3_f64([0.0; 3]),
+        [16.0, 0.0, 0.0]
+    );
+    SceneEvaluator::new()
+        .evaluate_clip(&scene, AnimationClipId(0), 0.5, &mut pose)
+        .unwrap();
+    assert_eq!(
+        pose.worlds()[child].transform_point3_f64([0.0; 3]),
+        [18.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn two_mesh_bindings_reuse_joint_nodes_skin_and_animation_channels() {
+    let source = rig_layer(CHILD_ONLY, CHILD_BIND, CHILD_REST, &motion(""));
+    let (rig, panel) = source.split_once("    def Mesh \"Panel\"").unwrap();
+    let panel = panel.strip_suffix("}\n").unwrap();
+    let scene = strict_scene(&format!(
+        "{rig}    def Mesh \"Panel\"{panel}    def Mesh \"PanelAgain\"{panel}}}\n"
+    ));
+    scene.validate().unwrap();
+    assert_eq!(scene.nodes.len(), 6);
+    let [first, second] = scene.mesh_instances.as_slice() else {
+        panic!("expected two skin bindings");
+    };
+    assert!(first.skin.is_some());
+    assert_eq!(first.skin, second.skin);
+    assert_eq!(scene.skins.len(), 1);
+    let child = scene.skins[0].joints[1];
+    let [clip] = scene.animations.as_slice() else {
+        panic!("expected one shared clip");
+    };
+    assert_eq!(
+        clip.channels
+            .iter()
+            .filter(|channel| channel.target == AnimationTarget::NodeTranslation(child))
+            .count(),
+        1
+    );
+}
+
 fn rig_layer(binding: &str, bind: &str, rest: &str, animation: &str) -> String {
     format!(
         r#"#usda 1.0

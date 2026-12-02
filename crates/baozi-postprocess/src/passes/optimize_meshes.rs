@@ -6,7 +6,7 @@ use baozi_core::{
 };
 
 use super::{
-    scene_references::{animated_node_subtrees, has_pointer_animation, needs_draw_sorting},
+    scene_references::{animated_node_subtrees, has_blocking_geometry_pointer, sortable_materials},
     topology::checkpoint,
     vertex_map::{filled, index32, reserved},
 };
@@ -58,7 +58,7 @@ impl PostProcessPass for OptimizeMeshes {
         self.validate(scene)?;
         // Validate source rows and IDs before remapping can hide malformed input.
         scene.validate()?;
-        if has_pointer_animation(scene) {
+        if has_blocking_geometry_pointer(scene, context)? {
             context.warn(
                 self.name(),
                 "skipped mesh optimization due to opaque animation targets",
@@ -66,8 +66,7 @@ impl PostProcessPass for OptimizeMeshes {
             return Ok(());
         }
 
-        let mut sortable = reserved(scene.materials.len())?;
-        sortable.extend(scene.materials.iter().map(needs_draw_sorting));
+        let sortable = sortable_materials(scene, context)?;
         let rules = MergeRules {
             max_vertices: self.max_vertices.unwrap_or(usize::MAX),
             sortable: &sortable,

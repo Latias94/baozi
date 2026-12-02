@@ -302,6 +302,81 @@ fn defaults_and_alternative_orientations_follow_the_nearest_layer() {
 }
 
 #[test]
+fn worldbody_frame_places_a_sphere_without_resizing_it() {
+    let xml =
+        model(r#"<worldbody><frame pos="1 0 0"><geom name="ball" size=".1"/></frame></worldbody>"#);
+    let scene = importer()
+        .read_bytes("frame.xml", xml.as_bytes())
+        .unwrap()
+        .scene;
+    let bounds = scene.compute_bounds().unwrap();
+    assert_vector(bounds.min, [0.9, -0.1, -0.1]);
+    assert_vector(bounds.max, [1.1, 0.1, 0.1]);
+    assert_eq!(scene.roots, [node(&scene, "ball")]);
+}
+
+#[test]
+fn nested_frames_compose_poses_and_scope_defaults_for_all_visual_children() {
+    let xml = model(
+        r#"
+        <compiler angle="radian"/>
+        <default>
+          <default class="details"><geom size=".1"/><site pos="0 0 1"/></default>
+        </default>
+        <worldbody><body name="base" pos="10 0 0">
+          <frame name="offset" pos="1 0 0" euler="0 0 1.5707963268" childclass="details">
+            <frame pos="2 0 0" quat="1 1 0 0">
+              <geom name="detail" pos="0 1 0"/>
+              <site name="marker"/>
+              <light name="lamp" directional="true" dir="1 0 0"/>
+              <camera name="view" pos="0 1 0"/>
+              <body name="tool" pos="0 1 0"><geom name="tip" pos="1 0 0"/></body>
+            </frame>
+            <geom name="segment" type="capsule" size=".25" fromto="0 0 0 2 0 0"/>
+          </frame>
+          <geom name="unframed" pos="0 1 0" size=".2"/>
+        </body></worldbody>"#,
+    );
+    let scene = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("frames.xml", xml.as_bytes())
+        .unwrap()
+        .scene;
+    scene.validate().unwrap();
+    let worlds = scene.compute_world_transforms();
+    let base = node(&scene, "base");
+    for (name, expected) in [
+        ("detail", [11.0, 2.0, 1.0]),
+        ("marker", [12.0, 2.0, 0.0]),
+        ("lamp", [11.0, 2.0, 0.0]),
+        ("view", [11.0, 2.0, 1.0]),
+        ("tool", [11.0, 2.0, 1.0]),
+        ("segment", [11.0, 1.0, 0.0]),
+        ("unframed", [10.0, 1.0, 0.0]),
+    ] {
+        let id = node(&scene, name);
+        assert_vector(worlds[id].transform_point3(Vec3::ZERO), expected);
+        assert_eq!(scene[id].parent, Some(base));
+    }
+    let tip = node(&scene, "tip");
+    assert_eq!(scene[tip].parent, Some(node(&scene, "tool")));
+    assert_vector(worlds[tip].transform_point3(Vec3::ZERO), [11.0, 3.0, 1.0]);
+    let forward = Vec3::new(0.0, 0.0, -1.0);
+    for (name, expected) in [
+        ("lamp", [0.0, 1.0, 0.0]),
+        ("view", [-1.0, 0.0, 0.0]),
+        ("segment", [0.0, -1.0, 0.0]),
+    ] {
+        assert_vector(
+            worlds[node(&scene, name)].transform_vector3(forward),
+            expected,
+        );
+    }
+    assert_eq!(scene[node(&scene, "lamp")].lights.len(), 1);
+    assert_eq!(scene[node(&scene, "view")].cameras.len(), 1);
+}
+
+#[test]
 fn projects_visuals_and_joint_metadata_with_authored_units() {
     let xml = model(
         r#"
@@ -601,6 +676,8 @@ fn malformed_defaults_and_transforms_fail_in_both_modes() {
         r#"<worldbody><body xyaxes="1 0 0 2 0 0"/></worldbody>"#,
         r#"<worldbody><body zaxis="0 0 0"/></worldbody>"#,
         r#"<worldbody><geom type="capsule" size="1" fromto="0 0 0 0 0 0"/></worldbody>"#,
+        r#"<worldbody><frame quat="0 0 0 0"/></worldbody>"#,
+        r#"<worldbody><frame pos="3e38 0 0"><geom pos="3e38 0 0" size="1"/></frame></worldbody>"#,
     ] {
         let xml = model(contents);
         for mode in [ImportMode::Lenient, ImportMode::Strict] {

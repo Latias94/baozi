@@ -2,7 +2,8 @@ use std::mem::size_of;
 
 use baozi_core::{
     AuthoredTransform, Axis, Handedness, ImageData, ImageId, Mat4, MaterialId, MaterialVariantId,
-    MeshId, NodeId, Quat, SamplerId, Scene, SceneSpace, TextureId, TextureRole, UvOrigin, Vec3,
+    MeshId, Node, NodeId, Quat, SamplerId, Scene, SceneSpace, TextureId, TextureRole, UvOrigin,
+    Vec3,
 };
 use baozi_import::{AssetPath, ImportError, ImportErrorKind, ImportLimits, ImportMode, IoError};
 
@@ -45,6 +46,7 @@ impl MeshTransform {
 pub(super) struct Placement {
     mesh: MeshId,
     local: Mat4,
+    visible: bool,
 }
 
 pub(super) fn place(
@@ -69,6 +71,7 @@ pub(super) fn place(
         build.placements.insert(key.clone(), placements);
         path_copy.commit();
     }
+    let mut hidden = None;
     for index in 0..build.placements[&key].len() {
         build.ctx.check_cancelled()?;
         let placement = build.placements[&key][index];
@@ -83,7 +86,18 @@ pub(super) fn place(
         } else {
             AuthoredTransform::Matrix(local)
         };
-        build.place(node, placement.mesh, local)?;
+        let parent = if placement.visible {
+            node
+        } else if let Some(hidden) = hidden {
+            hidden
+        } else {
+            let mut group = Node::new();
+            group.visible = false;
+            let id = build.node(Some(node), group)?;
+            hidden = Some(id);
+            id
+        };
+        build.place(parent, placement.mesh, local)?;
     }
     Ok(())
 }
@@ -155,15 +169,19 @@ fn move_geometry(
     material: Option<MaterialId>,
 ) -> Result<Vec<Placement>, ImportError> {
     let space = SpaceMap::to_blender(child.space)?;
+    let traversal_row = 2 * size_of::<(NodeId, Option<NodeId>)>() + size_of::<bool>();
     build.budget.charge_arrays(&[
         (
             child.nodes.len(),
-            size_of::<Mat4>() + 2 * size_of::<(NodeId, Option<NodeId>)>() + 1,
+            size_of::<Mat4>() + size_of::<bool>() + 2 * traversal_row,
         ),
-        (child.meshes.len(), 1),
+        (child.meshes.len(), size_of::<bool>()),
     ])?;
     let worlds = child.compute_world_transforms();
-    let mut pending = Vec::new();
+    build.ctx.check_cancelled()?;
+    let visibility = child.compute_effective_visibility();
+    build.ctx.check_cancelled()?;
+    let mut placements = Vec::new();
     let mut used = build
         .budget
         .array(child.meshes.len(), "robotics nested mesh usage")?;
@@ -172,10 +190,18 @@ fn move_geometry(
         build.ctx.check_cancelled()?;
         used[placement.mesh.index()] = true;
         let local = space.matrix(placement.transform)?;
-        push(&mut pending, (placement.mesh, local), build.ctx)?;
+        push(
+            &mut placements,
+            Placement {
+                mesh: placement.mesh,
+                local,
+                visible: placement.node.is_none_or(|node| visibility[node.index()]),
+            },
+            build.ctx,
+        )?;
     }
-    if pending.is_empty() {
-        return Ok(Vec::new());
+    if placements.is_empty() {
+        return Ok(placements);
     }
     let count = used.iter().filter(|&&used| used).count();
     ImportLimits::check_count(
@@ -227,13 +253,10 @@ fn move_geometry(
         mesh.source_index = None;
         mapped[index] = Some(build.add_mesh(mesh)?);
     }
-    let mut placements = build
-        .budget
-        .array(pending.len(), "robotics cached mesh placements")?;
-    for (source, local) in pending {
+    for placement in &mut placements {
         build.ctx.check_cancelled()?;
-        let mesh = mapped[source.index()].ok_or_else(|| invalid("invalid nested mesh index"))?;
-        placements.push(Placement { mesh, local });
+        placement.mesh =
+            mapped[placement.mesh.index()].ok_or_else(|| invalid("invalid nested mesh index"))?;
     }
     Ok(placements)
 }

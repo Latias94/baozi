@@ -224,6 +224,133 @@ fn sequential_varint_indices_keep_their_full_width() {
 }
 
 #[test]
+fn unindexed_triangles_can_ignore_unused_source_points() {
+    let mut compressed = b"DRACO\x02\x02\x01\x00\x00\x00".to_vec();
+    compressed.extend([1, 4, 1, 0, 2, 3, 1, 1, 0, 9, 3, 0, 17, 0]);
+    compressed.extend(
+        [
+            [0.0_f32, 0.0, 0.0],
+            [9.0, 9.0, 9.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(f32::to_le_bytes),
+    );
+    let output = DracoMeshDecoder::default()
+        .decode(request(&compressed, &[position(3)], 3, None))
+        .unwrap();
+    assert!(output.indices.is_none());
+    assert_eq!(
+        f32s(&output.attributes["POSITION"].bytes).collect::<Vec<_>>(),
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    );
+}
+
+#[test]
+fn octahedral_symbols_are_bounded_by_the_normal_precision() {
+    let attributes = [attr(
+        "NORMAL",
+        33,
+        accessor(Shape::Vec3, Component::F32, false, 3, 12),
+    )];
+    for encoding in [
+        NormalSymbols::Direct,
+        NormalSymbols::Raw,
+        NormalSymbols::Tagged,
+    ] {
+        let compressed = normal_triangle(encoding, true, 3, 4);
+        let error = DracoMeshDecoder::default()
+            .decode(request(&compressed, &attributes, 3, None))
+            .expect_err("prediction and attribute precision must agree");
+        assert!(
+            error
+                .to_string()
+                .contains("does not match the normal precision")
+        );
+
+        for (predicted, symbol, valid) in [
+            (true, 3, true),
+            (true, 8, false),
+            (false, 12, true),
+            (false, 13, false),
+            (false, 14, false),
+        ] {
+            let compressed = normal_triangle(encoding, predicted, symbol, 3);
+            let output =
+                DracoMeshDecoder::default().decode(request(&compressed, &attributes, 3, None));
+            if valid {
+                let bytes = &output.unwrap().attributes["NORMAL"].bytes;
+                for normal in f32s(bytes).collect::<Vec<_>>().chunks_exact(3) {
+                    assert!(
+                        (normal.iter().map(|lane| lane * lane).sum::<f32>() - 1.0).abs() < 1e-6
+                    );
+                }
+            } else {
+                let error = output.expect_err("invalid octahedral symbol");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("octahedral normal symbol outside"),
+                    "{encoding:?}, predicted={predicted}: {error}"
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NormalSymbols {
+    Direct,
+    Raw,
+    Tagged,
+}
+
+fn normal_triangle(
+    encoding: NormalSymbols,
+    predicted: bool,
+    symbol: u8,
+    quant_bits: u8,
+) -> Vec<u8> {
+    let mut stream = b"DRACO\x02\x02\x01\x00\x00\x00".to_vec();
+    stream.extend([1, 3, 1, 0, 1, 2, 1, 1, 1, 9, 3, 0, 33, 3]);
+    stream.extend(if predicted { &[0, 3][..] } else { &[0xff] });
+    let width = 8 - symbol.leading_zeros() as u8;
+    match encoding {
+        NormalSymbols::Direct => {
+            stream.extend([0, 1, symbol, symbol, symbol, symbol, symbol, symbol])
+        }
+        NormalSymbols::Raw => {
+            stream.extend([
+                1,
+                1,
+                width,
+                symbol + 1,
+                ((symbol - 1) << 2) | 3,
+                1,
+                64,
+                1,
+                0,
+            ]);
+        }
+        NormalSymbols::Tagged => {
+            stream.extend([1, 0, width + 1, ((width - 1) << 2) | 3, 1, 64, 1, 0]);
+            let packed = (0..6).fold(0u64, |packed, lane| {
+                packed | (u64::from(symbol) << (lane * width))
+            });
+            stream.extend_from_slice(&packed.to_le_bytes()[..usize::from(6 * width).div_ceil(8)]);
+        }
+    }
+    if predicted {
+        stream.extend(7i32.to_le_bytes());
+        stream.extend(3i32.to_le_bytes());
+    }
+    stream.push(quant_bits);
+    stream
+}
+
+#[test]
 fn indexed_and_unindexed_strips_follow_google_draw_order() {
     for (compressed, expected) in [
         (fixtures::raw(), SEQUENTIAL_STRIP),

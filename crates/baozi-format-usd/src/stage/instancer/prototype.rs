@@ -120,6 +120,7 @@ fn static_opinions(
         }
         if let Some(name) = property.name.strip_suffix(".timeSamples") {
             if !matches!(name, "extent" | "extentsHint" | "visibility")
+                && !name.starts_with("xformOp:")
                 && !crate::geom::consumes_property(&index.nth(row).type_name, name)
                 && property.value.as_ref().is_some_and(authored_samples)
             {
@@ -143,29 +144,38 @@ fn supported_xform(
     let Some(order) = prim.value("xformOpOrder") else {
         return Ok(true);
     };
-    let order = order
-        .rows()
-        .ok_or_else(|| invalid("xformOpOrder must be an array"))?;
+    let (_, order) = xform::active_ops(order, ctx)?;
     let (mut authored, _bytes) = paths::lookup(prim.properties.len(), ctx)?;
     for (i, property) in prim.properties.iter().enumerate() {
         xform::checkpoint(i, ctx)?;
-        if property.name.starts_with("xformOp:") && property.value.is_some() {
-            authored.insert(property.name.as_ref(), ());
+        if !property.name.starts_with("xformOp:") {
+            continue;
+        }
+        if let Some(name) = property.name.strip_suffix(".timeSamples") {
+            if property.value.as_ref().is_some_and(authored_samples) {
+                authored.entry(name).or_insert((false, false)).1 = true;
+            }
+        } else if property.value.is_some() {
+            authored
+                .entry(property.name.as_ref())
+                .or_insert((false, false))
+                .0 = true;
         }
     }
-    for (i, operation) in order.iter().enumerate() {
+    for (i, operation) in order.enumerate() {
         xform::checkpoint(i, ctx)?;
         let name = operation
             .text()
             .ok_or_else(|| invalid("xformOpOrder entries must be tokens"))?;
-        if name == "!resetXformStack!" {
-            continue;
-        }
         let name = name.strip_prefix("!invert!").unwrap_or(name);
+        let (has_default, has_samples) = authored.get(name).copied().unwrap_or_default();
+        if has_samples {
+            return unsupported(index, row, &format!("time-sampled {name}"), ctx);
+        }
         let kind = name
             .strip_prefix("xformOp:")
             .and_then(|value| value.split(':').next());
-        if !authored.contains_key(name)
+        if !has_default
             || !matches!(
                 kind,
                 Some(

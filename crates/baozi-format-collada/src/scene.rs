@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use baozi_core::{
     AuthoredTransform, Axis, Mat4, MeshInstanceId, Node, NodeId, Scene, SceneSpace, UvOrigin,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits, SourceLocation};
 
 use crate::transform::Transform;
 use crate::xml::{Document, Element};
@@ -76,35 +76,78 @@ pub(crate) fn read(
 
 fn scene_space(root: Element<'_>) -> Result<SceneSpace, ImportError> {
     let asset = root.child("asset");
-    let (up, front) = match asset
+    let up = match asset_up_axis(asset) {
+        Some(value) => up_axis(value).ok_or_else(|| invalid("unsupported up_axis"))?,
+        None => Axis::PosY,
+    };
+    Ok(SceneSpace {
+        up_axis: Some(up),
+        front_axis: Some(if up == Axis::PosZ {
+            Axis::NegY
+        } else {
+            Axis::PosZ
+        }),
+        unit_scale_to_meters: Some(asset_unit(asset)?.unwrap_or(1.0)),
+        uv_origin: Some(UvOrigin::BottomLeft),
+        ..SceneSpace::GLTF
+    })
+}
+
+fn asset_up_axis<'a>(asset: Option<Element<'a>>) -> Option<&'a str> {
+    asset
         .and_then(|asset| asset.child("up_axis"))
         .map(|axis| axis.text().trim())
-    {
-        None | Some("Y_UP") => (Axis::PosY, Axis::PosZ),
-        Some("X_UP") => (Axis::PosX, Axis::PosZ),
-        Some("Z_UP") => (Axis::PosZ, Axis::NegY),
-        Some(_) => return Err(invalid("unsupported up_axis")),
-    };
-    let scale = asset
+}
+
+fn up_axis(value: &str) -> Option<Axis> {
+    match value {
+        "X_UP" => Some(Axis::PosX),
+        "Y_UP" => Some(Axis::PosY),
+        "Z_UP" => Some(Axis::PosZ),
+        _ => None,
+    }
+}
+
+fn asset_unit(asset: Option<Element<'_>>) -> Result<Option<f64>, ImportError> {
+    asset
         .and_then(|asset| asset.child("unit"))
-        .and_then(|unit| unit.attr("meter"))
-        .map(|value| {
-            value
+        .map(|unit| {
+            unit.attr("meter")
+                .unwrap_or("1")
                 .trim()
                 .parse::<f64>()
                 .ok()
                 .filter(|value| value.is_finite() && *value > 0.0)
                 .ok_or_else(|| invalid("asset unit meter must be positive and finite"))
         })
-        .transpose()?
-        .unwrap_or(1.0);
-    Ok(SceneSpace {
-        up_axis: Some(up),
-        front_axis: Some(front),
-        unit_scale_to_meters: Some(scale),
-        uv_origin: Some(UvOrigin::BottomLeft),
-        ..SceneSpace::GLTF
-    })
+        .transpose()
+}
+
+fn node_translation_scale(
+    source: Element<'_>,
+    space: SceneSpace,
+    inherited: f64,
+    context: &mut ImportContext<'_>,
+) -> Result<f64, ImportError> {
+    let asset = source.child("asset");
+    if let Some(value) = asset_up_axis(asset)
+        && up_axis(value) != space.up_axis
+    {
+        let location = SourceLocation::new(context.source_path().clone());
+        context.recover(
+            "collada.asset",
+            "COLLADA node-local up_axis differs from the scene axis and is unsupported",
+            Some(location),
+        )?;
+    }
+    let Some(meters) = asset_unit(asset)? else {
+        return Ok(inherited);
+    };
+    let scale = meters / space.unit_scale_to_meters.unwrap_or(1.0);
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(invalid("node asset unit ratio is outside the finite range"));
+    }
+    Ok(scale)
 }
 
 struct Expansion<'a, 'scene> {
@@ -119,6 +162,7 @@ struct Frame<'a> {
     next: Option<Element<'a>>,
     placement: usize,
     depth: usize,
+    translation_scale: f64,
 }
 
 impl<'a> Expansion<'a, '_> {
@@ -129,7 +173,7 @@ impl<'a> Expansion<'a, '_> {
         stack: &mut Vec<Frame<'a>>,
         context: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        let frame = self.enter(seed, None, None, 0, context)?;
+        let frame = self.enter(seed, None, None, 0, 1.0, context)?;
         push(stack, frame, context)?;
         while let Some(frame) = stack.last_mut() {
             context.check_cancelled()?;
@@ -167,6 +211,7 @@ impl<'a> Expansion<'a, '_> {
                 instance,
                 Some(frame.placement),
                 frame.depth,
+                frame.translation_scale,
                 context,
             )?;
             push(stack, child, context)?;
@@ -180,7 +225,8 @@ impl<'a> Expansion<'a, '_> {
         instance: Option<Element<'a>>,
         parent: Option<usize>,
         parent_depth: usize,
-        context: &ImportContext<'_>,
+        inherited_scale: f64,
+        context: &mut ImportContext<'_>,
     ) -> Result<Frame<'a>, ImportError> {
         if self.active.contains_key(&source.index()) {
             return Err(invalid("instance_node cycle"));
@@ -195,8 +241,10 @@ impl<'a> Expansion<'a, '_> {
         let mut single = None;
         let mut transform_count = 0;
         let mut host = root;
+        let translation_scale =
+            node_translation_scale(source, self.scene.space, inherited_scale, context)?;
         for entry in source.children() {
-            let Some(transform) = Transform::read(entry)? else {
+            let Some(transform) = Transform::read(entry, translation_scale)? else {
                 continue;
             };
             context.check_cancelled()?;
@@ -260,6 +308,7 @@ impl<'a> Expansion<'a, '_> {
             next: source.first_child(),
             placement,
             depth,
+            translation_scale,
         })
     }
 }

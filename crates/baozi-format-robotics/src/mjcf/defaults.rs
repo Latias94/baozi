@@ -1,14 +1,14 @@
 use std::{collections::HashMap, iter};
 
-use baozi_core::{AuthoredTransform, Quat, Vec3};
+use baozi_core::{AuthoredTransform, Mat4, Quat, Vec3};
 use baozi_import::{ImportContext, ImportError};
 
 use crate::{build::reserve_map, numbers::floats, orientation, push, xml::Element};
 
 use super::{at, document::Compiler, location};
 
-const TEMPLATE_NAMES: [&str; 8] = [
-    "body", "geom", "joint", "camera", "light", "mesh", "material", "texture",
+const TEMPLATE_NAMES: [&str; 9] = [
+    "body", "geom", "joint", "site", "camera", "light", "mesh", "material", "texture",
 ];
 
 struct Class<'a> {
@@ -174,7 +174,7 @@ impl<'a> Attributes<'a> {
 }
 
 pub(super) struct Pose {
-    pub(super) transform: AuthoredTransform,
+    pub(super) rigid: RigidPose,
     pub(super) segment_length: Option<f32>,
 }
 
@@ -186,7 +186,7 @@ impl Pose {
         let mut translation = None;
         let mut rotation = None;
         for layer in attributes.layers() {
-            if attributes.element.name == "geom"
+            if matches!(attributes.element.name.as_str(), "geom" | "site")
                 && translation.is_none()
                 && rotation.is_none()
                 && let Some(value) = layer.attr("fromto")
@@ -195,7 +195,7 @@ impl Pose {
                     .and_then(orientation::fromto)
                     .map_err(|error| error.with_location(location(layer)))?;
                 return Ok(Self {
-                    transform: transform(center, orientation),
+                    rigid: RigidPose::new(center, orientation),
                     segment_length: Some(length),
                 });
             }
@@ -214,7 +214,7 @@ impl Pose {
             }
         }
         Ok(Self {
-            transform: transform(
+            rigid: RigidPose::new(
                 translation.unwrap_or(Vec3::ZERO),
                 rotation.unwrap_or(Quat::IDENTITY),
             ),
@@ -223,11 +223,46 @@ impl Pose {
     }
 }
 
-pub(super) fn transform(translation: Vec3, rotation: Quat) -> AuthoredTransform {
-    AuthoredTransform::Trs {
-        translation,
-        rotation,
-        scale: Vec3::ONE,
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct RigidPose {
+    translation: Vec3,
+    rotation: Quat,
+}
+
+impl RigidPose {
+    pub(super) const IDENTITY: Self = Self::new(Vec3::ZERO, Quat::IDENTITY);
+
+    pub(super) const fn new(translation: Vec3, rotation: Quat) -> Self {
+        Self {
+            translation,
+            rotation,
+        }
+    }
+
+    pub(super) fn compose(self, local: Self, element: &Element) -> Result<Self, ImportError> {
+        if self == Self::IDENTITY {
+            return Ok(local);
+        }
+        let parent = Mat4::from_trs(self.translation, self.rotation, Vec3::ONE);
+        let translation = parent.transform_point3(local.translation);
+        if !translation.is_finite() {
+            return Err(at(
+                element,
+                "composed MJCF frame position exceeds the finite range",
+            ));
+        }
+        let rotation = (self.rotation * local.rotation)
+            .normalize()
+            .ok_or_else(|| at(element, "composed MJCF frame orientation is invalid"))?;
+        Ok(Self::new(translation, rotation))
+    }
+
+    pub(super) fn authored(self) -> AuthoredTransform {
+        AuthoredTransform::Trs {
+            translation: self.translation,
+            rotation: self.rotation,
+            scale: Vec3::ONE,
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-use baozi_core::{MetadataValue, Scene};
+use baozi_core::{Axis, MetadataValue, Scene};
 use baozi_format_usd::UsdImporter;
 use baozi_import::{AssetPath, ImportErrorKind, ImportLimits, ImportMode, Importer, MemoryAssetIo};
 
@@ -24,6 +24,74 @@ fn subtree(scene: &Scene, name: &str) -> Vec<String> {
         .iter()
         .filter_map(|&id| scene[id].name.clone())
         .collect()
+}
+
+#[test]
+fn only_the_root_layer_sets_stage_metrics() {
+    let origin = AssetPath::new("root.usda").unwrap();
+    let mut io = assets(&[(
+        "metric.usda",
+        "#usda 1.0\n(metersPerUnit = 1; upAxis = \"Z\")\ndef Xform \"Model\" {}\n",
+    )]);
+    for (root_fields, expected_unit, expected_axis) in [
+        ("", 0.01, Axis::PosY),
+        ("; metersPerUnit = 0.1; upAxis = \"Y\"", 0.1, Axis::PosY),
+    ] {
+        io.insert(
+            origin.clone(),
+            format!("#usda 1.0\n(subLayers = [@metric.usda@]{root_fields})\n").into_bytes(),
+        );
+        let report = importer(ImportMode::Strict)
+            .read_asset(&io, &origin)
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.scene.nodes.len(), 1);
+        assert_eq!(report.scene.space.up_axis, Some(expected_axis));
+        assert_eq!(report.scene.space.unit_scale_to_meters, Some(expected_unit));
+    }
+}
+
+#[test]
+fn a_stronger_default_blocks_only_weaker_time_samples() {
+    let report = importer(ImportMode::Strict)
+        .read_bytes(
+            "animated_class.usda",
+            br#"#usda 1.0
+class Xform "Animated" {
+    double3 xformOp:translate.timeSamples = {0: (1, 0, 0), 24: (2, 0, 0)}
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Xform "Constant" (inherits = </Animated>) {
+    double3 xformOp:translate = (7, 0, 0)
+}
+def Xform "LocallyAnimated" (inherits = </Animated>) {
+    double3 xformOp:translate = (7, 0, 0)
+    double3 xformOp:translate.timeSamples = {0: (3, 0, 0), 24: (10, 0, 0)}
+}
+"#,
+        )
+        .unwrap();
+    let scene = report.scene;
+    let constant = scene.roots[0];
+    let animated = scene.roots[1];
+    assert_eq!(scene[constant].name.as_deref(), Some("Constant"));
+    assert_eq!(scene[animated].name.as_deref(), Some("LocallyAnimated"));
+    let [animation] = scene.animations.as_slice() else {
+        panic!("expected only the authored local animation");
+    };
+    assert_eq!(animation.channels.len(), 1);
+    let mut pose = baozi_eval::ScenePose::from_rest(&scene).unwrap();
+    baozi_eval::SceneEvaluator::new()
+        .evaluate_clip(&scene, baozi_core::AnimationClipId(0), 1.0, &mut pose)
+        .unwrap();
+    assert_eq!(
+        pose.worlds()[constant].transform_point3_f64([0.0; 3]),
+        [7.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        pose.worlds()[animated].transform_point3_f64([0.0; 3]),
+        [10.0, 0.0, 0.0]
+    );
 }
 
 #[test]

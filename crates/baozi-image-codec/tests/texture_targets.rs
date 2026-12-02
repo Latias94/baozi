@@ -236,6 +236,11 @@ fn downscaling_uses_the_normal_binding_swizzle() {
             TextureRole::ClearcoatNormal,
             rg,
         ),
+        (
+            image(2, 1, vec![255, 255, 19, 255, 128, 128, 239, 255]),
+            TextureRole::Normal,
+            rg,
+        ),
     ] {
         let id = scene.add_image(source);
         bind(&mut scene, id, role).swizzle = swizzle;
@@ -245,13 +250,13 @@ fn downscaling_uses_the_normal_binding_swizzle() {
         TextureTranscoder::png().with_max_dimension(Some(1)),
         &mut scene,
     );
-    // Constant +X, the same RG samples with unrelated blue, a signed RGB normal,
-    // and the normalized average of a grazing and a nearly flat RG normal.
+    // Constant +X, unrelated RG blue, signed RGB, and two grazing/flat RG averages.
     for (image, expected) in scene.images.iter().zip([
         [255, 128, 128, 255],
         [255, 128, 128, 48],
         [218, 128, 37, 255],
         [218, 128, 217, 255],
+        [191, 191, 217, 255],
     ]) {
         let pixels =
             decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new()).unwrap();

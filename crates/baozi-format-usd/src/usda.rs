@@ -14,7 +14,6 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 use crate::layer::{Field, Layer, ListOp, Name, Prim, Property, Specifier, Value, push};
 
 use self::lexer::{Kind, Lexer, Token};
-use self::paths::PrimPath;
 use self::value::ValueShape;
 
 const MAX_PRIM_DEPTH: usize = 256;
@@ -71,7 +70,7 @@ impl<'a> Parser<'a, '_, '_> {
                 push(&mut layer.fields, field, self.budget)?;
                 self.statement_end(None)?;
             } else {
-                self.prim(&mut layer, None, 1, None)?;
+                self.prim(&mut layer, None, 1, 0)?;
             }
         }
         Ok(layer)
@@ -93,7 +92,7 @@ impl<'a> Parser<'a, '_, '_> {
         layer: &mut Layer<'a>,
         parent: Option<usize>,
         depth: usize,
-        outer: Option<&PrimPath<'_, 'a>>,
+        variant_depth: usize,
     ) -> Result<(), ImportError> {
         self.count_prim(depth)?;
         let keyword = self.word()?;
@@ -131,7 +130,7 @@ impl<'a> Parser<'a, '_, '_> {
             },
             self.budget,
         )?;
-        self.prim_body(layer, index, depth, outer)
+        self.prim_body(layer, index, depth, variant_depth)
     }
 
     fn prim_body(
@@ -139,22 +138,16 @@ impl<'a> Parser<'a, '_, '_> {
         layer: &mut Layer<'a>,
         index: usize,
         depth: usize,
-        outer: Option<&PrimPath<'_, 'a>>,
+        variant_depth: usize,
     ) -> Result<(), ImportError> {
         while !self.eat(b'}')? {
             if self.is_specifier() {
-                self.prim(layer, Some(index), depth + 1, outer)?;
+                self.prim(layer, Some(index), depth + 1, variant_depth)?;
                 continue;
             }
             if self.is_word(b"variantSet") {
                 self.advance()?;
-                let owner = PrimPath {
-                    ancestors: &layer.prims[..index],
-                    name: &layer.prims[index].name,
-                    parent: layer.prims[index].parent,
-                    outer,
-                };
-                let set = self.variant_set(depth + 1, &owner)?;
+                let set = self.variant_set(depth + 1, variant_depth + 1)?;
                 push(&mut layer.prims[index].variant_sets, set, self.budget)?;
                 continue;
             }
@@ -169,7 +162,7 @@ impl<'a> Parser<'a, '_, '_> {
             }
             self.statement_end(Some(b'}'))?;
         }
-        paths::merge_properties(&mut layer.prims, index, outer, self.budget, self.ctx)
+        paths::merge_properties(&mut layer.prims[index].properties, self.budget, self.ctx)
     }
 
     fn prim_type(&mut self) -> Result<Name<'a>, ImportError> {
@@ -225,7 +218,7 @@ impl<'a> Parser<'a, '_, '_> {
                 first.invalid("USDA property list operation requires a relationship or connection")
             );
         }
-        let value = if suffix.is_some() || self.token.kind == Kind::Punct(b'=') {
+        let mut value = if suffix.is_some() || self.token.kind == Kind::Punct(b'=') {
             self.expect(b'=')?;
             Some(match suffix_name {
                 Some(b"timeSamples") if !relationship => self.samples(shape)?,
@@ -250,8 +243,9 @@ impl<'a> Parser<'a, '_, '_> {
             None
         };
         let mut fields = self.metadata()?;
-        if let Some(operation) = operation {
-            // The authored target stays in `value`. The marker carries only its list operation.
+        if let Some(operation) = operation
+            && let Some(targets) = value.take()
+        {
             let field = if relationship {
                 "targetPaths"
             } else {
@@ -261,7 +255,7 @@ impl<'a> Parser<'a, '_, '_> {
                 &mut fields,
                 Field {
                     name: Cow::Borrowed(field),
-                    value: Value::None,
+                    value: targets,
                     operation: Some(operation),
                 },
                 self.budget,

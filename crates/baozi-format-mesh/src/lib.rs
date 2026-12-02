@@ -21,6 +21,9 @@
 //! # Ok::<(), baozi_import::ImportError>(())
 //! ```
 
+#[cfg(any(feature = "obj", feature = "ply", feature = "stl"))]
+mod geometry_budget;
+
 #[cfg(feature = "obj")]
 pub mod obj;
 #[cfg(feature = "ply")]

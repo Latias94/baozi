@@ -168,7 +168,10 @@ fn obj_preserves_group_ranges_and_repeated_object_names() {
 #[test]
 fn obj_group_names_spend_the_input_byte_budget() {
     let input = format!("{POSITIONS}g front\nf 1 2 3\n");
-    let limits = ImportLimits::default().with_max_total_bytes(input.len() as u64 + 4);
+    let source_vertices = 3 * (size_of::<[f32; 3]>() + size_of::<u32>());
+    let source_corners = 3 * size_of::<[u32; 3]>();
+    let before_group = (input.len() + source_vertices + source_corners) as u64;
+    let limits = ImportLimits::default().with_max_total_bytes(before_group + 4);
     let error = Importer::default()
         .with_limits(limits)
         .read_bytes("group.obj", input.as_bytes())
@@ -179,7 +182,7 @@ fn obj_group_names_spend_the_input_byte_budget() {
             resource: "OBJ group name bytes",
             actual,
             maximum,
-        } if (*actual, *maximum) == (input.len() as u64 + 5, limits.max_total_bytes)
+        } if (*actual, *maximum) == (before_group + 5, limits.max_total_bytes)
     ));
 }
 

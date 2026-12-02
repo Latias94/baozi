@@ -21,7 +21,7 @@ pub fn is_pinned(metadata: &MetadataMap) -> bool {
     )
 }
 
-/// Detects animation pointers that can prevent safe arena compaction or reordering.
+/// Returns whether the scene has any animation pointer channels.
 pub fn has_pointer_animation(scene: &Scene) -> bool {
     animation_pointers(scene).next().is_some()
 }
@@ -41,6 +41,29 @@ pub(super) fn has_opaque_pointer_animation(
     scene: &Scene,
     ctx: &PassContext<'_>,
 ) -> Result<bool, PostProcessError> {
+    has_blocking_pointer_animation(scene, ctx, |_| true)
+}
+
+pub(super) fn has_blocking_geometry_pointer(
+    scene: &Scene,
+    ctx: &PassContext<'_>,
+) -> Result<bool, PostProcessError> {
+    has_blocking_pointer_animation(scene, ctx, |host| {
+        matches!(
+            host,
+            GltfPointerHost::Node(_)
+                | GltfPointerHost::Material(_)
+                | GltfPointerHost::Camera(_)
+                | GltfPointerHost::Light(_)
+        )
+    })
+}
+
+pub(super) fn has_blocking_pointer_animation(
+    scene: &Scene,
+    ctx: &PassContext<'_>,
+    preserves_host: impl Fn(GltfPointerHost) -> bool,
+) -> Result<bool, PostProcessError> {
     for (index, channel) in scene
         .animations
         .iter()
@@ -49,7 +72,8 @@ pub(super) fn has_opaque_pointer_animation(
     {
         checkpoint(Some(ctx), index)?;
         if let AnimationTarget::Pointer(pointer) = &channel.target
-            && GltfAnimationPointer::parse(pointer).is_none()
+            && GltfAnimationPointer::parse(pointer)
+                .is_none_or(|pointer| !preserves_host(pointer.host()))
         {
             return Ok(true);
         }
@@ -69,6 +93,35 @@ pub fn needs_draw_sorting(material: &Material) -> bool {
             .any(|binding| binding.role == TextureRole::Transmission)
 }
 
+pub(super) fn sortable_materials(
+    scene: &Scene,
+    context: &PassContext<'_>,
+) -> Result<Vec<bool>, PostProcessError> {
+    let mut materials = reserved(scene.materials.len())?;
+    for (index, material) in scene.materials.iter().enumerate() {
+        checkpoint(Some(context), index)?;
+        materials.push(needs_draw_sorting(material));
+    }
+    for (index, channel) in scene
+        .animations
+        .iter()
+        .flat_map(|clip| &clip.channels)
+        .enumerate()
+    {
+        checkpoint(Some(context), index)?;
+        if let AnimationTarget::Pointer(text) = &channel.target
+            && let Some(pointer) = GltfAnimationPointer::parse(text)
+            && let GltfPointerHost::Material(material) = pointer.host()
+            && pointer.parent_path() == "/extensions/KHR_materials_transmission"
+            && pointer.property_name() == "transmissionFactor"
+            && let Some(ordered) = materials.get_mut(material.index())
+        {
+            *ordered = true;
+        }
+    }
+    Ok(materials)
+}
+
 pub(super) struct DrawOrder {
     materials: Vec<bool>,
     variant_count: usize,
@@ -79,30 +132,8 @@ impl DrawOrder {
         scene: &Scene,
         context: &PassContext<'_>,
     ) -> Result<Self, PostProcessError> {
-        let mut materials = reserved(scene.materials.len())?;
-        for (index, material) in scene.materials.iter().enumerate() {
-            checkpoint(Some(context), index)?;
-            materials.push(needs_draw_sorting(material));
-        }
-        for (index, channel) in scene
-            .animations
-            .iter()
-            .flat_map(|clip| &clip.channels)
-            .enumerate()
-        {
-            checkpoint(Some(context), index)?;
-            if let AnimationTarget::Pointer(text) = &channel.target
-                && let Some(pointer) = GltfAnimationPointer::parse(text)
-                && let GltfPointerHost::Material(material) = pointer.host()
-                && pointer.parent_path() == "/extensions/KHR_materials_transmission"
-                && pointer.property_name() == "transmissionFactor"
-                && let Some(ordered) = materials.get_mut(material.index())
-            {
-                *ordered = true;
-            }
-        }
         Ok(Self {
-            materials,
+            materials: sortable_materials(scene, context)?,
             variant_count: scene.material_variants.len(),
         })
     }

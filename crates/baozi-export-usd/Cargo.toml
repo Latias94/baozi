@@ -25,6 +25,7 @@ rawzip.workspace = true
 
 [dev-dependencies]
 baozi-eval.workspace = true
+baozi-export-gltf.workspace = true
 baozi-format-usd.workspace = true
 baozi-import = { workspace = true, features = ["archive"] }
 

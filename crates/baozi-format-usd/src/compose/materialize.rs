@@ -7,7 +7,7 @@ use crate::{
     layer::{Field, ListOp, Name, Prim, Property, Specifier, Value, push},
 };
 
-use super::{Composer, Site, composition_field, list, owned, unsupported_field};
+use super::{Composer, Site, composition_field, copy, list, owned, unsupported_field};
 
 type PathOpinion<'data> = (Option<ListOp>, Vec<Option<Name<'data>>>);
 
@@ -28,7 +28,8 @@ impl<'data> Composer<'data, '_, '_, '_> {
             })
             .ok_or_else(|| invalid("composed opinion count overflows"))?;
         let (mut field_names, _fields) = list::map(field_count, self.context)?;
-        let (mut property_names, _properties) = list::map(property_count, self.context)?;
+        let (mut property_names, _properties) =
+            list::map::<&str, (usize, Option<usize>)>(property_count, self.context)?;
         let mut path_opinions: Vec<Option<Vec<PathOpinion<'data>>>> = Vec::new();
         let mut merged = Prim {
             parent,
@@ -39,7 +40,7 @@ impl<'data> Composer<'data, '_, '_, '_> {
             properties: Vec::new(),
             variant_sets: Vec::new(),
         };
-        for &site in sites {
+        for (strength, &site) in sites.iter().enumerate() {
             self.context.check_cancelled()?;
             let prim = self.prim(site);
             let copy = self.copier(Some(site));
@@ -57,11 +58,23 @@ impl<'data> Composer<'data, '_, '_, '_> {
             }
             for property in &prim.properties {
                 self.context.check_cancelled()?;
-                let marker = path_list_marker(property);
+                if let Some(base) = property.name.strip_suffix(".timeSamples")
+                    && property_names
+                        .get(base)
+                        .and_then(|(_, authored_default)| *authored_default)
+                        .is_some_and(|default_strength| default_strength < strength)
+                {
+                    continue;
+                }
+                let authored_default = (property.value.is_some()
+                    && !property.name.contains('.')
+                    && property.type_name != "rel")
+                    .then_some(strength);
+                let marker = property.path_list_field();
                 let index = match property_names.entry(property.name.as_ref()) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
                         let index = merged.properties.len();
-                        entry.insert(index);
+                        entry.insert((index, authored_default));
                         let mut copied = if marker.is_some() {
                             Property {
                                 name: copy.name(&property.name)?,
@@ -85,8 +98,10 @@ impl<'data> Composer<'data, '_, '_, '_> {
                         push(&mut path_opinions, None, self.budget)?;
                         index
                     }
-                    std::collections::hash_map::Entry::Occupied(entry) => {
-                        let index = *entry.get();
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        let (index, default_strength) = entry.get_mut();
+                        let index = *index;
+                        *default_strength = default_strength.or(authored_default);
                         let output = &mut merged.properties[index];
                         if marker.is_none() && output.value.is_none() {
                             output.value = copy.property_value(property)?;
@@ -107,25 +122,39 @@ impl<'data> Composer<'data, '_, '_, '_> {
                         index
                     }
                 };
-                if let Some(marker) = marker
-                    && let Some(value) = &property.value
-                {
-                    let operation = path_list_op(property, marker);
-                    let raw = list::items(value);
-                    let mut paths = self
-                        .budget
-                        .array(raw.len(), "OpenUSD composed property targets")?;
-                    for item in raw {
-                        self.context.check_cancelled()?;
-                        let Value::Path(path) = item else {
-                            return Err(invalid(
-                                "USD relationship or connection target must be a path",
-                            ));
+                if let Some(marker) = marker {
+                    for operation in list::OPERATIONS.into_iter().rev() {
+                        let Some(value) = path_list_value(property, marker, operation) else {
+                            continue;
                         };
-                        paths.push(Some(copy.path(path)?));
+                        let raw = list::items(value);
+                        let mut paths = self
+                            .budget
+                            .array(raw.len(), "OpenUSD composed property targets")?;
+                        for item in raw {
+                            self.context.check_cancelled()?;
+                            let Value::Path(path) = item else {
+                                return Err(invalid(
+                                    "USD relationship or connection target must be a path",
+                                ));
+                            };
+                            let path = if copy.trail.is_none()
+                                && !path.is_empty()
+                                && !path.starts_with('/')
+                            {
+                                Cow::Owned(copy::absolute_path(
+                                    copy.author_path.expect("a property has an author prim"),
+                                    path,
+                                    self.context,
+                                )?)
+                            } else {
+                                copy.path(path)?
+                            };
+                            paths.push(Some(path));
+                        }
+                        let slot = path_opinions[index].get_or_insert_with(Vec::new);
+                        push(slot, (operation, paths), self.budget)?;
                     }
-                    let slot = path_opinions[index].get_or_insert_with(Vec::new);
-                    push(slot, (operation, paths), self.budget)?;
                 }
             }
         }
@@ -139,24 +168,31 @@ impl<'data> Composer<'data, '_, '_, '_> {
     }
 }
 
-fn path_list_marker(property: &Property<'_>) -> Option<&'static str> {
-    if property.type_name == "rel" && !property.name.ends_with(".default") {
-        Some("targetPaths")
-    } else if property.name.ends_with(".connect") {
-        Some("connectionPaths")
-    } else {
-        None
-    }
+pub(super) fn has_path_edits(property: &Property<'_>) -> bool {
+    property.path_list_field().is_some_and(|marker| {
+        property
+            .fields
+            .iter()
+            .any(|field| is_marker_field(field, marker))
+    })
 }
 
 fn is_marker_field(field: &Field<'_>, marker: &str) -> bool {
-    field.name == marker && matches!(field.value, Value::None) && field.operation.is_some()
+    field.name == marker && field.operation.is_some()
 }
 
-fn path_list_op(property: &Property<'_>, marker: &str) -> Option<ListOp> {
-    property.fields.iter().rev().find_map(|field| {
-        is_marker_field(field, marker)
-            .then_some(field.operation)
-            .flatten()
-    })
+fn path_list_value<'a, 'data>(
+    property: &'a Property<'data>,
+    marker: &str,
+    operation: Option<ListOp>,
+) -> Option<&'a Value<'data>> {
+    if operation.is_none() {
+        return property.value.as_ref();
+    }
+    property
+        .fields
+        .iter()
+        .rev()
+        .find(|field| field.name == marker && field.operation == operation)
+        .map(|field| &field.value)
 }

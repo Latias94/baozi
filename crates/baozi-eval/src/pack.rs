@@ -292,8 +292,8 @@ pub fn pack_primitive_into(
 
 /// Packs evaluated world-frame positions and directions with the source's unchanged attributes.
 ///
-/// Reverses each triangle or polygon's indices for reflected placements, including extra
-/// skinned placements. A reflected triangle strip or fan must first be triangulated.
+/// Reverses the indices of reflected triangles and polygons using the evaluated face winding.
+/// A triangle strip or fan with reflected faces must first be triangulated.
 pub fn pack_evaluated_primitive(
     source: &Primitive,
     evaluated: &crate::EvaluatedPrimitive,
@@ -301,10 +301,15 @@ pub fn pack_evaluated_primitive(
 ) -> Result<PackedMesh, EvalError> {
     let packing = VertexPacking::evaluated(source, evaluated, layout)?;
     let mut indices = PackedIndices::from_primitive(source)?;
-    if evaluated.reflected_placement {
+    if evaluated.has_reflected_faces() {
+        let is_reflected = |face| evaluated.is_face_reflected(face);
         match &mut indices {
-            PackedIndices::U16(rows) => crate::winding::reverse_faces(source, rows, None)?,
-            PackedIndices::U32(rows) => crate::winding::reverse_faces(source, rows, None)?,
+            PackedIndices::U16(rows) => {
+                crate::winding::reverse_faces(source, rows, is_reflected, None)?
+            }
+            PackedIndices::U32(rows) => {
+                crate::winding::reverse_faces(source, rows, is_reflected, None)?
+            }
         }
     }
     let mut vertices = Vec::new();

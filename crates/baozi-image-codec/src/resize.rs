@@ -45,12 +45,19 @@ impl NormalMap {
         let signed = |value| f64::from(value) * 2.0 - 255.0;
         let x = signed(red);
         let y = signed(green);
-        let z = match self {
-            Self::Rgb => signed(blue),
-            // The signed byte scale puts the unit hemisphere at radius 255.
-            Self::Rg => (255.0 * 255.0 - x * x - y * y).max(0.0).sqrt(),
-        };
-        [x, y, z]
+        match self {
+            Self::Rgb => [x, y, signed(blue)],
+            Self::Rg => {
+                const RADIUS: f64 = 255.0;
+                let length_squared = x * x + y * y;
+                if length_squared > RADIUS * RADIUS {
+                    let project = RADIUS / length_squared.sqrt();
+                    [x * project, y * project, 0.0]
+                } else {
+                    [x, y, (RADIUS * RADIUS - length_squared).sqrt()]
+                }
+            }
+        }
     }
 }
 

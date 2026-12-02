@@ -109,7 +109,13 @@ impl Projection<'_> {
                         }) {
                             Some(mesh) => mesh,
                             None => {
-                                let geometry = self.mesh_geometry(index, mesh_row, false, ctx)?;
+                                let geometry = self.mesh_geometry(
+                                    index,
+                                    mesh_row,
+                                    false,
+                                    &mut scope.display_ancestors,
+                                    ctx,
+                                )?;
                                 self.store_mesh(
                                     index,
                                     mesh_row,

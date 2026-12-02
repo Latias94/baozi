@@ -4,7 +4,7 @@ use baozi_core::{
     TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_eval::{
-    EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose,
+    BakeOptions, EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose,
     pack::{
         PackedIndices, PackedMesh, VertexAttributeSpec::*, VertexLayout, pack_evaluated_primitive,
         pack_primitive,
@@ -79,6 +79,142 @@ fn evaluated_packing_reverses_triangle_winding_under_reflection() {
                     float_bytes([x, 0.0, 0.0, 2.0 * x, 0.0, 0.0, x, 1.0, 0.0])
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn rigid_fallback_triangles_share_winding_across_deformation_baking_and_packing() {
+    let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    let joint = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    let positions = [[1.0_f32, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    let primitives = [
+        InfluenceRows::new(vec![0; 4], vec![], vec![]),
+        InfluenceRows::new(vec![0, 1, 2, 3], vec![0; 3], vec![0.0; 3]),
+    ]
+    .map(|rows| {
+        let mut primitive = Primitive::new(TopologyKind::Triangles, positions.to_vec().into());
+        primitive.influences = Some(rows);
+        primitive
+    });
+    let mesh = scene.add_mesh(LogicalMesh::new(primitives.into()));
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    let mirror = AuthoredTransform::Trs {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(-1.0, 1.0, 1.0),
+    };
+    scene[node].transform = mirror;
+    scene[instance].skin = Some(skin);
+    let evaluator = SceneEvaluator::new();
+    let layout = VertexLayout::new([PositionF32]);
+    let mut evaluated = EvaluatedPrimitive::default();
+
+    for (placement, reflected, indices, x) in [
+        (AuthoredTransform::IDENTITY, true, [0_u16, 2, 1], -1.0),
+        (mirror, false, [0, 1, 2], 1.0),
+    ] {
+        scene[instance].instance_transforms = Some(vec![placement]);
+        let pose = ScenePose::from_rest(&scene).unwrap();
+        let mut options = BakeOptions::default();
+        options.max_indices = if reflected { 6 } else { 0 };
+        let baked = evaluator.bake_pose_with(&scene, &pose, &options).unwrap();
+        let baked_mesh = &baked[baked.mesh_instances[0].mesh];
+        let expected_vertices = float_bytes([x, 0.0, 0.0, 2.0 * x, 0.0, 0.0, x, 1.0, 0.0]);
+
+        for (index, source) in scene[mesh].primitives.iter().enumerate() {
+            for deform in [
+                SceneEvaluator::deform_primitive_at,
+                SceneEvaluator::deform_positions_at,
+            ] {
+                deform(
+                    &evaluator,
+                    &scene,
+                    &pose,
+                    instance,
+                    0,
+                    index,
+                    &mut evaluated,
+                )
+                .unwrap();
+                assert_eq!(evaluated.reflected_placement, reflected);
+                assert_eq!(evaluated.is_face_reflected(0), reflected);
+                let packed = pack_evaluated_primitive(source, &evaluated, &layout).unwrap();
+                assert_eq!(packed.indices, PackedIndices::U16(indices.to_vec()));
+                assert_eq!(packed.vertices, expected_vertices);
+                assert_eq!(
+                    pack_primitive(&baked_mesh.primitives[index], &layout).unwrap(),
+                    packed
+                );
+                assert_eq!(baked_mesh.primitives[index].indices.is_some(), reflected);
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_skinning_uses_rigid_winding_only_for_faces_with_no_weighted_vertices() {
+    let mut scene = Scene::new();
+    let mut node = Node::new();
+    let mirror = AuthoredTransform::Trs {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(-1.0, 1.0, 1.0),
+    };
+    node.transform = mirror;
+    let node = scene.add_root_node(node);
+    let joint = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    let mut faces = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ]
+        .into(),
+    );
+    faces.influences = Some(InfluenceRows::new(
+        vec![0, 0, 0, 0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+    let mut polygons = faces.clone();
+    polygons.topology = TopologyKind::Polygons;
+    polygons.polygon_face_sizes = Some(vec![3, 3]);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![faces, polygons]));
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    scene[instance].skin = Some(skin);
+    scene[instance].instance_transforms = Some(vec![mirror, AuthoredTransform::IDENTITY]);
+    let pose = ScenePose::from_rest(&scene).unwrap();
+    let evaluator = SceneEvaluator::new();
+    let baked = evaluator.bake_pose(&scene, &pose).unwrap();
+    let layout = VertexLayout::new([PositionF32]);
+    let mut evaluated = EvaluatedPrimitive::default();
+    for (placement, reflected, indices) in [
+        (0, [false, true], [0, 1, 2, 3, 5, 4]),
+        (1, [true, false], [0, 2, 1, 3, 4, 5]),
+    ] {
+        let baked_mesh = &baked[baked.mesh_instances[placement].mesh];
+        for (index, source) in scene[mesh].primitives.iter().enumerate() {
+            evaluator
+                .deform_positions_at(&scene, &pose, instance, placement, index, &mut evaluated)
+                .unwrap();
+            assert_eq!(
+                [0, 1].map(|face| evaluated.is_face_reflected(face)),
+                reflected
+            );
+            let packed = pack_evaluated_primitive(source, &evaluated, &layout).unwrap();
+            assert_eq!(packed.indices, PackedIndices::U16(indices.to_vec()));
+            assert_eq!(
+                pack_primitive(&baked_mesh.primitives[index], &layout).unwrap(),
+                packed
+            );
         }
     }
 }

@@ -360,19 +360,17 @@ fn infacing_repair_matches_signed_zero_across_a_seam_edge() {
 #[test]
 fn infacing_repair_flips_only_the_inward_closed_shell() {
     let [base, side_y, side_x, diagonal] = OUTWARD_TETRAHEDRON;
-    let inconsistent = [INWARD_TETRAHEDRON[0], side_y, side_x, diagonal];
     let non_manifold = [base, side_y, side_x, diagonal, base];
-    let shells: [&[[u32; 3]]; 5] = [
+    let shells: [&[[u32; 3]]; 4] = [
         &INWARD_TETRAHEDRON,
         &OUTWARD_TETRAHEDRON,
         &INWARD_TETRAHEDRON[..3],
-        &inconsistent,
         &non_manifold,
     ];
     let mut primitive = Primitive::new(
         TopologyKind::Triangles,
         Positions::F32(
-            [0., 3., 6., 9., 12.]
+            [0., 3., 6., 9.]
                 .into_iter()
                 .flat_map(tetrahedron_positions)
                 .collect(),
@@ -453,6 +451,56 @@ fn infacing_repair_flips_only_the_inward_closed_shell() {
         ]
     );
     assert_eq!(&repaired_uvs[12..], &texcoords[12..]);
+}
+
+#[test]
+fn infacing_repair_makes_mixed_winding_consistent_and_keeps_outward_faces() {
+    let repair = Pipeline::new().with(FixInfacingNormals);
+    let inward_normals = TETRAHEDRON_NORMALS.map(|normal| normal.map(|value| -value));
+    for reversed in [
+        [true, false, false, false],
+        [false, true, true, true],
+        [false; 4],
+    ] {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(tetrahedron_positions(0.).to_vec()),
+        );
+        primitive.indices = Some(
+            reversed
+                .into_iter()
+                .enumerate()
+                .flat_map(|(face, reverse)| {
+                    if reverse {
+                        INWARD_TETRAHEDRON[face]
+                    } else {
+                        OUTWARD_TETRAHEDRON[face]
+                    }
+                })
+                .collect(),
+        );
+        primitive.normals = Some(TypedAttribute::new(
+            AttributeDomain::Face,
+            vec![
+                TETRAHEDRON_NORMALS[0],
+                inward_normals[1],
+                TETRAHEDRON_NORMALS[2],
+                inward_normals[3],
+            ],
+        ));
+        let mut scene = scene_with(primitive);
+
+        repair.run(&mut scene).unwrap();
+        let draw = &scene.meshes[0].primitives[0];
+        assert_eq!(
+            draw.indices.as_deref().unwrap(),
+            OUTWARD_TETRAHEDRON.as_flattened()
+        );
+        assert_eq!(draw.normals.as_ref().unwrap().values, TETRAHEDRON_NORMALS);
+        let repaired = scene.clone();
+        repair.run(&mut scene).unwrap();
+        assert_eq!(scene, repaired);
+    }
 }
 
 #[test]

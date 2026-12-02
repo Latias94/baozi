@@ -93,6 +93,7 @@ fn needs_composition(
                 .fields
                 .iter()
                 .any(|field| composition_field(&field.name) || unsupported_field(&field.name))
+            || prim.properties.iter().any(materialize::has_path_edits)
         {
             return Ok(true);
         }

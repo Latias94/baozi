@@ -3,7 +3,7 @@ use baozi_import::{
     util::text::{TextLine, TextScanner},
 };
 
-use super::{reserve_string, uncomment_quoted};
+use super::{STAGING_BYTES, reserve_string, uncomment_quoted};
 
 const MAX_RECORD_BYTES: usize = 1024 * 1024;
 const SCAN_CHUNK: usize = 64 * 1024;
@@ -15,7 +15,9 @@ pub(super) fn scan_statements<'a>(
     ctx: &mut ImportContext<'_>,
     mut visit: impl FnMut(&str, Location<'a>, &mut ImportContext<'_>) -> Result<(), ImportError>,
 ) -> Result<(), ImportError> {
+    let mut charge = ctx.budget().reserve(STAGING_BYTES, 0)?;
     let mut joined = String::new();
+    let mut high_water = 0;
     let mut pending = None;
     let mut library_quotes = None;
     let mut next_poll = SCAN_CHUNK;
@@ -40,7 +42,12 @@ pub(super) fn scan_statements<'a>(
         if let Some(start) = pending.or_else(|| continuation.map(|_| location)) {
             let segment = continuation.unwrap_or(piece).trim_ascii();
             let extra = segment.len() + usize::from(continuation.is_some());
-            ImportLimits::check_count("OBJ record bytes", joined.len() + extra, MAX_RECORD_BYTES)?;
+            let length = joined.len() + extra;
+            ImportLimits::check_count("OBJ record bytes", length, MAX_RECORD_BYTES)?;
+            if length > high_water {
+                charge.reserve_more(STAGING_BYTES, (length - high_water) as u64)?;
+                high_water = length;
+            }
             reserve_string(&mut joined, extra)?;
             joined.push_str(segment);
             if continuation.is_some() {

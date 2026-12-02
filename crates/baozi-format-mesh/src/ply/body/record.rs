@@ -5,7 +5,7 @@ use baozi_import::{ImportContext, ImportError, ImportMode};
 
 use super::super::header::{Field, Property, Scalar, Shape};
 use super::super::lexer::token;
-use super::super::{ITEMS_PER_CHECK, poll, push, reserved};
+use super::super::{ITEMS_PER_CHECK, poll, push, reserve_decoded, reserved};
 use super::{Indices, Kind, Row};
 
 impl Row<'_, '_> {
@@ -174,7 +174,7 @@ impl Record {
                                 let keep = count >= 3;
                                 if keep {
                                     budget.take(count)?;
-                                    try_reserve(indices, count, "PLY face indices")?;
+                                    reserve_decoded(ctx, indices, count, "PLY face indices")?;
                                 }
                                 for index in 0..count {
                                     poll(ctx, index)?;
@@ -200,7 +200,7 @@ impl Record {
                                 if face.is_none() {
                                     budget.check(pairs)?;
                                 }
-                                try_reserve(values, pairs, "PLY corner UVs")?;
+                                reserve_decoded(ctx, values, pairs, "PLY corner UVs")?;
                             }
                             for index in 0..pairs {
                                 poll(ctx, index)?;
@@ -308,7 +308,7 @@ fn strip(
             previous[segment] = vertex;
         } else {
             budget.take(3)?;
-            try_reserve(indices, 3, "PLY strip indices")?;
+            reserve_decoded(ctx, indices, 3, "PLY strip indices")?;
             let first = segment % 2;
             indices.extend_from_slice(&[previous[first], previous[1 - first], vertex]);
             previous = [previous[1], vertex];

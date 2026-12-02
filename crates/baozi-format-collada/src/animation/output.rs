@@ -235,10 +235,13 @@ impl Group {
                     .expect("node animation has an authored transform");
                 match authored.kind {
                     Kind::Translate | Kind::Scale => {
-                        let target = if authored.kind == Kind::Translate {
-                            AnimationTarget::NodeTranslation(node)
+                        let (target, scale) = if authored.kind == Kind::Translate {
+                            (
+                                AnimationTarget::NodeTranslation(node),
+                                authored.translation_scale,
+                            )
                         } else {
-                            AnimationTarget::NodeScale(node)
+                            (AnimationTarget::NodeScale(node), 1.0)
                         };
                         let mut values = project.budget.array(
                             product(times.len(), stride(mode))?,
@@ -251,7 +254,7 @@ impl Group {
                             });
                             for index in 0..stride(mode) {
                                 let [x, y, z] = knots.map(|knot| {
-                                    narrow(row(mode, knot, index, project.range, time))
+                                    narrow(row(mode, knot, index, project.range, time) * scale)
                                 });
                                 values.push([x?, y?, z?]);
                             }

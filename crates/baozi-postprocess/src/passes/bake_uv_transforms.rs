@@ -1,13 +1,13 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{
-    Material, MaterialId, MetadataValue, Primitive, Scene, TexcoordChannel, TexcoordValues,
-    TextureBinding, TextureRole, TextureTransform, TopologyKind, ValidationError,
+    GltfPointerHost, Material, MaterialId, MetadataValue, Primitive, Scene, TexcoordChannel,
+    TexcoordValues, TextureBinding, TextureRole, TextureTransform, TopologyKind, ValidationError,
 };
 
 use super::{
     float_scale::canonical_f64_bits,
-    scene_references::has_pointer_animation,
+    scene_references::has_blocking_pointer_animation,
     tangents::TANGENT_SPACE_TEXTURE_ROLES,
     topology::checkpoint,
     vertex_map::{filled, reserved},
@@ -37,10 +37,15 @@ impl PostProcessPass for BakeTextureTransforms {
         if !scene.materials.iter().any(uses_transform) {
             return Ok(());
         }
-        if has_pointer_animation(scene) {
+        if has_blocking_pointer_animation(scene, context, |host| {
+            matches!(
+                host,
+                GltfPointerHost::Node(_) | GltfPointerHost::Camera(_) | GltfPointerHost::Light(_)
+            )
+        })? {
             context.warn(
                 NAME,
-                "preserved texture transforms targeted by opaque animation pointers",
+                "preserved texture transforms because animation pointers may address affected materials",
             );
             return Ok(());
         }

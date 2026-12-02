@@ -60,6 +60,7 @@ enum WorldCollider {
 #[derive(Debug, Clone)]
 struct SpringChain {
     center: Option<NodeId>,
+    step_center: Mat4,
     colliders: Vec<usize>,
     joints: Vec<JointSegment>,
 }
@@ -72,8 +73,6 @@ struct JointSegment {
     intermediates: Vec<NodeId>,
     initial_local_rotation: Quat,
     rest_local_tail: Vec3,
-    bone_axis: Vec3,
-    degenerate: bool,
     hit_radius: f32,
     stiffness: f32,
     gravity_power: f32,
@@ -84,7 +83,7 @@ struct JointSegment {
 }
 
 impl VrmSpringBoneSolver {
-    /// Initializes spring chains and rest-pose bone lengths from `scene` and `rest_pose`.
+    /// Initializes spring chains and their stiffness directions from `scene` and `rest_pose`.
     ///
     /// Pass a `rest_pose` evaluated on `scene` (for example via [`ScenePose::from_rest`]).
     /// Scenes without [`Scene::vrm`] or without spring bone chains return an empty solver
@@ -142,7 +141,7 @@ impl VrmSpringBoneSolver {
                     "VRM spring center node is out of range",
                 ));
             }
-            let world_to_center = center_inverse(spring.center, worlds)?;
+            let (step_center, world_to_center) = center_frame(spring.center, worlds)?;
 
             let mut chain_colliders = Vec::new();
             for &group_index in &spring.collider_groups {
@@ -181,6 +180,7 @@ impl VrmSpringBoneSolver {
             }
             chains.push(SpringChain {
                 center: spring.center,
+                step_center,
                 colliders: chain_colliders,
                 joints,
             });
@@ -211,7 +211,7 @@ impl VrmSpringBoneSolver {
         self.check_match(scene, pose)?;
         let worlds = pose.worlds();
         for chain in &mut self.chains {
-            let world_to_center = center_inverse(chain.center, worlds)?;
+            let (_, world_to_center) = center_frame(chain.center, worlds)?;
             for seg in &mut chain.joints {
                 seg.reset(worlds, world_to_center)?;
             }
@@ -222,13 +222,16 @@ impl VrmSpringBoneSolver {
     /// Advances all spring chains by `dt_seconds`, updating local joint rotations,
     /// world transforms, and skinning palettes in `pose`.
     ///
+    /// Skipped nodes contribute their sampled local transforms to the simulated segment.
+    /// If the solver moves a center, tail history keeps its world-space positions.
+    ///
     /// When `dt_seconds == 0.0`, the solver validates its inputs and returns without
     /// modifying `pose`.
     ///
     /// # Errors
     ///
     /// Returns an error for a negative or non-finite `dt_seconds`, an incompatible scene
-    /// space or pose, or a non-finite spring transform.
+    /// space or pose, a non-invertible center, or a non-finite spring transform.
     pub fn step(
         &mut self,
         scene: &Scene,
@@ -260,29 +263,20 @@ impl VrmSpringBoneSolver {
             )?);
         }
 
-        let locals = pose.locals_mut();
         for chain in &mut self.chains {
-            let (center_to_world, world_to_center) =
-                match chain.center {
-                    Some(center) => {
-                        let world = self.live_worlds[center.index()];
-                        let inv = world.inverse().filter(|m| m.is_finite()).ok_or(
-                            EvalError::InvalidData("VRM spring center transform is not invertible"),
-                        )?;
-                        (world, inv)
-                    }
-                    None => (Mat4::IDENTITY, Mat4::IDENTITY),
-                };
+            let frame = center_frame(chain.center, pose.worlds())?;
+            chain.step_center = frame.0;
 
+            let locals = pose.locals_mut();
             for seg in &mut chain.joints {
                 let head_index = seg.head.index();
                 let parent_world = seg
                     .parent
                     .map_or(Mat4::IDENTITY, |parent| self.live_worlds[parent.index()]);
                 locals[head_index] = seg.advance(
-                    locals[head_index],
+                    locals,
                     parent_world,
-                    (center_to_world, world_to_center),
+                    frame,
                     &self.world_colliders,
                     &chain.colliders,
                     dt_seconds,
@@ -299,7 +293,13 @@ impl VrmSpringBoneSolver {
             }
         }
 
-        pose.update_worlds(scene)
+        pose.update_worlds(scene)?;
+        for chain in &mut self.chains {
+            if let Some(center) = chain.center {
+                chain.reproject_tails(pose.worlds()[center])?;
+            }
+        }
+        Ok(())
     }
 
     fn check_match(&self, scene: &Scene, pose: &ScenePose) -> Result<(), EvalError> {
@@ -309,6 +309,24 @@ impl VrmSpringBoneSolver {
             ));
         }
         pose.check_scene_match(scene)
+    }
+}
+
+impl SpringChain {
+    fn reproject_tails(&mut self, center_world: Mat4) -> Result<(), EvalError> {
+        if center_world != self.step_center {
+            let new_from_old = invert_center(center_world)? * self.step_center;
+            for joint in &mut self.joints {
+                for tail in [&mut joint.prev_tail, &mut joint.current_tail] {
+                    let projected = new_from_old.transform_point3(*tail);
+                    if !projected.is_finite() {
+                        return Err(EvalError::NonFinite("VRM spring tail position"));
+                    }
+                    *tail = projected;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -330,40 +348,30 @@ impl JointSegment {
         let worlds = pose.worlds();
         let head_world = worlds[head];
         let initial_local_rotation = rotation::local_rotation(pose.locals()[head.index()])?;
-        let rest_local_tail = head_world.inverse().filter(|inv| inv.is_finite()).map_or(
-            Vec3::ZERO,
-            |inv| match tail {
-                Some(node) => inv.transform_point3(translation_of(worlds[node])),
-                None => {
-                    let incoming = parent.map_or(Vec3::ZERO, |node| {
-                        translation_of(head_world) - translation_of(worlds[node])
-                    });
-                    let fallback = head_world
-                        .transform_vector3(Vec3::new(0.0, 1.0, 0.0))
-                        .normalize_or_zero();
-                    let world_offset = normalize_or(incoming, fallback) * VRM0_TAIL_LENGTH;
-                    inv.transform_vector3(world_offset)
-                }
-            },
-        );
-        let bone_axis = normalize_or(rest_local_tail, Vec3::ZERO);
-        let degenerate = bone_axis == Vec3::ZERO;
+        let (intermediates, rest_local_tail) = if let Some(tail) = tail {
+            let path = intermediate_path(scene, head, tail)?;
+            let local_tail = tail_in_head_space(tail, &path, pose.locals());
+            (path, local_tail)
+        } else {
+            let local_tail = head_world.inverse().map_or(Vec3::ZERO, |inv| {
+                let incoming = parent.map_or(Vec3::ZERO, |node| {
+                    translation_of(head_world) - translation_of(worlds[node])
+                });
+                let fallback = head_world
+                    .transform_vector3(Vec3::new(0.0, 1.0, 0.0))
+                    .normalize_or_zero();
+                let world_offset = normalize_or(incoming, fallback) * VRM0_TAIL_LENGTH;
+                inv.transform_vector3(world_offset)
+            });
+            (Vec::new(), local_tail)
+        };
         let mut segment = Self {
             head,
             tail,
             parent,
-            intermediates: match tail {
-                Some(node) => intermediate_path(scene, head, node)?,
-                None => Vec::new(),
-            },
+            intermediates,
             initial_local_rotation,
-            rest_local_tail: if degenerate {
-                Vec3::ZERO
-            } else {
-                rest_local_tail
-            },
-            bone_axis,
-            degenerate,
+            rest_local_tail,
             hit_radius: joint.hit_radius,
             stiffness: joint.stiffness,
             gravity_power: joint.gravity_power,
@@ -392,27 +400,30 @@ impl JointSegment {
 
     fn advance(
         &mut self,
-        head_local: AuthoredTransform,
+        locals: &[AuthoredTransform],
         parent_world: Mat4,
         (center_to_world, world_to_center): (Mat4, Mat4),
         world_colliders: &[WorldCollider],
         collider_indices: &[usize],
         dt_seconds: f32,
     ) -> Result<AuthoredTransform, EvalError> {
-        if self.degenerate {
-            return Ok(head_local);
-        }
-        let live_local_rot = rotation::local_rotation(head_local)?;
-        let rest_local =
-            rotation::replace(head_local, live_local_rot, self.initial_local_rotation)?;
-        let head_rest_world = parent_world * rest_local.to_matrix();
-        let head_pos = translation_of(head_rest_world);
-        let rest_world_vec = head_rest_world.transform_vector3(self.rest_local_tail);
-        let bone_len = rest_world_vec.length();
+        let head_local = locals[self.head.index()];
+        let live_tail = self.tail.map_or(self.rest_local_tail, |tail| {
+            tail_in_head_space(tail, &self.intermediates, locals)
+        });
+        let head_world = parent_world * head_local.to_matrix();
+        let head_pos = translation_of(head_world);
+        let live_world_vec = head_world.transform_vector3(live_tail);
+        let bone_len = live_world_vec.length();
         if !bone_len.is_finite() || bone_len <= EPSILON_LEN {
             return Ok(head_local);
         }
-        let stiffness_dir = rest_world_vec * (1.0 / bone_len);
+        let live_dir = live_world_vec * (1.0 / bone_len);
+        let live_local_rot = rotation::local_rotation(head_local)?;
+        let rest_local =
+            rotation::replace(head_local, live_local_rot, self.initial_local_rotation)?.to_matrix();
+        let rest_world_vec = (parent_world * rest_local).transform_vector3(self.rest_local_tail);
+        let stiffness_dir = normalize_or(rest_world_vec, Vec3::ZERO);
 
         let curr_tail_world = center_to_world.transform_point3(self.current_tail);
         let inertia_world = center_to_world
@@ -421,14 +432,14 @@ impl JointSegment {
         let external_vec = self.gravity_dir * (self.gravity_power * dt_seconds);
 
         let mut next_tail = curr_tail_world + inertia_world + stiffness_vec + external_vec;
-        next_tail = constrain_length(head_pos, next_tail, bone_len, stiffness_dir);
+        next_tail = constrain_length(head_pos, next_tail, bone_len, live_dir);
 
         for _ in 0..3 {
             let mut collided = false;
             for &collider_idx in collider_indices {
                 let collider = world_colliders[collider_idx];
                 if let Some(pushed) = push_out_of_collider(next_tail, self.hit_radius, collider) {
-                    next_tail = constrain_length(head_pos, pushed, bone_len, stiffness_dir);
+                    next_tail = constrain_length(head_pos, pushed, bone_len, live_dir);
                     collided = true;
                 }
             }
@@ -444,19 +455,49 @@ impl JointSegment {
         self.prev_tail = self.current_tail;
         self.current_tail = next_tail_center;
 
-        let target_dir = normalize_or(next_tail - head_pos, stiffness_dir);
-        let parent_rot = rotation::matrix_rotation(parent_world).unwrap_or(Quat::IDENTITY);
-        let rest_world_rot = (parent_rot * self.initial_local_rotation)
-            .normalize()
-            .unwrap_or(Quat::IDENTITY);
-        let inv_rot = Mat4::from_trs(Vec3::ZERO, rest_world_rot.conjugate(), Vec3::ONE);
-        let target_local = normalize_or(inv_rot.transform_vector3(target_dir), self.bone_axis);
-        let delta = rotation::shortest_arc(self.bone_axis, target_local);
-        let new_local_rot = (self.initial_local_rotation * delta)
+        let reference = normalize_or(rest_local.transform_vector3(live_tail), Vec3::ZERO);
+        let target_dir = normalize_or(next_tail - head_pos, live_dir);
+        let target = direction_in_parent(parent_world, target_dir).unwrap_or(reference);
+        let delta = rotation::shortest_arc(reference, target);
+        let new_local_rot = (delta * self.initial_local_rotation)
             .normalize()
             .unwrap_or(self.initial_local_rotation);
         rotation::replace(head_local, live_local_rot, new_local_rot)
     }
+}
+
+fn tail_in_head_space(
+    tail: NodeId,
+    intermediates: &[NodeId],
+    locals: &[AuthoredTransform],
+) -> Vec3 {
+    let point = translation_of(locals[tail.index()].to_matrix());
+    intermediates.iter().rev().fold(point, |point, node| {
+        locals[node.index()].to_matrix().transform_point3(point)
+    })
+}
+
+fn direction_in_parent(parent: Mat4, world: Vec3) -> Option<Vec3> {
+    let determinant = parent.determinant3x3_f64();
+    if determinant == 0.0 {
+        return None;
+    }
+    let world = world.to_array().map(f64::from);
+    let parent_space = parent.normal_cofactor_f64().map(|column| {
+        column
+            .into_iter()
+            .zip(world)
+            .map(|(cofactor, direction)| cofactor * direction)
+            .sum::<f64>()
+    });
+    let length = parent_space
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    (length > 0.0 && length.is_finite()).then(|| {
+        Vec3::from(parent_space.map(|value| (value / length * determinant.signum()) as f32))
+    })
 }
 
 fn check_spring_space(space: SceneSpace) -> Result<(), EvalError> {
@@ -620,18 +661,23 @@ fn normalize_or(vec: Vec3, fallback: Vec3) -> Vec3 {
     }
 }
 
-fn center_inverse(center: Option<NodeId>, worlds: &WorldTransforms) -> Result<Mat4, EvalError> {
+fn center_frame(
+    center: Option<NodeId>,
+    worlds: &WorldTransforms,
+) -> Result<(Mat4, Mat4), EvalError> {
     match center {
         Some(node) => {
-            worlds[node]
-                .inverse()
-                .filter(|m| m.is_finite())
-                .ok_or(EvalError::InvalidData(
-                    "VRM spring center transform is not invertible",
-                ))
+            let world = worlds[node];
+            Ok((world, invert_center(world)?))
         }
-        None => Ok(Mat4::IDENTITY),
+        None => Ok((Mat4::IDENTITY, Mat4::IDENTITY)),
     }
+}
+
+fn invert_center(world: Mat4) -> Result<Mat4, EvalError> {
+    world.inverse().ok_or(EvalError::InvalidData(
+        "VRM spring center transform is not invertible",
+    ))
 }
 
 fn translation_of(matrix: Mat4) -> Vec3 {

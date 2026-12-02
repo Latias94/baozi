@@ -8,10 +8,11 @@ use super::{mtl, read_source, scan};
 pub(super) fn list(ctx: &mut ImportContext<'_>) -> Result<Vec<AssetDependency>, ImportError> {
     let bytes = ctx.read_primary()?;
     let origin = ctx.source_path().clone();
-    let (text, recovered) = read_source(&bytes, &origin, ctx)?;
+    let source = read_source(&bytes, &origin, ctx)?;
+    let (text, recovered) = (&source.text, source.recovered);
     let mut dependencies = Vec::new();
     let mut scanned = HashSet::new();
-    scan::scan_statements(&text, !recovered, &origin, ctx, |record, at, ctx| {
+    scan::scan_statements(text, !recovered, &origin, ctx, |record, at, ctx| {
         let (keyword, args) = scan::statement(record);
         if keyword != "mtllib" {
             return Ok(());

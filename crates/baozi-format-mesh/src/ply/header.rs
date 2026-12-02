@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use baozi_core::{MetadataMap, MetadataValue};
 use baozi_import::util::text::UTF8_BOM;
-use baozi_import::{ImportContext, ImportError, ImportErrorKind};
+use baozi_import::{ByteReservation, ImportContext, ImportError, ImportErrorKind};
 
 use super::lexer::{Mark, TEXT_CHUNK, Text, copy_text, token};
-use super::push;
+use super::{STAGING_BYTES, push};
 
 #[derive(Clone, Copy)]
 pub(super) enum Encoding {
@@ -133,6 +133,7 @@ impl<'a> Header<'a> {
     pub(super) fn read(
         ctx: &mut ImportContext<'_>,
         bytes: &'a [u8],
+        staging: &mut ByteReservation,
     ) -> Result<(Self, Text<'a>), ImportError> {
         let mut text = Text::new(bytes);
         if let Some(remaining) = bytes.strip_prefix(UTF8_BOM) {
@@ -148,6 +149,7 @@ impl<'a> Header<'a> {
         let mut only_bare_cr = &bytes[mark.start + mark.len..text.offset] == b"\r";
         let mut encoding = None;
         let mut elements: Vec<Element<'_>> = Vec::new();
+        let mut name_bytes = ctx.budget().reserve(STAGING_BYTES, 0)?;
         let mut element_names = HashMap::new();
         let mut comments = Vec::new();
         let mut obj_info = Vec::new();
@@ -203,6 +205,8 @@ impl<'a> Header<'a> {
                     let count = count
                         .parse()
                         .map_err(|_| mark.error(ctx, "invalid PLY element count"))?;
+                    staging.reserve_more(STAGING_BYTES, size_of::<Element<'_>>() as u64)?;
+                    name_bytes.reserve_more(STAGING_BYTES, size_of::<(&str, usize)>() as u64)?;
                     insert_slot(&mut element_names, name, ctx, mark)?;
                     push(
                         &mut elements,
@@ -235,6 +239,8 @@ impl<'a> Header<'a> {
                     let element = elements
                         .last_mut()
                         .ok_or_else(|| mark.error(ctx, "PLY property has no element"))?;
+                    let bytes = size_of::<Property<'_>>() + size_of::<(&str, usize)>();
+                    staging.reserve_more(STAGING_BYTES, bytes as u64)?;
                     insert_slot(&mut element.slots, name, ctx, mark)?;
                     element.width = element
                         .width

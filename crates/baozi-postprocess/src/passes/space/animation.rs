@@ -1,4 +1,4 @@
-use baozi_core::{AnimationTarget, AnimationValues, EulerOrder, Scene};
+use baozi_core::{AnimationTarget, AnimationValues, EulerOrder, GltfAnimationPointer, Scene};
 
 use super::{Basis, SpaceMap, map_rows, texture::is_transform_pointer};
 use crate::{PassContext, PostProcessError};
@@ -10,7 +10,7 @@ impl SpaceMap {
         flip_uv: bool,
         ctx: &PassContext<'_>,
     ) -> Result<bool, PostProcessError> {
-        let mut has_pointer = false;
+        let mut has_unconverted_pointer = false;
         for channel in scene
             .animations
             .iter_mut()
@@ -34,13 +34,17 @@ impl SpaceMap {
                     *order = self.basis.euler_order(*order)?;
                     map_rows(values, ctx, |value| Ok(self.basis.axial(value)))?;
                 }
-                (AnimationTarget::Pointer(path), _) if !flip_uv || !is_transform_pointer(path) => {
-                    has_pointer = true;
+                (AnimationTarget::Pointer(path), values) => {
+                    let visibility = matches!(values, AnimationValues::Bool(_))
+                        && GltfAnimationPointer::parse(path)
+                            .is_some_and(GltfAnimationPointer::is_bool);
+                    has_unconverted_pointer |=
+                        !(visibility || flip_uv && is_transform_pointer(path));
                 }
                 _ => {}
             }
         }
-        Ok(has_pointer)
+        Ok(has_unconverted_pointer)
     }
 }
 

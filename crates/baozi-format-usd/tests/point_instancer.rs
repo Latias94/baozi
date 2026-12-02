@@ -30,8 +30,10 @@ fn strict(source: &str) -> Scene {
 
 fn placement_origins(scene: &Scene) -> Vec<[f64; 3]> {
     let worlds = scene.compute_world_transforms();
+    let visibility = scene.compute_effective_visibility();
     scene
         .placements(&worlds)
+        .filter(|placement| placement.node.is_none_or(|node| visibility[node.index()]))
         .map(|placement| placement.transform.transform_point3_f64([0.0; 3]))
         .collect()
 }
@@ -188,6 +190,78 @@ fn directly_targeted_mesh_below_pure_over_has_no_independent_placement() {
 }
 
 #[test]
+fn unrelated_inherit_does_not_remove_prototypes_below_pure_over() {
+    let mut source = include_str!("fixtures/point_instancer.usda").to_owned();
+    source.push_str(
+        r#"
+class Xform "_Defaults" {}
+def Xform "Unrelated" (inherits = </_Defaults>) {}
+"#,
+    );
+    let scene = strict(&source);
+    assert_eq!(scene.nodes.len(), 2);
+    assert_eq!(scene.meshes.len(), 1);
+    assert_eq!(scene.mesh_instances.len(), 1);
+    assert_eq!(placement_origins(&scene), [[2.0, 0.0, 0.0]]);
+}
+
+#[test]
+fn text_and_crate_list_edits_apply_over_weaker_prototypes() {
+    let weaker = r#"#usda 1.0
+def PointInstancer "Crowd" {
+    rel prototypes = [<Prototypes/B>, <Prototypes/D>]
+    int[] protoIndices = [0, 1, 2]
+    point3f[] positions = [(0, 0, 0), (10, 0, 0), (20, 0, 0)]
+    def Scope "Prototypes" {
+        def Mesh "A" {
+            double3 xformOp:translate = (1, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            TRIANGLE
+        }
+        def Mesh "B" {
+            double3 xformOp:translate = (2, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            TRIANGLE
+        }
+        def Mesh "C" {
+            double3 xformOp:translate = (3, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            TRIANGLE
+        }
+    }
+}
+"#
+    .replace("TRIANGLE", TRIANGLE);
+    for (name, source) in [
+        (
+            "relationship_list_ops.usda",
+            include_bytes!("fixtures/relationship_list_ops.usda").as_slice(),
+        ),
+        (
+            "relationship_list_ops.usdc",
+            include_bytes!("fixtures/relationship_list_ops.usdc").as_slice(),
+        ),
+    ] {
+        let mut io = MemoryAssetIo::new();
+        let root = AssetPath::new(name).unwrap();
+        io.insert(root.clone(), source);
+        io.insert(AssetPath::new("weaker.usda").unwrap(), weaker.as_bytes());
+        let report = Importer::default()
+            .with_format(UsdImporter)
+            .with_mode(ImportMode::Strict)
+            .read_asset(&io, &root)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.scene.nodes.len(), 1);
+        assert_eq!(
+            placement_origins(&report.scene),
+            [[1.0, 0.0, 0.0], [12.0, 0.0, 0.0], [23.0, 0.0, 0.0]],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn empty_float_orientations_fall_back_to_quath_and_hidden_rows_do_not_draw() {
     let source = r#"#usda 1.0
 def PointInstancer "Crowd" {
@@ -306,6 +380,7 @@ fn crate_and_text_apply_the_same_point_instancer_mask_policy() {
     assert_eq!(text.diagnostics.len(), 1);
     assert_eq!(text.diagnostics[0].code, "usd.point_instancer");
     text.scene.validate().unwrap();
+    assert_eq!(text.scene.mesh_instances.len(), 2);
     assert_eq!(placement_origins(&text.scene), [[2.0, 0.0, 0.0]]);
 }
 
@@ -360,8 +435,8 @@ def PointInstancer "Crowd" {
 }
 
 #[test]
-fn invisible_point_instancers_preserve_their_transform_without_reading_the_batch() {
-    let scene = strict(
+fn invisible_point_instancers_keep_batches_for_when_they_are_shown() {
+    let mut scene = strict(
         r#"#usda 1.0
 def Xform "Hidden" {
     token visibility = "invisible"
@@ -369,7 +444,10 @@ def Xform "Hidden" {
         token visibility = "inherited"
         double3 xformOp:translate = (2, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:translate"]
-        rel prototypes = </Hidden/Crowd/Missing>
+        rel prototypes = </Hidden/Crowd/Prototype>
+        int[] protoIndices = [0]
+        point3f[] positions = [(3, 0, 0)]
+        def Mesh "Prototype" { TRIANGLE }
     }
 }
 "#,
@@ -384,7 +462,11 @@ def Xform "Hidden" {
             .transform_point3_f64([0.0; 3]),
         [2.0, 0.0, 0.0]
     );
-    assert!(scene.mesh_instances.is_empty());
+    assert_eq!(scene.mesh_instances.len(), 1);
+    assert_eq!(scene.nodes[1].mesh_instances.len(), 1);
+    assert!(placement_origins(&scene).is_empty());
+    scene.nodes[0].visible = true;
+    assert_eq!(placement_origins(&scene), [[5.0, 0.0, 0.0]]);
 }
 
 #[test]

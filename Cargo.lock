@@ -240,6 +240,7 @@ dependencies = [
  "baozi-core",
  "baozi-eval",
  "baozi-export",
+ "baozi-export-gltf",
  "baozi-format-usd",
  "baozi-import",
  "baozi-postprocess",

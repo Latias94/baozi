@@ -40,6 +40,107 @@ fn xml_namespace_version_and_discovery_preserve_authored_values() {
 }
 
 #[test]
+fn local_asset_units_scale_translations_and_follow_node_scope() {
+    let source = br##"<COLLADA version="1.4.1">
+<library_nodes><node id="Library"><translate>0 0 100</translate></node></library_nodes>
+<library_visual_scenes><visual_scene id="Scene">
+ <node id="Centimeters">
+  <asset><unit meter="0.01"/></asset>
+  <translate>100 0 0</translate>
+  <node id="Matrix"><matrix>2 0 0 0  0 3 0 200  0 0 4 0  0 0 0 1</matrix></node>
+  <node id="Eye"><lookat>0 0 300 0 0 0 0 1 0</lookat></node>
+  <node id="Meters"><asset><unit name="meter"/></asset><translate>0 4 0</translate></node>
+  <instance_node url="#Library"/>
+ </node>
+ <node id="Sibling"><translate>4 0 0</translate></node>
+</visual_scene></library_visual_scenes>
+</COLLADA>"##;
+    let report = importer(ImportMode::Strict)
+        .read_bytes("units.dae", source)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let scene = report.scene;
+    scene.validate().unwrap();
+    assert_eq!(scene.space.unit_scale_to_meters, Some(1.0));
+    let worlds = scene.compute_world_transforms();
+    for (name, expected) in [
+        ("Centimeters", [1.0, 0.0, 0.0]),
+        ("Matrix", [1.0, 2.0, 0.0]),
+        ("Eye", [1.0, 0.0, 3.0]),
+        ("Meters", [1.0, 4.0, 0.0]),
+        ("Library", [1.0, 0.0, 1.0]),
+        ("Sibling", [4.0, 0.0, 0.0]),
+    ] {
+        let (id, _) = scene
+            .nodes_iter()
+            .find(|(_, node)| node.name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(
+            worlds[id].transform_point3(Vec3::ZERO),
+            Vec3::from(expected)
+        );
+        if name == "Matrix" {
+            assert_eq!(
+                worlds[id].transform_vector3(Vec3::ONE),
+                Vec3::new(2.0, 3.0, 4.0)
+            );
+        }
+    }
+}
+
+#[test]
+fn node_asset_converts_to_the_document_unit_before_narrowing() {
+    let source = r#"<COLLADA version="1.4.1">
+<asset><unit meter="0.1"/></asset>
+<library_visual_scenes><visual_scene id="Scene">
+ <node><asset><unit meter="1e-41"/></asset><translate>1e41 0 0</translate></node>
+</visual_scene></library_visual_scenes>
+</COLLADA>"#;
+    let importer = importer(ImportMode::Strict);
+    let scene = importer
+        .read_bytes("units.dae", source.as_bytes())
+        .unwrap()
+        .scene;
+    assert_eq!(scene.space.unit_scale_to_meters, Some(0.1));
+    assert_eq!(
+        scene.compute_world_transforms()[0].transform_point3(Vec3::ZERO),
+        Vec3::new(10.0, 0.0, 0.0)
+    );
+
+    let overflow = source.replace("1e-41", "1");
+    let error = importer
+        .read_bytes("units.dae", overflow.as_bytes())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+}
+
+#[test]
+fn differing_node_asset_up_axis_is_reported_as_loss() {
+    let source = br#"<COLLADA version="1.4.1">
+<asset><up_axis>Z_UP</up_axis></asset>
+<library_visual_scenes><visual_scene id="Scene">
+ <node><asset><up_axis>Z_UP</up_axis></asset></node>
+ <node><asset><up_axis>X_UP</up_axis></asset><translate>1 2 3</translate></node>
+</visual_scene></library_visual_scenes>
+</COLLADA>"#;
+    let error = importer(ImportMode::Strict)
+        .read_bytes("axis.dae", source)
+        .unwrap_err();
+    assert!(error.to_string().contains("node-local up_axis"));
+
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("axis.dae", source)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "collada.asset");
+    assert_eq!(report.scene.space.up_axis, Some(Axis::PosZ));
+    assert_eq!(
+        report.scene.compute_world_transforms()[1].transform_point3(Vec3::ZERO),
+        Vec3::new(1.0, 2.0, 3.0)
+    );
+}
+
+#[test]
 fn xml_rejects_dtd_duplicate_ids_and_oversize_attributes() {
     let importer = importer(ImportMode::Lenient);
     for (xml, expected) in [

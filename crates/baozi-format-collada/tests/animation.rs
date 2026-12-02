@@ -562,6 +562,49 @@ fn matrix_elements_use_column_then_row_and_full_matrices_trim_in_trs() {
 }
 
 #[test]
+fn node_asset_units_scale_rest_and_animated_translations_consistently() {
+    let vector = animation(
+        "vector",
+        "actor/motion.X",
+        (2, "0 1"),
+        (1, "100 200"),
+        None,
+        "",
+    );
+    let cell = animation(
+        "cell",
+        "prop/basis(3)(1)",
+        (2, "0 1"),
+        (1, "500 700"),
+        None,
+        "",
+    );
+    let scene = strict(&fixture(
+        &format!("{vector}{cell}"),
+        "",
+        r#"<node id="actor"><asset><unit meter="0.01"/></asset><translate sid="motion">50 300 0</translate></node>
+           <node id="prop"><asset><unit meter="0.01"/></asset>
+             <matrix sid="basis">1 0 0 400  0 1 0 500  0 0 1 600  0 0 0 1</matrix>
+           </node>"#,
+    ));
+    let worlds = scene.compute_world_transforms();
+    for (id, node) in scene.nodes_iter() {
+        let (rest, keys) = match node.name.as_deref().unwrap() {
+            "actor" => ([0.5, 3.0, 0.0], [[1.0, 3.0, 0.0], [2.0, 3.0, 0.0]]),
+            "prop" => ([4.0, 5.0, 6.0], [[4.0, 5.0, 6.0], [4.0, 7.0, 6.0]]),
+            name => panic!("unexpected node {name}"),
+        };
+        assert_eq!(worlds[id].transform_point3(Vec3::ZERO), Vec3::from(rest));
+        let channel = scene.animations[0]
+            .channels
+            .iter()
+            .find(|channel| channel.target == AnimationTarget::NodeTranslation(id))
+            .unwrap();
+        assert_eq!(channel.values, AnimationValues::Vec3(keys.to_vec()));
+    }
+}
+
+#[test]
 fn two_revolutions_keep_the_authored_angle_between_quaternion_keys() {
     let spin = animation(
         "spin",

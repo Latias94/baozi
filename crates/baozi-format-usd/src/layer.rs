@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::mem::size_of;
+use std::mem::{align_of, size_of};
 use std::sync::Arc;
 
 use baozi_import::util::alloc::try_reserve_exact;
@@ -142,6 +142,18 @@ impl<'a> Prim<'a> {
     }
 }
 
+impl Property<'_> {
+    pub(crate) fn path_list_field(&self) -> Option<&'static str> {
+        if self.type_name == "rel" && !self.name.ends_with(".default") {
+            Some("targetPaths")
+        } else if self.name.ends_with(".connect") {
+            Some("connectionPaths")
+        } else {
+            None
+        }
+    }
+}
+
 impl Value<'_> {
     pub(crate) fn number(&self) -> Option<f64> {
         match *self {
@@ -182,6 +194,29 @@ pub(crate) fn field<'a, 'data>(fields: &'a [Field<'data>], name: &str) -> Option
         .iter()
         .find(|field| field.name == name)
         .map(|field| &field.value)
+}
+
+pub(crate) fn hash_table_bytes<T>(count: usize) -> Result<u64, ImportError> {
+    if count == 0 {
+        return Ok(0);
+    }
+    let overflow = || ImportError::invalid_data("OpenUSD hash table size overflow");
+    let buckets = count
+        .checked_add(count.div_ceil(7))
+        .and_then(usize::checked_next_power_of_two)
+        .ok_or_else(overflow)?
+        .max(4);
+    let control_alignment = align_of::<T>().max(32);
+    let control_offset = buckets
+        .checked_mul(size_of::<T>())
+        .and_then(|data| data.checked_add(control_alignment - 1))
+        .ok_or_else(overflow)?
+        & !(control_alignment - 1);
+    control_offset
+        .checked_add(buckets)
+        .and_then(|bytes| bytes.checked_add(32))
+        .map(|bytes| bytes as u64)
+        .ok_or_else(overflow)
 }
 
 pub(crate) fn push<T>(

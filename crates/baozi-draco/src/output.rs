@@ -99,9 +99,7 @@ pub(crate) fn project(
     request: DracoDecodeRequest<'_>,
 ) -> Result<DracoDecodedPrimitive, ImportError> {
     let points = mesh.num_points();
-    if points > request.vertex_count
-        || (request.indices.is_some() && points != request.vertex_count)
-    {
+    if request.indices.is_some() && points != request.vertex_count {
         return Err(invalid(
             "decoded point count does not match the vertex accessor count",
         ));

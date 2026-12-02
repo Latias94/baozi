@@ -3,6 +3,12 @@
 Import COLLADA 1.4 and 1.5 documents into Baozi scenes. Register `ColladaImporter`
 directly or enable `baozi/format-collada` to use the built-in format registry.
 
+Node-local `<asset><unit>` settings scale authored node translations, including
+animation keys, into the document's scene unit. Descendants inherit the
+setting unless they supply another unit. A node-local `<up_axis>` that differs
+from the scene axis produces a `collada.asset` diagnostic in lenient mode and
+fails in strict mode.
+
 ## Custom properties
 
 Custom property capture is disabled by default. Pass

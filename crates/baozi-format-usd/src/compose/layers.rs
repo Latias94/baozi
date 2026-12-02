@@ -305,9 +305,12 @@ pub(super) fn stage_fields<'a>(
         .try_fold(0usize, usize::checked_add)
         .ok_or_else(|| invalid("layer metadata count overflows"))?;
     let (mut added, _reservation) = list::map(count, copy.ctx)?;
-    for &id in ids {
+    for (strength, &id) in ids.iter().enumerate() {
         for field in &trees[id].layer.fields {
             copy.ctx.check_cancelled()?;
+            if strength != 0 && matches!(field.name.as_ref(), "metersPerUnit" | "upAxis") {
+                continue;
+            }
             if field.name != "subLayers"
                 && !super::unsupported_field(&field.name)
                 && added.insert(field.name.as_ref(), ()).is_none()

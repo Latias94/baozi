@@ -48,6 +48,139 @@ fn uv_origin_changes_warn_about_an_unresolved_texture_transform_animation() {
 }
 
 #[test]
+fn uv_origin_conversion_unions_linear_offset_and_scale_keys() {
+    use baozi_core::AnimationExtrapolation::{Clamp, Linear, SourceDefault};
+
+    let mut source = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::default()
+    };
+    let image = source.add_image(Image::new(ImageData::External {
+        uri: "normal.png".into(),
+        media_type: None,
+    }));
+    let texture = source.add_texture(Texture::new(image));
+    let authored = TextureTransform {
+        rotation: 0.75,
+        ..TextureTransform::IDENTITY
+    };
+    let mut binding = TextureBinding::new(TextureRole::Normal, texture);
+    binding.transform = authored;
+    let mut material = Material::default();
+    material.bindings.push(binding);
+    source.add_material(material);
+    let channel = |property, timestamps, values| {
+        AnimationChannel::new(
+            AnimationTarget::Pointer(format!(
+                "/materials/0/normalTexture/extensions/KHR_texture_transform/{property}"
+            )),
+            AnimationInterpolation::Linear,
+            timestamps,
+            values,
+        )
+    };
+    let offset = channel(
+        "offset",
+        vec![1.0, 3.0, 5.0],
+        AnimationValues::Vec2(vec![[0.0, 0.0], [1.0, -1.0], [0.0, 1.0]]),
+    );
+    let scale = channel(
+        "scale",
+        vec![0.0, 2.0, 3.0, 4.0],
+        AnimationValues::Vec2(vec![[1.0, 0.5], [1.0, 1.5], [1.0, 2.0], [1.0, 0.5]]),
+    );
+    for (extrapolation, rotation) in [
+        (Clamp, None),
+        (Clamp, Some(0.5)),
+        (Linear, None),
+        (SourceDefault, None),
+    ] {
+        let mut scene = source.clone();
+        let (mut offset, mut scale) = (offset.clone(), scale.clone());
+        offset.extrapolation = extrapolation;
+        scale.extrapolation = extrapolation;
+        let mut channels = vec![offset.clone(), scale.clone()];
+        if let Some(value) = rotation {
+            channels.push(channel(
+                "rotation",
+                vec![1.0, 4.0],
+                AnimationValues::Scalar(vec![value; 2]),
+            ));
+        }
+        scene.add_animation(AnimationClip::new(5.0, channels));
+        scene.validate().unwrap();
+        let mut ctx = PassContext::default();
+
+        let losses = ConvertSpace::opengl()
+            .run_with_uv_animation_losses(&mut scene, &mut ctx)
+            .unwrap();
+
+        let diagnostics = ctx.into_diagnostics();
+        assert_eq!(scene.space.uv_origin, Some(UvOrigin::BottomLeft));
+        scene.validate().unwrap();
+        let [converted_offset, converted_scale, remaining @ ..] =
+            scene.animations[0].channels.as_slice()
+        else {
+            panic!("expected offset and scale channels");
+        };
+        assert_eq!(converted_scale, &scale);
+        assert_eq!(converted_offset.target, offset.target);
+        assert_eq!(converted_offset.interpolation, offset.interpolation);
+        assert_eq!(converted_offset.extrapolation, offset.extrapolation);
+        if extrapolation == SourceDefault {
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0].code, "space.uv_animation_pointer");
+            assert_eq!(losses, [(0, 0), (0, 1)]);
+            assert_eq!(converted_offset.timestamps, offset.timestamps);
+            continue;
+        }
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(losses.is_empty());
+        assert_eq!(converted_offset.timestamps, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        let AnimationValues::Vec2(rows) = &converted_offset.values else {
+            panic!("expected 2D offsets");
+        };
+        let mut from = authored;
+        from.rotation = rotation.unwrap_or(authored.rotation);
+        let mut to = scene.materials[0].bindings[0].transform;
+        if let Some(value) = rotation {
+            let [rotation] = remaining else {
+                panic!("expected the retained constant rotation channel");
+            };
+            assert_eq!(rotation.values, AnimationValues::Scalar(vec![-value; 2]));
+            to.rotation = -value;
+        }
+        let uv = Vec2::new(0.25, 0.75);
+        let (first_offset, final_scale_y) = if extrapolation == Linear {
+            ([-0.5, 0.5], -1.0)
+        } else {
+            ([0.0, 0.0], 0.5)
+        };
+        for (((offset, scale_y), actual_offset), time) in [
+            (first_offset, 0.5),
+            ([0.0, 0.0], 1.0),
+            ([0.5, -0.5], 1.5),
+            ([1.0, -1.0], 2.0),
+            ([0.5, 0.0], 0.5),
+            ([0.0, 1.0], final_scale_y),
+        ]
+        .into_iter()
+        .zip(rows)
+        .zip(&converted_offset.timestamps)
+        {
+            from.offset = offset.into();
+            from.scale.y = scale_y;
+            to.offset = (*actual_offset).into();
+            to.scale.y = scale_y;
+            let original = from.apply(uv);
+            let actual = to.apply(Vec2::new(uv.x, 1.0 - uv.y));
+            let expected = Vec2::new(original.x, 1.0 - original.y);
+            assert!((actual - expected).length() < 1e-6, "time {time}");
+        }
+    }
+}
+
+#[test]
 fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {
     let primitive = {
         let mut primitive = Primitive::new(

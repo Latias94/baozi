@@ -4,12 +4,12 @@ use std::{
 };
 
 use baozi_core::{
-    AnimationTarget, InfluenceRows, LogicalMesh, Material, MeshId, MeshInstanceId, Primitive,
-    Scene, Skin, SkinId, TopologyKind, ValidationError,
+    AnimationTarget, InfluenceRows, LogicalMesh, MeshId, MeshInstanceId, Primitive, Scene, Skin,
+    SkinId, TopologyKind, ValidationError,
 };
 
 use super::{
-    scene_references::{has_pointer_animation, needs_draw_sorting},
+    scene_references::{has_blocking_geometry_pointer, sortable_materials},
     topology::{checked_vertex, checkpoint, lower_strips_with_context, validate_topology},
     vertex_map::{Rows, VertexMap, VertexOrder, filled, reserved},
 };
@@ -81,7 +81,7 @@ impl PostProcessPass for SplitByBoneCount {
                     PostProcessError::invalid("mesh instance has an invalid skin ID")
                 })?;
                 if skin.joints.len() > self.max_bones && mesh.primitives.iter().any(is_triangle) {
-                    if requests.is_empty() && has_pointer_animation(scene) {
+                    if requests.is_empty() && has_blocking_geometry_pointer(scene, context)? {
                         context.warn(
                             self.name(),
                             "opaque animation targets may reference the affected geometry or skin; skipped bone palette splitting",
@@ -101,6 +101,7 @@ impl PostProcessPass for SplitByBoneCount {
             return Ok(());
         }
 
+        let sortable = sortable_materials(scene, context)?;
         let mut meshes = ArenaEdits::new(scene.meshes.len());
         let mut skins = ArenaEdits::new(scene.skins.len());
         let mut instances = ArenaEdits::new(scene.mesh_instances.len());
@@ -116,8 +117,7 @@ impl PostProcessPass for SplitByBoneCount {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let source = &scene[mesh_id];
-                    let chunks =
-                        split_mesh(mesh_id, source, &scene.materials, self.max_bones, context)?;
+                    let chunks = split_mesh(mesh_id, source, &sortable, self.max_bones, context)?;
                     let mut parts = reserved(chunks.len())?;
                     let mut reuse = (!retained_meshes[mesh_id.index()]).then_some(mesh_id.index());
                     for chunk in chunks {
@@ -216,7 +216,7 @@ struct MeshPart {
 fn split_mesh(
     mesh_id: MeshId,
     mesh: &LogicalMesh,
-    materials: &[Material],
+    sortable: &[bool],
     limit: usize,
     context: &mut PassContext<'_>,
 ) -> Result<Vec<MeshPart>, PostProcessError> {
@@ -232,7 +232,7 @@ fn split_mesh(
                 mesh_id,
                 first_primitive,
                 run,
-                materials,
+                sortable,
                 limit,
                 &mut parts,
                 context,
@@ -253,7 +253,7 @@ fn split_triangles(
     mesh: MeshId,
     first_primitive: usize,
     primitives: &[Primitive],
-    materials: &[Material],
+    sortable: &[bool],
     limit: usize,
     parts: &mut Vec<MeshPart>,
     context: &mut PassContext<'_>,
@@ -314,8 +314,7 @@ fn split_triangles(
                     .iter()
                     .map(|(_, material)| material),
             )
-            .filter_map(|material| materials.get(material.index()))
-            .any(needs_draw_sorting)
+            .any(|material| sortable.get(material.index()).copied().unwrap_or(false))
         {
             context.warn("split_by_bone_count", format!("mesh {} primitive {index} exceeds the joint limit and its transparent fragments may be sorted separately", mesh.0));
         }

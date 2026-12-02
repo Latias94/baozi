@@ -4,6 +4,8 @@ use baozi_core::vrm::{
 use baozi_core::*;
 use baozi_postprocess::{Pipeline, PostProcessErrorKind, SplitByBoneCount};
 
+use super::{animate_transmission, animate_visibility};
+
 fn influences(rows: &[&[(u32, f32)]]) -> InfluenceRows {
     let mut result = InfluenceRows {
         offsets: vec![0],
@@ -576,33 +578,39 @@ fn palette_packing_keeps_a_whole_draw_when_it_fits_on_its_own() {
 
 #[test]
 fn reports_when_a_transparent_draw_needs_separate_palette_fragments() {
-    let mut scene = two_triangles();
-    let mut material = Material::default();
-    material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
-    scene.materials.push(material);
-    let primitive = &mut scene.meshes[0].primitives[0];
-    primitive.material = Some(MaterialId(0));
-    primitive.influences = Some(influences(&[
-        &[(0, 1.0)],
-        &[(0, 1.0)],
-        &[(0, 1.0)],
-        &[(1, 1.0)],
-        &[(1, 1.0)],
-        &[(1, 1.0)],
-    ]));
-    let diagnostics = Pipeline::new().with_max_bones(1).run(&mut scene).unwrap();
-    assert_eq!(scene.mesh_instances.len(), 2);
-    assert!(
-        scene
-            .mesh_instances
-            .iter()
-            .all(|instance| scene[instance.skin.unwrap()].joints.len() == 1)
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("transparent fragments"))
-    );
+    for animated in [false, true] {
+        let mut scene = two_triangles();
+        let material = if animated {
+            animate_transmission(&mut scene)
+        } else {
+            let mut material = Material::default();
+            material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+            scene.add_material(material)
+        };
+        let primitive = &mut scene.meshes[0].primitives[0];
+        primitive.material = Some(material);
+        primitive.influences = Some(influences(&[
+            &[(0, 1.0)],
+            &[(0, 1.0)],
+            &[(0, 1.0)],
+            &[(1, 1.0)],
+            &[(1, 1.0)],
+            &[(1, 1.0)],
+        ]));
+        let diagnostics = Pipeline::new().with_max_bones(1).run(&mut scene).unwrap();
+        assert_eq!(scene.mesh_instances.len(), 2);
+        assert!(
+            scene
+                .mesh_instances
+                .iter()
+                .all(|instance| scene[instance.skin.unwrap()].joints.len() == 1)
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("transparent fragments"))
+        );
+    }
 }
 
 #[test]
@@ -797,6 +805,41 @@ fn rejects_malformed_influences_in_a_whole_unindexed_draw() {
         PostProcessErrorKind::Validation(ValidationError::InvalidInfluences)
     ));
     assert_eq!(scene, before);
+}
+
+#[test]
+fn splits_bone_palettes_with_node_visibility_animation() {
+    let mut scene = two_triangles();
+    scene.meshes[0].primitives[0].influences = Some(influences(&[
+        &[(0, 1.0)],
+        &[(0, 1.0)],
+        &[(0, 1.0)],
+        &[(1, 1.0)],
+        &[(1, 1.0)],
+        &[(2, 1.0)],
+    ]));
+    let node = NodeId(0);
+    animate_visibility(&mut scene, node);
+    scene.validate().unwrap();
+    let animations = scene.animations.clone();
+
+    let diagnostics = Pipeline::new()
+        .with(SplitByBoneCount::default().with_max_bones(2))
+        .run(&mut scene)
+        .unwrap();
+
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(scene.meshes.len(), 2);
+    let [first, second] = scene[node].mesh_instances[..] else {
+        panic!("expected two split draws");
+    };
+    assert_eq!(scene[scene[first].skin.unwrap()].joints, [NodeId(1)]);
+    assert_eq!(
+        scene[scene[second].skin.unwrap()].joints,
+        [NodeId(2), NodeId(3)]
+    );
+    assert_eq!(scene.animations, animations);
+    scene.validate().unwrap();
 }
 
 #[test]

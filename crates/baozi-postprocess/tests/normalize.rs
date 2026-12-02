@@ -470,6 +470,45 @@ fn pretransform_keeps_scale_for_shared_mesh_local_lengths() {
 }
 
 #[test]
+fn pretransform_bakes_a_pure_rotation_with_material_thickness() {
+    let mut scene = scene_with_shared_mesh_local_lengths(1.0, false);
+    let (sin, cos) = (std::f32::consts::FRAC_PI_4 * 0.5).sin_cos();
+    scene.nodes[0].transform = AuthoredTransform::Trs {
+        translation: [2.0, 0.0, 0.0].into(),
+        rotation: Quat::from_xyzw(0.0, 0.0, sin, cos),
+        scale: [1.0; 3].into(),
+    };
+    let before = scene.clone();
+
+    PreTransformVertices
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    let [baked, retained] = scene.mesh_instances.as_slice() else {
+        panic!("expected a baked and a retained instance");
+    };
+    assert_ne!(baked.node, before.mesh_instances[0].node);
+    assert_eq!(scene.compute_world_transforms()[baked.node], Mat4::IDENTITY);
+    assert_eq!(retained, &before.mesh_instances[1]);
+    assert_eq!(scene.materials, before.materials);
+    let draw = &scene[baked.mesh].primitives[0];
+    let expected = [
+        [2.0, 0.0, 0.0],
+        [
+            2.0 + std::f32::consts::SQRT_2,
+            3.0 * std::f32::consts::SQRT_2,
+            0.0,
+        ],
+    ];
+    for (vertex, expected) in expected.into_iter().enumerate() {
+        for (actual, expected) in draw.positions.get_f32(vertex).into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+    }
+    scene.validate().unwrap();
+}
+
+#[test]
 fn geometry_bake_keeps_fitted_scale_for_shared_mesh_local_lengths() {
     for displacement_variant in [false, true] {
         let mut scene = scene_with_shared_mesh_local_lengths(2.0, displacement_variant);

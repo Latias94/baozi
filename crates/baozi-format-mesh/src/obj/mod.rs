@@ -10,13 +10,17 @@ mod scan;
 
 use baozi_core::{Scene, SceneSpace, UvOrigin};
 use baozi_import::{
-    AssetDependency, AssetPath, Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError,
-    ImportErrorKind, ImportLimits, MatchConfidence, ProbeInput, SourceLocation,
-    util::text::decode_text,
+    AssetDependency, AssetPath, ByteReservation, Diagnostic, FormatImporter, FormatInfo,
+    ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, MatchConfidence,
+    ProbeInput, SourceLocation, util::text::decode_text,
 };
+
+use crate::geometry_budget::array_bytes;
 
 const MAX_NAME_BYTES: usize = 64 * 1024;
 const GEOMETRY_CHUNK: usize = 4096;
+const STAGING_BYTES: &str = "OBJ geometry staging bytes";
+const DECODED_BYTES: &str = "OBJ decoded geometry bytes";
 
 /// Optional declarations for the conventions of an OBJ source.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -124,14 +128,14 @@ impl FormatImporter for ObjImporter {
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
         let origin = ctx.source_path().clone();
-        let (text, recovered) = read_source(&bytes, &origin, ctx)?;
+        let source = read_source(&bytes, &origin, ctx)?;
         let mut space = ctx
             .option::<ObjOptions>()
             .copied()
             .unwrap_or_default()
             .source_space;
         space.uv_origin.get_or_insert(UvOrigin::BottomLeft);
-        parser::read(&text, !recovered, &origin, space, ctx)
+        parser::read(&source.text, !source.recovered, &origin, space, ctx)
     }
 
     fn list_dependencies(
@@ -142,14 +146,29 @@ impl FormatImporter for ObjImporter {
     }
 }
 
+struct SourceText<'a> {
+    text: Cow<'a, str>,
+    recovered: bool,
+    _charge: Option<ByteReservation>,
+}
+
 fn read_source<'a>(
     bytes: &'a [u8],
     origin: &AssetPath,
     ctx: &mut ImportContext<'_>,
-) -> Result<(Cow<'a, str>, bool), ImportError> {
+) -> Result<SourceText<'a>, ImportError> {
     let source = || SourceLocation::new(origin.clone());
-    let (text, recovered) = decode_text(bytes, ctx.mode())
-        .map_err(|error| ImportError::invalid_at(error.to_string(), source()))?;
+    let (text, recovered, charge) = match std::str::from_utf8(bytes) {
+        Ok(text) => (Cow::Borrowed(text), false, None),
+        Err(_) => {
+            let charge = (ctx.mode() == ImportMode::Lenient)
+                .then(|| ctx.reserve_bytes(STAGING_BYTES, array_bytes::<[u8; 3]>(bytes.len())?))
+                .transpose()?;
+            let (text, recovered) = decode_text(bytes, ctx.mode())
+                .map_err(|error| ImportError::invalid_at(error.to_string(), source()))?;
+            (text, recovered, charge)
+        }
+    };
     ctx.check_cancelled()?;
     if recovered {
         ctx.warn(
@@ -157,7 +176,11 @@ fn read_source<'a>(
                 .at(source()),
         );
     }
-    Ok((text, recovered))
+    Ok(SourceText {
+        text,
+        recovered,
+        _charge: charge,
+    })
 }
 
 fn uncomment_quoted<'a>(text: &'a str, quoted: &mut bool) -> &'a str {

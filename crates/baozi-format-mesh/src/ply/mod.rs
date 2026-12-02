@@ -13,9 +13,13 @@ use baozi_import::{
     ProbeInput,
 };
 
+use crate::geometry_budget::array_bytes;
+
 use header::Header;
 
 const ITEMS_PER_CHECK: usize = 256;
+const STAGING_BYTES: &str = "PLY geometry staging bytes";
+const DECODED_BYTES: &str = "PLY decoded geometry bytes";
 
 /// Controls which PLY extensions may be validated and skipped in Strict mode.
 ///
@@ -72,8 +76,9 @@ impl FormatImporter for PlyImporter {
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
-        let (header, text) = Header::read(ctx, &bytes)?;
-        header.decode(ctx, text)
+        let mut staging = ctx.budget().reserve(STAGING_BYTES, 0)?;
+        let (header, text) = Header::read(ctx, &bytes, &mut staging)?;
+        header.decode(ctx, text, staging)
     }
 }
 
@@ -89,6 +94,32 @@ fn reserved<T>(len: usize, resource: &'static str) -> Result<Vec<T>, ImportError
     let mut values = Vec::new();
     try_reserve(&mut values, len, resource)?;
     Ok(values)
+}
+
+fn decoded_array<T>(
+    ctx: &ImportContext<'_>,
+    count: usize,
+    resource: &'static str,
+) -> Result<Vec<T>, ImportError> {
+    let mut values = Vec::new();
+    if count != 0 {
+        reserve_decoded(ctx, &mut values, count, resource)?;
+    }
+    Ok(values)
+}
+
+fn reserve_decoded<T>(
+    ctx: &ImportContext<'_>,
+    values: &mut Vec<T>,
+    count: usize,
+    resource: &'static str,
+) -> Result<(), ImportError> {
+    let charge = ctx
+        .budget()
+        .reserve(DECODED_BYTES, array_bytes::<T>(count)?)?;
+    try_reserve(values, count, resource)?;
+    charge.commit();
+    Ok(())
 }
 
 fn push<T>(values: &mut Vec<T>, value: T, resource: &'static str) -> Result<(), ImportError> {

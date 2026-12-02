@@ -267,15 +267,7 @@ fn validate_avatar(
 
 fn validate_spring_bone(scene: &Scene, spring_bone: &VrmSpringBone) -> Result<(), ValidationError> {
     spring_bone.validate_links()?;
-    if spring_bone
-        .springs
-        .iter()
-        .any(|spring| !spring.has_ordered_joints(scene))
-    {
-        return Err(ValidationError::InvalidVrm(
-            "each spring joint must be a strict descendant of its predecessor",
-        ));
-    }
+    validate_spring_paths(scene, spring_bone)?;
     for collider in &spring_bone.colliders {
         let (radius, offset, tail) = match (&collider.shape.sphere, &collider.shape.capsule) {
             (Some(sphere), None) => (sphere.radius, sphere.offset, None),
@@ -321,6 +313,49 @@ fn validate_spring_bone(scene: &Scene, spring_bone: &VrmSpringBone) -> Result<()
             return Err(ValidationError::InvalidVrm(
                 "spring joint parameter out of range",
             ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_spring_paths(
+    scene: &Scene,
+    spring_bone: &VrmSpringBone,
+) -> Result<(), ValidationError> {
+    let ancestors =
+        |start: Option<NodeId>| std::iter::successors(start, |&node| scene[node].parent);
+    let mut bones = HashSet::new();
+    for spring in &spring_bone.springs {
+        if !spring.has_ordered_joints(scene) {
+            return Err(ValidationError::InvalidVrm(
+                "each spring joint must be a strict descendant of its predecessor",
+            ));
+        }
+        let [first, ..] = spring.joints.as_slice() else {
+            continue;
+        };
+        let head = first.node;
+        if spring
+            .center
+            .is_some_and(|center| ancestors(scene[center].parent).any(|node| node == head))
+        {
+            return Err(ValidationError::InvalidVrm(
+                "spring center must not be a strict descendant of the first joint",
+            ));
+        }
+        let tip = spring.joints.last().unwrap_or(first).node;
+        for bone in ancestors(Some(tip))
+            .take_while(|&node| node != head)
+            .chain(std::iter::once(head))
+        {
+            bones
+                .try_reserve(1)
+                .map_err(|_| ValidationError::AllocationFailed("VRM spring paths"))?;
+            if !bones.insert(bone) {
+                return Err(ValidationError::InvalidVrm(
+                    "spring chains must not share joints or intermediate bones",
+                ));
+            }
         }
     }
     Ok(())

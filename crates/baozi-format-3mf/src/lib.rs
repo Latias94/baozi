@@ -17,6 +17,8 @@ mod opc;
 mod surface;
 mod xml;
 
+const STAGING_BYTES: &str = "3MF geometry staging bytes";
+
 /// Imports a self-contained ZIP-based 3MF document.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ThreeMfImporter;

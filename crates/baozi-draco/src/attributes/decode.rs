@@ -41,6 +41,7 @@ struct Descriptor {
     components: usize,
     encoding: Encoding,
     requested: bool,
+    normal_range: Option<prediction::NormalRange>,
 }
 
 impl Descriptor {
@@ -173,6 +174,7 @@ pub(crate) fn preflight(
                 components,
                 encoding: Encoding::Raw,
                 requested: false,
+                normal_range: None,
             };
             descriptors.push(descriptor);
             decoded_bytes += connectivity.max_points as u64 * descriptor.stride() as u64;
@@ -238,7 +240,7 @@ pub(crate) fn preflight(
         let parent = position.filter(|&(index, _)| {
             (start..group.end).contains(&index) && descriptors[index].can_parent_prediction()
         });
-        let descriptors = &descriptors[start..group.end];
+        let descriptors = &mut descriptors[start..group.end];
         if descriptors.iter().all(|desc| !desc.requested) {
             let seam_bytes = if group.has_seam_storage {
                 corners as u64 * SEAM_BYTES_PER_CORNER
@@ -251,7 +253,7 @@ pub(crate) fn preflight(
         let mut corrections = 0;
         let mut value_cut = None;
         let mut needs_split = false;
-        for (local_index, &desc) in descriptors.iter().enumerate() {
+        for (local_index, desc) in descriptors.iter_mut().enumerate() {
             let rows = group.rows;
             let unrequested = !desc.requested;
             let has_portable = matches!(desc.encoding, Encoding::Quantized | Encoding::Normal);
@@ -281,10 +283,13 @@ pub(crate) fn preflight(
                     (0, false)
                 }
                 Encoding::Integer | Encoding::Quantized | Encoding::Normal => {
-                    let components = if matches!(desc.encoding, Encoding::Normal) {
-                        2
+                    let (components, kind) = if matches!(desc.encoding, Encoding::Normal) {
+                        (2, prediction::IntegerKind::OctahedralNormal)
                     } else {
-                        desc.components
+                        (
+                            desc.components,
+                            prediction::IntegerKind::Lanes(desc.components),
+                        )
                     };
                     let values = rows as u64 * components as u64;
                     if has_portable {
@@ -292,15 +297,17 @@ pub(crate) fn preflight(
                         portable += portable_bytes;
                         budget.work(portable_bytes)?;
                     }
-                    prediction::integers(
+                    let preflight = prediction::integers(
                         &mut stream,
                         rows,
-                        components,
+                        kind,
                         corners,
                         unrequested,
                         backend,
                         budget,
-                    )?
+                    )?;
+                    desc.normal_range = preflight.normal_range;
+                    (preflight.scratch, preflight.needs_position)
                 }
             };
             if unrequested {
@@ -316,7 +323,10 @@ pub(crate) fn preflight(
         for (local_index, desc) in descriptors.iter().enumerate() {
             match desc.encoding {
                 Encoding::Quantized => dequantize::quantization(&mut stream, desc.components)?,
-                Encoding::Normal => dequantize::octahedral(&mut stream)?,
+                Encoding::Normal => desc
+                    .normal_range
+                    .expect("octahedral stream preflight")
+                    .validate(dequantize::octahedral(&mut stream)?)?,
                 _ => {}
             }
             if let Some(value_cut) = value_cut.filter(|_| needs_split)

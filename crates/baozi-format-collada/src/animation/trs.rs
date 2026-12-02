@@ -196,8 +196,9 @@ pub(super) fn matrix(
         if sampler.translation_only {
             let axes = [3, 7, 11].map(|lane| (sampler.at)(lane, time));
             for index in 0..stride(mode) {
-                let [x, y, z] =
-                    axes.map(|knot| narrow(row(mode, knot, index, project.range, time)));
+                let [x, y, z] = axes.map(|knot| {
+                    narrow(row(mode, knot, index, project.range, time) * authored.translation_scale)
+                });
                 translations.push([x?, y?, z?]);
             }
         } else {

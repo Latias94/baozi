@@ -1,6 +1,6 @@
 use baozi_core::{
-    AuthoredTransform, Camera, CameraId, CameraProjection, LegacyAttenuation, Light, LightId,
-    LightKind, MetadataMap, MetadataValue, Node, NodeId, Vec3,
+    Camera, CameraId, CameraProjection, LegacyAttenuation, Light, LightId, LightKind, MetadataMap,
+    MetadataValue, Node, NodeId, Vec3,
 };
 use baozi_import::{ImportContext, ImportError};
 
@@ -17,7 +17,7 @@ use super::{
     MjcfGeometryMode, MjcfOptions,
     assets::Assets,
     at,
-    defaults::{Attributes, Defaults, Pose, transform},
+    defaults::{Attributes, Defaults, Pose, RigidPose},
     document::{Compiler, boolean},
     location, metadata,
 };
@@ -38,10 +38,37 @@ pub(super) fn read<'a>(
         build,
     };
     for element in model.named("worldbody") {
-        let class = defaults.child_class(element, None)?;
-        world.children(element, None, class)?;
+        world.children(
+            element,
+            Scope {
+                parent: None,
+                class: defaults.child_class(element, None)?,
+                frame: RigidPose::IDENTITY,
+            },
+        )?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    parent: Option<NodeId>,
+    class: Option<&'a str>,
+    frame: RigidPose,
+}
+
+impl Scope<'_> {
+    fn node(
+        self,
+        element: &Element,
+        pose: RigidPose,
+        ctx: &ImportContext<'_>,
+    ) -> Result<Node, ImportError> {
+        let mut node = Node::new();
+        node.name = name(element, ctx)?;
+        node.transform = self.frame.compose(pose, element)?.authored();
+        Ok(node)
+    }
 }
 
 struct World<'a, 'b, 'ctx, 'io> {
@@ -53,22 +80,23 @@ struct World<'a, 'b, 'ctx, 'io> {
 }
 
 impl<'a> World<'a, '_, '_, '_> {
-    fn children(
-        &mut self,
-        element: &'a Element,
-        parent: Option<NodeId>,
-        class: Option<&'a str>,
-    ) -> Result<(), ImportError> {
+    fn children(&mut self, element: &'a Element, scope: Scope<'a>) -> Result<(), ImportError> {
         for child in &element.children {
             self.build.ctx.check_cancelled()?;
             match child.name.as_str() {
-                "body" => self.body(child, parent, class)?,
-                "geom" | "camera" | "light" => {
-                    let attributes = self.defaults.attributes(child, class)?;
+                "body" => self.body(child, scope)?,
+                "frame" => self.frame(child, scope)?,
+                "geom" | "site" | "camera" | "light" => {
+                    let attributes = self.defaults.attributes(child, scope.class)?;
                     match child.name.as_str() {
-                        "geom" => self.geom(attributes, parent)?,
-                        "camera" => camera(attributes, parent, self.compiler, self.build)?,
-                        _ => light(attributes, parent, self.build)?,
+                        "geom" => self.geom(attributes, scope)?,
+                        "site" => {
+                            let pose = Pose::read(attributes, self.compiler)?;
+                            let marker = scope.node(child, pose.rigid, self.build.ctx)?;
+                            self.build.node(scope.parent, marker)?;
+                        }
+                        "camera" => camera(attributes, scope, self.compiler, self.build)?,
+                        _ => light(attributes, scope, self.build)?,
                     }
                 }
                 _ => {}
@@ -77,16 +105,24 @@ impl<'a> World<'a, '_, '_, '_> {
         Ok(())
     }
 
-    fn body(
-        &mut self,
-        element: &'a Element,
-        parent: Option<NodeId>,
-        inherited: Option<&'a str>,
-    ) -> Result<(), ImportError> {
-        let attributes = self.defaults.attributes(element, inherited)?;
-        let class = self.defaults.child_class(element, inherited)?;
+    fn frame(&mut self, element: &'a Element, scope: Scope<'a>) -> Result<(), ImportError> {
+        let attributes = self.defaults.attributes(element, scope.class)?;
         let pose = Pose::read(attributes, self.compiler)?;
-        let mut body = node(element, pose.transform, self.build.ctx)?;
+        self.children(
+            element,
+            Scope {
+                class: self.defaults.child_class(element, scope.class)?,
+                frame: scope.frame.compose(pose.rigid, element)?,
+                ..scope
+            },
+        )
+    }
+
+    fn body(&mut self, element: &'a Element, scope: Scope<'a>) -> Result<(), ImportError> {
+        let attributes = self.defaults.attributes(element, scope.class)?;
+        let class = self.defaults.child_class(element, scope.class)?;
+        let pose = Pose::read(attributes, self.compiler)?;
+        let mut body = scope.node(element, pose.rigid, self.build.ctx)?;
         let mut joints = Vec::new();
         for child in &element.children {
             self.build.ctx.check_cancelled()?;
@@ -109,15 +145,18 @@ impl<'a> World<'a, '_, '_, '_> {
                 self.build,
             )?;
         }
-        let id = self.build.node(parent, body)?;
-        self.children(element, Some(id), class)
+        let id = self.build.node(scope.parent, body)?;
+        self.children(
+            element,
+            Scope {
+                parent: Some(id),
+                class,
+                frame: RigidPose::IDENTITY,
+            },
+        )
     }
 
-    fn geom(
-        &mut self,
-        attributes: Attributes<'a>,
-        parent: Option<NodeId>,
-    ) -> Result<(), ImportError> {
+    fn geom(&mut self, attributes: Attributes<'a>, scope: Scope<'a>) -> Result<(), ImportError> {
         let group = attributes.parse("group", integer)?.unwrap_or(0);
         let selected = match &self.options.geometry_mode {
             MjcfGeometryMode::VisualOnly => (0..=2).contains(&group),
@@ -161,7 +200,7 @@ impl<'a> World<'a, '_, '_, '_> {
         };
         let contype = attributes.parse("contype", integer)?.unwrap_or(1);
         let conaffinity = attributes.parse("conaffinity", integer)?.unwrap_or(1);
-        let mut geom = node(element, pose.transform, self.build.ctx)?;
+        let mut geom = scope.node(element, pose.rigid, self.build.ctx)?;
         for (key, value) in [
             ("mjcf.geom.group", group),
             ("mjcf.geom.contype", contype),
@@ -174,7 +213,7 @@ impl<'a> World<'a, '_, '_, '_> {
                 self.build,
             )?;
         }
-        let id = self.build.node(parent, geom)?;
+        let id = self.build.node(scope.parent, geom)?;
         let material =
             self.assets
                 .material(attributes, shape.is_some(), self.compiler, self.build)?;
@@ -347,7 +386,7 @@ fn joint_identity(
 
 fn camera(
     attributes: Attributes<'_>,
-    parent: Option<NodeId>,
+    scope: Scope<'_>,
     compiler: Compiler<'_>,
     build: &mut Build<'_, '_>,
 ) -> Result<(), ImportError> {
@@ -392,11 +431,11 @@ fn camera(
     }
     camera.name = name(element, build.ctx)?;
     let pose = Pose::read(attributes, compiler)?;
-    let mut placement = node(element, pose.transform, build.ctx)?;
+    let mut placement = scope.node(element, pose.rigid, build.ctx)?;
     let id = CameraId::try_from(build.scene.cameras.len())
         .map_err(|_| invalid("camera index exceeds u32"))?;
     push(&mut placement.cameras, id, build.ctx)?;
-    build.node(parent, placement)?;
+    build.node(scope.parent, placement)?;
     push(&mut build.scene.cameras, camera, build.ctx)
 }
 
@@ -423,7 +462,7 @@ fn camera_aspect(value: &str) -> Result<f32, ImportError> {
 
 fn light(
     attributes: Attributes<'_>,
-    parent: Option<NodeId>,
+    scope: Scope<'_>,
     build: &mut Build<'_, '_>,
 ) -> Result<(), ImportError> {
     if !attributes.parse("active", boolean)?.unwrap_or(true) {
@@ -503,23 +542,12 @@ fn light(
     let dir = attributes.parse("dir", floats)?.unwrap_or([0.0, 0.0, -1.0]);
     let rotation = orientation::zaxis(dir.map(|component| -component))
         .map_err(|error| error.with_location(location(element)))?;
-    let mut placement = node(element, transform(pos, rotation), build.ctx)?;
+    let mut placement = scope.node(element, RigidPose::new(pos, rotation), build.ctx)?;
     let id = LightId::try_from(build.scene.lights.len())
         .map_err(|_| invalid("light index exceeds u32"))?;
     push(&mut placement.lights, id, build.ctx)?;
-    build.node(parent, placement)?;
+    build.node(scope.parent, placement)?;
     push(&mut build.scene.lights, light, build.ctx)
-}
-
-fn node(
-    element: &Element,
-    transform: AuthoredTransform,
-    ctx: &ImportContext<'_>,
-) -> Result<Node, ImportError> {
-    let mut node = Node::new();
-    node.name = name(element, ctx)?;
-    node.transform = transform;
-    Ok(node)
 }
 
 fn name(element: &Element, ctx: &ImportContext<'_>) -> Result<Option<String>, ImportError> {

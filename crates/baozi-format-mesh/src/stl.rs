@@ -18,12 +18,15 @@ use baozi_import::{
     ImportLimits, ImportMode, MatchConfidence, ProbeInput, SourceLocation,
 };
 
+use crate::geometry_budget::array_bytes;
+
 const HEADER_BYTES: usize = 80;
 const PREAMBLE_BYTES: usize = HEADER_BYTES + 4;
 const FACET_BYTES: usize = 50;
 const CHECKPOINT_BYTES: usize = 64 * 1024;
 const FACET_COLOR_FLAG: u16 = 0x8000;
 const WHITE: [f32; 4] = [1.0; 4];
+const DECODED_BYTES: &str = "STL decoded geometry bytes";
 
 /// Reads binary and ASCII STL geometry.
 #[derive(Default, Debug, Clone, Copy)]
@@ -170,7 +173,7 @@ fn read_binary(
     ctx.check_cancelled()?;
 
     let mut facets = Facets::default();
-    facets.reserve(vertices, count)?;
+    facets.reserve(ctx, vertices, count)?;
     let mut reader = BinaryReader::new(&bytes[..end]);
     reader.skip(PREAMBLE_BYTES)?;
     let mut has_facet_colors = false;
@@ -241,6 +244,7 @@ fn read_facet_colors(
 ) -> Result<ColorChannel, ImportError> {
     let fallback = object_color.unwrap_or(WHITE);
     let materialise = object_color.is_some();
+    let charge = ctx.reserve_bytes(DECODED_BYTES, array_bytes::<[f32; 4]>(records.len())?)?;
     let mut colors = Vec::new();
     try_reserve(&mut colors, records.len(), "STL facet colors")?;
     for (face, record) in records.iter().enumerate() {
@@ -252,6 +256,7 @@ fn read_facet_colors(
         colors.push(decode_facet_color(attribute, materialise).unwrap_or(fallback));
     }
     ctx.check_cancelled()?;
+    charge.commit();
     Ok(ColorChannel::new(
         AttributeDomain::Face,
         ColorInterpretation::LinearColor,
@@ -282,8 +287,8 @@ fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, Import
             byte_location(ctx, 0..UTF8_BOM.len()),
         )?;
     }
-    let (text, recovered_encoding) = match std::str::from_utf8(bytes) {
-        Ok(text) => (Cow::Borrowed(text), false),
+    let (text, recovered_encoding, _text_charge) = match std::str::from_utf8(bytes) {
+        Ok(text) => (Cow::Borrowed(text), false, None),
         Err(error) => {
             let offset = error.valid_up_to();
             recover(
@@ -292,7 +297,12 @@ fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, Import
                 "invalid UTF-8 in ASCII STL",
                 byte_location(ctx, offset..offset + 1),
             )?;
-            decode_text(bytes, ImportMode::Lenient)?
+            let charge = ctx.reserve_bytes(
+                "STL geometry staging bytes",
+                array_bytes::<[u8; 3]>(bytes.len())?,
+            )?;
+            let (text, recovered) = decode_text(bytes, ImportMode::Lenient)?;
+            (text, recovered, Some(charge))
         }
     };
     ctx.check_cancelled()?;
@@ -494,7 +504,7 @@ fn read_ascii_facet(
     }
     lines.expect_words(ctx, "endloop")?;
     lines.expect_words(ctx, "endfacet")?;
-    facets.reserve(3, 1)?;
+    facets.reserve(ctx, 3, 1)?;
     facets.push(normal, vertices);
     Ok(())
 }
@@ -543,9 +553,20 @@ struct Facets {
 }
 
 impl Facets {
-    fn reserve(&mut self, vertices: usize, faces: usize) -> Result<(), ImportError> {
+    fn reserve(
+        &mut self,
+        ctx: &ImportContext<'_>,
+        vertices: usize,
+        faces: usize,
+    ) -> Result<(), ImportError> {
+        let vectors = vertices
+            .checked_add(faces)
+            .ok_or_else(|| ImportError::invalid_data("STL geometry count overflow"))?;
+        let charge = ctx.reserve_bytes(DECODED_BYTES, array_bytes::<[f32; 3]>(vectors)?)?;
         try_reserve(&mut self.positions, vertices, "STL positions")?;
-        try_reserve(&mut self.normals, faces, "STL normals")
+        try_reserve(&mut self.normals, faces, "STL normals")?;
+        charge.commit();
+        Ok(())
     }
 
     fn push(&mut self, normal: [f32; 3], vertices: [[f32; 3]; 3]) {

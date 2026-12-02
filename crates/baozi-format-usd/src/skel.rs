@@ -9,7 +9,7 @@ use crate::{
     copy_text, invalid,
     layer::{Array, ListOp, Prim, Row, Specifier, Value, field, push},
     mesh::Geometry,
-    stage::{Index, Timeline, add_node},
+    stage::{Index, Timeline, add_node, prim_label},
     xform::{checkpoint, matrix, to_scene_matrix},
 };
 
@@ -49,6 +49,25 @@ impl Binding<'_, '_> {
 }
 
 impl<'a> Skeletons<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn project_unbound(
+        &mut self,
+        index: &Index<'_, '_>,
+        row: usize,
+        root: NodeId,
+        scene: &mut Scene,
+        timeline: &mut Timeline,
+        budget: &DecodeBudget,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        if !self.rigs.contains_key(&row)
+            && optional_array(index.nth(row), "joints")?.is_some_and(|joints| !joints.is_empty())
+        {
+            self.rig(index, row, root, scene, timeline, budget, ctx)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn bind(
         &mut self,
@@ -138,15 +157,8 @@ impl<'a> Skeletons<'a> {
             .unwrap_or(DAffine3::IDENTITY);
         let skeleton = index.nth(skeleton_row);
         let names = required_array(skeleton, "joints")?;
-        if !self.rigs.contains_key(&skeleton_row) {
-            reserve_cache_entry(&mut self.rigs, budget, "OpenUSD skeleton cache")?;
-            let rig = Rig::read(index, skeleton_row, root, scene, timeline, budget, ctx)?;
-            self.rigs.insert(skeleton_row, rig);
-        }
-        let rig = self
-            .rigs
-            .get_mut(&skeleton_row)
-            .expect("skeleton was inserted");
+        required_array(skeleton, "bindTransforms")?;
+        let rig = self.rig(index, skeleton_row, root, scene, timeline, budget, ctx)?;
         let order = JointOrder {
             names,
             sorted: &rig.by_name,
@@ -156,8 +168,27 @@ impl<'a> Skeletons<'a> {
             .map(|(_, value)| value);
         let remap = influences::JointRemap::read(mesh_joints, order, ctx)?;
         influences.apply(geometry, &remap, path, budget, ctx)?;
-        rig.skin(geom_bind, &skeleton.name, scene, budget, ctx)
+        rig.skin(geom_bind, prim_label(skeleton), scene, budget, ctx)
             .map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rig(
+        &mut self,
+        index: &Index<'_, '_>,
+        row: usize,
+        root: NodeId,
+        scene: &mut Scene,
+        timeline: &mut Timeline,
+        budget: &DecodeBudget,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<&mut Rig, ImportError> {
+        if !self.rigs.contains_key(&row) {
+            reserve_cache_entry(&mut self.rigs, budget, "OpenUSD skeleton cache")?;
+            let rig = Rig::read(index, row, root, scene, timeline, budget, ctx)?;
+            self.rigs.insert(row, rig);
+        }
+        Ok(self.rigs.get_mut(&row).expect("joint rig was projected"))
     }
 
     fn morph_weights(
@@ -227,8 +258,10 @@ impl Rig {
             node_count,
             ctx.limits().max_nodes.min(u32::MAX as usize),
         )?;
-        let bind = required_array(prim, "bindTransforms")?;
-        check_joint_count(bind, joints.len(), "bindTransforms")?;
+        let bind = optional_array(prim, "bindTransforms")?;
+        if let Some(bind) = bind {
+            check_joint_count(bind, joints.len(), "bindTransforms")?;
+        }
         let rest = optional_array(prim, "restTransforms")?;
         if let Some(rest) = rest {
             check_joint_count(rest, joints.len(), "restTransforms")?;
@@ -238,28 +271,35 @@ impl Rig {
             check_joint_count(labels, joints.len(), "jointNames")?;
         }
 
-        let width = size_of::<DAffine3>() + size_of::<NodeId>() + size_of::<usize>();
+        let width = size_of::<NodeId>()
+            + size_of::<usize>()
+            + usize::from(bind.is_some()) * size_of::<DAffine3>();
         let joint_bytes = ctx.reserve_bytes(
             "OpenUSD skeleton joint storage",
             checked_bytes(joints.len(), width)?,
         )?;
         let mut by_name = reserved(joints.len(), "OpenUSD joint name lookup")?;
-        let mut inverse_binds = reserved(joints.len(), "OpenUSD inverse bind transforms")?;
-        for (i, (joint, transform)) in joints.iter().zip(bind.iter()).enumerate() {
+        let mut inverse_binds = reserved(
+            bind.map_or(0, Array::len),
+            "OpenUSD inverse bind transforms",
+        )?;
+        for (i, joint) in joints.iter().enumerate() {
             checkpoint(i, ctx)?;
             validate_joint_path(token(joint)?, ctx)?;
-            let transform = affine(transform)?;
-            let determinant = transform.matrix3.determinant();
-            if determinant == 0.0 || !determinant.is_finite() {
-                return Err(invalid(format_args!(
-                    "joint {i} bind transform is singular"
-                )));
+            if let Some(bind) = bind {
+                let transform = affine(bind.at(i))?;
+                let determinant = transform.matrix3.determinant();
+                if determinant == 0.0 || !determinant.is_finite() {
+                    return Err(invalid(format_args!(
+                        "joint {i} bind transform is singular"
+                    )));
+                }
+                let inverse = transform.inverse();
+                if !inverse.is_finite() {
+                    return Err(invalid("inverse bind transform exceeds the finite range"));
+                }
+                inverse_binds.push(inverse);
             }
-            let inverse = transform.inverse();
-            if !inverse.is_finite() {
-                return Err(invalid("inverse bind transform exceeds the finite range"));
-            }
-            inverse_binds.push(inverse);
             by_name.push(i);
         }
         by_name.sort_unstable_by_key(|&i| joint_name(joints.at(i)));

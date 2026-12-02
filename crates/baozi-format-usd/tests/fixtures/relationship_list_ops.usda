@@ -1,0 +1,10 @@
+#usda 1.0
+(
+    subLayers = [@weaker.usda@]
+)
+
+over "Crowd" {
+    delete rel prototypes = </Crowd/Prototypes/D>
+    prepend rel prototypes = </Crowd/Prototypes/A>
+    append rel prototypes = </Crowd/Prototypes/C>
+}

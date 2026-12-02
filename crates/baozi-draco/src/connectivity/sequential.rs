@@ -13,10 +13,10 @@ pub(super) fn read<'a>(
     let faces = stream.count()?;
     let points = stream.count()?;
     let corners = corners(faces, request)?;
-    if points == 0
-        || points > request.vertex_count
-        || (request.indices.is_some() && points != request.vertex_count)
-    {
+    if !(1..=i32::MAX as usize).contains(&points) {
+        return Err(invalid("invalid sequential source point count"));
+    }
+    if request.indices.is_some() && points != request.vertex_count {
         return Err(invalid(
             "sequential point count does not match the vertex accessor count",
         ));

@@ -2,6 +2,7 @@ use baozi_core::{ColorInterpretation, Scene, TextureRole, Vec2};
 use baozi_import::{
     AssetPath, DecodeBudget, FormatImporter, FormatInfo, FormatRegistry, ImportContext,
     ImportError, ImportErrorKind, ImportLimits, ImportMode, Importer, MemoryAssetIo,
+    SharedByteBudget,
 };
 
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    Reader,
+    Reader, hash_bytes,
     structure::{Sections, Tables},
     values::{Rep, Values},
 };
@@ -161,7 +162,7 @@ def "Values" {
 }
 
 #[test]
-fn usda_combines_canonical_relationships_and_connections() {
+fn usda_preserves_canonical_relationship_and_connection_edits() {
     let source = br#"#usda 1.0
 def "Root" {
     rel material:binding (
@@ -194,9 +195,15 @@ def "Root" {
             field(&binding.fields, "bindMaterialAs").and_then(Value::text),
             Some("strongerThanDescendants")
         );
-        assert!(field(&binding.fields, "targetPaths").is_none());
+        assert!(binding.value.is_none());
+        let [_, delete, prepend] = binding.fields.as_slice() else {
+            panic!("expected metadata and separate path operations");
+        };
+        assert_eq!(delete.operation, Some(ListOp::Delete));
+        assert_eq!(delete.value.text(), Some("/Old"));
+        assert_eq!(prepend.operation, Some(ListOp::Prepend));
         assert!(matches!(
-            binding.value.as_ref().and_then(Value::sequence),
+            prepend.value.sequence(),
             Some([Value::Path(path)]) if path == "/New"
         ));
         let metadata = prim.property("metadataOnly").unwrap();
@@ -218,20 +225,19 @@ def "Root" {
             );
         }
         let output = prim.property("outputs:surface.connect").unwrap();
-        assert!(field(&output.fields, "connectionPaths").is_none());
-        assert!(matches!(
-            output.value.as_ref().and_then(Value::sequence),
-            Some([Value::Path(path)]) if path == "/New.outputs:surface"
-        ));
+        assert!(output.value.is_none());
+        assert_eq!(output.fields[0].operation, Some(ListOp::Delete));
+        assert_eq!(output.fields[0].value.text(), Some("/Old.outputs:surface"));
+        assert_eq!(output.fields[1].operation, Some(ListOp::Prepend));
+        assert_eq!(output.fields[1].value.text(), Some("/New.outputs:surface"));
         assert_eq!(
             prim.value("outputs:surface").and_then(Value::text),
             Some("fallback")
         );
-        assert_eq!(prim.value("replaced").and_then(Value::text), Some("/Kept"));
-        assert_eq!(
-            prim.property("replaced").unwrap().fields[0].operation,
-            Some(ListOp::Append)
-        );
+        let replaced = prim.property("replaced").unwrap();
+        assert!(replaced.value.is_none());
+        assert_eq!(replaced.fields[0].value.text(), Some("/Kept"));
+        assert_eq!(replaced.fields[0].operation, Some(ListOp::Append));
         assert!(matches!(prim.value("cleared"), Some(Value::None)));
         for name in [
             "material:binding",
@@ -253,7 +259,7 @@ def "Root" {
 }
 
 #[test]
-fn usda_path_edits_compare_relative_and_absolute_targets() {
+fn usda_path_edits_keep_authored_relative_and_absolute_targets() {
     let source = br#"#usda 1.0
 def "World" {
     def "Alias" {
@@ -267,18 +273,43 @@ def "World" {
 "#;
     importer(|layer| {
         let prim = &layer.prims[1];
+        let [prepend, append, reorder] = prim.property("target").unwrap().fields.as_slice() else {
+            panic!("expected all three operations");
+        };
+        assert_eq!(prepend.operation, Some(ListOp::Prepend));
         assert!(matches!(
-            prim.value("target").and_then(Value::sequence),
+            prepend.value.sequence(),
             Some([Value::Path(looks), Value::Path(mesh)])
-                if looks == "/World/Looks" && mesh == "/World/Alias/Mesh"
+                if looks == "../Looks" && mesh == "Mesh"
         ));
-        assert!(matches!(
-            prim.value("outputs:test.connect").and_then(Value::sequence),
-            Some([Value::Path(path)]) if path == "/World/Alias.outputs:local"
-        ));
+        assert_eq!(append.operation, Some(ListOp::Append));
+        assert_eq!(append.value.text(), Some("/World/Looks"));
+        assert_eq!(reorder.operation, Some(ListOp::Reorder));
+        let connections = &prim.property("outputs:test.connect").unwrap().fields;
+        assert_eq!(connections[0].value.text(), Some(".outputs:local"));
+        assert_eq!(
+            connections[1].value.text(),
+            Some("/World/Alias.outputs:local")
+        );
     })
     .read_bytes("relative.usda", source)
     .unwrap();
+}
+
+#[test]
+fn hash_budget_includes_the_next_bucket_class_and_control_bytes() {
+    const RESOURCE: &str = "USDC unique tokens";
+    let bytes = hash_bytes::<&str>(57).unwrap();
+    let minimum = (128 * (size_of::<&str>() + 1)) as u64;
+    let ledger = SharedByteBudget::new(minimum);
+    let error = ledger.reserve(RESOURCE, bytes).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded { resource: RESOURCE, actual, maximum }
+            if *actual == bytes && *maximum == minimum
+    ));
+    assert_eq!(hash_bytes::<&str>(0).unwrap(), 0);
+    assert!(hash_bytes::<&str>(usize::MAX).is_err());
 }
 
 #[test]
@@ -437,10 +468,13 @@ fn preview_surface_connections_and_assets_are_typed() {
         assert_eq!(numbers(named("Place").value("inputs:scale").unwrap()), [2., 3.]);
         let binding = named("Triangle").property("material:binding").unwrap();
         assert_eq!(binding.type_name, "rel");
-        assert_eq!(binding.value.as_ref().unwrap().sequence().unwrap()[0].text(), Some("/World/Looks/Paint"));
+        assert!(binding.value.is_none());
+        assert_eq!(binding.fields[0].value.sequence().unwrap()[0].text(), Some("/World/Looks/Paint"));
         assert_eq!(binding.fields[0].operation, Some(ListOp::Prepend));
-        let output = named("Paint").value("outputs:surface.connect").unwrap();
-        assert_eq!(output.sequence().unwrap()[0].text(), Some("/World/Looks/Paint/Surface.outputs:surface"));
+        let output = named("Paint").property("outputs:surface.connect").unwrap();
+        assert!(output.value.is_none());
+        let appended = output.fields.iter().find(|field| field.operation == Some(ListOp::Append)).unwrap();
+        assert_eq!(appended.value.sequence().unwrap()[0].text(), Some("/World/Looks/Paint/Surface.outputs:surface"));
         let input = named("Place").property("inputs:in.connect").unwrap();
         assert_eq!(input.fields[0].operation, Some(ListOp::Append));
         assert!(matches!(field(&layer.fields, "customLayerData"), Some(Value::Dictionary(rows)) if rows.len() == 2));
@@ -640,22 +674,33 @@ fn keeps_local_preorder_and_authored_variant_metadata_in_both_encodings() {
                 Some(&[color][..])
             );
         }
-        let targets = root.value("sampleTargets").unwrap().sequence().unwrap();
-        assert_eq!(
-            targets
+        let targets = root.property("sampleTargets").unwrap();
+        assert!(targets.value.is_none());
+        assert_eq!(targets.fields.len(), 5);
+        for (operation, paths) in [
+            (ListOp::Delete, &["/A", "/Dead"][..]),
+            (ListOp::Add, &["/Extra", "/A"][..]),
+            (
+                ListOp::Prepend,
+                &["/Spare", "/A", "/FirstFollower", "/B", "/LastFollower"][..],
+            ),
+            (ListOp::Append, &["/Tail", "/Extra"][..]),
+            (ListOp::Reorder, &["/B", "/A"][..]),
+        ] {
+            let edit = targets
+                .fields
                 .iter()
-                .map(|value| value.text().unwrap())
-                .collect::<Vec<_>>(),
-            [
-                "/Spare",
-                "/B",
-                "/LastFollower",
-                "/Tail",
-                "/Extra",
-                "/A",
-                "/FirstFollower"
-            ]
-        );
+                .find(|field| field.operation == Some(operation))
+                .unwrap();
+            assert!(
+                edit.value
+                    .sequence()
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.text().unwrap())
+                    .eq(paths.iter().copied())
+            );
+        }
         for prim in [root, &layer.prims[3]] {
             let sets = prim
                 .fields
@@ -1031,8 +1076,25 @@ mod variant_specs {
             assert!(
                 matches!(root.value("indices"), Some(Value::I32Array(indices)) if indices == &[1, 2, 3])
             );
+            let target = root.property("target").unwrap();
+            assert!(target.value.is_none());
+            let prepended = target
+                .fields
+                .iter()
+                .find(|field| field.operation == Some(ListOp::Prepend))
+                .unwrap();
             assert!(
-                matches!(root.value("target").and_then(Value::sequence), Some([Value::Path(path)]) if path == "/World/Template")
+                matches!(prepended.value.sequence(), Some([Value::Path(path)])
+                if path == "/World/Template" || path == "Template")
+            );
+            let appended = target
+                .fields
+                .iter()
+                .find(|field| field.operation == Some(ListOp::Append))
+                .unwrap();
+            assert!(
+                matches!(appended.value.text(), Some("/World/Template"))
+                    || matches!(appended.value.sequence(), Some([Value::Path(path)]) if path == "/World/Template")
             );
         });
         importer.read_bytes("arcs.usdc", ARCS).unwrap();

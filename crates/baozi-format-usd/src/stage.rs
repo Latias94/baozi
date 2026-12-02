@@ -12,9 +12,10 @@ use crate::{
     visuals, xform,
 };
 
-use self::material_bindings::MaterialAncestors;
 pub(crate) use self::timeline::{Timeline, time_code_rate};
+use self::{display_primvars::DisplayAncestors, material_bindings::MaterialAncestors};
 
+pub(crate) mod display_primvars;
 mod instancer;
 mod material_bindings;
 mod timeline;
@@ -187,7 +188,7 @@ pub(crate) fn project(
     let mut scene = Scene::new();
     scene.name = index
         .default_prim()
-        .map(|row| copy_text(&index.nth(row).name, context))
+        .map(|row| copy_text(prim_label(index.nth(row)), context))
         .transpose()?;
     scene.space = space(layer)?;
     let mut projection = Projection {
@@ -238,6 +239,7 @@ struct MeshScope<'a, 'layer> {
     nodes: &'a [Option<NodeId>],
     skeletons: Skeletons<'layer>,
     material_ancestors: MaterialAncestors<'layer>,
+    display_ancestors: DisplayAncestors,
 }
 
 impl Projection<'_> {
@@ -284,17 +286,14 @@ impl Projection<'_> {
             };
             let authored_visible =
                 !read_visibility || authored_visibility(prim, index.path(row), ctx)? != Some(false);
+            let inherits_invisibility = row < invisible_until;
             if !authored_visible {
                 invisible_until = invisible_until.max(index.ends[row]);
             }
-            // Attachment visibility follows the USD namespace across transform resets.
-            let visible = row >= invisible_until;
             let point_instancer = prim_type == "PointInstancer";
-            if point_instancer {
-                if visible && !instancer::supported_host(index, row, 0, ctx)? {
-                    row = index.ends[row];
-                    continue;
-                }
+            if point_instancer && !instancer::supported_host(index, row, 0, ctx)? {
+                row = index.ends[row];
+                continue;
             } else {
                 check_prim_fields(prim, index.path(row), ctx)?;
             }
@@ -302,12 +301,14 @@ impl Projection<'_> {
             if xform.reset {
                 parent = None;
             }
+            let name = prim_label(prim);
+            let mut first_node = None;
             let mut transform_steps = xform.steps;
             if transform_steps.is_empty() {
                 let node = add_node(
                     &mut self.scene,
                     parent,
-                    Some(&prim.name),
+                    Some(name),
                     AuthoredTransform::IDENTITY,
                     self.budget,
                     ctx,
@@ -316,9 +317,10 @@ impl Projection<'_> {
             } else {
                 let last = transform_steps.len() - 1;
                 for (step, entry) in transform_steps.drain(..).enumerate() {
-                    let name = (step == last).then_some(prim.name.as_ref());
+                    let name = (step == last).then_some(name);
                     let node =
                         add_node(&mut self.scene, parent, name, entry.value, self.budget, ctx)?;
+                    first_node.get_or_insert(node);
                     if let Some(motion) = entry.motion {
                         self.timeline.add_motion(node, motion, self.budget)?;
                     }
@@ -327,24 +329,24 @@ impl Projection<'_> {
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
             self.scene[node].visible = authored_visible;
+            if xform.reset && inherits_invisibility {
+                self.scene[first_node.unwrap_or(node)].visible = false;
+            }
             if !is_geometry(prim_type) {
                 custom_properties::capture(prim, &mut self.scene[node].metadata, self.budget, ctx)?;
             }
             nodes[row] = Some(node);
             if point_instancer {
                 // Prototype descendants are only visited through the relationship targets.
-                if visible {
-                    push(&mut point_instancers, (row, node), self.budget)?;
-                }
+                push(&mut point_instancers, (row, node), self.budget)?;
                 row = index.ends[row];
                 continue;
             }
-            if visible
-                && (is_geometry(prim_type)
-                    || matches!(
-                        prim_type,
-                        "Camera" | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight"
-                    ))
+            if is_geometry(prim_type)
+                || matches!(
+                    prim_type,
+                    "Camera" | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight"
+                )
             {
                 push(&mut attachments, (row, node), self.budget)?;
             }
@@ -355,6 +357,7 @@ impl Projection<'_> {
             nodes: &nodes,
             skeletons: Skeletons::default(),
             material_ancestors: MaterialAncestors::default(),
+            display_ancestors: DisplayAncestors::default(),
         };
         for (row, node) in attachments {
             ctx.check_cancelled()?;
@@ -367,7 +370,24 @@ impl Projection<'_> {
                 _ => self.mesh(index, row, node, &mut meshes, ctx)?,
             }
         }
-        self.project_instancers(index, point_instancers, &mut meshes, ctx)
+        self.project_instancers(index, point_instancers, &mut meshes, ctx)?;
+        for (row, &node) in nodes.iter().enumerate() {
+            xform::checkpoint(row, ctx)?;
+            if let Some(node) = node
+                && index.nth(row).type_name == "Skeleton"
+            {
+                meshes.skeletons.project_unbound(
+                    index,
+                    row,
+                    node,
+                    &mut self.scene,
+                    &mut self.timeline,
+                    self.budget,
+                    ctx,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn mesh<'layer>(
@@ -379,7 +399,13 @@ impl Projection<'_> {
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
         let shapes = BlendShapes::read(index, row, self.budget, ctx)?;
-        let mut geometry = self.mesh_geometry(index, row, shapes.has_normal_offsets(), ctx)?;
+        let mut geometry = self.mesh_geometry(
+            index,
+            row,
+            shapes.has_normal_offsets(),
+            &mut scope.display_ancestors,
+            ctx,
+        )?;
         shapes.apply(&mut geometry, self.budget, ctx)?;
         let projected_node = |row: usize| scope.nodes.get(row).copied().flatten();
         let skeleton_binding = scope.skeletons.bind(
@@ -418,6 +444,7 @@ impl Projection<'_> {
         index: &Index<'layer, '_>,
         row: usize,
         morph_normals: bool,
+        display_ancestors: &mut DisplayAncestors,
         ctx: &mut ImportContext<'_>,
     ) -> Result<mesh::Geometry<'layer>, ImportError> {
         ImportLimits::check_count(
@@ -437,6 +464,10 @@ impl Projection<'_> {
         } else {
             mesh::read(prim, subsets, self.budget, ctx)?
         };
+        if let Some(name) = authored_display_name(prim) {
+            geometry.mesh.name = Some(copy_text(name, ctx)?);
+        }
+        display_ancestors.apply(index, row, &mut geometry.mesh.primitives, self.budget, ctx)?;
         custom_properties::capture(prim, &mut geometry.mesh.metadata, self.budget, ctx)?;
         Ok(geometry)
     }
@@ -518,6 +549,17 @@ impl Projection<'_> {
 
 pub(crate) fn is_geometry(kind: &str) -> bool {
     kind == "Mesh" || geom::supported(kind)
+}
+
+pub(crate) fn prim_label<'a>(prim: &'a Prim<'_>) -> &'a str {
+    authored_display_name(prim).unwrap_or(&prim.name)
+}
+
+fn authored_display_name<'a>(prim: &'a Prim<'_>) -> Option<&'a str> {
+    match field(&prim.fields, "displayName") {
+        Some(Value::Text(name)) => Some(name),
+        _ => None,
+    }
 }
 
 fn has_items(value: &Value<'_>) -> bool {

@@ -352,10 +352,16 @@ def SkelRoot "Rig" {
 "#;
 
 #[test]
-fn a_dummy_skeleton_supplies_morph_animation_without_creating_skin_or_joint_rows() {
+fn morph_only_binding_keeps_authored_joints_without_creating_a_skin() {
     let scene = strict(MORPH_ONLY_DUMMY_RIG);
     assert!(scene.skins.is_empty());
-    assert_eq!(scene.nodes.len(), 3);
+    assert_eq!(scene.nodes.len(), 4);
+    assert!(
+        scene
+            .canonical_node_paths()
+            .iter()
+            .any(|path| path == "/Rig/MorphRig/Root")
+    );
     assert!(scene.meshes[0].primitives[0].influences.is_none());
     assert_eq!(scene.meshes[0].default_morph_weights, [0.25]);
     let [channel] = scene.animations[0].channels.as_slice() else {

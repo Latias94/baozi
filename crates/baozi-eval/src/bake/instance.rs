@@ -149,9 +149,8 @@ impl StaticScene<'_> {
             options.check()?;
             let primitive = prepared.get(&index).unwrap_or(&source.primitives[index]);
             let result = (|| {
+                self.budget.charge_primitive(primitive, options)?;
                 let placement = sampled.place(primitive, local)?;
-                self.budget
-                    .charge_baked_primitive(primitive, placement.is_reflected(), options)?;
                 deform(
                     primitive,
                     placement,
@@ -159,6 +158,9 @@ impl StaticScene<'_> {
                     (true, true),
                     &mut self.evaluated,
                 )?;
+                if self.evaluated.has_reflected_faces() {
+                    self.budget.charge_reflected_indices(primitive, options)?;
+                }
                 materialize(primitive, &mut self.evaluated, (true, true), cancellation)
             })();
             mesh.primitives

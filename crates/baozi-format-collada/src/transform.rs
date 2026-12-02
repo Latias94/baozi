@@ -30,10 +30,14 @@ impl Kind {
 pub(crate) struct Transform {
     pub(crate) kind: Kind,
     pub(crate) values: [f64; 16],
+    pub(crate) translation_scale: f64,
 }
 
 impl Transform {
-    pub(crate) fn read(element: Element<'_>) -> Result<Option<Self>, ImportError> {
+    pub(crate) fn read(
+        element: Element<'_>,
+        translation_scale: f64,
+    ) -> Result<Option<Self>, ImportError> {
         let kind = match element.name() {
             "matrix" => Kind::Matrix,
             "translate" => Kind::Translate,
@@ -64,16 +68,28 @@ impl Transform {
                 element.name()
             )));
         }
-        Ok(Some(Self { kind, values }))
+        Ok(Some(Self {
+            kind,
+            values,
+            translation_scale,
+        }))
     }
 
     pub(crate) fn authored(self) -> Result<AuthoredTransform, ImportError> {
         let values = self.values;
         let triple = |start: usize| [values[start], values[start + 1], values[start + 2]];
-        let packed = |start| Vec3::from(triple(start).map(|value| value as f32));
+        let translation = |value| value * self.translation_scale;
         let transform = match self.kind {
-            Kind::Translate => trs(packed(0), Quat::IDENTITY, Vec3::ONE),
-            Kind::Scale => trs(Vec3::ZERO, Quat::IDENTITY, packed(0)),
+            Kind::Translate => trs(
+                Vec3::from(triple(0).map(|value| translation(value) as f32)),
+                Quat::IDENTITY,
+                Vec3::ONE,
+            ),
+            Kind::Scale => trs(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::from(triple(0).map(|value| value as f32)),
+            ),
             Kind::Rotate => {
                 let axis = unit(triple(0))
                     .or_else(|| (values[3] == 0.0).then_some([1.0, 0.0, 0.0]))
@@ -88,8 +104,13 @@ impl Transform {
                 )
             }
             Kind::Matrix => {
-                let rows: [[f32; 4]; 4] =
-                    std::array::from_fn(|i| std::array::from_fn(|j| values[4 * i + j] as f32));
+                let mut values = values;
+                for lane in [3, 7, 11] {
+                    values[lane] = translation(values[lane]);
+                }
+                let rows: [[f32; 4]; 4] = std::array::from_fn(|row| {
+                    std::array::from_fn(|column| values[4 * row + column] as f32)
+                });
                 AuthoredTransform::Matrix(Mat4::from(rows).transpose())
             }
             Kind::Lookat => {
@@ -105,7 +126,7 @@ impl Transform {
                     column(right, 0.0),
                     column(up, 0.0),
                     column(backward, 0.0),
-                    column(eye, 1.0),
+                    column(eye.map(translation), 1.0),
                 ]))
             }
             Kind::Skew => {

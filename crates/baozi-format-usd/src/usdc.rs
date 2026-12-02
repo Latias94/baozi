@@ -17,7 +17,7 @@ use std::mem::size_of;
 use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
-use crate::layer::{Layer, Name};
+use crate::layer::{Layer, Name, hash_table_bytes as hash_bytes};
 
 pub(crate) fn read<'a>(
     bytes: &'a [u8],
@@ -43,18 +43,6 @@ fn size(count: usize, width: usize) -> Result<usize, ImportError> {
     count
         .checked_mul(width)
         .ok_or_else(|| invalid("USDC byte count overflow"))
-}
-
-fn hash_bytes<T>(count: usize) -> Result<u64, ImportError> {
-    if count == 0 {
-        return Ok(0);
-    }
-    // Include vacant buckets, their control bytes, and padding for small tables.
-    let bytes = size(count.max(4), 2 * (size_of::<T>() + 1))?;
-    bytes
-        .checked_add(32)
-        .map(|bytes| bytes as u64)
-        .ok_or_else(|| invalid("USDC hash table size overflow"))
 }
 
 /// Checkpoints keep even a single long string, literal, or LZ4 match cancellable.

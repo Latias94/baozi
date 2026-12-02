@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use baozi_core::{
-    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationPointerValue,
-    AnimationTarget, AnimationValues, GltfAnimationPointer, GltfPointerHost, MaterialId, Scene,
-    TextureTransform, Vec2,
+    AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
+    AnimationPointerValue, AnimationTarget, AnimationValues, GltfAnimationPointer, GltfPointerHost,
+    MaterialId, Scene, TextureTransform, Vec2,
 };
 
 use super::super::topology::{CHECK_INTERVAL, checkpoint};
@@ -15,9 +15,9 @@ pub(super) fn flip_transform(transform: &mut TextureTransform) -> Result<(), Pos
     // F * T * F for F(u, v) = (u, 1 - v). A zero pivot is required by glTF pointers.
     if transform.pivot == Vec2::ZERO {
         transform.offset = flip_offset(
-            transform.offset.to_array(),
+            transform.offset.to_array().map(f64::from),
             transform.rotation,
-            transform.scale.y,
+            f64::from(transform.scale.y),
             false,
         )?
         .into();
@@ -30,18 +30,14 @@ pub(super) fn flip_transform(transform: &mut TextureTransform) -> Result<(), Pos
 }
 
 fn flip_offset(
-    [u, v]: [f32; 2],
+    [u, v]: [f64; 2],
     rotation: f32,
-    scale_y: f32,
+    scale_y: f64,
     derivative: bool,
 ) -> Result<[f32; 2], PostProcessError> {
     let (sin, cos) = f64::from(rotation).sin_cos();
-    let scale_y = f64::from(scale_y);
     let origin_v = if derivative { 0.0 } else { 1.0 };
-    let converted = [
-        f64::from(u) - sin * scale_y,
-        origin_v - f64::from(v) - cos * scale_y,
-    ];
+    let converted = [u - sin * scale_y, origin_v - v - cos * scale_y];
     let converted = converted.map(|value| value as f32);
     if !converted.into_iter().all(f32::is_finite) {
         return Err(PostProcessError::invalid(
@@ -255,13 +251,24 @@ impl Channels {
             };
             (template, exact)
         };
+        let merged = match (exact, offset, scale) {
+            (false, Some(offset), Some(scale)) => {
+                union_linear_offset(offset, scale, base.rotation, rotation, ctx)?
+            }
+            _ => None,
+        };
         let (template, scale, rotation) = if exact {
             (template, scale, rotation)
         } else {
             (offset.map(|curve| curve.channel), None, None)
         };
 
-        if let Some(template) = template {
+        let exact = exact || merged.is_some();
+        if let Some(merged) = merged {
+            let channel = &mut clip.channels[self.offset.expect("merged offset channel")];
+            channel.timestamps = merged.timestamps;
+            channel.values = AnimationValues::Vec2(merged.rows);
+        } else if let Some(template) = template {
             let count = row_count(template).ok_or_else(invalid_curve)?;
             let mut rows = reserved(count)?;
             for index in 0..count {
@@ -275,7 +282,12 @@ impl Channels {
                     curve.rows[index][1]
                 });
                 let rotation = rotation.map_or(base.rotation, |curve| curve.rows[index]);
-                rows.push(flip_offset(offset, rotation, scale_y, derivative)?);
+                rows.push(flip_offset(
+                    offset.map(f64::from),
+                    rotation,
+                    f64::from(scale_y),
+                    derivative,
+                )?);
             }
             let values = AnimationValues::Vec2(rows);
             if let Some(index) = self.offset {
@@ -306,6 +318,83 @@ impl Channels {
     }
 }
 
+struct OffsetKeys {
+    timestamps: Vec<f64>,
+    rows: Vec<[f32; 2]>,
+}
+
+fn union_linear_offset(
+    offset: Curve<'_, [f32; 2]>,
+    scale: Curve<'_, [f32; 2]>,
+    base_rotation: f32,
+    rotation: Option<Curve<'_, f32>>,
+    ctx: &PassContext<'_>,
+) -> Result<Option<OffsetKeys>, PostProcessError> {
+    use AnimationExtrapolation::{Clamp, Linear, PingPong, Repeat, SourceDefault};
+
+    if offset.channel.interpolation != AnimationInterpolation::Linear
+        || scale.channel.interpolation != AnimationInterpolation::Linear
+        || offset.channel.extrapolation != scale.channel.extrapolation
+    {
+        return Ok(None);
+    }
+    let offset_times = &offset.channel.timestamps;
+    let scale_times = &scale.channel.timestamps;
+    if offset_times.is_empty() || scale_times.is_empty() {
+        return Err(invalid_curve());
+    }
+    let extrapolation = offset.channel.extrapolation;
+    let compatible = match extrapolation {
+        Clamp | Linear => true,
+        SourceDefault | Repeat | PingPong => {
+            offset_times.first() == scale_times.first() && offset_times.last() == scale_times.last()
+        }
+        _ => false,
+    };
+    if !compatible {
+        return Ok(None);
+    }
+    let rotation = if let Some(curve) = rotation {
+        if extrapolation == SourceDefault {
+            return Ok(None);
+        }
+        let Some(angle) = curve.constant_value(ctx)? else {
+            return Ok(None);
+        };
+        angle
+    } else {
+        base_rotation
+    };
+
+    let capacity = offset_times.len().saturating_add(scale_times.len());
+    let mut timestamps = reserved(capacity)?;
+    let mut rows = reserved(capacity)?;
+    let (mut next_offset, mut next_scale) = (0, 0);
+    while let Some(time) = offset_times
+        .get(next_offset)
+        .copied()
+        .into_iter()
+        .chain(scale_times.get(next_scale).copied())
+        .reduce(f64::min)
+    {
+        checkpoint(Some(ctx), timestamps.len())?;
+        if !(0.0..=f64::MAX).contains(&time) || timestamps.last().is_some_and(|&last| last >= time)
+        {
+            return Err(invalid_curve());
+        }
+        let sampled_offset = offset.sample_linear(time, &mut next_offset);
+        let [_, sampled_scale_y] = scale.sample_linear(time, &mut next_scale);
+        rows.push(flip_offset(
+            sampled_offset,
+            rotation,
+            sampled_scale_y,
+            false,
+        )?);
+        timestamps.push(time);
+    }
+    Ok(Some(OffsetKeys { timestamps, rows }))
+}
+
 #[derive(Clone, Copy)]
 struct Curve<'a, T> {
     channel: &'a AnimationChannel,
@@ -318,6 +407,60 @@ impl<'a, T> Curve<'a, T> {
             return Err(invalid_curve());
         }
         Ok(Self { channel, rows })
+    }
+}
+
+impl Curve<'_, f32> {
+    fn constant_value(self, ctx: &PassContext<'_>) -> Result<Option<f32>, PostProcessError> {
+        if !matches!(
+            self.channel.extrapolation,
+            AnimationExtrapolation::Clamp
+                | AnimationExtrapolation::Linear
+                | AnimationExtrapolation::Repeat
+                | AnimationExtrapolation::PingPong
+        ) {
+            return Ok(None);
+        }
+        let key = usize::from(matches!(
+            self.channel.interpolation,
+            AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier
+        ));
+        let value = *self.rows.get(key).ok_or_else(invalid_curve)?;
+        Ok(changing_curve(Some(self), value, |sample| sample, ctx)?
+            .is_none()
+            .then_some(value))
+    }
+}
+
+impl Curve<'_, [f32; 2]> {
+    fn sample_linear(self, time: f64, next: &mut usize) -> [f64; 2] {
+        let timestamps = &self.channel.timestamps;
+        let row = |index: usize| self.rows[index].map(f64::from);
+        if timestamps.get(*next) == Some(&time) {
+            let value = row(*next);
+            *next += 1;
+            return value;
+        }
+        let last = timestamps.len() - 1;
+        let extrapolates = self.channel.extrapolation == AnimationExtrapolation::Linear && last > 0;
+        let (from, to) = match *next {
+            0 if extrapolates => (0, 1),
+            0 => return row(0),
+            index if index > last && extrapolates => (last, last - 1),
+            index if index > last => return row(last),
+            index => (index - 1, index),
+        };
+        let factor = (time - timestamps[from]) / (timestamps[to] - timestamps[from]);
+        let start = row(from);
+        let end = row(to);
+        std::array::from_fn(|lane| {
+            let delta = end[lane] - start[lane];
+            if delta == 0.0 {
+                start[lane]
+            } else {
+                start[lane] + delta * factor
+            }
+        })
     }
 }
 

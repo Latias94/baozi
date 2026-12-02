@@ -5,7 +5,7 @@ use baozi_core::vrm::{
 use baozi_core::*;
 use baozi_postprocess::*;
 
-use super::scene_with;
+use super::{animate_visibility, scene_with};
 
 fn triangle() -> Primitive {
     {
@@ -105,6 +105,57 @@ fn avatar_with_expression(expression: VrmExpression) -> VrmAvatar {
     let mut avatar = VrmAvatar::new("1.0");
     avatar.expressions = Some(expressions);
     avatar
+}
+
+#[test]
+fn bakes_texture_transforms_with_node_visibility_animation() {
+    let mut scene = scene_with(triangle());
+    add_texture(&mut scene, "tile");
+    let mut material = Material::default();
+    material.bindings.push(binding(TextureTransform {
+        offset: Vec2::new(2.0, 3.0),
+        ..Default::default()
+    }));
+    scene.add_material(material);
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, MeshId(0)).unwrap();
+    animate_visibility(&mut scene, node);
+    scene.validate().unwrap();
+    let animations = scene.animations.clone();
+    let mut material_driven = scene.clone();
+    material_driven.animations[0].channels[0] = AnimationChannel::new(
+        AnimationTarget::Pointer(
+            "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset".into(),
+        ),
+        AnimationInterpolation::Step,
+        vec![0.0, 1.0],
+        AnimationValues::Vec2(vec![[2.0, 3.0], [3.0, 3.0]]),
+    );
+
+    let diagnostics = Pipeline::new()
+        .with(BakeTextureTransforms)
+        .run(&mut scene)
+        .unwrap();
+
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let draw = &scene.meshes[0].primitives[0];
+    let baked = &scene[draw.material.unwrap()].bindings[0];
+    assert_eq!(baked.transform, TextureTransform::IDENTITY);
+    assert_eq!(
+        draw.texcoords[baked.uv_set as usize].values,
+        TexcoordValues::Vec3(vec![[2.0, 3.0, 0.1], [3.0, 3.0, 0.2], [2.0, 4.0, 0.3]])
+    );
+    assert_eq!(scene.animations, animations);
+    scene.validate().unwrap();
+
+    let before = material_driven.clone();
+    let diagnostics = Pipeline::new()
+        .with(BakeTextureTransforms)
+        .run(&mut material_driven)
+        .unwrap();
+    assert_eq!(material_driven, before);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].pass, "bake_texture_transforms");
 }
 
 #[test]

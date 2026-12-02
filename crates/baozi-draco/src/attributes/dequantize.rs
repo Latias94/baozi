@@ -15,9 +15,10 @@ pub(super) fn quantization(stream: &mut Stream<'_>, components: usize) -> Result
     Ok(())
 }
 
-pub(super) fn octahedral(stream: &mut Stream<'_>) -> Result<(), ImportError> {
-    if !(2..=30).contains(&stream.byte()?) {
+pub(super) fn octahedral(stream: &mut Stream<'_>) -> Result<u8, ImportError> {
+    let bits = stream.byte()?;
+    if !(2..=30).contains(&bits) {
         return Err(invalid("invalid octahedral normal precision"));
     }
-    Ok(())
+    Ok(bits)
 }

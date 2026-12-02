@@ -6,8 +6,8 @@ use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, Im
 
 use crate::{
     layer::{
-        Field, Layer, ListOp, MAX_VARIANT_DEPTH, Prim, Property, Specifier, Value, Variant,
-        VariantSet, push,
+        Field, Layer, MAX_VARIANT_DEPTH, Prim, Property, Specifier, Value, Variant, VariantSet,
+        push,
     },
     usdc::{
         Scratch, checkpoint, hash_bytes, invalid, owned_name,
@@ -465,6 +465,7 @@ impl<'a> Tables<'a> {
         let mut fields = Vec::new();
         let mut samples = None;
         let mut connections = None;
+        let mut connection_fields = Vec::new();
         let mut targets = None;
         for (i, field) in self.spec_fields(spec).enumerate() {
             checkpoint(values.ctx, i)?;
@@ -486,9 +487,12 @@ impl<'a> Tables<'a> {
                 "default" if !relationship => default = Some(field.value),
                 "timeSamples" if !relationship => samples = Some(field.value),
                 "connectionPaths" if !relationship => {
-                    connections = values.path_list(field.value)?
+                    connections =
+                        values.path_list(field.value, "connectionPaths", &mut connection_fields)?
                 }
-                "targetPaths" if relationship => targets = values.path_list(field.value)?,
+                "targetPaths" if relationship => {
+                    targets = values.path_list(field.value, "targetPaths", &mut fields)?
+                }
                 "typeName" | "default" | "timeSamples" | "connectionPaths" | "targetPaths" => {
                     return Err(invalid(
                         "unexpected field or representation for USDC property",
@@ -503,15 +507,14 @@ impl<'a> Tables<'a> {
         }
         let type_name =
             type_name.ok_or_else(|| invalid("USDC attribute is missing its type name"))?;
-        if let Some((value, operation)) = targets {
-            path_operation(&mut fields, "targetPaths", operation, values.budget)?;
+        if relationship {
             return push(
                 properties,
                 Property {
                     name: owned_name(name, "", values.ctx)?,
                     type_name,
                     is_custom,
-                    value: Some(value),
+                    value: targets,
                     fields,
                 },
                 values.budget,
@@ -530,17 +533,15 @@ impl<'a> Tables<'a> {
                 values.budget,
             )?;
         }
-        if let Some((value, operation)) = connections {
-            let mut fields = Vec::new();
-            path_operation(&mut fields, "connectionPaths", operation, values.budget)?;
+        if connections.is_some() || !connection_fields.is_empty() {
             push(
                 properties,
                 Property {
                     name: owned_name(name, ".connect", values.ctx)?,
                     type_name: owned_name(&type_name, "", values.ctx)?,
                     is_custom,
-                    value: Some(value),
-                    fields,
+                    value: connections,
+                    fields: connection_fields,
                 },
                 values.budget,
             )?;
@@ -560,26 +561,6 @@ impl<'a> Tables<'a> {
             values.budget,
         )
     }
-}
-
-fn path_operation(
-    fields: &mut Vec<Field<'_>>,
-    name: &'static str,
-    operation: Option<ListOp>,
-    budget: &DecodeBudget,
-) -> Result<(), ImportError> {
-    if let Some(operation) = operation {
-        push(
-            fields,
-            Field {
-                name: Cow::Borrowed(name),
-                value: Value::None,
-                operation: Some(operation),
-            },
-            budget,
-        )?;
-    }
-    Ok(())
 }
 
 fn structural_field(key: &str, rep: Rep, values: &Values<'_, '_, '_>) -> Result<bool, ImportError> {

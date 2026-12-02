@@ -7,12 +7,12 @@ use baozi_core::{
 use baozi_import::util::alloc::try_reserve;
 use baozi_import::util::number::{parse_f32, parse_i64};
 use baozi_import::{
-    AssetPath, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    MatchConfidence, util::text::TextScanner,
+    AssetPath, ByteReservation, DecodeBudget, ImportContext, ImportError, ImportErrorKind,
+    ImportLimits, ImportMode, MatchConfidence, util::text::TextScanner,
 };
 
 use super::{
-    GEOMETRY_CHUNK,
+    DECODED_BYTES, GEOMETRY_CHUNK, STAGING_BYTES,
     batch::{
         Batch, BatchKey, Corner, Element, Geometry, Group, SourceUv, SourceVertex, VertexColor, row,
     },
@@ -67,14 +67,16 @@ pub(super) fn read(
         },
         ..Parser::default()
     };
+    let mut staging = ctx.budget().reserve(STAGING_BYTES, 0)?;
+    let decoded = DecodeBudget::new(*ctx.limits(), ctx.budget()).with_resource(DECODED_BYTES);
     scan_statements(
         text,
         has_original_offsets,
         origin,
         ctx,
-        |record, location, ctx| parser.parse(record, location, ctx),
+        |record, location, ctx| parser.parse(record, location, ctx, &mut staging, &decoded),
     )?;
-    parser.finish(ctx)
+    parser.finish(ctx, staging)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,6 +219,7 @@ struct Parser<'a> {
     scene: Scene,
     geometry: Geometry,
     corners: Vec<Corner>,
+    corner_high_water: usize,
     batch: Option<Batch>,
     object_name: String,
     object_ordinal: Option<usize>,
@@ -234,6 +237,8 @@ impl<'a> Parser<'a> {
         text: &str,
         at: Location<'a>,
         ctx: &mut ImportContext<'_>,
+        staging: &mut ByteReservation,
+        decoded: &DecodeBudget,
     ) -> Result<(), ImportError> {
         let (keyword, args) = statement(text);
         match keyword {
@@ -247,6 +252,9 @@ impl<'a> Parser<'a> {
                     geometry.vertices.len(),
                     ctx.limits().max_vertices,
                 )?;
+                let bytes = size_of::<SourceVertex>()
+                    + usize::from(color.is_some()) * size_of::<VertexColor>();
+                staging.reserve_more(STAGING_BYTES, bytes as u64)?;
                 let color = if let Some(color) = color {
                     try_reserve(&mut geometry.colors, 1, "OBJ source colors")?;
                     geometry.colors.push(color);
@@ -267,6 +275,7 @@ impl<'a> Parser<'a> {
                     table.len(),
                     ctx.limits().max_indices,
                 )?;
+                staging.reserve_more(STAGING_BYTES, size_of::<SourceUv>() as u64)?;
                 try_reserve(table, 1, "OBJ source texture coordinates")?;
                 table.push(SourceUv {
                     value,
@@ -279,6 +288,7 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| at.error("invalid OBJ normal"))?;
                 let table = &mut self.geometry.normals;
                 check_table("OBJ normals", table.len(), ctx.limits().max_indices)?;
+                staging.reserve_more(STAGING_BYTES, size_of::<[f32; 3]>() as u64)?;
                 try_reserve(table, 1, "OBJ source normals")?;
                 table.push(value);
             }
@@ -304,7 +314,7 @@ impl<'a> Parser<'a> {
             "usemtl" => self.materials.select(args, at)?,
             _ => {
                 if let Some(kind) = ElementKind::from_keyword(keyword) {
-                    return self.element(kind, args, at, ctx);
+                    return self.element(kind, args, at, ctx, staging, decoded);
                 }
                 ImportLimits::check_count("OBJ keyword bytes", keyword.len(), MAX_NUMBER_BYTES)?;
                 let message = format!("unsupported OBJ statement '{keyword}'");
@@ -323,6 +333,8 @@ impl<'a> Parser<'a> {
         args: &str,
         at: Location<'_>,
         ctx: &mut ImportContext<'_>,
+        staging: &mut ByteReservation,
+        decoded: &DecodeBudget,
     ) -> Result<(), ImportError> {
         let sizes = [
             self.geometry.vertices.len(),
@@ -359,6 +371,10 @@ impl<'a> Parser<'a> {
                 uv_width = uv_width.max(self.geometry.texcoords[row(id)].width);
             }
             normal_count += usize::from(corner.normal.is_some());
+            if self.corners.len() == self.corner_high_water {
+                staging.reserve_more(STAGING_BYTES, size_of::<Corner>() as u64)?;
+                self.corner_high_water += 1;
+            }
             try_reserve(&mut self.corners, 1, "OBJ element corners")?;
             self.corners.push(corner);
         }
@@ -398,7 +414,13 @@ impl<'a> Parser<'a> {
         if !self.object_has_mesh {
             self.start_mesh(ctx)?;
         }
-        let batch = self.batch.get_or_insert_with(|| Batch::new(key));
+        if self.batch.is_none() {
+            self.batch = Some(Batch::new(key, ctx)?);
+        }
+        let batch = self
+            .batch
+            .as_mut()
+            .expect("OBJ has an active geometry batch");
         let index_count = kind.index_count(count);
         let element = Element {
             corners: &self.corners,
@@ -408,7 +430,13 @@ impl<'a> Parser<'a> {
                 .then_some(self.smoothing)
                 .flatten(),
         };
-        batch.add_element(element, &self.geometry, &mut self.output_vertices, ctx)?;
+        batch.add_element(
+            element,
+            &self.geometry,
+            &mut self.output_vertices,
+            ctx,
+            decoded,
+        )?;
         self.output_indices += index_count;
         Ok(())
     }
@@ -467,11 +495,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn finish(mut self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+    fn finish(
+        mut self,
+        ctx: &mut ImportContext<'_>,
+        staging: ByteReservation,
+    ) -> Result<Scene, ImportError> {
         self.flush_batch(ctx)?;
         if self.scene.meshes.is_empty() {
             return Err(ImportError::invalid_data("OBJ contains no geometry"));
         }
+        drop(self.geometry);
+        drop(self.corners);
+        drop(staging);
         self.materials.finish(&mut self.scene, ctx)?;
         Ok(self.scene)
     }

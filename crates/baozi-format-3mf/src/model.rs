@@ -7,11 +7,12 @@ use baozi_core::{
     Mat4, MetadataMap, MetadataValue, MipmapFilter, Sampler, TexelFilter, TextureAddressMode,
 };
 use baozi_import::{
-    AssetPath, ImportContext, ImportError, ImportLimits, ImportMode, util::xml::StartTag,
+    AssetPath, ByteReservation, ImportContext, ImportError, ImportLimits, ImportMode,
+    util::xml::StartTag,
 };
 
 use crate::{
-    invalid,
+    STAGING_BYTES, invalid,
     opc::{MODEL_TYPE, Package, Relationships, package_path_required},
     push, put,
     xml::{CORE, MATERIAL, PRODUCTION, Xml, attrs, charge_metadata_bytes, required},
@@ -80,7 +81,6 @@ pub(crate) struct Placement {
     pub(crate) transform: Option<Box<Mat4>>,
 }
 
-#[derive(Default)]
 pub(crate) struct ParseCounts {
     resource_slots: usize,
     material_properties: usize,
@@ -88,6 +88,21 @@ pub(crate) struct ParseCounts {
     vertices: usize,
     meshes: usize,
     indices: usize,
+    geometry: ByteReservation,
+}
+
+impl ParseCounts {
+    pub(crate) fn new(context: &ImportContext<'_>) -> Result<Self, ImportError> {
+        Ok(Self {
+            resource_slots: 0,
+            material_properties: 0,
+            placements: 0,
+            vertices: 0,
+            meshes: 0,
+            indices: 0,
+            geometry: context.budget().reserve(STAGING_BYTES, 0)?,
+        })
+    }
 }
 
 impl<'package> Model<'package> {
@@ -454,6 +469,9 @@ fn read_mesh(
                 if xml.is(&start, CORE, "vertex") {
                     counts.vertices += 1;
                     ImportLimits::check_count("vertices", counts.vertices, limits.max_vertices)?;
+                    counts
+                        .geometry
+                        .reserve_more(STAGING_BYTES, size_of::<[f64; 3]>() as u64)?;
                     let [x_coord, y_coord, z_coord] = attrs(&start, ["x", "y", "z"])?;
                     push(
                         &mut vertices,
@@ -473,6 +491,9 @@ fn read_mesh(
                 if xml.is(&start, CORE, "triangle") {
                     counts.indices = counts.indices.saturating_add(3);
                     ImportLimits::check_count("indices", counts.indices, limits.max_indices)?;
+                    counts
+                        .geometry
+                        .reserve_more(STAGING_BYTES, size_of::<Triangle>() as u64)?;
                     push(
                         &mut triangles,
                         read_triangle(&start, mode)?,
@@ -686,7 +707,7 @@ mod tests {
                 };
                 let mut counts = ParseCounts {
                     material_properties: MAX_MATERIAL_PROPERTY_ENTRIES - 2,
-                    ..Default::default()
+                    ..ParseCounts::new(context)?
                 };
                 for (bytes, root) in [
                     (bases.as_bytes(), (CORE, "basematerials")),

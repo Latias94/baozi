@@ -574,20 +574,6 @@ impl<'a> Tables<'a> {
         Ok(Cow::Owned(text))
     }
 
-    pub(super) fn require_path(&self, id: u32) -> Result<(), ImportError> {
-        if self
-            .paths
-            .lookup
-            .rows
-            .get(id as usize)
-            .is_some_and(Option::is_some)
-        {
-            Ok(())
-        } else {
-            Err(invalid("missing or invalid USDC path list index"))
-        }
-    }
-
     fn spec_fields(&self, spec: Spec) -> impl Iterator<Item = FieldRep> + '_ {
         self.sets.rows[spec.start..]
             .iter()

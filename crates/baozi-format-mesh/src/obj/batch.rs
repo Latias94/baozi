@@ -6,9 +6,9 @@ use baozi_core::{
     TypedAttribute,
 };
 use baozi_import::util::alloc::try_reserve;
-use baozi_import::{ImportContext, ImportError, ImportErrorKind};
+use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportErrorKind};
 
-use super::{GEOMETRY_CHUNK, check_table, copy_string};
+use super::{GEOMETRY_CHUNK, STAGING_BYTES, check_table, copy_string};
 
 #[derive(Clone, Copy)]
 pub(super) struct SourceVertex {
@@ -78,6 +78,7 @@ pub(super) struct BatchKey {
 pub(super) struct Batch {
     pub(super) key: BatchKey,
     remap: HashMap<u32, u32>,
+    remap_bytes: ByteReservation,
     positions: Vec<[f32; 3]>,
     colors: Option<(Vec<[f32; 4]>, Vec<u32>)>,
     indices: Vec<u32>,
@@ -90,10 +91,11 @@ pub(super) struct Batch {
 }
 
 impl Batch {
-    pub(super) fn new(key: BatchKey) -> Self {
-        Self {
+    pub(super) fn new(key: BatchKey, ctx: &ImportContext<'_>) -> Result<Self, ImportError> {
+        Ok(Self {
             key,
             remap: HashMap::new(),
+            remap_bytes: ctx.budget().reserve(STAGING_BYTES, 0)?,
             positions: Vec::new(),
             colors: None,
             indices: Vec::new(),
@@ -107,7 +109,7 @@ impl Batch {
             smoothing: None,
             face_count: 0,
             groups: Vec::new(),
-        }
+        })
     }
 
     pub(super) fn add_element(
@@ -116,6 +118,7 @@ impl Batch {
         geometry: &Geometry,
         output_vertices: &mut usize,
         ctx: &ImportContext<'_>,
+        decoded: &DecodeBudget,
     ) -> Result<(), ImportError> {
         let count = element.corners.len();
         let topology = self.key.topology;
@@ -130,6 +133,28 @@ impl Batch {
             }
         };
         self.record_group(element.group, faces, ctx)?;
+        let smoothing_count = match (&self.smoothing, element.smoothing) {
+            (None, None) => 0,
+            (None, Some(_)) => self.face_count + 1,
+            (Some(_), _) => 1,
+        };
+        let additional = element.index_count;
+        decoded.charge_arrays(&[
+            (additional, size_of::<u32>()),
+            (
+                additional,
+                usize::from(self.key.uv_width) * size_of::<f32>(),
+            ),
+            (
+                additional,
+                usize::from(self.key.normals) * size_of::<[f32; 3]>(),
+            ),
+            (
+                usize::from(topology == TopologyKind::Polygons),
+                size_of::<u32>(),
+            ),
+            (smoothing_count, size_of::<u32>()),
+        ])?;
         if topology == TopologyKind::Polygons {
             try_reserve(&mut self.face_sizes, 1, "OBJ polygon face sizes")?;
             self.face_sizes.push(count as u32);
@@ -145,7 +170,6 @@ impl Batch {
         }
         self.face_count += faces;
 
-        let additional = element.index_count;
         try_reserve(&mut self.indices, additional, "OBJ indices")?;
         if let Some(normals) = &mut self.normals {
             try_reserve(normals, additional, "OBJ corner normals")?;
@@ -168,7 +192,8 @@ impl Batch {
             if index != 0 && index.is_multiple_of(GEOMETRY_CHUNK) {
                 ctx.check_cancelled()?;
             }
-            let vertex = self.local_vertex(corner.vertex, geometry, output_vertices, ctx)?;
+            let vertex =
+                self.local_vertex(corner.vertex, geometry, output_vertices, ctx, decoded)?;
             self.push_corner(vertex, corner, geometry);
             // In a polyline, each interior corner belongs to both adjacent edges.
             if topology == TopologyKind::Lines && index != 0 && index + 1 != count {
@@ -184,11 +209,27 @@ impl Batch {
         geometry: &Geometry,
         output_vertices: &mut usize,
         ctx: &ImportContext<'_>,
+        decoded: &DecodeBudget,
     ) -> Result<u32, ImportError> {
         if let Some(&local) = self.remap.get(&source) {
             return Ok(local);
         }
         check_table("vertices", *output_vertices, ctx.limits().max_vertices)?;
+        let vertex = geometry.vertices[source as usize];
+        let color = vertex.color.map(|id| geometry.colors[row(id)]);
+        let colors = if self.colors.is_some() {
+            1
+        } else if color.is_some() {
+            self.positions.len() + 1
+        } else {
+            0
+        };
+        decoded.charge_arrays(&[
+            (1, size_of::<[f32; 3]>()),
+            (colors, size_of::<[f32; 4]>() + size_of::<u32>()),
+        ])?;
+        self.remap_bytes
+            .reserve_more(STAGING_BYTES, size_of::<(u32, u32)>() as u64)?;
         self.remap
             .try_reserve(1)
             .map_err(|_| ImportErrorKind::Allocation {
@@ -196,8 +237,6 @@ impl Batch {
                 additional: 1,
             })?;
         try_reserve(&mut self.positions, 1, "OBJ positions")?;
-        let vertex = geometry.vertices[source as usize];
-        let color = vertex.color.map(|id| geometry.colors[row(id)]);
         if self.colors.is_none() && color.is_some() {
             let (mut colors, mut widths) = (Vec::new(), Vec::new());
             let prior = self.positions.len();

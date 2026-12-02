@@ -180,7 +180,8 @@ def Material "Mat" (
         assert_eq!(binding.type_name, "rel");
         assert_eq!(binding.fields[0].name, "targetPaths");
         assert_eq!(binding.fields[0].operation, Some(ListOp::Prepend));
-        assert!(matches!(binding.value.as_ref().and_then(Value::sequence), Some([Value::Path(target)]) if target == "/Mat"));
+        assert!(binding.value.is_none());
+        assert!(matches!(binding.fields[0].value.sequence(), Some([Value::Path(target)]) if target == "/Mat"));
         assert_eq!(material.value("link.default").and_then(Value::text), Some("../Target"));
         assert!(material.property("outputs:preview").unwrap().value.is_none());
     }).unwrap();

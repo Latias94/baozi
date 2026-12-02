@@ -28,6 +28,40 @@ fn scene_with(primitive: Primitive) -> Scene {
     }
 }
 
+fn animate_visibility(scene: &mut Scene, node: NodeId) {
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer(format!(
+                "/nodes/{}/extensions/KHR_node_visibility/visible",
+                node.0
+            )),
+            AnimationInterpolation::Step,
+            vec![0.0, 1.0],
+            AnimationValues::Bool(vec![false, true]),
+        )],
+    ));
+}
+
+fn animate_transmission(scene: &mut Scene) -> MaterialId {
+    let mut material = Material::default();
+    material.transmission = Some(TransmissionFactors { factor: 0.0 });
+    let material = scene.add_material(material);
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer(format!(
+                "/materials/{}/extensions/KHR_materials_transmission/transmissionFactor",
+                material.0
+            )),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![0.0, 0.8]),
+        )],
+    ));
+    material
+}
+
 fn polygon(positions: Vec<[f32; 3]>) -> Primitive {
     let count = positions.len() as u32;
     let mut primitive = Primitive::new(TopologyKind::Polygons, Positions::F32(positions));
@@ -448,6 +482,32 @@ fn handedness_only_conversion_preserves_winding_while_scaling_and_flipping_uvs()
         panic!("expected 2D UVs")
     };
     assert_eq!(uv, &[[0., 0.75], [1., 0.75], [0., 0.25]]);
+}
+
+#[test]
+fn converts_geometry_without_warning_about_visibility_animation() {
+    let mut scene = scene_with(polygon(vec![[0.0; 3], [4.0, 0.0, 0.0], [0.0, 2.0, 0.0]]));
+    scene.space.unit_scale_to_meters = Some(0.5);
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, MeshId(0)).unwrap();
+    animate_visibility(&mut scene, node);
+    scene.validate().unwrap();
+    let animations = scene.animations.clone();
+
+    let diagnostics = Pipeline::new()
+        .with(ConvertSpace::gltf())
+        .run(&mut scene)
+        .unwrap();
+
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(scene.space, SceneSpace::GLTF);
+    let positions = &scene.meshes[0].primitives[0].positions;
+    assert_eq!(
+        positions.as_f32().unwrap(),
+        &[[0.0; 3], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    );
+    assert_eq!(scene.animations, animations);
+    scene.validate().unwrap();
 }
 
 #[test]

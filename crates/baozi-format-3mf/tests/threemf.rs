@@ -2,7 +2,8 @@ use std::{fmt::Write as _, fs, io::Write, path::Path};
 
 use baozi_core::{
     AttributeDomain, Axis, ColorInterpretation, FrontFaceWinding, Handedness, MetadataValue,
-    NodeId, TexcoordValues, TextureAddressMode, TextureChannelSwizzle, TextureRole, UvOrigin, Vec3,
+    NodeId, Primitive, TexcoordValues, TextureAddressMode, TextureChannelSwizzle, TextureRole,
+    UvOrigin, Vec3,
 };
 use baozi_format_3mf::ThreeMfImporter;
 use baozi_import::{
@@ -33,6 +34,11 @@ const CONTENT_TYPES_RETAINED_BYTES: usize = "rels".len()
 
 const VERTICES: &str = r#"<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>"#;
 const TRIANGLE: &str = r#"<triangle v1="0" v2="1" v3="2"/>"#;
+const TRIANGLE_STAGING_BYTES: u64 =
+    (3 * size_of::<[f64; 3]>() + size_of::<[u32; 3]>() + 4 * size_of::<Option<u32>>()) as u64;
+const TRIANGLE_DECODED_BYTES: u64 =
+    (size_of::<Primitive>() + 3 * size_of::<[f64; 3]>() + size_of::<[u32; 3]>()) as u64;
+const TRIANGLE_REMAP_BYTES: u64 = (3 * size_of::<(u32, u32)>()) as u64;
 
 fn importer(mode: ImportMode) -> Importer {
     let mut registry = FormatRegistry::new();
@@ -419,6 +425,98 @@ fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrect
 }
 
 #[test]
+fn omitting_either_secondary_property_makes_the_first_property_uniform() {
+    let colors = r##"<materials:colorgroup id="2">
+      <materials:color color="#FF0000"/><materials:color color="#00FF00"/>
+      <materials:color color="#0000FF"/>
+    </materials:colorgroup>"##;
+    let faces = r#"
+      <triangle v1="0" v2="1" v3="2" pid="2" p1="1" p3="2"/>
+      <triangle v1="0" v2="1" v3="2" pid="2" p1="0" p2="2"/>
+      <triangle v1="0" v2="1" v3="2" pid="2" p1="2" p2="1" p3="0"/>"#;
+    let xml = model(
+        "millimeter",
+        "",
+        &(colors.to_owned() + &mesh(1, "", faces)),
+        r#"<item objectid="1"/>"#,
+    );
+    let bytes = package(&xml, &[], false);
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("triangle-properties.3mf", &bytes)
+        .unwrap()
+        .scene;
+    let red = [1., 0., 0., 1.];
+    let green = [0., 1., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let [painted] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected one contiguous color run");
+    };
+    assert_eq!(
+        painted.colors[0].values,
+        [[green; 3], [red; 3], [blue, green, red]].concat()
+    );
+}
+
+#[test]
+fn overlapping_triangles_keep_contiguous_material_runs_in_source_order() {
+    let materials = r##"<basematerials id="2"><base name="Red" displaycolor="#FF0000"/>
+      <base name="Blue" displaycolor="#0000FF"/></basematerials>"##;
+    let faces = format!(
+        r#"{TRIANGLE}
+          <triangle v1="1" v2="2" v3="0"/>
+          <triangle v1="0" v2="1" v3="2" p1="1"/>
+          <triangle v1="2" v2="0" v3="1"/>"#
+    );
+    let xml = model(
+        "millimeter",
+        "",
+        &(materials.to_owned() + &mesh(1, r#"pid="2" pindex="0""#, &faces)),
+        r#"<item objectid="1"/>"#,
+    );
+    let bytes = package(&xml, &[], false);
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("overlap.3mf", &bytes)
+        .unwrap()
+        .scene;
+    let runs = &scene.meshes[0].primitives;
+    let materials: Vec<_> = runs
+        .iter()
+        .map(|run| {
+            (
+                scene[run.material.unwrap()].name.as_deref(),
+                run.face_count(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        materials,
+        [(Some("Red"), 2), (Some("Blue"), 1), (Some("Red"), 1)]
+    );
+    let positions: Vec<_> = runs
+        .iter()
+        .flat_map(|run| {
+            (0..run.face_count()).map(move |face| {
+                run.triangle_corners(face)
+                    .unwrap()
+                    .map(|corner| run.positions.get_f64(run.vertex_index(corner)))
+            })
+        })
+        .collect();
+    let origin = [0., 0., 0.];
+    let east = [1., 0., 0.];
+    let north = [0., 1., 0.];
+    assert_eq!(
+        positions,
+        [
+            [origin, east, north],
+            [east, north, origin],
+            [origin, east, north],
+            [north, origin, east],
+        ]
+    );
+}
+
+#[test]
 fn lenient_triangles_inherit_an_object_group_without_a_default_index() {
     let colors = r##"<materials:colorgroup id="2">
       <materials:color color="#FF0000"/><materials:color color="#00FF00"/>
@@ -547,6 +645,44 @@ fn resolves_ascii_case_and_percent_encoded_opc_names_without_ambiguous_parts() {
 }
 
 #[test]
+fn charges_parsed_and_projected_geometry_against_the_same_byte_limit() {
+    let xml = model(
+        "meter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let bytes = package(&xml, &[], true);
+    let package_bytes =
+        (bytes.len() + rels.len() + CONTENT_TYPES.len() + xml.len() + CONTENT_TYPES_RETAINED_BYTES)
+            as u64;
+    let peak =
+        package_bytes + TRIANGLE_STAGING_BYTES + TRIANGLE_DECODED_BYTES + TRIANGLE_REMAP_BYTES;
+    let read = |maximum| {
+        importer(ImportMode::Strict)
+            .with_limits(ImportLimits::new().with_max_total_bytes(maximum))
+            .read_bytes("budget.3mf", &bytes)
+    };
+    assert_limit(
+        &read(package_bytes).unwrap_err(),
+        "3MF geometry staging bytes",
+        package_bytes + size_of::<[f64; 3]>() as u64,
+        package_bytes,
+    );
+    assert_limit(
+        &read(peak - 1).unwrap_err(),
+        "3MF decoded geometry bytes",
+        peak,
+        peak - 1,
+    );
+    assert_eq!(
+        read(peak).unwrap().scene.meshes[0].primitives[0].face_count(),
+        1
+    );
+}
+
+#[test]
 fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() {
     let name = "x".repeat(4096);
     let resources = mesh(1, &format!(r#"name="{name}""#), TRIANGLE);
@@ -563,7 +699,10 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
         + CONTENT_TYPES.len()
         + xml.len()
         + CONTENT_TYPES_RETAINED_BYTES) as u64;
-    let exact_total = parsed_parts_total + 4 * name.len() as u64;
+    let exact_total = parsed_parts_total
+        + TRIANGLE_STAGING_BYTES
+        + TRIANGLE_DECODED_BYTES
+        + 4 * name.len() as u64;
     let scene = importer(ImportMode::Strict)
         .with_limits(ImportLimits::default().with_max_total_bytes(exact_total))
         .read_bytes("names.3mf", &bytes)
@@ -591,8 +730,7 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
 
 #[test]
 fn charges_unreferenced_material_entries_and_resource_strings() {
-    let resources = mesh(1, "", TRIANGLE)
-        + r##"
+    let resources = r##"
           <object id="2" name="A&amp;B" partnumber="P0007"><components>
             <component objectid="1" prod:path=" /3D/sp&#97;re.model "/>
           </components></object>
@@ -601,7 +739,7 @@ fn charges_unreferenced_material_entries_and_resource_strings() {
           <materials:texture2d id="5" path=" /3D/unused.png " contenttype="image/png"/>
           <materials:texture2dgroup id="6" texid="5"><materials:tex2coord u="0" v="0"/>
           </materials:texture2dgroup>"##;
-    let xml = model("meter", "", &resources, r#"<item objectid="1"/>"#);
+    let xml = model("meter", "", resources, "");
     let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
     let bytes = package(&xml, &[], true);
     let exact_total = (bytes.len()
@@ -621,7 +759,7 @@ fn charges_unreferenced_material_entries_and_resource_strings() {
         .with_limits(ImportLimits::default().with_max_total_bytes(exact_total))
         .read_bytes("unused.3mf", &bytes)
         .unwrap();
-    assert_eq!(report.scene.nodes.len(), 1);
+    assert!(report.scene.nodes.is_empty());
     assert!(report.scene.materials.is_empty());
     let error = importer(ImportMode::Strict)
         .with_limits(ImportLimits::default().with_max_total_bytes(exact_total - 1))
@@ -965,12 +1103,7 @@ fn strict_checks_package_content_types_and_lenient_diagnoses_compatibility() {
 
 #[test]
 fn bounds_package_content_type_mappings_and_string_bytes() {
-    let xml = model(
-        "meter",
-        "",
-        &mesh(1, "", TRIANGLE),
-        r#"<item objectid="1"/>"#,
-    );
+    let xml = model("meter", "", "", "");
     let types = format!(
         r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
           <Default Extension="model" ContentType="{MODEL_TYPE}"/>

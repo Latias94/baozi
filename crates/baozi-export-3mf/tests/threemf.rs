@@ -291,6 +291,71 @@ fn nonuniform_corner_properties_write_both_indices_and_roundtrip() {
 }
 
 #[test]
+fn overlapping_material_runs_are_written_in_primitive_and_face_order() {
+    let mut scene = native(Vec::new());
+    let [red, blue] =
+        [("Red", [1., 0., 0., 1.]), ("Blue", [0., 0., 1., 1.])].map(|(name, base_color)| {
+            let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+                base_color,
+                metallic: 0.,
+                roughness: 1.,
+            });
+            material.name = Some(name.into());
+            scene.add_material(material)
+        });
+    let [origin, east, north] = TRIANGLE;
+    let faces = [
+        [origin, east, north],
+        [east, north, origin],
+        [origin, east, north],
+        [north, origin, east],
+    ];
+    for (material, corners) in [(red, &faces[..2]), (blue, &faces[2..3]), (red, &faces[3..])] {
+        let vertices: Vec<_> = corners.iter().flatten().copied().collect();
+        let mut primitive = Primitive::new(TopologyKind::Triangles, vertices.into());
+        primitive.material = Some(material);
+        scene.meshes[0].primitives.push(primitive);
+    }
+    let (bytes, report) = exporter(ExportMode::Strict)
+        .export_to_bytes("overlap.3mf", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let model = model_xml(&bytes);
+    let mut xml = Reader::from_str(&model);
+    let mut properties = Vec::new();
+    loop {
+        match xml.read_event().unwrap() {
+            Event::Start(tag) | Event::Empty(tag) if tag.name().as_ref() == "triangle" => {
+                let prop = tag.try_get_attribute("p1").unwrap().unwrap();
+                properties.push(prop.value.parse::<u32>().unwrap());
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    assert_eq!(properties, [0, 0, 1, 0]);
+
+    let after = import(&bytes);
+    let runs = &after.meshes[0].primitives;
+    let names: Vec<_> = runs
+        .iter()
+        .map(|run| after[run.material.unwrap()].name.as_deref())
+        .collect();
+    assert_eq!(names, [Some("Red"), Some("Blue"), Some("Red")]);
+    let actual: Vec<_> = runs
+        .iter()
+        .flat_map(|run| {
+            (0..run.face_count()).map(move |face| {
+                run.triangle_corners(face)
+                    .unwrap()
+                    .map(|corner| run.positions.get_f64(run.vertex_index(corner)))
+            })
+        })
+        .collect();
+    assert_eq!(actual, faces);
+}
+
+#[test]
 fn native_properties_roundtrip_through_the_registry_and_opc() {
     let uv = [[-0.25, 0.5], [2.0, 0.], [0.75, 1.]];
     let mut scene = native(vec![triangle()]);

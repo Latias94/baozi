@@ -75,11 +75,14 @@ impl<'data> Composer<'data, '_, '_, '_> {
                 self.context.limits().max_depth,
             )?;
             let sites = self.expand(&group.sites, &[], &path, None)?;
-            let specifier = sites.iter().find_map(|&site| {
-                let specifier = self.prim(site).specifier;
-                (specifier != Specifier::Over).then_some(specifier)
-            });
-            if specifier != Some(Specifier::Def) || self.active_opinion(&sites) == Some(false) {
+            let specifier = sites
+                .iter()
+                .find_map(|&site| {
+                    let specifier = self.prim(site).specifier;
+                    (specifier != Specifier::Over).then_some(specifier)
+                })
+                .unwrap_or(Specifier::Over);
+            if specifier == Specifier::Class || self.active_opinion(&sites) == Some(false) {
                 continue;
             }
             ImportLimits::check_count(
@@ -89,11 +92,9 @@ impl<'data> Composer<'data, '_, '_, '_> {
             )?;
             let row = prims.len();
             let name = &self.prim(group.sites[0]).name;
-            push(
-                &mut prims,
-                self.materialize(&sites, parent, name)?,
-                self.budget,
-            )?;
+            let mut prim = self.materialize(&sites, parent, name)?;
+            prim.specifier = specifier;
+            push(&mut prims, prim, self.budget)?;
             let children = sites.iter().rev().flat_map(|site| {
                 self.catalog.trees[site.tree].children[site.row]
                     .iter()

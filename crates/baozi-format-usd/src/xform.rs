@@ -271,9 +271,8 @@ pub(crate) fn read(
     let Some(order) = prim.value("xformOpOrder") else {
         return Ok(transform);
     };
-    let order = order
-        .rows()
-        .ok_or_else(|| invalid("xformOpOrder must be an array"))?;
+    let (reset, order) = active_ops(order, ctx)?;
+    transform.reset = reset;
     let count = prim
         .properties
         .iter()
@@ -294,18 +293,11 @@ pub(crate) fn read(
     let mut matrix = DMat4::IDENTITY;
     let mut steps = Vec::new();
     let mut sample_name = String::new();
-    for (index, name) in order.iter().enumerate() {
+    for (index, name) in order.enumerate() {
         checkpoint(index, ctx)?;
         let name = name
             .text()
             .ok_or_else(|| invalid("xformOpOrder entries must be tokens"))?;
-        if name == "!resetXformStack!" {
-            if index != 0 {
-                return Err(invalid("!resetXformStack! must be the first operation"));
-            }
-            transform.reset = true;
-            continue;
-        }
         let inverse = name.strip_prefix("!invert!");
         let invert = inverse.is_some();
         let name = inverse.unwrap_or(name);
@@ -364,6 +356,27 @@ pub(crate) fn read(
     }
     transform.steps = steps;
     Ok(transform)
+}
+
+pub(crate) fn active_ops<'a, 'data>(
+    order: &'a Value<'data>,
+    ctx: &ImportContext<'_>,
+) -> Result<(bool, impl Iterator<Item = Row<'a, 'data>> + use<'a, 'data>), ImportError> {
+    let order = order
+        .rows()
+        .ok_or_else(|| invalid("xformOpOrder must be an array"))?;
+    let mut start = 0;
+    for (scanned, row) in (0..order.len()).rev().enumerate() {
+        checkpoint(scanned, ctx)?;
+        if order.at(row).text() == Some("!resetXformStack!") {
+            start = row + 1;
+            break;
+        }
+    }
+    Ok((
+        start != 0,
+        (start..order.len()).map(move |row| order.at(row)),
+    ))
 }
 
 fn static_step(matrix: DMat4) -> Result<Step, ImportError> {

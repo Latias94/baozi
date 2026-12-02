@@ -4,18 +4,19 @@ use baozi_core::{
     TypedAttribute,
 };
 use baozi_import::util::alloc::try_reserve;
-use baozi_import::{ImportContext, ImportError, ImportLimits};
+use baozi_import::{ByteReservation, ImportContext, ImportError, ImportLimits};
 
 use super::body::{Body, Indices, Kind};
 use super::header::Header;
 use super::lexer::{Text, copy_text};
-use super::{ITEMS_PER_CHECK, PlyOptions, push, reserved, texcoords};
+use super::{ITEMS_PER_CHECK, PlyOptions, decoded_array, push, reserved, texcoords};
 
 impl<'a> Header<'a> {
     pub(super) fn decode(
         self,
         ctx: &mut ImportContext<'_>,
         text: Text<'a>,
+        staging: ByteReservation,
     ) -> Result<Scene, ImportError> {
         let vertex = self
             .elements
@@ -70,6 +71,7 @@ impl<'a> Header<'a> {
                 push(&mut surfaces, primitive, "PLY primitives")?;
             }
         }
+        drop(staging);
         ctx.check_cancelled()?;
         body.finish(ctx)?;
         if surfaces.len() == 2 {
@@ -172,7 +174,7 @@ fn duplicate_vertex(ctx: &ImportContext<'_>, source: &Primitive) -> Result<Primi
 }
 
 fn copy_values<T: Copy>(ctx: &ImportContext<'_>, values: &[T]) -> Result<Vec<T>, ImportError> {
-    let mut copy = reserved(values.len(), "PLY vertex channels")?;
+    let mut copy = decoded_array(ctx, values.len(), "PLY vertex channels")?;
     for chunk in values.chunks(ITEMS_PER_CHECK) {
         ctx.check_cancelled()?;
         copy.extend_from_slice(chunk);

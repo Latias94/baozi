@@ -15,6 +15,15 @@ use crate::{
 
 use super::{Composer, Site};
 
+pub(super) const OPERATIONS: [Option<ListOp>; 6] = [
+    None,
+    Some(ListOp::Delete),
+    Some(ListOp::Add),
+    Some(ListOp::Prepend),
+    Some(ListOp::Append),
+    Some(ListOp::Reorder),
+];
+
 #[derive(Clone, Copy)]
 pub(super) struct Item {
     pub(super) site: Site,
@@ -43,15 +52,7 @@ impl Composer<'_, '_, '_, '_> {
     ) -> Result<Vec<Item>, ImportError> {
         let mut result = Vec::new();
         for &site in sites.iter().rev() {
-            const ORDER: [Option<ListOp>; 6] = [
-                None,
-                Some(ListOp::Delete),
-                Some(ListOp::Add),
-                Some(ListOp::Prepend),
-                Some(ListOp::Append),
-                Some(ListOp::Reorder),
-            ];
-            let mut edits = [None; ORDER.len()];
+            let mut edits = [None; OPERATIONS.len()];
             for (index, field) in self.prim(site).fields.iter().enumerate() {
                 self.context.check_cancelled()?;
                 if !names.contains(&field.name.as_ref()) {
@@ -75,7 +76,7 @@ impl Composer<'_, '_, '_, '_> {
             }
             for (field, operation) in edits
                 .into_iter()
-                .zip(ORDER)
+                .zip(OPERATIONS)
                 .filter_map(|(field, operation)| Some((field?, operation)))
             {
                 let count = items(&self.prim(site).fields[field].value).len();
