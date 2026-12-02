@@ -46,12 +46,12 @@ const ASCII_STL: &[u8] = b"solid triangle\nfacet normal 0 0 1\nouter loop\nverte
 fn stl_charges_decoded_geometry_in_ascii_and_binary() {
     let mut binary = [0_u8; 134];
     binary[80..84].copy_from_slice(&1_u32.to_le_bytes());
-    for (component, value) in binary[84..132].chunks_exact_mut(4).zip(
+    for (component, value) in binary[84..132].as_chunks_mut::<4>().0.iter_mut().zip(
         [[0_f32, 0., 1.], [0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]
             .into_iter()
             .flatten(),
     ) {
-        component.copy_from_slice(&value.to_le_bytes());
+        *component = value.to_le_bytes();
     }
     let import = || importer(baozi_format_mesh::StlImporter);
     for bytes in [ASCII_STL, binary.as_slice()] {

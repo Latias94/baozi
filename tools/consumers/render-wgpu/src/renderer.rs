@@ -505,7 +505,12 @@ fn layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::BindGroupLayo
 }
 
 fn reverse_reflected_triangles<T>(indices: &mut [T], reflected_faces: &[bool]) {
-    for (triangle, &reflected) in indices.chunks_exact_mut(3).zip(reflected_faces) {
+    for (triangle, &reflected) in indices
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(reflected_faces)
+    {
         if reflected {
             triangle.swap(1, 2);
         }

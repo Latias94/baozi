@@ -364,7 +364,7 @@ fn conversion_json_reports_processed_counts_and_stage_diagnostics() {
         serde_json::to_vec_pretty(&converted)
             .unwrap()
             .into_iter()
-            .chain([b'\n'])
+            .chain(*b"\n")
             .collect::<Vec<_>>()
     );
     let lines = std::str::from_utf8(&progress.stderr).unwrap();

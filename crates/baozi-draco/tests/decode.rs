@@ -282,7 +282,7 @@ fn octahedral_symbols_are_bounded_by_the_normal_precision() {
                 DracoMeshDecoder::default().decode(request(&compressed, &attributes, 3, None));
             if valid {
                 let bytes = &output.unwrap().attributes["NORMAL"].bytes;
-                for normal in f32s(bytes).collect::<Vec<_>>().chunks_exact(3) {
+                for normal in f32s(bytes).collect::<Vec<_>>().as_chunks::<3>().0 {
                     assert!(
                         (normal.iter().map(|lane| lane * lane).sum::<f32>() - 1.0).abs() < 1e-6
                     );
