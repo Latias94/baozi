@@ -14,9 +14,9 @@ only the checked-in FBX inputs and JSON.
 | `animation_linear.fbx` | Translation and rotation around an authored pivot | Baozi FBX importer fixture |
 | `animated_skin.fbx` | Two joints, nonidentity bind and geometry transforms, mixed weights, and animated joint translation and rotation | Authored for this oracle |
 
-The three Assimp binaries retain their original bytes and accompanying license from
-`6bf4b3a4f0d1750c4a4cdc5a3dd0fef4ec0a666d`. The skin fixture is local, not a redistribution
-of the upstream Maya assets. Its input and all five JSON outputs are in the consumer's
+The three Assimp inputs retain their original bytes and accompanying license from
+`6bf4b3a4f0d1750c4a4cdc5a3dd0fef4ec0a666d`. The skin fixture was authored for Baozi.
+Its input and all five JSON outputs are in the consumer's
 `tests/reference/SHA256SUMS` inventory. The reused Baozi pivot input has SHA-256
 `4da13d7a98348544909df439447758d97080a8347368b34660d874bf737d87a0`.
 [Assimp provenance and license](../../tools/consumers/assets/fixtures/references/README.md) ·
@@ -56,6 +56,17 @@ The material tests compare Baozi with ufbx's decoded shader classes, PBR maps, a
 activation for the authored 3ds Max, Arnold, and Stingray fixtures. The assertions apply
 Stingray's map replacement when converting those decoded values to Baozi material factors.
 [Material oracle](../../tools/consumers/fbx-conformance/tests/materials.rs)
+
+## FBX to GLB round trips
+
+The morph tests compare deformed triangle corners in glTF world space at rest, between keys,
+at step changes, and at cubic in-between threshold crossings. The shader tests check the GLB
+material factors and bindings against the FBX projections. Both suites require
+Strict Baozi readback and check for zero Khronos Validator errors when `BAOZI_GLTF_VALIDATOR`
+points to the validator module. The round trips use Baozi-authored inputs.
+[Morph round trips](../../tools/consumers/fbx-conformance/tests/gltf_roundtrip/morphs.rs) ·
+[Shader round trips](../../tools/consumers/fbx-conformance/tests/gltf_roundtrip/shaders.rs) ·
+[DCC provenance and scorecard](../formats/fbx.md#dcc-provenance-and-fbx-to-glb-scorecard)
 
 ## Regenerate the references
 

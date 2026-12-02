@@ -103,7 +103,7 @@ mappings. The P2 rows use this shared policy and its generic tests.
 | `EXT_lights_ies` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Multi-vendor registry entry][gltf-registry] | P2 |
 | `EXT_lights_image_based` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Multi-vendor registry entry][gltf-registry] | P2 |
 | `EXT_mesh_manifold` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Multi-vendor registry entry][gltf-registry] | P2 |
-| `KHR_materials_pbrSpecularGlossiness` | Legacy factors and textures, including authored core fallback | Typed specular-glossiness factors and bindings | Writer branch exists. Dedicated writeback evidence is unverified. | Import checks factor and texture validity. | [Legacy import and core fallback][gltf-material-import], [writer branch][gltf-material-writer], [archived registry entry][gltf-registry] | Supported legacy import slice |
+| `KHR_materials_pbrSpecularGlossiness` | Legacy factors and textures, including authored core fallback | Typed specular-glossiness factors and bindings | Writes factors, both texture slots and their `KHR_texture_transform` payloads. Declares the extension required when a material lacks a core PBR fallback. | Import checks factor and texture validity. Export reports incompatible shading lobes or extension metadata with `gltf.material_extension` and incompatible texture roles with `gltf.texture_role`. | [Legacy import and core fallback][gltf-material-import], [Khronos Validator and Strict readback with and without fallback][gltf-spec-gloss-export], [archived registry entry][gltf-registry] | Supported legacy read and write slice |
 | `KHR_techniques_webgl` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Archived registry entry][gltf-registry] | P2 |
 | `KHR_xmp` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Archived registry entry][gltf-registry] | P2 |
 | `KHR_accessor_float64` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Review draft](https://github.com/KhronosGroup/glTF/pull/2397) | P2 |
@@ -373,7 +373,7 @@ capability and loss rules. [Library and CLI overview](support-matrix.md#scene-pr
 [gltf-losses]: ../../crates/baozi/tests/gltf_export_losses.rs
 [gltf-material-export]: ../../crates/baozi-export-gltf/src/appearance/tests.rs
 [gltf-material-import]: ../../crates/baozi-format-gltf/tests/gltf/materials.rs
-[gltf-material-writer]: ../../crates/baozi-export-gltf/src/appearance/material.rs
+[gltf-spec-gloss-export]: ../../crates/baozi/tests/gltf_export/spec_gloss.rs
 [gltf-mesh]: ../../crates/baozi-format-gltf/tests/gltf/mesh.rs
 [gltf-meshopt]: ../../crates/baozi-format-gltf/tests/meshopt.rs
 [gltf-modern-materials]: ../../crates/baozi-export-gltf/tests/gltf_modern_materials.rs

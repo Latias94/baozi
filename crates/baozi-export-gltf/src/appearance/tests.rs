@@ -1,3 +1,5 @@
+mod spec_gloss;
+
 use baozi_core::{
     AlphaMode, AttributeDomain, BlendMode, ColorInterpretation, Image, ImageData, ImageId,
     LegacyMaterial, LogicalMesh, Material, MetadataMap, MetadataValue, Node, PbrMetallicRoughness,

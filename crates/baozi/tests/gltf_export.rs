@@ -32,6 +32,12 @@ use baozi_import::{AssetPath, FormatRegistry, ImportMode, Importer, MemoryAssetI
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+#[cfg(feature = "eval")]
+#[path = "gltf_export/sparse_morph.rs"]
+mod sparse_morph;
+#[path = "gltf_export/spec_gloss.rs"]
+mod spec_gloss;
+
 const NODE_VISIBILITY: &str = "KHR_node_visibility";
 const NODE_VISIBILITY_EXTRAS: &str = "gltf.node_visibility.extras";
 

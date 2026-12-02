@@ -19,7 +19,9 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use baozi_core::{FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind};
+use baozi_core::{
+    FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind, ValidationError,
+};
 use baozi_postprocess::{
     ConvertSpace, PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass as _,
     Triangulate,
@@ -44,6 +46,10 @@ pub struct GltfExporter;
 impl FormatExporter for GltfExporter {
     fn info(&self) -> ExportFormatInfo {
         ExportFormatInfo::new("gltf", "glTF 2.0", &["glb", "gltf"])
+    }
+
+    fn validate_scene(&self, scene: &Scene) -> Result<(), ValidationError> {
+        scene.validate_allowing_sparse_morph_conflicts()
     }
 
     fn export(
@@ -93,6 +99,7 @@ fn build_document(
     builder.document_metadata(&scene.metadata)?;
     appearance::write(&mut builder, scene, options.image_layout)?;
     let (meshes, materials) = geometry::write(&mut builder, scene)?;
+    appearance::require_spec_gloss_without_fallback(&mut builder)?;
     let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
     animation::write(&mut builder, scene, &mut graph, materials, source_space)?;
     vrm::write(&mut builder, scene, &mut graph)?;
@@ -232,7 +239,9 @@ fn adapt_scene<'a>(
             .map_err(adaptation_error)?;
     }
     ctx.check_cancelled()?;
-    converted.validate().map_err(ExportErrorKind::Validation)?;
+    GltfExporter
+        .validate_scene(&converted)
+        .map_err(ExportErrorKind::Validation)?;
     for diagnostic in passes.into_diagnostics() {
         // Animation projection reports unavailable UV value conversions per channel.
         if diagnostic.code != "space.uv_animation_pointer" {

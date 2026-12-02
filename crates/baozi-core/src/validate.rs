@@ -24,6 +24,22 @@ impl Scene {
     ///
     /// Returns the first [`ValidationError`] encountered.
     pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_scene(false)
+    }
+
+    /// Checks scene structure and channel layouts while permitting overlapping sparse morph tracks.
+    ///
+    /// This is for writers that diagnose and resolve sparse-to-sparse and sparse-to-dense
+    /// conflicts during projection. Other callers should use [`Self::validate`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ValidationError`] outside the permitted conflicts.
+    pub fn validate_allowing_sparse_morph_conflicts(&self) -> Result<(), ValidationError> {
+        self.validate_scene(true)
+    }
+
+    fn validate_scene(&self, allow_sparse_morph_conflicts: bool) -> Result<(), ValidationError> {
         if self
             .space
             .unit_scale_to_meters
@@ -40,7 +56,7 @@ impl Scene {
         self.validate_attachments()?;
         self.validate_meshes()?;
         self.validate_appearance()?;
-        self.validate_animations()?;
+        self.validate_animations(allow_sparse_morph_conflicts)?;
         if let Some(vrm) = &self.vrm {
             vrm.validate(self)?;
         }
@@ -407,7 +423,10 @@ impl Scene {
         Ok(())
     }
 
-    fn validate_animations(&self) -> Result<(), ValidationError> {
+    fn validate_animations(
+        &self,
+        allow_sparse_morph_conflicts: bool,
+    ) -> Result<(), ValidationError> {
         for (index, clip) in self.animations.iter().enumerate() {
             if !clip.duration.is_finite() || clip.duration < 0.0 {
                 return Err(ValidationError::InvalidAnimation(index));
@@ -421,7 +440,11 @@ impl Scene {
                     AnimationTarget::NodeRotation(node)
                     | AnimationTarget::NodeEulerRotation { node, .. } => rotations.insert(node),
                     AnimationTarget::MeshInstanceMorphWeights(instance) => {
-                        !sparse_morphs.contains(instance) && grouped_morphs.insert(instance)
+                        (allow_sparse_morph_conflicts || !sparse_morphs.contains(instance))
+                            && grouped_morphs.insert(instance)
+                    }
+                    AnimationTarget::SparseMorphWeight { .. } if allow_sparse_morph_conflicts => {
+                        true
                     }
                     AnimationTarget::SparseMorphWeight { instance, .. } => {
                         sparse_morphs.insert(instance);

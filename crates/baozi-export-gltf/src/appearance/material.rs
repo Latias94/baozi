@@ -261,11 +261,7 @@ pub(super) fn write<'scene>(
                 |field| binding::is_slot_field(Group::Extension(name), field),
             )?);
         }
-        if name == SPEC_GLOSS && !row.core.contains_key(PBR) {
-            builder.require(name);
-        } else {
-            builder.extend(name);
-        }
+        builder.extend(name);
         extensions.insert(name.into(), Value::Object(extension));
     }
     if !extensions.is_empty() {

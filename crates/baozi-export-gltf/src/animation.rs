@@ -1,10 +1,11 @@
+mod morph;
 mod pointer;
 
 use std::borrow::Cow;
 
 use baozi_core::{
     AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
-    AnimationValues, Quat, Scene, SceneSpace,
+    AnimationValues, MeshInstanceId, Quat, Scene, SceneSpace,
 };
 use serde_json::{Value, json};
 
@@ -45,28 +46,11 @@ pub(super) fn write<'scene>(
         let mut channels = Vec::with_capacity(clip.channels.len());
         let mut samplers = Vec::with_capacity(clip.channels.len());
         let mut last_time = 0.0f64;
-        for channel in &clip.channels {
+        let morphs = morph::collect(clip, builder.ctx)?;
+        for (channel_index, mut channel) in clip.channels.iter().enumerate() {
             builder.ctx.check_cancelled()?;
             let lowered;
-            let channel = if matches!(channel.target, AnimationTarget::NodeEulerRotation { .. }) {
-                let Some(rotation) = baozi_export::util::lower_euler_rotation(
-                    channel,
-                    builder.ctx,
-                    "gltf.animation_euler",
-                )?
-                else {
-                    builder.ctx.warn_loss(
-                        "gltf.animation_target",
-                        "glTF omits unsupported Euler rotation curves",
-                    )?;
-                    continue;
-                };
-                lowered = rotation;
-                &lowered
-            } else {
-                channel
-            };
-            let target = match &channel.target {
+            let target = match channel.target {
                 AnimationTarget::NodeTranslation(node) => {
                     ChannelTarget::Node(node.index(), "translation")
                 }
@@ -74,31 +58,48 @@ pub(super) fn write<'scene>(
                     ChannelTarget::Node(node.index(), "rotation")
                 }
                 AnimationTarget::NodeScale(node) => ChannelTarget::Node(node.index(), "scale"),
-                AnimationTarget::MeshInstanceMorphWeights(instance) => {
-                    let nodes = &graph.instance_nodes[instance.index()];
-                    if nodes.is_empty() {
+                AnimationTarget::NodeEulerRotation { node, .. } => {
+                    let Some(rotation) = baozi_export::util::lower_euler_rotation(
+                        channel,
+                        builder.ctx,
+                        "gltf.animation_euler",
+                    )?
+                    else {
                         builder.ctx.warn_loss(
-                            "gltf.animation_placement",
-                            "omitted an animation channel with no exported mesh placement",
+                            "gltf.animation_target",
+                            "glTF omits unsupported Euler rotation curves",
                         )?;
                         continue;
-                    }
+                    };
+                    lowered = rotation;
+                    channel = &lowered;
+                    ChannelTarget::Node(node.index(), "rotation")
+                }
+                AnimationTarget::MeshInstanceMorphWeights(instance) => {
+                    let Some(nodes) = weights_nodes(graph, instance, builder.ctx)? else {
+                        continue;
+                    };
                     ChannelTarget::Weights(nodes)
                 }
-                AnimationTarget::Pointer(path) => {
+                AnimationTarget::SparseMorphWeight { instance, .. } => {
+                    let group = &morphs[&instance];
+                    if !group.should_write(channel_index, builder.ctx)? {
+                        continue;
+                    }
+                    let Some(nodes) = weights_nodes(graph, instance, builder.ctx)? else {
+                        continue;
+                    };
+                    lowered = group.synthesize(scene, instance, builder.ctx)?;
+                    channel = &lowered;
+                    ChannelTarget::Weights(nodes)
+                }
+                AnimationTarget::Pointer(ref path) => {
                     let targets =
                         pointer_projection.prepare(builder, scene, graph, channel, path)?;
                     if targets.is_empty() {
                         continue;
                     }
                     ChannelTarget::Pointers(targets)
-                }
-                AnimationTarget::SparseMorphWeight { .. } => {
-                    builder.ctx.warn_loss(
-                        "gltf.animation_target",
-                        "glTF 2.0 cannot store independent sparse morph tracks",
-                    )?;
-                    continue;
                 }
                 _ => {
                     builder.ctx.warn_loss(
@@ -153,6 +154,22 @@ pub(super) fn write<'scene>(
     }
     builder.array("animations", animations);
     Ok(())
+}
+
+fn weights_nodes<'a>(
+    graph: &'a Graph,
+    instance: MeshInstanceId,
+    ctx: &mut ExportContext<'_>,
+) -> Result<Option<&'a [usize]>, ExportError> {
+    let nodes = &graph.instance_nodes[instance.index()];
+    if nodes.is_empty() {
+        ctx.warn_loss(
+            "gltf.animation_placement",
+            "omitted an animation channel with no exported mesh placement",
+        )?;
+        return Ok(None);
+    }
+    Ok(Some(nodes))
 }
 
 fn write_sampler(

@@ -20,6 +20,47 @@ type JsonObject = Map<String, Value>;
 
 const CORE_FALLBACK_METADATA: &str = "gltf.texture.core_fallback";
 
+pub(super) fn require_spec_gloss_without_fallback(
+    builder: &mut Builder<'_, '_>,
+) -> Result<(), ExportError> {
+    use material::{PBR, SPEC_GLOSS};
+
+    if !builder.used.contains(SPEC_GLOSS) {
+        return Ok(());
+    }
+    let mut required = false;
+    if let Some(materials) = builder
+        .root
+        .get_mut("materials")
+        .and_then(Value::as_array_mut)
+    {
+        for material in materials {
+            builder.ctx.check_cancelled()?;
+            if material["extensions"].get(SPEC_GLOSS).is_none() {
+                continue;
+            }
+            let row = material.as_object_mut().expect("material object");
+            // A primitive that lacks a UV set can lose its only core texture fallback.
+            let core = row.get(PBR).and_then(Value::as_object);
+            required |= !core.is_some_and(|core| {
+                core.keys().any(|field| {
+                    matches!(
+                        field.as_str(),
+                        "baseColorFactor" | "metallicFactor" | "roughnessFactor"
+                    ) || binding::is_slot_field(binding::Group::Pbr, field)
+                })
+            });
+            if core.is_some_and(JsonObject::is_empty) {
+                row.remove(PBR);
+            }
+        }
+    }
+    if required {
+        builder.require(SPEC_GLOSS);
+    }
+    Ok(())
+}
+
 pub(super) fn texture_info_mut(row: &mut JsonObject, role: TextureRole) -> Option<&mut JsonObject> {
     let slot = binding::slot(role)?;
     let group = match slot.group {

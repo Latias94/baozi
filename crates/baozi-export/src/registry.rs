@@ -4,7 +4,7 @@ mod file;
 use std::fmt;
 use std::io::{self, Write};
 
-use baozi_core::Scene;
+use baozi_core::{Scene, ValidationError};
 
 use crate::options::check_cancelled;
 use crate::util::is_output_filename;
@@ -44,6 +44,16 @@ impl ExportFormatInfo {
 pub trait FormatExporter: Send + Sync + 'static {
     /// Describes the format and the filename extensions it handles.
     fn info(&self) -> ExportFormatInfo;
+
+    /// Checks scene structure before encoding. A writer may admit channel conflicts that it
+    /// resolves and diagnoses during projection, while retaining structural validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first scene validation error.
+    fn validate_scene(&self, scene: &Scene) -> Result<(), ValidationError> {
+        scene.validate()
+    }
 
     /// Encodes the primary asset into `writer` and stages any companions through `context`.
     fn export(
@@ -564,15 +574,20 @@ impl Exporter {
         check_cancelled(options.cancellation())?;
         options.report_progress(name, "validate", Some(0.0));
         check_cancelled(options.cancellation())?;
-        scene.validate().map_err(ExportErrorKind::Validation)?;
-        check_cancelled(options.cancellation())?;
         let exporter = match options.format_id() {
             Some(id) => self
                 .registry
                 .get(id)
-                .ok_or_else(|| ExportErrorKind::UnknownFormat(id.to_owned()))?,
-            None => self.registry.select(name)?,
+                .ok_or_else(|| ExportErrorKind::UnknownFormat(id.to_owned()).into()),
+            None => self.registry.select(name),
         };
+        match &exporter {
+            Ok(exporter) => exporter.validate_scene(scene),
+            Err(_) => scene.validate(),
+        }
+        .map_err(ExportErrorKind::Validation)?;
+        check_cancelled(options.cancellation())?;
+        let exporter = exporter?;
         let context = ExportContext::new(name, options, sidecars);
         context.report_progress("encode", None)?;
         context.check_cancelled()?;

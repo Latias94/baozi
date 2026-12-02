@@ -16,6 +16,19 @@ The browser workbench accepts ZIP bundles and includes BVH, URDF, and MJCF sampl
 [WASM package](../../bindings/baozi-wasm/README.md) · [Python package](../../bindings/baozi-python/README.md) ·
 [Workbench](../../web/README.md)
 
+## Primary workflows and scope tiers
+
+- **Primary delivery** is glTF 2.0 / GLB, with support for 23 of 28 ratified Khronos extensions
+  in the pinned registry. [Extension coverage](standards-compliance.md#gltf-extensions)
+- **Primary DCC ingest** is FBX 7.1–7.7 to GLB, with import and export diagnostics and
+  a pinned ufbx world-space oracle. [FBX guide](fbx.md) · [Oracle](../testing/fbx-oracle.md)
+- **Bounded runtime interchange** covers OpenUSD (USDA, USDC and USDZ). [OpenUSD profile](usd.md)
+- **Static geometry** workflows use OBJ/MTL, PLY, STL and 3MF.
+- **Specialized workflows** cover VRM 0.x/1.0 avatars, BVH motion, COLLADA interchange, and
+  URDF and MJCF robotics visualization.
+
+## Import
+
 | Format | Feature | Profile | Details |
 | --- | --- | --- | --- |
 | glTF 2.0 / GLB | `format-gltf` | Sparse and quantized geometry, skin/morph and pointer animation, PBR (including dispersion and diffuse transmission), variants, instancing, `KHR_xmp_json_ld`, meshopt, WebP and Basis KTX2. Optional `draco` adds budgeted Draco 2.2 mesh decoding. | [glTF](gltf.md) |
