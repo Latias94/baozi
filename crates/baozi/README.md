@@ -1,57 +1,58 @@
 # Baozi
 
-Baozi loads 3D models into an owned Rust scene. The default features include native filesystem
-loading, glTF/GLB, VRM 1.0, FBX 7.x, COLLADA, OpenUSD, 3MF, OBJ/MTL, STL, PLY, and the
-post-processing pipeline.
+Baozi loads 3D assets into an owned, validated Rust `Scene` IR before target conditioning.
+Default features include native filesystem IO, glTF 2.0 / GLB, VRM 0.x / 1.0, FBX 7.1–7.7,
+COLLADA 1.4 / 1.5, OpenUSD (USDA / USDC / USDZ), BVH, URDF, MJCF, 3MF, OBJ / MTL, STL, PLY,
+post-processing, and scene fingerprinting.
 
 ```rust
 let report = baozi::load_file("model.gltf")?;
-println!("{} meshes", report.scene.meshes.len());
+println!("{} meshes, {} diagnostics", report.scene.meshes.len(), report.diagnostics.len());
 # Ok::<(), baozi::ImportError>(())
 ```
 
-Use `load_bytes` for self-contained inputs or implement `import::AssetIo` to supply application
-assets and sidecars. The `scene` module contains typed scene entities and the `postprocess` module
-contains configurable geometry passes. Disable default features for a parser-free host, or
-select only the needed format features. For WebAssembly, use memory or application-supplied IO.
+## Loading & Asset IO
 
-Reports and import errors expose `observed_assets` so applications can watch missing or failed
-companions as well as loaded assets. Use `io::ObservingAssetIo` to inspect bytes as they are opened
-or read. `ImageLoadPolicy::ExternalRefOnly` preserves referenced images without opening them
-and still loads inline images. `ImageLoadPolicy::Skip` omits images and their texture bindings.
-Enable `binary-derive` to derive `import::util::BinaryRead` for a custom format's records.
+- Use `load_file` for native paths, `load_bytes` for self-contained inputs, `MemoryAssetIo` or
+  `ZipAssetIo` (`archive` feature) for in-memory/container assets, or implement `import::AssetIo`
+  for custom host storage and WebAssembly.
+- Reports and import errors record `observed_assets` (loaded, missing, and failed resources) for
+  dependency tracking and cache invalidation. Wrap custom backends with `io::ObservingAssetIo` to
+  observe opened and read bytes.
+- Configure `ImageLoadPolicy::ExternalRefOnly` to retain external texture metadata without opening
+  files, or `ImageLoadPolicy::Skip` for geometry-only workloads.
+- When a path does not identify its format, pass a format ID via `Importer::with_format_id` or
+  `ImportOptions::new().with_format_id(...)` for both imports and `list_scenes` /
+  `list_dependencies` discovery.
 
-When the source name does not identify its format, set `Importer::with_format_id` for all
-operations or use `ImportOptions::new().with_format_id(...)` with a `read_*_with` or
-`list_*_with` method. The same format IDs work for import and dependency or scene discovery.
+## Conditioning, Evaluation & Texture Delivery
 
-Enable `export` for GLB, glTF, STL, OBJ/MTL, PLY, 3MF, and OpenUSD encoding through
-`baozi::export`. Select the matching `export-*` feature to enable an individual writer. Use
-`Exporter::export_to_bytes` for self-contained output such as GLB or USDZ and
-`Exporter::export_to_memory` for a primary asset and its sidecars. These APIs do not require
-filesystem access. Enable `fs` alongside `export` for native file output. The optional `draco`
-feature handles Draco 2.2 triangle meshes on import, not export. A decoder provided with
-`formats::gltf::GltfOptions::with_draco_decoder` takes precedence.
+- Use `Pipeline::for_gpu(SceneSpace::WGPU)` (or `realtime_fast`, `realtime_quality`,
+  `max_quality`, `NormalizeScene`) to convert coordinate spaces and units, unify vertex domains,
+  generate normals and MikkTSpace tangents, normalize skin weights, simplify meshes, and optimize
+  vertex locality.
+- Check renderer compatibility before upload with `Scene::inspect_features` and
+  `Scene::check_capabilities`.
+- Enable `eval` for reusable `ScenePose` evaluation (including inherited `KHR_node_visibility`,
+  boolean tracks, and `KHR_animation_pointer`), `bake_frame`, `VrmSpringBoneSolver`, meshlet
+  generation, surface quality analysis, and GPU vertex packing. Enable `eval-derive` for
+  `#[derive(VertexLayout)]`.
+- Enable `image-codec` for `DecodeImagesToRaw` and `TextureTranscoder` (linear-light resizing,
+  PNG, JPEG, lossless WebP, Web routing, and KTX2 UASTC with mipmaps and optional Zstandard
+  supercompression).
+- Enable `parallel` on native targets and pass a host-owned Rayon pool via
+  `ImportOptions::with_thread_pool` or `PassContext::with_thread_pool` for deterministic
+  multi-threaded decoding and conditioning (serial fallback on WASM or foreign pools).
 
-On native targets, enable `parallel` and share a host-owned Rayon pool through
-`ImportOptions::with_thread_pool` for independent FBX, USD, and glTF decoding and any post-processing
-attached to the importer. For a standalone pipeline, borrow the pool through
-`baozi::postprocess::PassContext::with_thread_pool`. The calling thread still delivers progress.
-Calls from a worker of a different Rayon pool fall back to serial work, as do WASM builds.
+## Export & Extensibility
 
-Use `Pipeline::for_gpu` with your renderer's target space to prepare vertex streams, skin
-weights, and metallic-roughness material factors. Check remaining scene features with
-`Scene::inspect_features` and `Scene::check_capabilities`.
-Enable `eval` for animation sampling, skinning, morphs and GPU buffer packing through
-`baozi::eval`. A single `ScenePose` can be reused across animation frames. `eval-derive` adds
-the `VertexLayout` derive. `image-codec` adds `DecodeImagesToRaw` for upload-ready RGBA8
-and `TextureTranscoder` for in-memory PNG, WebP, and KTX2 UASTC output.
-
-`archive` exposes the bounded ZIP asset backend and is enabled by `format-usd` and `format-3mf`.
-`mint`, `glam`, and `bytemuck` add math
-interop, `serde` enables scene serialization, and `tracing` adds spans for import and the
-enabled post-processing pipeline. `all-formats` enables `format-stl`, `format-obj`, `format-ply`,
-`format-gltf`, `format-3mf`, `format-vrm`, `format-fbx`, `format-collada`, `format-usd`,
-`format-bvh`, `format-urdf`, and `format-mjcf`.
+- Enable `export` (or individual `export-gltf`, `export-usd`, `export-3mf`, `export-obj`,
+  `export-ply`, `export-stl` features) to encode GLB/glTF, USDA/USDC/USDZ, 3MF, OBJ/MTL, PLY,
+  and STL via `baozi::export::Exporter`. Export loss policy (`Strict` / `Lenient`) is configured
+  independently of import mode.
+- Opt in to `draco` for pure-Rust budgeted Draco 2.2 triangle mesh decoding on glTF/GLB import
+  (or supply a custom decoder via `formats::gltf::GltfOptions::with_draco_decoder`).
+- Disable default features for a parser-free host or pick exact format, codec, and interop
+  features (`mint`, `glam`, `bytemuck`, `serde`, `tracing`, `binary-derive`, `archive`).
 
 Licensed under MIT or Apache-2.0.

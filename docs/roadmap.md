@@ -38,4 +38,6 @@ output.
 - Profile importer and conditioning working sets separately. Investigate the measured USDA import
   and PLY conditioning peaks in their respective workloads.
   [Scale benchmarks](testing/benchmarks.md)
-- Consider BVH and PMX when a concrete motion-capture or avatar use case justifies each profile.
+- Expand DCC provenance coverage and parity suites across Blender, Maya, and 3ds Max FBX assets,
+  and evaluate additional motion or avatar formats (such as PMX) when a concrete runtime consumer
+  and reference oracle justify each profile.

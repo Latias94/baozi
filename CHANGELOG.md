@@ -1,27 +1,125 @@
 # Changelog
 
-## 0.1.0
+All notable changes to Baozi are documented in this file.
 
-Baozi 0.1.0 is the first canonical release of the Rust-native 3D asset library. The 20 release packages share one version and require Rust 1.95. The `baozi 0.0.1` package on crates.io is a noncanonical placeholder.
+The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the 22
+publishable Rust crates share one lockstep version adhering to
+[Semantic Versioning](https://semver.org/) within each `0.x` minor line (see
+[Release policy](docs/contributing/release-policy.md)).
 
-### Import and inspect
+## [0.1.0] - Unreleased
 
-- Load glTF 2.0/GLB, VRM 1.0, FBX 7.1–7.7, COLLADA 1.4/1.5, the OpenUSD runtime profile, 3MF, OBJ/MTL, PLY, and STL with the default `baozi` features. Use native files, memory, or application-provided `AssetIo`. On WebAssembly, supply bytes or a host backend. [Format support](docs/formats/support-matrix.md) · [WASM IO](docs/guides/wasm-browser-viewer.md)
-- Inspect source scenes and dependencies before loading geometry. Import reports record loaded, missing, and failed resources. `ImageLoadPolicy` can defer referenced images or omit images and texture bindings for geometry-only workloads. Strict and Lenient share the same limits, validation, and resource authorization. [Asset IO and limits](docs/security/parser-threat-model.md)
-- Read glTF material variants, GPU instances, supported animation pointers, and meshopt-compressed geometry. Enable `draco` for the built-in Draco 2.2 triangle-mesh decoder. VRM includes MToon, avatar metadata, SpringBone data, and authored node constraints. [glTF and VRM profile](docs/formats/gltf.md) · [Draco profile](crates/baozi-draco/README.md)
-- Read skins, morphs, and animation from FBX, COLLADA, and supported OpenUSD assets. The OpenUSD profile covers USDA 1.0, USDC Crate 0.8.0, and USDZ with sampled UsdSkel, static `PointInstancer` batches, and supported Preview Surface and MaterialX networks. Each of these importers can capture selected authored custom properties. [FBX](docs/formats/fbx.md) · [COLLADA](docs/formats/collada.md) · [OpenUSD](docs/formats/usd.md)
+First canonical release of Baozi (replacing the noncanonical `baozi 0.0.1` crates.io
+placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust crates enforce
+`#![forbid(unsafe_code)]`.
 
-### Prepare assets for an engine
+### Scene IR, IO, and Diagnostics
 
-- Read and edit an owned `Scene` with typed scene-local IDs, logical meshes, and vertex-, corner-, and face-domain attributes. Use `Scene::validate()` after direct edits. Optional Serde support reads and writes scene data. Validate deserialized scenes before relying on their structure. Byte payloads use `SharedBytes` so clones can share storage. [Scene model](docs/model/scene-ir.md)
-- Use `Pipeline::for_gpu` to convert coordinate space, prepare indexed vertex-domain geometry, and normalize skin influences for upload. Compose passes for welding, normal and tangent generation, simplification, and cache optimization. Build LOD chains for offline asset preparation. Signed tangent frames use the direction of the image top as their bitangent convention. [Post-processing](crates/baozi-postprocess/README.md) · [Coordinate conventions](docs/model/coordinate-and-render-conventions.md)
-- Sample animation, skinning, morphs, and supported glTF pointer properties with `baozi-eval`. Reuse pose and vertex-packing buffers, choose world-space or instance-local joint palettes, and build meshlets for indexed geometry. Enable `eval-derive` to describe a packed vertex layout on a Rust struct. [Engine integration](docs/guides/engine-integration.md)
-- Decode supported in-memory textures to RGBA8 or encode PNG, lossless WebP, and KTX2 UASTC with `image-codec`. Use `parallel` and a host-owned Rayon pool for supported decode and processing workloads on native targets. [Image profiles](crates/baozi-image-codec/README.md) · [Parallel decoding](docs/security/parser-threat-model.md#parallel-decoding)
+- Added the owned, arena-indexed `Scene` model (`baozi-core`) preserving source precision (`f64`
+  and `f32` positions), vertex/corner/face attribute domains, coordinate and unit conventions
+  (`SceneSpace`), typed VRM metadata (`Scene::vrm`), canonical node paths, feature auditing
+  (`Scene::inspect_features`, `Scene::check_capabilities`), and structural validation
+  (`Scene::validate`).
+- Added `AssetIo`, `FsAssetIo`, `MemoryAssetIo`, `ObservingAssetIo`, and bounded `ZipAssetIo`
+  (`archive` feature) with `observed_assets` dependency tracking for cache invalidation and
+  `ImageLoadPolicy` (`Decode`/`Raw`/`ExternalRefOnly`/`Skip`).
+- Added `ImportMode::Lenient` (structured recovery diagnostics with source locations) and
+  `ImportMode::Strict`, both enforcing unified `ImportLimits` and cooperative
+  `CancellationToken`.
+- Added optional `serde`, `mint`, `glam`, `bytemuck`, `tracing`, `fingerprint`, and
+  `binary-derive` (`BinaryRead` derive for custom format plugins) features.
 
-### Export, convert, and extend
+### Format Importers (12 Formats)
 
-- Write GLB/glTF, OBJ/MTL, STL, PLY, 3MF, and OpenUSD layers or aligned USDZ packages. The glTF writer supports meshopt compression and quantized geometry. Configure export loss separately from import tolerance. Strict export rejects representation losses, and Lenient export reports them. [Export formats and options](crates/baozi-export/README.md)
-- Use the `baozi-cli` package to inspect model features and mesh quality, list source scenes and dependencies, compare surface connectivity or a sampled pose, and convert or bake assets for a renderer. [CLI usage](crates/baozi-cli/README.md)
-- Register custom format importers and exporters, post-process passes, and glTF extension handlers. The `binary-derive` and `archive` features provide budgeted binary record reads and bounded ZIP access for format plugins. A standalone Bevy adapter loads conditioned assets as Bevy scenes. [Format onboarding](docs/contributing/format-onboarding.md) · [Bevy adapter](integrations/baozi-bevy/README.md)
+- **glTF 2.0 / GLB (`baozi-format-gltf`, `baozi-draco`):** Full runtime profile covering 23 of
+  28 ratified Khronos extensions, including `KHR_node_visibility`, `KHR_animation_pointer`
+  (node transforms, weights, visibility, cameras, lights, materials),
+  `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_dispersion`,
+  `KHR_materials_diffuse_transmission`, `KHR_materials_variants`, `EXT_mesh_gpu_instancing`,
+  `EXT_meshopt_compression`, `EXT_texture_webp`, `KHR_texture_basisu`, `KHR_xmp_json_ld`, and
+  opt-in pure-Rust Draco 2.2 triangle mesh decoding (`draco` feature).
+- **VRM 0.x and 1.0 (`format-vrm`):** Typed import of `extensions.VRM` and `VRMC_*` avatars,
+  MToon 0.x/1.0 materials, humanoid bones, expressions, SpringBone chains/colliders, and node
+  constraints.
+- **FBX 7.1–7.7 (`baozi-format-fbx`):** Binary and ASCII geometry, pivots, geometric transforms,
+  scale inheritance/compensation, modern DCC material profiles, layered animation, weighted
+  curves, skinning, blend shapes, custom property capture, and world-space parity verification
+  against a pinned `ufbx` oracle.
+- **OpenUSD (`baozi-format-usd`):** USDA 1.0, USDC Crate 0.8–0.11, and USDZ with bounded LIVRPS
+  composition, seven tessellated implicit primitives, `PointInstancer`, inherited display
+  primvars, UsdPreviewSurface and MaterialX networks, UsdSkel, and blend shapes.
+- **Motion & Robotics (`baozi-format-bvh`, `baozi-format-robotics`):** Biovision Hierarchy
+  (BVH) motion capture with all six intrinsic Euler orders; URDF kinematic links, visual and
+  collision geometry, and inertial metadata; MJCF bodies, `<frame>` joints, defaults, includes,
+  geoms, lights, and cameras.
+- **Interchange & Static Meshes (`baozi-format-collada`, `baozi-format-3mf`, `baozi-format-mesh`):**
+  COLLADA 1.4/1.5 (`f64` meshes, instances, skin/morph, animation), 3MF production assemblies
+  and corner colors/UVs, Wavefront OBJ/MTL, ASCII/binary PLY (`f64` + custom scalar properties),
+  and ASCII/binary STL.
 
-Lockstep `0.x` patches preserve compatibility within their minor line. Intentional breaking changes are documented in lockstep minor releases. [Release policy](docs/contributing/release-policy.md)
+### Post-Processing, Evaluation, and Image Codec
+
+- Added composable `Pipeline` passes (`baozi-postprocess`): coordinate/unit conversion, scene
+  normalization (`NormalizeScene` center/ground/unit box), vertex unification
+  (`UnifyAndJoinVertices`), welding, triangulation, normal/MikkTSpace tangent generation,
+  simplification/LODs, vertex cache/overdraw/fetch optimization, material/graph pruning, and
+  deterministic host-owned Rayon parallelism (`parallel` feature).
+- Added animation, deformation, and GPU packing engine (`baozi-eval`, `baozi-eval-derive`):
+  reusable `ScenePose`, `SceneEvaluator` (including inherited `KHR_node_visibility` and boolean
+  tracks), `bake_frame`, `VrmSpringBoneSolver` (Verlet simulation + node constraints),
+  per-face reflected winding, meshlet building, surface quality metrics, and `#[derive(VertexLayout)]`.
+- Added pure-Rust image decoding and transcoding (`baozi-image-codec`): RGBA8 decode, linear-light
+  resizing, PNG, JPEG, lossless WebP, Web routing, and KTX2 UASTC with mipmaps and optional
+  Zstandard supercompression.
+
+### Exporters (6 Formats)
+
+- Added `Exporter` (`baozi-export`, `baozi-export-gltf`, `baozi-export-usd`, `baozi-export-3mf`)
+  supporting independent `ExportMode::Lenient` (loss diagnostics) and `ExportMode::Strict`
+  (loss rejection) across:
+  - **GLB / glTF 2.0:** Uncompressed, quantized, and Meshopt geometry; embedded or separate
+    buffers/images; `KHR_node_visibility`, `KHR_animation_pointer`,
+    `KHR_materials_pbrSpecularGlossiness`, VRM 1.0, and `SparseMorphWeight` to glTF `weights`
+    synthesis.
+  - **OpenUSD:** USDA 1.0, USDC Crate 0.8, and 64-byte-aligned USDZ with animation, skinning,
+    and blend shapes.
+  - **3MF, OBJ/MTL, PLY, and STL:** Self-contained or atomic sidecar-safe file and in-memory
+    export.
+
+### CLI (`baozi-cli`) and Cross-Platform Distribution
+
+- Delivered the `baozi` CLI with `inspect` (`--features`, `--quality`, `--scene`, `--json`),
+  `validate` (`--strict`, `--json`), `list-scenes`, `list-deps`, `diff` (`--pose-at`, `--clip`,
+  `--strict`, `--tolerance`, `--json`), `convert` (presets `none`/`fast`/`quality`/`max`/`gpu`/`web`,
+  `--bake-frame`, `--bake-clip`, `--simplify`, texture transcoding, `--json`), and `formats`
+  introspection, with Draco 2.2 decoding enabled by default.
+- Added global `--color auto|always|never` (honoring `NO_COLOR`, `CLICOLOR_FORCE`, and TTY
+  detection), `-q`/`--quiet`, uniform `--max-*` resource limit flags across commands, and
+  deterministic exit codes (`0`, `1`, `2`, `3`, `130`).
+- Added `baozi completions <bash|zsh|fish|powershell|elvish>` and `baozi man [--out-dir <DIR>]`,
+  bundled generated completions and man pages in reproducible release archives
+  (`scripts/package_cli.py`), and added a root [`flake.nix`](flake.nix) for Nix users.
+
+### Bindings, Integrations, and Browser Workbench
+
+- **`@baozi/wasm`:** Standalone TypeScript/WASM package with bundler, browser, and Node ESM
+  entries, `loadBytes` and multi-file `loadBundle`, explicit handle disposal, and owned typed
+  array views.
+- **Python `baozi3d`:** Standalone CPython 3.9+ `abi3` extension (renamed from `baozi` to avoid
+  PyPI collision), O(1) read-only NumPy views, GIL release during heavy operations, structured
+  `ExportBytesResult` retaining export diagnostics, and PEP 561 type stubs.
+- **Bevy adapter (`baozi-bevy`):** Standalone Bevy 0.20 scene/asset loader with headless
+  integration tests.
+- **Browser Workbench (`web/`):** Pure-Rust WASM worker + Three.js viewport with ZIP/multi-file
+  import, animated visibility and material pointer preview, live Meshlets view, Web/KTX2 export
+  controls, and complete third-party attribution and license notices.
+
+### CI, Verification, and Hygiene
+
+- Added zero-dependency local CI runner (`tools/ci`, aliased as `cargo ci`) and Bevy-style
+  two-tier GitHub Actions scheduling (`ci.yml` PR gate, `validation-jobs.yml` Merge Queue /
+  `main` / `run-full-ci` gate, and `update-caches.yml` main-only cache warmer with read-only PR
+  caches).
+- Added mandatory Khronos glTF Validator (`2.0.0-dev.3.10`) corpus fidelity gate covering 12
+  pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
+  fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
