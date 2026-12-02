@@ -60,6 +60,13 @@ pub(super) fn compute(
                 }))
             })
         })
+        // Asymmetric triangles near the representable limit can surround the origin
+        // even when the box center and the axis-extrema midpoints all miss it.
+        .or_else(|| sphere_at([0.0; 3]))
+        .or_else(|| {
+            let &[a, b, c] = vertices else { return None };
+            triangle_center([a, b, c].map(|v| positions.get_f64(v as usize))).and_then(sphere_at)
+        })
         .ok_or(EvalError::NonFinite("meshlet bounding sphere"))?;
     let center_f64 = center.map(f64::from);
 
@@ -79,6 +86,40 @@ pub(super) fn compute(
         bounds.cone_apex = apex;
     }
     Ok(bounds)
+}
+
+fn triangle_center([a, b, c]: [Vector; 3]) -> Option<Vector> {
+    let (ab, ac) = (sub(b, a), sub(c, a));
+    let scale = max_abs(ab).max(max_abs(ac));
+    if !scale.is_finite() || scale == 0.0 {
+        return None;
+    }
+    let ab = ab.map(|value| value / scale);
+    let ac = ac.map(|value| value / scale);
+    let bc = sub(ac, ab);
+    let opposite = [dot(bc, bc), dot(ac, ac), dot(ab, ab)];
+    for ([u, v], [p, q, r]) in [
+        ([b, c], [0, 1, 2]),
+        ([a, c], [1, 0, 2]),
+        ([a, b], [2, 0, 1]),
+    ] {
+        if opposite[p] >= opposite[q] + opposite[r] {
+            // The longest side is a diameter for right or obtuse triangles.
+            return Some(std::array::from_fn(|i| u[i].midpoint(v[i])));
+        }
+    }
+    let plane = cross(ab, ac);
+    let denominator = 2.0 * dot(plane, plane);
+    if denominator == 0.0 {
+        return None;
+    }
+    let offset_ab = cross(ac, plane);
+    let offset_ac = cross(plane, ab);
+    let center = std::array::from_fn(|i| {
+        let offset = (opposite[2] * offset_ab[i] + opposite[1] * offset_ac[i]) / denominator;
+        a[i] + scale * offset
+    });
+    center.into_iter().all(f64::is_finite).then_some(center)
 }
 
 fn distance_upper(point: Vector, center: Vector) -> f64 {

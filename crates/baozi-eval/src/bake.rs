@@ -1,16 +1,17 @@
+mod instance;
 mod primitive;
 
-use std::{collections::HashMap, fmt};
+use std::{collections::HashMap, fmt, ops::Range};
 
 use baozi_core::{
-    AnimationClipId, AuthoredTransform, CancellationToken, LogicalMesh, Mat4, MeshId, MeshInstance,
+    AnimationClipId, AuthoredTransform, CancellationToken, LogicalMesh, MeshId, MeshInstance,
     MeshInstanceId, NodeId, Primitive, Scene,
 };
 
 use self::primitive::{MeshBudget, materialize, mesh_shell, morph_channels, needs_vertex_frames};
 use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled, checkpoint,
-    deform::{InstancePose, Morphs, PlacedPrimitive, deform},
+    deform::{Morphs, PlacedPrimitive, deform},
 };
 
 type VertexUnifier<'a> =
@@ -137,7 +138,8 @@ impl SceneEvaluator {
     /// Use a pose sampled from the same, unedited scene. The pose supplies the final node
     /// transforms, including any constraints already evaluated. Rigid and morph-only draws
     /// keep their authored placements. Skinning uses world-space geometry, with an identity
-    /// node added when needed. Deformed positions are stored as `f32`.
+    /// node added when needed. Mixed rigid and skinned draws are emitted in placement order
+    /// and split into contiguous runs of primitives. Deformed positions are stored as `f32`.
     ///
     /// The output removes clips, skins, morph targets, VRM node constraints and expression
     /// morph bindings. glTF pointer animation is left at the authored property values.
@@ -197,44 +199,10 @@ fn bake(scene: &Scene, pose: &ScenePose, options: &BakeOptions<'_>) -> Result<Sc
     let mut referenced = Vec::new();
     referenced.try_reserve_exact(scene.meshes.len())?;
     referenced.resize(scene.meshes.len(), false);
-    for node in &scene.nodes {
+    for (id, instance) in scene.mesh_instances_iter() {
         options.check()?;
-        for &id in &node.mesh_instances {
-            options.check()?;
-            let instance = &scene[id];
-            let source = &scene[instance.mesh];
-            referenced[instance.mesh.index()] = true;
-            let mut bound = 0;
-            if instance.skin.is_some()
-                && instance
-                    .instance_transforms
-                    .as_ref()
-                    .is_none_or(|list| !list.is_empty())
-            {
-                for primitive in &source.primitives {
-                    options.check()?;
-                    bound += usize::from(primitive.influences.is_some());
-                }
-            }
-            if bound == 0 || bound < source.primitives.len() {
-                let weights = pose
-                    .morph_weights(id)
-                    .ok_or(EvalError::InvalidData("missing sampled morph weights"))?;
-                let mesh = options.at(
-                    output.local_mesh(source, instance.mesh, weights, bound != 0),
-                    format_args!("mesh instance {id}"),
-                )?;
-                let mut local = MeshInstance::new(mesh, instance.node);
-                local
-                    .instance_transforms
-                    .clone_from(&instance.instance_transforms);
-                local.metadata.clone_from(&instance.metadata);
-                output.attach(local)?;
-            }
-            if bound != 0 {
-                output.skin_placements(scene, pose, id, bound)?;
-            }
-        }
+        referenced[instance.mesh.index()] = true;
+        output.bake_instance(scene, pose, id)?;
     }
 
     // Replaced source meshes must not become extra unattached draws.
@@ -242,7 +210,12 @@ fn bake(scene: &Scene, pose: &ScenePose, options: &BakeOptions<'_>) -> Result<Sc
         options.check()?;
         if !referenced[id.index()] {
             options.at(
-                output.local_mesh(mesh, id, &mesh.default_morph_weights, false),
+                output.local_mesh(
+                    mesh,
+                    id,
+                    &mesh.default_morph_weights,
+                    0..mesh.primitives.len(),
+                ),
                 format_args!("unattached mesh {id}"),
             )?;
         }
@@ -250,8 +223,7 @@ fn bake(scene: &Scene, pose: &ScenePose, options: &BakeOptions<'_>) -> Result<Sc
     output.finish(scene, pose.locals())
 }
 
-// The flag selects unbound primitives in a draw that mixes rigid and skinned primitives.
-type MeshKey = (MeshId, bool, Vec<u32>);
+type MeshKey = (MeshId, Range<usize>, Vec<u32>);
 
 struct StaticScene<'a> {
     options: &'a BakeOptions<'a>,
@@ -302,7 +274,7 @@ impl<'a> StaticScene<'a> {
         source: &LogicalMesh,
         id: MeshId,
         weights: &[f32],
-        omit_bound: bool,
+        range: Range<usize>,
     ) -> Result<MeshId, EvalError> {
         if weights.len() != source.morph_targets.len() {
             return Err(EvalError::InvalidData(
@@ -327,21 +299,20 @@ impl<'a> StaticScene<'a> {
                 bits.push(if weight == 0.0 { 0 } else { weight.to_bits() });
             }
         }
-        let key = (id, omit_bound, bits);
+        let key = (id, range.clone(), bits);
         if let Some(&mesh) = self.variants.get(&key) {
             return Ok(mesh);
         }
 
         self.budget.charge_mesh(options)?;
         let mut mesh = mesh_shell(source);
-        if !active && !omit_bound {
+        if !active && range.len() == source.primitives.len() {
             mesh.source_index = source.source_index;
         }
-        for (index, primitive) in source.primitives.iter().enumerate() {
+        mesh.primitives.try_reserve_exact(range.len())?;
+        for index in range {
             options.check()?;
-            if omit_bound && primitive.influences.is_some() {
-                continue;
-            }
+            let primitive = &source.primitives[index];
             let channels = if active {
                 morph_channels(primitive, weights, cancellation)?
             } else {
@@ -363,13 +334,12 @@ impl<'a> StaticScene<'a> {
                         primitive,
                         PlacedPrimitive::identity(cancellation),
                         morphs,
-                        channels.1,
+                        channels,
                         &mut self.evaluated,
                     ),
                     location,
                 )?;
             }
-            mesh.primitives.try_reserve(1)?;
             mesh.primitives.push(options.at(
                 materialize(primitive, &mut self.evaluated, channels, cancellation),
                 location,
@@ -379,139 +349,6 @@ impl<'a> StaticScene<'a> {
         self.variants.try_reserve(1)?;
         self.variants.insert(key, mesh);
         Ok(mesh)
-    }
-
-    fn skin_placements(
-        &mut self,
-        scene: &Scene,
-        pose: &ScenePose,
-        id: MeshInstanceId,
-        bound: usize,
-    ) -> Result<(), EvalError> {
-        let instance = &scene[id];
-        let source = &scene[instance.mesh];
-        let options = self.options;
-        let cancellation = options.cancellation.as_ref();
-        // World-space skin vertices need a neutral host to preserve winding.
-        // Give VRM first-person annotated nodes their own identity host so annotations stay valid.
-        let has_vrm_annotation = scene
-            .vrm
-            .as_deref()
-            .and_then(|vrm| vrm.avatar.as_ref())
-            .and_then(|avatar| avatar.first_person.as_ref())
-            .is_some_and(|fp| {
-                fp.mesh_annotations
-                    .iter()
-                    .any(|annotation| annotation.node == instance.node)
-            });
-        let owner = if pose.worlds()[instance.node] == Mat4::IDENTITY {
-            instance.node
-        } else if has_vrm_annotation {
-            if let Some(&host) = self.annotated_hosts.get(&instance.node) {
-                host
-            } else {
-                let host = self.alloc_world_host()?;
-                self.annotated_hosts.try_reserve(1)?;
-                self.annotated_hosts.insert(instance.node, host);
-                host
-            }
-        } else if let Some(root) = self.world_root {
-            root
-        } else {
-            let root = self.alloc_world_host()?;
-            self.world_root = Some(root);
-            root
-        };
-        let locals = instance.instance_transforms.as_deref();
-        let placements = locals
-            .into_iter()
-            .flatten()
-            .copied()
-            .map(Some)
-            .chain(locals.is_none().then_some(None));
-        let (mut duplicates, mut prepared) = (HashMap::new(), HashMap::new());
-        let mut sampled_instance = None;
-        for (placement, local) in placements.enumerate() {
-            options.check()?;
-            let key = local.map(|local| {
-                local
-                    .to_matrix()
-                    .columns
-                    .map(|col| col.map(|value| if value == 0.0 { 0 } else { value.to_bits() }))
-            });
-            let mesh = if let Some(mesh) = key.and_then(|key| duplicates.get(&key).copied()) {
-                mesh
-            } else {
-                self.budget.charge_mesh(options)?;
-                if placement == 0 {
-                    prepared = options.at(
-                        self.prepare_skin(source),
-                        format_args!("mesh instance {id}, placement {placement}"),
-                    )?;
-                    self.unified |= !prepared.is_empty();
-                }
-                let mut mesh = mesh_shell(source);
-                mesh.primitives.try_reserve_exact(bound)?;
-                for (index, primitive) in source.primitives.iter().enumerate() {
-                    options.check()?;
-                    if primitive.influences.is_none() {
-                        continue;
-                    }
-                    let primitive = prepared.get(&index).unwrap_or(primitive);
-                    let result = (|| {
-                        self.budget.charge_primitive(primitive, options)?;
-                        if sampled_instance.is_none() {
-                            sampled_instance =
-                                Some(InstancePose::new(scene, pose, id, instance, cancellation)?);
-                        }
-                        let sampled = sampled_instance.as_ref().expect("prepared skin pose");
-                        deform(
-                            primitive,
-                            sampled.place(primitive, local)?,
-                            sampled.morphs(primitive)?,
-                            true,
-                            &mut self.evaluated,
-                        )?;
-                        materialize(primitive, &mut self.evaluated, (true, true), cancellation)
-                    })();
-                    mesh.primitives.push(options.at(
-                        result,
-                        format_args!(
-                            "mesh instance {id}, placement {placement}, primitive {index}"
-                        ),
-                    )?);
-                }
-                let mesh = self.push_mesh(mesh)?;
-                if let Some(key) = key {
-                    duplicates.try_reserve(1)?;
-                    duplicates.insert(key, mesh);
-                }
-                mesh
-            };
-            let mut baked = MeshInstance::new(mesh, owner);
-            baked.metadata.clone_from(&instance.metadata);
-            self.attach(baked)?;
-        }
-        Ok(())
-    }
-
-    fn prepare_skin(&self, source: &LogicalMesh) -> Result<HashMap<usize, Primitive>, EvalError> {
-        let mut prepared = HashMap::new();
-        // The scratch geometry and each unique output placement have separate budgets.
-        let mut budget = self.budget;
-        for (index, primitive) in source.primitives.iter().enumerate() {
-            self.options.check()?;
-            if primitive.influences.is_none() || !needs_vertex_frames(primitive) {
-                continue;
-            }
-            let primitive = self.options.at(
-                budget.unify(primitive, self.options),
-                format_args!("primitive {index}"),
-            )?;
-            prepared.try_reserve(1)?;
-            prepared.insert(index, primitive);
-        }
-        Ok(prepared)
     }
 
     fn push_mesh(&mut self, mesh: LogicalMesh) -> Result<MeshId, EvalError> {

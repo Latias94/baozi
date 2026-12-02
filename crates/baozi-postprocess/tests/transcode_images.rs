@@ -1,6 +1,6 @@
 use baozi_core::{
     AlphaMode, BlendMode, Image, ImageData, ImageId, Material, MetadataValue, PixelFormat, Scene,
-    SharedBytes, Texture, TextureBinding, TextureRole,
+    SharedBytes, Texture, TextureBinding, TextureChannel, TextureChannelSwizzle, TextureRole,
 };
 use baozi_postprocess::{
     CancellationToken, ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PassContext,
@@ -105,6 +105,58 @@ fn alpha_is_opacity_only_for_masked_or_blended_base_color_and_diffuse() {
                 (usage, alpha_is_opacity),
                 "{role:?} on {alpha_mode:?}",
             );
+            Ok(Some(png()))
+        })
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+        assert!(matches!(&scene.images[0].data, ImageData::Encoded { .. }));
+    }
+}
+
+#[test]
+fn forwards_the_common_normal_swizzle_across_materials_sharing_an_image() {
+    use ImageTextureUsage::{Mixed, Normal, Unbound};
+    use TextureChannel::{Alpha, Green, Red};
+    use TextureChannelSwizzle::Two;
+    use TextureRole::{ClearcoatNormal, MetallicRoughness, Normal as SurfaceNormal};
+
+    let rg = Two([Red, Green]);
+    let rgb = TextureChannelSwizzle::RGB;
+    let exotic = Two([Alpha, Green]);
+    for (bindings, usage, swizzle) in [
+        (&[][..], Unbound, None),
+        (&[(SurfaceNormal, rgb)], Normal, Some(rgb)),
+        (
+            &[(SurfaceNormal, rg), (ClearcoatNormal, rg)],
+            Normal,
+            Some(rg),
+        ),
+        (&[(ClearcoatNormal, exotic)], Normal, Some(exotic)),
+        (
+            &[
+                (SurfaceNormal, rg),
+                (ClearcoatNormal, rgb),
+                (SurfaceNormal, rg),
+            ],
+            Normal,
+            None,
+        ),
+        (&[(SurfaceNormal, rg), (MetallicRoughness, rg)], Mixed, None),
+    ] {
+        let mut scene = Scene::new();
+        let image = scene.add_image(external("normal.tga"));
+        for &(role, swizzle) in bindings {
+            let texture = scene.add_texture(Texture::new(image));
+            let mut binding = TextureBinding::new(role, texture);
+            binding.swizzle = swizzle;
+            let mut material = Material::default();
+            material.bindings.push(binding);
+            scene.add_material(material);
+        }
+
+        pass(move |request| {
+            assert_eq!(request.usage, usage);
+            assert_eq!(request.normal_swizzle(), swizzle);
             Ok(Some(png()))
         })
         .run(&mut scene, &mut PassContext::default())

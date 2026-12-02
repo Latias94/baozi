@@ -5,7 +5,6 @@
 use std::collections::HashSet;
 
 use proc_macro::TokenStream;
-use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{quote, quote_spanned};
 use syn::{
@@ -15,6 +14,8 @@ use syn::{
     parse_macro_input,
     spanned::Spanned,
 };
+
+mod discovery;
 
 /// Generates a tightly packed vertex layout from a named `#[repr(C)]` struct.
 ///
@@ -27,8 +28,10 @@ use syn::{
 /// The derive provides `vertex_layout()`, `VERTEX_ATTRIBUTES`, `VERTEX_OFFSETS`, and
 /// `VERTEX_STRIDE`. Offsets and stride are measured in bytes.
 ///
-/// To override automatic crate discovery, use `#[baozi(crate = path::to::eval)]`
-/// on the struct. The path must expose the evaluator's `pack` module.
+/// Automatic crate discovery prefers normal dependencies over development dependencies.
+/// Within either kind, it prefers `baozi-eval` over the `baozi` facade. To select the
+/// facade explicitly, use `#[baozi(crate = baozi::eval)]` on the struct. Custom paths
+/// must expose the evaluator's `pack` module.
 #[proc_macro_derive(VertexLayout, attributes(baozi))]
 pub fn derive_vertex_layout(input: TokenStream) -> TokenStream {
     expand(parse_macro_input!(input as DeriveInput))
@@ -252,24 +255,16 @@ fn eval_pack_path(input: &DeriveInput) -> Result<Tokens> {
         })?;
         return Ok(quote!(#path::pack));
     }
-    if let Ok(found) = crate_name("baozi-eval") {
-        let name = crate_ident(found, "baozi_eval");
-        return Ok(quote!(::#name::pack));
-    }
-    if let Ok(found) = crate_name("baozi") {
-        let name = crate_ident(found, "baozi");
-        return Ok(quote!(::#name::eval::pack));
-    }
-    Err(Error::new(
-        Span::call_site(),
-        "VertexLayout requires `baozi-eval` with `derive` or `baozi` with `eval-derive`",
-    ))
-}
-
-fn crate_ident(found: FoundCrate, original: &str) -> Ident {
-    let name = match &found {
-        FoundCrate::Itself => original,
-        FoundCrate::Name(alias) => alias,
-    };
-    Ident::new_raw(name, Span::call_site())
+    let (alias, package) = discovery::evaluator().ok_or_else(|| {
+        Error::new(
+            Span::call_site(),
+            "VertexLayout requires `baozi-eval` with `derive` or `baozi` with `eval-derive`. \
+             Use `#[baozi(crate = path)]` to specify an evaluator path",
+        )
+    })?;
+    let name = Ident::new_raw(&alias.replace('-', "_"), Span::call_site());
+    Ok(match package {
+        discovery::Package::Eval => quote!(::#name::pack),
+        discovery::Package::Facade => quote!(::#name::eval::pack),
+    })
 }

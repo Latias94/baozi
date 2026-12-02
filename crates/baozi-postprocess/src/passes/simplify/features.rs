@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use baozi_core::{AttributeDomain, InfluenceRows, Primitive, TexcoordValues};
 
@@ -13,22 +13,26 @@ impl CoincidentPositions {
         primitives: &[Primitive],
         context: &PassContext<'_>,
     ) -> Result<Self, PostProcessError> {
-        let mut count = 0usize;
-        for (index, primitive) in primitives.iter().enumerate() {
-            checkpoint(Some(context), index)?;
-            count = count
-                .checked_add(primitive.positions.len())
-                .ok_or_else(|| {
-                    PostProcessError::invalid("simplify mesh position count overflow")
-                })?;
-        }
         let mut positions = HashMap::new();
-        positions.try_reserve(count)?;
-        // Each draw has a separate position domain, including draws with different materials.
+        // Each draw contributes its referenced vertices once, even when draws share a table.
         for (index, primitive) in primitives.iter().enumerate() {
             checkpoint(Some(context), index)?;
-            for vertex in 0..primitive.positions.len() {
-                checkpoint(Some(context), vertex)?;
+            let corners = primitive.corner_count();
+            let max_referenced = corners.min(primitive.positions.len());
+            positions.try_reserve(max_referenced)?;
+            let indexed = primitive.indices.is_some();
+            let mut referenced = HashSet::new();
+            if indexed {
+                referenced.try_reserve(max_referenced)?;
+            }
+            for corner in 0..corners {
+                checkpoint(Some(context), corner)?;
+                let Some(vertex) = primitive.try_vertex_index(corner) else {
+                    continue;
+                };
+                if indexed && !referenced.insert(vertex) {
+                    continue;
+                }
                 let position = primitive.positions.get_f64(vertex);
                 if position.into_iter().all(f64::is_finite) {
                     positions

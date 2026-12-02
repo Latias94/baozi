@@ -239,6 +239,7 @@ fn scene_arenas(scene: &Scene) -> [(usize, usize); 3] {
 /// # Ok::<(), baozi_eval::EvalError>(())
 /// ```
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct SceneEvaluator {
     #[cfg(feature = "vrm")]
     constraints: Option<crate::constraints::VrmConstraints>,

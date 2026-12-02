@@ -89,17 +89,44 @@ fn strict_writes_pointer_targets_without_node_and_declares_the_extension() {
 
 #[test]
 fn strict_rejects_invalid_targets_lenient_reports_and_omits_them() {
+    let exporter = common::exporter();
+    for invalid_channel in [
+        scalar("/materials/12/pbrMetallicRoughness/roughnessFactor"),
+        scalar("/materials/0/emissiveFactor"),
+    ] {
+        let mut invalid_scene = scene();
+        invalid_scene.add_animation(AnimationClip::new(2.0, vec![invalid_channel]));
+        for mode in [ExportMode::Strict, ExportMode::Lenient] {
+            let error = exporter
+                .export_to_bytes_with(
+                    "pointers.gltf",
+                    &invalid_scene,
+                    &ExportOptions::new().with_mode(mode),
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error.kind(), ExportErrorKind::Validation(_)),
+                "expected Validation error for mode {mode:?}, got {error}"
+            );
+        }
+    }
+
+    let out_of_range = AnimationChannel::new(
+        AnimationTarget::Pointer("/materials/0/pbrMetallicRoughness/metallicFactor".into()),
+        AnimationInterpolation::Linear,
+        vec![0.0, 1.0],
+        AnimationValues::Scalar(vec![0.5, 2.0]),
+    );
     let mut scene = scene();
     scene.add_animation(AnimationClip::new(
         2.0,
         vec![
             scalar(ROUGHNESS),
-            scalar("/materials/12/pbrMetallicRoughness/roughnessFactor"),
             scalar("/cameras/0/perspective/zfar"),
-            scalar("/materials/0/emissiveFactor"),
+            scalar("/materials/0/extras/customFactor"),
+            out_of_range,
         ],
     ));
-    let exporter = common::exporter();
     let error = exporter
         .export_to_bytes_with(
             "pointers.gltf",

@@ -113,6 +113,7 @@ pub fn build_lod_chain(
 ) -> Result<Vec<LodEntry>, PostProcessError> {
     let mut entries = reduced_levels(scene, levels, context)?;
     add_lod0(&mut entries, scene.clone())?;
+    context.check_cancelled()?;
     Ok(entries)
 }
 

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use baozi_core::{
     Aabb, AnimationTarget, LogicalMesh, Mat4, MeshId, MeshInstanceId, Node, NodeId,
-    NormalTransform, Primitive, Scene, TangentBasis, Vec3,
+    NormalTransform, Primitive, Scene, TangentBasis, TextureRole, Vec3,
 };
 
 use super::normals::{to_f32, unit};
@@ -15,7 +15,8 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Bakes static mesh placements into world-space geometry.
 /// Baked instances keep their IDs and move to an identity root. The authored hierarchy
 /// still supplies placement for cameras, lights, skins, VRM and pinned node subtrees,
-/// and animated, morphed, or explicitly instanced meshes.
+/// and animated, morphed, or explicitly instanced meshes. Meshes with material lengths
+/// also keep their placements when the transform may change those lengths.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -38,6 +39,7 @@ impl PostProcessPass for PreTransformVertices {
         };
         let worlds = scene.compute_world_transforms();
         let deformable = deformable_meshes(scene, ctx)?;
+        let material_lengths = mesh_local_material_lengths(scene, ctx)?;
 
         let arena_index = |index| {
             u32::try_from(index)
@@ -60,6 +62,7 @@ impl PostProcessPass for PreTransformVertices {
                 || instance.morph_weights.is_some()
                 || instance.instance_transforms.is_some()
                 || deformable[original]
+                || material_lengths[original] && !preserves_lengths(world)
             {
                 meshes.retain(instance.mesh);
                 continue;
@@ -226,6 +229,64 @@ pub(super) fn deformable_meshes(
         deformable.push(needs_deformation);
     }
     Ok(deformable)
+}
+
+pub(super) fn mesh_local_material_lengths(
+    scene: &Scene,
+    ctx: &PassContext<'_>,
+) -> Result<Vec<bool>, PostProcessError> {
+    let mut materials = reserved(scene.materials.len())?;
+    for (index, material) in scene.materials.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        let mut has_length = material
+            .volume
+            .is_some_and(|volume| volume.thickness != 0.0);
+        if !has_length {
+            for (index, binding) in material.bindings.iter().enumerate() {
+                checkpoint(Some(ctx), index)?;
+                if binding.role == TextureRole::Displacement && binding.strength != 0.0 {
+                    has_length = true;
+                    break;
+                }
+            }
+        }
+        materials.push(has_length);
+    }
+    let mut meshes = reserved(scene.meshes.len())?;
+    for (index, mesh) in scene.meshes.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        let mut has_length = false;
+        'primitives: for (index, primitive) in mesh.primitives.iter().enumerate() {
+            checkpoint(Some(ctx), index)?;
+            let ids = primitive
+                .material
+                .into_iter()
+                .chain(primitive.material_variants.iter().map(|&(_, id)| id));
+            for (index, id) in ids.enumerate() {
+                checkpoint(Some(ctx), index)?;
+                if materials.get(id.index()).copied().unwrap_or(false) {
+                    has_length = true;
+                    break 'primitives;
+                }
+            }
+        }
+        meshes.push(has_length);
+    }
+    Ok(meshes)
+}
+
+pub(super) fn preserves_lengths(world: Mat4) -> bool {
+    let [x, y, z, _] = world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+    let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    // Require an orthonormal linear block, including reflections. An uncertain scale stays
+    // on the placement so the same material lengths still work in every direction.
+    world.is_affine()
+        && dot(x, x) == 1.0
+        && dot(y, y) == 1.0
+        && dot(z, z) == 1.0
+        && dot(x, y) == 0.0
+        && dot(x, z) == 0.0
+        && dot(y, z) == 0.0
 }
 
 pub(super) fn protected_nodes(

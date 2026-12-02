@@ -220,7 +220,7 @@ fn conjugates_each_skinned_placement_with_raw_weights_and_rigid_fallback_rows() 
         out.positions,
         [[14.0, 0.125, 0.0], [14.0, 4.0, 0.0], [14.0, 6.0, 0.0]]
     );
-    assert!(!out.reflected_placement);
+    assert!(out.reflected_placement);
     assert_eq!(out.normals().unwrap(), &[[0.0, 0.0, 1.0]; 3]);
     assert_eq!(out.tangents().unwrap(), &[[0.0, 1.0, 0.0, 1.0]; 3]);
     eval.deform_primitive_at(&scene, &pose, instance, 1, 1, &mut out)
@@ -366,6 +366,48 @@ fn accumulates_f32_morphs_before_applying_the_world_transform() {
         eval.compute_animated_bounds(&scene, &pose).unwrap(),
         Some(Aabb::from([[0.0; 3]; 2]))
     );
+}
+
+#[test]
+fn absolute_morphs_preserve_small_targets_at_full_weight() {
+    for positions in [
+        vec![[100_000_000.0_f32, 0.0, 0.0]; 3].into(),
+        vec![[1e30_f64, 0.0, 0.0]; 3].into(),
+    ] {
+        let mut primitive = Primitive::new(TopologyKind::Points, positions);
+        primitive.morph_deltas = vec![
+            MorphTargetDeltas::default().with_positions(Some(sparse(0, [1.0, 0.0, 0.0]))),
+            MorphTargetDeltas::default().with_positions(Some(sparse(1, [2.0, 0.0, 0.0]))),
+            MorphTargetDeltas::default().with_positions(Some(sparse(1, [4.0, 0.0, 0.0]))),
+        ];
+        let mut mesh = LogicalMesh::new(vec![primitive]);
+        mesh.morph_targets = vec![MorphTargetInfo::default().with_mode(MorphMode::Absolute); 3];
+        mesh.default_morph_weights = vec![1.0, 0.25, 0.75];
+        let mut scene = Scene::new();
+        let node = scene.add_root_node(Node::new());
+        let mesh = scene.add_mesh(mesh);
+        let instance = scene.add_mesh_instance(node, mesh).unwrap();
+        let pose = ScenePose::from_rest(&scene).unwrap();
+        let base = scene[mesh].primitives[0].positions.get_f64(2)[0];
+        assert_eq!(
+            SceneEvaluator::new()
+                .compute_animated_bounds_f64_with_scratch(
+                    &scene,
+                    &pose,
+                    &mut EvaluatedPrimitive::default(),
+                )
+                .unwrap(),
+            Some(([1.0, 0.0, 0.0], [base, 0.0, 0.0]))
+        );
+        let mut out = EvaluatedPrimitive::default();
+        SceneEvaluator::new()
+            .deform_positions_at(&scene, &pose, instance, 0, 0, &mut out)
+            .unwrap();
+        assert_eq!(
+            out.positions,
+            [[1.0, 0.0, 0.0], [3.5, 0.0, 0.0], [base as f32, 0.0, 0.0]]
+        );
+    }
 }
 
 #[test]

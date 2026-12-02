@@ -1,6 +1,9 @@
 //! Real-time Verlet physics solver for typed VRM SpringBone chains.
 
-use baozi_core::{Mat4, NodeId, Quat, Scene, Vec3, vrm::VrmCollider};
+use baozi_core::{
+    AuthoredTransform, Mat4, NodeId, Quat, Scene, SceneSpace, Vec3, WorldTransforms,
+    vrm::{VrmCollider, VrmSpecVersion, VrmSpringJoint},
+};
 
 use crate::{
     EvalError, ScenePose,
@@ -8,12 +11,18 @@ use crate::{
 };
 
 const EPSILON_LEN: f32 = 1e-6;
+const VRM0_TAIL_LENGTH: f32 = 0.07;
 
 /// Stateful Verlet physics solver for typed VRM SpringBone chains in [`Scene::vrm`].
 ///
 /// Supports both VRM 1.0 (`VRMC_springBone`) and normalized VRM 0.x (`secondaryAnimation`)
-/// spring chains. Rebuild the solver after editing the scene's node hierarchy or VRM
-/// spring configuration. Retain the authored glTF coordinate basis.
+/// spring chains. In VRM 0.x, a virtual tail extends 7 cm beyond the last joint in the
+/// rest pose, including for single-joint chains. It follows the direction from the joint's
+/// parent, with the joint's local `+Y` as a fallback.
+///
+/// Retain the authored glTF coordinate basis and meter units. An unspecified unit scale
+/// is treated as meters. Rebuild the solver after editing the scene's hierarchy or spring
+/// configuration.
 #[derive(Debug, Clone)]
 pub struct VrmSpringBoneSolver {
     node_count: usize,
@@ -55,11 +64,12 @@ struct SpringChain {
     joints: Vec<JointSegment>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct JointSegment {
     head: NodeId,
-    tail: NodeId,
+    tail: Option<NodeId>,
     parent: Option<NodeId>,
+    intermediates: Vec<NodeId>,
     initial_local_rotation: Quat,
     rest_local_tail: Vec3,
     bone_axis: Vec3,
@@ -82,16 +92,17 @@ impl VrmSpringBoneSolver {
     ///
     /// # Errors
     ///
-    /// Returns an error if `scene` uses a non-glTF axis basis, `rest_pose` does not match
-    /// `scene`, or any spring joint, center, or collider reference or parameter is invalid.
+    /// Returns [`EvalError::InvalidData`] if a specified [`SceneSpace::unit_scale_to_meters`]
+    /// is non-finite or differs from `1.0` by more than `1e-4`. Also returns an error for
+    /// an incompatible axis basis, a mismatched `rest_pose`, or invalid spring data.
     pub fn new(scene: &Scene, rest_pose: &ScenePose) -> Result<Self, EvalError> {
-        check_space(scene.space)?;
+        check_spring_space(scene.space)?;
         rest_pose.check_scene_match(scene)?;
 
-        let Some(spring_bone) = scene
+        let Some((spec_version, spring_bone)) = scene
             .vrm
             .as_deref()
-            .and_then(|vrm| vrm.spring_bone.as_ref())
+            .and_then(|vrm| Some((vrm.spec_version, vrm.spring_bone.as_ref()?)))
         else {
             return Ok(Self {
                 node_count: scene.nodes.len(),
@@ -118,7 +129,6 @@ impl VrmSpringBoneSolver {
         }
 
         let worlds = rest_pose.worlds();
-        let locals = rest_pose.locals();
         let mut chains = Vec::new();
         chains.try_reserve_exact(spring_bone.springs.len())?;
 
@@ -150,49 +160,22 @@ impl VrmSpringBoneSolver {
                 validate_joint(scene, joint)?;
             }
 
-            let segment_count = spring.joints.len().saturating_sub(1);
+            let segment_count = if spec_version == VrmSpecVersion::V0 {
+                spring.joints.len()
+            } else {
+                spring.joints.len().saturating_sub(1)
+            };
             let mut joints = Vec::new();
             joints.try_reserve_exact(segment_count)?;
-            for pair in spring.joints.windows(2) {
-                let head_joint = &pair[0];
-                let tail_joint = &pair[1];
-                let head = head_joint.node;
-                let tail = tail_joint.node;
-                let head_world = worlds[head];
-                let tail_world_pos = translation_of(worlds[tail]);
-                let initial_local_rotation = rotation::local_rotation(locals[head.index()])?;
-                let (rest_local_tail, bone_axis, degenerate) = match head_world.inverse() {
-                    Some(inv) if inv.is_finite() => {
-                        let local_tail = inv.transform_point3(tail_world_pos);
-                        let len = local_tail.length();
-                        if len.is_finite() && len > EPSILON_LEN {
-                            (local_tail, local_tail * (1.0 / len), false)
-                        } else {
-                            (Vec3::ZERO, Vec3::ZERO, true)
-                        }
-                    }
-                    _ => (Vec3::ZERO, Vec3::ZERO, true),
-                };
-                let tail_center = world_to_center.transform_point3(tail_world_pos);
-                if !tail_center.is_finite() {
-                    return Err(EvalError::NonFinite("VRM spring tail position"));
-                }
-                joints.push(JointSegment {
-                    head,
+            for (index, joint) in spring.joints.iter().take(segment_count).enumerate() {
+                let tail = spring.joints.get(index + 1).map(|joint| joint.node);
+                joints.push(JointSegment::new(
+                    scene,
+                    rest_pose,
+                    joint,
                     tail,
-                    parent: scene[head].parent,
-                    initial_local_rotation,
-                    rest_local_tail,
-                    bone_axis,
-                    degenerate,
-                    hit_radius: head_joint.hit_radius,
-                    stiffness: head_joint.stiffness,
-                    gravity_power: head_joint.gravity_power,
-                    gravity_dir: Vec3::from(head_joint.gravity_dir),
-                    drag_force: head_joint.drag_force,
-                    current_tail: tail_center,
-                    prev_tail: tail_center,
-                });
+                    world_to_center,
+                )?);
             }
             chains.push(SpringChain {
                 center: spring.center,
@@ -219,22 +202,16 @@ impl VrmSpringBoneSolver {
     ///
     /// # Errors
     ///
-    /// Returns an error if `scene` or `pose` does not match this solver or has an invalid
-    /// spring center transform.
+    /// Returns an error for an incompatible scene space or pose, an invalid spring center
+    /// transform, or a non-finite tail position.
     pub fn reset(&mut self, scene: &Scene, pose: &ScenePose) -> Result<(), EvalError> {
-        check_space(scene.space)?;
+        check_spring_space(scene.space)?;
         self.check_match(scene, pose)?;
         let worlds = pose.worlds();
         for chain in &mut self.chains {
             let world_to_center = center_inverse(chain.center, worlds)?;
             for seg in &mut chain.joints {
-                let tail_center =
-                    world_to_center.transform_point3(translation_of(worlds[seg.tail]));
-                if !tail_center.is_finite() {
-                    return Err(EvalError::NonFinite("VRM spring tail position"));
-                }
-                seg.current_tail = tail_center;
-                seg.prev_tail = tail_center;
+                seg.reset(worlds, world_to_center)?;
             }
         }
         Ok(())
@@ -248,8 +225,8 @@ impl VrmSpringBoneSolver {
     ///
     /// # Errors
     ///
-    /// Returns an error if `dt_seconds` is negative or non-finite, `scene` uses a non-glTF
-    /// axis basis, `pose` does not match `scene`, or a spring transform becomes non-finite.
+    /// Returns an error for a negative or non-finite `dt_seconds`, an incompatible scene
+    /// space or pose, or a non-finite spring transform.
     pub fn step(
         &mut self,
         scene: &Scene,
@@ -264,7 +241,7 @@ impl VrmSpringBoneSolver {
                 "VRM spring bone delta time must be nonnegative",
             ));
         }
-        check_space(scene.space)?;
+        check_spring_space(scene.space)?;
         self.check_match(scene, pose)?;
         if dt_seconds == 0.0 || self.chains.is_empty() {
             return Ok(());
@@ -296,76 +273,27 @@ impl VrmSpringBoneSolver {
                 };
 
             for seg in &mut chain.joints {
-                if seg.degenerate {
-                    continue;
-                }
+                let head_index = seg.head.index();
                 let parent_world = seg
                     .parent
                     .map_or(Mat4::IDENTITY, |parent| self.live_worlds[parent.index()]);
-                let head_local = locals[seg.head.index()];
-                let live_local_rot = rotation::local_rotation(head_local)?;
-                let rest_local =
-                    rotation::replace(head_local, live_local_rot, seg.initial_local_rotation)?;
-                let head_rest_world = parent_world * rest_local.to_matrix();
-                let head_pos = translation_of(head_rest_world);
-                let rest_world_vec = head_rest_world.transform_vector3(seg.rest_local_tail);
-                let bone_len = rest_world_vec.length();
-                if !bone_len.is_finite() || bone_len <= EPSILON_LEN {
-                    continue;
-                }
-                let stiffness_dir = rest_world_vec * (1.0 / bone_len);
-
-                let curr_tail_world = center_to_world.transform_point3(seg.current_tail);
-                let inertia_world = center_to_world
-                    .transform_vector3((seg.current_tail - seg.prev_tail) * (1.0 - seg.drag_force));
-                let stiffness_vec = stiffness_dir * (seg.stiffness * dt_seconds);
-                let external_vec = seg.gravity_dir * (seg.gravity_power * dt_seconds);
-
-                let mut next_tail = curr_tail_world + inertia_world + stiffness_vec + external_vec;
-                next_tail = constrain_length(head_pos, next_tail, bone_len, stiffness_dir);
-
-                for _ in 0..3 {
-                    let mut collided = false;
-                    for &collider_idx in &chain.colliders {
-                        let collider = self.world_colliders[collider_idx];
-                        if let Some(pushed) =
-                            push_out_of_collider(next_tail, seg.hit_radius, collider)
-                        {
-                            next_tail = constrain_length(head_pos, pushed, bone_len, stiffness_dir);
-                            collided = true;
-                        }
+                locals[head_index] = seg.advance(
+                    locals[head_index],
+                    parent_world,
+                    (center_to_world, world_to_center),
+                    &self.world_colliders,
+                    &chain.colliders,
+                    dt_seconds,
+                )?;
+                // The next joint reads its parent's world transform during this step.
+                let mut world = parent_world;
+                for node in std::iter::once(seg.head).chain(seg.intermediates.iter().copied()) {
+                    world = world * locals[node.index()].to_matrix();
+                    if !world.is_finite() {
+                        return Err(EvalError::NonFinite("VRM spring world transform"));
                     }
-                    if !collided {
-                        break;
-                    }
+                    self.live_worlds[node.index()] = world;
                 }
-
-                let next_tail_center = world_to_center.transform_point3(next_tail);
-                if !next_tail.is_finite() || !next_tail_center.is_finite() {
-                    return Err(EvalError::NonFinite("VRM spring tail position"));
-                }
-                seg.prev_tail = seg.current_tail;
-                seg.current_tail = next_tail_center;
-
-                let target_dir = normalize_or(next_tail - head_pos, stiffness_dir);
-                let parent_rot = rotation::matrix_rotation(parent_world).unwrap_or(Quat::IDENTITY);
-                let rest_world_rot = (parent_rot * seg.initial_local_rotation)
-                    .normalize()
-                    .unwrap_or(Quat::IDENTITY);
-                let inv_rot = Mat4::from_trs(Vec3::ZERO, rest_world_rot.conjugate(), Vec3::ONE);
-                let target_local =
-                    normalize_or(inv_rot.transform_vector3(target_dir), seg.bone_axis);
-                let delta = rotation::shortest_arc(seg.bone_axis, target_local);
-                let new_local_rot = (seg.initial_local_rotation * delta)
-                    .normalize()
-                    .unwrap_or(seg.initial_local_rotation);
-                let updated = rotation::replace(head_local, live_local_rot, new_local_rot)?;
-                locals[seg.head.index()] = updated;
-                let updated_world = parent_world * updated.to_matrix();
-                if !updated_world.is_finite() {
-                    return Err(EvalError::NonFinite("VRM spring world transform"));
-                }
-                self.live_worlds[seg.head.index()] = updated_world;
             }
         }
 
@@ -380,6 +308,186 @@ impl VrmSpringBoneSolver {
         }
         pose.check_scene_match(scene)
     }
+}
+
+impl JointSegment {
+    fn new(
+        scene: &Scene,
+        pose: &ScenePose,
+        joint: &VrmSpringJoint,
+        tail: Option<NodeId>,
+        world_to_center: Mat4,
+    ) -> Result<Self, EvalError> {
+        let head = joint.node;
+        let parent = scene[head].parent;
+        if parent.is_some_and(|node| scene.node(node).is_none()) {
+            return Err(EvalError::InvalidData(
+                "VRM spring joint parent is out of range",
+            ));
+        }
+        let worlds = pose.worlds();
+        let head_world = worlds[head];
+        let initial_local_rotation = rotation::local_rotation(pose.locals()[head.index()])?;
+        let rest_local_tail = head_world.inverse().filter(|inv| inv.is_finite()).map_or(
+            Vec3::ZERO,
+            |inv| match tail {
+                Some(node) => inv.transform_point3(translation_of(worlds[node])),
+                None => {
+                    let incoming = parent.map_or(Vec3::ZERO, |node| {
+                        translation_of(head_world) - translation_of(worlds[node])
+                    });
+                    let fallback = head_world
+                        .transform_vector3(Vec3::new(0.0, 1.0, 0.0))
+                        .normalize_or_zero();
+                    let world_offset = normalize_or(incoming, fallback) * VRM0_TAIL_LENGTH;
+                    inv.transform_vector3(world_offset)
+                }
+            },
+        );
+        let bone_axis = normalize_or(rest_local_tail, Vec3::ZERO);
+        let degenerate = bone_axis == Vec3::ZERO;
+        let mut segment = Self {
+            head,
+            tail,
+            parent,
+            intermediates: match tail {
+                Some(node) => intermediate_path(scene, head, node)?,
+                None => Vec::new(),
+            },
+            initial_local_rotation,
+            rest_local_tail: if degenerate {
+                Vec3::ZERO
+            } else {
+                rest_local_tail
+            },
+            bone_axis,
+            degenerate,
+            hit_radius: joint.hit_radius,
+            stiffness: joint.stiffness,
+            gravity_power: joint.gravity_power,
+            gravity_dir: Vec3::from(joint.gravity_dir),
+            drag_force: joint.drag_force,
+            current_tail: Vec3::ZERO,
+            prev_tail: Vec3::ZERO,
+        };
+        segment.reset(worlds, world_to_center)?;
+        Ok(segment)
+    }
+
+    fn reset(&mut self, worlds: &WorldTransforms, world_to_center: Mat4) -> Result<(), EvalError> {
+        let tail_world = match self.tail {
+            Some(node) => translation_of(worlds[node]),
+            None => worlds[self.head].transform_point3(self.rest_local_tail),
+        };
+        let tail_center = world_to_center.transform_point3(tail_world);
+        if !tail_center.is_finite() {
+            return Err(EvalError::NonFinite("VRM spring tail position"));
+        }
+        self.current_tail = tail_center;
+        self.prev_tail = tail_center;
+        Ok(())
+    }
+
+    fn advance(
+        &mut self,
+        head_local: AuthoredTransform,
+        parent_world: Mat4,
+        (center_to_world, world_to_center): (Mat4, Mat4),
+        world_colliders: &[WorldCollider],
+        collider_indices: &[usize],
+        dt_seconds: f32,
+    ) -> Result<AuthoredTransform, EvalError> {
+        if self.degenerate {
+            return Ok(head_local);
+        }
+        let live_local_rot = rotation::local_rotation(head_local)?;
+        let rest_local =
+            rotation::replace(head_local, live_local_rot, self.initial_local_rotation)?;
+        let head_rest_world = parent_world * rest_local.to_matrix();
+        let head_pos = translation_of(head_rest_world);
+        let rest_world_vec = head_rest_world.transform_vector3(self.rest_local_tail);
+        let bone_len = rest_world_vec.length();
+        if !bone_len.is_finite() || bone_len <= EPSILON_LEN {
+            return Ok(head_local);
+        }
+        let stiffness_dir = rest_world_vec * (1.0 / bone_len);
+
+        let curr_tail_world = center_to_world.transform_point3(self.current_tail);
+        let inertia_world = center_to_world
+            .transform_vector3((self.current_tail - self.prev_tail) * (1.0 - self.drag_force));
+        let stiffness_vec = stiffness_dir * (self.stiffness * dt_seconds);
+        let external_vec = self.gravity_dir * (self.gravity_power * dt_seconds);
+
+        let mut next_tail = curr_tail_world + inertia_world + stiffness_vec + external_vec;
+        next_tail = constrain_length(head_pos, next_tail, bone_len, stiffness_dir);
+
+        for _ in 0..3 {
+            let mut collided = false;
+            for &collider_idx in collider_indices {
+                let collider = world_colliders[collider_idx];
+                if let Some(pushed) = push_out_of_collider(next_tail, self.hit_radius, collider) {
+                    next_tail = constrain_length(head_pos, pushed, bone_len, stiffness_dir);
+                    collided = true;
+                }
+            }
+            if !collided {
+                break;
+            }
+        }
+
+        let next_tail_center = world_to_center.transform_point3(next_tail);
+        if !next_tail.is_finite() || !next_tail_center.is_finite() {
+            return Err(EvalError::NonFinite("VRM spring tail position"));
+        }
+        self.prev_tail = self.current_tail;
+        self.current_tail = next_tail_center;
+
+        let target_dir = normalize_or(next_tail - head_pos, stiffness_dir);
+        let parent_rot = rotation::matrix_rotation(parent_world).unwrap_or(Quat::IDENTITY);
+        let rest_world_rot = (parent_rot * self.initial_local_rotation)
+            .normalize()
+            .unwrap_or(Quat::IDENTITY);
+        let inv_rot = Mat4::from_trs(Vec3::ZERO, rest_world_rot.conjugate(), Vec3::ONE);
+        let target_local = normalize_or(inv_rot.transform_vector3(target_dir), self.bone_axis);
+        let delta = rotation::shortest_arc(self.bone_axis, target_local);
+        let new_local_rot = (self.initial_local_rotation * delta)
+            .normalize()
+            .unwrap_or(self.initial_local_rotation);
+        rotation::replace(head_local, live_local_rot, new_local_rot)
+    }
+}
+
+fn check_spring_space(space: SceneSpace) -> Result<(), EvalError> {
+    check_space(space)?;
+    if space
+        .unit_scale_to_meters
+        .is_some_and(|scale| !scale.is_finite() || (scale - 1.0).abs() > 1e-4)
+    {
+        return Err(EvalError::InvalidData(
+            "VRM spring bones require scene units in meters",
+        ));
+    }
+    Ok(())
+}
+
+fn intermediate_path(scene: &Scene, head: NodeId, tail: NodeId) -> Result<Vec<NodeId>, EvalError> {
+    let mut path = Vec::new();
+    let mut node = tail;
+    for _ in 0..scene.nodes.len() {
+        let Some(parent) = scene.node(node).and_then(|node| node.parent) else {
+            break;
+        };
+        if parent == head {
+            path.reverse();
+            return Ok(path);
+        }
+        path.try_reserve(1)?;
+        path.push(parent);
+        node = parent;
+    }
+    Err(EvalError::InvalidData(
+        "VRM spring tail joint must descend from its head joint",
+    ))
 }
 
 fn parse_collider(scene: &Scene, collider: &VrmCollider) -> Result<ColliderSpec, EvalError> {
@@ -419,7 +527,7 @@ fn parse_collider(scene: &Scene, collider: &VrmCollider) -> Result<ColliderSpec,
     })
 }
 
-fn validate_joint(scene: &Scene, joint: &baozi_core::vrm::VrmSpringJoint) -> Result<(), EvalError> {
+fn validate_joint(scene: &Scene, joint: &VrmSpringJoint) -> Result<(), EvalError> {
     if scene.node(joint.node).is_none() {
         return Err(EvalError::InvalidData(
             "VRM spring joint node index is out of range",
@@ -510,10 +618,7 @@ fn normalize_or(vec: Vec3, fallback: Vec3) -> Vec3 {
     }
 }
 
-fn center_inverse(
-    center: Option<NodeId>,
-    worlds: &baozi_core::WorldTransforms,
-) -> Result<Mat4, EvalError> {
+fn center_inverse(center: Option<NodeId>, worlds: &WorldTransforms) -> Result<Mat4, EvalError> {
     match center {
         Some(node) => {
             worlds[node]

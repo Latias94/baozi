@@ -15,6 +15,8 @@ use super::vertex_map::Rows;
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Removes faces with repeated vertex indices or zero geometric length or area.
+/// Primitives with position morphs or skin influences, and meshes used by any skinned
+/// instance, are checked only for repeated indices because their positions can deform.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RemoveDegenerates;
 
@@ -25,10 +27,19 @@ impl PostProcessPass for RemoveDegenerates {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
+        let mut skinned_meshes = HashSet::new();
+        for (index, instance) in scene.mesh_instances.iter().enumerate() {
+            checkpoint(Some(ctx), index)?;
+            if instance.skin.is_some() {
+                skinned_meshes.try_reserve(1)?;
+                skinned_meshes.insert(instance.mesh.index());
+            }
+        }
         for (mesh, data) in scene.meshes.iter_mut().enumerate() {
             ctx.check_cancelled()?;
+            let skinned = skinned_meshes.contains(&mesh);
             for (primitive, p) in data.primitives.iter_mut().enumerate() {
-                let removed = remove_degenerate_faces(p, ctx)?;
+                let removed = remove_degenerate_faces(p, skinned, ctx)?;
                 if removed != 0 {
                     ctx.warn(
                         self.name(),
@@ -97,6 +108,7 @@ fn validate_geometry(p: &Primitive, ctx: &PassContext<'_>) -> Result<(), PostPro
 
 fn remove_degenerate_faces(
     p: &mut Primitive,
+    skinned: bool,
     ctx: &PassContext<'_>,
 ) -> Result<usize, PostProcessError> {
     validate_geometry(p, ctx)?;
@@ -104,6 +116,12 @@ fn remove_degenerate_faces(
         return Ok(0);
     }
 
+    let check_positions = !skinned
+        && p.influences.is_none()
+        && !p
+            .morph_deltas
+            .iter()
+            .any(|target| target.positions.is_some());
     let mut seen = HashSet::new();
     let mut rejected = Vec::new();
     let mut offset = 0;
@@ -111,7 +129,7 @@ fn remove_degenerate_faces(
     for face in 0..p.face_count() {
         checkpoint(Some(ctx), face)?;
         let (width, corners) = face_corners(p, face, &mut offset)?;
-        if is_degenerate(p, width, corners, &mut seen, ctx)? {
+        if is_degenerate(p, width, corners, check_positions, &mut seen, ctx)? {
             rejected.try_reserve(1)?;
             rejected.push(face);
             if p.topology == TopologyKind::Polygons {
@@ -185,25 +203,28 @@ fn is_degenerate(
     p: &Primitive,
     width: usize,
     corners: impl Iterator<Item = usize>,
+    check_positions: bool,
     seen: &mut HashSet<usize>,
     ctx: &PassContext<'_>,
 ) -> Result<bool, PostProcessError> {
     let mut vertices = corners.map(|corner| p.vertex_index(corner));
     let a = vertices.next().unwrap();
     let b = vertices.next().unwrap();
-    let pa = p.positions.get_f64(a);
-    let pb = p.positions.get_f64(b);
-    if width == 2 {
-        return Ok(a == b || pa == pb);
-    }
-    if width == 3 {
-        let c = vertices.next().unwrap();
-        return Ok(a == b || a == c || b == c || collinear(pa, pb, p.positions.get_f64(c)));
-    }
-
     if a == b {
         return Ok(true);
     }
+    let pa = p.positions.get_f64(a);
+    let pb = p.positions.get_f64(b);
+    if width == 2 {
+        return Ok(check_positions && pa == pb);
+    }
+    if width == 3 {
+        let c = vertices.next().unwrap();
+        return Ok(a == c
+            || b == c
+            || (check_positions && collinear(pa, pb, p.positions.get_f64(c))));
+    }
+
     let indexed = p.indices.is_some();
     if indexed {
         seen.clear();
@@ -212,7 +233,7 @@ fn is_degenerate(
         seen.insert(b);
     }
     let mut end = (pa != pb).then_some(pb);
-    let mut all_collinear = true;
+    let mut all_collinear = check_positions;
     for (i, vertex) in vertices.enumerate() {
         checkpoint(Some(ctx), i)?;
         if indexed && !seen.insert(vertex) {

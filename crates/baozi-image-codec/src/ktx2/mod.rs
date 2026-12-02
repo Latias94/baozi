@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
 use baozi_core::SharedBytes;
-use baozi_postprocess::{ImageTranscodeRequest, PostProcessError, TranscodedImage};
+use baozi_postprocess::{
+    ImageTextureUsage, ImageTranscodeRequest, PostProcessError, TranscodedImage,
+};
 
 use crate::{DecodeLimits, Dimensions, Ktx2Supercompression, Rgba, resize};
 
@@ -15,12 +17,8 @@ mod tests;
 pub(crate) const BLOCK_SIDE: u32 = 4;
 const BLOCK_BYTES: usize = 16;
 
-#[derive(Default)]
 pub(crate) struct Encoding {
     pub(crate) resized_base: Option<Dimensions>,
-    pub(crate) srgb: bool,
-    pub(crate) normal_map: bool,
-    pub(crate) premultiply_alpha: bool,
     pub(crate) mipmaps: bool,
     pub(crate) supercompression: Ktx2Supercompression,
 }
@@ -41,20 +39,18 @@ pub(crate) fn encode(
     } else {
         limits.dimensions(block_aligned(source.width)?, block_aligned(source.height)?)?
     };
-    let srgb = encoding.srgb && !encoding.normal_map;
-    let filter = resize::Filter::new(srgb, encoding.normal_map, encoding.premultiply_alpha);
+    let srgb = request.usage == ImageTextureUsage::SrgbColor;
     let supercompressed = matches!(encoding.supercompression, Ktx2Supercompression::Zstd { .. });
     let mut layout = container::Layout::new(base, limits, encoding.mipmaps, supercompressed)?;
     let output_limit = request.max_output_bytes.min(isize::MAX as usize);
     let (mut output, has_alpha) = if supercompressed {
-        encode_compressed(request, limits, rgba, &filter, &mut layout, output_limit)?
+        encode_compressed(request, limits, rgba, &mut layout, output_limit)?
     } else {
         let mut output = allocate_output(request, layout.place_levels(output_limit)?)?;
         let has_alpha = encode_levels(
             request,
             limits,
             rgba,
-            &filter,
             layout.levels_mut(),
             |level, pixels| encode_level(request, level.size, pixels, level.data_mut(&mut output)),
         )?;
@@ -71,7 +67,6 @@ fn encode_compressed(
     request: ImageTranscodeRequest<'_>,
     limits: DecodeLimits,
     rgba: Rgba<'_>,
-    filter: &resize::Filter,
     layout: &mut container::Layout,
     output_limit: usize,
 ) -> Result<(Vec<u8>, bool), PostProcessError> {
@@ -84,7 +79,6 @@ fn encode_compressed(
         request,
         limits,
         rgba,
-        filter,
         layout.levels_mut(),
         |level, pixels| {
             let (compressed, has_alpha) =
@@ -112,10 +106,15 @@ fn encode_levels(
     request: ImageTranscodeRequest<'_>,
     limits: DecodeLimits,
     mut rgba: Rgba<'_>,
-    filter: &resize::Filter,
     levels: &mut [container::Level],
     mut encode: impl FnMut(&mut container::Level, &[u8]) -> Result<bool, PostProcessError>,
 ) -> Result<bool, PostProcessError> {
+    if let [base] = levels
+        && base.size == rgba.dimensions
+    {
+        return encode(base, &rgba.bytes);
+    }
+    let filter = resize::Filter::for_request(request)?;
     let mut has_alpha = false;
     // Borrowed raw pixels remain owned by the scene after we replace this view.
     let borrowed_bytes = match &rgba.bytes {
@@ -123,8 +122,7 @@ fn encode_levels(
         Cow::Owned(_) => 0,
     };
     for level in levels {
-        if level.size.width != rgba.dimensions.width || level.size.height != rgba.dimensions.height
-        {
+        if level.size != rgba.dimensions {
             let input_bytes = match &rgba.bytes {
                 Cow::Borrowed(_) => borrowed_bytes,
                 Cow::Owned(bytes) => borrowed_bytes

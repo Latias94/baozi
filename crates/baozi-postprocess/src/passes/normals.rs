@@ -30,12 +30,15 @@ pub enum NormalMode {
 }
 
 /// Generates normals for triangle primitives using the chosen smoothing mode.
+/// Replacing normals clears the primitive's tangents and bitangents so they can be regenerated.
+/// Primitives with morph normals or tangent morphs that depend on the authored frame are preserved
+/// with a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GenerateNormals {
     /// Method for generating normals.
     pub mode: NormalMode,
-    /// Whether to replace authored normals when the primitive has no morph normal data.
+    /// Whether to replace authored normals when morph directions allow it.
     pub overwrite: bool,
 }
 
@@ -65,15 +68,17 @@ impl GenerateNormals {
         }
         for (index, target) in primitive.morph_deltas.iter().enumerate() {
             checkpoint(Some(ctx), index)?;
-            if target.normals.is_some() {
-                if report_preserved {
-                    ctx.warn(
-                        self.name(),
-                        "preserved normal data on a primitive with authored morph normals",
-                    );
-                }
-                return Ok(false);
+            let message = if target.normals.is_some() {
+                "preserved normal data on a primitive with authored morph normals"
+            } else if primitive.normals.is_some() && target.tangents.is_some() {
+                "preserved the tangent frame on a primitive with authored morph tangents"
+            } else {
+                continue;
+            };
+            if report_preserved {
+                ctx.warn(self.name(), message);
             }
+            return Ok(false);
         }
         Ok(true)
     }
@@ -156,7 +161,7 @@ impl GenerateNormals {
                     },
                     |primitive, edit| {
                         if let Some(normals) = edit {
-                            primitive.normals = Some(normals);
+                            apply_normals(primitive, normals);
                         }
                     },
                 );
@@ -169,7 +174,7 @@ impl GenerateNormals {
             owners.as_ref(),
             ctx,
             |_, primitive, normals| {
-                primitive.normals = Some(normals);
+                apply_normals(primitive, normals);
                 Ok(())
             },
         )
@@ -354,7 +359,7 @@ impl PostProcessPass for GenerateNormals {
                 },
                 |mesh, edits| {
                     for (index, normals) in edits {
-                        mesh.primitives[index].normals = Some(normals);
+                        apply_normals(&mut mesh.primitives[index], normals);
                     }
                 },
             );
@@ -368,6 +373,13 @@ impl PostProcessPass for GenerateNormals {
 
 type NormalAttribute = TypedAttribute<[f32; 3]>;
 type GroupOwners = HashMap<u32, Option<usize>>;
+
+fn apply_normals(primitive: &mut Primitive, normals: NormalAttribute) {
+    if primitive.normals.replace(normals).is_some() {
+        primitive.tangents = None;
+        primitive.bitangents = None;
+    }
+}
 
 struct NormalOutput {
     normals: NormalAttribute,

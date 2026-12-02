@@ -292,8 +292,8 @@ pub fn pack_primitive_into(
 
 /// Packs evaluated world-frame positions and directions with the source's unchanged attributes.
 ///
-/// Reverses each triangle's indices for reflected placements. A reflected triangle strip,
-/// fan, or polygon must first be triangulated.
+/// Reverses each triangle or polygon's indices for reflected placements, including extra
+/// skinned placements. A reflected triangle strip or fan must first be triangulated.
 pub fn pack_evaluated_primitive(
     source: &Primitive,
     evaluated: &crate::EvaluatedPrimitive,
@@ -302,17 +302,9 @@ pub fn pack_evaluated_primitive(
     let packing = VertexPacking::evaluated(source, evaluated, layout)?;
     let mut indices = PackedIndices::from_primitive(source)?;
     if evaluated.reflected_placement {
-        match source.topology {
-            TopologyKind::Triangles => match &mut indices {
-                PackedIndices::U16(rows) => reverse_triangles(rows)?,
-                PackedIndices::U32(rows) => reverse_triangles(rows)?,
-            },
-            TopologyKind::TriangleStrip | TopologyKind::TriangleFan | TopologyKind::Polygons => {
-                return Err(EvalError::Unsupported(
-                    "triangulate reflected surfaces before packing",
-                ));
-            }
-            _ => {}
+        match &mut indices {
+            PackedIndices::U16(rows) => crate::winding::reverse_faces(source, rows, None)?,
+            PackedIndices::U32(rows) => crate::winding::reverse_faces(source, rows, None)?,
         }
     }
     let mut vertices = Vec::new();
@@ -341,17 +333,6 @@ pub fn pack_evaluated_primitive_into(
         out.clear();
     }
     result
-}
-
-fn reverse_triangles<T>(indices: &mut [T]) -> Result<(), EvalError> {
-    let (triangles, remainder) = indices.as_chunks_mut::<3>();
-    if !remainder.is_empty() {
-        return Err(EvalError::InvalidData("incomplete triangle index list"));
-    }
-    for triangle in triangles {
-        triangle.swap(1, 2);
-    }
-    Ok(())
 }
 
 struct VertexPacking<'a> {

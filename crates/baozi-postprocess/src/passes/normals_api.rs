@@ -12,7 +12,7 @@ impl GenerateNormals {
         self
     }
 
-    /// Sets whether authored normals are replaced.
+    /// Sets whether authored normals are replaced when morph directions allow it.
     #[must_use]
     pub const fn with_overwrite(mut self, value: bool) -> Self {
         self.overwrite = value;
@@ -28,6 +28,8 @@ impl GenerateNormals {
     }
 
     /// Generates the normals for one primitive using the scene's coordinate convention.
+    /// The primitive is borrowed, so callers installing replacement normals also manage its
+    /// tangent and bitangent attributes.
     pub fn generate_for_primitive(
         &self,
         primitive: &Primitive,

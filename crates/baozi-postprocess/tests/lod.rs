@@ -243,6 +243,52 @@ fn outline_edges(primitive: &Primitive, includes: impl Fn([i32; 2]) -> bool) -> 
 }
 
 #[test]
+fn lod_reduces_draws_with_shared_position_tables_and_keeps_referenced_seams() {
+    const DRAW_CELLS: u32 = 8;
+    for gap in [0, 1] {
+        let cells = 2 * DRAW_CELLS + gap;
+        let source = grid(cells, -(DRAW_CELLS as f32));
+        let indices = source.indices.as_deref().unwrap();
+        let draws = [0, DRAW_CELLS + gap].map(|first_cell| {
+            let start = (6 * first_cell) as usize;
+            let end = (6 * (first_cell + DRAW_CELLS)) as usize;
+            let mut draw = Primitive::new(TopologyKind::Triangles, source.positions.clone());
+            draw.indices = Some(
+                indices
+                    .chunks_exact((6 * cells) as usize)
+                    .flat_map(|row| row[start..end].iter().copied())
+                    .collect(),
+            );
+            draw
+        });
+        let scene = scene_with(draws.into());
+
+        let chain = build_lod_chain(
+            &scene,
+            &[level(0.5, None, false)],
+            &mut PassContext::default(),
+        )
+        .unwrap();
+
+        assert_eq!(chain.len(), 2, "gap {gap}");
+        assert_eq!(chain[0].scene, scene);
+        chain[1].scene.validate().unwrap();
+        for (original, output) in scene.meshes[0]
+            .primitives
+            .iter()
+            .zip(&chain[1].scene.meshes[0].primitives)
+        {
+            assert!(output.face_count() < original.face_count(), "gap {gap}");
+            if gap == 0 {
+                let seam = outline_edges(original, |[x, _]| x == 0);
+                assert_eq!(seam.len(), cells as usize);
+                assert_eq!(outline_edges(output, |[x, _]| x == 0), seam);
+            }
+        }
+    }
+}
+
+#[test]
 fn textured_material_draws_keep_their_matching_seam_and_skin_rows() {
     let mut primitives = vec![grid(8, -8.0), grid(8, 0.0)];
     let mut scene = Scene::new();

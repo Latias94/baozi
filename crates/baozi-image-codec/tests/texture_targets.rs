@@ -3,7 +3,8 @@ use std::io::Cursor;
 
 use baozi_core::{
     AlphaMode, CancellationToken, ColorInterpretation, Image, ImageData, ImageId, Material,
-    PixelFormat, Scene, Texture, TextureBinding, TextureId, TextureRole,
+    PixelFormat, Scene, Texture, TextureBinding, TextureChannel, TextureChannelSwizzle, TextureId,
+    TextureRole,
 };
 use baozi_image_codec::{DecodeLimits, TextureTranscoder, decode_image_rgba8};
 use baozi_postprocess::{PassContext, PostProcessPass};
@@ -199,6 +200,103 @@ fn downscaling_uses_opacity_only_for_masked_or_blended_base_color() {
         let pixels =
             decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new()).unwrap();
         assert_eq!(pixels.bytes.as_ref(), expected);
+    }
+}
+
+#[test]
+fn downscaling_uses_the_normal_binding_swizzle() {
+    use TextureChannel::{Green, Red};
+    use TextureChannelSwizzle::Two;
+
+    let mut scene = Scene::new();
+    let rg = Two([Red, Green]);
+    for (source, role, swizzle) in [
+        (
+            Image::new(ImageData::Pixels {
+                width: 2,
+                height: 1,
+                format: PixelFormat::Rg8,
+                bytes: SharedBytes::from([255, 128, 255, 128]),
+            }),
+            TextureRole::Normal,
+            rg,
+        ),
+        (
+            image(2, 1, vec![255, 128, 255, 33, 255, 128, 17, 63]),
+            TextureRole::Normal,
+            rg,
+        ),
+        (
+            image(2, 1, [255, 128, 0, 255].repeat(2)),
+            TextureRole::Normal,
+            TextureChannelSwizzle::RGB,
+        ),
+        (
+            image(2, 1, vec![255, 128, 19, 255, 128, 128, 239, 255]),
+            TextureRole::ClearcoatNormal,
+            rg,
+        ),
+    ] {
+        let id = scene.add_image(source);
+        bind(&mut scene, id, role).swizzle = swizzle;
+    }
+
+    run(
+        TextureTranscoder::png().with_max_dimension(Some(1)),
+        &mut scene,
+    );
+    // Constant +X, the same RG samples with unrelated blue, a signed RGB normal,
+    // and the normalized average of a grazing and a nearly flat RG normal.
+    for (image, expected) in scene.images.iter().zip([
+        [255, 128, 128, 255],
+        [255, 128, 128, 48],
+        [218, 128, 37, 255],
+        [218, 128, 217, 255],
+    ]) {
+        let pixels =
+            decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new()).unwrap();
+        assert_eq!((pixels.width, pixels.height), (1, 1));
+        assert_eq!(pixels.bytes.as_ref(), expected);
+    }
+}
+
+#[test]
+fn filtering_rejects_unsupported_and_conflicting_normal_swizzles() {
+    use TextureChannel::{Alpha, Green, Red};
+    use TextureChannelSwizzle::Two;
+
+    for (swizzles, message) in [
+        (&[Two([Alpha, Green])][..], "unsupported channel swizzle"),
+        (
+            &[Two([Red, Green]), TextureChannelSwizzle::RGB],
+            "conflicting channel swizzles",
+        ),
+    ] {
+        let mut scene = Scene::new();
+        let id = scene.add_image(image(4, 4, [32, 64, 128, 255].repeat(16)));
+        for &swizzle in swizzles {
+            bind(&mut scene, id, TextureRole::Normal).swizzle = swizzle;
+        }
+        let original = scene.images.clone();
+        for codec in [
+            TextureTranscoder::png().with_max_dimension(Some(2)),
+            TextureTranscoder::ktx2_uastc().with_mipmaps(true),
+        ] {
+            let error = codec
+                .into_pass()
+                .run(&mut scene, &mut PassContext::default())
+                .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            assert_eq!(scene.images, original);
+        }
+
+        run(
+            TextureTranscoder::preserve().with_max_dimension(Some(4)),
+            &mut scene,
+        );
+        assert_eq!(scene.images, original);
+        run(TextureTranscoder::ktx2_uastc(), &mut scene);
+        encoded(&scene.images[0], "image/ktx2");
     }
 }
 

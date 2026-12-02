@@ -1,17 +1,17 @@
 use std::collections::{HashMap, hash_map::Entry};
+use std::ops::Range;
 
 use baozi_core::{AttributeDomain, MorphDelta, Primitive, Scene, TangentBasis, TopologyKind};
 
 use super::normals::{PositionFrame, attribute_row, dot, max_abs, sub, unit};
 use super::position_ids::{PositionIds, PositionInterner, RowIndex};
 use super::space::invert_cross_sign;
-use super::topology::{
-    checked_vertex, checkpoint, collinear, finite_position, replace_faces, validate_topology,
-};
+use super::topology::{checked_vertex, checkpoint, collinear, finite_position, validate_topology};
 use super::vertex_map::{Rows, VertexMap, filled, index32, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Corrects winding and authored normals independently on consistently oriented closed shells.
+/// Triangle primitives within each logical mesh can contribute faces to the same shell.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FixInfacingNormals;
 
@@ -23,25 +23,78 @@ impl PostProcessPass for FixInfacingNormals {
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
         let invert_cross = invert_cross_sign(scene.space);
-        for primitive in scene
-            .meshes
-            .iter_mut()
-            .flat_map(|mesh| &mut mesh.primitives)
-        {
+        for mesh in &mut scene.meshes {
             ctx.check_cancelled()?;
-            if primitive.topology != TopologyKind::Triangles || primitive.corner_count() == 0 {
-                continue;
-            }
-            let max_rows = primitive.positions.len().max(primitive.face_count());
-            let repairs = if u32::try_from(max_rows).is_ok() {
-                shell_repairs::<u32>(primitive, invert_cross, ctx)?
-            } else {
-                shell_repairs::<usize>(primitive, invert_cross, ctx)?
-            };
-            apply_repairs(primitive, &repairs, ctx)?;
+            repair_mesh(&mut mesh.primitives, invert_cross, ctx)?;
         }
         ctx.check_cancelled()
     }
+}
+
+fn has_triangles(primitive: &Primitive) -> bool {
+    primitive.topology == TopologyKind::Triangles && primitive.corner_count() != 0
+}
+
+// Shell detection uses mesh-wide face IDs. Each range follows the primitive's own face order.
+fn triangle_parts(primitives: &[Primitive]) -> impl Iterator<Item = (&Primitive, Range<usize>)> {
+    primitives
+        .iter()
+        .filter(|primitive| has_triangles(primitive))
+        .scan(0, |offset, primitive| {
+            let start = *offset;
+            *offset += primitive.face_count();
+            Some((primitive, start..*offset))
+        })
+}
+
+fn repair_mesh(
+    primitives: &mut [Primitive],
+    invert_cross: bool,
+    ctx: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    let mut face_count = 0usize;
+    let mut position_count = 0usize;
+    for (index, primitive) in primitives.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        if has_triangles(primitive) {
+            validate_topology(primitive, Some(ctx))?;
+            face_count = face_count
+                .checked_add(primitive.face_count())
+                .ok_or_else(|| PostProcessError::invalid("mesh face count overflow"))?;
+            position_count = position_count
+                .saturating_add(primitive.positions.len().min(primitive.corner_count()));
+        }
+    }
+    if face_count == 0 {
+        return Ok(());
+    }
+    let repairs = if u32::try_from(face_count.max(position_count)).is_ok() {
+        shell_repairs::<u32>(primitives, face_count, invert_cross, ctx)?
+    } else {
+        shell_repairs::<usize>(primitives, face_count, invert_cross, ctx)?
+    };
+    if repairs.is_empty() {
+        return Ok(());
+    }
+    // Prepare all parts before committing so an error cannot leave half a shell flipped.
+    let mut edits = Vec::new();
+    let mut remaining = repairs.as_slice();
+    for (index, primitive) in primitives.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        if has_triangles(primitive) {
+            let (part, rest) = remaining.split_at(primitive.face_count());
+            if let Some(repaired) = prepare_repair(primitive, part, ctx)? {
+                edits.try_reserve(1)?;
+                edits.push((index, repaired));
+            }
+            remaining = rest;
+        }
+    }
+    ctx.check_cancelled()?;
+    for (index, primitive) in edits {
+        primitives[index] = primitive;
+    }
+    Ok(())
 }
 
 const INVALID_EDGE: i8 = 2;
@@ -76,34 +129,39 @@ struct Shell {
 }
 
 fn shell_repairs<Id: RowIndex>(
-    primitive: &Primitive,
+    primitives: &[Primitive],
+    face_count: usize,
     invert_cross: bool,
     ctx: &PassContext<'_>,
 ) -> Result<Vec<Repair>, PostProcessError> {
-    let (face_shells, mut shells) = closed_shells::<Id>(primitive, ctx)?;
+    let (face_shells, mut shells) = closed_shells::<Id>(primitives, face_count, ctx)?;
     if shells.is_empty() {
         return Ok(Vec::new());
     }
-    let normals = primitive.normals.as_ref();
-    if normals.is_some_and(|normals| normals.values.len() != primitive.domain_len(normals.domain)) {
-        return Err(PostProcessError::invalid("invalid triangle normal count"));
-    }
-    for (face, &shell) in face_shells.iter().enumerate() {
-        checkpoint(Some(ctx), face)?;
-        let Some(shell) = shells.get_mut(shell.index()) else {
-            continue;
-        };
-        let area = shell.frame.face_area(primitive, face, invert_cross);
-        let point = primitive
-            .positions
-            .get_f64(primitive.vertex_index(3 * face));
-        shell.volume.add(dot(shell.frame.point(point), area));
-        if let Some(normals) = normals {
-            for corner in 3 * face..3 * face + 3 {
-                let vertex = primitive.vertex_index(corner);
-                let value = normals.values[attribute_row(normals.domain, corner, vertex)?];
-                if let Some(normal) = unit(value.map(f64::from)) {
-                    shell.alignment.add(dot(normal, area));
+    for (primitive, range) in triangle_parts(primitives) {
+        let normals = primitive.normals.as_ref();
+        let invalid_normals = normals
+            .is_some_and(|normals| normals.values.len() != primitive.domain_len(normals.domain));
+        for (face, &shell) in face_shells[range].iter().enumerate() {
+            checkpoint(Some(ctx), face)?;
+            let Some(shell) = shells.get_mut(shell.index()) else {
+                continue;
+            };
+            if invalid_normals {
+                return Err(PostProcessError::invalid("invalid triangle normal count"));
+            }
+            let area = shell.frame.face_area(primitive, face, invert_cross);
+            let point = primitive
+                .positions
+                .get_f64(primitive.vertex_index(3 * face));
+            shell.volume.add(dot(shell.frame.point(point), area));
+            if let Some(normals) = normals {
+                for corner in 3 * face..3 * face + 3 {
+                    let vertex = primitive.vertex_index(corner);
+                    let value = normals.values[attribute_row(normals.domain, corner, vertex)?];
+                    if let Some(normal) = unit(value.map(f64::from)) {
+                        shell.alignment.add(dot(normal, area));
+                    }
                 }
             }
         }
@@ -133,50 +191,64 @@ fn shell_repairs<Id: RowIndex>(
 }
 
 fn closed_shells<Id: RowIndex>(
-    primitive: &Primitive,
+    primitives: &[Primitive],
+    face_count: usize,
     ctx: &PassContext<'_>,
 ) -> Result<(Vec<Id>, Vec<Shell>), PostProcessError> {
-    validate_topology(primitive, Some(ctx))?;
-    let mut parents = filled(primitive.face_count(), Id::NONE)?;
-    let Some(position_ids) = shell_positions(primitive, &mut parents, ctx)? else {
-        return Ok((parents, Vec::new()));
-    };
+    let mut parents = filled(face_count, Id::NONE)?;
+    let mut interner = PositionInterner::new();
     let mut edges = HashMap::<(Id, Id), (Id, i8)>::new();
-    for face in 0..parents.len() {
-        checkpoint(Some(ctx), face)?;
-        let face_id = parents[face];
-        if face_id == Id::NONE {
+    for (primitive, range) in triangle_parts(primitives) {
+        let Some(position_ids) = shell_positions(
+            primitive,
+            range.start,
+            &mut parents[range.clone()],
+            &mut interner,
+            ctx,
+        )?
+        else {
             continue;
-        }
-        let [a, b, c] = std::array::from_fn(|local| {
-            let corner = 3 * face + local;
-            position_ids.at(corner, primitive.vertex_index(corner))
-        });
+        };
+        for (face, global_face) in range.enumerate() {
+            checkpoint(Some(ctx), face)?;
+            let face_id = parents[global_face];
+            if face_id == Id::NONE {
+                continue;
+            }
+            let [a, b, c] = std::array::from_fn(|local| {
+                let corner = 3 * face + local;
+                position_ids.at(corner, primitive.vertex_index(corner))
+            });
 
-        // Each geometric edge must have two incident faces traversing it oppositely.
-        // Match in position space so unindexed and seam-split shells work as well.
-        edges.try_reserve(3)?;
-        for (from, to) in [(a, b), (b, c), (c, a)] {
-            let (key, direction) = if from < to {
-                ((from, to), 1)
-            } else {
-                ((to, from), -1)
-            };
-            match edges.entry(key) {
-                Entry::Vacant(edge) => {
-                    edge.insert((face_id, direction));
-                }
-                Entry::Occupied(mut edge) => {
-                    let (adjacent, side) = edge.get_mut();
-                    *side = if *side == -direction { 0 } else { INVALID_EDGE };
-                    let adjacent_root = root(&mut parents, *adjacent);
-                    let face_root = root(&mut parents, face_id);
-                    parents[face_root.max(adjacent_root).index()] = face_root.min(adjacent_root);
+            // Each geometric edge must have two incident faces traversing it oppositely.
+            // Position IDs join material boundaries as well as unindexed or seam-split edges.
+            edges.try_reserve(3)?;
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                let (key, direction) = if from < to {
+                    ((from, to), 1)
+                } else {
+                    ((to, from), -1)
+                };
+                match edges.entry(key) {
+                    Entry::Vacant(edge) => {
+                        edge.insert((face_id, direction));
+                    }
+                    Entry::Occupied(mut edge) => {
+                        let (adjacent, side) = edge.get_mut();
+                        *side = if *side == -direction { 0 } else { INVALID_EDGE };
+                        let adjacent_root = root(&mut parents, *adjacent);
+                        let face_root = root(&mut parents, face_id);
+                        parents[face_root.max(adjacent_root).index()] =
+                            face_root.min(adjacent_root);
+                    }
                 }
             }
         }
     }
-    drop(position_ids);
+    drop(interner);
+    if edges.is_empty() {
+        return Ok((parents, Vec::new()));
+    }
     let mut closed = filled(parents.len(), true)?;
     for (index, (face, side)) in edges.into_values().enumerate() {
         checkpoint(Some(ctx), index)?;
@@ -186,26 +258,28 @@ fn closed_shells<Id: RowIndex>(
     }
 
     let mut bounds = Vec::new();
-    for face in 0..parents.len() {
-        checkpoint(Some(ctx), face)?;
-        let shell = match parents[face] {
-            parent if parent == Id::NONE => Id::NONE,
-            parent if parent.index() < face => parents[parent.index()],
-            _ if !closed[face] => Id::NONE,
-            _ => {
-                let shell = Id::from_id(bounds.len())?;
-                bounds.try_reserve(1)?;
-                bounds.push([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]);
-                shell
-            }
-        };
-        parents[face] = shell;
-        if let Some([min, max]) = bounds.get_mut(shell.index()) {
-            for corner in 3 * face..3 * face + 3 {
-                let point = primitive.positions.get_f64(primitive.vertex_index(corner));
-                for (axis, value) in point.into_iter().enumerate() {
-                    min[axis] = min[axis].min(value);
-                    max[axis] = max[axis].max(value);
+    for (primitive, range) in triangle_parts(primitives) {
+        for (face, global_face) in range.enumerate() {
+            checkpoint(Some(ctx), face)?;
+            let shell = match parents[global_face] {
+                parent if parent == Id::NONE => Id::NONE,
+                parent if parent.index() < global_face => parents[parent.index()],
+                _ if !closed[global_face] => Id::NONE,
+                _ => {
+                    let shell = Id::from_id(bounds.len())?;
+                    bounds.try_reserve(1)?;
+                    bounds.push([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]);
+                    shell
+                }
+            };
+            parents[global_face] = shell;
+            if let Some([min, max]) = bounds.get_mut(shell.index()) {
+                for corner in 3 * face..3 * face + 3 {
+                    let point = primitive.positions.get_f64(primitive.vertex_index(corner));
+                    for (axis, value) in point.into_iter().enumerate() {
+                        min[axis] = min[axis].min(value);
+                        max[axis] = max[axis].max(value);
+                    }
                 }
             }
         }
@@ -229,10 +303,11 @@ fn closed_shells<Id: RowIndex>(
 
 fn shell_positions<Id: RowIndex>(
     primitive: &Primitive,
+    offset: usize,
     parents: &mut [Id],
+    interner: &mut PositionInterner<Id>,
     ctx: &PassContext<'_>,
 ) -> Result<Option<PositionIds<Id>>, PostProcessError> {
-    let mut interner = PositionInterner::new();
     let mut ids = None;
     for (face, parent) in parents.iter_mut().enumerate() {
         checkpoint(Some(ctx), face)?;
@@ -252,9 +327,9 @@ fn shell_positions<Id: RowIndex>(
             slot @ None => slot.insert(PositionIds::unassigned(primitive)?),
         };
         for (local, (vertex, position)) in vertices.into_iter().zip(positions).enumerate() {
-            ids.assign(start + local, vertex, position, &mut interner)?;
+            ids.assign(start + local, vertex, position, interner)?;
         }
-        *parent = Id::from_id(face)?;
+        *parent = Id::from_id(offset + face)?;
     }
     Ok(ids)
 }
@@ -277,20 +352,25 @@ enum VertexRepair {
     Split(u32),
 }
 
-fn apply_repairs(
-    primitive: &mut Primitive,
+fn prepare_repair(
+    primitive: &Primitive,
     repairs: &[Repair],
     ctx: &PassContext<'_>,
-) -> Result<(), PostProcessError> {
-    use AttributeDomain::{Corner, Face, Vertex};
+) -> Result<Option<Primitive>, PostProcessError> {
+    use AttributeDomain::Vertex;
     use VertexRepair::{Flip, Keep, Shared, Split, Unused};
 
     let reverse = repairs.iter().any(|repair| repair.reverse);
-    let flip_normals = repairs.iter().any(|repair| repair.flip_normals);
+    let flip_normals =
+        primitive.normals.is_some() && repairs.iter().any(|repair| repair.flip_normals);
     if !reverse && !flip_normals {
-        return Ok(());
+        return Ok(None);
     }
-    let mut vertices = Vec::new();
+    let mut vertices = reserved(primitive.positions.len())?;
+    for vertex in 0..primitive.positions.len() {
+        checkpoint(Some(ctx), vertex)?;
+        vertices.push(vertex);
+    }
     let mut vertex_repairs = Vec::new();
     if flip_normals
         && (primitive
@@ -317,68 +397,66 @@ fn apply_repairs(
         for (vertex, repair) in vertex_repairs.iter_mut().enumerate() {
             checkpoint(Some(ctx), vertex)?;
             if matches!(repair, Shared) {
-                if vertices.is_empty() {
-                    vertices = reserved(primitive.positions.len())?;
-                    vertices.extend(0..primitive.positions.len());
-                }
                 *repair = Split(index32(vertices.len())?);
                 vertices.try_reserve(1)?;
                 vertices.push(vertex);
             }
         }
-        if !vertices.is_empty() {
-            vertex_repairs.try_reserve_exact(vertices.len() - vertex_repairs.len())?;
-            vertex_repairs.resize(vertices.len(), Flip);
-        }
+        vertex_repairs.try_reserve_exact(vertices.len() - vertex_repairs.len())?;
+        vertex_repairs.resize(vertices.len(), Flip);
     }
 
-    ctx.check_cancelled()?;
-    if reverse || !vertices.is_empty() {
-        let mut corners = reserved(primitive.corner_count())?;
+    let mut reversed_corners = Vec::new();
+    let corners = if reverse {
+        reversed_corners.try_reserve_exact(primitive.corner_count())?;
         for (face, repair) in repairs.iter().enumerate() {
             checkpoint(Some(ctx), face)?;
             let start = 3 * face;
-            corners.extend(if repair.reverse {
+            reversed_corners.extend(if repair.reverse {
                 [start, start + 2, start + 1]
             } else {
                 [start, start + 1, start + 2]
             });
         }
-        if vertices.is_empty() {
-            replace_faces(
-                primitive,
-                TopologyKind::Triangles,
-                None,
-                &corners,
-                Rows::range(0..repairs.len()),
-                Some(ctx),
-            )?;
-        } else {
-            let mut indices = reserved(corners.len())?;
-            for (corner, &source) in corners.iter().enumerate() {
-                checkpoint(Some(ctx), corner)?;
-                let vertex = primitive.vertex_index(source);
-                indices.push(match vertex_repairs[vertex] {
-                    Split(index) if repairs[corner / 3].flip_normals => index,
-                    _ => index32(vertex)?,
-                });
-            }
-            *primitive = VertexMap::Separate {
-                vertices: &vertices,
-                corners: Rows::Mapped(&corners),
-            }
-            .remap_with_context(
-                primitive,
-                Rows::range(0..repairs.len()),
-                Some(indices),
-                Some(ctx),
-            )?;
+        Rows::Mapped(&reversed_corners)
+    } else {
+        Rows::range(0..primitive.corner_count())
+    };
+    let split_vertices = vertices.len() != primitive.positions.len();
+    let indices = if reverse || split_vertices || primitive.indices.is_some() {
+        let mut indices = reserved(corners.len())?;
+        for (corner, source) in corners.iter().enumerate() {
+            checkpoint(Some(ctx), corner)?;
+            let vertex = primitive.vertex_index(source);
+            indices.push(match vertex_repairs.get(vertex) {
+                Some(&Split(index)) if repairs[corner / 3].flip_normals => index,
+                _ => index32(vertex)?,
+            });
         }
+        Some(indices)
+    } else {
+        None
+    };
+    let mut repaired = VertexMap::Separate {
+        vertices: &vertices,
+        corners,
     }
-    if !flip_normals {
-        return Ok(());
+    .remap_with_context(primitive, Rows::range(0..repairs.len()), indices, Some(ctx))?;
+    if flip_normals {
+        flip_directions(&mut repaired, repairs, &vertex_repairs, ctx)?;
     }
-    let vertex_flip = |vertex| matches!(vertex_repairs.get(vertex), Some(Flip));
+    Ok(Some(repaired))
+}
+
+fn flip_directions(
+    primitive: &mut Primitive,
+    repairs: &[Repair],
+    vertex_repairs: &[VertexRepair],
+    ctx: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    use AttributeDomain::{Corner, Face, Vertex};
+
+    let vertex_flip = |vertex| matches!(vertex_repairs.get(vertex), Some(VertexRepair::Flip));
     let flip_row = |domain, row: usize| {
         Ok(match domain {
             Vertex => vertex_flip(row),
@@ -392,22 +470,26 @@ fn apply_repairs(
     let negate = |normal: &mut [f32; 3]| *normal = normal.map(|value| -value);
     if let Some(normals) = &mut primitive.normals {
         for (row, normal) in normals.values.iter_mut().enumerate() {
+            checkpoint(Some(ctx), row)?;
             if flip_row(normals.domain, row)? {
                 negate(normal);
             }
         }
     }
-    for target in &mut primitive.morph_deltas {
+    for (index, target) in primitive.morph_deltas.iter_mut().enumerate() {
+        checkpoint(Some(ctx), index)?;
         match &mut target.normals {
             Some(MorphDelta::Dense(values)) => {
                 for (vertex, normal) in values.iter_mut().enumerate() {
+                    checkpoint(Some(ctx), vertex)?;
                     if vertex_flip(vertex) {
                         negate(normal);
                     }
                 }
             }
             Some(MorphDelta::Sparse { indices, values }) => {
-                for (&vertex, normal) in indices.iter().zip(values) {
+                for (row, (&vertex, normal)) in indices.iter().zip(values).enumerate() {
+                    checkpoint(Some(ctx), row)?;
                     if vertex_flip(vertex as usize) {
                         negate(normal);
                     }
@@ -425,6 +507,7 @@ fn apply_repairs(
         && tangents.basis != TangentBasis::Unknown
     {
         for (row, tangent) in tangents.values.iter_mut().enumerate() {
+            checkpoint(Some(ctx), row)?;
             if flip_row(tangents.domain, row)? {
                 tangent[3] = -tangent[3];
             }

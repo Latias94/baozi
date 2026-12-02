@@ -106,6 +106,94 @@ fn gravity_bends_chain_downward_and_preserves_exact_bone_lengths_for_v1_and_v0()
 }
 
 #[test]
+fn v0_terminal_joint_uses_a_seven_centimeter_tail_and_resets() {
+    for joint_count in [1, 3] {
+        let (mut scene, _root, _head, tip) =
+            horizontal_chain_scene(VrmSpecVersion::V0, 0.0, 0.0, 0.0, true);
+        let spring = &mut scene
+            .vrm
+            .as_mut()
+            .unwrap()
+            .spring_bone
+            .as_mut()
+            .unwrap()
+            .springs[0];
+        if joint_count == 1 {
+            spring.joints.retain(|joint| joint.node == tip);
+        }
+        let terminal = spring.joints.last_mut().unwrap();
+        terminal.stiffness = 0.0;
+        terminal.gravity_power = 0.07;
+        scene.validate().unwrap();
+
+        let mut pose = ScenePose::from_rest(&scene).unwrap();
+        let mut solver = VrmSpringBoneSolver::new(&scene, &pose).unwrap();
+        let axis = Vec3::new(1.0, 0.0, 0.0);
+        let gravity = Vec3::new(0.0, -0.07, 0.0);
+
+        solver.step(&scene, &mut pose, 1.0).unwrap();
+        let first_world = pose.worlds()[tip];
+        let expected = (axis * 0.07 + gravity).normalize_or_zero();
+        assert!(
+            (first_world.transform_vector3(axis) - expected).length() < 1e-4,
+            "terminal joint of {joint_count}-joint chain should bend 45 degrees"
+        );
+
+        solver.reset(&scene, &pose).unwrap();
+        solver.step(&scene, &mut pose, 1.0).unwrap();
+        let expected_after_reset = (expected * 0.07 + gravity).normalize_or_zero();
+        assert!(
+            (pose.worlds()[tip].transform_vector3(axis) - expected_after_reset).length() < 1e-4,
+            "reset should start from the bent pose with zero velocity"
+        );
+
+        pose.reset_to_rest(&scene).unwrap();
+        solver.reset(&scene, &pose).unwrap();
+        solver.step(&scene, &mut pose, 1.0).unwrap();
+        assert_eq!(pose.worlds()[tip], first_world);
+    }
+}
+
+#[test]
+fn intermediate_node_worlds_match_a_direct_chain() {
+    let (direct, _root, head, tip) =
+        horizontal_chain_scene(VrmSpecVersion::V1, 0.5, 2.0, 0.4, false);
+    let mid = direct[head].children[0];
+
+    let mut indirect = direct.clone();
+    let helper = indirect
+        .add_child_node(head, node_at([0.25, 0.0, 0.0]))
+        .unwrap();
+    indirect[head].children.retain(|&child| child != mid);
+    indirect[helper].children.push(mid);
+    indirect[mid].parent = Some(helper);
+    indirect[mid].transform = node_at([0.75, 0.0, 0.0]).transform;
+    indirect.validate().unwrap();
+
+    let mut direct_pose = ScenePose::from_rest(&direct).unwrap();
+    let mut indirect_pose = ScenePose::from_rest(&indirect).unwrap();
+    let mut direct_solver = VrmSpringBoneSolver::new(&direct, &direct_pose).unwrap();
+    let mut indirect_solver = VrmSpringBoneSolver::new(&indirect, &indirect_pose).unwrap();
+
+    for frame in 1..=12 {
+        direct_solver
+            .step(&direct, &mut direct_pose, 1.0 / 60.0)
+            .unwrap();
+        indirect_solver
+            .step(&indirect, &mut indirect_pose, 1.0 / 60.0)
+            .unwrap();
+        for joint in [head, mid, tip] {
+            let expected = direct_pose.worlds()[joint].columns.into_iter().flatten();
+            let actual = indirect_pose.worlds()[joint].columns.into_iter().flatten();
+            assert!(
+                expected.zip(actual).all(|(a, b)| (a - b).abs() < 1e-4),
+                "joint {joint:?} should match the direct chain on frame {frame}"
+            );
+        }
+    }
+}
+
+#[test]
 fn stiffness_pulls_chain_back_and_reset_is_deterministic() {
     let (scene, _root, _head, tip) =
         horizontal_chain_scene(VrmSpecVersion::V1, 2.0, 1.0, 0.5, false);
@@ -268,8 +356,10 @@ fn step_updates_skin_palette_and_handles_degenerate_and_invalid_inputs() {
             VrmSpringJoint::new(zero_head),
             VrmSpringJoint::new(zero_tail),
         ]));
-        sb.springs
-            .push(VrmSpring::new(vec![VrmSpringJoint::new(solo)]));
+        let mut solo_joint = VrmSpringJoint::new(solo);
+        solo_joint.gravity_power = 1.0;
+        solo_joint.gravity_dir = [1.0, 0.0, 0.0];
+        sb.springs.push(VrmSpring::new(vec![solo_joint]));
     }
     let skin = scene.add_skin(Skin::new(vec![head, tip], vec![Mat4::IDENTITY; 2]));
     scene.validate().unwrap();
@@ -305,6 +395,7 @@ fn step_updates_skin_palette_and_handles_degenerate_and_invalid_inputs() {
         pose.skin_palette_world(skin).unwrap(),
         initial_palette.as_slice()
     );
+    assert_eq!(pose.locals()[solo.index()], scene[solo].transform);
 
     // Empty scene without VRM succeeds as a validated no-op.
     let mut empty = Scene::new();
@@ -330,4 +421,30 @@ fn step_updates_skin_palette_and_handles_degenerate_and_invalid_inputs() {
 
     // Preserve EvalError compact size invariant.
     assert!(std::mem::size_of::<EvalError>() <= 24);
+}
+
+#[test]
+fn spring_bones_require_meter_scene_units() {
+    let (mut scene, _root, _head, _tip) =
+        horizontal_chain_scene(VrmSpecVersion::V0, 0.5, 2.0, 0.4, true);
+    let mut pose = ScenePose::from_rest(&scene).unwrap();
+    for scale in [None, Some(1.0 - 5e-5), Some(1.0 + 5e-5)] {
+        scene.space.unit_scale_to_meters = scale;
+        let mut solver = VrmSpringBoneSolver::new(&scene, &pose).unwrap();
+        solver.reset(&scene, &pose).unwrap();
+        solver.step(&scene, &mut pose, 0.0).unwrap();
+    }
+
+    scene.space.unit_scale_to_meters = Some(1.0);
+    let mut solver = VrmSpringBoneSolver::new(&scene, &pose).unwrap();
+    let expected = EvalError::InvalidData("VRM spring bones require scene units in meters");
+    for scale in [0.01, 1.0 + 2e-4, f64::NAN] {
+        scene.space.unit_scale_to_meters = Some(scale);
+        assert_eq!(
+            VrmSpringBoneSolver::new(&scene, &pose).unwrap_err(),
+            expected
+        );
+        assert_eq!(solver.reset(&scene, &pose).unwrap_err(), expected);
+        assert_eq!(solver.step(&scene, &mut pose, 0.0).unwrap_err(), expected);
+    }
 }

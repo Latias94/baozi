@@ -11,6 +11,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Collapses static nodes while preserving base-pose world placement and referenced frames.
 /// A hoisted single placement uses a local instance transform when its offset is non-identity.
+/// Folding decomposable local transforms preserves their representability as TRS.
 /// Nodes with `baozi:pin = true` keep their authored local transforms and ancestor paths.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -181,8 +182,14 @@ impl GraphPlan {
                     || (local.is_finite()
                         && world.is_finite()
                         && visit.parent.is_some_and(|parent| {
+                            let parent_node = nodes[parent.index()].as_ref().unwrap();
                             !protected[parent.index()]
-                                && nodes[parent.index()].as_ref().unwrap().children.is_empty()
+                                && parent_node.children.is_empty()
+                                && !introduces_shear(
+                                    parent_node.transform,
+                                    visit.transform,
+                                    parent_node.transform.to_matrix() * local,
+                                )
                         })));
             let destination = if can_collapse
                 && visit.queue_children(scene, &mut pending, world, Some(local), ctx)?
@@ -361,10 +368,13 @@ impl Visit {
                 };
                 let original_world = world.mul_mat4(child_local);
                 // Reassociation can change rounded world coordinates or overflow the new local.
+                // New local shear would make a previously exportable pair lossy in glTF.
                 if !folded.is_finite()
                     || !folded.is_affine()
                     || !original_world.is_finite()
                     || to_world(parent_world, folded) != original_world
+                    || (folded != child_local
+                        && introduces_shear(self.transform, transform, folded))
                 {
                     pending.truncate(checkpoint);
                     return Ok(false);
@@ -382,6 +392,18 @@ impl Visit {
         }
         Ok(true)
     }
+}
+
+fn introduces_shear(parent: AuthoredTransform, child: AuthoredTransform, composed: Mat4) -> bool {
+    let supports_trs = |transform: AuthoredTransform| {
+        matches!(transform, AuthoredTransform::Trs { .. })
+            || transform.to_matrix().is_trs_decomposable()
+    };
+    composed.is_finite()
+        && composed.is_affine()
+        && !composed.is_trs_decomposable()
+        && supports_trs(parent)
+        && supports_trs(child)
 }
 
 fn linked_node(

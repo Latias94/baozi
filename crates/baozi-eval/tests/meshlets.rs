@@ -461,6 +461,33 @@ fn sphere_detects_bounds_outside_gpu_range_without_overflowing_on_the_limit() {
     assert_eq!(mesh.bounds[0].radius, f32::MAX);
     assert_eq!(mesh.bounds[0].center, [0.0; 3]);
 
+    // An acute triangle whose box center and all axis-extrema midpoints need a radius > MAX.
+    primitive.positions = vec![
+        [max, 0.0, 0.0],
+        [-0.6 * max, 0.79 * max, 0.0],
+        [-0.6 * max, -0.79 * max, 0.0],
+    ]
+    .into();
+    let mesh = build_meshlets(&primitive, config).unwrap();
+    assert_eq!(mesh.bounds[0].center, [0.0; 3]);
+    assert_eq!(mesh.bounds[0].radius, f32::MAX);
+
+    // Translating the acute triangle can also rule out the origin as a candidate.
+    let points: Vec<_> = primitive
+        .positions
+        .as_f64()
+        .unwrap()
+        .iter()
+        .map(|&[x, y, z]| [x, y + 0.3 * max, z])
+        .collect();
+    primitive.positions = points.clone().into();
+    let bounds = build_meshlets(&primitive, config).unwrap().bounds[0];
+    let [x, y, z] = bounds.center.map(f64::from);
+    assert!(bounds.radius.is_finite());
+    for [a, b, c] in points {
+        assert!((a - x).hypot(b - y).hypot(c - z) <= f64::from(bounds.radius));
+    }
+
     primitive.positions = vec![[-max, -max, 0.0], [max, max, 0.0], [0.0; 3]].into();
     assert!(matches!(
         build_meshlets(&primitive, config),

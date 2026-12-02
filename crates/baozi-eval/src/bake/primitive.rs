@@ -1,7 +1,8 @@
 use std::mem;
 
 use baozi_core::{
-    Aabb, AttributeDomain, CancellationToken, LogicalMesh, Primitive, TangentAttribute,
+    Aabb, AttributeDomain, CancellationToken, ColorChannel, CustomAttribute, CustomAttributeData,
+    LogicalMesh, Primitive, TangentAttribute, TexcoordChannel, TexcoordValues, TopologyKind,
     TypedAttribute, Vec3,
 };
 
@@ -102,15 +103,172 @@ pub(super) fn materialize(
     }
     primitive.material = source.material;
     primitive.material_variants = source.material_variants.clone();
-    primitive.indices = source.indices.clone();
     primitive.polygon_face_sizes = source.polygon_face_sizes.clone();
-    primitive.texcoords = source.texcoords.clone();
-    primitive.colors = source.colors.clone();
     primitive.smoothing_groups = source.smoothing_groups.clone();
-    primitive.custom_attributes = source.custom_attributes.clone();
     primitive.metadata = source.metadata.clone();
+    let reverse = if positions && evaluated.reflected_placement {
+        reflected_index_count(source)?
+    } else {
+        None
+    };
+    if let Some(count) = reverse {
+        reverse_connectivity(source, &mut primitive, count, cancellation)?;
+    } else {
+        primitive.indices.clone_from(&source.indices);
+        primitive.texcoords.clone_from(&source.texcoords);
+        primitive.colors.clone_from(&source.colors);
+        primitive
+            .custom_attributes
+            .clone_from(&source.custom_attributes);
+    }
     check_cancelled(cancellation)?;
     Ok(primitive)
+}
+
+fn reflected_index_count(source: &Primitive) -> Result<Option<usize>, EvalError> {
+    match source.topology {
+        TopologyKind::Triangles | TopologyKind::Polygons => Ok(Some(source.corner_count())),
+        TopologyKind::TriangleStrip | TopologyKind::TriangleFan => source
+            .face_count()
+            .checked_mul(3)
+            .map(Some)
+            .ok_or(EvalError::LimitExceeded("baked indices")),
+        _ => Ok(None),
+    }
+}
+
+fn reverse_connectivity(
+    source: &Primitive,
+    output: &mut Primitive,
+    count: usize,
+    cancellation: Option<&CancellationToken>,
+) -> Result<(), EvalError> {
+    let mut corners = Vec::new();
+    corners.try_reserve_exact(count)?;
+    if matches!(
+        source.topology,
+        TopologyKind::TriangleStrip | TopologyKind::TriangleFan
+    ) {
+        output.topology = TopologyKind::Triangles;
+        for face in 0..source.face_count() {
+            checkpoint(cancellation, face)?;
+            let [a, b, c] = source
+                .triangle_corners(face)
+                .expect("triangle strip or fan face");
+            corners.extend([a, c, b]);
+        }
+    } else {
+        corners.extend(0..count);
+        crate::winding::reverse_faces(source, &mut corners, cancellation)?;
+    }
+    let mut indices = Vec::new();
+    indices.try_reserve_exact(count)?;
+    for (row, &corner) in corners.iter().enumerate() {
+        checkpoint(cancellation, row)?;
+        let vertex = source
+            .try_vertex_index(corner)
+            .ok_or(EvalError::InvalidData("invalid corner index"))?;
+        indices.push(u32::try_from(vertex).map_err(|_| EvalError::LimitExceeded("baked indices"))?);
+    }
+    output.indices = Some(indices);
+
+    // Skinned normals and tangents have already been evaluated in the vertex domain.
+    let order = CornerOrder {
+        corners: &corners,
+        cancellation,
+    };
+    output.texcoords.try_reserve_exact(source.texcoords.len())?;
+    for channel in &source.texcoords {
+        let values = if channel.domain == AttributeDomain::Corner {
+            match &channel.values {
+                TexcoordValues::Vec2(values) => TexcoordValues::Vec2(order.gather(values, 1)?),
+                TexcoordValues::Vec3(values) => TexcoordValues::Vec3(order.gather(values, 1)?),
+                _ => return Err(EvalError::Unsupported("UV encoding")),
+            }
+        } else {
+            channel.values.clone()
+        };
+        output.texcoords.push(TexcoordChannel {
+            name: channel.name.clone(),
+            domain: channel.domain,
+            values,
+        });
+    }
+    output.colors.try_reserve_exact(source.colors.len())?;
+    for channel in &source.colors {
+        let values = if channel.domain == AttributeDomain::Corner {
+            order.gather(&channel.values, 1)?
+        } else {
+            channel.values.clone()
+        };
+        output.colors.push(ColorChannel {
+            name: channel.name.clone(),
+            domain: channel.domain,
+            color_space: channel.color_space,
+            values,
+        });
+    }
+    output
+        .custom_attributes
+        .try_reserve_exact(source.custom_attributes.len())?;
+    for attribute in &source.custom_attributes {
+        let data = if attribute.domain == AttributeDomain::Corner {
+            let lanes = attribute.lanes;
+            match &attribute.data {
+                CustomAttributeData::F32(values) => {
+                    CustomAttributeData::F32(order.gather(values, lanes)?)
+                }
+                CustomAttributeData::F64(values) => {
+                    CustomAttributeData::F64(order.gather(values, lanes)?)
+                }
+                CustomAttributeData::I32(values) => {
+                    CustomAttributeData::I32(order.gather(values, lanes)?)
+                }
+                CustomAttributeData::U32(values) => {
+                    CustomAttributeData::U32(order.gather(values, lanes)?)
+                }
+                _ => return Err(EvalError::Unsupported("custom attribute encoding")),
+            }
+        } else {
+            attribute.data.clone()
+        };
+        output.custom_attributes.push(CustomAttribute::new(
+            &attribute.name,
+            attribute.domain,
+            attribute.lanes,
+            data,
+        ));
+    }
+    Ok(())
+}
+
+struct CornerOrder<'a> {
+    corners: &'a [usize],
+    cancellation: Option<&'a CancellationToken>,
+}
+
+impl CornerOrder<'_> {
+    fn gather<T: Copy>(&self, values: &[T], lanes: usize) -> Result<Vec<T>, EvalError> {
+        if lanes == 0 || !values.len().is_multiple_of(lanes) {
+            return Err(EvalError::InvalidData("invalid corner attribute layout"));
+        }
+        let count = self
+            .corners
+            .len()
+            .checked_mul(lanes)
+            .ok_or(EvalError::LimitExceeded("baked corner attribute values"))?;
+        let mut output = Vec::new();
+        output.try_reserve_exact(count)?;
+        for (row, &corner) in self.corners.iter().enumerate() {
+            checkpoint(self.cancellation, row)?;
+            if corner >= values.len() / lanes {
+                return Err(EvalError::InvalidData("invalid corner attribute layout"));
+            }
+            let start = corner * lanes;
+            output.extend_from_slice(&values[start..start + lanes]);
+        }
+        Ok(output)
+    }
 }
 
 fn check_frames<const N: usize>(
@@ -144,8 +302,23 @@ impl MeshBudget {
         primitive: &Primitive,
         options: &BakeOptions<'_>,
     ) -> Result<(), EvalError> {
+        self.charge_baked_primitive(primitive, false, options)
+    }
+
+    pub(super) fn charge_baked_primitive(
+        &mut self,
+        primitive: &Primitive,
+        reflected: bool,
+        options: &BakeOptions<'_>,
+    ) -> Result<(), EvalError> {
         let vertices = primitive.positions.len();
-        let indices = primitive.indices.as_ref().map_or(0, Vec::len);
+        let reflected_indices = if reflected {
+            reflected_index_count(primitive)?
+        } else {
+            None
+        };
+        let indices =
+            reflected_indices.unwrap_or_else(|| primitive.indices.as_ref().map_or(0, Vec::len));
         options.charge(
             &mut self.vertices,
             vertices,

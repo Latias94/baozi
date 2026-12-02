@@ -6,6 +6,7 @@ use baozi_core::{
 mod animation;
 mod geometry;
 mod node;
+mod texture;
 
 use geometry::flip_primitive_uvs;
 pub(super) use geometry::{map_positions, map_rows, reverse_winding};
@@ -121,15 +122,16 @@ impl PostProcessPass for ConvertSpace {
                     *matrix = map.matrix(*matrix)?;
                 }
             }
-            if map.convert_animations(scene, ctx)? {
+            if map.convert_animations(scene, flip_uv, ctx)? {
                 ctx.warn(
                     self.name(),
                     "animation pointer values retained without space conversion",
                 );
             }
             map.convert_optics(&mut scene.cameras, &mut scene.lights, ctx)?;
-        } else if flip_uv {
-            animation::warn_unconverted_texture_animation(scene, ctx, self.name())?;
+        }
+        if flip_uv {
+            texture::flip_animations(scene, ctx, self.name())?;
         }
         if spatial || reverse || flip_uv {
             let convert = |primitive: &mut Primitive, ctx: &PassContext<'_>| {
@@ -179,6 +181,7 @@ impl PostProcessPass for ConvertSpace {
 /// Re-parameterizes all texture coordinates across V = 0.5 and changes the UV origin.
 ///
 /// This conjugates texture transforms without changing the image-up tangent frame.
+/// Animation pointer channels that cannot express the exact converted transform report a warning.
 /// Unspecified UV origins are treated as top-left.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FlipUVs;
@@ -190,7 +193,7 @@ impl PostProcessPass for FlipUVs {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        animation::warn_unconverted_texture_animation(scene, ctx, self.name())?;
+        texture::flip_animations(scene, ctx, self.name())?;
         for primitive in scene
             .meshes
             .iter_mut()
@@ -474,10 +477,7 @@ fn convert_material(
             binding.strength = strength;
         }
         if flip_uv {
-            // Conjugate the affine texture map by (u, v) -> (u, 1 - v).
-            binding.transform.pivot.y = 1.0 - binding.transform.pivot.y;
-            binding.transform.offset.y = -binding.transform.offset.y;
-            binding.transform.rotation = -binding.transform.rotation;
+            texture::flip_transform(&mut binding.transform)?;
         }
     }
     Ok(())

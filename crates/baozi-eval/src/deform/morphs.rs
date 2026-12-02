@@ -1,4 +1,4 @@
-use std::ops::{AddAssign, Mul, Sub};
+use std::ops::{AddAssign, Mul};
 
 use baozi_core::{
     AttributeDomain, CancellationToken, MorphDelta, MorphMode, MorphTargetDeltas, MorphTargetInfo,
@@ -8,6 +8,30 @@ use baozi_core::{
 use crate::{EvalError, check_cancelled, checkpoint};
 
 use super::EvaluatedPrimitive;
+
+pub(super) trait MorphScalar:
+    Copy + From<f32> + Into<f64> + AddAssign + Mul<Output = Self>
+{
+    fn from_f64(value: f64) -> Self;
+}
+
+impl MorphScalar for f32 {
+    fn from_f64(value: f64) -> Self {
+        value as Self
+    }
+}
+
+impl MorphScalar for f64 {
+    fn from_f64(value: f64) -> Self {
+        value
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MorphBlend {
+    absolute_weight: Option<f64>,
+    weighted_values: [f64; 3],
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Morphs<'a> {
@@ -37,14 +61,11 @@ impl<'a> Morphs<'a> {
         })
     }
 
-    pub(super) fn positions<'buf, T>(
+    pub(super) fn positions<'buf, T: MorphScalar>(
         &self,
         base: &'buf [[T; 3]],
         scratch: &'buf mut Vec<[T; 3]>,
-    ) -> Result<&'buf [[T; 3]], EvalError>
-    where
-        T: Copy + From<f32> + AddAssign + Sub<Output = T> + Mul<Output = T>,
-    {
+    ) -> Result<&'buf [[T; 3]], EvalError> {
         for (index, (delta, &weight)) in self.deltas.iter().zip(self.weights).enumerate() {
             checkpoint(self.cancellation, index)?;
             if weight != 0.0 && delta.positions.is_some() {
@@ -55,14 +76,11 @@ impl<'a> Morphs<'a> {
         Ok(base)
     }
 
-    pub(super) fn copy_positions<T>(
+    pub(super) fn copy_positions<T: MorphScalar>(
         &self,
         base: &[[T; 3]],
         out: &mut Vec<[T; 3]>,
-    ) -> Result<(), EvalError>
-    where
-        T: Copy + From<f32> + AddAssign + Sub<Output = T> + Mul<Output = T>,
-    {
+    ) -> Result<(), EvalError> {
         self.apply(
             copy_stream(out, base, base.len(), self.cancellation)?,
             |target| target.positions.as_ref(),
@@ -70,16 +88,30 @@ impl<'a> Morphs<'a> {
         )
     }
 
-    fn apply<T, const N: usize>(
+    fn apply<T: MorphScalar, const N: usize>(
         &self,
         fields: &mut [[T; N]],
         delta_for: impl Fn(&MorphTargetDeltas) -> Option<&MorphDelta>,
         base: impl Fn(usize) -> [T; 3],
-    ) -> Result<(), EvalError>
-    where
-        T: Copy + From<f32> + AddAssign + Sub<Output = T> + Mul<Output = T>,
-    {
+    ) -> Result<(), EvalError> {
         let vertex_count = fields.len();
+        let mut blends = None;
+        for (index, ((target, &weight), info)) in self
+            .deltas
+            .iter()
+            .zip(self.weights)
+            .zip(self.targets)
+            .enumerate()
+        {
+            checkpoint(self.cancellation, index)?;
+            if weight != 0.0 && info.mode == MorphMode::Absolute && delta_for(target).is_some() {
+                let mut values = Vec::new();
+                values.try_reserve_exact(vertex_count)?;
+                values.resize(vertex_count, MorphBlend::default());
+                blends = Some(values);
+                break;
+            }
+        }
         for (target_index, ((target, &weight), info)) in self
             .deltas
             .iter()
@@ -99,18 +131,22 @@ impl<'a> Morphs<'a> {
                 MorphMode::Absolute => true,
                 _ => return Err(EvalError::Unsupported("morph target mode")),
             };
-            let weight = T::from(weight);
             let mut apply = |index: usize, delta: [f32; 3]| {
-                let origin = if absolute {
-                    base(index)
-                } else {
-                    [T::from(0.0); 3]
-                };
-                for (value, (delta, origin)) in fields[index][..3]
-                    .iter_mut()
-                    .zip(delta.into_iter().zip(origin))
-                {
-                    *value += weight * (T::from(delta) - origin);
+                if let Some(blends) = &mut blends {
+                    let blend = &mut blends[index];
+                    let weight = f64::from(weight);
+                    if absolute {
+                        *blend.absolute_weight.get_or_insert(0.0) += weight;
+                    }
+                    for (value, delta) in blend.weighted_values.iter_mut().zip(delta) {
+                        *value += weight * f64::from(delta);
+                    }
+                }
+                if !absolute {
+                    // Retain native precision on rows untouched by absolute targets.
+                    for (value, delta) in fields[index][..3].iter_mut().zip(delta) {
+                        *value += T::from(weight) * T::from(delta);
+                    }
                 }
             };
             match delta {
@@ -142,6 +178,23 @@ impl<'a> Morphs<'a> {
                     return Err(EvalError::InvalidData("invalid morph delta layout"));
                 }
                 _ => return Err(EvalError::Unsupported("morph delta encoding")),
+            }
+        }
+        if let Some(blends) = blends {
+            for (index, (field, blend)) in fields.iter_mut().zip(blends).enumerate() {
+                checkpoint(self.cancellation, index)?;
+                // Sparse targets contribute to the base coefficient only on rows they hit.
+                let Some(absolute_weight) = blend.absolute_weight else {
+                    continue;
+                };
+                let base_weight = 1.0 - absolute_weight;
+                for ((value, origin), sum) in field[..3]
+                    .iter_mut()
+                    .zip(base(index))
+                    .zip(blend.weighted_values)
+                {
+                    *value = T::from_f64(base_weight * origin.into() + sum);
+                }
             }
         }
         Ok(())

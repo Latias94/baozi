@@ -135,7 +135,7 @@ impl DecodeLimits {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Dimensions {
     width: u32,
     height: u32,
@@ -210,6 +210,10 @@ impl Ktx2Supercompression {
 }
 
 /// Converts supported in-memory textures for portable scene export.
+///
+/// Normal maps that need resampling require a common RGB or RG swizzle across their bindings.
+/// RG filtering reconstructs nonnegative Z from R and G before averaging, then writes the
+/// normalized direction to RGB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureTranscoder {
     target: TextureTarget,
@@ -424,9 +428,6 @@ impl ImageTranscoder for TextureTranscoder {
                 rgba,
                 ktx2::Encoding {
                     resized_base: resized,
-                    srgb: request.usage == ImageTextureUsage::SrgbColor,
-                    normal_map: request.usage == ImageTextureUsage::Normal,
-                    premultiply_alpha: request.alpha_is_opacity(),
                     mipmaps: self.mipmaps,
                     supercompression: self.supercompression,
                 },

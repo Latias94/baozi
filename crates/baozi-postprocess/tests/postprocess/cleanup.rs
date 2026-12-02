@@ -139,7 +139,7 @@ fn sanitize_rejects_non_finite_morph_positions_and_invalid_sparse_indices() {
 }
 
 #[test]
-fn remove_degenerates_keeps_corner_face_and_vertex_data_aligned() {
+fn remove_degenerates_keeps_pose_dependent_faces_and_aligned_attributes() {
     let mut primitive = Primitive::new(
         TopologyKind::Triangles,
         Positions::F32(vec![
@@ -165,6 +165,7 @@ fn remove_degenerates_keeps_corner_face_and_vertex_data_aligned() {
     primitive.morph_deltas.push(morph.clone());
     let positions = primitive.positions.clone();
     let mut scene = scene_with_morph(primitive);
+    let mut quality = scene.clone();
 
     let warnings = Pipeline::new()
         .with(RemoveDegenerates)
@@ -172,18 +173,89 @@ fn remove_degenerates_keeps_corner_face_and_vertex_data_aligned() {
         .unwrap();
 
     let result = &scene.meshes[0].primitives[0];
-    assert_eq!(result.indices.as_deref().unwrap(), &[0, 1, 2, 1, 4, 2]);
-    assert_eq!(result.smoothing_groups.as_deref().unwrap(), &[3, 9]);
+    assert_eq!(
+        result.indices.as_deref().unwrap(),
+        &[0, 1, 2, 0, 1, 3, 1, 4, 2]
+    );
+    assert_eq!(result.smoothing_groups.as_deref().unwrap(), &[3, 7, 9]);
     assert_eq!(result.texcoords[0].domain, AttributeDomain::Corner);
     assert_eq!(
         result.texcoords[0].values,
-        TexcoordValues::Vec2([&texcoords[..3], &texcoords[9..]].concat())
+        TexcoordValues::Vec2([&texcoords[..3], &texcoords[6..]].concat())
     );
     assert_eq!(result.positions, positions);
     assert_eq!(result.morph_deltas, [morph]);
     assert_eq!(warnings.len(), 1);
     assert_eq!(warnings[0].pass, "remove_degenerates");
-    assert!(warnings[0].message.contains("removed 2 degenerate faces"));
+    assert!(warnings[0].message.contains("removed 1 degenerate faces"));
+
+    Pipeline::realtime_quality().run(&mut quality).unwrap();
+    for primitive in [result, &quality.meshes[0].primitives[0]] {
+        assert_eq!(primitive.face_count(), 3);
+        let corners = primitive.triangle_corners(1).unwrap();
+        let delta = primitive.morph_deltas[0].positions.as_ref().unwrap();
+        let twice_area = |weight: f32| {
+            let [a, b, c] = corners.map(|corner| {
+                let vertex = primitive.vertex_index(corner);
+                let offset = match delta {
+                    MorphDelta::Dense(values) => values[vertex],
+                    MorphDelta::Sparse { indices, values } => indices
+                        .binary_search(&(vertex as u32))
+                        .map_or([0.0; 3], |index| values[index]),
+                    _ => unreachable!("fixture uses known morph rows"),
+                };
+                Vec3::from(primitive.positions.get_f32(vertex)) + Vec3::from(offset) * weight
+            });
+            (b - a).cross(c - a).length()
+        };
+        assert_eq!(twice_area(0.0), 0.0);
+        assert_eq!(twice_area(1.0), 1.0);
+    }
+}
+
+#[test]
+fn remove_degenerates_keeps_faces_with_skinning_attributes_or_any_skinned_instance() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Polygons,
+        Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]]),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 3, 0, 1, 2, 1]);
+    primitive.polygon_face_sizes = Some(vec![4, 4]);
+    let mut scene = scene_with(primitive.clone());
+    let shared = MeshId(0);
+    let rigid = scene.add_mesh(LogicalMesh::new(vec![primitive.clone()]));
+
+    let influences = InfluenceRows::new(vec![0, 1, 2, 3, 4], vec![0, 0, 1, 1], vec![1.; 4]);
+    primitive.influences = Some(influences.clone());
+    let with_influences = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+
+    let unskinned_node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(unskinned_node, shared).unwrap();
+    let skinned_node = scene.add_root_node(Node::new());
+    let joint = scene.add_child_node(skinned_node, Node::new()).unwrap();
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    let skinned = scene.add_mesh_instance(skinned_node, shared).unwrap();
+    scene[skinned].skin = Some(skin);
+    let instances = scene.mesh_instances.clone();
+    scene.validate().unwrap();
+
+    Pipeline::new()
+        .with(RemoveDegenerates)
+        .run(&mut scene)
+        .unwrap();
+
+    for mesh in [shared, with_influences] {
+        let output = &scene[mesh].primitives[0];
+        assert_eq!(output.indices.as_deref().unwrap(), [0, 1, 2, 3]);
+        assert_eq!(output.polygon_face_sizes.as_deref().unwrap(), [4]);
+    }
+    assert_eq!(
+        scene[with_influences].primitives[0].influences,
+        Some(influences)
+    );
+    assert_eq!(scene[rigid].primitives[0].face_count(), 0);
+    assert_eq!(scene.mesh_instances, instances);
+    scene.validate().unwrap();
 }
 
 const OUTWARD_TETRAHEDRON: [[u32; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];

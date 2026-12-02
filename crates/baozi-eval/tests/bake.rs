@@ -1,9 +1,10 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AttributeDomain, AuthoredTransform, CancellationToken, InfluenceRows, Light,
-    LightKind, LogicalMesh, Mat4, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId,
-    Primitive, Quat, Scene, SceneSpace, Skin, TangentAttribute, TangentBasis, TopologyKind,
-    TypedAttribute, Vec3,
+    AnimationValues, AttributeDomain, AuthoredTransform, CancellationToken, CustomAttribute,
+    CustomAttributeData, InfluenceRows, Light, LightKind, LogicalMesh, Mat4, Material, MorphDelta,
+    MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene, SceneSpace, Skin,
+    TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute,
+    Vec3,
     vrm::{
         VrmAimAxis, VrmConstraintKind, VrmData, VrmNodeConstraint, VrmNodeConstraintBinding,
         VrmSpecVersion,
@@ -79,23 +80,130 @@ fn bake_pose_checks_provenance_and_remaps_mixed_skin_placements() {
     let baked = evaluator.bake_pose(&scene, &pose).unwrap();
     baked.validate().unwrap();
     assert_eq!(baked.meshes.len(), 3);
-    assert_eq!(baked.meshes[0].primitives, [triangle()]);
+    assert_eq!(baked.meshes[1].primitives, [triangle()]);
     assert_eq!(
-        baked.meshes[1].primitives[0].positions.get_f32(0),
+        baked.meshes[0].primitives[0].positions.get_f32(0),
         [6.0, 0.0, 0.0]
     );
     assert_eq!(baked.meshes[2].name.as_deref(), Some("Unattached"));
     assert_eq!(
-        baked.mesh_instances[0].instance_transforms.as_deref(),
-        Some([extra, extra].as_slice())
+        baked.mesh_instances[1].instance_transforms.as_deref(),
+        Some([extra].as_slice())
     );
-    assert_eq!(baked[owner].mesh_instances.len(), 1);
+    assert_eq!(baked[owner].mesh_instances.len(), 2);
     let host = *baked.roots.last().unwrap();
     assert_eq!(baked.compute_world_transforms()[host], Mat4::IDENTITY);
     assert_eq!(baked[host].mesh_instances.len(), 2);
-    assert_eq!(baked.mesh_instances[1], baked.mesh_instances[2]);
+    assert_eq!(baked.mesh_instances[0], baked.mesh_instances[2]);
+    assert_eq!(baked.mesh_instances[1], baked.mesh_instances[3]);
     assert!(baked.skins.is_empty());
-    assert!(baked.meshes[1].primitives[0].influences.is_none());
+    assert!(baked.meshes[0].primitives[0].influences.is_none());
+}
+
+#[test]
+fn bakes_contiguous_primitive_runs_in_instance_and_placement_order() {
+    let mut scene = Scene::new();
+    let second_owner = scene.add_root_node(Node::new());
+    let owner = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![owner], vec![Mat4::IDENTITY]));
+    let [a, b, c, d, e] = std::array::from_fn(|_| scene.add_material(Material::default()));
+    let part = |mut primitive: Primitive, material| {
+        primitive.material = Some(material);
+        primitive
+    };
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![
+        part(triangle(), a),
+        part(bound_triangle(), b),
+        part(bound_triangle(), c),
+        part(triangle(), d),
+    ]));
+    let tail_mesh = scene.add_mesh(LogicalMesh::new(vec![part(triangle(), e)]));
+    let instance = scene.add_mesh_instance(owner, mesh).unwrap();
+    scene[instance].skin = Some(skin);
+    scene[instance].instance_transforms = Some(
+        [1.0, 2.0]
+            .map(|x| AuthoredTransform::Matrix(translated([x, 0.0, 0.0])))
+            .into(),
+    );
+    scene.add_mesh_instance(second_owner, tail_mesh).unwrap();
+
+    let baked = SceneEvaluator::new().bake_rest(&scene).unwrap();
+    baked.validate().unwrap();
+    let worlds = baked.compute_world_transforms();
+    let draws: Vec<_> = baked
+        .mesh_instances_iter()
+        .map(|(_, draw)| {
+            let world = worlds[draw.node]
+                * draw
+                    .instance_transforms
+                    .as_ref()
+                    .map_or(Mat4::IDENTITY, |placements| {
+                        assert_eq!(placements.len(), 1);
+                        placements[0].to_matrix()
+                    });
+            let part = &baked[draw.mesh].primitives;
+            (
+                world
+                    .transform_point3(part[0].positions.get_f32(0).into())
+                    .x,
+                part.iter().map(|p| p.material.unwrap()).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        draws,
+        [
+            (1.0, vec![a]),
+            (1.0, vec![b, c]),
+            (1.0, vec![d]),
+            (2.0, vec![a]),
+            (2.0, vec![b, c]),
+            (2.0, vec![d]),
+            (0.0, vec![e]),
+        ]
+    );
+}
+
+#[test]
+fn mirrored_skin_bakes_reversed_faces_and_their_corner_attributes() {
+    for topology in [TopologyKind::Triangles, TopologyKind::Polygons] {
+        let mut primitive = bound_triangle();
+        primitive.topology = topology;
+        if topology == TopologyKind::Polygons {
+            primitive.polygon_face_sizes = Some(vec![3]);
+        }
+        let corners = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        primitive.texcoords.push(TexcoordChannel::new(
+            AttributeDomain::Corner,
+            TexcoordValues::Vec2(corners.clone()),
+        ));
+        primitive.custom_attributes.push(CustomAttribute::new(
+            "_CORNER",
+            AttributeDomain::Corner,
+            2,
+            CustomAttributeData::U32(vec![0, 1, 2, 3, 4, 5]),
+        ));
+        let mut scene = skinned(primitive);
+        scene.mesh_instances[0].instance_transforms = Some(vec![AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(-1.0, 1.0, 1.0),
+        }]);
+        let baked = SceneEvaluator::new().bake_rest(&scene).unwrap();
+        baked.validate().unwrap();
+        let primitive = &baked.meshes[0].primitives[0];
+        assert_eq!(primitive.topology, topology);
+        assert_eq!(primitive.positions.get_f32(1), [-1.0, 0.0, 0.0]);
+        assert_eq!(primitive.indices.as_deref(), Some([0, 2, 1].as_slice()));
+        assert_eq!(
+            primitive.texcoords[0].values,
+            TexcoordValues::Vec2(vec![corners[0], corners[2], corners[1]])
+        );
+        assert_eq!(
+            primitive.custom_attributes[0].data,
+            CustomAttributeData::U32(vec![0, 1, 4, 5, 2, 3])
+        );
+    }
 }
 
 #[test]
@@ -125,6 +233,35 @@ fn rest_bakes_position_morphs_without_changing_corner_frames() {
     assert_eq!(baked[mesh].default_morph_weights, []);
     assert!(baked[mesh].morph_targets.is_empty());
     assert!(primitive.morph_deltas.is_empty());
+}
+
+#[test]
+fn rest_bakes_direction_only_morphs_without_narrowing_wide_positions() {
+    let mut scene = Scene::new();
+    let mut primitive = triangle();
+    let positions = vec![[1e40_f64, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    primitive.positions = positions.clone().into();
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; 3],
+    ));
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_normals(Some(MorphDelta::Dense(vec![[0.0, 1.0, -1.0]; 3]))),
+    );
+    let mut mesh = LogicalMesh::new(vec![primitive]);
+    mesh.morph_targets.push(MorphTargetInfo::default());
+    mesh.default_morph_weights.push(1.0);
+    let mesh = scene.add_mesh(mesh);
+
+    let baked = SceneEvaluator::new().bake_rest(&scene).unwrap();
+    baked.validate().unwrap();
+    let primitive = &baked[mesh].primitives[0];
+    assert_eq!(primitive.positions.as_f64().unwrap(), positions);
+    assert_eq!(
+        primitive.normals.as_ref().unwrap().values,
+        [[0.0, 1.0, 0.0]; 3]
+    );
 }
 
 #[test]

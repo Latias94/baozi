@@ -1,12 +1,13 @@
 use baozi_core::{
     Aabb, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AttributeDomain, AuthoredTransform, Axis, Camera, CameraProjection,
-    InfluenceRows, LegacyAttenuation, Light, LightKind, LogicalMesh, Mat4, Node, Primitive, Quat,
-    Scene, SceneSpace, Skin, TopologyKind, TypedAttribute,
+    AnimationValues, AttributeDomain, AuthoredTransform, Axis, Camera, CameraProjection, Image,
+    ImageData, InfluenceRows, LegacyAttenuation, Light, LightKind, LogicalMesh, Mat4, Material,
+    MaterialVariant, MeshInstanceId, Node, Primitive, Quat, Scene, SceneSpace, Skin, Texture,
+    TextureBinding, TextureRole, TopologyKind, TypedAttribute, VolumeFactors,
 };
 use baozi_postprocess::{
     CancellationToken, ConvertSpace, NormalizeAnchor, NormalizeMode, NormalizeScene, PassContext,
-    PassStage, Pipeline, PostProcessErrorKind, PostProcessPass,
+    PassStage, Pipeline, PostProcessErrorKind, PostProcessPass, PreTransformVertices,
 };
 
 fn trs(translation: [f32; 3], scale: [f32; 3]) -> AuthoredTransform {
@@ -256,6 +257,162 @@ fn bake_flattens_repeated_and_unplaced_static_geometry_into_identity_space() {
         [2.0, 1.0, 0.0]
     );
     assert_eq!(scene.compute_bounds().unwrap().max_extent(), 3.0);
+}
+
+#[test]
+fn geometry_bake_keeps_expanded_placements_in_source_order() {
+    let mut scene = Scene::new();
+    let mesh_at = |x: f32| {
+        LogicalMesh::new(vec![Primitive::new(
+            TopologyKind::Points,
+            vec![[x, 0.0, 0.0]].into(),
+        )])
+    };
+    let mesh_a = scene.add_mesh(mesh_at(0.0));
+    let mesh_b = scene.add_mesh(mesh_at(8.0));
+    let root = scene.add_root_node(Node::new());
+    let instance_a = scene.add_mesh_instance(root, mesh_a).unwrap();
+    scene[instance_a].instance_transforms = Some(vec![
+        AuthoredTransform::IDENTITY,
+        trs([2.0, 0.0, 0.0], [1.0; 3]),
+    ]);
+    scene.add_mesh_instance(root, mesh_b).unwrap();
+
+    NormalizeScene::center()
+        .with_mode(NormalizeMode::BakeGeometry)
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    scene.validate().unwrap();
+    let worlds = scene.compute_world_transforms();
+    let xs: Vec<_> = scene
+        .placements(&worlds)
+        .map(|placement| {
+            assert_eq!(placement.transform, Mat4::IDENTITY);
+            scene[placement.mesh].primitives[0].positions.get_f32(0)[0]
+        })
+        .collect();
+    assert_eq!(xs, [-4.0, -2.0, 4.0]);
+    assert_eq!(
+        scene[scene.mesh_instances[0].node].mesh_instances,
+        [MeshInstanceId(0), MeshInstanceId(1), MeshInstanceId(2)]
+    );
+}
+
+fn scene_with_shared_mesh_local_lengths(first_scale: f32, displacement_variant: bool) -> Scene {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mut material = Material::default();
+    material.volume = Some(VolumeFactors {
+        thickness: if displacement_variant { 0.0 } else { 2.0 },
+        attenuation_distance: Some(4.0),
+        attenuation_color: [1.0; 3],
+    });
+    if displacement_variant {
+        let image = scene.add_image(Image::new(ImageData::External {
+            uri: "displacement.png".into(),
+            media_type: None,
+        }));
+        let texture = scene.add_texture(Texture::new(image));
+        let mut binding = TextureBinding::new(TextureRole::Displacement, texture);
+        binding.strength = -0.5;
+        material.bindings.push(binding);
+    }
+    let material = scene.add_material(material);
+    let mut primitive = points();
+    if displacement_variant {
+        let variant = scene.add_material_variant(MaterialVariant::default());
+        primitive.material_variants.push((variant, material));
+    } else {
+        primitive.material = Some(material);
+    }
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    for transform in [
+        trs([2.0, 0.0, 0.0], [first_scale; 3]),
+        trs([0.0; 3], [0.5, 2.0, 1.0]),
+    ] {
+        let mut node = Node::new();
+        node.transform = transform;
+        let node = scene.add_root_node(node);
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    scene.validate().unwrap();
+    scene
+}
+
+#[test]
+fn pretransform_keeps_scale_for_shared_mesh_local_lengths() {
+    for displacement_variant in [false, true] {
+        let mut scene = scene_with_shared_mesh_local_lengths(1.0, displacement_variant);
+        let before = scene.clone();
+        let bounds = scene.compute_bounds();
+        PreTransformVertices
+            .run(&mut scene, &mut PassContext::default())
+            .unwrap();
+
+        scene.validate().unwrap();
+        let [baked, retained] = scene.mesh_instances.as_slice() else {
+            panic!("expected a baked and a retained instance");
+        };
+        let worlds = scene.compute_world_transforms();
+        assert_eq!(worlds[baked.node], Mat4::IDENTITY);
+        assert_eq!(worlds[retained.node], before.nodes[1].transform.to_matrix());
+        assert_eq!(retained, &before.mesh_instances[1]);
+        assert_eq!(scene[retained.mesh], before[retained.mesh]);
+        let source = &before[retained.mesh].primitives[0];
+        let baked = &scene[baked.mesh].primitives[0];
+        assert_eq!(baked.material, source.material);
+        assert_eq!(baked.material_variants, source.material_variants);
+        assert_eq!(scene.materials, before.materials);
+        assert_eq!(scene.compute_bounds(), bounds);
+    }
+}
+
+#[test]
+fn geometry_bake_keeps_fitted_scale_for_shared_mesh_local_lengths() {
+    for displacement_variant in [false, true] {
+        let mut scene = scene_with_shared_mesh_local_lengths(2.0, displacement_variant);
+        scene.mesh_instances[0].instance_transforms = Some(vec![
+            AuthoredTransform::IDENTITY,
+            trs([0.0, 1.0, 0.0], [1.0; 3]),
+        ]);
+        let unplaced = scene.add_mesh(scene.meshes[0].clone());
+        let before = scene.clone();
+
+        NormalizeScene::new(NormalizeAnchor::None)
+            .with_target_extent(5.0)
+            .with_mode(NormalizeMode::BakeGeometry)
+            .run(&mut scene, &mut PassContext::default())
+            .unwrap();
+
+        scene.validate().unwrap();
+        let [first, second, retained, attached] = scene.mesh_instances.as_slice() else {
+            panic!("expected two baked placements, a retained instance, and an attached mesh");
+        };
+        let worlds = scene.compute_world_transforms();
+        for baked in [first, second] {
+            assert_eq!(worlds[baked.node], Mat4::IDENTITY);
+            let primitive = &scene[baked.mesh].primitives[0];
+            let source = &before.meshes[0].primitives[0];
+            assert_eq!(primitive.material, source.material);
+            assert_eq!(primitive.material_variants, source.material_variants);
+        }
+        assert_eq!(retained, &before.mesh_instances[1]);
+        assert_eq!(scene[retained.node].mesh_instances, [MeshInstanceId(2)]);
+        assert_eq!(
+            worlds[retained.node],
+            trs([0.0; 3], [0.25, 1.0, 0.5]).to_matrix()
+        );
+        assert_eq!(scene[retained.mesh], before[retained.mesh]);
+        assert_eq!(attached.mesh, unplaced);
+        assert_eq!(worlds[attached.node], trs([0.0; 3], [0.5; 3]).to_matrix());
+        assert_eq!(scene[unplaced], before[unplaced]);
+        let mut expected = before.materials[0].clone();
+        expected.volume.as_mut().unwrap().attenuation_distance = Some(2.0);
+        assert_eq!(scene.materials, [expected]);
+        assert_eq!(scene.space.unit_scale_to_meters, Some(2.0));
+        assert_eq!(scene.compute_bounds().unwrap().max_extent(), 5.0);
+    }
 }
 
 #[test]

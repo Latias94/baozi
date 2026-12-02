@@ -18,6 +18,7 @@ pub mod quality;
 mod spatial;
 #[cfg(feature = "vrm")]
 mod spring_bone;
+mod winding;
 
 pub use bake::{BakeErrorDetail, BakeOptions, bake_frame};
 pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};

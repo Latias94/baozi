@@ -1,34 +1,13 @@
-use baozi_core::{AnimationTarget, AnimationValues, EulerOrder, GltfAnimationPointer, Scene};
+use baozi_core::{AnimationTarget, AnimationValues, EulerOrder, Scene};
 
-use super::{Basis, SpaceMap};
+use super::{Basis, SpaceMap, map_rows, texture::is_transform_pointer};
 use crate::{PassContext, PostProcessError};
-
-pub(super) fn warn_unconverted_texture_animation(
-    scene: &Scene,
-    ctx: &mut PassContext<'_>,
-    pass: &'static str,
-) -> Result<(), PostProcessError> {
-    for channel in scene.animations.iter().flat_map(|clip| &clip.channels) {
-        ctx.check_cancelled()?;
-        if let AnimationTarget::Pointer(path) = &channel.target
-            && GltfAnimationPointer::parse(path)
-                .is_some_and(|pointer| pointer.parent_path().ends_with("/KHR_texture_transform"))
-        {
-            ctx.warn_with_code(
-                pass,
-                "space.uv_animation_pointer",
-                "texture transform animation pointer values retained without UV conversion",
-            );
-            break;
-        }
-    }
-    Ok(())
-}
 
 impl SpaceMap {
     pub(super) fn convert_animations(
         &self,
         scene: &mut Scene,
+        flip_uv: bool,
         ctx: &PassContext<'_>,
     ) -> Result<bool, PostProcessError> {
         let mut has_pointer = false;
@@ -40,30 +19,24 @@ impl SpaceMap {
             ctx.check_cancelled()?;
             match (&mut channel.target, &mut channel.values) {
                 (AnimationTarget::NodeTranslation(_), AnimationValues::Vec3(values)) => {
-                    for value in values {
-                        *value = self.point32(*value)?;
-                    }
+                    map_rows(values, ctx, |value| self.point32(value))?;
                 }
                 (AnimationTarget::NodeRotation(_), AnimationValues::Quat(values)) => {
-                    for value in values {
-                        *value = self.basis.quaternion(*value);
-                    }
+                    map_rows(values, ctx, |value| Ok(self.basis.quaternion(value)))?;
                 }
                 (AnimationTarget::NodeScale(_), AnimationValues::Vec3(values)) => {
-                    for value in values {
-                        *value = self.basis.scale(*value);
-                    }
+                    map_rows(values, ctx, |value| Ok(self.basis.scale(value)))?;
                 }
                 (
                     AnimationTarget::NodeEulerRotation { order, .. },
                     AnimationValues::Vec3(values),
                 ) => {
                     *order = self.basis.euler_order(*order)?;
-                    for value in values {
-                        *value = self.basis.axial(*value);
-                    }
+                    map_rows(values, ctx, |value| Ok(self.basis.axial(value)))?;
                 }
-                (AnimationTarget::Pointer(_), _) => has_pointer = true,
+                (AnimationTarget::Pointer(path), _) if !flip_uv || !is_transform_pointer(path) => {
+                    has_pointer = true;
+                }
                 _ => {}
             }
         }

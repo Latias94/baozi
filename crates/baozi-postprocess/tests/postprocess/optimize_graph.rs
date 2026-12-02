@@ -534,6 +534,31 @@ fn retains_edges_when_composition_would_overflow_or_round_world_coordinates() {
 }
 
 #[test]
+fn keeps_decomposable_local_transforms_when_their_product_has_shear() {
+    let mut scene = point_scene();
+    let parent_transform = trs([0.0; 3], [2.0, 1.0, 1.0]);
+    let parent = add_node(&mut scene, None, parent_transform);
+    let (sin, cos) = std::f32::consts::FRAC_PI_8.sin_cos();
+    let child_transform = AuthoredTransform::Trs {
+        translation: Vec3::ZERO,
+        rotation: Quat::from_xyzw(0.0, 0.0, sin, cos),
+        scale: Vec3::ONE,
+    };
+    let child = add_node(&mut scene, Some(parent), child_transform);
+    let placement = attach(&mut scene, child);
+    let worlds = placement_worlds(&scene);
+    assert!(!worlds[0][0].is_trs_decomposable());
+
+    optimize(&mut scene, OptimizeGraph::default());
+
+    assert_eq!(scene[parent].transform, parent_transform);
+    assert_eq!(scene[parent].children, vec![child]);
+    assert_eq!(scene[child].transform, child_transform);
+    assert_eq!(scene[placement].node, child);
+    assert_eq!(placement_worlds(&scene), worlds);
+}
+
+#[test]
 fn opaque_pointer_skips_compaction_and_reports_a_diagnostic() {
     let mut scene = point_scene();
     add_node(&mut scene, None, translate(37.0));

@@ -294,24 +294,45 @@ fn skinned_placements_keep_evaluated_frames_and_do_not_flatten_rigid_primitives(
     assert_static(&scene);
     assert_eq!(scene[owner].transform, translation(10.0, 0.0, 0.0));
     assert_eq!(scene.meshes.len(), 3);
-    let original = &scene[scene[owner].mesh_instances[0]];
-    assert_eq!(scene[original.mesh].primitives, [rigid]);
-    assert_eq!(original.instance_transforms.as_ref().unwrap().len(), 3);
+    assert_eq!(scene[owner].mesh_instances.len(), 3);
+    let rigid_mesh = scene[scene[owner].mesh_instances[0]].mesh;
+    assert_eq!(scene[rigid_mesh].primitives, [rigid]);
+    let expected_locals = [
+        vec![translation(2.0, 0.0, 0.0)],
+        vec![reflected()],
+        vec![translation(2.0, 0.0, 0.0)],
+    ];
+    for (&instance_id, expected_local) in scene[owner].mesh_instances.iter().zip(&expected_locals) {
+        let rigid_instance = &scene[instance_id];
+        assert_eq!(rigid_instance.mesh, rigid_mesh);
+        assert_eq!(
+            rigid_instance.instance_transforms.as_ref(),
+            Some(expected_local)
+        );
+    }
+    let ordered_is_rigid: Vec<bool> = scene
+        .mesh_instances
+        .iter()
+        .map(|instance| instance.mesh == rigid_mesh)
+        .collect();
+    assert_eq!(ordered_is_rigid, [false, true, false, true, false, true]);
 
     let instances: Vec<_> = scene
         .mesh_instances_iter()
-        .filter_map(|(_, instance)| (instance.mesh != original.mesh).then_some(instance))
+        .filter_map(|(_, instance)| (instance.mesh != rigid_mesh).then_some(instance))
         .collect();
     assert_eq!(instances.len(), 3);
     assert_eq!(instances[0].mesh, instances[2].mesh);
     let worlds = scene.compute_world_transforms();
-    for (instance, (positions, tangent)) in instances.iter().zip([
+    for (instance, (positions, indices, tangent)) in instances.iter().zip([
         (
             [[6.5, 0.0, 0.0], [13.0, 0.0, 0.0], [13.0, 1.0, 0.0]],
+            [0, 1, 2],
             [1.0, 0.0, 0.0, 1.0],
         ),
         (
             [[5.5, 0.0, 0.0], [11.0, 0.0, 0.0], [11.0, 1.0, 0.0]],
+            [0, 2, 1],
             [-1.0, 0.0, 0.0, -1.0],
         ),
     ]) {
@@ -325,7 +346,7 @@ fn skinned_placements_keep_evaluated_frames_and_do_not_flatten_rigid_primitives(
                 expected
             );
         }
-        assert_eq!(primitive.indices.as_deref(), Some([0, 1, 2].as_slice()));
+        assert_eq!(primitive.indices.as_deref(), Some(indices.as_slice()));
         assert_eq!(
             primitive.normals.as_ref().unwrap().values,
             [[0.0, 0.0, 1.0]; 3]

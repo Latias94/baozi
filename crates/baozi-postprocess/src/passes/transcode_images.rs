@@ -61,6 +61,7 @@ pub struct ImageTranscodeRequest<'a> {
     /// Maximum encoded bytes available for this call, at most the pass's remaining budget.
     pub max_output_bytes: usize,
     alpha_is_opacity: bool,
+    normal_swizzle: Option<TextureChannelSwizzle>,
     context: &'a PassContext<'a>,
 }
 
@@ -71,6 +72,12 @@ impl ImageTranscodeRequest<'_> {
     /// color usage.
     pub fn alpha_is_opacity(&self) -> bool {
         self.alpha_is_opacity
+    }
+
+    /// Returns the common channel swizzle for an image used exclusively as a normal map.
+    /// Returns `None` for other usages or when normal bindings disagree on their swizzle.
+    pub fn normal_swizzle(&self) -> Option<TextureChannelSwizzle> {
+        self.normal_swizzle
     }
 
     /// Returns a cancellation error when the calling operation has been cancelled.
@@ -119,6 +126,7 @@ impl ImageTextureUsage {
 struct ImageBindingSummary {
     usage: ImageTextureUsage,
     alpha_is_opacity: bool,
+    normal_swizzle: Option<TextureChannelSwizzle>,
     has_opacity_alpha: bool,
     has_non_opacity_binding: bool,
     has_conflicting_alpha: bool,
@@ -152,10 +160,16 @@ impl ImageBindingSummary {
                     ));
                 };
                 let current = ImageTextureUsage::from_binding(binding);
+                let normal_swizzle =
+                    (current == ImageTextureUsage::Normal).then_some(binding.swizzle);
                 if summary.usage == ImageTextureUsage::Unbound {
                     summary.usage = current;
+                    summary.normal_swizzle = normal_swizzle;
                 } else if summary.usage != current {
                     summary.usage = ImageTextureUsage::Mixed;
+                    summary.normal_swizzle = None;
+                } else if summary.normal_swizzle != normal_swizzle {
+                    summary.normal_swizzle = None;
                 }
                 let samples_alpha = matches!(
                     binding.swizzle,
@@ -254,6 +268,7 @@ impl TranscodeImages {
             usage: summary.usage,
             max_output_bytes,
             alpha_is_opacity: summary.alpha_is_opacity,
+            normal_swizzle: summary.normal_swizzle,
             context,
         });
         context.check_cancelled()?;

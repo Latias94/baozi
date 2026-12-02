@@ -18,7 +18,8 @@ use morphs::prepare_frames;
 pub struct EvaluatedPrimitive {
     /// Deformed positions in the source primitive's vertex order.
     pub positions: Vec<[f32; 3]>,
-    /// Whether the placement reverses front-face winding for a primitive with no skin binding.
+    /// Whether the outer placement reverses front-face winding.
+    /// For skinned geometry this reflects the extra instance placement applied after skinning.
     pub reflected_placement: bool,
     normals: Vec<[f32; 3]>,
     tangents: Vec<[f32; 4]>,
@@ -80,7 +81,7 @@ impl SceneEvaluator {
     ) -> Result<(), EvalError> {
         let (primitive, placement, morphs) =
             primitive_at(scene, pose, instance, placement_index, primitive_index)?;
-        deform(primitive, placement, morphs, true, out)
+        deform(primitive, placement, morphs, (true, true), out)
     }
 
     /// Deforms only the positions of a primitive placement, in world space.
@@ -98,7 +99,7 @@ impl SceneEvaluator {
     ) -> Result<(), EvalError> {
         let (primitive, placement, morphs) =
             primitive_at(scene, pose, instance, placement_index, primitive_index)?;
-        deform(primitive, placement, morphs, false, out)
+        deform(primitive, placement, morphs, (true, false), out)
     }
 
     /// Bounds the geometry at the sampled pose, including every placement.
@@ -212,7 +213,7 @@ pub(crate) fn deform(
     primitive: &Primitive,
     placement: PlacedPrimitive<'_>,
     morphs: Morphs<'_>,
-    with_frames: bool,
+    (with_positions, with_frames): (bool, bool),
     out: &mut EvaluatedPrimitive,
 ) -> Result<(), EvalError> {
     let cancellation = morphs.cancellation;
@@ -232,18 +233,18 @@ pub(crate) fn deform(
         out.tangents.clear();
         None
     };
-    out.reflected_placement = placement.skin.is_none()
-        && rigid_normals.map_or_else(
-            || placement.world.determinant3x3_f64() < 0.0,
-            |transform| transform.is_reflected(),
-        );
+    out.reflected_placement = placement.is_reflected();
     out.wide_positions.clear();
-    let wide_positions = match &primitive.positions {
-        Positions::F32(base) => {
+    let wide_positions = match (with_positions, &primitive.positions) {
+        (false, _) => {
+            out.positions.clear();
+            None
+        }
+        (true, Positions::F32(base)) => {
             morphs.copy_positions(base, &mut out.positions)?;
             None
         }
-        Positions::F64(base) => {
+        (true, Positions::F64(base)) => {
             out.positions.clear();
             out.positions.try_reserve(base.len())?;
             out.positions.resize(base.len(), [0.0; 3]);
@@ -252,14 +253,17 @@ pub(crate) fn deform(
         _ => return Err(EvalError::Unsupported("position encoding")),
     };
 
-    for (vertex, position) in out.positions.iter_mut().enumerate() {
+    for vertex in 0..primitive.positions.len() {
         checkpoint(cancellation, vertex)?;
         let skin_matrix = placement.skin_matrix(vertex)?;
         let linear = skin_matrix.unwrap_or(placement.world);
-        let local = wide_positions.map_or_else(|| position.map(f64::from), |wide| wide[vertex]);
-        *position = linear.transform_point3_f64(local).map(|value| value as f32);
-        if !position.iter().all(|value| value.is_finite()) {
-            return Err(EvalError::NonFinite("position"));
+        if with_positions {
+            let position = &mut out.positions[vertex];
+            let local = wide_positions.map_or_else(|| position.map(f64::from), |wide| wide[vertex]);
+            *position = linear.transform_point3_f64(local).map(|value| value as f32);
+            if !position.iter().all(|value| value.is_finite()) {
+                return Err(EvalError::NonFinite("position"));
+            }
         }
         if let Some(rigid_normals) = rigid_normals.filter(|_| out.has_normals) {
             let normal = &mut out.normals[vertex];
@@ -455,6 +459,15 @@ impl<'a> PlacedPrimitive<'a> {
             skin_placement: None,
             cancellation,
         }
+    }
+
+    pub(crate) fn is_reflected(&self) -> bool {
+        let outer = if self.skin.is_some() {
+            self.skin_placement.unwrap_or(Mat4::IDENTITY)
+        } else {
+            self.world
+        };
+        outer.determinant3x3_f64() < 0.0
     }
 
     fn skin_matrix(&self, vertex: usize) -> Result<Option<Mat4>, EvalError> {

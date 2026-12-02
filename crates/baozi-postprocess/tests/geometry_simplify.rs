@@ -61,6 +61,24 @@ fn flat_patch(x_offset: f32) -> Primitive {
     grid(GRID_CELLS, |x, y| [x as f32 + x_offset, y as f32, 0.0])
 }
 
+fn draws_with_shared_positions(gap: u32) -> Vec<Primitive> {
+    let cells = 2 * GRID_CELLS + gap;
+    let source = grid(cells, |x, y| [x as f32 - GRID_CELLS as f32, y as f32, 0.0]);
+    let indices = source.indices.as_deref().unwrap();
+    [0, GRID_CELLS + gap]
+        .into_iter()
+        .map(|first_cell| {
+            let start = (6 * first_cell) as usize;
+            let end = (6 * (first_cell + GRID_CELLS)) as usize;
+            let draw_indices = indices
+                .chunks_exact((6 * cells) as usize)
+                .flat_map(|row| row[start..end].iter().copied())
+                .collect();
+            indexed_triangles(source.positions.clone(), draw_indices)
+        })
+        .collect()
+}
+
 fn subdivided_sphere() -> Primitive {
     let mut positions = vec![
         [1.0, 0.0, 0.0],
@@ -303,8 +321,20 @@ fn keeps_an_authored_hard_normal_seam_on_shared_geometry() {
 }
 
 #[test]
-fn keeps_the_matching_boundary_between_material_draws() {
-    let mut scene = scene_with(vec![flat_patch(-(GRID_CELLS as f32)), flat_patch(0.0)]);
+fn simplifies_disjoint_draws_with_a_shared_position_table() {
+    let mut scene = scene_with(draws_with_shared_positions(1));
+    let original_faces = scene.meshes[0].primitives[0].face_count();
+
+    simplify(&mut scene, OPEN_BORDERS_WITH_SEAMS);
+
+    for output in &scene.meshes[0].primitives {
+        assert!(output.face_count() < original_faces);
+    }
+}
+
+#[test]
+fn keeps_a_material_boundary_when_both_draws_reference_the_same_vertices() {
+    let mut scene = scene_with(draws_with_shared_positions(0));
     let mut emissive = Material::default();
     emissive.emissive = [1.0, 0.0, 0.0];
     let materials = [
@@ -316,7 +346,7 @@ fn keeps_the_matching_boundary_between_material_draws() {
         primitive.material = Some(material);
     }
     let seam = seam_edges(&originals[0]);
-    assert_eq!(seam.len(), GRID_CELLS as usize);
+    assert_eq!(seam.len(), (2 * GRID_CELLS) as usize);
     assert_eq!(seam_edges(&originals[1]), seam);
     let original_faces = originals[0].face_count();
     simplify(&mut scene, OPEN_BORDERS_WITH_SEAMS);

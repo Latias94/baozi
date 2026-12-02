@@ -52,8 +52,8 @@ pub struct SimplifyMesh {
     pub max_error: Option<f32>,
     /// Keeps open boundary vertices and edges in place.
     pub lock_borders: bool,
-    /// Keeps authored shading, UV, and color seams and exact coincident vertices on separate
-    /// draws or charts, including material boundaries within a logical mesh.
+    /// Keeps authored shading, UV, and color seams and exact coincidences among referenced
+    /// vertices on separate draws or charts, including material boundaries within a logical mesh.
     pub preserve_seams: bool,
 }
 

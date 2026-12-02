@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use baozi_core::{TextureChannel, TextureChannelSwizzle};
 use baozi_postprocess::{ImageTextureUsage, ImageTranscodeRequest, PostProcessError};
 
 use crate::{DecodeLimits, Dimensions, Rgba};
@@ -11,10 +12,10 @@ pub(crate) fn rescale<'a>(
     target: Dimensions,
 ) -> Result<Rgba<'a>, PostProcessError> {
     check_planes(limits, source.dimensions.rgba_bytes(), target)?;
-    let bytes =
-        Filter::for_request(request).resize(source.dimensions, &source.bytes, target, || {
-            request.check_cancelled()
-        })?;
+    let filter = Filter::for_request(request)?;
+    let bytes = filter.resize(source.dimensions, &source.bytes, target, || {
+        request.check_cancelled()
+    })?;
     drop(source);
     Ok(Rgba {
         dimensions: target,
@@ -33,29 +34,71 @@ pub(crate) fn check_planes(
     limits.check_pixel_bytes(bytes)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum NormalMap {
+    Rgb,
+    Rg,
+}
+
+impl NormalMap {
+    fn decode(self, [red, green, blue]: [u8; 3]) -> [f64; 3] {
+        let signed = |value| f64::from(value) * 2.0 - 255.0;
+        let x = signed(red);
+        let y = signed(green);
+        let z = match self {
+            Self::Rgb => signed(blue),
+            // The signed byte scale puts the unit hemisphere at radius 255.
+            Self::Rg => (255.0 * 255.0 - x * x - y * y).max(0.0).sqrt(),
+        };
+        [x, y, z]
+    }
+}
+
 pub(crate) struct Filter {
     srgb: Option<[f64; 256]>,
-    normal_map: bool,
+    normal_map: Option<NormalMap>,
     premultiply_alpha: bool,
 }
 
 impl Filter {
-    pub(crate) fn new(srgb: bool, normal_map: bool, premultiply_alpha: bool) -> Self {
-        let srgb = (srgb && !normal_map)
+    pub(crate) fn new(srgb: bool, normal_map: Option<NormalMap>, premultiply_alpha: bool) -> Self {
+        let srgb = (srgb && normal_map.is_none())
             .then(|| std::array::from_fn(|index| srgb_to_linear(index as f64 / 255.0)));
         Self {
             srgb,
             normal_map,
-            premultiply_alpha: premultiply_alpha && !normal_map,
+            premultiply_alpha: premultiply_alpha && normal_map.is_none(),
         }
     }
 
-    pub(crate) fn for_request(request: ImageTranscodeRequest<'_>) -> Self {
-        Self::new(
+    pub(crate) fn for_request(
+        request: ImageTranscodeRequest<'_>,
+    ) -> Result<Self, PostProcessError> {
+        let normal_map = if request.usage == ImageTextureUsage::Normal {
+            Some(match request.normal_swizzle() {
+                Some(TextureChannelSwizzle::RGB) => NormalMap::Rgb,
+                Some(TextureChannelSwizzle::Two([TextureChannel::Red, TextureChannel::Green])) => {
+                    NormalMap::Rg
+                }
+                Some(_) => {
+                    return Err(PostProcessError::invalid(
+                        "cannot filter a normal map with an unsupported channel swizzle (expected RGB or RG)",
+                    ));
+                }
+                None => {
+                    return Err(PostProcessError::invalid(
+                        "cannot filter a shared normal map with conflicting channel swizzles",
+                    ));
+                }
+            })
+        } else {
+            None
+        };
+        Ok(Self::new(
             request.usage == ImageTextureUsage::SrgbColor,
-            request.usage == ImageTextureUsage::Normal,
+            normal_map,
             request.alpha_is_opacity(),
-        )
+        ))
     }
 
     pub(crate) fn resize(
@@ -70,6 +113,7 @@ impl Filter {
         output.try_reserve_exact(target.rgba_bytes())?;
         let source_width = source.width as usize;
         let area = f64::from(source.width) * f64::from(source.height);
+        let pixels = rgba.as_chunks::<4>().0;
 
         let mut samples = 0usize;
         for row in 0..target.height {
@@ -90,8 +134,7 @@ impl Filter {
                             check_cancelled()?;
                         }
                         let weight = vertical_weight * horizontal.coverage(source_column);
-                        let start = (row_start + source_column) * 4;
-                        self.accumulate(&mut sums, &rgba[start..][..4], weight);
+                        self.accumulate(&mut sums, pixels[row_start + source_column], weight);
                     }
                 }
                 output.extend_from_slice(&self.finish(sums, area));
@@ -100,20 +143,24 @@ impl Filter {
         Ok(output)
     }
 
-    fn accumulate(&self, sums: &mut [f64; 4], pixel: &[u8], weight: f64) {
-        let alpha = f64::from(pixel[3]);
+    fn accumulate(&self, sums: &mut [f64; 4], [red, green, blue, alpha]: [u8; 4], weight: f64) {
+        let alpha = f64::from(alpha);
         sums[3] += alpha * weight;
         let weight = if self.premultiply_alpha {
             alpha * weight
         } else {
             weight
         };
-        for (sum, &sample) in sums[..3].iter_mut().zip(&pixel[..3]) {
-            let value = match &self.srgb {
+        let rgb = [red, green, blue];
+        let values = if let Some(normal_map) = self.normal_map {
+            normal_map.decode(rgb)
+        } else {
+            rgb.map(|sample| match &self.srgb {
                 Some(table) => table[sample as usize],
-                None if self.normal_map => f64::from(sample) * 2.0 - 255.0,
                 None => f64::from(sample),
-            };
+            })
+        };
+        for (sum, value) in sums[..3].iter_mut().zip(values) {
             *sum += value * weight;
         }
     }
@@ -121,7 +168,7 @@ impl Filter {
     fn finish(&self, [red, green, blue, alpha]: [f64; 4], area: f64) -> [u8; 4] {
         let rgb = [red, green, blue];
         let color_area = if self.premultiply_alpha { alpha } else { area };
-        let rgb = if self.normal_map {
+        let rgb = if self.normal_map.is_some() {
             normalize(rgb)
         } else if color_area == 0.0 {
             [0.0; 3]

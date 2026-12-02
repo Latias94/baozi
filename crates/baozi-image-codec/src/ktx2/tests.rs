@@ -1,53 +1,20 @@
-use baozi_core::SharedBytes;
-use std::borrow::Cow;
-
-use baozi_core::{Image, ImageData, PixelFormat, Scene};
-use baozi_postprocess::{ImageTranscoder, Pipeline, PostProcessErrorKind, TranscodeImages};
+use baozi_core::{
+    Image, ImageData, Material, PixelFormat, Scene, SharedBytes, Texture, TextureBinding,
+    TextureChannel, TextureChannelSwizzle, TextureRole,
+};
+use baozi_postprocess::{Pipeline, PostProcessErrorKind};
 
 use super::*;
-use crate::resize::Filter;
+use crate::TextureTranscoder;
+use crate::resize::{Filter, NormalMap};
 
 #[derive(Default)]
 struct Settings {
     limits: DecodeLimits,
     srgb: bool,
-    normal_map: bool,
+    normal_swizzle: Option<TextureChannelSwizzle>,
     mipmaps: bool,
     supercompression: Ktx2Supercompression,
-}
-
-impl ImageTranscoder for Settings {
-    fn transcode(
-        &self,
-        request: ImageTranscodeRequest<'_>,
-    ) -> Result<Option<TranscodedImage>, PostProcessError> {
-        let ImageData::Pixels {
-            width,
-            height,
-            bytes,
-            ..
-        } = request.source
-        else {
-            panic!("expected source pixels");
-        };
-        let rgba = Rgba {
-            dimensions: self.limits.dimensions(*width, *height)?,
-            bytes: Cow::Borrowed(bytes),
-        };
-        encode(
-            request,
-            self.limits,
-            rgba,
-            Encoding {
-                srgb: self.srgb,
-                normal_map: self.normal_map,
-                mipmaps: self.mipmaps,
-                supercompression: self.supercompression,
-                ..Encoding::default()
-            },
-        )
-        .map(Some)
-    }
 }
 
 fn transcode(
@@ -57,14 +24,34 @@ fn transcode(
     output_budget: usize,
 ) -> Result<SharedBytes, PostProcessError> {
     let mut scene = Scene::new();
-    scene.images.push(Image::new(ImageData::Pixels {
+    let image = scene.add_image(Image::new(ImageData::Pixels {
         width: size[0],
         height: size[1],
         format: PixelFormat::Rgba8,
         bytes: SharedBytes::from(pixels),
     }));
+    let layout = match settings.normal_swizzle {
+        Some(swizzle) => Some((TextureRole::Normal, swizzle)),
+        None if settings.srgb => Some((TextureRole::BaseColor, TextureChannelSwizzle::RGBA)),
+        None => None,
+    };
+    if let Some((role, swizzle)) = layout {
+        let texture = scene.add_texture(Texture::new(image));
+        let mut binding = TextureBinding::new(role, texture);
+        binding.swizzle = swizzle;
+        let mut material = Material::default();
+        material.bindings.push(binding);
+        scene.add_material(material);
+    }
     Pipeline::new()
-        .with(TranscodeImages::new(settings).with_max_output_bytes(output_budget))
+        .with(
+            TextureTranscoder::ktx2_uastc()
+                .with_limits(settings.limits)
+                .with_mipmaps(settings.mipmaps)
+                .with_ktx2_supercompression(settings.supercompression)
+                .into_pass()
+                .with_max_output_bytes(output_budget),
+        )
         .run(&mut scene)?;
     let ImageData::Encoded {
         bytes, media_type, ..
@@ -99,7 +86,7 @@ fn resize(
     normal_map: bool,
 ) -> Vec<u8> {
     let limits = DecodeLimits::default();
-    Filter::new(srgb, normal_map, false)
+    Filter::new(srgb, normal_map.then_some(NormalMap::Rgb), false)
         .resize(
             limits.dimensions(source[0], source[1]).unwrap(),
             pixels.as_flattened(),
@@ -235,8 +222,7 @@ fn writes_linear_rgba_dfd_and_one_level_without_mipmaps() {
         [1, 2],
         [12, 48, 128, 96].repeat(2),
         Settings {
-            srgb: true,
-            normal_map: true,
+            normal_swizzle: Some(TextureChannelSwizzle::RGB),
             ..Settings::default()
         },
         176,
@@ -322,6 +308,32 @@ fn base_resampling_retains_the_full_uv_domain() {
 }
 
 #[test]
+fn rg_normal_filtering_reconstructs_z_for_bases_and_mips() {
+    let source = [255, 128, 0, 255];
+    let filtered = [255, 128, 128, 255];
+    let rg = TextureChannelSwizzle::Two([TextureChannel::Red, TextureChannel::Green]);
+    for (size, mipmaps, base) in [([4, 4], true, source), ([3, 2], false, filtered)] {
+        let bytes = transcode(
+            size,
+            source.repeat((size[0] * size[1]) as usize),
+            Settings {
+                normal_swizzle: Some(rg),
+                mipmaps,
+                ..Settings::default()
+            },
+            usize::MAX,
+        )
+        .unwrap();
+        let levels = if mipmaps { 3 } else { 1 };
+        assert_eq!(read_u32(&bytes, 40), levels as u32);
+        assert_eq!(level_bytes(&bytes, 0), uastc::encode(&[base; 16]));
+        for level in 1..levels {
+            assert_eq!(level_bytes(&bytes, level), uastc::encode(&[filtered; 16]));
+        }
+    }
+}
+
+#[test]
 fn odd_mips_weight_fractional_coverage_and_all_source_edges() {
     let pixels = std::array::from_fn::<_, 15, _>(|index| {
         let row = index / 5;
@@ -350,7 +362,7 @@ fn srgb_color_uses_linear_light_without_gamma_correcting_alpha() {
     let limits = DecodeLimits::default();
     let source = limits.dimensions(2, 1).unwrap();
     let target = limits.dimensions(1, 1).unwrap();
-    let filter = Filter::new(true, false, true);
+    let filter = Filter::new(true, None, true);
     assert_eq!(
         filter
             .resize(source, pixels.as_flattened(), target, || Ok(()))
@@ -395,7 +407,7 @@ fn filtering_checks_for_cancellation_during_rows() {
     let source = limits.dimensions(5, 5).unwrap();
     let target = limits.dimensions(8, 8).unwrap();
     let mut polls = 0;
-    let error = Filter::new(false, false, false)
+    let error = Filter::new(false, None, false)
         .resize(source, &[255; 100], target, || {
             polls += 1;
             if polls == 3 {

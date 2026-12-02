@@ -1,7 +1,7 @@
 use baozi_core::{
     AttributeDomain, AuthoredTransform, ColorChannel, ColorInterpretation, InfluenceRows,
-    LogicalMesh, Node, Primitive, Quat, Scene, TangentAttribute, TangentBasis, TexcoordChannel,
-    TexcoordValues, TopologyKind, TypedAttribute, Vec3,
+    LogicalMesh, Mat4, Node, Primitive, Quat, Scene, Skin, TangentAttribute, TangentBasis,
+    TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_eval::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose,
@@ -39,33 +39,96 @@ fn evaluated_packing_reverses_triangle_winding_under_reflection() {
         },
     ]);
     let evaluator = SceneEvaluator::new();
-    let pose = ScenePose::from_rest(&scene).unwrap();
     let layout = VertexLayout::new([PositionF32]);
     let mut evaluated = EvaluatedPrimitive::default();
-    for (placement, x, indices) in [(0, 1.0, [0, 1, 2]), (1, -1.0, [0, 2, 1])] {
-        for deform in [
-            SceneEvaluator::deform_primitive_at,
-            SceneEvaluator::deform_positions_at,
-        ] {
-            deform(
-                &evaluator,
-                &scene,
-                &pose,
-                instance,
-                placement,
-                0,
-                &mut evaluated,
-            )
-            .unwrap();
-            let packed =
-                pack_evaluated_primitive(&scene[mesh].primitives[0], &evaluated, &layout).unwrap();
-            assert_eq!(packed.indices, PackedIndices::U16(indices.to_vec()));
-            assert_eq!(
-                packed.vertices,
-                float_bytes([x, 0.0, 0.0, 2.0 * x, 0.0, 0.0, x, 1.0, 0.0])
-            );
+    for skinned in [false, true] {
+        if skinned {
+            let joint = scene.add_root_node(Node::new());
+            let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+            scene[instance].skin = Some(skin);
+            scene[mesh].primitives[0].influences = Some(InfluenceRows::new(
+                vec![0, 1, 2, 3],
+                vec![0; 3],
+                vec![1.0; 3],
+            ));
+            // For skinned vertices the node transform is already factored out of the palette.
+            scene[node].transform = scene[instance].instance_transforms.as_ref().unwrap()[1];
+        }
+        let pose = ScenePose::from_rest(&scene).unwrap();
+        for (placement, x, indices) in [(0, 1.0, [0, 1, 2]), (1, -1.0, [0, 2, 1])] {
+            for deform in [
+                SceneEvaluator::deform_primitive_at,
+                SceneEvaluator::deform_positions_at,
+            ] {
+                deform(
+                    &evaluator,
+                    &scene,
+                    &pose,
+                    instance,
+                    placement,
+                    0,
+                    &mut evaluated,
+                )
+                .unwrap();
+                let packed =
+                    pack_evaluated_primitive(&scene[mesh].primitives[0], &evaluated, &layout)
+                        .unwrap();
+                assert_eq!(packed.indices, PackedIndices::U16(indices.to_vec()));
+                assert_eq!(
+                    packed.vertices,
+                    float_bytes([x, 0.0, 0.0, 2.0 * x, 0.0, 0.0, x, 1.0, 0.0])
+                );
+            }
         }
     }
+}
+
+#[test]
+fn evaluated_packing_reverses_mirrored_skin_polygons_without_reordering_vertices() {
+    let mut polygon = Primitive::new(
+        TopologyKind::Polygons,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]
+        .into(),
+    );
+    polygon.polygon_face_sizes = Some(vec![4]);
+    polygon.influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3, 4],
+        vec![0; 4],
+        vec![1.0; 4],
+    ));
+    let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![node], vec![Mat4::IDENTITY]));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![polygon]));
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    scene[instance].skin = Some(skin);
+    scene[instance].instance_transforms = Some(vec![AuthoredTransform::Trs {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(-1.0, 1.0, 1.0),
+    }]);
+    scene.validate().unwrap();
+    let pose = ScenePose::from_rest(&scene).unwrap();
+    let mut evaluated = EvaluatedPrimitive::default();
+    SceneEvaluator::new()
+        .deform_positions_at(&scene, &pose, instance, 0, 0, &mut evaluated)
+        .unwrap();
+    let packed = pack_evaluated_primitive(
+        &scene[mesh].primitives[0],
+        &evaluated,
+        &VertexLayout::new([PositionF32]),
+    )
+    .unwrap();
+    assert_eq!(packed.indices, PackedIndices::U16(vec![0, 3, 2, 1]));
+    assert_eq!(
+        packed.vertices,
+        float_bytes([0.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 1.0, 0.0])
+    );
 }
 
 #[test]

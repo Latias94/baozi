@@ -1,11 +1,13 @@
 use baozi_core::{
     AuthoredTransform, Mat4, Material, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, Quat,
-    Scene, SceneFitError, TextureRole, WorldTransforms,
+    Scene, SceneFitError, WorldTransforms,
 };
 
 pub use baozi_core::NormalizeAnchor;
 
-use super::pretransform::{BakedMeshes, deformable_meshes, protected_nodes};
+use super::pretransform::{
+    BakedMeshes, deformable_meshes, mesh_local_material_lengths, preserves_lengths, protected_nodes,
+};
 use super::space::scale_optics;
 use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
@@ -19,8 +21,10 @@ pub enum NormalizeMode {
     #[default]
     RootTransform,
     /// Flatten static placements into geometry at identity, sharing identical baked meshes.
-    /// Rejects scenes with animation clips or skins. Morphed meshes and protected subtrees
-    /// keep their placements under the fitted hierarchy.
+    /// Expanded placements keep their order and may shift later mesh instance IDs.
+    /// Rejects scenes with animation clips or skins. Morphed meshes, protected subtrees,
+    /// and placements with material lengths affected by scale or shear stay under the fitted
+    /// hierarchy.
     BakeGeometry,
 }
 
@@ -157,11 +161,10 @@ impl PostProcessPass for NormalizeScene {
             rotation: Quat::IDENTITY,
             scale: [scale; 3].into(),
         };
-        let mut optics = optics;
         match self.mode {
             NormalizeMode::RootTransform => root_transform(scene, root, unplaced, ctx)?,
             NormalizeMode::BakeGeometry => {
-                bake_geometry_materials(scene, root, fit, &worlds, unplaced, &mut optics, ctx)?;
+                bake_geometry(scene, root, fit, &worlds, unplaced, ctx)?;
             }
         }
         scene.space.unit_scale_to_meters = unit;
@@ -191,42 +194,6 @@ fn scale_material_world_lengths(
                 ));
             }
             volume.attenuation_distance = Some(scaled);
-        }
-    }
-    Ok(())
-}
-
-fn scale_baked_material_locals(
-    scale: f64,
-    materials: &mut [Material],
-    baked_only: &[bool],
-    ctx: &PassContext<'_>,
-) -> Result<(), PostProcessError> {
-    let length = |value: f32| (f64::from(value) * scale) as f32;
-    for (index, material) in materials.iter_mut().enumerate() {
-        ctx.check_cancelled()?;
-        if !baked_only.get(index).copied().unwrap_or(false) {
-            continue;
-        }
-        if let Some(volume) = &mut material.volume {
-            let thickness = length(volume.thickness);
-            if !thickness.is_finite() {
-                return Err(PostProcessError::invalid(
-                    "invalid material volume thickness after normalization bake",
-                ));
-            }
-            volume.thickness = thickness;
-        }
-        for binding in &mut material.bindings {
-            if binding.role == TextureRole::Displacement {
-                let strength = length(binding.strength);
-                if !strength.is_finite() {
-                    return Err(PostProcessError::invalid(
-                        "invalid displacement strength after normalization bake",
-                    ));
-                }
-                binding.strength = strength;
-            }
         }
     }
     Ok(())
@@ -308,21 +275,21 @@ fn next_instance_id(scene: &Scene, offset: usize) -> Result<MeshInstanceId, Post
 
 struct BakeEdits {
     meshes: BakedMeshes,
-    replacements: Vec<Option<usize>>,
-    additions: Vec<(MeshInstance, Option<usize>)>,
+    instances: Vec<InstanceEdit>,
+    additions: Vec<MeshInstance>,
 }
 
-fn bake_geometry_materials(
+enum InstanceEdit {
+    Original(Option<usize>),
+    Added(Option<usize>),
+}
+
+fn bake_geometry(
     scene: &mut Scene,
     root: Node,
     fit: Mat4,
     worlds: &WorldTransforms,
     unplaced: Vec<MeshId>,
-    optics: &mut Option<(
-        Vec<baozi_core::Camera>,
-        Vec<baozi_core::Light>,
-        Vec<Material>,
-    )>,
     ctx: &PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     let Some(protected) = protected_nodes(scene, ctx)? else {
@@ -331,22 +298,11 @@ fn bake_geometry_materials(
         ));
     };
     let deformable = deformable_meshes(scene, ctx)?;
+    let material_lengths = mesh_local_material_lengths(scene, ctx)?;
     let root_id = arena_id(scene.nodes.len())?;
-    let mut baked_mats = filled(scene.materials.len(), false)?;
-    let mut unbaked_mats = filled(scene.materials.len(), false)?;
-    let mark_materials = |mesh: MeshId, flags: &mut [bool]| {
-        for primitive in &scene[mesh].primitives {
-            if let Some(id) = primitive.material {
-                flags[id.index()] = true;
-            }
-            for &(_, id) in &primitive.material_variants {
-                flags[id.index()] = true;
-            }
-        }
-    };
     let mut edits = BakeEdits {
         meshes: BakedMeshes::new(scene.meshes.len())?,
-        replacements: filled(scene.mesh_instances.len(), None)?,
+        instances: reserved(scene.mesh_instances.len())?,
         additions: reserved(unplaced.len())?,
     };
     for (index, instance) in scene.mesh_instances.iter().enumerate() {
@@ -356,65 +312,80 @@ fn bake_geometry_materials(
                 "cannot bake normalization into a skinned scene",
             ));
         }
+        let world = worlds[instance.node];
+        let locals = instance.instance_transforms.as_deref();
+        let placements = || {
+            locals
+                .into_iter()
+                .flatten()
+                .map(|local| world * local.to_matrix())
+                .chain(locals.is_none().then_some(world))
+        };
+        edits.instances.try_reserve(1)?;
         if protected[instance.node.index()]
             || deformable[instance.mesh.index()]
             || instance.morph_weights.is_some()
-            || instance
-                .instance_transforms
-                .as_ref()
-                .is_some_and(Vec::is_empty)
+            || locals.is_some_and(<[_]>::is_empty)
+            || material_lengths[instance.mesh.index()]
+                && !placements_preserve_lengths(placements(), ctx)?
         {
             edits.meshes.retain(instance.mesh);
-            mark_materials(instance.mesh, &mut unbaked_mats);
+            edits.instances.push(InstanceEdit::Original(None));
             continue;
         }
-        mark_materials(instance.mesh, &mut baked_mats);
-        let world = worlds[instance.node];
-        let locals = instance.instance_transforms.as_deref();
-        let placements = locals
-            .into_iter()
-            .flatten()
-            .map(Some)
-            .chain(locals.is_none().then_some(None));
-        for (placement, local) in placements.enumerate() {
+        for (placement, world) in placements().enumerate() {
             checkpoint(Some(ctx), placement)?;
-            let world = local.map_or(world, |local| world * local.to_matrix());
             let variant = edits.stage_mesh(scene, instance.mesh, world, ctx)?;
             if placement == 0 {
-                edits.replacements[index] = Some(variant);
+                edits.instances.push(InstanceEdit::Original(Some(variant)));
             } else {
-                edits.additions.try_reserve(1)?;
                 let mut duplicate = MeshInstance::new(instance.mesh, root_id);
                 duplicate.metadata = instance.metadata.clone();
-                edits.additions.push((duplicate, Some(variant)));
+                edits.add_instance(duplicate, Some(variant))?;
             }
         }
     }
+    let fit_preserves_lengths = preserves_lengths(fit);
     for (index, mesh) in unplaced.into_iter().enumerate() {
         checkpoint(Some(ctx), index)?;
-        let variant = if deformable[mesh.index()] {
-            mark_materials(mesh, &mut unbaked_mats);
+        let variant = if deformable[mesh.index()]
+            || material_lengths[mesh.index()] && !fit_preserves_lengths
+        {
             None
         } else {
-            mark_materials(mesh, &mut baked_mats);
             Some(edits.stage_mesh(scene, mesh, fit, ctx)?)
         };
-        edits.additions.try_reserve(1)?;
-        edits
-            .additions
-            .push((MeshInstance::new(mesh, root_id), variant));
-    }
-    if let Some((_, _, materials)) = optics.as_mut() {
-        let mut baked_only = filled(materials.len(), false)?;
-        for index in 0..baked_only.len() {
-            baked_only[index] = baked_mats[index] && !unbaked_mats[index];
-        }
-        scale_baked_material_locals(f64::from(fit.columns[0][0]), materials, &baked_only, ctx)?;
+        edits.add_instance(MeshInstance::new(mesh, root_id), variant)?;
     }
     edits.commit(scene, root, root_id, ctx)
 }
 
+fn placements_preserve_lengths(
+    placements: impl Iterator<Item = Mat4>,
+    ctx: &PassContext<'_>,
+) -> Result<bool, PostProcessError> {
+    for (index, world) in placements.enumerate() {
+        checkpoint(Some(ctx), index)?;
+        if !preserves_lengths(world) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl BakeEdits {
+    fn add_instance(
+        &mut self,
+        instance: MeshInstance,
+        variant: Option<usize>,
+    ) -> Result<(), PostProcessError> {
+        self.instances.try_reserve(1)?;
+        self.additions.try_reserve(1)?;
+        self.instances.push(InstanceEdit::Added(variant));
+        self.additions.push(instance);
+        Ok(())
+    }
+
     fn stage_mesh(
         &mut self,
         scene: &Scene,
@@ -437,23 +408,26 @@ impl BakeEdits {
         ctx: &PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         let mesh_ids = self.meshes.prepare_ids(scene, ctx)?;
+        let mut instances = reserved(self.instances.len())?;
+        let mut retained_ids = reserved(scene.mesh_instances.len())?;
         let mut baked_root = Node::new();
-        for (index, variant) in self.replacements.iter().enumerate() {
+        for (index, edit) in self.instances.iter().enumerate() {
             checkpoint(Some(ctx), index)?;
-            if variant.is_some() {
-                baked_root.mesh_instances.try_reserve(1)?;
-                baked_root.mesh_instances.push(arena_id(index)?);
-            }
-        }
-        for (index, (_, variant)) in self.additions.iter().enumerate() {
-            checkpoint(Some(ctx), index)?;
-            let instances = if variant.is_some() {
-                &mut baked_root.mesh_instances
-            } else {
-                &mut root.mesh_instances
+            let id = arena_id(index)?;
+            let links = match edit {
+                InstanceEdit::Original(None) => {
+                    retained_ids.push(Some(id));
+                    continue;
+                }
+                InstanceEdit::Original(Some(_)) => {
+                    retained_ids.push(None);
+                    &mut baked_root.mesh_instances
+                }
+                InstanceEdit::Added(Some(_)) => &mut baked_root.mesh_instances,
+                InstanceEdit::Added(None) => &mut root.mesh_instances,
             };
-            instances.try_reserve(1)?;
-            instances.push(next_instance_id(scene, index)?);
+            links.try_reserve(1)?;
+            links.push(id);
         }
         let mut roots = reserved(2)?;
         roots.push(root_id);
@@ -469,34 +443,35 @@ impl BakeEdits {
             id
         };
         scene.nodes.try_reserve_exact(roots.len())?;
-        scene
-            .mesh_instances
-            .try_reserve_exact(self.additions.len())?;
         ctx.check_cancelled()?;
 
         for node in &mut scene.nodes {
-            node.mesh_instances.retain(|id| {
-                self.replacements
-                    .get(id.index())
-                    .is_none_or(Option::is_none)
+            node.mesh_instances.retain_mut(|id| {
+                let Some(remapped) = retained_ids.get(id.index()) else {
+                    return true;
+                };
+                if let Some(remapped) = remapped {
+                    *id = *remapped;
+                }
+                remapped.is_some()
             });
         }
-        for (instance, variant) in scene.mesh_instances.iter_mut().zip(self.replacements) {
+        let mut originals = std::mem::take(&mut scene.mesh_instances).into_iter();
+        let mut additions = self.additions.into_iter();
+        for edit in self.instances {
+            let (instance, variant) = match edit {
+                InstanceEdit::Original(variant) => (originals.next(), variant),
+                InstanceEdit::Added(variant) => (additions.next(), variant),
+            };
+            let mut instance = instance.expect("staged placement has an instance");
             if let Some(variant) = variant {
                 instance.node = baked_id;
                 instance.mesh = mesh_ids[variant];
                 instance.instance_transforms = None;
             }
+            instances.push(instance);
         }
-        scene
-            .mesh_instances
-            .extend(self.additions.into_iter().map(|(mut instance, variant)| {
-                if let Some(variant) = variant {
-                    instance.node = baked_id;
-                    instance.mesh = mesh_ids[variant];
-                }
-                instance
-            }));
+        scene.mesh_instances = instances;
         self.meshes.commit(scene, &mesh_ids);
         wrap_roots(scene, root, roots);
         if baked_id != root_id {

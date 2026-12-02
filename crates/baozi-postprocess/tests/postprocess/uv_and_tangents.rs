@@ -10,7 +10,7 @@ use baozi_postprocess::{ConvertSpace, FlipUVs, GenerateTangents, PassContext, Po
 use super::scene_with;
 
 #[test]
-fn uv_origin_changes_warn_about_retained_texture_transform_animation_values() {
+fn uv_origin_changes_warn_about_an_unresolved_texture_transform_animation() {
     let source = Scene {
         space: SceneSpace::GLTF,
         animations: vec![AnimationClip::new(
@@ -42,7 +42,7 @@ fn uv_origin_changes_warn_about_retained_texture_transform_animation_values() {
         assert!(
             diagnostics[0]
                 .message
-                .contains("texture transform animation pointer")
+                .contains("no unambiguous zero-pivot binding")
         );
     }
 }
