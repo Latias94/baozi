@@ -19,14 +19,15 @@ permissions:
   contents: read
 
 env:
-  RUST_FUZZ_NIGHTLY: nightly-2026-10-28
-  CARGO_FUZZ_VERSION: 0.13.2
   FUZZ_BUILD_TARGET: x86_64-unknown-linux-gnu
+  CARGO_PROFILE_DEV_DEBUG: "2"
+  CARGO_PROFILE_TEST_DEBUG: "2"
+  CARGO_INCREMENTAL: "1"
 
 jobs:
   fuzz:
     name: ${{ matrix.target }} scheduled fuzz
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -74,17 +75,19 @@ jobs:
         # Dated nightly toolchains use the action's explicit toolchain input path.
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_FUZZ_NIGHTLY }}
+          toolchain: nightly-2026-10-28
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
+          shared-key: fuzz-nightly
+          save-if: "false"
 
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
+          tool: cargo-fuzz@0.13.2
 
       - name: Restore requested campaign corpus
         if: github.event_name == 'workflow_dispatch' && inputs.resume_run_id != ''

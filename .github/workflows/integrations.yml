@@ -9,11 +9,7 @@ on:
       - "integrations/baozi-bevy/**"
   push:
     branches: [main]
-    paths:
-      - ".github/workflows/integrations.yml"
-      - "Cargo.toml"
-      - "crates/**"
-      - "integrations/baozi-bevy/**"
+  merge_group:
   workflow_dispatch:
 
 concurrency:
@@ -31,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.97.1", stable]
+        toolchain: ${{ fromJSON((github.event_name == 'pull_request' && '["1.97.1"]') || '["1.97.1", "stable"]') }}
     defaults:
       run:
         working-directory: integrations/baozi-bevy
@@ -51,6 +47,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: integrations/baozi-bevy
+          shared-key: bevy-1.97.1
+          save-if: "false"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest

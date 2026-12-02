@@ -23,6 +23,7 @@ members = [
     "crates/baozi-export-3mf",
     "crates/baozi",
     "crates/baozi-cli",
+    "tools/ci",
     "tools/consumers/gltf-conformance",
     "tools/consumers/fbx-conformance",
     "tools/consumers/collada-conformance",

@@ -1,0 +1,287 @@
+name: Update CI Caches
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 2 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: update-caches-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Keep the Cargo profiles in sync with the workflows restoring each key.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  cache-linux-stable:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          shared-key: linux-stable
+          save-if: "true"
+          cache-on-failure: false
+      - uses: taiki-e/install-action@v2
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          tool: cargo-nextest
+      - name: Warm Clippy, test, and WASM dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features
+          cargo nextest run --no-run --locked --workspace --all-features
+          cargo check --locked -p baozi --no-default-features \
+            --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel \
+            --target wasm32-unknown-unknown
+
+  cache-linux-msrv:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          shared-key: linux-msrv
+          save-if: "true"
+          cache-on-failure: false
+      - name: Warm workspace, fidelity, and CLI dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo check --locked --workspace --all-targets --all-features
+          cargo check --locked -p baozi --no-default-features \
+            --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel \
+            --target wasm32-unknown-unknown
+          cargo test --no-run --locked -p baozi --test gltf_export --all-features
+          cargo build --locked -p baozi-cli
+
+  cache-native:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          shared-key: native-${{ matrix.runner }}
+          save-if: "true"
+          cache-on-failure: false
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo check --locked --workspace --all-targets --all-features
+
+  cache-fuzz:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "2"
+      CARGO_PROFILE_TEST_DEBUG: "2"
+      CARGO_INCREMENTAL: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-28
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: fuzz
+          shared-key: fuzz-nightly
+          save-if: "true"
+          cache-on-failure: false
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo test --no-run --locked --manifest-path fuzz/Cargo.toml
+
+  cache-bindings-wasm:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.95.0", stable]
+    defaults:
+      run:
+        working-directory: bindings/baozi-wasm
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: bindings/baozi-wasm
+          shared-key: bindings-wasm
+          save-if: "true"
+          cache-on-failure: false
+      - name: Warm native and release WASM dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo test --no-run --locked
+          cargo build --locked --release --target wasm32-unknown-unknown
+
+  cache-bindings-python:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.95.0", stable]
+        python: ["3.9", "3.13"]
+    defaults:
+      run:
+        working-directory: bindings/baozi-python
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: bindings/baozi-python
+          shared-key: bindings-python
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST PYO3
+          save-if: "true"
+          cache-on-failure: false
+        env:
+          PYO3_PYTHON: python${{ matrix.python }}
+      - name: Warm native test and extension dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo test --no-run --locked
+          cargo build --locked --release --features extension-module
+
+  cache-bevy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.97.1", stable]
+    defaults:
+      run:
+        working-directory: integrations/baozi-bevy
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: integrations/baozi-bevy
+          shared-key: bevy-1.97.1
+          save-if: "true"
+          cache-on-failure: false
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo test --no-run --locked --features bevy/debug_glam_assert
+
+  cache-pages:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: web/demo/wasm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: web/demo/wasm
+          shared-key: pages-wasm
+          save-if: "true"
+          cache-on-failure: false
+      - name: Warm native and release WASM dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo test --no-run --locked
+          cargo build --locked --release --target wasm32-unknown-unknown
+
+  cache-npm:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: npm-bindings
+            directory: bindings/baozi-wasm
+          - key: npm-pages
+            directory: web/demo/app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: ~/.npm
+          key: ${{ matrix.key }}-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', matrix.directory)) }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: ${{ matrix.directory }}
+        run: npm ci

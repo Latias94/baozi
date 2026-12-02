@@ -1,0 +1,159 @@
+name: Full Validation
+
+on:
+  merge_group:
+  push:
+    branches: [main]
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name || 'full' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  msrv-and-package:
+    name: MSRV portability and packaged consumers
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-full-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-msrv
+          save-if: "false"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo run --locked -p ci -- compile --msrv
+      - run: cargo run --locked -p ci -- package --toolchain 1.95.0
+
+  native:
+    name: Native checks on ${{ matrix.runner }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-full-ci'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-${{ matrix.runner }}
+          save-if: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo run --locked -p ci -- native
+
+  isolated-features:
+    name: Isolated facade features (${{ matrix.shard }})
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-full-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-stable
+          save-if: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo run --locked -p ci -- features --shard ${{ matrix.shard }}
+
+  fuzz-smoke:
+    name: AddressSanitizer fuzz smoke (${{ matrix.shard }})
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-full-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "2"
+      CARGO_PROFILE_TEST_DEBUG: "2"
+      CARGO_INCREMENTAL: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-28
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          shared-key: fuzz-nightly
+          save-if: "false"
+      - uses: actions/setup-python@v6
+        if: matrix.shard == '1/4'
+        with:
+          python-version: "3.13"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - run: cargo run --locked -p ci -- fuzz --asan --shard ${{ matrix.shard }}
+
+  semver:
+    name: Canonical patch compatibility
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-full-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - id: baseline
+        run: python3 scripts/check_semver.py --baseline >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.baseline.outputs.version != ''
+      - uses: Swatinem/rust-cache@v2
+        if: steps.baseline.outputs.version != ''
+        with:
+          shared-key: linux-stable
+          save-if: "false"
+      - uses: taiki-e/install-action@v2
+        if: steps.baseline.outputs.version != ''
+        with:
+          tool: cargo-semver-checks@0.51.0
+      - name: Check the published patch baseline and derive consumer
+        if: steps.baseline.outputs.version != ''
+        env:
+          BASELINE: ${{ steps.baseline.outputs.version }}
+        run: python3 scripts/check_semver.py --check "$BASELINE"

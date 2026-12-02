@@ -1,0 +1,541 @@
+//! Build the command plan shared by the CLI and hosted CI.
+
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    io,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+use crate::{
+    args::{Check, Options},
+    matrix::{self, FACADE_FEATURES, FUZZ_TARGETS, LOCKSTEP_CRATES},
+    runner::{Scratch, Step, configured_path},
+};
+
+const MSRV: &str = "1.95.0";
+const BEVY_MSRV: &str = "1.97.1";
+const FUZZ_NIGHTLY: &str = "nightly-2026-10-28";
+const WASM: &str = "wasm32-unknown-unknown";
+const WASM_BINDING: &str = "bindings/baozi-wasm";
+const PYTHON_BINDING: &str = "bindings/baozi-python";
+const BEVY: &str = "integrations/baozi-bevy";
+const WEB_WASM: &str = "web/demo/wasm";
+const WEB_APP: &str = "web/demo/app";
+const WASM_FACADE: &str =
+    "all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel";
+
+pub fn plan(root: &Path, options: &Options, scratch: Option<&Scratch>) -> io::Result<Vec<Step>> {
+    let mut steps = Vec::new();
+    let python = env::var_os("BAOZI_PYTHON")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| OsString::from(if cfg!(windows) { "python" } else { "python3" }));
+    for &check in &options.checks {
+        let mut builder = Plan {
+            check,
+            root,
+            options,
+            python: &python,
+            steps: &mut steps,
+        };
+        match check {
+            Check::Lints => builder.lints(),
+            Check::Test => builder.tests(),
+            Check::Render => {
+                builder.cargo(&[
+                    "run",
+                    "--locked",
+                    "-p",
+                    "baozi-render-wgpu",
+                    "--example",
+                    "minimal_wgpu",
+                ]);
+            }
+            Check::Compile => builder.compile(),
+            Check::Features => builder.features(),
+            Check::Fidelity => builder.fidelity(),
+            Check::Package => builder.package(scratch.expect("package scratch directory")),
+            Check::Licenses => builder.licenses(),
+            Check::Fuzz => builder.fuzz(scratch)?,
+            Check::Bindings => builder.bindings(),
+            Check::Integrations => builder.integrations(),
+            Check::Native => builder.native(),
+        }
+    }
+    Ok(steps)
+}
+
+struct Plan<'a> {
+    check: Check,
+    root: &'a Path,
+    options: &'a Options,
+    python: &'a OsStr,
+    steps: &'a mut Vec<Step>,
+}
+
+impl Plan<'_> {
+    fn command(&mut self, program: impl AsRef<OsStr>, args: &[&str]) -> &mut Command {
+        let mut command = Command::new(program);
+        command.current_dir(self.root).args(args);
+        self.steps.push(Step {
+            check: self.check,
+            command,
+        });
+        &mut self.steps.last_mut().expect("just added a step").command
+    }
+
+    fn toolchain(&self, default: &'static str) -> &str {
+        self.options.toolchain.as_deref().unwrap_or(default)
+    }
+
+    fn cargo_on(&mut self, toolchain: Option<&str>, args: &[&str]) -> &mut Command {
+        let command = self.command("cargo", &[]);
+        if let Some(toolchain) = toolchain {
+            command.arg(format!("+{toolchain}"));
+        }
+        command.args(args)
+    }
+
+    fn cargo(&mut self, args: &[&str]) -> &mut Command {
+        self.cargo_on(self.options.toolchain.as_deref(), args)
+    }
+
+    fn python(&mut self, args: &[&str]) -> &mut Command {
+        let toolchain = self.options.toolchain.as_deref();
+        let command = self.command(self.python, args);
+        if let Some(toolchain) = toolchain {
+            command.env("RUSTUP_TOOLCHAIN", toolchain);
+        }
+        command
+    }
+
+    fn npm(&mut self, directory: &str, args: &[&str]) {
+        let cwd = self.root.join(directory);
+        self.command(if cfg!(windows) { "npm.cmd" } else { "npm" }, args)
+            .current_dir(cwd);
+    }
+
+    fn test_on(&mut self, toolchain: Option<&str>, args: &[&str]) -> &mut Command {
+        let test = if self.options.no_nextest {
+            &["test", "--locked"][..]
+        } else {
+            &["nextest", "run", "--locked"][..]
+        };
+        self.cargo_on(toolchain, test).args(args)
+    }
+
+    fn lints(&mut self) {
+        self.cargo(&["fmt", "--all", "--", "--check"]);
+        if self.options.all_workspaces {
+            for manifest in [
+                "fuzz/Cargo.toml",
+                "integrations/baozi-bevy/Cargo.toml",
+                "web/demo/wasm/Cargo.toml",
+                "bindings/baozi-wasm/Cargo.toml",
+                "bindings/baozi-python/Cargo.toml",
+            ] {
+                self.cargo(&["fmt", "--all", "--manifest-path", manifest, "--", "--check"]);
+            }
+        }
+        self.python(&["scripts/check_hygiene.py"]);
+        self.cargo(&[
+            "clippy",
+            "--locked",
+            "--workspace",
+            "--all-targets",
+            "--all-features",
+            "--",
+            "-D",
+            "warnings",
+        ]);
+        self.cargo(&[
+            "doc",
+            "--locked",
+            "--workspace",
+            "--no-deps",
+            "--all-features",
+        ])
+        .env("RUSTDOCFLAGS", "-D warnings");
+        self.cargo(&["deny", "--locked", "--all-features", "check"]);
+        self.cargo(&[
+            "deny",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+            "check",
+        ]);
+        self.python(&[
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts/tests",
+            "-t",
+            ".",
+        ]);
+    }
+
+    fn tests(&mut self) {
+        self.test_on(
+            self.options.toolchain.as_deref(),
+            &["--workspace", "--all-features"],
+        );
+        self.cargo(&["test", "--locked", "--doc", "--workspace", "--all-features"]);
+    }
+
+    fn compile(&mut self) {
+        for (package, features) in [
+            ("baozi", None),
+            ("baozi-core", None),
+            ("baozi-image-codec", None),
+            ("baozi-draco", None),
+            ("baozi-import", None),
+            ("baozi-import", Some("binary-derive")),
+            ("baozi", Some("format-obj,postprocess")),
+            ("baozi-format-gltf", None),
+            ("baozi-import", Some("xml")),
+            ("baozi-eval", None),
+            ("baozi-format-mesh", Some("stl")),
+            ("baozi-format-mesh", Some("obj")),
+            ("baozi-format-mesh", Some("ply")),
+            ("baozi-format-bvh", None),
+            ("baozi-format-robotics", Some("urdf")),
+            ("baozi-format-robotics", Some("mjcf")),
+            ("baozi-export-gltf", None),
+            ("baozi", Some("export,format-vrm")),
+        ] {
+            let command = self.test_on(self.options.toolchain.as_deref(), &["-p", package]);
+            if package != "baozi-format-bvh" {
+                command.arg("--no-default-features");
+            }
+            if let Some(features) = features {
+                command.args(["--features", features]);
+            }
+        }
+        for package in ["baozi-format-mesh", "baozi-format-robotics"] {
+            self.cargo(&["check", "--locked", "-p", package, "--no-default-features"]);
+        }
+        self.cargo(&[
+            "test",
+            "--locked",
+            "-p",
+            "baozi-export",
+            "--no-default-features",
+        ]);
+        self.wasm_check(
+            self.options.toolchain.as_deref(),
+            "baozi",
+            Some(WASM_FACADE),
+        );
+        if self.options.msrv {
+            self.cargo_on(
+                Some(MSRV),
+                &[
+                    "check",
+                    "--locked",
+                    "--workspace",
+                    "--all-targets",
+                    "--all-features",
+                ],
+            );
+            for (package, features) in [
+                ("baozi-eval", None),
+                ("baozi-import", Some("xml")),
+                ("baozi", Some(WASM_FACADE)),
+                ("baozi", Some("parallel")),
+                ("baozi", Some("format-bvh")),
+                (
+                    "baozi",
+                    Some("format-urdf,format-mjcf,format-stl,format-obj,format-collada"),
+                ),
+            ] {
+                self.wasm_check(Some(MSRV), package, features);
+            }
+        }
+    }
+
+    fn wasm_check(&mut self, toolchain: Option<&str>, package: &str, features: Option<&str>) {
+        let command = self.cargo_on(
+            toolchain,
+            &["check", "--locked", "-p", package, "--no-default-features"],
+        );
+        if let Some(features) = features {
+            command.args(["--features", features]);
+        }
+        command.args(["--target", WASM]);
+    }
+
+    fn features(&mut self) {
+        for feature in matrix::select(FACADE_FEATURES, self.options.shard) {
+            if self
+                .options
+                .filter
+                .as_ref()
+                .is_none_or(|filter| feature.contains(filter))
+            {
+                self.test_on(
+                    self.options.toolchain.as_deref(),
+                    &[
+                        "-p",
+                        "baozi",
+                        "--no-default-features",
+                        "--features",
+                        feature,
+                    ],
+                );
+            }
+        }
+    }
+
+    fn fidelity(&mut self) {
+        self.test_on(
+            self.options.toolchain.as_deref(),
+            &["-p", "baozi", "--test", "gltf_export", "--all-features"],
+        );
+        self.cargo(&[
+            "test",
+            "--locked",
+            "-p",
+            "baozi-fbx-conformance-consumer",
+            "--test",
+            "gltf_roundtrip",
+            "--all-features",
+        ]);
+        let target = self.root.join(
+            configured_path("CARGO_TARGET_DIR")
+                .or_else(|| configured_path("CARGO_BUILD_TARGET_DIR"))
+                .unwrap_or_else(|| "target".into()),
+        );
+        self.cargo(&["build", "--locked", "-p", "baozi-cli", "--target-dir"])
+            .arg(&target);
+        let report = configured_path("BAOZI_FIDELITY_REPORT_DIR").unwrap_or_else(|| {
+            configured_path("RUNNER_TEMP")
+                .or_else(|| configured_path("AGENT_SCRATCH").map(|dir| dir.join("artifacts/baozi")))
+                .unwrap_or_else(|| env::temp_dir().join("agent-scratch/artifacts/baozi"))
+                .join("baozi-corpus-fidelity")
+        });
+        let validator = configured_path("BAOZI_GLTF_VALIDATOR");
+        let require_validator = self.options.require_gltf_validator || validator.is_some();
+        let corpus = self.python(&[
+            "scripts/run_wild_corpus.py",
+            "--timeout",
+            "10",
+            "--expect",
+            "docs/testing/corpus-fidelity.json",
+            "--fidelity-only",
+        ]);
+        corpus
+            .arg("--baozi")
+            .arg(
+                target
+                    .join("debug")
+                    .join(format!("baozi{}", env::consts::EXE_SUFFIX)),
+            )
+            .arg("--report-dir")
+            .arg(report);
+        if let Some(validator) = validator {
+            corpus.arg("--gltf-validator").arg(validator);
+        }
+        if require_validator {
+            corpus.arg("--require-gltf-validator");
+        }
+        corpus.args([
+            "--",
+            "tools/consumers/assets/fixtures/upstream/Models",
+            "tools/consumers/assets/fixtures/references/assimp/test/models",
+            "tools/consumers/assets/fixtures/openusd",
+            "crates/baozi-cli/tests/fixtures",
+            "web/demo/app/public/samples",
+        ]);
+    }
+
+    fn release_crates(command: &mut Command) -> &mut Command {
+        for package in LOCKSTEP_CRATES {
+            command.args(["-p", package]);
+        }
+        command
+    }
+
+    fn package(&mut self, scratch: &Scratch) {
+        let toolchain = self.toolchain(MSRV).to_owned();
+        let target = scratch.path().join("package-target");
+        Self::release_crates(
+            self.cargo_on(Some(&toolchain), &["package", "--locked", "--all-features"]),
+        )
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_BUILD_DIR", &target);
+        self.python(&["scripts/check_packaged_consumer.py"])
+            .arg(target.join("package"))
+            .args(["--toolchain", &toolchain])
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_BUILD_BUILD_DIR", &target)
+            .env("TMPDIR", scratch.path());
+    }
+
+    fn licenses(&mut self) {
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+        ] {
+            self.python(&[
+                "scripts/bundle_cli_licenses.py",
+                "--target",
+                target,
+                "--check",
+            ]);
+        }
+        for binding in ["wasm", "python"] {
+            self.python(&[
+                "scripts/bundle_cli_licenses.py",
+                "--binding",
+                binding,
+                "--check",
+            ]);
+        }
+    }
+
+    fn fuzz(&mut self, scratch: Option<&Scratch>) -> io::Result<()> {
+        let toolchain = if self.options.asan {
+            Some(self.options.toolchain.as_deref().unwrap_or(FUZZ_NIGHTLY))
+        } else {
+            self.options.toolchain.as_deref()
+        };
+        self.cargo_on(
+            toolchain,
+            &[
+                "metadata",
+                "--locked",
+                "--all-features",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+            ],
+        )
+        .stdout(Stdio::null());
+        if self.options.shard.is_none_or(matrix::Shard::is_first) {
+            self.cargo_on(
+                toolchain,
+                &["test", "--locked", "--manifest-path", "fuzz/Cargo.toml"],
+            );
+            let scripts = self.root.join("scripts");
+            self.python(&[
+                "-c",
+                "import sys; from check_hygiene import check_checksums; \
+                 errors = check_checksums('fuzz/corpus', ('.',)); \
+                 sys.exit('\\n'.join(errors) if errors else 0)",
+            ])
+            .current_dir(scripts);
+        }
+        if self.options.asan {
+            let scratch = scratch.expect("ASan scratch directory");
+            for target in matrix::select(FUZZ_TARGETS, self.options.shard) {
+                let output_corpus = scratch.directory(target)?;
+                self.cargo_on(
+                    toolchain,
+                    &[
+                        "fuzz",
+                        "run",
+                        "--features",
+                        "fuzzing",
+                        "--sanitizer",
+                        "address",
+                        target,
+                    ],
+                )
+                .arg(output_corpus)
+                .arg(format!("fuzz/corpus/{target}"))
+                .args(["--", "-runs=256", "-max_len=8196"]);
+            }
+        }
+        Ok(())
+    }
+
+    fn bindings(&mut self) {
+        for binding in [WASM_BINDING, PYTHON_BINDING] {
+            let directory = self.root.join(binding);
+            self.cargo(&[
+                "deny",
+                "--locked",
+                "--all-features",
+                "--config",
+                "../../deny.toml",
+                "check",
+            ])
+            .current_dir(&directory);
+            self.cargo(&["fmt", "--", "--check"])
+                .current_dir(&directory);
+            self.cargo(&[
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ])
+            .current_dir(&directory);
+            let args = if binding == WASM_BINDING {
+                &["--all-targets", "--target", WASM][..]
+            } else {
+                &["--lib", "--features", "extension-module"][..]
+            };
+            self.cargo(&["clippy", "--locked"])
+                .args(args)
+                .args(["--", "-D", "warnings"])
+                .current_dir(&directory);
+            self.cargo(&["test", "--locked"]).current_dir(&directory);
+        }
+        self.npm(WASM_BINDING, &["ci"]);
+        for script in ["typecheck", "build", "test:types", "test"] {
+            self.npm(WASM_BINDING, &["run", script]);
+        }
+    }
+
+    fn integrations(&mut self) {
+        let bevy_toolchain = self.toolchain(BEVY_MSRV).to_owned();
+        let directory = self.root.join(BEVY);
+        self.cargo_on(Some(&bevy_toolchain), &["fmt", "--", "--check"])
+            .current_dir(&directory);
+        self.cargo_on(
+            Some(&bevy_toolchain),
+            &[
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--features",
+                "bevy/debug_glam_assert",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )
+        .current_dir(&directory);
+        self.test_on(
+            Some(&bevy_toolchain),
+            &["--features", "bevy/debug_glam_assert"],
+        )
+        .current_dir(directory);
+
+        let directory = self.root.join(WEB_WASM);
+        self.cargo(&["fmt", "--", "--check"])
+            .current_dir(&directory);
+        self.cargo(&["test", "--locked"]).current_dir(directory);
+        self.npm(WEB_APP, &["ci"]);
+        self.npm(WEB_APP, &["test"]);
+        self.npm(WEB_APP, &["run", "typecheck"]);
+    }
+
+    fn native(&mut self) {
+        self.cargo(&[
+            "check",
+            "--locked",
+            "--workspace",
+            "--all-targets",
+            "--all-features",
+        ]);
+        Self::release_crates(self.test_on(self.options.toolchain.as_deref(), &["--all-features"]));
+    }
+}

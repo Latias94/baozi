@@ -1,9 +1,11 @@
 name: CI
 
 on:
+  pull_request:
+  merge_group:
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,7 +14,87 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
 jobs:
+  lints:
+    name: Rust, Python, licenses, and workflow lints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-stable
+          save-if: "false"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2,actionlint
+      - run: actionlint .github/workflows/*.yml
+      - run: cargo run --locked -p ci -- lints
+      - run: cargo run --locked -p ci -- licenses
+
+  test-linux:
+    name: Linux tests and headless Vulkan rendering
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BAOZI_GPU_BACKEND: vulkan
+      BAOZI_GPU_FALLBACK: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-stable
+          save-if: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo run --locked -p ci -- render
+        env:
+          BAOZI_WGPU_OUTPUT: ${{ runner.temp }}/minimal_wgpu.png
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+      - run: cargo run --locked -p ci -- test
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+
+  compile-portable:
+    name: Minimal, standalone, and WASM configurations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-stable
+          save-if: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo run --locked -p ci -- compile
+
   corpus-fidelity:
     name: Pinned asset fidelity and Khronos glTF Validator
     runs-on: ubuntu-24.04
@@ -24,13 +106,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-msrv
+          save-if: "false"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -39,23 +124,9 @@ jobs:
           validator_dir=$(mktemp -d "$RUNNER_TEMP/baozi-gltf-validator.XXXXXX")
           npm --prefix "$validator_dir" install --no-save --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
           echo "BAOZI_GLTF_VALIDATOR=$validator_dir/node_modules/gltf-validator" >> "$GITHUB_ENV"
-      - name: Validate GLB writer tests
-        run: cargo nextest run --locked -p baozi --test gltf_export --all-features
-      - name: Validate FBX-to-GLB scorecard
-        run: cargo test --locked -p baozi-fbx-conformance-consumer --test gltf_roundtrip --all-features
-      - name: Build Baozi
-        run: cargo build --locked -p baozi-cli
-      - name: Check the fidelity cohort
-        run: >-
-          python3 scripts/run_wild_corpus.py --baozi target/debug/baozi
-          --report-dir "$RUNNER_TEMP/baozi-corpus-fidelity" --timeout 10
-          --expect docs/testing/corpus-fidelity.json --fidelity-only
-          --gltf-validator "$BAOZI_GLTF_VALIDATOR" --require-gltf-validator --
-          tools/consumers/assets/fixtures/upstream/Models
-          tools/consumers/assets/fixtures/references/assimp/test/models
-          tools/consumers/assets/fixtures/openusd
-          crates/baozi-cli/tests/fixtures
-          web/demo/app/public/samples
+      - run: cargo run --locked -p ci -- fidelity --require-gltf-validator
+        env:
+          BAOZI_FIDELITY_REPORT_DIR: ${{ runner.temp }}/baozi-corpus-fidelity
       - name: Upload fidelity reports on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -64,233 +135,3 @@ jobs:
           path: ${{ runner.temp }}/baozi-corpus-fidelity/report.*
           if-no-files-found: ignore
           retention-days: 14
-
-  semver:
-    name: Canonical patch compatibility
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - id: baseline
-        run: python3 scripts/check_semver.py --baseline >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.baseline.outputs.version != ''
-      - uses: taiki-e/install-action@v2
-        if: steps.baseline.outputs.version != ''
-        with:
-          tool: cargo-semver-checks@0.51.0
-      - name: Check the published patch baseline and derive consumer
-        if: steps.baseline.outputs.version != ''
-        env:
-          BASELINE: ${{ steps.baseline.outputs.version }}
-        run: python3 scripts/check_semver.py --check "$BASELINE"
-
-  rust:
-    name: Rust checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      BAOZI_GPU_BACKEND: vulkan
-      BAOZI_GPU_FALLBACK: "1"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest,cargo-deny@0.20.2
-      - run: cargo fmt --all -- --check
-      - run: python3 scripts/check_hygiene.py
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: python3 -m unittest discover -s scripts/tests
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - name: Render the minimal wgpu example
-        run: cargo run --locked -p baozi-render-wgpu --example minimal_wgpu
-        env:
-          XDG_RUNTIME_DIR: ${{ runner.temp }}
-          BAOZI_WGPU_OUTPUT: ${{ runner.temp }}/minimal_wgpu.png
-          WGPU_BACKEND: vulkan
-      - run: cargo nextest run --locked --workspace --all-features
-        env:
-          XDG_RUNTIME_DIR: ${{ runner.temp }}
-      - run: cargo nextest run --locked -p baozi --no-default-features
-      - run: cargo nextest run --locked -p baozi-core --no-default-features
-      - run: cargo nextest run --locked -p baozi-image-codec --no-default-features
-      - run: cargo nextest run --locked -p baozi-draco --no-default-features
-      - run: cargo nextest run --locked -p baozi-import --no-default-features
-      - run: cargo nextest run --locked -p baozi-import --no-default-features --features binary-derive
-      - run: cargo nextest run --locked -p baozi --no-default-features --features format-obj,postprocess
-      - run: cargo nextest run --locked -p baozi-format-gltf --no-default-features
-      - run: cargo nextest run --locked -p baozi-import --no-default-features --features xml
-      - run: cargo nextest run --locked -p baozi-eval --no-default-features
-      - name: Test standalone format features
-        run: |
-          cargo check --locked -p baozi-format-mesh --no-default-features
-          for format in stl obj ply; do
-            cargo nextest run --locked -p baozi-format-mesh --no-default-features --features "$format"
-          done
-          cargo nextest run --locked -p baozi-format-bvh
-          cargo check --locked -p baozi-format-robotics --no-default-features
-          for format in urdf mjcf; do
-            cargo nextest run --locked -p baozi-format-robotics --no-default-features --features "$format"
-          done
-          cargo nextest run --locked -p baozi-export-gltf --no-default-features
-      - run: cargo test --locked -p baozi-export --no-default-features
-      - run: cargo nextest run --locked -p baozi --no-default-features --features export,format-vrm
-      - run: cargo test --locked --doc --workspace --all-features
-      - run: cargo doc --locked --workspace --no-deps --all-features
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-      - run: cargo deny --locked --all-features check
-      - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
-      - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel --target wasm32-unknown-unknown
-      - name: Package the lockstep crates
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/baozi-package-target
-          CARGO_BUILD_BUILD_DIR: ${{ runner.temp }}/baozi-package-target
-        run: |
-          rm -rf "$CARGO_TARGET_DIR"
-          cargo package --locked --all-features \
-            -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-binary-derive -p baozi-import \
-            -p baozi-postprocess -p baozi-format-mesh -p baozi-format-gltf -p baozi-draco -p baozi-format-3mf \
-            -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-format-bvh -p baozi-format-robotics \
-            -p baozi-export -p baozi-export-gltf -p baozi-export-usd -p baozi-export-3mf \
-            -p baozi-image-codec -p baozi -p baozi-cli
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.95.0
-          targets: wasm32-unknown-unknown
-      - run: python3 scripts/check_packaged_consumer.py "${{ runner.temp }}/baozi-package-target/package"
-      - run: cargo +1.95.0 check --locked --workspace --all-targets --all-features
-      - run: cargo +1.95.0 check --locked -p baozi-eval --no-default-features --target wasm32-unknown-unknown
-      - run: cargo +1.95.0 check --locked -p baozi-import --no-default-features --features xml --target wasm32-unknown-unknown
-      - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel --target wasm32-unknown-unknown
-      - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features parallel --target wasm32-unknown-unknown
-      - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features format-bvh --target wasm32-unknown-unknown
-      - run: cargo +1.95.0 check --locked -p baozi --no-default-features --features format-urdf,format-mjcf,format-stl,format-obj,format-collada --target wasm32-unknown-unknown
-
-  native:
-    name: Native checks on ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - run: cargo check --locked --workspace --all-targets --all-features
-      - run: >-
-          cargo nextest run --locked --all-features
-          -p baozi-core -p baozi-eval -p baozi-eval-derive -p baozi-binary-derive -p baozi-image-codec
-          -p baozi-import -p baozi-postprocess -p baozi-format-mesh -p baozi-format-gltf -p baozi-draco
-          -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-format-bvh -p baozi-format-robotics
-          -p baozi-export -p baozi-export-gltf -p baozi-export-usd -p baozi-export-3mf -p baozi -p baozi-cli
-
-  isolated-feature:
-    name: Facade feature ${{ matrix.feature }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        feature:
-          - format-stl
-          - format-obj
-          - format-ply
-          - format-gltf
-          - draco
-          - format-3mf
-          - format-fbx
-          - format-collada
-          - format-usd
-          - format-bvh
-          - format-urdf
-          - format-mjcf
-          - format-vrm
-          - archive
-          - fs
-          - postprocess
-          - fingerprint
-          - parallel
-          - export
-          - export-gltf
-          - export-stl
-          - export-obj
-          - export-ply
-          - export-3mf
-          - export-usd
-          - eval
-          - eval-derive
-          - binary-derive
-          - image-codec
-          - tracing
-          - mint
-          - glam
-          - bytemuck
-          - serde
-          - "format-usd,export"
-          - "format-fbx,parallel"
-          - "format-gltf,parallel"
-          - "format-usd,parallel"
-          - "image-codec,parallel"
-    env:
-      BAOZI_FEATURE: ${{ matrix.feature }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - run: cargo nextest run --locked -p baozi --no-default-features --features "$BAOZI_FEATURE"
-
-  fuzz:
-    name: ${{ matrix.target }} fuzz smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, fbx_import, collada_import, usd_import, bvh_import, urdf_import, mjcf_import, registry_detection, edit_lifecycle, export_roundtrip, draco_decode, image_codec_transcode]
-    env:
-      FUZZ_TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-10-28
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: fuzz
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-fuzz@0.13.2
-      - run: cargo metadata --locked --all-features --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
-      - run: cargo test --locked --manifest-path fuzz/Cargo.toml
-        if: matrix.target == 'edit_lifecycle'
-      - run: shasum -a 256 -c --quiet SHA256SUMS
-        working-directory: fuzz/corpus
-        if: matrix.target == 'edit_lifecycle'
-      - run: cargo fuzz run --target x86_64-unknown-linux-gnu --features fuzzing --sanitizer address "$FUZZ_TARGET" -- -runs=256 -max_len=8196
