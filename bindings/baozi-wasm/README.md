@@ -1,5 +1,9 @@
 # @baozi/wasm
 
+[![npm](https://img.shields.io/npm/v/%40baozi%2Fwasm.svg)](https://www.npmjs.com/package/@baozi/wasm)
+[![Bindings CI](https://github.com/Latias94/baozi/actions/workflows/bindings.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/bindings.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
+
 Import, inspect, condition, and export Baozi scenes from JavaScript or TypeScript. `loadBytes` takes a filename and a `Uint8Array`. The filename helps select the format. The result contains `scene`, `format`, `diagnostics`, and `observedAssets`.
 
 Use `loadBytes` for self-contained assets, `loadBundle(primary, files, options)` for prepared

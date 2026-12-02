@@ -1,5 +1,15 @@
 # Baozi
 
+[![CI](https://github.com/Latias94/baozi/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/ci.yml)
+[![Full Validation](https://github.com/Latias94/baozi/actions/workflows/validation-jobs.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/validation-jobs.yml)
+[![Crates.io](https://img.shields.io/crates/v/baozi.svg)](https://crates.io/crates/baozi)
+[![docs.rs](https://img.shields.io/docsrs/baozi)](https://docs.rs/baozi)
+[![PyPI](https://img.shields.io/pypi/v/baozi3d.svg)](https://pypi.org/project/baozi3d/)
+[![npm](https://img.shields.io/npm/v/%40baozi%2Fwasm.svg)](https://www.npmjs.com/package/@baozi/wasm)
+[![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](Cargo.toml)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen)](crates/baozi/src/lib.rs)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+
 **Pure-Rust 3D asset preprocessing, conditioning, and diagnostics.**
 
 Baozi turns DCC source assets into inspectable, reproducible engine-ready assets. Instead of
