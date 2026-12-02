@@ -17,9 +17,11 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
 
 - Added the owned, arena-indexed `Scene` model (`baozi-core`) preserving source precision (`f64`
   and `f32` positions), vertex/corner/face attribute domains, coordinate and unit conventions
-  (`SceneSpace`), typed VRM metadata (`Scene::vrm`), canonical node paths, feature auditing
-  (`Scene::inspect_features`, `Scene::check_capabilities`), and structural validation
-  (`Scene::validate`).
+  (`SceneSpace` with human-readable `Display`), typed VRM metadata (`Scene::vrm`), canonical
+  node paths, feature auditing (`Scene::inspect_features`, `Scene::check_capabilities`), and
+  structural validation (`Scene::validate`).
+- Added diagnostic convenience helpers on `ImportReport` (`has_warnings`, `has_errors`,
+  `warnings`, `errors`) and loss helpers on `ExportReport` (`has_losses`, `is_lossless`).
 - Added `AssetIo`, `FsAssetIo`, `MemoryAssetIo`, `ObservingAssetIo`, and bounded `ZipAssetIo`
   (`archive` feature) with `observed_assets` dependency tracking for cache invalidation and
   `ImageLoadPolicy` (`Decode`/`Raw`/`ExternalRefOnly`/`Skip`).
@@ -88,38 +90,42 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
 
 ### CLI (`baozi-cli`) and Cross-Platform Distribution
 
-- Delivered the `baozi` CLI with `inspect` (`--features`, `--quality`, `--scene`, `--json`),
-  `validate` (`--strict`, `--json`), `list-scenes`, `list-deps`, `diff` (`--pose-at`, `--clip`,
-  `--strict`, `--tolerance`, `--json`), `convert` (presets `none`/`fast`/`quality`/`max`/`gpu`/`web`,
-  `--bake-frame`, `--bake-clip`, `--simplify`, texture transcoding, `--json`), and `formats`
-  introspection, with Draco 2.2 decoding enabled by default.
+- Delivered the `baozi` CLI with `inspect` (`--tree`, `--features`, `--quality`, `--scene`,
+  `--json`, readable `SceneSpace` and bounds sizes), batch multi-file `validate` (`--strict`,
+  `--json`), `list-scenes`, `list-deps`, `diff` (`--pose-at`, `--clip`, `--strict`,
+  `--tolerance`, `--json`), `convert` (presets `none`/`fast`/`quality`/`max`/`gpu`/`web`,
+  `--dry-run`, `--threads`, `-f`/`--overwrite`, `--bake-frame`, `--bake-clip`, `--simplify`,
+  texture transcoding, `--json`), and `formats` introspection, with Draco 2.2 decoding and
+  host-owned parallel execution enabled by default.
 - Added global `--color auto|always|never` (honoring `NO_COLOR`, `CLICOLOR_FORCE`, and TTY
   detection), `-q`/`--quiet`, uniform `--max-*` resource limit flags across commands, and
   deterministic exit codes (`0`, `1`, `2`, `3`, `130`).
 - Added `baozi completions <bash|zsh|fish|powershell|elvish>` and `baozi man [--out-dir <DIR>]`,
   bundled generated completions and man pages in reproducible release archives
-  (`scripts/package_cli.py`), and added a root [`flake.nix`](flake.nix) for Nix users.
+  (`scripts/package_cli.py`), added `[package.metadata.binstall]` for `cargo-binstall`, and
+  added a root [`flake.nix`](flake.nix) for Nix users.
 
 ### Bindings, Integrations, and Browser Workbench
 
 - **`@baozi/wasm`:** Standalone TypeScript/WASM package with bundler, browser, and Node ESM
-  entries, `loadBytes` and multi-file `loadBundle`, explicit handle disposal, and owned typed
-  array views.
+  entries, `loadBytes`, multi-file `loadBundle`, browser `loadFileList`, `hasWarnings` /
+  `hasErrors` helpers, explicit handle disposal, and owned typed array views.
 - **Python `baozi3d`:** Standalone CPython 3.9+ `abi3` extension (renamed from `baozi` to avoid
-  PyPI collision), O(1) read-only NumPy views, GIL release during heavy operations, structured
-  `ExportBytesResult` retaining export diagnostics, and PEP 561 type stubs.
+  PyPI collision), O(1) read-only NumPy views, `scene.space` and GIL-releasing `scene.quality()`,
+  GIL release during heavy operations, structured `ExportBytesResult` with `has_losses` /
+  `is_lossless` and `ImportReport.has_warnings` / `has_errors`, and PEP 561 type stubs.
 - **Bevy adapter (`baozi-bevy`):** Standalone Bevy 0.20 scene/asset loader with headless
   integration tests.
 - **Browser Workbench (`web/`):** Pure-Rust WASM worker + Three.js viewport with ZIP/multi-file
   import, animated visibility and material pointer preview, live Meshlets view, Web/KTX2 export
   controls, and complete third-party attribution and license notices.
 
-### CI, Verification, and Hygiene
+### CI, Verification, and Community Governance
 
-- Added zero-dependency local CI runner (`tools/ci`, aliased as `cargo ci`) and Bevy-style
+- Added zero-dependency local CI runner (`tools/ci`, aliased as `cargo ci`), Bevy-style
   two-tier GitHub Actions scheduling (`ci.yml` PR gate, `validation-jobs.yml` Merge Queue /
   `main` / `run-full-ci` gate, and `update-caches.yml` main-only cache warmer with read-only PR
-  caches).
+  caches), root [`CONTRIBUTING.md`](CONTRIBUTING.md), and GitHub PR and Issue Form templates.
 - Added mandatory Khronos glTF Validator (`2.0.0-dev.3.10`) corpus fidelity gate covering 12
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.

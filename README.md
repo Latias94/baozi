@@ -56,10 +56,10 @@ MJCF samples.
 
 | Surface | Package | Highlights | Docs |
 | --- | --- | --- | --- |
-| Rust library | `baozi` (+ 20 modular crates) | Owned `Scene` IR, 12 importers, 6 exporters, post-process, eval, image codec, Draco | [Facade README](crates/baozi/README.md) |
-| Native CLI | `baozi-cli` (`baozi`) | `inspect`, `validate`, `diff`, `convert`, `formats`, `list-scenes`, `list-deps`, `completions`, `man`, Nix `flake.nix` | [CLI README](crates/baozi-cli/README.md) |
-| TypeScript / WASM | `@baozi/wasm` | Bundler, browser, and Node ESM entries; `loadBytes` and multi-file `loadBundle`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
-| Python | `baozi3d` | CPython 3.9+ `abi3` wheels, zero-copy NumPy views, GIL release, `ExportBytesResult` with diagnostics, PEP 561 stubs | [Python README](bindings/baozi-python/README.md) |
+| Rust library | `baozi` (+ 20 modular crates) | Owned `Scene` IR, `SceneSpace` display, 12 importers, 6 exporters, post-process, eval, image codec, Draco | [Facade README](crates/baozi/README.md) |
+| Native CLI | `baozi-cli` (`baozi`) | `inspect --tree`, batch `validate`, `diff`, `convert --dry-run`/`--threads`, `formats`, `completions`, `man`, `binstall`, Nix `flake.nix` | [CLI README](crates/baozi-cli/README.md) |
+| TypeScript / WASM | `@baozi/wasm` | Bundler, browser, and Node ESM entries; `loadBytes`, `loadBundle`, browser `loadFileList`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
+| Python | `baozi3d` | CPython 3.9+ `abi3` wheels, NumPy views, `scene.space`, `scene.quality()`, GIL release, `ExportBytesResult`, PEP 561 stubs | [Python README](bindings/baozi-python/README.md) |
 | Game engine | `baozi-bevy` | Standalone Bevy 0.20 scene/asset loader (glTF, OBJ, FBX, USD, etc.) | [Bevy README](integrations/baozi-bevy/README.md) |
 | Browser app | `web/` | Static GitHub Pages site and `/demo/` WASM workbench | [Web README](web/README.md) |
 
@@ -106,18 +106,19 @@ skip images entirely (`Skip`).
 
 ### CLI (`baozi`)
 
-Install from source (or via `nix run .#baozi` / `nix profile install` using [`flake.nix`](flake.nix)):
+Install from source (or via `nix run .#baozi` / `nix profile install` using [`flake.nix`](flake.nix), or `cargo binstall baozi-cli` once released):
 
 ```sh
 cargo install --locked --path crates/baozi-cli
 
-baozi formats                                       # List importers, exporters, presets, spaces
-baozi inspect asset.fbx --json --features --quality # Structured scene & mesh-quality audit
-baozi validate asset.glb --strict --json            # Strict structural & spec validation
-baozi diff before.glb after.glb --pose-at 0.5       # Topology + sampled world-space pose diff
-baozi convert asset.fbx web.glb --preset web --ground --normalize-extent 2 --json
-baozi completions zsh > _baozi                      # Shell completions (bash/zsh/fish/ps/elvish)
-baozi man --out-dir ./man                           # Generate roff man pages for all commands
+baozi formats                                              # List importers, exporters, presets, spaces
+baozi inspect asset.fbx --tree --features --quality        # Readable conventions, scene tree & mesh audit
+baozi validate a.glb b.fbx --strict --json                 # Batch strict validation with JSON summary
+baozi diff before.glb after.glb --pose-at 0.5              # Topology + sampled world-space pose diff
+baozi convert asset.fbx web.glb --preset web --dry-run     # Preview conversion & losses without writing
+baozi convert asset.fbx web.glb --preset web --threads 0 --ground --normalize-extent 2 --json
+baozi completions zsh > _baozi                             # Shell completions (bash/zsh/fish/ps/elvish)
+baozi man --out-dir ./man                                  # Generate roff man pages for all commands
 ```
 
 ### Python (`baozi3d`) and TypeScript (`@baozi/wasm`)
@@ -126,18 +127,20 @@ baozi man --out-dir ./man                           # Generate roff man pages fo
 import baozi3d
 
 report = baozi3d.load_file("character.fbx")
+print(report.scene.space, report.scene.quality().is_watertight)
 result = report.scene.export_bytes("character.glb")
-print(len(result.bytes), len(result.diagnostics))
+print(len(result.bytes), result.is_lossless)
 ```
 
 ```ts
-import { loadBundle } from "@baozi/wasm";
+import { loadBundle, loadFileList, hasWarnings } from "@baozi/wasm";
 
 const { scene, diagnostics } = loadBundle("chair.obj", {
   "chair.obj": objBytes,
   "chair.mtl": mtlBytes,
   "albedo.png": pngBytes,
 });
+// Or directly from <input type="file" multiple>: await loadFileList(input.files)
 ```
 
 ---
@@ -212,7 +215,7 @@ cargo ci fidelity         # GLB export, FBX round-trip, and corpus fidelity coho
 cargo ci --dry-run all    # Preview the full command plan
 ```
 
-See [CI architecture and caching](docs/contributing/ci.md), [Roadmap](docs/roadmap.md), and [Release policy](docs/contributing/release-policy.md).
+See [Contributing](CONTRIBUTING.md), [CI architecture and caching](docs/contributing/ci.md), [Roadmap](docs/roadmap.md), and [Release policy](docs/contributing/release-policy.md).
 
 ---
 
