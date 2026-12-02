@@ -4,16 +4,17 @@ mod bake;
 mod presets;
 
 use std::error::Error;
+use std::sync::Arc;
 
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfCompression, GltfImageLayout};
 use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
-use baozi::export::{ExportMode, Exporter, SidecarPolicy};
+use baozi::export::{ExportError, ExportMode, ExportReport, Exporter, SidecarPolicy};
 use baozi::import::Severity;
 use baozi::postprocess::{
     NormalizeAnchor, NormalizeScene, PassContext, PostProcessError, PostProcessPass,
     PostProcessProgress,
 };
-use baozi::{CancellationToken, ImportLimits, Scene, SceneSpace};
+use baozi::{CancellationToken, ImportLimits, Scene, SceneSpace, ThreadPoolBuilder};
 use serde_json::{Value, json};
 
 use super::{animation_clip, importer, read, summary_counts};
@@ -90,7 +91,16 @@ impl ConvertArgs {
         let options = PresetOptions::resolve(&self);
         let limits = ImportLimits::from(&self.import.limits);
         let progress = self.progress && !output.quiet();
+        let pool = match self.threads {
+            1 => None,
+            0 => Some(ThreadPoolBuilder::new().build()?),
+            count => Some(ThreadPoolBuilder::new().num_threads(count).build()?),
+        }
+        .map(Arc::new);
         let mut importer = importer(self.import.strict, limits, self.scene, cancellation);
+        if let Some(pool) = &pool {
+            importer = importer.with_thread_pool(Arc::clone(pool));
+        }
         if progress {
             importer = importer.with_progress(|event| {
                 OutputContext::progress("import", event.stage, event.fraction);
@@ -121,6 +131,9 @@ impl ConvertArgs {
                 OutputContext::progress("postprocess", event.pass, Some(event.fraction));
             };
             let mut context = PassContext::default().with_cancellation(cancellation.clone());
+            if let Some(pool) = pool.as_deref() {
+                context = context.with_thread_pool(pool);
+            }
             if progress {
                 context = context.with_progress(&report);
             }
@@ -162,8 +175,8 @@ impl ConvertArgs {
                 OutputContext::progress("export", event.stage, event.fraction);
             });
         }
-        let exported = exporter
-            .export_to_file(&self.output, &imported.scene)
+        let (exported, dry_run) = self
+            .export(&exporter, &imported.scene)
             .map_err(|error| format!("export {}: {error}", self.output.display()))?;
         if let Some(counts_before) = counts_before {
             let output_space = if options.gltf_output {
@@ -183,7 +196,7 @@ impl ConvertArgs {
                     )
                 })
                 .collect();
-            output.json(&json!({
+            let mut summary = json!({
                 "input": self.input.to_string_lossy(),
                 "output": self.output.to_string_lossy(),
                 "input_format": imported.format.id,
@@ -197,20 +210,75 @@ impl ConvertArgs {
                     "postprocess": postprocess_diagnostics,
                     "export": export_diagnostics,
                 },
-            }))?;
+            });
+            if let Some(dry_run) = dry_run {
+                summary["dry_run"] = json!(true);
+                summary["output_bytes"] = json!(dry_run.output_bytes);
+                summary["sidecar_count"] = json!(dry_run.sidecar_count);
+            }
+            output.json(&summary)?;
         } else {
             for diagnostic in &exported.diagnostics {
                 output.diagnostic("export", Severity::Warning, diagnostic)?;
             }
             if !output.quiet() {
-                output.heading(
-                    "Wrote",
-                    format_args!(" {} ({})", self.output.display(), exported.format.name),
-                )?;
+                let path = self.output.display();
+                let format = exported.format.name;
+                if let Some(DryRun {
+                    output_bytes,
+                    sidecar_count,
+                }) = dry_run
+                {
+                    output.heading(
+                        "Dry run:",
+                        format_args!(" would write {path} ({format}, {output_bytes} bytes, {sidecar_count} sidecar(s))"),
+                    )?;
+                } else {
+                    output.heading("Wrote", format_args!(" {path} ({format})"))?;
+                }
             }
         }
         Ok(())
     }
+
+    fn export(
+        &self,
+        exporter: &Exporter,
+        scene: &Scene,
+    ) -> Result<(ExportReport, Option<DryRun>), ExportError> {
+        if !self.dry_run {
+            return exporter
+                .export_to_file(&self.output, scene)
+                .map(|report| (report, None));
+        }
+        let raw_filename = self
+            .output
+            .as_os_str()
+            .as_encoded_bytes()
+            .rsplit(|&byte| std::path::is_separator(char::from(byte)))
+            .next();
+        if matches!(raw_filename, Some(b"" | b".")) {
+            return Err(ExportError::invalid_data(
+                "expected an output filename without a trailing separator or dot component",
+            ));
+        }
+        let output_name = self
+            .output
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| ExportError::invalid_data("expected a UTF-8 output filename"))?;
+        let (assets, report) = exporter.export_to_memory(output_name, scene)?;
+        let dry_run = DryRun {
+            output_bytes: assets.primary.len(),
+            sidecar_count: assets.sidecars.len(),
+        };
+        Ok((report, Some(dry_run)))
+    }
+}
+
+struct DryRun {
+    output_bytes: usize,
+    sidecar_count: usize,
 }
 
 impl From<Space> for SceneSpace {

@@ -7,7 +7,7 @@ use crate::options::check_cancelled;
 use crate::util::{is_portable_sidecar, sanitize_component, sanitize_sidecar_stem, sanitize_stem};
 use crate::{
     CancellationToken, ExportError, ExportFormatInfo, ExportMode, ExportOption, ExportOptions,
-    ExportedAssets,
+    ExportReport, ExportedAssets,
 };
 
 /// A single representation loss reported in Lenient mode.
@@ -34,18 +34,6 @@ impl fmt::Display for ExportDiagnostic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "warning[{}]: {}", self.code, self.message)
     }
-}
-
-/// Format, diagnostics, and companion resources from a successful export.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ExportReport {
-    /// The encoder selected for the output.
-    pub format: ExportFormatInfo,
-    /// Unique Lenient warnings in encounter order, up to the configured limit.
-    pub diagnostics: Vec<ExportDiagnostic>,
-    /// Names of the resources written alongside the primary asset, in staging order.
-    pub written_sidecars: Vec<String>,
 }
 
 /// Policy and output details available to a format plugin during an export.

@@ -1,5 +1,7 @@
 //! Scene coordinate and rendering conventions.
 
+use std::fmt;
+
 use crate::math::Vec3;
 
 /// A signed coordinate axis.
@@ -18,6 +20,19 @@ pub enum Axis {
     PosZ,
     /// Negative Z.
     NegZ,
+}
+
+impl fmt::Display for Axis {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::PosX => "+X",
+            Self::NegX => "-X",
+            Self::PosY => "+Y",
+            Self::NegY => "-Y",
+            Self::PosZ => "+Z",
+            Self::NegZ => "-Z",
+        })
+    }
 }
 
 impl Axis {
@@ -90,6 +105,15 @@ pub enum Handedness {
     RightHanded,
 }
 
+impl fmt::Display for Handedness {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::LeftHanded => "left-handed",
+            Self::RightHanded => "right-handed",
+        })
+    }
+}
+
 /// Vertex winding that identifies the front side of a face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -100,6 +124,15 @@ pub enum FrontFaceWinding {
     CounterClockwise,
 }
 
+impl fmt::Display for FrontFaceWinding {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Clockwise => "CW",
+            Self::CounterClockwise => "CCW",
+        })
+    }
+}
+
 /// Origin of authored texture coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -108,6 +141,15 @@ pub enum UvOrigin {
     TopLeft,
     /// The origin is at the bottom-left, with V increasing upward.
     BottomLeft,
+}
+
+impl fmt::Display for UvOrigin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::TopLeft => "top-left UV",
+            Self::BottomLeft => "bottom-left UV",
+        })
+    }
 }
 
 /// Coordinate, unit, and rendering conventions. Unknown conventions use `None`.
@@ -205,5 +247,97 @@ impl SceneSpace {
 impl Default for SceneSpace {
     fn default() -> Self {
         Self::UNKNOWN
+    }
+}
+
+impl fmt::Display for SceneSpace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut separator = "";
+        let mut write_convention = |convention: fmt::Arguments<'_>| {
+            formatter.write_str(separator)?;
+            separator = ", ";
+            formatter.write_fmt(convention)
+        };
+        if let Some(handedness) = self.handedness {
+            write_convention(format_args!("{handedness}"))?;
+        }
+        if let Some(up) = self.up_axis {
+            write_convention(format_args!("{up} up"))?;
+        }
+        if let Some(front) = self.front_axis {
+            write_convention(format_args!("{front} front"))?;
+        }
+        if let Some(scale) = self.unit_scale_to_meters {
+            write_convention(format_args!("{scale} m/unit"))?;
+        }
+        if let Some(winding) = self.front_face_winding {
+            write_convention(format_args!("{winding}"))?;
+        }
+        if let Some(origin) = self.uv_origin {
+            write_convention(format_args!("{origin}"))?;
+        }
+        if separator.is_empty() {
+            formatter.write_str("unknown")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displays_signed_axes() {
+        for (axis, expected) in [
+            (Axis::PosX, "+X"),
+            (Axis::NegX, "-X"),
+            (Axis::PosY, "+Y"),
+            (Axis::NegY, "-Y"),
+            (Axis::PosZ, "+Z"),
+            (Axis::NegZ, "-Z"),
+        ] {
+            assert_eq!(axis.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn displays_scene_spaces_in_convention_order() {
+        for (space, expected) in [
+            (
+                SceneSpace::GLTF,
+                "right-handed, +Y up, +Z front, 1 m/unit, CCW, top-left UV",
+            ),
+            (
+                SceneSpace::WGPU,
+                "right-handed, +Y up, -Z front, 1 m/unit, CCW, top-left UV",
+            ),
+            (
+                SceneSpace::UNITY,
+                "left-handed, +Y up, +Z front, 1 m/unit, CW, bottom-left UV",
+            ),
+            (
+                SceneSpace::BLENDER,
+                "right-handed, +Z up, -Y front, 1 m/unit, CCW, bottom-left UV",
+            ),
+            (SceneSpace::UNKNOWN, "unknown"),
+            (
+                SceneSpace {
+                    front_axis: Some(Axis::NegX),
+                    unit_scale_to_meters: Some(0.01),
+                    ..SceneSpace::UNKNOWN
+                },
+                "-X front, 0.01 m/unit",
+            ),
+            (
+                SceneSpace {
+                    uv_origin: Some(UvOrigin::TopLeft),
+                    ..SceneSpace::UNKNOWN
+                },
+                "top-left UV",
+            ),
+        ] {
+            assert_eq!(space.to_string(), expected);
+        }
     }
 }

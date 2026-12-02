@@ -46,6 +46,6 @@ fn main() -> ExitCode {
     match result {
         Ok(Outcome::Success) => ExitCode::SUCCESS,
         Ok(Outcome::Different) => ExitCode::from(3),
-        Err(_) => ExitCode::FAILURE,
+        Ok(Outcome::Failed) | Err(_) => ExitCode::FAILURE,
     }
 }

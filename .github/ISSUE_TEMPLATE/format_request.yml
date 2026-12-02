@@ -1,0 +1,30 @@
+name: Format or extension request
+description: Request import or export support for a 3D format or extension.
+title: "[Format]: "
+body:
+  - type: input
+    id: format
+    attributes:
+      label: Format or extension
+      description: Include the version and whether you need import, export, or both.
+    validations:
+      required: true
+  - type: input
+    id: specification
+    attributes:
+      label: Specification link
+      description: Link to the specification and any sections relevant to your request.
+    validations:
+      required: true
+  - type: textarea
+    id: samples
+    attributes:
+      label: Sample assets
+      description: Attach small shareable samples or link to a public corpus. Include their license or source when known.
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Target engine or runtime
+      description: Describe your engine, viewer, or runtime, the asset workflow, and which data must survive it.
+    validations:
+      required: true

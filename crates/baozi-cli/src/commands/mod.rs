@@ -12,7 +12,7 @@ use std::error::Error;
 use std::path::Path;
 
 use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
-use baozi::scene::{AnimationClipId, TopologyKind};
+use baozi::scene::{AnimationClipId, Primitive, TopologyKind};
 use baozi::{
     CancellationToken, Diagnostic, ImportLimits, ImportMode, ImportReport, Importer, Scene,
 };
@@ -23,6 +23,7 @@ use crate::output::OutputContext;
 pub(crate) enum Outcome {
     Success,
     Different,
+    Failed,
 }
 
 pub(crate) fn run(
@@ -32,7 +33,7 @@ pub(crate) fn run(
 ) -> Result<Outcome, Box<dyn Error>> {
     match command {
         Command::Inspect(args) => inspect::run(args, cancellation, output)?,
-        Command::Validate(args) => validate::run(args, cancellation, output)?,
+        Command::Validate(args) => return validate::run(args, cancellation, output),
         Command::ListScenes(args) => discovery::list_scenes(args, cancellation, output)?,
         Command::ListDeps(args) => discovery::list_dependencies(args, cancellation, output)?,
         Command::Diff(args) => return diff::run(args, cancellation, output),
@@ -80,9 +81,7 @@ fn read(
             if diagnostics_on_success {
                 write_import_diagnostics(&report.diagnostics, output)?;
             }
-            if scene.is_some() && report.format.id != "gltf" {
-                return Err("--scene requires a glTF, GLB, or VRM input".into());
-            }
+            check_scene_selection(scene, &report)?;
             Ok(report)
         }
         Err(error) => {
@@ -90,6 +89,13 @@ fn read(
             Err(format!("import {}: {error}", path.display()).into())
         }
     }
+}
+
+fn check_scene_selection(scene: Option<usize>, report: &ImportReport) -> Result<(), &'static str> {
+    if scene.is_some() && report.format.id != "gltf" {
+        return Err("--scene requires a glTF, GLB, or VRM input");
+    }
+    Ok(())
 }
 
 fn write_import_diagnostics(
@@ -122,18 +128,7 @@ fn summary_counts(scene: &Scene) -> [(&'static str, usize); 10] {
     for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
         primitives += 1;
         vertices += primitive.positions.len();
-        triangles += match primitive.topology {
-            TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
-                primitive.face_count()
-            }
-            TopologyKind::Polygons => primitive
-                .polygon_face_sizes
-                .iter()
-                .flatten()
-                .map(|&corners| (corners as usize).saturating_sub(2))
-                .sum(),
-            _ => 0,
-        };
+        triangles += surface_triangles(primitive);
     }
     [
         ("nodes", scene.nodes.len()),
@@ -147,4 +142,19 @@ fn summary_counts(scene: &Scene) -> [(&'static str, usize); 10] {
         ("animations", scene.animations.len()),
         ("variants", scene.material_variants.len()),
     ]
+}
+
+fn surface_triangles(primitive: &Primitive) -> usize {
+    match primitive.topology {
+        TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+            primitive.face_count()
+        }
+        TopologyKind::Polygons => primitive
+            .polygon_face_sizes
+            .iter()
+            .flatten()
+            .map(|&corners| (corners as usize).saturating_sub(2))
+            .sum(),
+        _ => 0,
+    }
 }

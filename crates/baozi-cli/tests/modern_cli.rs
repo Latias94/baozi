@@ -8,6 +8,8 @@ use baozi::{Exporter, Importer, SceneSpace};
 use serde_json::{Value, json};
 
 const PARTIAL_OBJ: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.5\nvn 0 0 1\n  f 1/1/1 2//1 3/1\n";
+const TRIANGLE_OBJ: &str = "v 0 0 0\nv 2 0 0\nv 0 3 0\nf 1 2 3\n";
+const GLTF_SPACE: &str = "right-handed, +Y up, +Z front, 1 m/unit, CCW, top-left UV";
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_baozi"));
@@ -33,6 +35,146 @@ fn failure(output: &Output, code: i32, message: &str) {
         "{output:?}"
     );
     assert!(!output.stderr.contains(&0x1b), "{output:?}");
+}
+
+fn write_tree_scene(dir: &Path) {
+    let geometry: Vec<_> = [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0]
+        .into_iter()
+        .chain([0.0; 6])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    fs::write(dir.join("tree.bin"), geometry).unwrap();
+    let primitives = json!({"attributes": {"POSITION": 0}});
+    let scene = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_node_visibility", "KHR_lights_punctual", "EXT_mesh_gpu_instancing"],
+        "extensions": {"KHR_lights_punctual": {"lights": [{"name": "Key", "type": "point"}]}},
+        "scene": 0,
+        "scenes": [{"name": "Tree", "nodes": [0, 3]}],
+        "nodes": [
+            {"name": "Hidden parent", "children": [1, 2],
+             "extensions": {"KHR_node_visibility": {"visible": false}}},
+            {"mesh": 0, "camera": 0,
+             "extensions": {"EXT_mesh_gpu_instancing": {"attributes": {"TRANSLATION": 1}}}},
+            {"name": "Light", "extensions": {"KHR_lights_punctual": {"light": 0}}},
+            {"name": "Visible", "mesh": 0}
+        ],
+        "cameras": [{"name": "View", "type": "perspective", "perspective": {"yfov": 1, "znear": 0.1}}],
+        "meshes": [{"name": "Panel", "primitives": [primitives, primitives]}],
+        "buffers": [{"byteLength": 60, "uri": "tree.bin"}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 24}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [2, 3, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}
+        ]
+    });
+    fs::write(dir.join("tree.gltf"), scene.to_string()).unwrap();
+}
+
+#[test]
+fn inspect_tree_keeps_the_default_json_bytes_and_shows_scene_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    write_tree_scene(dir.path());
+    let default = run(dir.path(), &["inspect", "tree.gltf", "--json"]);
+    let expected = json!({
+        "format": "gltf",
+        "name": "Tree",
+        "scene_space": SceneSpace::GLTF,
+        "bounds": {"min": [0.0, 0.0, 0.0], "max": [2.0, 3.0, 0.0]},
+        "counts": {
+            "nodes": 4, "meshes": 1, "primitives": 2, "vertices": 6, "triangles": 2,
+            "materials": 0, "images": 0, "skins": 0, "animations": 0, "variants": 0
+        },
+        "diagnostics": []
+    });
+    assert_eq!(report(&default), expected);
+    assert_eq!(
+        default.stdout,
+        format!("{}\n", serde_json::to_string_pretty(&expected).unwrap()).as_bytes()
+    );
+
+    let text = run(dir.path(), &["inspect", "tree.gltf", "--tree"]);
+    assert!(text.status.success() && text.stderr.is_empty(), "{text:?}");
+    let text = std::str::from_utf8(&text.stdout).unwrap();
+    assert!(
+        text.contains(&format!("Scene space: {GLTF_SPACE}\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains("Bounds: [0, 0, 0] to [2, 3, 0] (size: [2, 3, 0])"),
+        "{text}"
+    );
+    assert!(text.find("Counts:").unwrap() < text.find("Scene tree:").unwrap());
+    for line in [
+        "├── #0 Hidden parent [hidden]",
+        "│   ├── #1 (unnamed) [hidden] | mesh #0 Panel (primitives: 2, triangles: 2, instances: 2) | camera #0 View",
+        "│   └── #2 Light [hidden] | light #0 Key",
+        "└── #3 Visible | mesh #0 Panel (primitives: 2, triangles: 2)",
+    ] {
+        assert!(text.lines().any(|actual| actual == line), "{text}");
+    }
+
+    let mut with_tree = report(&run(
+        dir.path(),
+        &["inspect", "tree.gltf", "--tree", "--json"],
+    ));
+    let tree = with_tree.as_object_mut().unwrap().remove("tree").unwrap();
+    assert_eq!(with_tree, expected);
+    assert_eq!(tree[0]["id"], 0);
+    assert_eq!(tree[0]["name"], "Hidden parent");
+    assert_eq!(tree[0]["visible"], false);
+    assert_eq!(tree[0]["effective_visible"], false);
+    assert_eq!(
+        tree[0]["children"][0],
+        json!({
+            "id": 1, "name": null, "visible": true, "effective_visible": false,
+            "mesh_instances": [{
+                "id": 0, "mesh": 0, "name": "Panel", "primitives": 2, "triangles": 2,
+                "skin": null, "instance_count": 2
+            }],
+            "cameras": [0], "lights": [], "children": []
+        })
+    );
+    assert_eq!(tree[0]["children"][1]["lights"], json!([0]));
+    assert_eq!(tree[1]["id"], 3);
+    assert_eq!(tree[1]["effective_visible"], true);
+}
+
+#[test]
+fn inspect_tree_reports_only_actual_depth_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    for levels in [60, 61] {
+        let nodes: Vec<_> = (1..levels)
+            .map(|child| json!({"children": [child]}))
+            .chain([json!({})])
+            .collect();
+        let gltf = json!({
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes,
+        });
+        fs::write(dir.path().join("deep.gltf"), gltf.to_string()).unwrap();
+        let tree = report(&run(
+            dir.path(),
+            &["inspect", "--tree", "--json", "deep.gltf"],
+        ));
+        assert_eq!(tree["counts"]["nodes"], levels);
+        assert_eq!(
+            tree.get("tree_truncated"),
+            (levels == 61).then_some(&Value::Bool(true))
+        );
+        let mut children = &tree["tree"];
+        for id in 0..60 {
+            let node = &children[0];
+            assert_eq!(node["id"], id);
+            children = &node["children"];
+        }
+        assert_eq!(children, &json!([]));
+        let text = run(dir.path(), &["inspect", "--tree", "deep.gltf"]);
+        assert!(text.status.success() && text.stderr.is_empty(), "{text:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&text.stdout).contains("[tree truncated]"),
+            levels == 61
+        );
+    }
 }
 
 #[test]
@@ -69,6 +211,115 @@ fn validates_json_with_the_same_diagnostics_as_inspect() {
         let failed = run(dir.path(), args);
         failure(&failed, 1, "error: import ");
     }
+}
+
+#[test]
+fn validates_multiple_inputs_in_order_and_reports_every_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["first.obj", "second.obj"] {
+        fs::write(dir.path().join(name), TRIANGLE_OBJ).unwrap();
+    }
+    let passing = ["validate", "first.obj", "second.obj"];
+    let expected_stdout = b"Valid asset first.obj\nValid asset second.obj\n";
+    let text = run(dir.path(), &passing);
+    assert!(text.status.success() && text.stderr.is_empty(), "{text:?}");
+    assert_eq!(text.stdout, expected_stdout);
+    let passed_file = |path: &str| json!({"path": path, "valid": true, "format": "obj", "diagnostics": [], "error": null});
+    let passing_json = run(dir.path(), &[passing.as_slice(), &["--json"]].concat());
+    assert_eq!(
+        report(&passing_json),
+        json!({
+            "valid": true, "total": 2, "passed": 2, "failed": 0,
+            "files": [passed_file("first.obj"), passed_file("second.obj")]
+        })
+    );
+
+    let mixed = [
+        "validate",
+        "first.obj",
+        "missing.obj",
+        "second.obj",
+        "absent.obj",
+    ];
+    let text = run(dir.path(), &mixed);
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert_eq!(text.stdout, expected_stdout);
+    let stderr = std::str::from_utf8(&text.stderr).unwrap();
+    let mut errors = stderr.lines();
+    assert!(
+        errors
+            .next()
+            .unwrap()
+            .starts_with("error: import missing.obj:")
+    );
+    assert!(
+        errors
+            .next()
+            .unwrap()
+            .starts_with("error: import absent.obj:")
+    );
+    assert!(errors.next().is_none(), "{text:?}");
+
+    let output = run(dir.path(), &[mixed.as_slice(), &["--json"]].concat());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let batch: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(batch["valid"], false);
+    assert_eq!(batch["total"], 4);
+    assert_eq!(batch["passed"], 2);
+    assert_eq!(batch["failed"], 2);
+    assert_eq!(batch["files"][0], passed_file("first.obj"));
+    assert_eq!(batch["files"][2], passed_file("second.obj"));
+    for (index, path) in [(1, "missing.obj"), (3, "absent.obj")] {
+        let failed = &batch["files"][index];
+        assert_eq!(failed["path"], path);
+        assert_eq!(failed["valid"], false);
+        assert_eq!(failed["format"], Value::Null);
+        assert_eq!(failed["diagnostics"], json!([]));
+        assert!(
+            failed["error"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("import {path}:"))
+        );
+    }
+    failure(&run(dir.path(), &["validate"]), 2, "<INPUT>");
+}
+
+#[test]
+fn batch_json_keeps_diagnostics_when_a_file_fails_after_import() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("partial.obj"), PARTIAL_OBJ).unwrap();
+    fs::write(
+        dir.path().join("scene.gltf"),
+        r#"{"asset":{"version":"2.0"},"scenes":[{}]}"#,
+    )
+    .unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "validate",
+            "--scene",
+            "0",
+            "partial.obj",
+            "scene.gltf",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let batch: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(batch["files"][0]["valid"], false);
+    assert_eq!(batch["files"][0]["format"], "obj");
+    assert_eq!(
+        batch["files"][0]["diagnostics"][0]["code"],
+        "obj.partial_texcoord_channel"
+    );
+    assert_eq!(
+        batch["files"][0]["error"],
+        "validate partial.obj: --scene requires a glTF, GLB, or VRM input"
+    );
+    assert_eq!(batch["files"][1]["valid"], true);
 }
 
 #[test]
@@ -131,6 +382,155 @@ fn conversion_json_reports_processed_counts_and_stage_diagnostics() {
         1,
         "error: export bad.unknown",
     );
+}
+
+#[test]
+fn dry_run_encodes_the_primary_and_sidecars_without_writing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("partial.obj"), PARTIAL_OBJ).unwrap();
+    let args = [
+        "convert",
+        "partial.obj",
+        "out.gltf",
+        "--gltf-buffer",
+        "separate",
+        "--center",
+    ];
+    let text = run(dir.path(), &[args.as_slice(), &["--dry-run"]].concat());
+    assert!(text.status.success(), "{text:?}");
+    assert!(text.stdout.starts_with(b"Dry run: would write out.gltf ("));
+    assert!(text.stdout.ends_with(b"bytes, 1 sidecar(s))\n"));
+    assert!(
+        std::str::from_utf8(&text.stderr)
+            .unwrap()
+            .contains("export: warning[")
+    );
+    let quiet = run(
+        dir.path(),
+        &[args.as_slice(), &["--dry-run", "--quiet"]].concat(),
+    );
+    assert!(
+        quiet.status.success() && quiet.stdout.is_empty() && quiet.stderr.is_empty(),
+        "{quiet:?}"
+    );
+
+    let mut previewed = report(&run(
+        dir.path(),
+        &[args.as_slice(), &["--dry-run", "--json"]].concat(),
+    ));
+    assert_eq!(previewed["dry_run"], true);
+    assert_eq!(previewed["sidecar_count"], 1);
+    let preview_size = previewed["output_bytes"].as_u64().unwrap();
+    failure(
+        &run(
+            dir.path(),
+            &[
+                args.as_slice(),
+                &["--dry-run", "--json", "--loss-policy", "strict"],
+            ]
+            .concat(),
+        ),
+        1,
+        "error: export out.gltf",
+    );
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "the input must be the only file"
+    );
+
+    let written = report(&run(dir.path(), &[args.as_slice(), &["--json"]].concat()));
+    assert_eq!(
+        preview_size,
+        fs::metadata(dir.path().join("out.gltf")).unwrap().len()
+    );
+    assert!(dir.path().join("out.bin").is_file());
+    for field in ["dry_run", "output_bytes", "sidecar_count"] {
+        previewed.as_object_mut().unwrap().remove(field);
+    }
+    assert_eq!(previewed, written);
+}
+
+#[test]
+fn conversion_threads_produce_byte_identical_glb() {
+    let dir = tempfile::tempdir().unwrap();
+    let triangles = 1_400;
+    let positions: Vec<_> = (0..triangles)
+        .flat_map(|triangle| {
+            let base = triangle as f32;
+            [base, 0.0, 0.0, base + 0.5, 0.0, 0.0, base, 1.0, 0.0]
+        })
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let byte_length = positions.len();
+    fs::write(dir.path().join("positions.bin"), positions).unwrap();
+    let primitive = json!({"attributes": {"POSITION": 0}});
+    let input = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [primitive, primitive, primitive]}],
+        "buffers": [{"byteLength": byte_length, "uri": "positions.bin"}],
+        "bufferViews": [{"buffer": 0, "byteLength": byte_length}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": triangles * 3,
+            "type": "VEC3", "min": [0, 0, 0], "max": [triangles as f32 - 0.5, 1, 0]}],
+    });
+    fs::write(dir.path().join("input.gltf"), input.to_string()).unwrap();
+    for (threads, output) in [
+        ("1", "serial.glb"),
+        ("2", "parallel.glb"),
+        ("0", "auto.glb"),
+    ] {
+        let converted = command(
+            dir.path(),
+            &[
+                "convert",
+                "input.gltf",
+                output,
+                "--preset",
+                "fast",
+                "--threads",
+                threads,
+            ],
+        )
+        .env("RAYON_NUM_THREADS", "2")
+        .output()
+        .unwrap();
+        assert!(converted.status.success(), "{converted:?}");
+    }
+    let serial = fs::read(dir.path().join("serial.glb")).unwrap();
+    for output in ["parallel.glb", "auto.glb"] {
+        assert!(
+            serial == fs::read(dir.path().join(output)).unwrap(),
+            "{output} differed from serial.glb"
+        );
+    }
+}
+
+#[test]
+fn force_alias_replaces_conflicting_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("triangle.obj"), TRIANGLE_OBJ).unwrap();
+    let buffer = dir.path().join("out.bin");
+    fs::write(&buffer, b"previous buffer").unwrap();
+    let args = [
+        "convert",
+        "triangle.obj",
+        "out.gltf",
+        "--gltf-buffer",
+        "separate",
+    ];
+    failure(&run(dir.path(), &args), 1, "error: export out.gltf");
+    let dry = run(
+        dir.path(),
+        &[args.as_slice(), &["-f", "--dry-run"]].concat(),
+    );
+    assert!(dry.status.success(), "{dry:?}");
+    assert_eq!(fs::read(&buffer).unwrap(), b"previous buffer");
+    assert!(!dir.path().join("out.gltf").exists());
+
+    let forced = run(dir.path(), &[args.as_slice(), &["-f"]].concat());
+    assert!(forced.status.success(), "{forced:?}");
+    assert_ne!(fs::read(buffer).unwrap(), b"previous buffer");
+    assert!(dir.path().join("out.gltf").is_file());
 }
 
 #[test]

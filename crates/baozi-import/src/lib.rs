@@ -18,6 +18,7 @@ mod observation;
 mod options;
 mod path;
 mod registry;
+mod report;
 pub mod util;
 
 #[cfg(feature = "archive")]
@@ -41,4 +42,5 @@ pub use options::{CustomPropertiesOptions, ImageLoadPolicy, ImportOption, Import
 pub use path::{AssetPath, PathError};
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 pub use rayon::{ThreadPool, ThreadPoolBuilder};
-pub use registry::{FormatRegistry, ImportReport, Importer};
+pub use registry::{FormatRegistry, Importer};
+pub use report::ImportReport;

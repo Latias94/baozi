@@ -27,6 +27,30 @@ impl ImportReport {
         self.scene
     }
 
+    /// Returns whether the report contains a warning diagnostic.
+    pub fn has_warnings(&self) -> bool {
+        self.warnings().next().is_some()
+    }
+
+    /// Returns whether the report contains an error diagnostic.
+    pub fn has_errors(&self) -> bool {
+        self.errors().next().is_some()
+    }
+
+    /// Iterates over warning diagnostics in encounter order.
+    pub fn warnings(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Warning)
+    }
+
+    /// Iterates over error diagnostics in encounter order.
+    pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+    }
+
     /// Iterates over successfully loaded assets in first-seen order.
     pub fn loaded_assets(&self) -> impl Iterator<Item = &AssetPath> {
         self.paths(|status| matches!(status, AssetObservation::Loaded { .. }))
@@ -124,5 +148,43 @@ impl DiagnosticView for baozi_export::ExportDiagnostic {
     }
     fn message(&self) -> &str {
         &self.message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_warnings_and_errors_on_the_facade_report() {
+        let mut report = ImportReport {
+            scene: Scene::new(),
+            format: FormatInfo::new("test", "Test", &[]),
+            diagnostics: Vec::new(),
+            observed_assets: Vec::new(),
+            #[cfg(feature = "postprocess")]
+            postprocess_remap: None,
+        };
+        assert!(!report.has_warnings());
+        assert!(!report.has_errors());
+        assert_eq!(report.warnings().count(), 0);
+        assert_eq!(report.errors().count(), 0);
+
+        report.diagnostics.extend([
+            Diagnostic::warning("warning", "first warning"),
+            Diagnostic::info("info", "informational only"),
+        ]);
+        assert!(report.has_warnings());
+        assert!(!report.has_errors());
+        report.diagnostics.push(Diagnostic::error("error", "error"));
+        assert!(report.has_errors());
+        assert_eq!(
+            report.warnings().collect::<Vec<_>>(),
+            [&report.diagnostics[0]]
+        );
+        assert_eq!(
+            report.errors().collect::<Vec<_>>(),
+            [&report.diagnostics[2]]
+        );
     }
 }

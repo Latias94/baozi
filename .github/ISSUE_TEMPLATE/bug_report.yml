@@ -1,0 +1,52 @@
+name: Bug report
+description: Report unexpected behavior when reading, inspecting, or writing an asset.
+title: "[Bug]: "
+body:
+  - type: input
+    id: asset-format
+    attributes:
+      label: Asset format
+      description: Include the extension and any relevant format version or extensions.
+      placeholder: "Example: GLB with EXT_mesh_gpu_instancing"
+    validations:
+      required: true
+  - type: input
+    id: exporter
+    attributes:
+      label: DCC tool and exporter version
+      description: Which application (such as Blender, Maya, or 3ds Max) and exporter version produced the asset?
+      placeholder: "Example: Blender 4.5, built-in glTF exporter"
+  - type: input
+    id: environment
+    attributes:
+      label: Baozi version and OS
+      description: Include the CLI version or crate version/revision and your OS and architecture.
+      placeholder: "Example: baozi 0.1.0 on macOS arm64"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include any error messages or exit status.
+    validations:
+      required: true
+  - type: textarea
+    id: inspect-json
+    attributes:
+      label: Output of `baozi inspect INPUT --json`
+      description: Paste the JSON if inspection succeeds. If it fails, include the error under Actual behavior.
+      render: json
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Give the commands or code and attach a small shareable asset, or describe how to generate one.
+    validations:
+      required: true

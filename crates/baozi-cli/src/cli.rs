@@ -44,10 +44,11 @@ pub(crate) enum Command {
     /// coordinate conventions. JSON includes the import diagnostics in the report.
     #[command(after_help = "Use `baozi list-scenes INPUT` to find indices for --scene.")]
     Inspect(InspectArgs),
-    /// Import an asset and check its scene structure.
+    /// Import one or more assets and check their scene structure.
     ///
-    /// Use --strict to reject recoverable import problems. With --json, a valid
-    /// asset produces a report on stdout and any failure is reported on stderr.
+    /// Use --strict to reject recoverable import problems. With --json, a single
+    /// input produces a report on success. Multiple inputs produce one batch
+    /// report with per-file results, even when some files fail.
     Validate(ValidateArgs),
     /// List source scenes without importing geometry.
     ///
@@ -169,6 +170,9 @@ pub(crate) struct InspectArgs {
     /// Write JSON to stdout.
     #[arg(long)]
     pub(crate) json: bool,
+    /// Include the node hierarchy and its attachments.
+    #[arg(long)]
+    pub(crate) tree: bool,
     /// Include audited features and their arena IDs.
     #[arg(long)]
     pub(crate) features: bool,
@@ -184,7 +188,8 @@ pub(crate) struct InspectArgs {
 
 #[derive(Args)]
 pub(crate) struct ValidateArgs {
-    pub(crate) input: PathBuf,
+    #[arg(value_name = "INPUT", required = true)]
+    pub(crate) inputs: Vec<PathBuf>,
     /// Write a validation report to stdout as JSON.
     #[arg(long)]
     pub(crate) json: bool,
@@ -305,8 +310,14 @@ pub(crate) struct ConvertArgs {
     #[arg(long)]
     pub(crate) ply_ascii: bool,
     /// Allow replacement of conflicting regular sidecar files.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub(crate) overwrite: bool,
+    /// Encode and validate the export in memory without writing any files.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Worker threads for import and postprocessing. Use 0 for automatic or 1 for serial.
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    pub(crate) threads: usize,
     /// Report stage progress to stderr.
     #[arg(long)]
     pub(crate) progress: bool,

@@ -1,5 +1,7 @@
 //! Summarize imported scenes, optional feature audits, and surface quality.
 
+mod tree;
+
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -11,6 +13,7 @@ use serde_json::{Value, json};
 use super::{importer, read, summary_counts};
 use crate::cli::InspectArgs;
 use crate::output::{OutputContext, diagnostics_json};
+use tree::{SceneTree, TreeNode};
 
 pub(super) fn run(
     args: InspectArgs,
@@ -31,10 +34,25 @@ pub(super) fn run(
         .transpose()
         .map_err(|error| format!("inspect quality {}: {error}", args.input.display()))?;
     check_cancelled(cancellation)?;
+    let tree = (args.tree && (args.json || !output.quiet()))
+        .then(|| SceneTree::collect(&report.scene, cancellation))
+        .transpose()?;
     if args.json {
-        write_json(&report, features.as_ref(), quality.as_ref(), output)?;
+        write_json(
+            &report,
+            features.as_ref(),
+            quality.as_ref(),
+            tree.as_ref(),
+            output,
+        )?;
     } else if !output.quiet() {
-        write_text(&report, features.as_ref(), quality.as_ref(), output)?;
+        write_text(
+            &report,
+            features.as_ref(),
+            quality.as_ref(),
+            tree.as_ref(),
+            output,
+        )?;
     }
     check_cancelled(cancellation)?;
     Ok(())
@@ -54,6 +72,7 @@ fn write_json(
     report: &ImportReport,
     features: Option<&SceneFeatureReport>,
     quality: Option<&MeshQualityReport>,
+    tree: Option<&SceneTree<'_>>,
     out: &mut OutputContext,
 ) -> io::Result<()> {
     #[derive(serde::Serialize)]
@@ -64,6 +83,10 @@ fn write_json(
         features: Option<&'a SceneFeatureReport>,
         #[serde(skip_serializing_if = "Option::is_none")]
         quality: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tree: Option<&'a [TreeNode<'a>]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tree_truncated: Option<bool>,
     }
 
     let scene = &report.scene;
@@ -85,6 +108,8 @@ fn write_json(
         summary,
         features,
         quality: quality.map(quality_json),
+        tree: tree.map(|tree| tree.roots.as_slice()),
+        tree_truncated: tree.is_some_and(|tree| tree.truncated).then_some(true),
     })
 }
 
@@ -92,6 +117,7 @@ fn write_text(
     report: &ImportReport,
     features: Option<&SceneFeatureReport>,
     quality: Option<&MeshQualityReport>,
+    tree: Option<&SceneTree<'_>>,
     out: &mut OutputContext,
 ) -> io::Result<()> {
     let scene = &report.scene;
@@ -103,14 +129,15 @@ fn write_text(
         "Name:",
         format_args!(" {}", scene.name.as_deref().unwrap_or("(unnamed)")),
     )?;
-    out.heading("Scene space:", format_args!(" {:?}", scene.space))?;
+    out.heading("Scene space:", format_args!(" {}", scene.space))?;
     if let Some(bounds) = scene.compute_bounds() {
+        let [min_x, min_y, min_z] = bounds.min.to_array();
+        let [max_x, max_y, max_z] = bounds.max.to_array();
+        let [size_x, size_y, size_z] = bounds.extents().to_array();
         out.heading(
             "Bounds:",
             format_args!(
-                " {:?} to {:?}",
-                bounds.min.to_array(),
-                bounds.max.to_array()
+                " [{min_x}, {min_y}, {min_z}] to [{max_x}, {max_y}, {max_z}] (size: [{size_x}, {size_y}, {size_z}])"
             ),
         )?;
     } else {
@@ -119,6 +146,10 @@ fn write_text(
     out.heading("Counts:", "")?;
     for (name, count) in summary_counts(scene) {
         writeln!(out.stdout(), "  {name}: {count}")?;
+    }
+    if let Some(tree) = tree {
+        out.heading("Scene tree:", "")?;
+        tree.write_text(scene, out.stdout())?;
     }
     if let Some(features) = features {
         out.heading("Features:", "")?;

@@ -7,14 +7,16 @@ mod error;
 pub mod formats;
 mod options;
 mod registry;
+mod report;
 mod sink;
 pub mod util;
 
 pub use baozi_core::CancellationToken;
-pub use context::{ExportContext, ExportDiagnostic, ExportReport};
+pub use context::{ExportContext, ExportDiagnostic};
 pub use error::{ExportError, ExportErrorKind};
 pub use options::{
     ExportMode, ExportOption, ExportOptions, ProgressCallback, ProgressEvent, SidecarPolicy,
 };
 pub use registry::{ExportFormatInfo, ExportRegistry, Exporter, FormatExporter};
+pub use report::ExportReport;
 pub use sink::{ExportSink, ExportedAssets, StagedExportAsset};

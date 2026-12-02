@@ -8,9 +8,9 @@ use crate::observation::ObservationLedger;
 use crate::options::FormatOptions;
 use crate::{
     AssetDependency, AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken,
-    Diagnostic, FormatImporter, FormatInfo, ImageLoadPolicy, ImportContext, ImportError,
-    ImportErrorKind, ImportLimits, ImportMode, ImportOption, ImportOptions, MatchConfidence,
-    ObservedAsset, ProbeInput, ProgressEvent, SceneSummary,
+    FormatImporter, FormatInfo, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind,
+    ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport, MatchConfidence,
+    ProbeInput, ProgressEvent, SceneSummary,
 };
 
 /// The format plugins available for automatic probing or explicit selection by ID.
@@ -129,48 +129,6 @@ impl FormatRegistry {
             return Err(ImportErrorKind::AmbiguousFormat(ties).into());
         }
         winner.ok_or_else(|| ImportErrorKind::UnknownFormat(path.clone()).into())
-    }
-}
-
-/// A validated scene and the information collected during its import.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub struct ImportReport {
-    /// The imported scene.
-    pub scene: Scene,
-    /// The format plugin that imported the asset.
-    pub format: FormatInfo,
-    /// Diagnostics emitted during import.
-    pub diagnostics: Vec<Diagnostic>,
-    /// Distinct resolved paths attempted during import, in first-seen order.
-    pub observed_assets: Vec<ObservedAsset>,
-}
-
-impl ImportReport {
-    /// Moves the imported scene out of the report.
-    pub fn into_scene(self) -> Scene {
-        self.scene
-    }
-
-    /// Iterates over successfully loaded assets in first-seen order.
-    pub fn loaded_assets(&self) -> impl Iterator<Item = &AssetPath> {
-        self.observed_assets.iter().filter_map(|asset| {
-            matches!(asset.status, AssetObservation::Loaded { .. }).then_some(&asset.path)
-        })
-    }
-
-    /// Iterates over missing assets in first-seen order.
-    pub fn missing_assets(&self) -> impl Iterator<Item = &AssetPath> {
-        self.observed_assets
-            .iter()
-            .filter_map(|asset| (asset.status == AssetObservation::Missing).then_some(&asset.path))
-    }
-
-    /// Iterates over assets that failed for a reason other than being missing.
-    pub fn failed_assets(&self) -> impl Iterator<Item = &AssetPath> {
-        self.observed_assets
-            .iter()
-            .filter_map(|asset| (asset.status == AssetObservation::Failed).then_some(&asset.path))
     }
 }
 
