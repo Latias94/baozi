@@ -1,3 +1,7 @@
+//! Decode `EXT_mesh_gpu_instancing` accessor rows into node-local instance TRS.
+//! All attributes share a row count, even when custom values have no Baozi
+//! representation. Omitted TRS channels retain identity defaults.
+
 use std::collections::BTreeMap;
 
 use baozi_core::{AuthoredTransform, Quat};
@@ -38,6 +42,8 @@ pub(super) fn read(
     let extension: Extension = serde_json::from_str(payload.get()).map_err(invalid)?;
     let mut count = None;
     let mut custom = false;
+    // A custom-only stream still establishes the number of identity instances.
+    // Validate every layout before allocating or decoding any transforms.
     for (semantic, &Integer(index)) in &extension.attributes {
         ctx.check_cancelled()?;
         let accessor = item(&doc.accessors, index, "instance accessor")?;
@@ -117,6 +123,8 @@ pub(super) fn read(
                     let authored = std::array::from_fn(|lane| values[lane] as f32);
                     let length = quaternion_length(authored);
                     let unit = is_unit(length);
+                    // Normalized integer lanes can round a unit quaternion
+                    // off the sphere. Accept that error, then restore unit length.
                     let rounded =
                         tolerance.is_some_and(|tolerance| (length - 1.0).abs() <= tolerance);
                     if !unit && !rounded {

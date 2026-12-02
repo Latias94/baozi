@@ -1,3 +1,7 @@
+//! Route FBX materials to their shader profile or the legacy surface model.
+//! Texture connections identify slots by property. Named UV sets can only be
+//! resolved after the meshes that use each material have been projected.
+
 use std::collections::HashMap;
 
 use baozi_core::{Material, MaterialId, Scene};
@@ -36,6 +40,8 @@ impl Materials<'_> {
         if self.named_uv_sets.is_empty() {
             return Ok(());
         }
+        // A shared material stores one numeric UV slot per binding, so its
+        // named channel must resolve to the same index on every user primitive.
         for (mesh_index, mesh) in scene.meshes.iter().enumerate() {
             context.check_cancelled()?;
             for primitive in &mesh.primitives {
@@ -117,6 +123,8 @@ fn read_material<'tree>(
         "FbxSurfaceLambert"
     };
     let template = doc.template("Material", Some(template_name));
+    // Template values fill shader defaults but do not become user-authored
+    // metadata on every material that inherits the template.
     let authored = PropertySet::new(object.element, None);
     let props = PropertySet::new(object.element, template);
     let mut material = Material::default();
@@ -131,6 +139,8 @@ fn read_material<'tree>(
 
     let mut textures = MaterialTextures::new(doc, object, textures, scene, budget);
     if shader.profile == Profile::Generic {
+        // This Blender exporter routes Principled inputs through Phong slots.
+        // The creator check avoids reinterpreting unrelated Phong materials.
         let blender = phong
             && doc
                 .creator()

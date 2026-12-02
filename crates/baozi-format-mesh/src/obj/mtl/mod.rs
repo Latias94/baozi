@@ -1,3 +1,7 @@
+//! Resolve Wavefront MTL libraries relative to the OBJ and texture paths relative
+//! to the defining MTL. Material IDs follow first geometry use, not library order.
+//! Texture discovery and material projection share the map-option parser.
+
 mod maps;
 mod parse;
 

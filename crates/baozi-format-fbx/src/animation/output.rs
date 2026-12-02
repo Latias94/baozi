@@ -1,3 +1,7 @@
+//! Evaluate layer signals and emit FBX TRS and morph animation channels.
+//! Work in source ticks until the shared timeline is known. Preserve Euler
+//! order for component tracks and compose rotations when the layer mode needs it.
+
 use baozi_core::{
     AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, MeshId,
     MeshInstanceId, Scene,
@@ -137,6 +141,8 @@ impl<'a, 'io> Projection<'a, 'io> {
         let Some(bindings) = self.active_bindings(bindings)? else {
             return Ok(());
         };
+        // Rotation accumulation composes orientations rather than blending
+        // XYZ angles independently, so it needs a separate evaluation path.
         if component == Component::Rotation && bindings.iter().any(|binding| {
             matches!(self.effect(binding), Effect::Blend(blend) if blend.accumulation == Accumulation::Rotation)
         }) {
@@ -207,6 +213,7 @@ impl<'a, 'io> Projection<'a, 'io> {
                 .each_ref()
                 .map(|signal| signal.at(tick, self.range).rows(interpolation).0);
             for (row, x) in x.into_iter().take(stride).enumerate() {
+                // The transform offset shifts key values, not cubic slopes.
                 let [dx, dy, dz] = if stride == 1 || row == 1 {
                     offset
                 } else {
@@ -270,6 +277,8 @@ impl<'a, 'io> Projection<'a, 'io> {
         &mut self,
         bindings: &'b Bindings<'curve, 'tree, 'src>,
     ) -> Result<Option<&'b Bindings<'curve, 'tree, 'src>>, ImportError> {
+        // A full override masks earlier layers, even if those layers use
+        // interpolation the output cannot represent.
         let replacement = bindings
             .iter()
             .rfind(|entry| matches!(self.effect(entry), Effect::Replace))
@@ -348,6 +357,8 @@ impl<'a, 'io> Projection<'a, 'io> {
             return Ok(None);
         }
         let default = binding.props.number_any(property_names)?.unwrap_or(default);
+        // Weighted Bézier tangents warp time. Fit and subdivide those spans
+        // before merging lanes onto a shared Hermite spline timeline.
         Signal::read(curve, default, self.range, self.budget, self.context).map(Some)
     }
 
@@ -372,6 +383,8 @@ impl<'a, 'io> Projection<'a, 'io> {
         for &tick in &ticks {
             self.context.check_cancelled()?;
             let time = self.range.seconds(self.range.start, tick);
+            // Distinct source ticks must remain distinct after conversion
+            // to relative seconds or interpolation would have no duration.
             if times.last().is_some_and(|last| *last >= time) {
                 self.loss(target, "relative timestamps collide at f64 precision")?;
                 return Ok(None);

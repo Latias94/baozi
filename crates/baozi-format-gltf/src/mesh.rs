@@ -1,3 +1,7 @@
+//! Decode glTF primitives in their authored topology and vertex order.
+//! Accessor counts establish the geometry budget and mesh-wide morph slots
+//! before either the serial or parallel path reads vertex data.
+
 mod attributes;
 mod draco;
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
@@ -128,6 +132,8 @@ pub(crate) fn read_mesh(
         ));
     }
 
+    // Primitives that author targets must agree on their count. Primitives
+    // without targets still share the logical mesh's weight indices.
     let mut target_count = 0;
     for primitive in &raw.primitives {
         ctx.check_cancelled()?;
@@ -288,6 +294,8 @@ impl MeshReader<'_, '_> {
         let accessor = self.vertex_accessor(position, Semantic::Position, false)?;
         Self::check_position_bounds(position, accessor, ctx)?;
         let material_variants = self.material_variants(raw)?;
+        // Without a decoder, optional Draco can fall back only if the core
+        // accessors can supply the data independently of the compressed view.
         self.draco = self.decode_draco(raw, topology, ctx)?;
         let mut result = Primitive::new(
             topology,
@@ -417,6 +425,8 @@ impl MeshReader<'_, '_> {
 
     fn topology(&self, raw: &RawPrimitive) -> Result<TopologyKind, ImportError> {
         use TopologyKind::*;
+        // Mode arity applies to the draw stream, so indexed primitives use
+        // index count here even if some vertices are never referenced.
         let count = match raw.indices {
             Some(index) => item(&self.document.accessors, index, "index accessor")?.count(),
             None => self.vertices,
@@ -464,6 +474,8 @@ impl MeshReader<'_, '_> {
         let mut indices = self.budget.array(accessor.count(), "primitive indices")?;
         data.for_each(ctx, |_, row| {
             let index = row[0] as u32;
+            // The component's all-ones value is reserved for primitive restart
+            // even if it would otherwise fall within the vertex range.
             if index == restart || index as usize >= self.vertices {
                 return Err(ImportError::invalid_data(format!(
                     "glTF vertex index {index} is out of range or a restart value"
@@ -519,6 +531,7 @@ impl MeshReader<'_, '_> {
             }
             targets.push(deltas);
         }
+        // Empty deltas keep every primitive aligned with the mesh's weight tracks.
         targets.resize_with(count, MorphTargetDeltas::default);
         Ok(targets)
     }
@@ -547,6 +560,8 @@ impl MeshReader<'_, '_> {
             let joints = self.attribute(Some(joint_name), joint, Semantic::Joints, ctx)?;
             let weights = self.attribute(Some(weight_name), weight, Semantic::Weights, ctx)?;
             let component = self.document.accessors[weight].encoding().1;
+            // Four independently rounded lanes can bias the sum by two
+            // quantization steps, and that error bound accumulates across sets.
             tolerance += component
                 .normalization_divisor()
                 .map_or(0.0, |divisor| 2.0 / divisor);

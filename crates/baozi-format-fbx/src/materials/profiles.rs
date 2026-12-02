@@ -1,3 +1,7 @@
+//! Lower FBX shader profiles such as Standard Surface, StingrayPBS and 3ds Max PBR.
+//! Map switches and shader-specific defaults determine whether textures replace
+//! or modulate authored factors. Blender's legacy Phong route is separate.
+
 use std::f64::consts::TAU;
 
 use baozi_core::{
@@ -33,6 +37,8 @@ pub(super) fn read<'tree>(
     if let Some(double_sided) = inputs.switch(DoubleSided)? {
         material.double_sided = double_sided;
     }
+    // Resolve the exporter convention once so scalar factors and map slots
+    // agree about whether the authored value describes roughness or gloss.
     let roughness_inverted = match inputs.number(UseGlossiness)? {
         Some(value) => (0.5..=1.5).contains(&value),
         None => inputs
@@ -94,6 +100,8 @@ pub(super) fn read<'tree>(
             }
             Ok(())
         })?;
+        // A replacement map needs a neutral multiplier, but only if it
+        // survived image policy and loading. Otherwise keep the scalar fallback.
         if loaded && slot.replaces_factor {
             match role {
                 Role::BaseColor => replacements.color = true,
@@ -230,6 +238,8 @@ fn opacity(
     }
     if let Some([r, g, b]) = inputs.rgb_or_scalar(Field::Opacity)? {
         if r != g || r != b {
+            // Baozi opacity is scalar. Preserve luminance when a colored
+            // opacity input must be approximated in lenient mode.
             context.recover(
                 "fbx.material_opacity",
                 format!(
@@ -503,6 +513,7 @@ fn apply_lobes(
         inputs.number(AnisotropyRotation)?,
     );
     if strength.is_some() || rotation.is_some() {
+        // FBX profiles express anisotropy rotation in turns, Baozi in radians.
         material.anisotropy = Some(AnisotropyFactors {
             strength: unit(strength.unwrap_or(0.0)),
             rotation: narrow(rotation.unwrap_or(0.0).rem_euclid(1.0) * TAU)?,

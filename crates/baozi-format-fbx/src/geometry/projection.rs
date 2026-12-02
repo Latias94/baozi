@@ -1,3 +1,7 @@
+//! Project FBX layer data onto material-split Baozi primitives.
+//! ByControlPoint, ByPolygon and ByPolygonVertex address source control points,
+//! faces and corners respectively. AllSame broadcasts source row zero.
+
 use baozi_core::AttributeDomain;
 use baozi_import::{CancellationToken, DecodeBudget, ImportError};
 
@@ -13,6 +17,8 @@ pub(super) enum Output<'a> {
 
 impl<'a> Output<'a> {
     pub(super) fn budget(self) -> Option<&'a DecodeBudget> {
+        // Parallel preparation allocates and charges each output slot once.
+        // Workers only fill the reserved slots, without charging them again.
         match self {
             Self::Serial(budget) | Self::Prepare(budget) => Some(budget),
             Self::Fill => None,
@@ -125,6 +131,8 @@ impl Projection<'_> {
             values.extend(value(sample));
             Ok::<(), ImportError>(())
         };
+        // Emit rows in primitive-local order but retain source indices
+        // for layer lookups after remapping control points and faces.
         match domain {
             AttributeDomain::Vertex => {
                 for &point in self.control_points {

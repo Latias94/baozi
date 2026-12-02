@@ -1,3 +1,7 @@
+//! Validate USD polygon topology and expose corners in right-handed winding.
+//! Keep all authored face and corner ordinals for primvar lookups. Subset
+//! projection applies `holeIndices` when selecting faces for emission.
+
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -34,6 +38,8 @@ impl<'a> Topology<'a> {
         ImportLimits::check_count("vertices", points.len(), u32::MAX as usize)?;
         budget.count_geometry(points.len(), indices.len())?;
 
+        // Face counts must partition the entire authored corner stream,
+        // including holes, before any face-varying data can use its ordinals.
         let mut end = 0usize;
         let mut face_ends = budget.array(counts.len(), "OpenUSD face offsets")?;
         for (face, count) in counts.iter().enumerate() {
@@ -146,6 +152,8 @@ impl<'a> Topology<'a> {
     }
 
     pub(super) fn corners(&self, face: usize) -> impl Iterator<Item = usize> {
+        // Reverse leftHanded faces without moving their first corner. Point
+        // indices and face-varying attributes use this same permutation.
         let range = self.face(face);
         (0..range.len()).map(move |offset| {
             if self.reverse_winding && offset != 0 {

@@ -1,3 +1,7 @@
+//! Project FBX skin clusters and blend-shape channels onto imported meshes.
+//! Normalize rescales each influence row. Total1 preserves its undeformed
+//! remainder, and Additive lowers only where a linear palette can represent it.
+
 use std::collections::HashMap;
 
 use baozi_core::{MeshId, Scene};
@@ -37,6 +41,8 @@ pub(crate) fn read(
     let mut bindings = Vec::new();
     let mut model_hosts = Vec::new();
     let mut bind_poses = bind::BindPoses::default();
+    // Blender exports can put per-control-point weights in FullWeights,
+    // which otherwise describes the channel's target thresholds.
     let blender_weights = doc.creator().is_some_and(|name| {
         [b"Blender-".as_slice(), b"Blender (stable FBX IO)"]
             .iter()
@@ -54,6 +60,8 @@ pub(crate) fn read(
             budget,
         };
         let mut skin: Option<Object<'_, '_>> = None;
+        // Deduplicate channels per projected mesh, not per document. One
+        // source channel can drive morph targets on several meshes.
         let mut channels = HashMap::new();
         for link in doc.incoming(projection.source) {
             context.check_cancelled()?;
@@ -115,6 +123,8 @@ fn is_deformer(object: Object<'_, '_>, subtype: &str) -> bool {
 }
 
 fn control_point(index: i64, count: usize, field: &str) -> Result<u32, ImportError> {
+    // Cluster and shape indices address the source mesh before projection
+    // duplicates or drops control points across output primitives.
     u32::try_from(index)
         .ok()
         .filter(|&point| (point as usize) < count)

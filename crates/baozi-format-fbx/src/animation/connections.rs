@@ -1,3 +1,7 @@
+//! Bind FBX stack, layer, curve-node and curve connections to animation targets.
+//! Object links establish membership, while property links select transform
+//! lanes, blend-shape channels or layer weights.
+
 use baozi_core::MeshId;
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
@@ -155,6 +159,8 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                 push(&mut layer_objects, (index, layer), context)?;
             }
         }
+        // Remove duplicate layer links without losing connection order,
+        // which determines the base layer and subsequent accumulation order.
         layer_objects.sort_unstable_by_key(|(index, layer)| (layer.id, *index));
         layer_objects.dedup_by_key(|(_, layer)| layer.id);
         layer_objects.sort_unstable_by_key(|(index, _)| *index);
@@ -186,6 +192,8 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
                 continue;
             }
             let index = sources.len();
+            // Filtering muted or non-solo layers must not promote a later
+            // layer to the base layer.
             let mut source = LayerSource::read(props, original_index == 0)?;
             let mut weight_inferred: Option<[i64; 2]> = None;
             if source.uses_weight() {
@@ -365,6 +373,8 @@ impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
             result.keyed = true;
             let property = link.property.unwrap_or("");
             let name = property.strip_prefix("d|").unwrap_or(property);
+            // Exporters use X for some scalar curves too. Record ambiguity
+            // separately for scalar and vector targets until binding picks one.
             match name {
                 "X" => {
                     result.invalid_axis |= duplicate(&mut result.axes[0], curve);
@@ -460,6 +470,8 @@ pub(super) fn bind_morphs<'a, 'tree, 'src>(
     for source in sources {
         context.check_cancelled()?;
         let id = source.target.channel;
+        // One DeformPercent track can drive several projected targets,
+        // including targets at different in-between thresholds.
         let first = morphs.partition_point(|binding| binding.source < id);
         let len = morphs[first..].partition_point(|binding| binding.source == id);
         if len == 0 && source.target.keyed {

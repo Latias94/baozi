@@ -1,3 +1,7 @@
+//! Decode `VRMC_springBone` colliders and explicit, ordered joint chains.
+//! Local collider and group indices are checked here. Node-space and ancestry
+//! constraints are checked against the scene after node projection.
+
 use std::{fmt, mem::size_of};
 
 use baozi_core::{MetadataMap, NodeId};
@@ -40,6 +44,8 @@ impl RawSpringBone {
         scratch: &mut PayloadScratch,
     ) -> Result<VrmSpringBone, ImportError> {
         check_spec_version(NAME, &self.spec_version)?;
+        // Spring links address the group table, and group links address the
+        // collider table. Neither is indexed by the node that owns a collider.
         let collider_count = self.colliders.len();
         let group_count = self.collider_groups.len();
         scratch.retain(&[(self.spec_version.capacity(), 1)])?;
@@ -242,6 +248,8 @@ impl RawSpring {
         let mut spring = VrmSpring::new(joints);
         spring.name = self.name;
         spring.collider_groups = self.collider_groups;
+        // VRM 1.0 omits center instead of using the legacy -1 sentinel.
+        // It must be the first joint or an ancestor, not on or below another chain.
         spring.center = self.center.map(NodeId);
         spring.metadata = metadata;
         Ok(spring)

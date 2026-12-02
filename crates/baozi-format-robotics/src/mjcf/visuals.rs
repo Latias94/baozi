@@ -1,3 +1,7 @@
+//! Project MJCF bodies and visual elements into scene nodes.
+//! Frame elements carry pose and default-class scope without adding nodes.
+//! Keep ordered joint metadata in the local coordinates of its owning body.
+
 use baozi_core::{
     Camera, CameraId, CameraProjection, LegacyAttenuation, Light, LightId, LightKind, MetadataMap,
     MetadataValue, Node, NodeId, Vec3,
@@ -112,6 +116,8 @@ impl<'a> World<'a, '_, '_, '_> {
     ) -> Result<Scope<'a>, ImportError> {
         let attributes = self.defaults.attributes(element, scope.class)?;
         let pose = Pose::read(attributes, self.compiler)?;
+        // Frames have no pose defaults of their own. Their childclass still
+        // selects defaults for the wrapped elements.
         Ok(Scope {
             class: self.defaults.child_class(element, scope.class)?,
             frame: scope.frame.compose(pose.rigid, element)?,
@@ -121,6 +127,8 @@ impl<'a> World<'a, '_, '_, '_> {
 
     fn body(&mut self, element: &'a Element, scope: Scope<'a>) -> Result<(), ImportError> {
         let attributes = self.defaults.attributes(element, scope.class)?;
+        // The body node consumes the enclosing frame. Start a fresh frame
+        // for descendants so that transform is not applied twice.
         let mut body_scope = Scope {
             parent: None,
             class: self.defaults.child_class(element, scope.class)?,
@@ -148,6 +156,8 @@ impl<'a> World<'a, '_, '_, '_> {
         scope: Scope<'a>,
         joints: &mut Vec<MetadataValue>,
     ) -> Result<(), ImportError> {
+        // Walk through frame wrappers in document order. A nested body owns
+        // its own joint list, and freejoint bypasses class defaults.
         for child in &element.children {
             self.build.ctx.check_cancelled()?;
             let properties = match child.name.as_str() {
@@ -327,6 +337,8 @@ fn joint(
     let mut pos = attributes.parse("pos", floats)?.unwrap_or([0.0; 3]);
     let mut axis = attributes.parse("axis", floats)?.unwrap_or([0.0, 0.0, 1.0]);
     if frame != RigidPose::IDENTITY {
+        // Map the anchor as a point and the axis as a direction. Only the
+        // anchor receives the enclosing frame's translation.
         let frame = frame.authored().to_matrix();
         let position = frame.transform_point3(Vec3::from(pos));
         let direction = frame.transform_vector3(Vec3::from(axis));

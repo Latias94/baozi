@@ -1,3 +1,7 @@
+//! Bind UsdSkel blend-shape tokens to targets and project offsets onto mesh vertices.
+//! Keep tokens as the join keys for animation weights. Authored in-betweens
+//! are reported as unsupported rather than silently emitted as extra targets.
+
 use baozi_core::{AttributeDomain, MorphDelta, MorphMode, MorphTargetDeltas, MorphTargetInfo};
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError};
 
@@ -39,6 +43,8 @@ impl<'a, 'data> BlendShapes<'a, 'data> {
         }
         let mut shapes = budget.array(names.len(), "OpenUSD blend shape bindings")?;
         let (mut sorted, _name_bytes) = scratch(names.len(), "OpenUSD blend shape names", ctx)?;
+        // Names and relationship targets are paired by ordinal. Sort only the
+        // duplicate-check scratch list, not the mesh's morph target order.
         for (row, (name, target)) in names.iter().zip(targets).enumerate() {
             checkpoint(row, ctx)?;
             let name = token(name)?;
@@ -237,6 +243,8 @@ impl<'a, 'data> Shape<'a, 'data> {
         let indices = self.indices.unwrap_or_default();
         let (mut sorted, charge) =
             scratch(indices.len(), "OpenUSD sparse blend shape points", ctx)?;
+        // Sort by source point for lookup, but keep the authored row index so
+        // position and normal offsets still use the same pairing.
         for (row, index) in indices.iter().enumerate() {
             checkpoint(row, ctx)?;
             let point = index
@@ -390,6 +398,8 @@ impl<'a> ProjectedPoints<'a> {
     ) -> Result<SparseRows, ImportError> {
         let mut matches = Vec::new();
         if indices.len() > self.points.len() {
+            // Scan the smaller side when most source points were dropped.
+            // Iterating projected vertices already emits ascending indices.
             for (vertex, &point) in self.points.iter().enumerate() {
                 checkpoint(vertex, ctx)?;
                 if let Ok(row) = indices.binary_search_by_key(&point, |&(point, _)| point) {
@@ -397,6 +407,8 @@ impl<'a> ProjectedPoints<'a> {
                 }
             }
         } else if let Some((lookup, _)) = &self.by_source {
+            // A source point can map to several output vertices at seams.
+            // Re-sort by output vertex to maintain sparse delta ordering.
             for (index, &(point, row)) in indices.iter().enumerate() {
                 checkpoint(index, ctx)?;
                 let start = lookup.partition_point(|&(source, _)| source < point);

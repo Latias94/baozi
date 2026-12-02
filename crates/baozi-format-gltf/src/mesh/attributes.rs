@@ -1,3 +1,7 @@
+//! Validate glTF vertex encodings and project them into Baozi vertex channels.
+//! `AccessorData` owns alignment and stride checks for buffer views and applies
+//! sparse overlays to both ordinary and Draco-decoded accessor rows.
+
 use std::mem::size_of;
 
 use baozi_core::{
@@ -58,6 +62,7 @@ impl Semantic {
         use Shape::*;
         let shape_ok = match self {
             Self::Position | Self::Normal => shape == Vec3,
+            // Morph tangents change XYZ only. Handedness stays on the base tangent.
             Self::Tangent if morph => shape == Vec3,
             Self::Tangent | Self::Joints | Self::Weights => shape == Vec4,
             Self::Texcoord => shape == Vec2,
@@ -174,6 +179,8 @@ impl MeshReader<'_, '_> {
         if morph && matches!(semantic, Semantic::Position) {
             Self::check_position_bounds(index, accessor, ctx)?;
         }
+        // Draco substitutes the base bytes for mapped semantics, not the
+        // accessor's encoding or its sparse overrides. Morph deltas stay separate.
         if let Some(data) = name.and_then(|name| self.draco.as_ref()?.attributes.get(name)) {
             return AccessorData::from_packed(self.buffers, index, &data.bytes, ctx);
         }
@@ -191,6 +198,8 @@ impl MeshReader<'_, '_> {
         let slots = (highest as usize)
             .checked_add(1)
             .ok_or_else(|| ImportError::invalid_data("glTF texture coordinate set overflow"))?;
+        // Material bindings address TEXCOORD_n by slot. Fill gaps without
+        // letting one high suffix force an unbounded decoded allocation.
         let missing = slots - sets.len();
         ImportLimits::check_count(
             "glTF missing texture coordinate sets",
@@ -285,6 +294,8 @@ impl MeshReader<'_, '_> {
     ) -> Result<Vec<[f32; N]>, ImportError> {
         let data = self.attribute(Some(name), index, semantic, ctx)?;
         let component = self.document.accessors[index].encoding().1;
+        // The XYZ length error is bounded by sqrt(3) half-steps when the
+        // unit vector is rounded into a normalized integer encoding.
         let tolerance = FLOAT_ROUNDING
             + component
                 .normalization_divisor()

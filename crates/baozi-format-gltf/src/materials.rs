@@ -1,3 +1,7 @@
+//! Project glTF metallic-roughness materials and KHR material extensions.
+//! Follow primitive and variant bindings to retain appearance resources, then
+//! remap source IDs once texture, sampler, and image policy decisions are known.
+
 mod material_extensions;
 mod texture_extensions;
 
@@ -225,6 +229,8 @@ pub(crate) fn read_appearance(
     try_reserve(&mut material_ids, materials.len(), "glTF material IDs")?;
     for (index, (raw, &keep)) in doc.materials.iter().zip(&materials).enumerate() {
         ctx.check_cancelled()?;
+        // Workflow incompatibilities are document-level even when the active
+        // scene never instantiates the material.
         material_extensions::check_compatibility(raw.extensions.as_ref(), ctx)?;
         if !keep {
             material_ids.push(None);
@@ -305,6 +311,8 @@ pub(crate) fn read_appearance(
         }
         for material in &mut scene.materials {
             ctx.check_cancelled()?;
+            // Preserve which strength slots were addressable so animation
+            // can distinguish a policy-skipped binding from a missing target.
             if project_pointers {
                 skipped_texture_strengths.push(
                     POINTER_TEXTURE_STRENGTHS
@@ -426,6 +434,8 @@ fn read_material(
     }
     if let Some(pbr) = &raw.pbr_metallic_roughness {
         let mut metadata = pbr.metadata(doc)?;
+        // Keep omitted core factors distinct from explicitly authored defaults
+        // when metallic-roughness accompanies the legacy specular-glossiness workflow.
         if raw
             .extensions
             .as_ref()
@@ -510,6 +520,8 @@ impl TextureTable<'_> {
             let name = "KHR_texture_transform";
             if let Some(raw) = extension::<RawTextureTransform>(info.extensions.as_ref(), name)? {
                 let mut transform_metadata = raw.metadata(self.doc)?;
+                // The extension selects the effective UV set. Keep the
+                // original core set as metadata for fallback consumers.
                 if let Some(override_uv) = raw.tex_coord {
                     if let Some(core_uv) = info.tex_coord {
                         details.insert("texCoord".into(), MetadataValue::Uint(core_uv.into()));

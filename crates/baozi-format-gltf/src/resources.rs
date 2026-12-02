@@ -1,3 +1,7 @@
+//! Resolve glTF buffer views and image sources without bypassing the import resolver.
+//! Buffer sidecars load on demand, while image projection honors `ImageLoadPolicy`
+//! and shares repeated encoded data under the import's byte limits.
+
 #[cfg(feature = "meshopt")]
 mod meshopt;
 
@@ -90,6 +94,8 @@ impl<'a> Resources<'a> {
         bin: Option<&'a [u8]>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Self, ImportError> {
+        // Only URI-less buffer zero can use GLB BIN bytes. Chunk padding
+        // does not extend the range of that buffer's addressable data.
         if let Some((bin, buffer)) = bin.zip(doc.buffers.first().filter(|row| row.uri.is_none())) {
             if bin.len() < buffer.byte_length {
                 return Err(ImportError::invalid_data(
@@ -138,6 +144,8 @@ impl<'a> Resources<'a> {
         ctx: &mut ImportContext<'_>,
     ) -> Result<ProjectedImages, ImportError> {
         let doc = self.buffers.doc;
+        // Repeated embedded sources share both owned bytes and their charge.
+        // Meshopt views use their own identity instead of the raw buffer range.
         let mut ranges = HashMap::<ImageView, Bytes>::new();
         let mut inline = HashMap::<&str, UriData>::new();
         let mut external = HashSet::new();
@@ -398,6 +406,8 @@ fn read_image_reference(
     external: &mut HashSet<(*const u8, usize)>,
 ) -> Result<(ImageData, Option<AssetPath>), ImportError> {
     if ctx.image_load_policy() == ImageLoadPolicy::ExternalRefOnly {
+        // Apply reference resolution policy without opening the sidecar.
+        // This policy still retains data URIs and buffer-view images.
         let normalized = external_reference(reference, ctx)?;
         let path = ctx.resolve_reference(ctx.source_path(), &normalized)?;
         return Ok((
@@ -439,6 +449,8 @@ fn read_data_uri(
     let maximum = kind.max_bytes(ctx);
     let data = uri::split_data_uri(reference)?;
     if matches!(kind, UriKind::Image(..)) {
+        // Bound the scan of the encoded payload as well as the allocation for
+        // decoded bytes. A single encoded byte can occupy three URI characters.
         let unescaped_maximum = if data.is_base64 {
             maximum.div_ceil(3).saturating_mul(4)
         } else {
@@ -478,6 +490,8 @@ fn read_external_uri(
     let (path, bytes) = ctx.read_relative_checked(&source, &normalized, |handle, length| {
         ImportLimits::check_bytes("glTF resource bytes", length, maximum)?;
         if let UriKind::Image(budget, external) = &kind {
+            // Credit an existing charge only for the same shared byte slice,
+            // since distinct references can resolve to the same allocation.
             let counted = matches!(handle, AssetHandle::Bytes(bytes)
                 if external.contains(&(bytes.as_ptr(), bytes.len())));
             if !counted {

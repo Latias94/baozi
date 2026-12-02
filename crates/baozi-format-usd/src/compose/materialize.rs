@@ -1,3 +1,7 @@
+//! Materialize one flattened USD prim from strong-to-weak opinion sites.
+//! Scalar opinions select the strongest authored value. Relationship and
+//! connection lists compose their edits in the remapped stage namespace.
+
 use std::borrow::Cow;
 
 use baozi_import::ImportError;
@@ -58,6 +62,8 @@ impl<'data> Composer<'data, '_, '_, '_> {
             }
             for property in &prim.properties {
                 self.context.check_cancelled()?;
+                // A stronger default blocks weaker time samples. An attribute
+                // declaration without a value does not block them.
                 if let Some(base) = property.name.strip_suffix(".timeSamples")
                     && property_names
                         .get(base)
@@ -123,6 +129,8 @@ impl<'data> Composer<'data, '_, '_, '_> {
                     }
                 };
                 if let Some(marker) = marker {
+                    // Compose lists after remapping each target relative to
+                    // its author, so list edits compare paths in the same namespace.
                     for operation in list::OPERATIONS.into_iter().rev() {
                         let Some(value) = path_list_value(property, marker, operation) else {
                             continue;

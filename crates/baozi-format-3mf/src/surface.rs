@@ -1,3 +1,7 @@
+//! Apply 3MF triangle property inheritance and project the resulting surfaces.
+//! Base materials are discrete. Color and texture coordinate groups can vary
+//! by corner without duplicating shared position vertices.
+
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -203,6 +207,8 @@ impl<'package> SurfaceAssets<'package> {
                 context.check_cancelled()?;
             }
             let (style, corners) = self.style(part, model, object, triangle, context)?;
+            // Split only at style changes to retain triangle order and keep
+            // the vertex remap scratch scoped to one primitive at a time.
             if active.as_ref().is_none_or(|run| run.style != style) {
                 if let Some(run) = active.take() {
                     push(&mut primitives, run.primitive, "mesh primitives")?;
@@ -232,6 +238,9 @@ impl<'package> SurfaceAssets<'package> {
         context: &mut ImportContext<'_>,
     ) -> Result<(Style, Corners), ImportError> {
         let [first, second, third] = triangle.properties;
+        // Under 3MF Core §4.1.4.1, absent p1 inherits the object property.
+        // With p1 present, pid can override the group for all three corners.
+        // If either p2 or p3 is missing, p1 supplies the entire triangle.
         let (group, indices) = if let Some(first) = first {
             let group = triangle
                 .group
@@ -251,6 +260,8 @@ impl<'package> SurfaceAssets<'package> {
         match model.resources.get(&group) {
             Some(Resource::Bases(values)) => {
                 property_values(values, indices)?;
+                // The core spec defines no interpolation for base materials.
+                // Lenient import uses the first corner's material for the face.
                 if context.mode() == ImportMode::Strict && indices != [first; 3] {
                     return Err(invalid("base material cannot vary across triangle corners"));
                 }
@@ -295,6 +306,8 @@ impl<'package> SurfaceAssets<'package> {
         scene: &mut Scene,
         context: &mut ImportContext<'_>,
     ) -> Result<Option<MaterialId>, ImportError> {
+        // Resource IDs are local to each model part. UV groups can share a
+        // texture style within that part because the coordinates live on corners.
         let key = (part, style);
         if let Some(&id) = self.materials.get(&key) {
             return Ok(Some(id));

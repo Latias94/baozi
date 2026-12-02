@@ -1,3 +1,7 @@
+//! Stream Wavefront OBJ statements into object meshes and compatible primitive runs.
+//! Resolve indices against the source tables at each statement, while carrying
+//! source locations and stateful group, material and smoothing assignments.
+
 use std::num::NonZeroU32;
 
 use baozi_core::{
@@ -69,6 +73,8 @@ pub(super) fn read(
     };
     let mut staging = ctx.budget().reserve(STAGING_BYTES, 0)?;
     let decoded = DecodeBudget::new(*ctx.limits(), ctx.budget()).with_resource(DECODED_BYTES);
+    // Joined records keep their first physical location. Report a byte span
+    // only when the decoded text still has the original byte offsets.
     scan_statements(
         text,
         has_original_offsets,
@@ -154,6 +160,8 @@ fn index(token: &str, len: usize) -> Option<NonZeroU32> {
         return None;
     }
     let raw = parse_i64(token).ok()?;
+    // OBJ indices are one-based. A negative index counts back from the most
+    // recent entry in its own v, vt or vn table at this statement.
     let resolved = if raw < 0 { len as i64 + raw + 1 } else { raw };
     let resolved = NonZeroU32::new(u32::try_from(resolved).ok()?)?;
     (resolved.get() as usize <= len).then_some(resolved)
@@ -343,6 +351,8 @@ impl<'a> Parser<'a> {
         ];
         self.corners.clear();
         let available = ctx.limits().max_indices - self.output_indices;
+        // A polyline emits two indices per segment, so its source corner
+        // count alone would understate the output budget.
         let max_corners = if kind == ElementKind::Line {
             available / 2 + 1
         } else {
@@ -426,6 +436,8 @@ impl<'a> Parser<'a> {
             corners: &self.corners,
             index_count,
             group: &self.group,
+            // Only faces carry smoothing. None keeps an unauthored state
+            // distinct from an explicit hard edge group (0).
             smoothing: (kind == ElementKind::Face)
                 .then_some(self.smoothing)
                 .flatten(),
@@ -504,6 +516,8 @@ impl<'a> Parser<'a> {
         if self.scene.meshes.is_empty() {
             return Err(ImportError::invalid_data("OBJ contains no geometry"));
         }
+        // Meshes own their projected data, so source geometry can release
+        // its staging budget before materials and images are finalized.
         drop(self.geometry);
         drop(self.corners);
         drop(staging);

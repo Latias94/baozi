@@ -1,3 +1,7 @@
+//! Decode COLLADA input layouts and gather the attributes of each corner.
+//! Triangles and polylist share the same interleaved index tuples. The topology
+//! reader supplies face boundaries, while this layer interprets semantic offsets.
+
 use baozi_core::{
     AttributeDomain, ColorChannel, ColorInterpretation, Primitive, TangentAttribute, TangentBasis,
     TexcoordChannel, TexcoordValues, TypedAttribute,
@@ -165,6 +169,8 @@ impl PositionInput {
         budget.count_geometry(vertices, 0)?;
         let mut positions = budget.array(vertices, "COLLADA positions")?;
         let mut control_points = budget.array(vertices, "COLLADA control points")?;
+        // First-use ordering allows materializing each point once. Clear only
+        // the touched remap entries so the table can serve the next primitive.
         for (corner, (&mapped, point)) in indices.iter().zip(points).enumerate() {
             checkpoint(corner, ctx)?;
             if mapped as usize == control_points.len() {
@@ -248,6 +254,8 @@ impl Components {
                 named += 1;
             }
         }
+        // Partially named accessors would mix semantic and positional order.
+        // Use one convention for the entire row.
         if named != 0 && named != width {
             return Err(invalid(format_args!(
                 "incomplete named components in {semantic} accessor"
@@ -290,6 +298,8 @@ impl<'a> Layout<'a> {
         }
         let mut position_offset = None;
         let mut stride = 1;
+        // Offsets may repeat or leave gaps. Even unsupported semantics still
+        // occupy their authored lanes in each index tuple.
         for input in element.children_named("input") {
             let offset = source::number(input, "offset", Some(0))?;
             stride = stride.max(
@@ -312,6 +322,8 @@ impl<'a> Layout<'a> {
             + vertices.children_named("input").count()
             - 1;
         let mut attributes = budget.array(max_attributes, "COLLADA primitive input layout")?;
+        // The VERTEX index addresses every input bundled under vertices,
+        // not just POSITION. Direct primitive inputs have their own offsets.
         for input in vertices.children_named("input") {
             if input.attr("semantic") != Some("POSITION")
                 && let Some(input) = read_attribute(input, position_offset, sources, budget, ctx)?
@@ -385,6 +397,8 @@ impl<'a> Layout<'a> {
                 .count(),
             "COLLADA color channels",
         )?;
+        // Keep independently indexed UVs and normals at corners so position
+        // deduplication cannot erase seams.
         let corner = AttributeDomain::Corner;
         for input in &self.attributes {
             let source = sources.get(input.source);

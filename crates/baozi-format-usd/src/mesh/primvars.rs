@@ -1,3 +1,7 @@
+//! Project supported USD primvars from source topology into primitive-local channels.
+//! Constant data broadcasts, uniform data follows faces, and faceVarying data
+//! follows corners. Vertex and varying both address points on the control cage.
+
 use std::collections::HashMap;
 
 use baozi_core::{
@@ -62,6 +66,8 @@ impl Interpolation {
     }
 
     fn common(self, other: Self) -> Self {
+        // A corner can pair its face and point samples, preserving both
+        // channels when display color and opacity vary over different domains.
         match (self, other) {
             (Self::Constant, other) => other,
             (this, Self::Constant) => this,
@@ -116,6 +122,8 @@ impl<const N: usize> Primvar<N> {
                 .ok_or_else(|| {
                     ImportError::invalid_data("expected an array of attribute values")
                 })?;
+            // With indexing, interpolation constrains the number of indices.
+            // The value table can have a different size and is shared by those rows.
             let expected = interpolation.length(topology);
             let indices = match (indices, indices.and_then(Value::array)) {
                 (_, Some(indices)) if indices.len() == expected => {
@@ -178,6 +186,8 @@ impl<const N: usize> Primvar<N> {
     }
 
     fn at(&self, site: &Site) -> [f32; N] {
+        // The site carries source ordinals through winding changes and face
+        // grouping, so gathering an indexed value stays aligned with topology.
         let row = match self.interpolation {
             Interpolation::Constant => 0,
             Interpolation::Vertex => site.point,

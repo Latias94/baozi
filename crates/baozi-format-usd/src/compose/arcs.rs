@@ -1,3 +1,7 @@
+//! Expand USD inherits, references, payloads and specializes into opinion sites.
+//! Sublayers supply the local stacks and variants select their own sites.
+//! Each arc carries a bounded trail for cycle checks and namespace remapping.
+
 use baozi_import::ImportError;
 
 use crate::{
@@ -81,6 +85,8 @@ impl Composer<'_, '_, '_, '_> {
     }
 
     fn arc_key(&self, item: Item) -> Result<ArcKey, ImportError> {
+        // Match list edits in the authoring namespace. The time mapping is
+        // part of the key even when a non-identity offset cannot be composed.
         let (asset, target, offset, scale) =
             arc_parts(self.item(item)).unwrap_or((None, None, 0.0, 1.0));
         let tree = &self.catalog.trees[item.site.tree];
@@ -146,6 +152,8 @@ impl Composer<'_, '_, '_, '_> {
         stack: usize,
         target: &str,
     ) -> Result<(), ImportError> {
+        // Only the active trail defines a cycle. The same stack and path can
+        // legitimately be brought into another branch of the stage.
         let mut previous = trail;
         while let Some(id) = previous {
             self.context.check_cancelled()?;
@@ -198,6 +206,8 @@ impl Composer<'_, '_, '_, '_> {
     ) -> Result<Option<Vec<Site>>, ImportError> {
         let (asset, target, offset, scale) =
             arc_parts(self.item(item)).ok_or_else(|| invalid("invalid composition arc value"))?;
+        // This compositor does not retime samples across arcs. Recover by
+        // omitting the arc instead of binding samples at incorrect times.
         if offset != 0.0 || scale != 1.0 {
             self.context.recover(
                 COMPOSITION,
@@ -242,6 +252,8 @@ impl Composer<'_, '_, '_, '_> {
         self.check_cycle(item.site.trail, stack, &target)?;
 
         if kind == ArcKind::Specialize {
+            // Fallback opinions can be authored in the enclosing stacks too.
+            // A layer shared by those stacks should contribute only once.
             let mut chain = self.enclosing_stacks(item.site.trail)?;
             if !chain.iter().any(|&(seen, _)| seen == stack) {
                 push(&mut chain, (stack, item.site.trail), self.budget)?;

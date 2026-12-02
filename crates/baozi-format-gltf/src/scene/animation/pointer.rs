@@ -1,3 +1,7 @@
+//! Resolve `KHR_animation_pointer` targets and decode their typed keyframes.
+//! A target needs an authored parent and a supported base value. Source IDs
+//! are projected into the retained scene before a channel can be emitted.
+
 use std::borrow::Cow;
 
 use baozi_core::{AnimationValues, GltfAnimationPointer, GltfPointerHost, Scene};
@@ -84,6 +88,8 @@ impl<'a> Projection<'a> {
                 else {
                     return Ok(Resolution::OutsideScene);
                 };
+                // A leaf may take a glTF default, but defaults cannot create
+                // a missing parent object such as KHR_texture_transform.
                 let parent = pointer.parent_path();
                 let texture_transform = parent.strip_suffix("/extensions/KHR_texture_transform");
                 if !self.doc.materials[source.index()].has_pointer_parent(parent)
@@ -246,6 +252,8 @@ fn rows<const N: usize>(
     ctx: &mut ImportContext<'_>,
 ) -> Result<Vec<[f32; N]>, ImportError> {
     let rows = data.floats(ctx, resources.budget())?;
+    // Range-check the middle row of each cubic (in tangent, value, out tangent)
+    // triplet. IOR keys must be >= 1 because zero selects a static compatibility mode.
     for chunk in rows.chunks(stride * 1024) {
         ctx.check_cancelled()?;
         if chunk

@@ -1,3 +1,7 @@
+//! Flatten composed USD prims from bounded layer stacks.
+//! Resolve strongest-first opinions in LIVRPS order (local, inherits, variants,
+//! references, payloads, specializes), with sublayers in the local stack.
+
 use baozi_import::{ImportError, ImportLimits};
 
 use crate::{
@@ -144,6 +148,8 @@ impl<'data> Composer<'data, '_, '_, '_> {
             };
             push(&mut groups[row].sites, site, self.budget)?;
         }
+        // The weakest-first traversal fixes sibling order on first sight.
+        // Reverse each group separately so field resolution sees its strongest site first.
         for group in &mut groups {
             self.context.check_cancelled()?;
             group.sites.reverse();
@@ -181,6 +187,8 @@ impl<'data> Composer<'data, '_, '_, '_> {
         added: usize,
         per_prim: usize,
     ) -> Result<(), ImportError> {
+        // Bound both fan-out at a single prim and cumulative expansion. A
+        // shallow graph can still multiply opinions through repeated arcs.
         let max_nodes = self.context.limits().max_nodes;
         let per_prim_limit = max_nodes.saturating_mul(8).clamp(64, 4_096);
         ImportLimits::check_count(
@@ -231,6 +239,8 @@ impl<'data> Composer<'data, '_, '_, '_> {
                 Some(sink),
             )?;
         }
+        // References and payloads can expose implied inherits. Record where
+        // same-stack inherit opinions belong before appending weaker arcs.
         let mut i_insert = result.len();
         self.expand_variants(
             sites,

@@ -1,3 +1,7 @@
+//! Decode the VRM 1.0 avatar profile, including humanoid and expression bindings.
+//! VRM 0.x uses a separate importer. Both keep source IDs until scene and
+//! appearance projection can remap the bindings.
+
 mod expressions;
 
 use std::{collections::BTreeMap, mem::size_of};
@@ -40,6 +44,8 @@ pub(super) fn read(
     if let Some(index) = thumbnail {
         item(&reader.doc.images, index, "VRM thumbnail image")?;
     }
+    // Split modeled fields from retained extension metadata and account for
+    // the storage moved into the avatar as payload scratch is released.
     scratch.retain(&[(raw.spec_version.capacity(), 1)])?;
     let mut avatar = VrmAvatar::new(raw.spec_version);
     avatar.meta = raw
@@ -93,6 +99,8 @@ pub(super) fn read(
 }
 
 pub(super) fn loses_required_bone(avatar: &VrmAvatar, nodes: &[Option<NodeId>]) -> bool {
+    // Losing an existing required bone during scene selection invalidates the
+    // avatar profile, unlike dropping an optional binding.
     let Some(humanoid) = &avatar.humanoid else {
         return false;
     };
@@ -252,6 +260,7 @@ impl RawHumanoid {
             scratch.retain_metadata(&bone.metadata, reader.ctx)?;
             bones.insert(name, bone);
         }
+        // Keep residual entries at their original JSON path for round-tripping.
         if !unmodeled_bones.is_empty() {
             metadata.insert("humanBones".into(), MetadataValue::Map(unmodeled_bones));
         }

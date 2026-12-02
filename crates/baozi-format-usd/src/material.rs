@@ -1,3 +1,7 @@
+//! Lower UsdShade bindings through UsdPreviewSurface and supported MaterialX graphs.
+//! Resolve texture coordinates against each primitive before sharing a Baozi
+//! material, since the same named primvar can occupy different UV slots.
+
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::mem::size_of;
@@ -127,6 +131,8 @@ impl Materials {
         let Some(prepared) = Prepared::read(target, primitive, &mut network)? else {
             return Ok(None);
         };
+        // Texture sampling and double-sidedness can vary by primitive even
+        // when the binding resolves to the same Material prim.
         let key = Variant {
             material: target,
             samples: prepared.samples.map(|sample| sample.map(Sample::key)),
@@ -183,6 +189,8 @@ impl Materials {
             {
                 continue;
             }
+            // Keep the uniform fallback until a sample produces a binding
+            // under the active image policy.
             if let Some(sample) = sample
                 && let Some(binding) =
                     self.resources
@@ -329,6 +337,8 @@ const TRANSMISSION: usize = 14;
 const COAT_NORMAL: usize = 15;
 
 fn combine_texture_bindings(bindings: &mut [Option<TextureBinding>; INPUTS.len()]) {
+    // Packing inputs into a swizzle is valid only when they share the same
+    // texture and UV mapping. Each packed binding evaluates one sample.
     if let (Some(mut color), Some(opacity)) = (bindings[DIFFUSE], bindings[OPACITY])
         && opacity.swizzle == TextureChannelSwizzle::ALPHA
         && opacity.strength == 1.0
@@ -519,6 +529,8 @@ impl<'layer> Prepared<'layer> {
         primitive: &Primitive,
         network: &mut Network<'_, 'layer, '_, '_>,
     ) -> Result<Option<Self>, ImportError> {
+        // The MaterialX render context takes precedence over the universal
+        // terminal, which can also connect to a supported MaterialX shader.
         for terminal in ["outputs:mtlx:surface", "outputs:surface"] {
             let (signal, depth) = network.trace(target, terminal, 0)?;
             let Some(Signal::Output(port)) = signal else {

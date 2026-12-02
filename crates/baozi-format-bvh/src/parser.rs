@@ -1,3 +1,7 @@
+//! Parse BVH hierarchy declarations before decoding motion frame rows.
+//! Joint declarations fix the motion column order and intrinsic Euler order.
+//! End sites retain their local offsets without adding motion columns.
+
 use std::{collections::HashSet, fmt::Display, mem::size_of};
 
 use baozi_core::{
@@ -41,6 +45,8 @@ pub(super) fn read(ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         names,
         walk_bytes,
     } = tree;
+    // The motion pass needs only the joint layout. Release the name table
+    // and hierarchy walk storage before accounting for the clip.
     drop((parents, names, walk_bytes));
     motion::read(tokens, &mut scene, &joints, &mut scene_bytes, ctx)?;
     ctx.check_cancelled()?;
@@ -97,6 +103,7 @@ impl<'a> Hierarchy<'a> {
                     tokens.expect("Site", ctx)?;
                     let offset = read_offset(tokens, ctx)?;
                     tokens.expect("}", ctx)?;
+                    // Keep the joint tip without advancing the motion column layout.
                     self.node("End Site", offset)?;
                 }
                 (false, "}") => {
@@ -229,6 +236,8 @@ impl Channels {
         };
         let rotation = [x, y, z];
         let mut axes = [0, 1, 2];
+        // Keep XYZ sample lookup separate from rotation composition order.
+        // Sorting by column recovers the declared order, including non-ZXY files.
         axes.sort_unstable_by_key(|&axis| rotation[axis]);
         let order = match axes {
             [0, 1, 2] => EulerOrder::Xyz,
@@ -488,6 +497,8 @@ impl<'a> Tokens<'a> {
     }
 
     fn into_rows(self, ctx: &ImportContext<'_>) -> Result<TextScanner<'a>, ImportError> {
+        // Frame rows use physical line boundaries. Do not let token parsing
+        // absorb samples from the header line or a neighboring frame.
         if self.tail.trim_ascii().is_empty() {
             Ok(self.lines)
         } else {

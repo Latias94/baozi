@@ -1,3 +1,7 @@
+//! Batch glTF primitive decoding on the caller's Rayon pool.
+//! Only resident, conservatively budgeted work enters a batch. Results and
+//! diagnostics are replayed in source order through the first failed primitive.
+
 use baozi_core::SharedBytes;
 use std::mem::size_of;
 
@@ -44,6 +48,8 @@ pub(super) fn read(
             .map_or(0, |decoder| decoder.parallel_work_capacity());
         let mut width = 0;
         for raw in primitives.iter().take(maximum) {
+            // Bound the whole prefix, including overlapping scratch use, so
+            // workers do not race each other for byte budget or decoder slots.
             let Some((bound, uses_draco)) = allocation_bound(mesh, raw, &cancellation) else {
                 break;
             };
@@ -66,6 +72,8 @@ pub(super) fn read(
         }
         let mut results: [_; MAX_BATCH] = std::array::from_fn(|_| None);
         pool.install(|| {
+            // An ordered search completes every earlier slot even when a
+            // later failure is found first by a worker.
             primitives[..width]
                 .par_iter()
                 .zip(results[..width].par_iter_mut())
@@ -238,6 +246,8 @@ struct Bound<'a> {
 
 impl Bound<'_> {
     fn accessor(&mut self, accessor: &Accessor, index: usize, packed: bool) -> Option<()> {
+        // Packed Draco replaces the base view, but sparse indices and values
+        // still have to be resident and counted.
         for view in accessor.view_indices(!packed) {
             self.view(view)?;
         }

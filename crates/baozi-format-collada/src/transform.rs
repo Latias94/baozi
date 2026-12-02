@@ -1,3 +1,7 @@
+//! Decode COLLADA translate, rotate, scale, matrix, lookat and skew elements.
+//! Each result is one local transform. The scene reader postmultiplies static
+//! entries in XML order or preserves them as nested slots for animation.
+
 use baozi_core::{AuthoredTransform, Mat4, Quat, Vec3};
 use baozi_import::ImportError;
 use baozi_import::util::number::parse_f64;
@@ -104,6 +108,8 @@ impl Transform {
                 )
             }
             Kind::Matrix => {
+                // COLLADA serializes matrix rows. Scale only the translation
+                // column before converting to Baozi's column storage.
                 let mut values = values;
                 for lane in [3, 7, 11] {
                     values[lane] = translation(values[lane]);
@@ -116,6 +122,8 @@ impl Transform {
             Kind::Lookat => {
                 let eye = triple(0);
                 let target = triple(3);
+                // Build a local-to-parent pose, not a view matrix. Local -Z
+                // points at the target and the cross products preserve handedness.
                 let backward = unit(std::array::from_fn(|i| eye[i] - target[i]))
                     .ok_or_else(|| invalid("lookat eye and target coincide"))?;
                 let right = unit(cross(triple(6), backward))
@@ -146,6 +154,8 @@ impl Transform {
                 }
                 let amount = values[0].to_radians().tan();
                 let mut matrix = Mat4::IDENTITY;
+                // Add a rank-one shear. A point's projection onto the rotation
+                // axis sets its displacement along the translation axis.
                 for (column, direction) in matrix.columns[..3].iter_mut().zip(rotation_axis) {
                     for (coefficient, axis) in column[..3].iter_mut().zip(translation_axis) {
                         *coefficient += (axis * direction * amount) as f32;
@@ -172,6 +182,8 @@ fn trs(translation: Vec3, rotation: Quat, scale: Vec3) -> AuthoredTransform {
 }
 
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    // Rescale before taking the norm so even very large or small finite
+    // authored axes can be normalized.
     let scale = v.into_iter().map(f64::abs).fold(0.0, f64::max);
     if scale == 0.0 || !scale.is_finite() {
         return None;
