@@ -1,0 +1,422 @@
+//! Command-line arguments and help shared by the CLI, completions, and manuals.
+
+use std::path::PathBuf;
+
+use baozi::ImportLimits;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Parser)]
+#[command(
+    name = "baozi",
+    version,
+    about = "Inspect, compare, condition, and convert 3D assets",
+    long_about = "Inspect, compare, condition, and convert 3D assets on disk. Use \
+        `baozi formats` to see the formats this build can read and write.",
+    after_help = "EXAMPLES:\n  baozi inspect model.glb --json\n  baozi diff before.glb after.glb --pose-at 0.5\n  baozi convert model.obj model.glb --preset web\n\n\
+        EXIT STATUS:\n  0  Success (or matching scenes)\n  1  Operation failed\n  2  Invalid command-line usage\n  3  Scenes differ\n  130  Interrupted"
+)]
+pub(crate) struct Cli {
+    /// Color human output on a terminal. Never colors piped or JSON output.
+    #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
+    pub(crate) color: ColorChoice,
+    /// Suppress human reports, non-error diagnostics, and progress.
+    #[arg(short, long, global = true)]
+    pub(crate) quiet: bool,
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum ColorChoice {
+    /// Color on terminals unless disabled by the environment.
+    Auto,
+    /// Color on any terminal unless NO_COLOR is set.
+    Always,
+    /// Do not add color.
+    Never,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    /// Print an asset's scene summary and diagnostics.
+    ///
+    /// Report bounds, geometry and resource counts, and the imported scene's
+    /// coordinate conventions. JSON includes the import diagnostics in the report.
+    #[command(after_help = "Use `baozi list-scenes INPUT` to find indices for --scene.")]
+    Inspect(InspectArgs),
+    /// Import an asset and check its scene structure.
+    ///
+    /// Use --strict to reject recoverable import problems. With --json, a valid
+    /// asset produces a report on stdout and any failure is reported on stderr.
+    Validate(ValidateArgs),
+    /// List source scenes without importing geometry.
+    ///
+    /// Indices are zero-based. Formats without a scene catalog usually report
+    /// one unnamed scene at index zero.
+    ListScenes(ListingArgs),
+    /// List external assets referenced by the source.
+    ///
+    /// Report authored references, resolved paths, and whether each dependency
+    /// is required without loading the full scene.
+    ListDeps(ListingArgs),
+    /// Compare two imported scenes. Returns status 3 when they differ.
+    ///
+    /// Compare scene summaries and mesh connectivity, and optionally evaluate
+    /// both scenes at a given time. Numeric comparisons use an absolute tolerance.
+    #[command(after_help = "Use --pose-at with --clip to sample a clip other than the first.")]
+    Diff(DiffArgs),
+    /// Import an asset, apply requested passes, and export by file extension.
+    ///
+    /// Conversions are lenient by default. Use --strict for import and
+    /// --loss-policy strict to reject export losses independently.
+    #[command(
+        after_help = "Use `baozi formats` to list the output formats and presets in this build."
+    )]
+    Convert(ConvertArgs),
+    /// Show supported input and output formats, presets, and coordinate spaces.
+    ///
+    /// Lists the formats registered by this build, with their IDs and file
+    /// extensions.
+    Formats {
+        /// Write the sorted capability lists as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate a shell completion script for baozi.
+    #[command(after_help = "Redirect stdout to the completion file used by your shell.")]
+    Completions { shell: CompletionShell },
+    /// Generate section 1 manual pages.
+    ///
+    /// Print baozi(1) to stdout, or use --out-dir to write the main manual and
+    /// one page for each command.
+    Man {
+        /// Write all manual pages to this directory, creating it if needed.
+        #[arg(long, value_name = "DIR")]
+        out_dir: Option<PathBuf>,
+    },
+}
+
+impl Command {
+    pub(crate) fn is_json(&self) -> bool {
+        match self {
+            Self::Inspect(args) => args.json,
+            Self::Validate(args) => args.json,
+            Self::ListScenes(args) | Self::ListDeps(args) => args.json,
+            Self::Diff(args) => args.json,
+            Self::Convert(args) => args.json,
+            Self::Formats { json } => *json,
+            Self::Completions { .. } | Self::Man { .. } => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum CompletionShell {
+    Bash,
+    Zsh,
+    Fish,
+    Powershell,
+    Elvish,
+}
+
+#[derive(Args)]
+pub(crate) struct ImportArgs {
+    /// Import using Baozi's strict mode.
+    #[arg(long)]
+    pub(crate) strict: bool,
+    #[command(flatten)]
+    pub(crate) limits: LimitsArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct LimitsArgs {
+    /// Maximum bytes in one input, embedded resource, or encoded texture source.
+    #[arg(long, value_name = "BYTES")]
+    max_file_bytes: Option<u64>,
+    /// Maximum cumulative import bytes and ceiling for per-image texture decoding.
+    #[arg(long, value_name = "BYTES")]
+    max_total_bytes: Option<u64>,
+    /// Maximum number of vertices in the imported or baked scene.
+    #[arg(long, value_name = "COUNT")]
+    max_vertices: Option<usize>,
+    /// Maximum number of explicit indices in the imported or baked scene.
+    #[arg(long, value_name = "COUNT")]
+    max_indices: Option<usize>,
+    /// Maximum number of meshes in the imported or baked scene.
+    #[arg(long, value_name = "COUNT")]
+    max_meshes: Option<usize>,
+}
+
+impl From<&LimitsArgs> for ImportLimits {
+    fn from(overrides: &LimitsArgs) -> Self {
+        let defaults = Self::default();
+        defaults
+            .with_max_file_bytes(overrides.max_file_bytes.unwrap_or(defaults.max_file_bytes))
+            .with_max_total_bytes(
+                overrides
+                    .max_total_bytes
+                    .unwrap_or(defaults.max_total_bytes),
+            )
+            .with_max_vertices(overrides.max_vertices.unwrap_or(defaults.max_vertices))
+            .with_max_indices(overrides.max_indices.unwrap_or(defaults.max_indices))
+            .with_max_meshes(overrides.max_meshes.unwrap_or(defaults.max_meshes))
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct InspectArgs {
+    pub(crate) input: PathBuf,
+    /// Write JSON to stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// Include audited features and their arena IDs.
+    #[arg(long)]
+    pub(crate) features: bool,
+    /// Include surface defects, watertightness, area, and signed volume.
+    #[arg(long)]
+    pub(crate) quality: bool,
+    /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) scene: Option<usize>,
+    #[command(flatten)]
+    pub(crate) import: ImportArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct ValidateArgs {
+    pub(crate) input: PathBuf,
+    /// Write a validation report to stdout as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) scene: Option<usize>,
+    #[command(flatten)]
+    pub(crate) import: ImportArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct ListingArgs {
+    pub(crate) input: PathBuf,
+    /// Write JSON to stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// Import using Baozi's strict mode.
+    #[arg(long)]
+    pub(crate) strict: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct DiffArgs {
+    pub(crate) left: PathBuf,
+    pub(crate) right: PathBuf,
+    /// Compare evaluated world-space positions at this time in seconds.
+    #[arg(long, value_parser = finite_seconds, allow_negative_numbers = true)]
+    pub(crate) pose_at: Option<f64>,
+    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
+    #[arg(long, value_name = "INDEX", requires = "pose_at")]
+    pub(crate) clip: Option<usize>,
+    /// Absolute numeric tolerance.
+    #[arg(long, default_value_t = 1e-5, value_parser = nonnegative_tolerance)]
+    pub(crate) tolerance: f32,
+    /// Write one JSON report to stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
+    #[command(flatten)]
+    pub(crate) import: ImportArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct ConvertArgs {
+    #[arg(value_name = "IN")]
+    pub(crate) input: PathBuf,
+    /// Output asset. Supports glTF, GLB, OBJ, PLY, STL, 3MF, USDA, USDC, and USDZ.
+    #[arg(value_name = "OUT")]
+    pub(crate) output: PathBuf,
+    /// Target scene conventions before export. glTF and GLB accept only `gltf`.
+    ///
+    /// For glTF and GLB, `gltf` is equivalent to omitting this option.
+    #[arg(long, value_enum)]
+    pub(crate) space: Option<Space>,
+    /// Target length unit. glTF and GLB use meters.
+    #[arg(long, value_enum)]
+    pub(crate) unit: Option<Unit>,
+    /// Move the center of the base-pose bounds to the origin.
+    #[arg(long, conflicts_with = "ground")]
+    pub(crate) center: bool,
+    /// Center across the ground plane and place the lowest side on it along the scene's up axis.
+    #[arg(long)]
+    pub(crate) ground: bool,
+    /// Resize the longest side of the base-pose bounds in scene units.
+    #[arg(long, value_name = "EXTENT", value_parser = positive_extent, allow_negative_numbers = true)]
+    pub(crate) normalize_extent: Option<f32>,
+    /// Geometry and texture processing preset.
+    #[arg(long, value_enum, default_value_t = Preset::None)]
+    pub(crate) preset: Preset,
+    /// Reflect V when postprocessing does not set a target UV origin.
+    #[arg(long)]
+    pub(crate) flip_uvs: bool,
+    /// Optimize materials, hierarchy, draw order, and vertex locality. Use --optimize=false to disable.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub(crate) optimize: Option<bool>,
+    /// Warn about export representation losses (lenient) or reject them (strict).
+    #[arg(long, value_enum, default_value_t = LossPolicy::Lenient)]
+    pub(crate) loss_policy: LossPolicy,
+    /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) scene: Option<usize>,
+    /// Geometry encoding for glTF or GLB.
+    #[arg(long, value_enum)]
+    pub(crate) compress: Option<Compression>,
+    /// Texture encoding before export. Web, WebP, and KTX2 require glTF or GLB.
+    #[arg(long, value_enum)]
+    pub(crate) texture_format: Option<TextureFormat>,
+    /// Generate a full KTX2 mip chain down to 1x1. Use --mipmaps=false for the base level only.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub(crate) mipmaps: Option<bool>,
+    /// Maximum output texture width or height in pixels. KTX2 requires at least 4.
+    #[arg(long, value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(1..))]
+    pub(crate) max_texture_size: Option<u32>,
+    /// Supercompression for KTX2 textures. Defaults to zstd for KTX2.
+    #[arg(long, value_enum)]
+    pub(crate) ktx2_supercompression: Option<Supercompression>,
+    /// JPEG quality from 1 to 100 when encoding or resizing JPEG textures. Defaults to 85.
+    #[arg(long, value_name = "QUALITY", value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub(crate) jpeg_quality: Option<u8>,
+    /// Target fraction of triangles to keep, from 0 to 1.
+    #[arg(long, value_parser = simplify_ratio)]
+    pub(crate) simplify: Option<f32>,
+    /// Sample an animation at this time in seconds and write a static pose.
+    #[arg(long, value_parser = finite_seconds, allow_negative_numbers = true)]
+    pub(crate) bake_frame: Option<f64>,
+    /// Zero-based animation clip to evaluate with --bake-frame [default: 0].
+    #[arg(long, value_name = "INDEX", requires = "bake_frame")]
+    pub(crate) bake_clip: Option<usize>,
+    /// Buffer placement for .gltf output. GLB stores its buffer in a binary chunk.
+    #[arg(long, value_enum, default_value_t = Buffer::Embedded)]
+    pub(crate) gltf_buffer: Buffer,
+    /// Image placement for glTF or GLB output.
+    #[arg(long, value_enum, default_value_t = Images::Embedded)]
+    pub(crate) gltf_images: Images,
+    /// Write text STL instead of binary STL.
+    #[arg(long)]
+    pub(crate) stl_ascii: bool,
+    /// Write text PLY instead of binary PLY.
+    #[arg(long)]
+    pub(crate) ply_ascii: bool,
+    /// Allow replacement of conflicting regular sidecar files.
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+    /// Report stage progress to stderr.
+    #[arg(long)]
+    pub(crate) progress: bool,
+    /// Write one conversion report to stdout as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+    #[command(flatten)]
+    pub(crate) import: ImportArgs,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Space {
+    Wgpu,
+    Vulkan,
+    Opengl,
+    Directx,
+    Unity,
+    Unreal,
+    Gltf,
+    Blender,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Preset {
+    None,
+    Fast,
+    Quality,
+    Max,
+    Gpu,
+    Web,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum LossPolicy {
+    Lenient,
+    Strict,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Unit {
+    Mm,
+    Cm,
+    M,
+    In,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Buffer {
+    Auto,
+    Embedded,
+    Separate,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Images {
+    Embedded,
+    Separate,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Compression {
+    None,
+    Quantize,
+    Meshopt,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum TextureFormat {
+    Preserve,
+    Png,
+    Jpeg,
+    Webp,
+    Web,
+    Ktx2,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Supercompression {
+    None,
+    Zstd,
+}
+
+fn finite_seconds(value: &str) -> Result<f64, &'static str> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| seconds.is_finite())
+        .ok_or("expected a finite time in seconds")
+}
+
+fn nonnegative_tolerance(value: &str) -> Result<f32, &'static str> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|tolerance| tolerance.is_finite() && *tolerance >= 0.0)
+        .ok_or("expected a finite nonnegative tolerance")
+}
+
+fn positive_extent(value: &str) -> Result<f32, &'static str> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|extent| extent.is_finite() && *extent > 0.0)
+        .ok_or("expected a finite positive extent")
+}
+
+fn simplify_ratio(value: &str) -> Result<f32, &'static str> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|ratio| (0.0..=1.0).contains(ratio))
+        .ok_or("expected a ratio between 0 and 1")
+}

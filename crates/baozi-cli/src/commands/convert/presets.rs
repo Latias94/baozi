@@ -1,27 +1,11 @@
+//! Resolve conversion presets, target conventions, and post-processing passes.
+
 use baozi::export::formats::gltf::GltfCompression;
 use baozi::image_codec::{DecodeLimits, Ktx2Supercompression, TextureTranscoder};
 use baozi::postprocess::{PassStage, SimplifyMesh};
 use baozi::{ImportLimits, Pipeline, PostProcessFlags as Flags, SceneSpace};
-use clap::ValueEnum;
 
-use super::Convert;
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(super) enum Preset {
-    None,
-    Fast,
-    Quality,
-    Max,
-    Gpu,
-    Web,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(super) enum Compression {
-    None,
-    Quantize,
-    Meshopt,
-}
+use crate::cli::{Compression, ConvertArgs, Preset, Supercompression, TextureFormat};
 
 impl From<Compression> for GltfCompression {
     fn from(compression: Compression) -> Self {
@@ -33,26 +17,10 @@ impl From<Compression> for GltfCompression {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-pub(super) enum TextureFormat {
-    Preserve,
-    Png,
-    Jpeg,
-    Webp,
-    Web,
-    Ktx2,
-}
-
 impl TextureFormat {
     pub(super) const fn requires_gltf(self) -> bool {
         matches!(self, Self::Webp | Self::Ktx2 | Self::Web)
     }
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(super) enum Supercompression {
-    None,
-    Zstd,
 }
 
 impl From<Supercompression> for Ktx2Supercompression {
@@ -76,7 +44,7 @@ pub(super) struct PresetOptions {
 }
 
 impl PresetOptions {
-    pub(super) fn resolve(args: &Convert) -> Self {
+    pub(super) fn resolve(args: &ConvertArgs) -> Self {
         let gltf_output = args.is_gltf_output();
         let web = matches!(args.preset, Preset::Web);
         let (compression, texture_format) = if web && gltf_output {
@@ -101,7 +69,7 @@ impl PresetOptions {
         }
     }
 
-    pub(super) fn check_texture_flags(&self, args: &Convert) -> Result<(), &'static str> {
+    pub(super) fn check_texture_flags(&self, args: &ConvertArgs) -> Result<(), &'static str> {
         if matches!(self.texture_format, TextureFormat::Ktx2) {
             if self.max_texture_size.is_some_and(|size| size < 4) {
                 return Err("--max-texture-size must be at least 4 with --texture-format ktx2.");
@@ -127,7 +95,7 @@ impl PresetOptions {
         Ok(())
     }
 
-    pub(super) fn pipeline(&self, args: &Convert, limits: ImportLimits) -> Option<Pipeline> {
+    pub(super) fn pipeline(&self, args: &ConvertArgs, limits: ImportLimits) -> Option<Pipeline> {
         let default_space = self.default_space(args);
         let normalization = args.normalization();
         let mut target_space = args
@@ -215,7 +183,7 @@ impl PresetOptions {
         Some(pipeline)
     }
 
-    fn default_space(&self, args: &Convert) -> SceneSpace {
+    fn default_space(&self, args: &ConvertArgs) -> SceneSpace {
         if !matches!(args.preset, Preset::Gpu | Preset::Web) {
             SceneSpace::UNKNOWN
         } else if self.gltf_output || ["usda", "usdc", "usdz"].iter().any(|ext| args.writes(ext)) {

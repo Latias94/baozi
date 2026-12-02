@@ -21,8 +21,10 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "export", "eval", "serde", "image-codec"] }
+baozi = { workspace = true, features = ["fs", "all-formats", "draco", "postprocess", "export", "eval", "serde", "image-codec"] }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+clap_complete = "4"
+clap_mangen = "0.3"
 ctrlc = "3.5.3"
 serde.workspace = true
 serde_json.workspace = true

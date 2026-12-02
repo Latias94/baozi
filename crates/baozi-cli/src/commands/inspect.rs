@@ -1,16 +1,60 @@
+//! Summarize imported scenes, optional feature audits, and surface quality.
+
+use std::error::Error;
 use std::io::{self, Write};
 
-use baozi::eval::quality::MeshQualityReport;
-use baozi::import::Severity;
-use baozi::scene::{SceneFeatureReport, TopologyKind};
-use baozi::{AssetPath, Diagnostic, ImportReport, Scene};
+use baozi::eval::quality::{MeshQualityReport, analyze_scene_quality_with_cancellation};
+use baozi::scene::SceneFeatureReport;
+use baozi::{CancellationToken, ImportReport};
 use serde_json::{Value, json};
 
-pub fn write_json(
+use super::{importer, read, summary_counts};
+use crate::cli::InspectArgs;
+use crate::output::{OutputContext, diagnostics_json};
+
+pub(super) fn run(
+    args: InspectArgs,
+    cancellation: &CancellationToken,
+    output: &mut OutputContext,
+) -> Result<(), Box<dyn Error>> {
+    let importer = importer(
+        args.import.strict,
+        (&args.import.limits).into(),
+        args.scene,
+        cancellation,
+    );
+    let report = read(&importer, &args.input, args.scene, !args.json, output)?;
+    let features = args.features.then(|| report.scene.inspect_features());
+    let quality = args
+        .quality
+        .then(|| analyze_scene_quality_with_cancellation(&report.scene, Some(cancellation)))
+        .transpose()
+        .map_err(|error| format!("inspect quality {}: {error}", args.input.display()))?;
+    check_cancelled(cancellation)?;
+    if args.json {
+        write_json(&report, features.as_ref(), quality.as_ref(), output)?;
+    } else if !output.quiet() {
+        write_text(&report, features.as_ref(), quality.as_ref(), output)?;
+    }
+    check_cancelled(cancellation)?;
+    Ok(())
+}
+
+fn check_cancelled(cancellation: &CancellationToken) -> io::Result<()> {
+    if cancellation.is_cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "inspect cancelled",
+        ));
+    }
+    Ok(())
+}
+
+fn write_json(
     report: &ImportReport,
     features: Option<&SceneFeatureReport>,
     quality: Option<&MeshQualityReport>,
-    out: &mut impl Write,
+    out: &mut OutputContext,
 ) -> io::Result<()> {
     #[derive(serde::Serialize)]
     struct JsonReport<'a> {
@@ -26,56 +70,59 @@ pub fn write_json(
     let bounds = scene
         .compute_bounds()
         .map(|bounds| json!({"min": bounds.min.to_array(), "max": bounds.max.to_array()}));
-    let diagnostics = report.diagnostics.iter().map(diagnostic_json).collect();
     let summary = Value::from_iter([
         ("format", json!(report.format.id)),
         ("name", json!(scene.name)),
         ("scene_space", json!(scene.space)),
         ("bounds", bounds.unwrap_or(Value::Null)),
-        ("counts", Value::from_iter(counts(scene))),
-        ("diagnostics", Value::Array(diagnostics)),
+        ("counts", Value::from_iter(summary_counts(scene))),
+        (
+            "diagnostics",
+            Value::Array(diagnostics_json(&report.diagnostics)),
+        ),
     ]);
-    serde_json::to_writer_pretty(
-        &mut *out,
-        &JsonReport {
-            summary,
-            features,
-            quality: quality.map(quality_json),
-        },
-    )?;
-    writeln!(out)
+    out.json(&JsonReport {
+        summary,
+        features,
+        quality: quality.map(quality_json),
+    })
 }
 
-pub fn write_text(
+fn write_text(
     report: &ImportReport,
     features: Option<&SceneFeatureReport>,
     quality: Option<&MeshQualityReport>,
-    out: &mut impl Write,
+    out: &mut OutputContext,
 ) -> io::Result<()> {
     let scene = &report.scene;
-    writeln!(out, "Format: {} ({})", report.format.name, report.format.id)?;
-    writeln!(
-        out,
-        "Name: {}",
-        scene.name.as_deref().unwrap_or("(unnamed)")
+    out.heading(
+        "Format:",
+        format_args!(" {} ({})", report.format.name, report.format.id),
     )?;
-    writeln!(out, "Scene space: {:?}", scene.space)?;
+    out.heading(
+        "Name:",
+        format_args!(" {}", scene.name.as_deref().unwrap_or("(unnamed)")),
+    )?;
+    out.heading("Scene space:", format_args!(" {:?}", scene.space))?;
     if let Some(bounds) = scene.compute_bounds() {
-        writeln!(
-            out,
-            "Bounds: {:?} to {:?}",
-            bounds.min.to_array(),
-            bounds.max.to_array()
+        out.heading(
+            "Bounds:",
+            format_args!(
+                " {:?} to {:?}",
+                bounds.min.to_array(),
+                bounds.max.to_array()
+            ),
         )?;
     } else {
-        writeln!(out, "Bounds: unavailable")?;
+        out.heading("Bounds:", " unavailable")?;
     }
-    writeln!(out, "Counts:")?;
-    for (name, count) in counts(scene) {
-        writeln!(out, "  {name}: {count}")?;
+    out.heading("Counts:", "")?;
+    for (name, count) in summary_counts(scene) {
+        writeln!(out.stdout(), "  {name}: {count}")?;
     }
     if let Some(features) = features {
-        writeln!(out, "Features:")?;
+        out.heading("Features:", "")?;
+        let out = out.stdout();
         if features.is_empty() {
             writeln!(out, "  (none)")?;
         }
@@ -90,7 +137,8 @@ pub fn write_text(
         }
     }
     if let Some(quality) = quality {
-        writeln!(out, "Mesh quality:")?;
+        out.heading("Mesh quality:", "")?;
+        let out = out.stdout();
         writeln!(
             out,
             "  Watertight: {}",
@@ -139,59 +187,5 @@ fn quality_json(report: &MeshQualityReport) -> Value {
         "is_watertight": report.is_watertight,
         "surface_area": report.surface_area,
         "signed_volume": report.signed_volume,
-    })
-}
-
-fn counts(scene: &Scene) -> [(&'static str, usize); 10] {
-    let (mut primitives, mut vertices, mut triangles) = (0, 0, 0);
-    for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-        primitives += 1;
-        vertices += primitive.positions.len();
-        triangles += match primitive.topology {
-            TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
-                primitive.face_count()
-            }
-            TopologyKind::Polygons => primitive
-                .polygon_face_sizes
-                .iter()
-                .flatten()
-                .map(|&corners| (corners as usize).saturating_sub(2))
-                .sum(),
-            _ => 0,
-        };
-    }
-    [
-        ("nodes", scene.nodes.len()),
-        ("meshes", scene.meshes.len()),
-        ("primitives", primitives),
-        ("vertices", vertices),
-        ("triangles", triangles),
-        ("materials", scene.materials.len()),
-        ("images", scene.images.len()),
-        ("skins", scene.skins.len()),
-        ("animations", scene.animations.len()),
-        ("variants", scene.material_variants.len()),
-    ]
-}
-
-fn diagnostic_json(diagnostic: &Diagnostic) -> Value {
-    let severity = match diagnostic.severity {
-        Severity::Info => "info",
-        Severity::Warning => "warning",
-        Severity::Error => "error",
-    };
-    let location = diagnostic.location.as_ref().map(|location| {
-        json!({
-            "path": location.path.as_ref().map(AssetPath::as_str),
-            "line": location.line,
-            "column": location.column,
-            "byte_span": location.byte_span,
-        })
-    });
-    json!({
-        "severity": severity,
-        "code": diagnostic.code,
-        "message": diagnostic.message,
-        "location": location,
     })
 }

@@ -1,15 +1,16 @@
+//! Compare imported scene summaries, connectivity, and optional sampled poses.
+
 use std::error::Error;
 use std::fmt::Display;
 use std::io::{self, Write};
 
-use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi::scene::{AnimationClip, AnimationValues, Material, Primitive};
 use baozi::{CancellationToken, Scene};
 use serde_json::{Value, json};
 
-mod connectivity;
-mod world;
-use world::world_positions;
+use super::{Outcome, importer, read};
+use crate::cli::DiffArgs;
+use crate::output::OutputContext;
 
 const MAX_DIFFERENCES: usize = 64;
 const MAX_VALUE_CHARS: usize = 120;
@@ -20,34 +21,47 @@ macro_rules! compare_fields {
         $(if $left.$field != $right.$field {
             $diff.value(
                 &format!("{}.{}", $path, stringify!($field)),
-                json!($left.$field),
-                json!($right.$field),
+                serde_json::json!($left.$field),
+                serde_json::json!($right.$field),
             );
         })+
     };
 }
 
-pub(crate) fn write_diff(
-    left: &Scene,
-    right: &Scene,
-    pose_at: Option<f64>,
-    tolerance: f32,
-    json: bool,
+mod connectivity;
+mod world;
+
+pub(super) fn run(
+    args: DiffArgs,
     cancellation: &CancellationToken,
-    out: &mut impl Write,
-) -> Result<bool, Box<dyn Error>> {
+    out: &mut OutputContext,
+) -> Result<Outcome, Box<dyn Error>> {
+    let importer = importer(
+        args.import.strict,
+        (&args.import.limits).into(),
+        None,
+        cancellation,
+    );
+    let left = read(&importer, &args.left, None, true, out)?.scene;
+    let right = read(&importer, &args.right, None, true, out)?.scene;
     let mut diff = Diff {
-        tolerance: f64::from(tolerance),
+        tolerance: f64::from(args.tolerance),
         cancellation,
         differences: Vec::new(),
         omitted: 0,
     };
-    diff.compare_scenes(left, right)?;
-    if let Some(seconds) = pose_at {
-        diff.compare_pose(left, right, seconds)?;
+    diff.compare_scenes(&left, &right)?;
+    if let Some(seconds) = args.pose_at {
+        diff.compare_pose(&left, &right, seconds, args.clip.unwrap_or(0))?;
     }
     diff.check_cancelled()?;
-    Ok(diff.write(json, pose_at.is_some(), out)?)
+    let equal = diff.differences.is_empty();
+    diff.write(equal, args.json, args.pose_at.is_some(), out)?;
+    Ok(if equal {
+        Outcome::Success
+    } else {
+        Outcome::Different
+    })
 }
 
 struct Diff<'a> {
@@ -436,183 +450,13 @@ impl Diff<'_> {
         }
     }
 
-    fn compare_pose(
-        &mut self,
-        left: &Scene,
-        right: &Scene,
-        seconds: f64,
-    ) -> Result<(), Box<dyn Error>> {
-        self.check_cancelled()?;
-        let left_eval = SceneEvaluator::with_vrm_constraints(left)
-            .map_err(|error| format!("prepare left pose constraints: {error}"))?;
-        let left_pose = sample_pose(&left_eval, left, seconds)
-            .map_err(|error| format!("sample left pose: {error}"))?;
-        self.check_cancelled()?;
-        let right_eval = SceneEvaluator::with_vrm_constraints(right)
-            .map_err(|error| format!("prepare right pose constraints: {error}"))?;
-        let right_pose = sample_pose(&right_eval, right, seconds)
-            .map_err(|error| format!("sample right pose: {error}"))?;
-        if !left.mesh_instances.is_empty() && !right.mesh_instances.is_empty() {
-            self.compare_instance_visibility(
-                left,
-                right,
-                &left.compute_effective_visibility_with(|id| {
-                    left_pose.local_visibility()[id.index()]
-                }),
-                &right.compute_effective_visibility_with(|id| {
-                    right_pose.local_visibility()[id.index()]
-                }),
-                "pose.",
-            )?;
-        }
-
-        let mut left_scratch = EvaluatedPrimitive::default();
-        let mut right_scratch = EvaluatedPrimitive::default();
-        self.check_cancelled()?;
-        let left_bounds = left_eval
-            .compute_animated_bounds_f64_with_scratch(left, &left_pose, &mut left_scratch)
-            .map_err(|error| format!("compute left pose bounds: {error}"))?;
-        self.check_cancelled()?;
-        let right_bounds = right_eval
-            .compute_animated_bounds_f64_with_scratch(right, &right_pose, &mut right_scratch)
-            .map_err(|error| format!("compute right pose bounds: {error}"))?;
-        self.bounds("pose.bounds", left_bounds, right_bounds);
-
-        if left.mesh_instances.is_empty() && right.mesh_instances.is_empty() {
-            let left_reverse = connectivity::reversed(left.space, false);
-            let right_reverse = connectivity::reversed(right.space, false);
-            for (mesh, (left, right)) in left.meshes.iter().zip(&right.meshes).enumerate() {
-                self.check_cancelled()?;
-                for (primitive, (left, right)) in
-                    left.primitives.iter().zip(&right.primitives).enumerate()
-                {
-                    let path = format!("pose.meshes[{mesh}].primitives[{primitive}]");
-                    self.samples(
-                        &format!("{path}.positions"),
-                        (0..left.positions.len()).map(|index| left.positions.get_f64(index)),
-                        (0..right.positions.len()).map(|index| right.positions.get_f64(index)),
-                        components_close,
-                    )?;
-                    if connectivity::surface(left.topology) {
-                        self.compare_face_corners(
-                            &path,
-                            (
-                                left,
-                                |_| left_reverse,
-                                |corner| left.positions.get_f64(left.vertex_index(corner)),
-                            ),
-                            (
-                                right,
-                                |_| right_reverse,
-                                |corner| right.positions.get_f64(right.vertex_index(corner)),
-                            ),
-                            components_close,
-                        )?;
-                    }
-                }
-            }
-        }
-        for ((left_id, left_instance), (right_id, right_instance)) in
-            left.mesh_instances_iter().zip(right.mesh_instances_iter())
-        {
-            self.check_cancelled()?;
-            let instance = left_id.index();
-            self.count(
-                format_args!("pose.mesh_instances[{instance}].placements.count"),
-                left_instance
-                    .instance_transforms
-                    .as_ref()
-                    .map_or(1, Vec::len),
-                right_instance
-                    .instance_transforms
-                    .as_ref()
-                    .map_or(1, Vec::len),
-            );
-            let placements = left
-                .instance_placements(left_id, left_pose.worlds())
-                .zip(right.instance_placements(right_id, right_pose.worlds()));
-            for (placement, (left_placement, right_placement)) in placements.enumerate() {
-                self.check_cancelled()?;
-                let path = format!("pose.mesh_instances[{instance}].placements[{placement}]");
-                let left_count = left[left_placement.mesh].primitives.len();
-                let right_count = right[right_placement.mesh].primitives.len();
-                self.count(
-                    format_args!("{path}.primitives.count"),
-                    left_count,
-                    right_count,
-                );
-                for primitive in 0..left_count.min(right_count) {
-                    self.check_cancelled()?;
-                    let path = format!("{path}.primitives[{primitive}]");
-                    let left_part = &left[left_placement.mesh].primitives[primitive];
-                    let right_part = &right[right_placement.mesh].primitives[primitive];
-                    compare_fields!(self, path, left_part, right_part, topology);
-                    self.count(
-                        format_args!("{path}.face_count"),
-                        left_part.face_count(),
-                        right_part.face_count(),
-                    );
-                    let left_positions = world_positions(
-                        &left_eval,
-                        left,
-                        &left_pose,
-                        left_placement,
-                        placement,
-                        primitive,
-                        &mut left_scratch,
-                    )
-                    .map_err(|error| format!("evaluate left {path}.positions: {error}"))?;
-                    self.check_cancelled()?;
-                    let right_positions = world_positions(
-                        &right_eval,
-                        right,
-                        &right_pose,
-                        right_placement,
-                        placement,
-                        primitive,
-                        &mut right_scratch,
-                    )
-                    .map_err(|error| format!("evaluate right {path}.positions: {error}"))?;
-                    self.samples(
-                        &format!("{path}.positions"),
-                        left_positions.iter(),
-                        right_positions.iter(),
-                        components_close,
-                    )?;
-                    if connectivity::surface(left_part.topology) {
-                        self.compare_face_corners(
-                            &path,
-                            (
-                                left_part,
-                                |face| {
-                                    connectivity::reversed(
-                                        left.space,
-                                        left_positions.reflected(face),
-                                    )
-                                },
-                                |corner| left_positions.get(left_part.vertex_index(corner)),
-                            ),
-                            (
-                                right_part,
-                                |face| {
-                                    connectivity::reversed(
-                                        right.space,
-                                        right_positions.reflected(face),
-                                    )
-                                },
-                                |corner| right_positions.get(right_part.vertex_index(corner)),
-                            ),
-                            components_close,
-                        )?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn write(self, json: bool, posed: bool, out: &mut impl Write) -> io::Result<bool> {
-        let equal = self.differences.is_empty();
+    fn write(
+        self,
+        equal: bool,
+        json: bool,
+        posed: bool,
+        out: &mut OutputContext,
+    ) -> io::Result<()> {
         if json {
             let scope = if posed {
                 &["summary", "connectivity", "pose_at"][..]
@@ -624,12 +468,14 @@ impl Diff<'_> {
             if self.omitted != 0 {
                 report["omitted_differences"] = self.omitted.into();
             }
-            serde_json::to_writer_pretty(&mut *out, &report)?;
-            writeln!(out)?;
+            out.json(&report)?;
+        } else if out.quiet() {
+            return Ok(());
         } else if equal {
-            writeln!(out, "Scenes match.")?;
+            out.heading("Scenes match.", "")?;
         } else {
-            writeln!(out, "Scenes differ.")?;
+            out.heading("Scenes differ.", "")?;
+            let out = out.stdout();
             for Difference { path, left, right } in self.differences {
                 writeln!(out, "  {path}: {left} -> {right}")?;
             }
@@ -637,7 +483,7 @@ impl Diff<'_> {
                 writeln!(out, "  … {} more differences", self.omitted)?;
             }
         }
-        Ok(equal)
+        Ok(())
     }
 }
 
@@ -700,18 +546,4 @@ fn bounded_value(value: Value) -> Value {
             .collect(),
         _ => value,
     }
-}
-
-fn sample_pose(
-    evaluator: &SceneEvaluator,
-    scene: &Scene,
-    seconds: f64,
-) -> Result<ScenePose, EvalError> {
-    let mut pose = ScenePose::default();
-    if let Some((clip, _)) = scene.animations_iter().next() {
-        evaluator.evaluate_clip(scene, clip, seconds, &mut pose)?;
-    } else {
-        evaluator.evaluate_rest(scene, &mut pose)?;
-    }
-    Ok(pose)
 }

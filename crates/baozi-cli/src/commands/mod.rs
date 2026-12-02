@@ -1,0 +1,150 @@
+//! Dispatch commands and share import policy, scene selection, and reporting helpers.
+
+mod convert;
+mod diff;
+mod discovery;
+mod formats;
+mod inspect;
+mod packaging;
+mod validate;
+
+use std::error::Error;
+use std::path::Path;
+
+use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
+use baozi::scene::{AnimationClipId, TopologyKind};
+use baozi::{
+    CancellationToken, Diagnostic, ImportLimits, ImportMode, ImportReport, Importer, Scene,
+};
+
+use crate::cli::Command;
+use crate::output::OutputContext;
+
+pub(crate) enum Outcome {
+    Success,
+    Different,
+}
+
+pub(crate) fn run(
+    command: Command,
+    cancellation: &CancellationToken,
+    output: &mut OutputContext,
+) -> Result<Outcome, Box<dyn Error>> {
+    match command {
+        Command::Inspect(args) => inspect::run(args, cancellation, output)?,
+        Command::Validate(args) => validate::run(args, cancellation, output)?,
+        Command::ListScenes(args) => discovery::list_scenes(args, cancellation, output)?,
+        Command::ListDeps(args) => discovery::list_dependencies(args, cancellation, output)?,
+        Command::Diff(args) => return diff::run(args, cancellation, output),
+        Command::Convert(args) => args.run(cancellation, output)?,
+        Command::Formats { json } => formats::run(json, output)?,
+        Command::Completions { shell } => packaging::completions(shell, output)?,
+        Command::Man { out_dir } => packaging::man(out_dir.as_deref(), output)?,
+    }
+    Ok(Outcome::Success)
+}
+
+fn importer(
+    strict: bool,
+    limits: ImportLimits,
+    scene: Option<usize>,
+    cancellation: &CancellationToken,
+) -> Importer {
+    let mode = if strict {
+        ImportMode::Strict
+    } else {
+        ImportMode::Lenient
+    };
+    let importer = Importer::default()
+        .with_mode(mode)
+        .with_limits(limits)
+        .with_cancellation(cancellation.clone());
+    if let Some(index) = scene {
+        importer.with_option(
+            GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(index)),
+        )
+    } else {
+        importer
+    }
+}
+
+fn read(
+    importer: &Importer,
+    path: &Path,
+    scene: Option<usize>,
+    diagnostics_on_success: bool,
+    output: &mut OutputContext,
+) -> Result<ImportReport, Box<dyn Error>> {
+    match importer.read_file(path) {
+        Ok(report) => {
+            if diagnostics_on_success {
+                write_import_diagnostics(&report.diagnostics, output)?;
+            }
+            if scene.is_some() && report.format.id != "gltf" {
+                return Err("--scene requires a glTF, GLB, or VRM input".into());
+            }
+            Ok(report)
+        }
+        Err(error) => {
+            write_import_diagnostics(error.diagnostics(), output)?;
+            Err(format!("import {}: {error}", path.display()).into())
+        }
+    }
+}
+
+fn write_import_diagnostics(
+    diagnostics: &[Diagnostic],
+    output: &mut OutputContext,
+) -> std::io::Result<()> {
+    for diagnostic in diagnostics {
+        output.diagnostic("import", diagnostic.severity, diagnostic)?;
+    }
+    Ok(())
+}
+
+fn animation_clip(scene: &Scene, index: usize) -> Result<Option<AnimationClipId>, String> {
+    let count = scene.animations.len();
+    if count == 0 {
+        Ok(None)
+    } else if let Ok(clip) = AnimationClipId::try_from(index)
+        && index < count
+    {
+        Ok(Some(clip))
+    } else {
+        Err(format!(
+            "animation clip index {index} is out of range ({count} clips)"
+        ))
+    }
+}
+
+fn summary_counts(scene: &Scene) -> [(&'static str, usize); 10] {
+    let (mut primitives, mut vertices, mut triangles) = (0, 0, 0);
+    for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+        primitives += 1;
+        vertices += primitive.positions.len();
+        triangles += match primitive.topology {
+            TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                primitive.face_count()
+            }
+            TopologyKind::Polygons => primitive
+                .polygon_face_sizes
+                .iter()
+                .flatten()
+                .map(|&corners| (corners as usize).saturating_sub(2))
+                .sum(),
+            _ => 0,
+        };
+    }
+    [
+        ("nodes", scene.nodes.len()),
+        ("meshes", scene.meshes.len()),
+        ("primitives", primitives),
+        ("vertices", vertices),
+        ("triangles", triangles),
+        ("materials", scene.materials.len()),
+        ("images", scene.images.len()),
+        ("skins", scene.skins.len()),
+        ("animations", scene.animations.len()),
+        ("variants", scene.material_variants.len()),
+    ]
+}

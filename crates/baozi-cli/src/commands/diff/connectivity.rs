@@ -1,3 +1,5 @@
+//! Compare the connectivity and winding of authored and sampled mesh faces.
+
 use std::io;
 
 use baozi::SceneSpace;

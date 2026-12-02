@@ -16,7 +16,7 @@ use baozi::{
     SceneSpace, Vec3,
 };
 
-#[path = "../src/bake.rs"]
+#[path = "../src/commands/convert/bake.rs"]
 mod bake;
 
 #[test]
@@ -184,7 +184,7 @@ fn rest_morph_shares_geometry_and_keeps_reflected_and_empty_placements() {
     scene[hidden].instance_transforms = Some(vec![]);
     scene[hidden].morph_weights = Some(vec![0.0]);
 
-    bake::bake(
+    bake_first_clip(
         &mut scene,
         1.5,
         ImportLimits::default(),
@@ -283,7 +283,7 @@ fn skinned_placements_keep_evaluated_frames_and_do_not_flatten_rigid_primitives(
         translation(2.0, 0.0, 0.0),
     ]);
 
-    bake::bake(
+    bake_first_clip(
         &mut scene,
         0.0,
         ImportLimits::default(),
@@ -471,7 +471,7 @@ fn skins_authored_face_and_corner_normals_with_morphs_and_split_vertices() {
                 "output index limit",
             ),
         ] {
-            let error = bake::bake(&mut scene, 0.5, limits, &token)
+            let error = bake_first_clip(&mut scene, 0.5, limits, &token)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -480,7 +480,7 @@ fn skins_authored_face_and_corner_normals_with_morphs_and_split_vertices() {
             );
             assert_eq!(scene, original);
         }
-        bake::bake(
+        bake_first_clip(
             &mut scene,
             0.5,
             ImportLimits::default()
@@ -559,7 +559,7 @@ fn budgets_welded_vertices_and_does_not_charge_repeated_placements_twice() {
         .with_max_vertices(4)
         .with_max_indices(6)
         .with_max_meshes(1);
-    bake::bake(&mut scene, 0.0, limits, &CancellationToken::new()).unwrap();
+    bake_first_clip(&mut scene, 0.0, limits, &CancellationToken::new()).unwrap();
     scene.validate().unwrap();
     assert_static(&scene);
     assert_eq!(scene.meshes.len(), 1);
@@ -600,13 +600,13 @@ fn bakes_vertex_tangent_morphs_with_authored_face_normals() {
     let token = CancellationToken::new();
     let original = scene.clone();
     let limits = ImportLimits::default().with_max_indices(2);
-    let error = bake::bake(&mut scene, 0.0, limits, &token)
+    let error = bake_first_clip(&mut scene, 0.0, limits, &token)
         .unwrap_err()
         .to_string();
     assert!(error.contains("output index limit"), "{error}");
     assert_eq!(scene, original);
     let limits = limits.with_max_indices(3);
-    bake::bake(&mut scene, 0.0, limits, &token).unwrap();
+    bake_first_clip(&mut scene, 0.0, limits, &token).unwrap();
     scene.validate().unwrap();
     assert_static(&scene);
     let result = &scene.meshes[0].primitives[0];
@@ -707,11 +707,11 @@ fn cancelled_or_unrepresentable_skin_bakes_leave_the_scene_intact() {
 
     let token = CancellationToken::new();
     token.cancel();
-    let error = bake::bake(&mut scene, 0.0, ImportLimits::default(), &token).unwrap_err();
+    let error = bake_first_clip(&mut scene, 0.0, ImportLimits::default(), &token).unwrap_err();
     assert!(error.to_string().contains("cancelled"), "{error}");
     assert_eq!(scene, unchanged);
 
-    let error = bake::bake(
+    let error = bake_first_clip(
         &mut scene,
         0.0,
         ImportLimits::default(),
@@ -728,6 +728,16 @@ fn cancelled_or_unrepresentable_skin_bakes_leave_the_scene_intact() {
         "{message}"
     );
     assert_eq!(scene, unchanged);
+}
+
+fn bake_first_clip(
+    scene: &mut Scene,
+    seconds: f64,
+    limits: ImportLimits,
+    cancellation: &CancellationToken,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clip = scene.animations_iter().next().map(|(clip, _)| clip);
+    bake::bake(scene, seconds, clip, limits, cancellation)
 }
 
 fn triangle() -> Primitive {

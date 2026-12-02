@@ -10,6 +10,7 @@ from pathlib import Path
 import stat
 import subprocess
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 import zlib
@@ -27,6 +28,26 @@ TEXT_FILES = {
     "THIRD_PARTY_NOTICES.md": ROOT / "THIRD_PARTY_NOTICES.md",
 }
 LICENSE_BUNDLE = "THIRD_PARTY_LICENSES.txt"
+COMPLETIONS = {
+    "bash": "completions/baozi.bash",
+    "zsh": "completions/_baozi",
+    "fish": "completions/baozi.fish",
+    "powershell": "completions/_baozi.ps1",
+}
+MAN_PAGES = {
+    "baozi.1",
+    "baozi-completions.1",
+    "baozi-convert.1",
+    "baozi-diff.1",
+    "baozi-formats.1",
+    "baozi-inspect.1",
+    "baozi-list-deps.1",
+    "baozi-list-scenes.1",
+    "baozi-man.1",
+    "baozi-validate.1",
+}
+SUPPORT_DIRS = ("completions", "man")
+ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 
 
 def wrapper_name(version: str, target: str) -> str:
@@ -47,32 +68,58 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def generate_support_files(binary: Path) -> dict[str, bytes]:
+    files = {
+        name: subprocess.check_output([str(binary), "completions", shell])
+        for shell, name in COMPLETIONS.items()
+    }
+    with tempfile.TemporaryDirectory(prefix="baozi-man-") as temporary:
+        directory = Path(temporary)
+        subprocess.run([str(binary), "man", "--out-dir", str(directory)], check=True)
+        pages = sorted(directory.glob("*.1"))
+        if {page.name for page in pages} != MAN_PAGES:
+            raise ValueError(f"unexpected manual pages: {[page.name for page in pages]}")
+        files.update((f"man/{page.name}", page.read_bytes()) for page in pages)
+    for name, data in files.items():
+        if not data.strip():
+            raise ValueError(f"empty generated file: {name}")
+    return files
+
+
 def archive(directory: Path, version: str, target: str, binary: Path) -> None:
-    reported = subprocess.check_output([str(binary.resolve()), "--version"], text=True).strip()
+    binary = binary.resolve()
+    reported = subprocess.check_output([str(binary), "--version"], text=True).strip()
     if reported != f"baozi {version}":
         raise SystemExit(f"packaged executable reports {reported!r}, expected baozi {version}")
     try:
         notices = cli_license_notices(target).encode("utf-8")
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise SystemExit(f"could not bundle CLI licenses for {target}: {error}") from error
+    try:
+        support_files = generate_support_files(binary)
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        raise SystemExit(f"could not generate CLI support files for {target}: {error}") from error
     binary_name = executable_name(target)
     files = {
         binary_name: binary.read_bytes(),
         **{name: path.read_bytes() for name, path in TEXT_FILES.items()},
         LICENSE_BUNDLE: notices,
+        **support_files,
     }
     wrapper = wrapper_name(version, target)
     name = archive_name(version, target)
+    directories = (wrapper, *(f"{wrapper}/{name}" for name in SUPPORT_DIRS))
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / name
     if name.endswith(".zip"):
         with zipfile.ZipFile(output, "x") as packed:
-            entry = zipfile.ZipInfo(wrapper + "/")
-            entry.create_system = 3
-            entry.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
-            packed.writestr(entry, b"")
-            for member, data in files.items():
-                entry = zipfile.ZipInfo(f"{wrapper}/{member}")
+            for name in directories:
+                entry = zipfile.ZipInfo(name + "/", ZIP_EPOCH)
+                entry.create_system = 3
+                entry.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+                packed.writestr(entry, b"")
+            for member, data in sorted(files.items()):
+                entry = zipfile.ZipInfo(f"{wrapper}/{member}", ZIP_EPOCH)
                 entry.create_system = 3
                 permissions = 0o755 if member == binary_name else 0o644
                 entry.external_attr = (stat.S_IFREG | permissions) << 16
@@ -83,53 +130,59 @@ def archive(directory: Path, version: str, target: str, binary: Path) -> None:
             gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed,
             tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as packed,
         ):
-            entry = tarfile.TarInfo(wrapper)
-            entry.type = tarfile.DIRTYPE
-            entry.mode = 0o755
-            packed.addfile(entry)
-            for member, data in files.items():
+            for directory_name in directories:
+                entry = tarfile.TarInfo(directory_name)
+                entry.type = tarfile.DIRTYPE
+                entry.mode = 0o755
+                packed.addfile(entry)
+            for member, data in sorted(files.items()):
                 entry = tarfile.TarInfo(f"{wrapper}/{member}")
                 entry.mode = 0o755 if member == binary_name else 0o644
                 entry.size = len(data)
                 packed.addfile(entry, BytesIO(data))
-    (directory / f"{name}.sha256").write_text(
-        f"{digest(output)}  {name}\n", encoding="ascii", newline="\n",
+    (directory / f"{output.name}.sha256").write_text(
+        f"{digest(output)}  {output.name}\n", encoding="ascii", newline="\n",
     )
 
 
 def check_members(path: Path, version: str, target: str) -> None:
     wrapper = wrapper_name(version, target)
-    expected = {wrapper + "/"} | {
-        f"{wrapper}/{name}" for name in (*TEXT_FILES, LICENSE_BUNDLE, executable_name(target))
-    }
+    expected = {wrapper + "/", *(f"{wrapper}/{name}/" for name in SUPPORT_DIRS)}
+    expected.update(f"{wrapper}/{name}" for name in (*TEXT_FILES, LICENSE_BUNDLE, *COMPLETIONS.values()))
+    expected.update(f"{wrapper}/man/{page}" for page in MAN_PAGES)
+    binary_member = f"{wrapper}/{executable_name(target)}"
+    expected.add(binary_member)
     names = []
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as packed:
             for member in packed.infolist():
                 name = member.orig_filename
-                kind = stat.S_IFMT(member.external_attr >> 16) if member.create_system == 3 else 0
                 if member.is_dir():
-                    valid = member.file_size == 0 and kind in (0, stat.S_IFDIR)
+                    attributes = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+                    valid_size = member.file_size == 0
                 else:
-                    valid = member.file_size > 0 and kind in (0, stat.S_IFREG)
-                if not valid:
+                    permissions = 0o755 if name == binary_member else 0o644
+                    attributes = (stat.S_IFREG | permissions) << 16
+                    valid_size = member.file_size > 0
+                if (not valid_size or member.create_system != 3 or member.external_attr != attributes
+                        or member.date_time != ZIP_EPOCH or member.extra):
                     raise ValueError(f"invalid file or directory: {name!r}")
                 names.append(name)
             damaged = packed.testzip()
             if damaged:
                 raise ValueError(f"cannot read {damaged!r}")
     else:
-        binary_member = f"{wrapper}/{executable_name(target)}"
         with gzip.open(path, "rb") as stream, tarfile.open(fileobj=stream, mode="r|") as packed:
             for member in packed:
-                if member.isdir():
-                    names.append(member.name + "/")
-                elif member.isfile() and member.size > 0:
-                    if member.name == binary_member and (member.mode & 0o111) == 0:
-                        raise ValueError(f"packaged executable is not marked executable: {member.name!r}")
-                    names.append(member.name)
-                else:
+                if member.name == binary_member and (member.mode & 0o111) == 0:
+                    raise ValueError(f"packaged executable is not marked executable: {member.name!r}")
+                is_dir = member.isdir()
+                permissions = 0o755 if is_dir or member.name == binary_member else 0o644
+                valid_size = member.size == 0 if is_dir else member.isfile() and member.size > 0
+                if (not valid_size or member.mode != permissions or member.mtime != 0
+                        or member.uid != 0 or member.gid != 0 or member.uname or member.gname):
                     raise ValueError(f"invalid file or directory: {member.name!r}")
+                names.append(member.name + "/" if is_dir else member.name)
             while stream.read(64 * 1024):
                 pass
     if sorted(names) != sorted(expected):

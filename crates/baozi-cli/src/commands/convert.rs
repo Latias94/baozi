@@ -1,0 +1,291 @@
+//! Import, condition, and export a scene with optional conversion reporting.
+
+mod bake;
+mod presets;
+
+use std::error::Error;
+
+use baozi::export::formats::gltf::{GltfBufferLayout, GltfCompression, GltfImageLayout};
+use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
+use baozi::export::{ExportMode, Exporter, SidecarPolicy};
+use baozi::import::Severity;
+use baozi::postprocess::{
+    NormalizeAnchor, NormalizeScene, PassContext, PostProcessError, PostProcessPass,
+    PostProcessProgress,
+};
+use baozi::{CancellationToken, ImportLimits, Scene, SceneSpace};
+use serde_json::{Value, json};
+
+use super::{animation_clip, importer, read, summary_counts};
+use crate::cli::{Buffer, Compression, ConvertArgs, Images, LossPolicy, Space, Unit};
+use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
+use presets::PresetOptions;
+
+impl ConvertArgs {
+    fn writes(&self, extension: &str) -> bool {
+        self.output
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('.'))
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension))
+    }
+
+    fn is_gltf_output(&self) -> bool {
+        self.writes("gltf") || self.writes("glb")
+    }
+
+    fn normalization(&self) -> Option<NormalizeCoordinates> {
+        let anchor = if self.center {
+            NormalizeAnchor::Center
+        } else if self.ground {
+            NormalizeAnchor::GroundOnUpAxis
+        } else {
+            NormalizeAnchor::None
+        };
+        let pass = NormalizeScene::new(anchor);
+        if let Some(extent) = self.normalize_extent {
+            Some(NormalizeCoordinates(pass.with_target_extent(extent)))
+        } else {
+            (anchor != NormalizeAnchor::None).then_some(NormalizeCoordinates(pass))
+        }
+    }
+
+    pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        let options = PresetOptions::resolve(self);
+        if options.gltf_output {
+            if !matches!(self.space, None | Some(Space::Gltf)) {
+                return Err(
+                    "glTF and GLB outputs use glTF conventions. Omit --space or use --space gltf.",
+                );
+            }
+            if !matches!(self.unit, None | Some(Unit::M)) {
+                return Err("glTF and GLB use meters. Omit --unit or use --unit m.");
+            }
+            if self.writes("glb") && matches!(self.gltf_buffer, Buffer::Separate) {
+                return Err("A separate glTF buffer requires .gltf output.");
+            }
+        } else if options.texture_format.requires_gltf() {
+            return Err("Web, WebP, and KTX2 texture formats require .gltf or .glb output.");
+        } else if !matches!(options.compress, Compression::None)
+            || !matches!(self.gltf_buffer, Buffer::Embedded)
+            || !matches!(self.gltf_images, Images::Embedded)
+        {
+            return Err("Compression and glTF resource placement require .gltf or .glb output.");
+        }
+        options.check_texture_flags(self)?;
+        if self.stl_ascii && !self.writes("stl") {
+            return Err("--stl-ascii requires .stl output.");
+        }
+        if self.ply_ascii && !self.writes("ply") {
+            return Err("--ply-ascii requires .ply output.");
+        }
+        Ok(())
+    }
+
+    pub(super) fn run(
+        self,
+        cancellation: &CancellationToken,
+        output: &mut OutputContext,
+    ) -> Result<(), Box<dyn Error>> {
+        let options = PresetOptions::resolve(&self);
+        let limits = ImportLimits::from(&self.import.limits);
+        let progress = self.progress && !output.quiet();
+        let mut importer = importer(self.import.strict, limits, self.scene, cancellation);
+        if progress {
+            importer = importer.with_progress(|event| {
+                OutputContext::progress("import", event.stage, event.fraction);
+            });
+        }
+        let mut imported = read(&importer, &self.input, self.scene, !self.json, output)?;
+        let input_space = imported.scene.space;
+        let counts_before = self
+            .json
+            .then(|| Value::from_iter(summary_counts(&imported.scene)));
+
+        if let Some(seconds) = self.bake_frame {
+            if progress {
+                OutputContext::progress("bake", "evaluate", None);
+            }
+            let clip = animation_clip(&imported.scene, self.bake_clip.unwrap_or(0))
+                .map_err(|error| format!("bake {}: {error}", self.input.display()))?;
+            bake::bake(&mut imported.scene, seconds, clip, limits, cancellation)
+                .map_err(|error| format!("bake {}: {error}", self.input.display()))?;
+            if progress {
+                OutputContext::progress("bake", "complete", Some(1.0));
+            }
+        }
+
+        let mut postprocess_diagnostics: Vec<Value> = Vec::new();
+        if let Some(pipeline) = options.pipeline(&self, limits) {
+            let report = |event: PostProcessProgress<'_>| {
+                OutputContext::progress("postprocess", event.pass, Some(event.fraction));
+            };
+            let mut context = PassContext::default().with_cancellation(cancellation.clone());
+            if progress {
+                context = context.with_progress(&report);
+            }
+            let result = pipeline.run_with(&mut imported.scene, &mut context);
+            if self.json && result.is_ok() {
+                postprocess_diagnostics.extend(context.diagnostics().iter().map(|diagnostic| {
+                    diagnostic_json(
+                        Severity::Warning,
+                        diagnostic.code,
+                        &diagnostic.message,
+                        None,
+                    )
+                }));
+            } else {
+                for diagnostic in context.diagnostics() {
+                    output.diagnostic("postprocess", Severity::Warning, diagnostic)?;
+                }
+            }
+            result.map_err(|error| format!("postprocess {}: {error}", self.input.display()))?;
+        }
+
+        let mut exporter = Exporter::default()
+            .with_cancellation(cancellation.clone())
+            .with_mode(self.loss_policy.into())
+            .with_option(GltfBufferLayout::from(self.gltf_buffer))
+            .with_option(GltfCompression::from(options.compress))
+            .with_option(GltfImageLayout::from(self.gltf_images));
+        if self.overwrite {
+            exporter = exporter.with_option(SidecarPolicy::Overwrite);
+        }
+        if self.stl_ascii {
+            exporter = exporter.with_option(StlEncoding::Ascii);
+        }
+        if self.ply_ascii {
+            exporter = exporter.with_option(PlyEncoding::Ascii);
+        }
+        if progress {
+            exporter = exporter.with_progress(|event| {
+                OutputContext::progress("export", event.stage, event.fraction);
+            });
+        }
+        let exported = exporter
+            .export_to_file(&self.output, &imported.scene)
+            .map_err(|error| format!("export {}: {error}", self.output.display()))?;
+        if let Some(counts_before) = counts_before {
+            let output_space = if options.gltf_output {
+                SceneSpace::GLTF
+            } else {
+                imported.scene.space
+            };
+            let export_diagnostics: Vec<_> = exported
+                .diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    diagnostic_json(
+                        Severity::Warning,
+                        diagnostic.code,
+                        &diagnostic.message,
+                        None,
+                    )
+                })
+                .collect();
+            output.json(&json!({
+                "input": self.input.to_string_lossy(),
+                "output": self.output.to_string_lossy(),
+                "input_format": imported.format.id,
+                "output_format": exported.format.id,
+                "input_space": input_space,
+                "output_space": output_space,
+                "counts_before": counts_before,
+                "counts_after": Value::from_iter(summary_counts(&imported.scene)),
+                "diagnostics": {
+                    "import": diagnostics_json(&imported.diagnostics),
+                    "postprocess": postprocess_diagnostics,
+                    "export": export_diagnostics,
+                },
+            }))?;
+        } else {
+            for diagnostic in &exported.diagnostics {
+                output.diagnostic("export", Severity::Warning, diagnostic)?;
+            }
+            if !output.quiet() {
+                output.heading(
+                    "Wrote",
+                    format_args!(" {} ({})", self.output.display(), exported.format.name),
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl From<Space> for SceneSpace {
+    fn from(space: Space) -> Self {
+        match space {
+            Space::Wgpu => Self::WGPU,
+            Space::Vulkan => Self::VULKAN,
+            Space::Opengl => Self::OPENGL,
+            Space::Directx => Self::DIRECTX,
+            Space::Unity => Self::UNITY,
+            Space::Unreal => Self::UNREAL,
+            Space::Gltf => Self::GLTF,
+            Space::Blender => Self::BLENDER,
+        }
+    }
+}
+
+impl From<LossPolicy> for ExportMode {
+    fn from(policy: LossPolicy) -> Self {
+        match policy {
+            LossPolicy::Lenient => Self::Lenient,
+            LossPolicy::Strict => Self::Strict,
+        }
+    }
+}
+
+impl Unit {
+    const fn meters(self) -> f64 {
+        match self {
+            Self::Mm => 0.001,
+            Self::Cm => 0.01,
+            Self::M => 1.0,
+            Self::In => 0.0254,
+        }
+    }
+}
+
+impl From<Buffer> for GltfBufferLayout {
+    fn from(buffer: Buffer) -> Self {
+        match buffer {
+            Buffer::Auto => Self::Auto,
+            Buffer::Embedded => Self::Embedded,
+            Buffer::Separate => Self::Separate,
+        }
+    }
+}
+
+impl From<Images> for GltfImageLayout {
+    fn from(images: Images) -> Self {
+        match images {
+            Images::Embedded => Self::EmbeddedInBuffer,
+            Images::Separate => Self::SeparateFiles,
+        }
+    }
+}
+
+struct NormalizeCoordinates(NormalizeScene);
+
+impl PostProcessPass for NormalizeCoordinates {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
+        self.0.validate(scene)
+    }
+
+    fn run(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<(), PostProcessError> {
+        let unit = scene.space.unit_scale_to_meters.take();
+        let result = self.0.run(scene, context);
+        scene.space.unit_scale_to_meters = unit;
+        result
+    }
+}

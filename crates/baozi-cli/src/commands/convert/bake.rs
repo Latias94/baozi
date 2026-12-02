@@ -1,3 +1,5 @@
+//! Sample an animation or rest pose and bake it within the geometry limits.
+
 use std::error::Error;
 use std::sync::Mutex;
 
@@ -6,9 +8,10 @@ use baozi::postprocess::{PassContext, PostProcessErrorKind, UnifyAndJoinVertices
 use baozi::scene::{AnimationClipId, Primitive};
 use baozi::{CancellationToken, ImportLimits, Scene};
 
-pub(crate) fn bake(
+pub(super) fn bake(
     scene: &mut Scene,
     seconds: f64,
+    clip: Option<AnimationClipId>,
     limits: ImportLimits,
     cancellation: &CancellationToken,
 ) -> Result<(), Box<dyn Error>> {
@@ -22,14 +25,18 @@ pub(crate) fn bake(
     let evaluator = SceneEvaluator::with_vrm_constraints(scene)
         .map_err(|error| format!("could not prepare VRM node constraints: {error}"))?;
     let mut pose = ScenePose::default();
-    if scene.animations.is_empty() {
-        evaluator.evaluate_rest(scene, &mut pose)?;
-    } else {
+    if let Some(clip) = clip {
         evaluator
-            .evaluate_clip(scene, AnimationClipId::new(0), seconds, &mut pose)
+            .evaluate_clip(scene, clip, seconds, &mut pose)
             .map_err(|error| {
-                format!("could not sample the first animation at {seconds}s: {error}")
+                if clip.index() == 0 {
+                    format!("could not sample the first animation at {seconds}s: {error}")
+                } else {
+                    format!("could not sample animation clip {clip} at {seconds}s: {error}")
+                }
             })?;
+    } else {
+        evaluator.evaluate_rest(scene, &mut pose)?;
     }
 
     let details = Mutex::new((None, Vec::new()));

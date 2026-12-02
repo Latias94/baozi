@@ -11,7 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import zipfile
 
 
@@ -72,16 +72,60 @@ class LicenseCommandTests(unittest.TestCase):
 class NativeArchiveTests(unittest.TestCase):
     version = "0.1.0"
     licenses = b"Example dependency 1.2.3\nSPDX: MIT\nFull license terms\n"
+    completions = {
+        "bash": "completions/baozi.bash",
+        "zsh": "completions/_baozi",
+        "fish": "completions/baozi.fish",
+        "powershell": "completions/_baozi.ps1",
+    }
+    pages = (
+        "baozi.1", "baozi-completions.1", "baozi-convert.1", "baozi-diff.1", "baozi-formats.1",
+        "baozi-inspect.1", "baozi-list-deps.1", "baozi-list-scenes.1", "baozi-man.1", "baozi-validate.1",
+    )
 
-    def build_archives(self, folder, binary, targets=package_cli.TARGETS):
+    def build_archives(self, folder, binary, targets=package_cli.TARGETS, *, pages=None):
+        def shell_output(args, *, text=False):
+            self.assertEqual(args[0], str(binary.resolve()))
+            if args[1:] == ["--version"]:
+                self.assertTrue(text)
+                return f"baozi {self.version}\n"
+            self.assertFalse(text)
+            self.assertEqual(args[1], "completions")
+            self.assertIn(args[2], self.completions)
+            return self.completion_content(args[2])
+
+        def write_pages(args, *, check):
+            self.assertTrue(check)
+            self.assertEqual(args[:3], [str(binary.resolve()), "man", "--out-dir"])
+            directory = Path(args[3])
+            self.assertTrue(directory.is_dir())
+            for page in reversed(self.pages if pages is None else pages):
+                (directory / page).write_bytes(self.page_content(page))
+
         with (
-            patch.object(package_cli.subprocess, "check_output", return_value="baozi 0.1.0\n"),
+            patch.object(package_cli.subprocess, "check_output", side_effect=shell_output) as generate,
+            patch.object(package_cli.subprocess, "run", side_effect=write_pages) as man,
             patch.object(
                 package_cli, "cli_license_notices", return_value=self.licenses.decode(),
             ),
         ):
             for target in targets:
                 package_cli.archive(folder, self.version, target, binary)
+        self.assertEqual(generate.call_args_list, [
+            item for _ in targets for item in [
+                call([str(binary.resolve()), "--version"], text=True),
+                *(call([str(binary.resolve()), "completions", shell]) for shell in self.completions),
+            ]
+        ])
+        self.assertEqual(man.call_count, len(targets))
+
+    @staticmethod
+    def completion_content(shell):
+        return f"# baozi {shell} completions\n".encode("ascii")
+
+    @staticmethod
+    def page_content(page):
+        return f".TH {page.removesuffix('.1')} 1\n".encode("ascii")
 
     def test_archives_contain_wrapped_binary_and_notices_and_reject_changed_bytes(self):
         write_text = Path.write_text
@@ -104,6 +148,10 @@ class NativeArchiveTests(unittest.TestCase):
                 "README.md", "LICENSE-APACHE", "LICENSE-MIT",
                 "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt",
             }
+            support = {
+                **{name: self.completion_content(shell) for shell, name in self.completions.items()},
+                **{f"man/{page}": self.page_content(page) for page in self.pages},
+            }
             checksums = []
             for target in package_cli.TARGETS:
                 name = package_cli.archive_name(self.version, target)
@@ -111,17 +159,20 @@ class NativeArchiveTests(unittest.TestCase):
                 wrapper = f"baozi-{self.version}-{target}"
                 zip_archive = target.endswith("-windows-msvc")
                 binary_name = "baozi.exe" if zip_archive else "baozi"
-                expected = {f"{wrapper}/{member}" for member in notices | {binary_name}}
+                directories = [wrapper, f"{wrapper}/completions", f"{wrapper}/man"]
+                expected = sorted(f"{wrapper}/{member}" for member in notices | {binary_name, *support})
                 if zip_archive:
                     with zipfile.ZipFile(path) as packed:
-                        self.assertEqual(set(packed.namelist()), expected | {wrapper + "/"})
+                        self.assertEqual(packed.namelist(), [name + "/" for name in directories] + expected)
                         self.assertEqual(packed.read(f"{wrapper}/{binary_name}"), binary.read_bytes())
                         self.assertEqual(
                             packed.read(f"{wrapper}/THIRD_PARTY_LICENSES.txt"), self.licenses
                         )
+                        for member, data in support.items():
+                            self.assertEqual(packed.read(f"{wrapper}/{member}"), data)
                 else:
                     with tarfile.open(path) as packed:
-                        self.assertEqual(set(packed.getnames()), expected | {wrapper})
+                        self.assertEqual(packed.getnames(), directories + expected)
                         self.assertEqual(
                             packed.extractfile(f"{wrapper}/{binary_name}").read(), binary.read_bytes()
                         )
@@ -129,6 +180,8 @@ class NativeArchiveTests(unittest.TestCase):
                             packed.extractfile(f"{wrapper}/THIRD_PARTY_LICENSES.txt").read(),
                             self.licenses,
                         )
+                        for member, data in support.items():
+                            self.assertEqual(packed.extractfile(f"{wrapper}/{member}").read(), data)
                 line = f"{package_cli.digest(path)}  {name}\n".encode("ascii")
                 self.assertEqual((folder / f"{name}.sha256").read_bytes(), line)
                 checksums.append(line)
@@ -194,12 +247,12 @@ class NativeArchiveTests(unittest.TestCase):
                     path.write_bytes(path.read_bytes()[:-8])
                 else:
                     with zipfile.ZipFile(path) as packed:
-                        members = {
-                            member.filename: packed.read(member) for member in packed.infolist()
+                        members = [
+                            (member, packed.read(member)) for member in packed.infolist()
                             if not member.filename.endswith("THIRD_PARTY_LICENSES.txt")
-                        }
+                        ]
                     with zipfile.ZipFile(path, "w") as packed:
-                        for member, content in members.items():
+                        for member, content in members:
                             packed.writestr(member, content)
                 (folder / f"{name}.sha256").write_bytes(
                     f"{package_cli.digest(path)}  {name}\n".encode("ascii")
@@ -235,6 +288,78 @@ class NativeArchiveTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(SystemExit, "not marked executable"):
                 package_cli.verify(folder, self.version)
+
+    def test_missing_manual_prevents_creating_the_archive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            binary = folder / "input"
+            binary.write_bytes(b"baozi")
+            target = package_cli.TARGETS[0]
+            with self.assertRaisesRegex(SystemExit, "unexpected manual pages"):
+                self.build_archives(folder, binary, (target,), pages=self.pages[:-1])
+            self.assertEqual(list(folder.iterdir()), [binary])
+
+    def test_verify_rejects_a_rechecksummed_tar_with_a_missing_page_or_wrong_tree_mode(self):
+        target = package_cli.TARGETS[0]
+        wrapper = package_cli.wrapper_name(self.version, target)
+        for member_name, failure in (
+            (f"{wrapper}/man/baozi-inspect.1", "expected members"),
+            (f"{wrapper}/completions", "invalid file or directory"),
+        ):
+            with tempfile.TemporaryDirectory() as temporary, self.subTest(member=member_name):
+                folder = Path(temporary)
+                binary = folder / "input"
+                binary.write_bytes(b"baozi")
+                self.build_archives(folder, binary)
+                path = folder / package_cli.archive_name(self.version, target)
+                with tarfile.open(path) as packed:
+                    members = [(member, packed.extractfile(member).read() if member.isfile() else None)
+                               for member in packed.getmembers()]
+                with (
+                    path.open("wb") as stream,
+                    gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed,
+                    tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as packed,
+                ):
+                    for member, data in members:
+                        if member.name == member_name:
+                            if member.isfile():
+                                continue
+                            member.mode = 0o644
+                        packed.addfile(member, BytesIO(data) if data is not None else None)
+                self.assert_rechecksummed_archive_rejected(path, failure)
+
+    def test_verify_rejects_a_rechecksummed_zip_with_a_missing_or_empty_completion(self):
+        target = package_cli.TARGETS[-1]
+        wrapper = package_cli.wrapper_name(self.version, target)
+        for member_name, failure in (
+            (f"{wrapper}/completions/_baozi.ps1", "expected members"),
+            (f"{wrapper}/completions/baozi.bash", "invalid file or directory"),
+        ):
+            with tempfile.TemporaryDirectory() as temporary, self.subTest(member=member_name):
+                folder = Path(temporary)
+                binary = folder / "input"
+                binary.write_bytes(b"baozi")
+                self.build_archives(folder, binary)
+                path = folder / package_cli.archive_name(self.version, target)
+                with zipfile.ZipFile(path) as packed:
+                    members = [(member, packed.read(member)) for member in packed.infolist()]
+                with zipfile.ZipFile(path, "w") as packed:
+                    for member, data in members:
+                        if member.filename == member_name:
+                            if member_name.endswith(".ps1"):
+                                continue
+                            data = b""
+                        packed.writestr(member, data)
+                self.assert_rechecksummed_archive_rejected(path, failure)
+
+    def assert_rechecksummed_archive_rejected(self, path, failure):
+        path.with_name(f"{path.name}.sha256").write_bytes(
+            f"{package_cli.digest(path)}  {path.name}\n".encode("ascii")
+        )
+        with self.assertRaisesRegex(SystemExit, failure):
+            package_cli.verify(path.parent, self.version)
+        self.assertFalse((path.parent / "SHA256SUMS").exists())
+        self.assertEqual(len(list(path.parent.glob("*.sha256"))), len(package_cli.TARGETS))
 
 
 class LicenseNoticeTests(unittest.TestCase):
