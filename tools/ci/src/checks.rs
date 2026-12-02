@@ -432,6 +432,7 @@ impl Plan<'_> {
         }
         if self.options.asan {
             let scratch = scratch.expect("ASan scratch directory");
+            let fuzz_target = fuzz_build_target();
             for target in matrix::select(FUZZ_TARGETS, self.options.shard) {
                 let output_corpus = scratch.directory(target)?;
                 self.cargo_on(
@@ -439,6 +440,8 @@ impl Plan<'_> {
                     &[
                         "fuzz",
                         "run",
+                        "--target",
+                        &fuzz_target,
                         "--features",
                         "fuzzing",
                         "--sanitizer",
@@ -538,4 +541,22 @@ impl Plan<'_> {
         ]);
         Self::release_crates(self.test_on(self.options.toolchain.as_deref(), &["--all-features"]));
     }
+}
+
+/// Resolve an ASan-compatible host target triple so musl-built `cargo-fuzz`
+/// binaries do not default to statically linked `*-linux-musl`.
+fn fuzz_build_target() -> String {
+    if let Ok(target) = env::var("BAOZI_FUZZ_TARGET")
+        && !target.trim().is_empty()
+    {
+        return target;
+    }
+    match (env::consts::ARCH, env::consts::OS) {
+        ("x86_64", "linux") => "x86_64-unknown-linux-gnu",
+        ("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+        ("aarch64", "macos") => "aarch64-apple-darwin",
+        ("x86_64", "macos") => "x86_64-apple-darwin",
+        _ => "x86_64-unknown-linux-gnu",
+    }
+    .to_owned()
 }

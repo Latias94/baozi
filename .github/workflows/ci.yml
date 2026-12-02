@@ -41,8 +41,11 @@ jobs:
           python-version: "3.13"
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny@0.20.2,actionlint
-      - run: actionlint .github/workflows/*.yml
+          tool: cargo-deny@0.20.2
+      - name: Lint GitHub Actions workflows
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
       - run: cargo run --locked -p ci -- lints
       - run: cargo run --locked -p ci -- licenses
 
