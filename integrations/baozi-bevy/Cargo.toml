@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT OR Apache-2.0"
+homepage = "https://frankorz.com/baozi/"
+repository = "https://github.com/Latias94/baozi"
+authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 description = "Load Baozi 3D assets into Bevy scenes"
 publish = false
 

@@ -10,10 +10,34 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "Mingzhen Zhuang", email = "superfrankie621@gmail.com" }]
+keywords = ["3d", "gltf", "glb", "fbx", "usd", "mesh", "geometry", "asset-pipeline"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
 dependencies = ["numpy>=1.26"]
 
 [project.urls]
+Homepage = "https://frankorz.com/baozi/"
+Documentation = "https://frankorz.com/baozi/"
 Repository = "https://github.com/Latias94/baozi"
+Issues = "https://github.com/Latias94/baozi/issues"
+Changelog = "https://github.com/Latias94/baozi/blob/main/CHANGELOG.md"
 
 [tool.maturin]
 module-name = "baozi3d._baozi3d"

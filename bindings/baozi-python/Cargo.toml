@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.95"
 publish = false
 license = "MIT OR Apache-2.0"
+homepage = "https://frankorz.com/baozi/"
+repository = "https://github.com/Latias94/baozi"
+authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 description = "Python bindings for the Baozi 3D asset pipeline"
 
 [workspace]
