@@ -7,7 +7,7 @@ publishable Rust crates share one lockstep version adhering to
 [Semantic Versioning](https://semver.org/) within each `0.x` minor line (see
 [Release policy](docs/contributing/release-policy.md)).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-02
 
 First canonical release of Baozi (replacing the noncanonical `baozi 0.0.1` crates.io
 placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust crates enforce
