@@ -95,6 +95,8 @@ pub enum SceneFeature {
     CubicSplineAnimations,
     /// Nonempty metadata maps, including those on nested mesh data.
     Metadata,
+    /// Nodes with authored visibility set to false.
+    NodeVisibility,
 }
 
 /// The arena entity owning a feature occurrence.
@@ -303,6 +305,7 @@ impl Scene {
             report.record_present(
                 entity,
                 [
+                    (NodeVisibility, !node.visible),
                     (Cameras, !node.cameras.is_empty()),
                     (Lights, !node.lights.is_empty()),
                 ],

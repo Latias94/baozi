@@ -3,7 +3,7 @@ mod material;
 use std::{f32::consts, fmt};
 
 use crate::{
-    Axis, Camera, CameraId, CameraProjection, Light, LightId, LightKind, MaterialId, Scene,
+    Axis, Camera, CameraId, CameraProjection, Light, LightId, LightKind, MaterialId, NodeId, Scene,
 };
 
 /// A scene arena entry addressed by a supported glTF animation pointer.
@@ -16,9 +16,11 @@ pub enum GltfPointerHost {
     Camera(CameraId),
     /// A punctual light definition shared by any nodes which instantiate it.
     Light(LightId),
+    /// A node with a pointer-addressable visibility property.
+    Node(NodeId),
 }
 
-/// A scalar or whole-vector value for a glTF animation pointer.
+/// A boolean, scalar, or whole-vector value for a glTF animation pointer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum AnimationPointerValue {
@@ -30,26 +32,38 @@ pub enum AnimationPointerValue {
     Vec3([f32; 3]),
     /// Four components in glTF property order.
     Vec4([f32; 4]),
+    /// One boolean value.
+    Bool(bool),
 }
 
 impl AnimationPointerValue {
-    /// Borrows the value's components in glTF property order.
+    /// Borrows the value's components in glTF property order. Booleans use `0.0` or `1.0`.
     pub fn as_slice(&self) -> &[f32] {
         match self {
             Self::Scalar(value) => std::slice::from_ref(value),
             Self::Vec2(value) => value,
             Self::Vec3(value) => value,
             Self::Vec4(value) => value,
+            Self::Bool(false) => &[0.0],
+            Self::Bool(true) => &[1.0],
+        }
+    }
+
+    /// Returns the value if the pointer addresses a boolean property.
+    pub fn as_bool(&self) -> Option<bool> {
+        match *self {
+            Self::Bool(value) => Some(value),
+            _ => None,
         }
     }
 }
 
-/// A parsed `KHR_animation_pointer` path for a supported float property.
+/// A parsed `KHR_animation_pointer` path for a supported property.
 ///
-/// The profile covers material factors, material texture slots, punctual lights and camera
-/// projections represented by Baozi. The pointer addresses whole scalars or vectors. Parsing
-/// recognizes the path and index syntax; [`Self::base_value`] resolves it against scene data.
-/// Node and morph paths, vector components, read-only properties, and `extras` are not resolved.
+/// The profile covers material factors, material texture slots, punctual lights, camera
+/// projections, and node visibility. Parsing recognizes the path and index syntax.
+/// [`Self::base_value`] resolves the property against scene data. Node transforms and morph
+/// weights use native animation targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GltfAnimationPointer {
     host: GltfPointerHost,
@@ -66,7 +80,7 @@ impl GltfAnimationPointer {
         let (arena, rest) = pointer.strip_prefix('/')?.split_once('/')?;
         let (arena, rest) = if arena == "extensions" {
             ("lights", rest.strip_prefix("KHR_lights_punctual/lights/")?)
-        } else if arena == "materials" || arena == "cameras" {
+        } else if matches!(arena, "materials" | "cameras" | "nodes") {
             (arena, rest)
         } else {
             return None;
@@ -92,6 +106,10 @@ impl GltfAnimationPointer {
             "lights" => (
                 GltfPointerHost::Light(LightId(index)),
                 Property::Light(LightField::parse(field)?),
+            ),
+            "nodes" if field == "/extensions/KHR_node_visibility/visible" => (
+                GltfPointerHost::Node(NodeId(index)),
+                Property::NodeVisibility,
             ),
             _ => return None,
         };
@@ -120,9 +138,14 @@ impl GltfAnimationPointer {
         self.property.descriptor().name
     }
 
-    /// Returns the number of floating-point components in the property.
+    /// Returns the number of components in the property. A boolean has one component.
     pub fn components(self) -> usize {
         self.property.descriptor().components
+    }
+
+    /// Returns whether this property takes boolean values and requires step interpolation.
+    pub fn is_bool(self) -> bool {
+        self.property == Property::NodeVisibility
     }
 
     /// Checks the shape, finiteness and individual component range of a property value.
@@ -147,6 +170,9 @@ impl GltfAnimationPointer {
             (GltfPointerHost::Light(id), Property::Light(field)) => {
                 field.get(scene.lights.get(id.index())?)
             }
+            (GltfPointerHost::Node(id), Property::NodeVisibility) => {
+                Some(AnimationPointerValue::Bool(scene.node(id)?.visible))
+            }
             _ => None,
         }
     }
@@ -160,6 +186,7 @@ impl fmt::Display for GltfAnimationPointer {
             GltfPointerHost::Light(id) => {
                 write!(f, "/extensions/KHR_lights_punctual/lights/{}", id.0)?
             }
+            GltfPointerHost::Node(id) => write!(f, "/nodes/{}", id.0)?,
         }
         write!(f, "{}/{}", self.parent_path(), self.property_name())
     }
@@ -170,6 +197,7 @@ enum Property {
     Material(material::Property),
     Camera(CameraField),
     Light(LightField),
+    NodeVisibility,
 }
 
 impl Property {
@@ -178,6 +206,12 @@ impl Property {
             Self::Material(field) => field.descriptor(),
             Self::Camera(field) => field.descriptor(),
             Self::Light(field) => field.descriptor(),
+            Self::NodeVisibility => Field {
+                parent: "/extensions/KHR_node_visibility",
+                name: "visible",
+                components: 1,
+                limits: Limits::Boolean,
+            },
         }
     }
 }
@@ -185,6 +219,7 @@ impl Property {
 #[derive(Clone, Copy)]
 enum Limits {
     Any,
+    Boolean,
     Unit,
     NonNegative,
     Positive,
@@ -201,6 +236,7 @@ impl Limits {
         value.is_finite()
             && match self {
                 Self::Any => true,
+                Self::Boolean => matches!(value, 0.0 | 1.0),
                 Self::Unit => (0.0..=1.0).contains(&value),
                 Self::NonNegative => value >= 0.0,
                 Self::Positive => value > 0.0,

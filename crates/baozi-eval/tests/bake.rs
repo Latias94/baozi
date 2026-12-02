@@ -101,6 +101,62 @@ fn bake_pose_checks_provenance_and_remaps_mixed_skin_placements() {
 }
 
 #[test]
+fn bake_pose_preserves_authored_and_inherited_visibility_for_skinned_draws() {
+    let mut node = Node::new();
+    node.transform = AuthoredTransform::Matrix(translated([4.0, 0.0, 0.0]));
+    let mut scene = Scene::new();
+    let visible = scene.add_root_node(node.clone());
+    node.visible = false;
+    let hidden = scene.add_root_node(node);
+    let child = scene.add_child_node(hidden, Node::new()).unwrap();
+    let identity = scene.add_root_node(Node::new());
+    scene[identity].visible = false;
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![bound_triangle()]));
+    let skin = scene.add_skin(Skin::new(vec![hidden], vec![Mat4::IDENTITY]));
+    for owner in [visible, hidden, child, identity] {
+        let instance = scene.add_mesh_instance(owner, mesh).unwrap();
+        scene[instance].skin = Some(skin);
+    }
+
+    let pose = ScenePose::from_rest(&scene).unwrap();
+    let baked = SceneEvaluator::new()
+        .bake_pose_with(&scene, &pose, &BakeOptions::default())
+        .unwrap();
+    baked.validate().unwrap();
+    assert_eq!(baked.nodes.len(), scene.nodes.len() + 2);
+    for (id, node) in scene.nodes_iter() {
+        assert_eq!(baked[id].visible, node.visible);
+        assert_eq!(baked[id].parent, node.parent);
+    }
+    let [shown, local_hidden, inherited_hidden, identity_hidden] = baked.mesh_instances.as_slice()
+    else {
+        panic!("expected all four skinned draws");
+    };
+    assert_ne!(shown.node, visible);
+    assert_ne!(local_hidden.node, hidden);
+    assert_ne!(local_hidden.node, shown.node);
+    assert_eq!(inherited_hidden.node, local_hidden.node);
+    assert_eq!(identity_hidden.node, identity);
+    assert!(!baked[local_hidden.node].visible);
+
+    let effective = baked.compute_effective_visibility();
+    let worlds = baked.compute_world_transforms();
+    for (draw, visible) in [
+        (shown, true),
+        (local_hidden, false),
+        (inherited_hidden, false),
+        (identity_hidden, false),
+    ] {
+        assert_eq!(effective[draw.node.index()], visible);
+        assert_eq!(worlds[draw.node], Mat4::IDENTITY);
+        assert_eq!(
+            baked[draw.mesh].primitives[0].positions.get_f32(0),
+            [4.0, 0.0, 0.0]
+        );
+    }
+}
+
+#[test]
 fn bakes_contiguous_primitive_runs_in_instance_and_placement_order() {
     let mut scene = Scene::new();
     let second_owner = scene.add_root_node(Node::new());
@@ -424,19 +480,32 @@ fn explicit_bitangents_and_collapsed_frames_fail_only_when_deformed() {
 #[test]
 fn supported_animation_pointers_keep_authored_properties() {
     let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    scene[node].visible = false;
     let light = scene.add_light(Light::new(LightKind::Directional, [1.0; 3], 2.0));
     let clip = scene.add_animation(AnimationClip::new(
         1.0,
-        vec![AnimationChannel::new(
-            AnimationTarget::Pointer("/extensions/KHR_lights_punctual/lights/0/intensity".into()),
-            AnimationInterpolation::Step,
-            vec![1.0],
-            AnimationValues::Scalar(vec![10.0]),
-        )],
+        vec![
+            AnimationChannel::new(
+                AnimationTarget::Pointer(
+                    "/extensions/KHR_lights_punctual/lights/0/intensity".into(),
+                ),
+                AnimationInterpolation::Step,
+                vec![1.0],
+                AnimationValues::Scalar(vec![10.0]),
+            ),
+            AnimationChannel::new(
+                AnimationTarget::Pointer("/nodes/0/extensions/KHR_node_visibility/visible".into()),
+                AnimationInterpolation::Step,
+                vec![1.0],
+                AnimationValues::Bool(vec![true]),
+            ),
+        ],
     ));
     let evaluator = SceneEvaluator::new();
     let baked = evaluator.bake_clip(&scene, clip, 1.0).unwrap();
     assert_eq!(baked[light].intensity, 2.0);
+    assert!(!baked[node].visible);
     assert!(baked.animations.is_empty());
 }
 
@@ -476,6 +545,7 @@ fn bake_pose_remaps_vrm_first_person_mesh_annotations_when_skinned_mesh_relocate
     let mut scene = skinned(bound_triangle());
     let host = NodeId(0);
     scene[host].transform = AuthoredTransform::Matrix(translated([1.0, 2.0, 3.0]));
+    scene[host].visible = false;
     let mut vrm = VrmData::new(VrmSpecVersion::V1);
     let first_person = VrmFirstPerson::new(vec![VrmMeshAnnotation::new(
         host,
@@ -505,6 +575,7 @@ fn bake_pose_remaps_vrm_first_person_mesh_annotations_when_skinned_mesh_relocate
     assert!(baked[host].mesh_instances.is_empty());
     assert_eq!(baked[new_host].mesh_instances.len(), 1);
     assert!(baked.roots.contains(&new_host));
+    assert!(!baked.is_node_visible(new_host));
 }
 
 fn triangle() -> Primitive {

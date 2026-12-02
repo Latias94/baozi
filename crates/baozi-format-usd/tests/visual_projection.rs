@@ -29,6 +29,19 @@ fn inherited_visibility_suppresses_attachments_without_destroying_hierarchy() {
         assert_eq!(scene.mesh_instances.len(), 1);
         assert!(scene.lights.is_empty());
         assert!(scene.cameras.is_empty());
+        for (name, visible) in [
+            ("Hidden", false),
+            ("HiddenCamera", true),
+            ("HiddenMesh", true),
+            ("VisibleMesh", true),
+        ] {
+            let node = scene
+                .nodes
+                .iter()
+                .find(|node| node.name.as_deref() == Some(name))
+                .unwrap();
+            assert_eq!(node.visible, visible, "{name}");
+        }
         let names = scene.canonical_node_paths();
         assert!(
             names

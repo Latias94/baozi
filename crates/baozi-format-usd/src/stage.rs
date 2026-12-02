@@ -282,14 +282,12 @@ impl Projection<'_> {
                     UNSUPPORTED_IMAGEABLES.contains(&kind)
                 }
             };
-            let visibility = if read_visibility {
-                authored_visibility(prim, index.path(row), ctx)?
-            } else {
-                None
-            };
-            if visibility == Some(false) {
+            let authored_visible =
+                !read_visibility || authored_visibility(prim, index.path(row), ctx)? != Some(false);
+            if !authored_visible {
                 invisible_until = invisible_until.max(index.ends[row]);
             }
+            // Attachment visibility follows the USD namespace across transform resets.
             let visible = row >= invisible_until;
             let point_instancer = prim_type == "PointInstancer";
             if point_instancer {
@@ -328,6 +326,7 @@ impl Projection<'_> {
                 }
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
+            self.scene[node].visible = authored_visible;
             if !is_geometry(prim_type) {
                 custom_properties::capture(prim, &mut self.scene[node].metadata, self.budget, ctx)?;
             }

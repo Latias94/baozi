@@ -250,10 +250,15 @@ impl Renderer {
                 "render size must be between 1 and {max} pixels per axis"
             )));
         }
-        let evaluated =
+        let mut evaluated =
             evaluate(scene, clip, time).map_err(|error| Error::Scene(error.to_string()))?;
+        // Resolve camera transforms and framing from the full pose.
         let camera = CameraFrame::new(scene, &evaluated, camera, width as f32 / height as f32)?;
-        let uniforms = FrameUniform::new(scene, &evaluated, &camera)?;
+        let visible = scene.compute_effective_visibility();
+        evaluated
+            .draws
+            .retain(|draw| visible[scene[draw.instance].node.index()]);
+        let uniforms = FrameUniform::new(scene, &evaluated, &camera, &visible)?;
         capture(&self.device, || {
             let view = self.buffer(
                 "Baozi frame uniforms",

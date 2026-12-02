@@ -12,6 +12,8 @@ use super::{
 use baozi_export::ExportError;
 
 pub(super) const LIGHTS: &str = "KHR_lights_punctual";
+pub(super) const VISIBILITY: &str = "KHR_node_visibility";
+pub(super) const VISIBILITY_EXTRAS: &str = "gltf.node_visibility.extras";
 const INSTANCING: &str = "EXT_mesh_gpu_instancing";
 
 pub(super) struct Graph {
@@ -45,6 +47,17 @@ impl Graph {
             )?;
             builder.attach_xmp(&mut output, &node.metadata, &format!("node {}", id.index()))?;
             transform(builder, &mut output, node.transform)?;
+            let mut visibility = Map::new();
+            if !node.visible {
+                visibility.insert("visible".into(), Value::Bool(false));
+            }
+            if let Some(extras) = node.metadata.get(VISIBILITY_EXTRAS) {
+                visibility.insert("extras".into(), metadata_value(builder.ctx, extras)?);
+            }
+            if !visibility.is_empty() {
+                builder.extend(VISIBILITY);
+                extension(&mut output, VISIBILITY, Value::Object(visibility));
+            }
             if !node.children.is_empty() {
                 output.insert(
                     "children".into(),
@@ -324,6 +337,7 @@ impl Graph {
     }
 
     fn child(&mut self, parent: usize, child: Map<String, Value>) -> usize {
+        // Generated attachment nodes inherit visibility from their source node.
         let index = self.nodes.len();
         self.nodes.push(child);
         let children = self.nodes[parent]

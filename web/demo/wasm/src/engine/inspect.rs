@@ -61,6 +61,8 @@ pub struct NodeDto {
     pub canonical_path: String,
     pub depth: usize,
     pub transform_kind: &'static str,
+    pub visible: bool,
+    pub effective_visible: bool,
     pub mesh_count: usize,
     pub camera_count: usize,
     pub light_count: usize,
@@ -277,6 +279,7 @@ pub fn bevy_0_20_capabilities() -> SceneCapabilities {
         CubicSplineAnimations,
         Cameras,
         Lights,
+        NodeVisibility,
         Unlit,
         Ior,
         Clearcoat,
@@ -384,6 +387,7 @@ pub fn build_inspection(
         .collect();
 
     let canonical_paths = scene.canonical_node_paths();
+    let effective_visibility = scene.compute_effective_visibility();
     let mut nodes = Vec::with_capacity(scene.nodes.len());
     let mut stack: Vec<(NodeId, usize)> = scene.roots.iter().rev().map(|&id| (id, 0)).collect();
     let mut visited = vec![false; scene.nodes.len()];
@@ -394,6 +398,18 @@ pub fn build_inspection(
         }
         visited[index] = true;
         let node = &scene.nodes[index];
+        let effective_visible = effective_visibility[index];
+        let mut metadata = format_metadata(&node.metadata);
+        if !effective_visible {
+            metadata.push(MetadataEntryDto {
+                key: "Node visibility".into(),
+                value: if node.visible {
+                    "Hidden by ancestor".into()
+                } else {
+                    "Hidden".into()
+                },
+            });
+        }
         nodes.push(NodeDto {
             id: index,
             name: node
@@ -410,10 +426,12 @@ pub fn build_inspection(
                 AuthoredTransform::Matrix(_) => "Matrix",
                 _ => "Other",
             },
+            visible: node.visible,
+            effective_visible,
             mesh_count: node.mesh_instances.len(),
             camera_count: node.cameras.len(),
             light_count: node.lights.len(),
-            metadata: format_metadata(&node.metadata),
+            metadata,
         });
         for &child in node.children.iter().rev() {
             stack.push((child, depth + 1));

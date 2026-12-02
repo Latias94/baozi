@@ -1,8 +1,8 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
     AnimationPointerValue, AnimationTarget, AnimationValues, AuthoredTransform, EulerOrder,
-    LogicalMesh, Mat4, Material, MorphTargetInfo, Node, NodeId, PbrMetallicRoughness, Quat, Scene,
-    Vec3,
+    GltfPointerHost, LogicalMesh, Mat4, Material, MorphTargetInfo, Node, NodeId,
+    PbrMetallicRoughness, Quat, Scene, Vec3,
 };
 use baozi_eval::{EvalError, SceneEvaluator, ScenePose};
 
@@ -556,4 +556,95 @@ fn pointer_evaluation_supports_dispersion_and_diffuse_transmission() {
     assert_eq!(mid[0].1, AnimationPointerValue::Scalar(0.6));
     assert_eq!(mid[1].1, AnimationPointerValue::Scalar(0.5));
     assert_eq!(mid[2].1, AnimationPointerValue::Vec3([0.5, 0.5, 0.5]));
+}
+
+#[test]
+fn visibility_pointer_holds_step_keys_and_falls_back_to_authored_visibility() {
+    let mut scene = Scene::new();
+    let parent = scene.add_root_node(Node::new());
+    scene[parent].visible = false;
+    let child = scene.add_child_node(parent, Node::new()).unwrap();
+    let mut channel = AnimationChannel::new(
+        AnimationTarget::Pointer("/nodes/1/extensions/KHR_node_visibility/visible".into()),
+        AnimationInterpolation::Step,
+        vec![1.0, 2.0, 3.0],
+        AnimationValues::Bool(vec![false, true, false]),
+    );
+    channel.extrapolation = AnimationExtrapolation::SourceDefault;
+    let clip = scene.add_animation(AnimationClip::new(3.0, vec![channel]));
+    scene.validate().unwrap();
+    let evaluator = SceneEvaluator::new();
+    for (time, expected) in [
+        (0.0, true),
+        (1.0, false),
+        (1.5, false),
+        (2.0, true),
+        (2.5, true),
+        (3.0, false),
+        (4.0, true),
+    ] {
+        let samples = evaluator.evaluate_pointers_at(&scene, clip, time).unwrap();
+        let [(pointer, value)] = samples.as_slice() else {
+            panic!("expected one visibility sample");
+        };
+        assert_eq!(pointer.host(), GltfPointerHost::Node(child));
+        assert_eq!(value.as_bool(), Some(expected));
+    }
+    assert!(scene[child].visible);
+    assert!(!scene.is_node_visible(child));
+}
+
+#[test]
+fn visibility_pointer_rejects_nonstep_interpolation_and_invalid_key_payloads() {
+    let mut scene = Scene::new();
+    scene.add_root_node(Node::new());
+    scene.add_material(Material::pbr_metallic_roughness(
+        PbrMetallicRoughness::default(),
+    ));
+    let numeric = AnimationChannel::new(
+        AnimationTarget::Pointer("/materials/0/pbrMetallicRoughness/roughnessFactor".into()),
+        AnimationInterpolation::Step,
+        vec![1.0],
+        AnimationValues::Scalar(vec![0.5]),
+    );
+    let evaluator = SceneEvaluator::new();
+    let mut output = Vec::new();
+    for (interpolation, values) in [
+        (
+            AnimationInterpolation::Linear,
+            AnimationValues::Bool(vec![false, true]),
+        ),
+        (
+            AnimationInterpolation::CubicSpline,
+            AnimationValues::Bool(vec![false; 6]),
+        ),
+        (
+            AnimationInterpolation::Step,
+            AnimationValues::Bool(vec![false]),
+        ),
+        (
+            AnimationInterpolation::Step,
+            AnimationValues::Bool(vec![false, true, false]),
+        ),
+        (
+            AnimationInterpolation::Step,
+            AnimationValues::Scalar(vec![0.0, 1.0]),
+        ),
+    ] {
+        let mut channel = AnimationChannel::new(
+            AnimationTarget::Pointer("/nodes/0/extensions/KHR_node_visibility/visible".into()),
+            interpolation,
+            vec![1.0, 2.0],
+            values,
+        );
+        channel.extrapolation = AnimationExtrapolation::SourceDefault;
+        let clip = scene.add_animation(AnimationClip::new(2.0, vec![numeric.clone(), channel]));
+        for time in [0.0, 1.5] {
+            assert!(matches!(
+                evaluator.evaluate_pointers_into(&scene, clip, time, &mut output),
+                Err(EvalError::InvalidData(_))
+            ));
+            assert!(output.is_empty());
+        }
+    }
 }

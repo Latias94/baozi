@@ -22,7 +22,7 @@ pub enum NormalizeMode {
     RootTransform,
     /// Flatten static placements into geometry at identity, sharing identical baked meshes.
     /// Expanded placements keep their order and may shift later mesh instance IDs.
-    /// Rejects scenes with animation clips or skins. Morphed meshes, protected subtrees,
+    /// Rejects scenes with animation clips or skins. Morphed meshes, hidden or protected subtrees,
     /// and placements with material lengths affected by scale or shear stay under the fitted
     /// hierarchy.
     BakeGeometry,

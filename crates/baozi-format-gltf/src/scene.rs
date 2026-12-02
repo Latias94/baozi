@@ -22,7 +22,7 @@ use crate::budget::{DecodeBudget, decoded_array};
 use crate::integer;
 use crate::mesh::read_mesh;
 use crate::resources::Resources;
-use crate::schema::{Document, Extensions, id, item};
+use crate::schema::{Document, Extensions, NODE_VISIBILITY, id, item, metadata_value};
 
 pub(crate) use animation::{RawAnimation, read_animations};
 use attachment::Attachments;
@@ -61,6 +61,31 @@ impl RawNode {
     pub(crate) fn children(&self) -> &[usize] {
         self.children.as_deref().unwrap_or_default()
     }
+
+    fn visibility(&self, index: usize) -> Result<Option<RawVisibility<'_>>, ImportError> {
+        self.extensions
+            .as_ref()
+            .and_then(|extensions| extensions.get(NODE_VISIBILITY))
+            .map(|raw| {
+                serde_json::from_str(raw.get()).map_err(|error| {
+                    ImportError::invalid_data(format!("{NODE_VISIBILITY} on node {index}: {error}"))
+                })
+            })
+            .transpose()
+    }
+}
+
+#[derive(Deserialize)]
+struct RawVisibility<'a> {
+    visible: Option<bool>,
+    #[serde(default, borrow, deserialize_with = "visibility_extras")]
+    extras: Option<&'a RawValue>,
+}
+
+fn visibility_extras<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -137,14 +162,14 @@ pub(crate) fn read_scene(
     let budget = resources.budget();
     let variant_count = scene.material_variants.len();
     for (index, raw) in doc.nodes.iter().enumerate() {
+        ctx.check_cancelled()?;
+        let visibility = raw.visibility(index)?;
         let Some(node_id) = nodes[index] else {
             if ctx.mode() == ImportMode::Strict && raw.matrix.is_some() {
-                ctx.check_cancelled()?;
                 transform(raw, index, ctx)?;
             }
             continue;
         };
-        ctx.check_cancelled()?;
         let mut node = Node::new();
         node.name = raw.name.clone();
         node.parent = parents[index].and_then(|parent| nodes[parent]);
@@ -156,6 +181,14 @@ pub(crate) fn read_scene(
         node.transform = transform(raw, index, ctx)?;
         node.source_index = crate::provenance::index(index)?;
         node.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        if let Some(visibility) = visibility {
+            node.visible = visibility.visible.unwrap_or(true);
+            if let Some(raw) = visibility.extras {
+                let value = serde_json::from_str(raw.get()).map_err(crate::schema::json_error)?;
+                node.metadata
+                    .insert("gltf.node_visibility.extras".into(), metadata_value(value));
+            }
+        }
         if let Some(packet) = doc.xmp.resolve(raw.extensions.as_ref(), ctx)? {
             node.metadata.insert(crate::xmp::NAME.into(), packet);
         }

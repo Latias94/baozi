@@ -174,6 +174,13 @@ impl StaticScene<'_> {
         node: NodeId,
     ) -> Result<NodeId, EvalError> {
         // World-space skin vertices need a neutral host to preserve winding.
+        if pose.worlds()[node] == Mat4::IDENTITY {
+            return Ok(node);
+        }
+        let visible = self
+            .effective_visibility
+            .get_or_insert_with(|| scene.compute_effective_visibility())[node.index()];
+
         // Give VRM first-person annotated nodes their own identity host so annotations stay valid.
         let has_vrm_annotation = scene
             .vrm
@@ -185,24 +192,24 @@ impl StaticScene<'_> {
                     .iter()
                     .any(|annotation| annotation.node == node)
             });
-        if pose.worlds()[node] == Mat4::IDENTITY {
-            Ok(node)
-        } else if has_vrm_annotation {
+        if has_vrm_annotation {
             if let Some(&host) = self.annotated_hosts.get(&node) {
-                Ok(host)
-            } else {
-                let host = self.alloc_world_host()?;
-                self.annotated_hosts.try_reserve(1)?;
-                self.annotated_hosts.insert(node, host);
-                Ok(host)
+                return Ok(host);
             }
-        } else if let Some(root) = self.world_root {
-            Ok(root)
-        } else {
-            let root = self.alloc_world_host()?;
-            self.world_root = Some(root);
-            Ok(root)
+            let host = self.alloc_world_host(visible)?;
+            self.annotated_hosts.try_reserve(1)?;
+            self.annotated_hosts.insert(node, host);
+            return Ok(host);
         }
+
+        // Shared identity hosts group draws with the same effective visibility.
+        let index = usize::from(visible);
+        if let Some(root) = self.world_roots[index] {
+            return Ok(root);
+        }
+        let root = self.alloc_world_host(visible)?;
+        self.world_roots[index] = Some(root);
+        Ok(root)
     }
 
     fn prepare_skin(&self, source: &LogicalMesh) -> Result<HashMap<usize, Primitive>, EvalError> {

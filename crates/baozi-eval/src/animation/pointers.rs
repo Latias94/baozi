@@ -34,6 +34,11 @@ fn sample_channel(
     pointer: GltfAnimationPointer,
     base: Value,
 ) -> Result<Value, EvalError> {
+    if pointer.is_bool() && channel.interpolation != AnimationInterpolation::Step {
+        return Err(EvalError::InvalidData(
+            "boolean animation pointers require STEP interpolation",
+        ));
+    }
     let stride = match channel.interpolation {
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier => 3,
         AnimationInterpolation::Step | AnimationInterpolation::Linear => 1,
@@ -46,6 +51,15 @@ fn sample_channel(
         .ok_or(EvalError::InvalidData("animation sample count overflow"))?;
     let sample = Sample::at(channel, time, stride)?;
     match (&channel.values, base) {
+        (AnimationValues::Bool(rows), Value::Bool(base)) => {
+            check_sample_count(rows.len(), count)?;
+            let value = match sample {
+                Some(Sample::Key(index)) => rows[index],
+                None => base,
+                _ => unreachable!("STEP interpolation only samples keys"),
+            };
+            Ok(Value::Bool(value))
+        }
         (AnimationValues::Scalar(rows), Value::Scalar(base)) => {
             let [value] = components(
                 rows.as_chunks::<1>().0,

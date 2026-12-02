@@ -149,6 +149,14 @@ pub(super) fn transform_target(target: &AnimationTarget) -> Option<NodeId> {
     }
 }
 
+pub(super) fn node_pointer(path: &str) -> Option<(GltfAnimationPointer, NodeId)> {
+    let pointer = GltfAnimationPointer::parse(path)?;
+    let GltfPointerHost::Node(node) = pointer.host() else {
+        return None;
+    };
+    Some((pointer, node))
+}
+
 pub(super) fn vrm_nodes(scene: &Scene) -> impl Iterator<Item = NodeId> + '_ {
     scene
         .vrm

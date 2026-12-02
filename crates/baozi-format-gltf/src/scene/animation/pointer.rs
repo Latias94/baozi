@@ -1,10 +1,12 @@
+use std::borrow::Cow;
+
 use baozi_core::{AnimationValues, GltfAnimationPointer, GltfPointerHost, Scene};
 use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
 use serde::Deserialize;
 
-use super::{RawTarget, SceneProjection};
+use super::{RawTarget, Resolution, ResolvedTarget, SceneProjection};
 use crate::{
-    accessor::{AccessorData, Shape},
+    accessor::{AccessorData, Component, Shape},
     materials::Appearance,
     resources::Resources,
     schema::{Document, item},
@@ -15,7 +17,7 @@ const NAME: &str = "KHR_animation_pointer";
 #[derive(Deserialize)]
 struct RawPointer<'a> {
     #[serde(borrow)]
-    pointer: std::borrow::Cow<'a, str>,
+    pointer: Cow<'a, str>,
 }
 
 pub(super) fn is_pointer(target: &RawTarget) -> bool {
@@ -32,10 +34,26 @@ pub(super) struct Projection<'a> {
     required: bool,
 }
 
-pub(super) enum Resolution {
-    Retained(GltfAnimationPointer),
-    OutsideScene,
-    SkippedTexture,
+pub(super) fn read_path(target: &RawTarget) -> Result<Cow<'_, str>, ImportError> {
+    if target.path != "pointer" || target.node.is_some() {
+        return Err(ImportError::invalid_data(
+            "requires path 'pointer' and no target node",
+        ));
+    }
+    let raw = target
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get(NAME))
+        .ok_or_else(|| ImportError::invalid_data("has no KHR_animation_pointer payload"))?;
+    if !raw.get().starts_with('{') {
+        return Err(ImportError::invalid_data(format!(
+            "requires a {NAME} object"
+        )));
+    }
+    let raw = serde_json::from_str::<RawPointer<'_>>(raw.get()).map_err(|error| {
+        ImportError::invalid_data(format!("has an invalid {NAME} payload: {error}"))
+    })?;
+    Ok(raw.pointer)
 }
 
 impl<'a> Projection<'a> {
@@ -53,24 +71,11 @@ impl<'a> Projection<'a> {
 
     pub(super) fn resolve(
         &self,
-        target: &RawTarget,
+        path: &str,
         graph: &SceneProjection,
         scene: &Scene,
-    ) -> Result<Resolution, ImportError> {
-        if target.path != "pointer" || target.node.is_some() {
-            return Err(ImportError::invalid_data(
-                "requires path 'pointer' and no target node",
-            ));
-        }
-        let raw = target
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get(NAME))
-            .ok_or_else(|| ImportError::invalid_data("has no KHR_animation_pointer payload"))?;
-        let raw = serde_json::from_str::<RawPointer<'_>>(raw.get()).map_err(|error| {
-            ImportError::invalid_data(format!("has an invalid {NAME} payload: {error}"))
-        })?;
-        let pointer = GltfAnimationPointer::parse(&raw.pointer).ok_or_else(|| {
+    ) -> Result<Resolution<'static>, ImportError> {
+        let pointer = GltfAnimationPointer::parse(path).ok_or_else(|| {
             ImportError::invalid_data("has a malformed or unsupported property path")
         })?;
         let host = match pointer.host() {
@@ -118,6 +123,20 @@ impl<'a> Projection<'a> {
                     .copied()
                     .map(GltfPointerHost::Light)
             }
+            GltfPointerHost::Node(source) => {
+                let node = item(&graph.nodes, source.index(), "animation pointer node")?;
+                if !self
+                    .doc
+                    .pointer_hosts
+                    .node_visibilities
+                    .contains(&source.index())
+                {
+                    return Err(ImportError::invalid_data(format!(
+                        "{pointer} has no authored parent object"
+                    )));
+                }
+                node.map(GltfPointerHost::Node)
+            }
             _ => return Err(ImportError::invalid_data("has an unsupported arena")),
         };
         let Some(projected) = host.and_then(|host| pointer.with_host(host)) else {
@@ -128,7 +147,7 @@ impl<'a> Projection<'a> {
                 "{pointer} has no supported authored or default value"
             )));
         }
-        Ok(Resolution::Retained(projected))
+        Ok(Resolution::Retained(ResolvedTarget::Pointer(projected)))
     }
 
     fn texture_transform_defined(&self, material: usize, slot: &'static str) -> bool {
@@ -171,6 +190,24 @@ pub(super) fn read_values(
 ) -> Result<AnimationValues, ImportError> {
     let output = item(&doc.accessors, index, "animation pointer output accessor")?;
     let (shape, component, normalized) = output.encoding();
+    if pointer.is_bool() {
+        if (shape, component, normalized) != (Shape::Scalar, Component::U8, false)
+            || output.count() != count
+        {
+            return Err(ImportError::invalid_data(format!(
+                "animation pointer output accessor {index} must be non-normalized SCALAR UNSIGNED_BYTE with one value per key for {pointer}"
+            )));
+        }
+        let mut values = resources
+            .budget()
+            .array(count, "glTF boolean animation values")?;
+        let data = AccessorData::open(&resources.buffers, index, count, false, ctx)?;
+        data.for_each(ctx, |_, row| {
+            values.push(row[0] != 0.0);
+            Ok(())
+        })?;
+        return Ok(AnimationValues::Bool(values));
+    }
     if shape.lanes() != pointer.components()
         || matches!(shape, Shape::Mat2 | Shape::Mat3 | Shape::Mat4)
         || output.count() != count

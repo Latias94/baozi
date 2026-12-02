@@ -7,7 +7,9 @@ use baozi_core::{MeshId, MetadataValue, NodeId, Scene, TextureRole};
 use serde_json::{Map, Value, map::Entry};
 
 use super::{
-    Builder, appearance, extension_metadata_key, geometry::MeshVariants, graph::LIGHTS,
+    Builder, appearance, extension_metadata_key,
+    geometry::MeshVariants,
+    graph::{LIGHTS, VISIBILITY},
     insert_extras, invalid,
 };
 use baozi_export::{CancellationToken, ExportContext, ExportError, ExportMode, ExportOption};
@@ -35,6 +37,7 @@ const BUILTIN_EXTENSIONS: &[&str] = &[
     "KHR_materials_variants",
     "KHR_materials_volume",
     "KHR_mesh_quantization",
+    VISIBILITY,
     "KHR_texture_basisu",
     "KHR_texture_transform",
     "KHR_xmp_json_ld",

@@ -48,7 +48,8 @@ accessor normalization. [Core specification][gltf-spec] · [Differential suite][
 
 ## glTF extensions
 
-The inventory uses Khronos `da88a3bbbe16`. It covers 28 ratified entries, nine in-progress
+The inventory uses Khronos `da88a3bbbe16`. Baozi supports 23 of the 28 ratified entries
+in the profiles below. The inventory also covers nine in-progress
 extension entries, three multi-vendor entries and three archived entries. The separately
 published `KHR_meshopt_compression` release candidate and the community `KHR_audio_emitter`
 draft also have rows. The registry's external-references project is a proposal. The
@@ -70,7 +71,7 @@ mappings. The P2 rows use this shared policy and its generic tests.
 
 | Standard / Clause / Extension | Import | IR / Eval / Postprocess | Export | Strict / Lenient Behavior & Diagnostic Code | Evidence (Test / Oracle) | Gap / Priority |
 | --- | --- | --- | --- | --- | --- | --- |
-| `KHR_animation_pointer` | Whole floating-point properties on materials, texture transforms, cameras and punctual lights | Typed targets and independent `evaluate_pointers_at` sampling | Supported pointers | An unsupported target fails in Strict or when the extension is required. Lenient may omit optional opaque targets with `gltf-animation-pointer`. Writer loss uses `gltf.animation_pointer`. | [Target tests][gltf-pointer-import], [sampling][eval-animation], [writer][gltf-pointer-export] | Partial target profile |
+| `KHR_animation_pointer` | Whole floating-point properties on materials, texture transforms, cameras and punctual lights. Node TRS, morph weights and boolean visibility. | TRS and weights use native channels. `evaluate_pointers_at` samples retained property pointers, including STEP visibility. | Writes native TRS and weight channels and supported property pointers. | Both modes reject duplicate targets, including aliases between core and pointer channels. An unsupported target fails in Strict or when the extension is required. Lenient may omit optional opaque targets with `gltf-animation-pointer`. Writer loss uses `gltf.animation_pointer`. | [Target tests][gltf-pointer-import], [sampling][eval-animation], [writer][gltf-pointer-export] | Whole-property profile |
 | `KHR_draco_mesh_compression` | Configured decoder, including optional `baozi/draco` | Validates the decoder's accessor output | Decoded geometry can be exported with another encoding | Required Draco fails without a decoder. Optional Draco can use a readable accessor fallback. Lenient stale extrema use `gltf-draco-accessor-bounds`. | [Decoder dispatch and fallback][gltf-draco], [Draco GLB parity][draco-decode] | Supported decode subset. Draco encoding is unavailable. |
 | `KHR_gaussian_splatting` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Ratified registry entry][gltf-registry] | P2 |
 | `KHR_interactivity` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Ratified specification][gltf-interactivity] | P2 |
@@ -92,7 +93,7 @@ mappings. The P2 rows use this shared policy and its generic tests.
 | `KHR_mesh_quantization` | Normalized and unnormalized integer mesh attributes | Decoded typed attributes | Opt-in quantization of eligible attributes | Direction quantization loss uses `gltf.quantization`. | [Quantized attribute import][gltf-mesh], [encoding and readback][gltf-compression] | Supported attribute subset |
 | `KHR_node_hoverability` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Ratified registry entry][gltf-registry] | P2 |
 | `KHR_node_selectability` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Ratified registry entry][gltf-registry] | P2 |
-| `KHR_node_visibility` | — | — | — | [Unrecognized extension policy](#unrecognized-extension-policy) | [Ratified registry entry][gltf-registry] | P2 |
+| `KHR_node_visibility` | Node boolean `visible` with a default of `true`. Animation pointers require the enclosing extension object. | Visibility inherits through the node hierarchy for meshes and lights. Cameras, transforms and skin deformation remain active. | Writes hidden nodes and animated visibility as STEP with non-normalized `SCALAR` `UNSIGNED_BYTE` values. | Strict checks declarations, node hosts and payload fields. Both modes require boolean values and compatible animation output. | [Ratified specification][gltf-node-visibility], [import and animation tests][gltf-pointer-import], [Strict readback][gltf-export] | Supported |
 | `KHR_texture_basisu` | Validates supported encoded KTX2 framing | Encoded bytes and bindings | Embedded or external Basis KTX2 | Invalid required payloads fail. Eligible Lenient fallback uses `gltf-texture-source`. | [KTX2 descriptor and level-length tests][gltf-material-import], [embedded readback][gltf-modern], [sidecar readback][gltf-export] | Supported container subset. [Codec details](#other-formats-and-texture-standards) |
 | `KHR_texture_transform` | UV transform and UV set override on supported texture-info hosts | Typed binding transform, pointer sampling and eligible UV baking | Representable binding transforms | Strict validates the host. Pointer tracks affected by UV remapping follow `gltf.animation_pointer`. | [Host checks][gltf-compat], [UV baking][vrm-material-remap], [material readback][gltf-pbr-export], [pointer writer][gltf-pointer-export] | Supported binding subset |
 | `KHR_xmp_json_ld` | Root packets and references on `asset`, `scene`, `node`, `mesh`, `material`, `image` and `animation` | JSON-LD packet metadata on the owning entities, with bounded fanout | Deduplicated packets and per-host references | Strict checks packet structure and host placement. Lenient can recover with `gltf-xmp` or `gltf-extension-host`. Export uses `gltf.xmp_packet`. | [All seven hosts and malformed input][gltf-xmp-import], [deduplication and losses][gltf-xmp-export] | Supported metadata projection |
@@ -363,6 +364,7 @@ capability and loss rules. [Library and CLI overview](support-matrix.md#scene-pr
 [gltf-export]: ../../crates/baozi/tests/gltf_export.rs
 [gltf-extension-check]: ../../crates/baozi-format-gltf/src/lib.rs#L294
 [gltf-extensions]: https://github.com/KhronosGroup/glTF/tree/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos
+[gltf-node-visibility]: https://github.com/KhronosGroup/glTF/tree/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos/KHR_node_visibility
 [gltf-extras]: ../../crates/baozi/tests/gltf_export.rs#L773
 [gltf-extrema]: ../../crates/baozi-format-gltf/src/accessor/decode.rs#L274
 [gltf-instancing]: ../../crates/baozi-format-gltf/tests/instancing.rs

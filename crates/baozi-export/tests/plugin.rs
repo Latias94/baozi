@@ -470,3 +470,40 @@ fn default_registry_has_only_enabled_plugins() {
         .collect();
     assert_eq!(registered, expected);
 }
+
+#[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
+#[test]
+fn classic_mesh_exporters_report_visibility_loss() {
+    use baozi_core::{LogicalMesh, Node, Primitive, SceneSpace, TopologyKind};
+
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::UNKNOWN;
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    )]));
+    let root = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(root, mesh).unwrap();
+    let mut hidden = scene.clone();
+    hidden[root].visible = false;
+
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let lenient = Exporter::default().with_mode(ExportMode::Lenient);
+    for (name, enabled) in [
+        ("part.obj", cfg!(feature = "format-obj")),
+        ("part.ply", cfg!(feature = "format-ply")),
+        ("part.stl", cfg!(feature = "format-stl")),
+    ] {
+        if !enabled {
+            continue;
+        }
+        let (visible, report) = strict.export_to_bytes(name, &scene).unwrap();
+        assert!(report.diagnostics.is_empty(), "{name}");
+        let error = strict.export_to_bytes(name, &hidden).unwrap_err();
+        assert_eq!(error.code(), "export.visibility", "{name}");
+        let (bytes, report) = lenient.export_to_bytes(name, &hidden).unwrap();
+        assert_eq!(report.diagnostics.len(), 1, "{name}");
+        assert_eq!(report.diagnostics[0].code, "export.visibility", "{name}");
+        assert_eq!(bytes, visible, "{name}");
+    }
+}

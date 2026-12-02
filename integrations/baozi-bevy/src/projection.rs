@@ -67,7 +67,12 @@ impl Graph {
                 BaoziLoadError::Projection(format!("node {}: {reason}", paths[index]))
             })?;
             let name = node.name.take().unwrap_or_else(|| paths[index].clone());
-            let mut entity = world.spawn((Name::new(name), transform, Visibility::Inherited));
+            let visibility = if node.visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            let mut entity = world.spawn((Name::new(name), transform, visibility));
             if animated {
                 entity.insert((targets[index], AnimatedBy(root)));
             }
@@ -185,6 +190,7 @@ fn add_instances(
                 let mut drawable = world.spawn((
                     Mesh3d(asset.mesh.clone()),
                     MeshMaterial3d(materials.get(asset.material).clone()),
+                    Visibility::Inherited,
                     ChildOf(entity),
                 ));
                 if let Some(skin) = skin.as_ref().filter(|_| asset.skinned) {

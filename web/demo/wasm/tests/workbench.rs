@@ -16,6 +16,116 @@ fn sample_bytes(name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn visibility_filters_workbench_previews_and_meshlets() {
+    let document = br#"{
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0,2]}],
+        "extensionsUsed":["KHR_node_visibility","KHR_lights_punctual"],
+        "extensions":{"KHR_lights_punctual":{"lights":[{"type":"point","range":5.0}]}},
+        "nodes":[
+            {"name":"Hidden","children":[1],"mesh":1,"extensions":{
+                "KHR_node_visibility":{"visible":false},"KHR_lights_punctual":{"light":0}
+            }},
+            {"name":"Inherited","mesh":0,"camera":0,"translation":[2,0,0],
+             "extensions":{"KHR_lights_punctual":{"light":0}}},
+            {"name":"Visible","mesh":0,"extensions":{"KHR_lights_punctual":{"light":0}}}
+        ],
+        "cameras":[{"type":"perspective","perspective":{"yfov":1.0,"znear":0.1}}],
+        "meshes":[
+            {"primitives":[{"attributes":{"POSITION":0}}]},
+            {"primitives":[{"attributes":{"POSITION":0}}]}
+        ],
+        "buffers":[{"uri":"geometry.bin","byteLength":36}],
+        "bufferViews":[{"buffer":0,"byteLength":36,"target":34962}],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}
+        ]
+    }"#;
+    let geometry = [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        .into_iter()
+        .flatten()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let mut session = WorkbenchSession::new();
+    let loaded = session
+        .load_files(
+            vec![
+                ("model.gltf".into(), document.to_vec()),
+                ("geometry.bin".into(), geometry),
+            ],
+            None,
+            &LoadConfig::default(),
+            |_, _| {},
+        )
+        .unwrap();
+    let processed = session
+        .apply_pipeline(&PipelineConfig {
+            pretransform_vertices: true,
+            ..PipelineConfig::default()
+        })
+        .unwrap();
+
+    for (inspection, preview_glb) in [
+        (&loaded.summary.inspection, &loaded.preview_glb),
+        (&processed.inspection, &processed.preview_glb),
+    ] {
+        assert_eq!(inspection.counts.mesh_instances, 3);
+        let flags: Vec<_> = inspection
+            .nodes
+            .iter()
+            .map(|node| (node.name.as_str(), node.visible, node.effective_visible))
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                ("Hidden", false, false),
+                ("Inherited", true, false),
+                ("Visible", true, true)
+            ]
+        );
+        for (node, status) in inspection
+            .nodes
+            .iter()
+            .zip(["Hidden", "Hidden by ancestor"])
+        {
+            assert!(
+                node.metadata
+                    .iter()
+                    .any(|entry| { entry.key == "Node visibility" && entry.value == status })
+            );
+        }
+
+        let preview = load_bytes("preview.glb", preview_glb).unwrap().scene;
+        assert_eq!(preview.mesh_instances.len(), 1);
+        let [hidden, inherited, visible] = ["Hidden", "Inherited", "Visible"].map(|label| {
+            preview
+                .nodes_iter()
+                .find_map(|(id, node)| (node.name.as_deref() == Some(label)).then_some(id))
+                .unwrap()
+        });
+        assert!(!preview[hidden].visible);
+        assert!(!preview.is_node_visible(inherited));
+        assert!(preview[hidden].lights.is_empty());
+        assert!(preview[inherited].lights.is_empty());
+        assert_eq!(preview[inherited].cameras.len(), 1);
+        assert_eq!(preview[inherited].parent, Some(hidden));
+        assert_eq!(
+            preview[inherited]
+                .transform
+                .to_matrix()
+                .transform_point3(baozi::Vec3::ZERO)
+                .x,
+            2.0
+        );
+        assert_eq!(preview[visible].mesh_instances.len(), 1);
+        assert_eq!(preview[visible].lights.len(), 1);
+    }
+
+    let meshlets = session.build_meshlets(64, 124, 0.5).unwrap();
+    assert_eq!(meshlets.stats.total_triangles, 1);
+    assert_eq!(meshlets.positions.len(), 9);
+}
+
+#[test]
 fn all_curated_samples_load_inspect_meshlet_and_export() {
     let strict_samples = [
         ("baozi-steamer.glb", "gltf", true),

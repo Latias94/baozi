@@ -25,7 +25,7 @@ use crate::{CameraId, LightId, Mat4, MeshInstanceId, MetadataMap, NodeId, Quat, 
 /// assert_eq!(worlds[child].transform_point3(Vec3::ZERO), Vec3::new(0.0, 2.0, 0.0));
 /// # Ok::<(), baozi_core::ValidationError>(())
 /// ```
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Node {
@@ -47,6 +47,32 @@ pub struct Node {
     pub metadata: MetadataMap,
     /// Zero-based object index in the source glTF document, when retained.
     pub source_index: Option<u32>,
+    /// Authored visibility of visual attachments. An invisible ancestor also hides this node.
+    /// Cameras, transforms, and joint deformation are independent of visibility.
+    #[cfg_attr(feature = "serde", serde(default = "default_node_visible"))]
+    pub visible: bool,
+}
+
+impl Default for Node {
+    fn default() -> Self {
+        Self {
+            name: None,
+            parent: None,
+            children: Vec::new(),
+            transform: AuthoredTransform::default(),
+            mesh_instances: Vec::new(),
+            cameras: Vec::new(),
+            lights: Vec::new(),
+            metadata: MetadataMap::new(),
+            source_index: None,
+            visible: true,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+fn default_node_visible() -> bool {
+    true
 }
 
 impl Node {

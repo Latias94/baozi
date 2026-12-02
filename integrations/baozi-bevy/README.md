@@ -85,6 +85,7 @@ Skinning uses the remapped joint entities and the authored inverse bind
 matrices. Each skinned placement must first yield a finite Baozi mesh-local
 palette. Morph target deltas are stored in Bevy meshes. Child meshes reference the
 placement's `MorphWeights`, which Bevy's `WeightsCurve` animates directly.
+Node visibility propagates through the hierarchy to mesh placements.
 
 This is a runtime projection, not an interchange round trip. It does not
 project source cameras, lights, material variants, extra material lobes, sparse

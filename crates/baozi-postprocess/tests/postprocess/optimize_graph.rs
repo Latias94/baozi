@@ -586,6 +586,63 @@ fn opaque_pointer_skips_compaction_and_reports_a_diagnostic() {
 }
 
 #[test]
+fn preserves_visibility_boundaries_and_remaps_visibility_animation() {
+    let mut scene = point_scene();
+    let discarded = add_node(&mut scene, None, AuthoredTransform::IDENTITY);
+    let hidden = add_node(&mut scene, None, translate(4.0));
+    scene[hidden].visible = false;
+    let child = add_node(&mut scene, Some(hidden), translate(1.0));
+    let leaf = add_node(&mut scene, Some(child), translate(2.0));
+    let hidden_draw = attach(&mut scene, leaf);
+    let wrapper = add_node(&mut scene, None, translate(8.0));
+    let animated = add_node(&mut scene, Some(wrapper), translate(16.0));
+    let leaf = add_node(&mut scene, Some(animated), translate(32.0));
+    let animated_draw = attach(&mut scene, leaf);
+    let text = format!(
+        "/nodes/{}/extensions/KHR_node_visibility/visible",
+        animated.0
+    );
+    let original_pointer = GltfAnimationPointer::parse(&text).unwrap();
+    let values = AnimationValues::Bool(vec![false]);
+    let clip = scene.add_animation(AnimationClip::new(
+        0.0,
+        vec![channel(AnimationTarget::Pointer(text), values.clone())],
+    ));
+    let worlds = placement_worlds(&scene);
+    let mut ctx = PassContext::new().with_arena_remap(&scene);
+
+    Pipeline::new()
+        .with(OptimizeGraph::default())
+        .run_with(&mut scene, &mut ctx)
+        .unwrap();
+
+    assert!(ctx.diagnostics().is_empty());
+    assert_eq!(placement_worlds(&scene), worlds);
+    let remap = ctx.arena_remap().unwrap();
+    assert_eq!(remap.node(discarded), Some(None));
+    assert_eq!(remap.node(wrapper), Some(None));
+    let [hidden, child, animated] =
+        [hidden, child, animated].map(|id| remap.node(id).flatten().unwrap());
+    assert!(!scene[hidden].visible);
+    assert!(scene[child].visible);
+    assert_eq!(scene[child].parent, Some(hidden));
+    assert!(!scene.is_node_visible(scene[hidden_draw].node));
+    assert!(scene.is_node_visible(scene[animated_draw].node));
+
+    let expected = format!(
+        "/nodes/{}/extensions/KHR_node_visibility/visible",
+        animated.0
+    );
+    let channel = &scene[clip].channels[0];
+    assert_eq!(channel.values, values);
+    let rewritten = remap.animation_pointer(original_pointer).flatten().unwrap();
+    assert_eq!(rewritten.to_string(), expected);
+    assert_eq!(channel.target, AnimationTarget::Pointer(expected));
+    scene[animated].visible = false;
+    assert!(!scene.is_node_visible(scene[animated_draw].node));
+}
+
+#[test]
 fn cancellation_and_invalid_attachment_leave_the_graph_intact() {
     let mut scene = point_scene();
     add_node(&mut scene, None, AuthoredTransform::IDENTITY);

@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeSet, HashSet},
     fmt,
+    hash::Hash,
 };
 
 use baozi_import::util::alloc::{try_reserve, try_reserve_set};
@@ -14,7 +15,7 @@ use serde_json::value::RawValue;
 
 use crate::extensions::{GltfExtensionHost, GltfExtensionSite, ImportExtensions, PendingExtension};
 
-use super::{BASISU, WEBP};
+use super::{BASISU, NODE_VISIBILITY, WEBP};
 
 #[derive(Clone, Copy)]
 enum SupportedExtension {
@@ -94,7 +95,7 @@ impl SupportedExtension {
             "KHR_animation_pointer" => Self::AnimationPointer,
             BASISU | WEBP => Self::TextureSource,
             "EXT_meshopt_compression" => Self::Meshopt,
-            "EXT_mesh_gpu_instancing" => Self::Node,
+            "EXT_mesh_gpu_instancing" | NODE_VISIBILITY => Self::Node,
             "VRMC_node_constraint" if cfg!(feature = "vrm") => Self::Node,
             crate::variants::NAME => Self::Variants,
             crate::draco::EXTENSION => Self::Draco,
@@ -167,6 +168,7 @@ pub(crate) struct ExtensionInspection<'a> {
 pub(crate) struct PointerHosts {
     pub lights: usize,
     pub texture_transforms: HashSet<(usize, Option<&'static str>, &'static str)>,
+    pub node_visibilities: HashSet<usize>,
 }
 
 enum InspectionFailure<'a> {
@@ -332,6 +334,17 @@ impl JsonPath<'_> {
         )
     }
 
+    fn is_node_visibility(self) -> bool {
+        use JsonPath::{Field, Index, Root};
+        matches!(
+            self,
+            Field(
+                Field(Index(Field(Root, "nodes"), _), "extensions"),
+                NODE_VISIBILITY
+            )
+        )
+    }
+
     fn extension_site(self) -> Option<GltfExtensionSite> {
         use GltfExtensionSite::*;
         use JsonPath::{Field, Index, Root};
@@ -481,7 +494,9 @@ impl<'de> DeserializeSeed<'de> for JsonCheck<'_, 'de> {
 
     fn deserialize<D: Deserializer<'de>>(mut self, input: D) -> Result<(), D::Error> {
         self.checkpoint()?;
-        if self.strict && self.path.extensions_parent().is_some() {
+        if self.path.is_node_visibility()
+            || (self.strict && self.path.extensions_parent().is_some())
+        {
             input.deserialize_map(self)
         } else {
             input.deserialize_any(self)
@@ -494,7 +509,9 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path;
-        if path.extensions_parent().is_some() {
+        if path.is_node_visibility() {
+            write!(formatter, "a JSON object for {NODE_VISIBILITY} at {path}")
+        } else if path.extensions_parent().is_some() {
             write!(formatter, "a JSON object for glTF extensions at {path}")
         } else {
             formatter.write_str("a JSON value")
@@ -599,34 +616,36 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                         if matches!(extension, SupportedExtension::Draco) {
                             self.inspection.has_draco_primitive = true;
                         }
-                        if matches!(extension, SupportedExtension::TextureTransform)
-                            && let Some(GltfExtensionSite::TextureInfo {
-                                material,
-                                group,
-                                field,
-                            }) = site
-                        {
-                            let entry = (material, group, field);
-                            let transforms = &mut self.inspection.pointer_hosts.texture_transforms;
-                            if !transforms.contains(&entry) {
-                                let record = (|| {
-                                    let charge = self.budget.reserve(
-                                        "glTF texture transform sites",
-                                        size_of_val(&entry) as u64,
-                                    )?;
-                                    try_reserve_set(transforms, 1, "glTF texture transform sites")?;
-                                    transforms.insert(entry);
-                                    charge.commit();
-                                    Ok(())
-                                })();
-                                if let Err(error) = record {
-                                    self.inspection.failure =
-                                        Some(InspectionFailure::Import(error));
-                                    return Err(de::Error::custom(
-                                        "could not store glTF texture transform site",
-                                    ));
-                                }
+                        let hosts = &mut self.inspection.pointer_hosts;
+                        let record = match (extension, site) {
+                            (
+                                SupportedExtension::TextureTransform,
+                                Some(GltfExtensionSite::TextureInfo {
+                                    material,
+                                    group,
+                                    field,
+                                }),
+                            ) => record_pointer_host(
+                                self.budget,
+                                &mut hosts.texture_transforms,
+                                (material, group, field),
+                                "glTF texture transform sites",
+                            ),
+                            (SupportedExtension::Node, Some(GltfExtensionSite::Node(node)))
+                                if name == NODE_VISIBILITY =>
+                            {
+                                record_pointer_host(
+                                    self.budget,
+                                    &mut hosts.node_visibilities,
+                                    node,
+                                    "glTF node visibility sites",
+                                )
                             }
+                            _ => Ok(()),
+                        };
+                        if let Err(error) = record {
+                            self.inspection.failure = Some(InspectionFailure::Import(error));
+                            return Err(de::Error::custom("could not store glTF pointer host"));
                         }
                         let present = &mut self.inspection.present_supported;
                         if self.strict && !present.contains(name.as_ref()) {
@@ -686,6 +705,14 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
         } else {
             while let Some(JsonKey(name)) = entries.next_key()? {
                 let child = JsonPath::Field(&path, &name);
+                if self.strict
+                    && path.is_node_visibility()
+                    && !matches!(name.as_ref(), "visible" | "extras" | "extensions")
+                {
+                    return Err(de::Error::custom(format!(
+                        "unknown {NODE_VISIBILITY} field at {child}"
+                    )));
+                }
                 if child.is_extras() {
                     entries.next_value::<de::IgnoredAny>()?;
                 } else {
@@ -695,6 +722,21 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
         }
         Ok(())
     }
+}
+
+fn record_pointer_host<T: Eq + Hash>(
+    budget: &SharedByteBudget,
+    hosts: &mut HashSet<T>,
+    host: T,
+    resource: &'static str,
+) -> Result<(), ImportError> {
+    if !hosts.contains(&host) {
+        let charge = budget.reserve(resource, size_of::<T>() as u64)?;
+        try_reserve_set(hosts, 1, resource)?;
+        hosts.insert(host);
+        charge.commit();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

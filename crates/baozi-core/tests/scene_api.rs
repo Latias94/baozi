@@ -9,6 +9,58 @@ fn translation(x: f32, y: f32, z: f32) -> AuthoredTransform {
 }
 
 #[test]
+fn effective_visibility_follows_ancestors_and_leaves_transforms_and_cameras_intact() {
+    assert!(Node::default().visible);
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    let mut hidden = Node::new();
+    hidden.visible = false;
+    hidden.transform = translation(1.0, 2.0, 3.0);
+    let hidden = scene.add_child_node(root, hidden).unwrap();
+    let child = scene.add_child_node(hidden, Node::new()).unwrap();
+    let sibling = scene.add_child_node(root, Node::new()).unwrap();
+    let camera = scene.add_camera(Camera::default());
+    scene[child].cameras.push(camera);
+
+    assert_eq!(
+        scene.compute_effective_visibility(),
+        [true, false, false, true]
+    );
+    assert!(!scene.is_node_visible(child));
+    assert!(scene.is_node_visible(sibling));
+    assert!(!scene.is_node_visible(NodeId(u32::MAX)));
+    assert!(scene[child].visible);
+    assert_eq!(scene[child].cameras, [camera]);
+    assert_eq!(
+        scene.compute_world_transforms()[child],
+        scene[hidden].transform.to_matrix()
+    );
+    assert_eq!(
+        scene
+            .inspect_features()
+            .entities(SceneFeature::NodeVisibility),
+        [FeatureEntity::Node(hidden)],
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn node_visibility_defaults_to_true_for_older_serialized_nodes() {
+    let mut node = Node::new();
+    node.visible = false;
+    let mut serialized = serde_json::to_value(&node).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Node>(serialized.clone()).unwrap(),
+        node
+    );
+    serialized.as_object_mut().unwrap().remove("visible");
+    assert_eq!(
+        serde_json::from_value::<Node>(serialized).unwrap(),
+        Node::new()
+    );
+}
+
+#[test]
 fn builders_link_arenas_and_placements_in_authored_order() {
     let mut scene = Scene::new();
     let mut root_node = Node::new();

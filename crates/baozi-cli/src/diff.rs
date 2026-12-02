@@ -103,6 +103,10 @@ impl Diff<'_> {
         let left_bounds = left.compute_bounds_f64();
         self.check_cancelled()?;
         self.bounds("bounds", left_bounds, right.compute_bounds_f64());
+        for (index, (left, right)) in left.nodes.iter().zip(&right.nodes).enumerate() {
+            self.check_cancelled()?;
+            compare_fields!(self, format_args!("nodes[{index}]"), left, right, visible);
+        }
         for (mesh, (left, right)) in left.meshes.iter().zip(&right.meshes).enumerate() {
             self.check_cancelled()?;
             self.count(

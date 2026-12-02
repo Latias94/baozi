@@ -21,7 +21,7 @@ pub struct MeshletGeometryPayload {
     pub colors: Vec<f32>,
 }
 
-/// Builds GPU-oriented meshlets for every surface placement in glTF world space
+/// Builds GPU-oriented meshlets for visible surface placements in glTF world space
 /// and returns flat unindexed buffers with per-meshlet distinct cluster colors.
 pub fn build_scene_meshlets(
     scene: &Scene,
@@ -41,6 +41,7 @@ pub fn build_scene_meshlets(
         .with_cone_weight(cone_weight.clamp(0.0, 1.0));
 
     let worlds = working.compute_world_transforms();
+    let visible = working.compute_effective_visibility();
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut colors = Vec::new();
@@ -49,6 +50,9 @@ pub fn build_scene_meshlets(
     let mut total_meshlet_vertices = 0usize;
 
     for placement in working.placements_with_unplaced(&worlds) {
+        if placement.node.is_some_and(|node| !visible[node.index()]) {
+            continue;
+        }
         let world = placement.transform;
         let flip_winding = world.determinant3x3_f64() < 0.0;
         let mesh = &working[placement.mesh];

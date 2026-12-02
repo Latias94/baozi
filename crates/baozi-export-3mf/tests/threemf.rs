@@ -80,6 +80,29 @@ fn assert_strict_loss(scene: &Scene, expected: &str) {
 }
 
 #[test]
+fn visibility_loss_keeps_component_geometry_in_lenient_mode() {
+    let mut scene = native(vec![triangle()]);
+    let mesh = scene.meshes_iter().next().unwrap().0;
+    let root = scene.add_root_node(Node::new());
+    let child = scene.add_child_node(root, Node::new()).unwrap();
+    scene.add_mesh_instance(child, mesh).unwrap();
+
+    let (visible, report) = exporter(ExportMode::Strict)
+        .export_to_bytes("part.3mf", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+
+    scene[root].visible = false;
+    assert_strict_loss(&scene, "export.visibility");
+    let (hidden, report) = exporter(ExportMode::Lenient)
+        .export_to_bytes("part.3mf", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "export.visibility");
+    assert_eq!(model_xml(&hidden), model_xml(&visible));
+}
+
+#[test]
 fn shared_geometry_and_row_vector_placements_roundtrip_in_native_units() {
     let mut primitive = triangle();
     let coordinate = 1.000_000_000_000_000_2_f64;

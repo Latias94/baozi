@@ -300,6 +300,7 @@ impl SceneEvaluator {
     /// extrapolation uses the addressed scene property's authored value. The scene and its
     /// pose are read-only. The authored values used for the sample must be in the property's
     /// range, but finite spline and extrapolated results are returned without clamping.
+    /// Boolean properties require STEP interpolation and one boolean value per key.
     /// Unrecognized pointers, missing properties and invalid samples return an error.
     pub fn evaluate_pointers_at(
         &self,

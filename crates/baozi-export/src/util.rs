@@ -50,6 +50,18 @@ pub fn placements<'a>(
     scene.placements_with_unplaced(worlds)
 }
 
+/// Reports a loss for authored invisible nodes when a format omits node visibility.
+pub fn warn_node_visibility_loss(
+    scene: &Scene,
+    ctx: &mut ExportContext<'_>,
+) -> Result<(), ExportError> {
+    ctx.check_cancelled()?;
+    if scene.nodes.iter().any(|node| !node.visible) {
+        ctx.warn_loss("export.visibility", "the format omits node visibility")?;
+    }
+    Ok(())
+}
+
 /// Reports common losses when a format exports only the base-pose scene geometry.
 ///
 /// The predicate identifies logical mesh metadata the encoder can represent. Scene, node,
@@ -59,7 +71,7 @@ pub fn warn_flattened_scene(
     ctx: &mut ExportContext<'_>,
     mesh_metadata_is_represented: impl Fn(&LogicalMesh, &str, &MetadataValue) -> bool,
 ) -> Result<(), ExportError> {
-    ctx.check_cancelled()?;
+    warn_node_visibility_loss(scene, ctx)?;
     if !scene.animations.is_empty()
         || !scene.skins.is_empty()
         || scene.meshes.iter().any(|mesh| {

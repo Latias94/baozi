@@ -303,6 +303,19 @@ pub fn build_preview_glb(scene: &Scene) -> Result<Vec<u8>, String> {
     );
     let _ = img_pipe.run(&mut preview);
 
+    let visible = preview.compute_effective_visibility();
+    for instance in &mut preview.mesh_instances {
+        if visible.get(instance.node.index()) == Some(&false) {
+            // An empty placement list keeps the mesh from being exported as an unplaced root.
+            instance.instance_transforms = Some(Vec::new());
+        }
+    }
+    for (node, visible) in preview.nodes.iter_mut().zip(visible) {
+        if !visible {
+            node.lights.clear();
+        }
+    }
+
     let options = ExportOptions::default()
         .with_mode(ExportMode::Lenient)
         .with_option(GltfCompression::None);

@@ -56,6 +56,39 @@ fn equivalent_assets_return_success_in_text_and_json() {
 }
 
 #[test]
+fn diff_reports_authored_node_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let visible = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "Assembly", "children": [1]}, {"name": "Part"}]
+    });
+    let mut hidden = visible.clone();
+    hidden["extensionsUsed"] = json!(["KHR_node_visibility"]);
+    hidden["nodes"][0]["extensions"] = json!({"KHR_node_visibility": {"visible": false}});
+    fs::write(dir.path().join("visible.gltf"), visible.to_string()).unwrap();
+    fs::write(dir.path().join("hidden.gltf"), hidden.to_string()).unwrap();
+
+    let output = run(dir.path(), "visible.gltf", "hidden.gltf", &["--json"]);
+    assert_eq!(
+        report(output, 3),
+        json!({
+            "equal": false,
+            "scope": ["summary", "connectivity"],
+            "differences": [{"path": "nodes[0].visible", "left": true, "right": false}]
+        })
+    );
+
+    let output = run(dir.path(), "visible.gltf", "hidden.gltf", &[]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"Scenes differ.\n  nodes[0].visible: true -> false\n"
+    );
+}
+
+#[test]
 fn compares_sampled_usd_skin_across_text_binary_and_package() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     for right in ["animated_skin.usdc", "animated_skin.usdz"] {

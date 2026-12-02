@@ -32,6 +32,9 @@ use baozi_import::{AssetPath, FormatRegistry, ImportMode, Importer, MemoryAssetI
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+const NODE_VISIBILITY: &str = "KHR_node_visibility";
+const NODE_VISIBILITY_EXTRAS: &str = "gltf.node_visibility.extras";
+
 fn importer() -> Importer {
     let mut formats = FormatRegistry::new();
     formats.register(GltfImporter::default()).unwrap();
@@ -159,6 +162,182 @@ fn uv_origin_conversion_preserves_anisotropy_rotation_keys() {
     let channel = &imported.scene.animations[0].channels[0];
     assert_eq!(channel.target, target);
     assert_eq!(channel.values, values);
+}
+
+#[test]
+fn static_visibility_and_extension_extras_roundtrip_strictly() {
+    let source = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": [NODE_VISIBILITY],
+        "scenes": [{"nodes": [0, 2]}],
+        "scene": 0,
+        "nodes": [
+            {
+                "children": [1],
+                "extras": {"tag": "node"},
+                "extensions": {NODE_VISIBILITY: {"visible": false, "extras": {"tag": [true, null]}}}
+            },
+            {"name": "Default visibility"},
+            {
+                "extras": {"tag": false},
+                "extensions": {NODE_VISIBILITY: {"extras": null}}
+            }
+        ]
+    });
+    let scene = validate_gltf_output("source.gltf", &serde_json::to_vec(&source).unwrap());
+    assert!(!scene.nodes[0].visible);
+    assert!(scene.nodes[1].visible);
+    assert!(scene.nodes[2].visible);
+    assert_eq!(
+        scene.nodes[2].metadata.get(NODE_VISIBILITY_EXTRAS),
+        Some(&MetadataValue::Null)
+    );
+    assert!(!scene.metadata.contains_key(NODE_VISIBILITY));
+    assert!(
+        scene
+            .nodes
+            .iter()
+            .all(|node| !node.metadata.contains_key(NODE_VISIBILITY))
+    );
+
+    let (bytes, report) = exporter()
+        .export_to_bytes("visibility.gltf", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["extensionsUsed"], json!([NODE_VISIBILITY]));
+    assert!(doc.get("extensionsRequired").is_none());
+    assert!(doc["nodes"][1].get("extensions").is_none());
+    for index in [0, 2] {
+        assert_eq!(
+            doc["nodes"][index]["extensions"],
+            source["nodes"][index]["extensions"]
+        );
+        assert_eq!(
+            doc["nodes"][index]["extras"],
+            source["nodes"][index]["extras"]
+        );
+    }
+    let copy = validate_gltf_output("visibility.gltf", &bytes);
+    assert_eq!(copy.nodes, scene.nodes);
+}
+
+#[test]
+fn animated_visibility_roundtrips_on_source_nodes_with_split_attachments() {
+    let mut scene = triangle_scene(primitive());
+    let root = NodeId(0);
+    scene[root].visible = false;
+    scene.add_mesh_instance(root, MeshId(0)).unwrap();
+    let first_camera = scene.add_camera(Camera::default());
+    let second_camera = scene.add_camera(Camera::default());
+    scene[root].cameras = vec![first_camera, second_camera];
+    let first_light = scene.add_light(Light::default());
+    let second_light = scene.add_light(Light::default());
+    scene[root].lights = vec![first_light, second_light];
+    let child = scene.add_child_node(root, Node::new()).unwrap();
+    let extras = MetadataValue::Map(MetadataMap::from([(
+        "author".into(),
+        MetadataValue::Bool(true),
+    )]));
+    scene[child]
+        .metadata
+        .insert(NODE_VISIBILITY_EXTRAS.into(), extras.clone());
+    let visibility = |node: NodeId, samples| {
+        AnimationChannel::new(
+            AnimationTarget::Pointer(format!(
+                "/nodes/{}/extensions/{NODE_VISIBILITY}/visible",
+                node.0
+            )),
+            AnimationInterpolation::Step,
+            vec![0.0, 1.0, 2.0],
+            AnimationValues::Bool(samples),
+        )
+    };
+    scene.add_animation(AnimationClip::new(
+        2.0,
+        vec![
+            visibility(root, vec![true, false, true]),
+            visibility(child, vec![false, true, false]),
+            AnimationChannel::new(
+                AnimationTarget::NodeTranslation(child),
+                AnimationInterpolation::Linear,
+                vec![0.0, 2.0],
+                AnimationValues::Vec3(vec![[0.0; 3], [2.0, 0.0, 0.0]]),
+            ),
+        ],
+    ));
+
+    let (bytes, report) = exporter()
+        .export_to_bytes("visibility.glb", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let doc = assert_glb(&bytes);
+    assert_eq!(
+        doc["extensionsUsed"],
+        json!([
+            "KHR_animation_pointer",
+            "KHR_lights_punctual",
+            NODE_VISIBILITY
+        ])
+    );
+    assert!(doc.get("extensionsRequired").is_none());
+    let nodes = doc["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["children"], json!([1, 2, 3, 4]));
+    assert_eq!(
+        nodes[0]["extensions"][NODE_VISIBILITY],
+        json!({"visible": false})
+    );
+    assert_eq!(
+        nodes[1]["extensions"][NODE_VISIBILITY],
+        json!({"visible": true, "extras": {"author": true}})
+    );
+    assert_eq!(nodes[0]["mesh"], 0);
+    assert_eq!(nodes[0]["camera"], 0);
+    assert_eq!(nodes[0]["extensions"]["KHR_lights_punctual"]["light"], 0);
+    assert_eq!(nodes[2]["mesh"], 0);
+    assert_eq!(nodes[3]["camera"], 1);
+    assert_eq!(nodes[4]["extensions"]["KHR_lights_punctual"]["light"], 1);
+    for node in &nodes[2..] {
+        assert!(node["extensions"].get(NODE_VISIBILITY).is_none());
+    }
+    let copy = validate_gltf_output("visibility.glb", &bytes);
+    assert_eq!(copy.roots, scene.roots);
+    assert!(!copy[root].visible);
+    assert!(copy[child].visible);
+    assert_eq!(
+        copy[child].metadata.get(NODE_VISIBILITY_EXTRAS),
+        Some(&extras)
+    );
+    assert_eq!(
+        copy[root].children,
+        [child, NodeId(2), NodeId(3), NodeId(4)]
+    );
+    assert!(
+        copy[root]
+            .children
+            .iter()
+            .all(|&node| copy[node].parent == Some(root))
+    );
+    assert_eq!(copy.mesh_instances.len(), 2);
+    assert_eq!(copy.cameras.len(), 2);
+    assert_eq!(copy.lights.len(), 2);
+    assert_eq!(copy.animations[0].channels, scene.animations[0].channels);
+    assert_eq!(copy.animations[0].duration, 2.0);
+    #[cfg(feature = "eval")]
+    {
+        let evaluator = baozi::eval::SceneEvaluator::new();
+        let clip = baozi_core::AnimationClipId(0);
+        for (time, expected) in [(0.75, [true, false]), (1.0, [false, true])] {
+            let values = evaluator.evaluate_pointers_at(&copy, clip, time).unwrap();
+            assert_eq!(
+                values
+                    .iter()
+                    .map(|(_, value)| value.as_bool())
+                    .collect::<Vec<_>>(),
+                expected.map(Some),
+            );
+        }
+    }
 }
 
 #[test]
@@ -1765,6 +1944,20 @@ fn assert_glb(glb: &[u8]) -> Value {
         assert_eq!(json_end, glb.len());
     }
     document
+}
+
+fn validate_gltf_output(name: &str, bytes: &[u8]) -> Scene {
+    khronos(name, bytes);
+    let report = baozi::Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes(name, bytes)
+        .unwrap();
+    assert!(
+        report.diagnostics.is_empty(),
+        "{name}: {:?}",
+        report.diagnostics
+    );
+    report.scene
 }
 
 fn khronos(name: &str, bytes: &[u8]) {

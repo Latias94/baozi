@@ -178,7 +178,12 @@ struct PunctualLight {
 }
 
 impl FrameUniform {
-    pub fn new(scene: &Scene, evaluated: &EvaluatedScene, camera: &CameraFrame) -> Result<Self> {
+    pub fn new(
+        scene: &Scene,
+        evaluated: &EvaluatedScene,
+        camera: &CameraFrame,
+        visible: &[bool],
+    ) -> Result<Self> {
         let (eye, orthographic) = if camera.orthographic {
             (-camera.forward, 1.0)
         } else {
@@ -193,6 +198,9 @@ impl FrameUniform {
         let mut count = 0;
         let mut authored = false;
         for (node_id, node) in scene.nodes_iter() {
+            if !visible[node_id.index()] {
+                continue;
+            }
             for &id in &node.lights {
                 let light = &scene[id];
                 let irradiance = Vec3::from_array(light.color) * light.intensity;

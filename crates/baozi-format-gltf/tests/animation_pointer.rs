@@ -1,4 +1,7 @@
-use baozi_core::{AnimationPointerValue, AnimationTarget, AnimationValues, GltfAnimationPointer};
+use baozi_core::{
+    AnimationInterpolation, AnimationPointerValue, AnimationTarget, AnimationValues,
+    GltfAnimationPointer, MeshInstanceId, MetadataValue, NodeId,
+};
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{
     FormatRegistry, ImageLoadPolicy, ImportError, ImportMode, ImportReport, Importer,
@@ -7,6 +10,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 const POINTER: &str = "KHR_animation_pointer";
+const VISIBILITY: &str = "KHR_node_visibility";
+const VISIBLE: &str = "/nodes/1/extensions/KHR_node_visibility/visible";
 const COLOR: &str = "/materials/1/pbrMetallicRoughness/baseColorFactor";
 const OFFSET: &str =
     "/materials/1/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset";
@@ -357,12 +362,15 @@ fn target_requires_the_extension_and_cannot_also_name_a_node_or_duplicate_a_prop
         .as_array_mut()
         .unwrap()
         .push(first);
-    assert!(
-        read(&doc, ImportMode::Strict)
-            .unwrap_err()
-            .to_string()
-            .contains("same property twice")
-    );
+    doc.as_object_mut().unwrap().remove("extensionsRequired");
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        assert!(
+            read(&doc, mode)
+                .unwrap_err()
+                .to_string()
+                .contains("same property twice")
+        );
+    }
 }
 
 #[test]
@@ -425,4 +433,281 @@ fn material_extension_defaults_and_non_normalized_u32_tracks_are_resolved() {
             .to_string()
             .contains("outside the valid range")
     );
+}
+
+fn output(doc: &mut Value, bytes: &[u8], shape: &str, component: u16, count: usize) -> usize {
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        STANDARD.encode(bytes)
+    );
+    let buffers = doc["buffers"].as_array_mut().unwrap();
+    let buffer = buffers.len();
+    buffers.push(json!({"uri": uri, "byteLength": bytes.len()}));
+    let views = doc["bufferViews"].as_array_mut().unwrap();
+    let view = views.len();
+    views.push(json!({"buffer": buffer, "byteLength": bytes.len()}));
+    let accessors = doc["accessors"].as_array_mut().unwrap();
+    let output = accessors.len();
+    accessors.push(
+        json!({"type": shape, "componentType": component, "count": count, "bufferView": view}),
+    );
+    output
+}
+
+fn visibility_document() -> Value {
+    let mut doc = document();
+    doc["extensionsUsed"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(VISIBILITY));
+    doc["nodes"][1]["extensions"][VISIBILITY] = json!({});
+    doc["nodes"][1]["children"] = json!([2]);
+    doc["nodes"].as_array_mut().unwrap().push(json!({}));
+    let output = output(&mut doc, &[0, 255], "SCALAR", 5121, 2);
+    doc["animations"][0] = json!({
+        "samplers": [{"input": 1, "output": output, "interpolation": "STEP"}],
+        "channels": [channel(VISIBLE, 0)]
+    });
+    doc
+}
+
+#[test]
+fn visibility_pointer_resolves_default_and_remaps_node_while_preserving_extras() {
+    let mut doc = visibility_document();
+    let readback = read(&doc, ImportMode::Strict).unwrap();
+    assert!(readback.diagnostics.is_empty());
+    assert_eq!(readback.scene.compute_effective_visibility(), [true, true]);
+    let channel = &readback.scene.animations[0].channels[0];
+    let path = VISIBLE.replacen("/1/", "/0/", 1);
+    assert_eq!(channel.target, AnimationTarget::Pointer(path.clone()));
+    assert_eq!(channel.interpolation, AnimationInterpolation::Step);
+    assert_eq!(channel.values, AnimationValues::Bool(vec![false, true]));
+    assert_eq!(
+        GltfAnimationPointer::parse(&path)
+            .unwrap()
+            .base_value(&readback.scene),
+        Some(AnimationPointerValue::Bool(true))
+    );
+
+    doc["nodes"][1]["extensions"][VISIBILITY] = json!({"visible": false, "extras": {"tag": null}});
+    doc["nodes"][1]["extras"] = json!("node metadata");
+    let scene = read(&doc, ImportMode::Strict).unwrap().scene;
+    assert_eq!(scene.compute_effective_visibility(), [false, false]);
+    assert!(scene.nodes[1].visible);
+    assert_eq!(scene.nodes[0].cameras.len(), 1);
+    assert_eq!(scene.nodes[0].lights.len(), 1);
+    assert_eq!(
+        scene.nodes[0].metadata["extras"],
+        MetadataValue::String("node metadata".into())
+    );
+    assert_eq!(
+        scene.nodes[0].metadata["gltf.node_visibility.extras"],
+        MetadataValue::Map([("tag".to_owned(), MetadataValue::Null)].into())
+    );
+    assert!(!scene.nodes[0].metadata.contains_key(VISIBILITY));
+}
+
+#[test]
+fn visibility_extension_checks_payload_types_hosts_and_strict_fields() {
+    for payload in [
+        json!(null),
+        json!([true]),
+        json!(true),
+        json!({"visible": 0}),
+    ] {
+        let mut doc = visibility_document();
+        doc["nodes"][1]["extensions"][VISIBILITY] = payload;
+        for mode in [ImportMode::Strict, ImportMode::Lenient] {
+            assert!(
+                read(&doc, mode)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(VISIBILITY)
+            );
+        }
+    }
+    for payload in [json!({"visible": null}), json!({"typo": false})] {
+        let mut doc = visibility_document();
+        doc["nodes"][1]["extensions"][VISIBILITY] = payload;
+        assert!(read(&doc, ImportMode::Strict).is_err());
+        assert!(read(&doc, ImportMode::Lenient).unwrap().scene.nodes[0].visible);
+    }
+    let mut doc = visibility_document();
+    doc["extensions"][VISIBILITY] = json!({"visible": false});
+    assert!(
+        read(&doc, ImportMode::Strict)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid host")
+    );
+    assert!(
+        read(&doc, ImportMode::Lenient)
+            .unwrap()
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "gltf-extension-host")
+    );
+}
+
+#[test]
+fn visibility_pointer_checks_authored_parent_interpolation_and_accessor_encoding() {
+    let mut doc = visibility_document();
+    doc["nodes"][1]["extensions"]
+        .as_object_mut()
+        .unwrap()
+        .remove(VISIBILITY);
+    assert!(
+        read(&doc, ImportMode::Strict)
+            .unwrap_err()
+            .to_string()
+            .contains("no authored parent object")
+    );
+
+    for interpolation in [Some("LINEAR"), Some("CUBICSPLINE"), None] {
+        let mut doc = visibility_document();
+        let sampler = doc["animations"][0]["samplers"][0].as_object_mut().unwrap();
+        sampler.remove("interpolation");
+        if let Some(interpolation) = interpolation {
+            sampler.insert("interpolation".into(), json!(interpolation));
+        }
+        assert!(
+            read(&doc, ImportMode::Strict)
+                .unwrap_err()
+                .to_string()
+                .contains("require STEP")
+        );
+    }
+    for (key, value) in [
+        ("normalized", json!(true)),
+        ("componentType", json!(5120)),
+        ("componentType", json!(5126)),
+        ("type", json!("VEC2")),
+        ("count", json!(1)),
+    ] {
+        let mut doc = visibility_document();
+        let accessor = doc["accessors"].as_array_mut().unwrap().last_mut().unwrap();
+        accessor[key] = value;
+        assert!(
+            read(&doc, ImportMode::Strict)
+                .unwrap_err()
+                .to_string()
+                .contains("non-normalized SCALAR UNSIGNED_BYTE")
+        );
+    }
+}
+
+fn core_node_pointer_document() -> Value {
+    let mut doc = document();
+    doc["meshes"][1]["primitives"][0]["targets"] = json!([{"POSITION": 0}, {"POSITION": 0}]);
+    let translation = output(&mut doc, &[0, 127, 129, 127, 0, 0], "VEC3", 5120, 2);
+    let rotation = output(&mut doc, &[0, 0, 0, 255, 0, 0, 180, 180], "VEC4", 5121, 2);
+    let scale = output(&mut doc, &[1, 1, 1, 2, 2, 2], "VEC3", 5121, 2);
+    let weights = output(&mut doc, &[0, 0, 255, 255, 0, 128, 0, 0], "SCALAR", 5123, 4);
+    for accessor in [translation, rotation, weights] {
+        doc["accessors"][accessor]["normalized"] = json!(true);
+    }
+    let channels: Vec<_> = ["translation", "rotation", "scale", "weights"]
+        .into_iter()
+        .enumerate()
+        .map(|(sampler, path)| channel(&format!("/nodes/1/{path}"), sampler))
+        .collect();
+    doc["animations"][0] = json!({
+        "samplers": ([translation, rotation, scale, weights].map(|output| json!({"input": 1, "output": output}))),
+        "channels": channels
+    });
+    doc
+}
+
+#[test]
+fn core_node_pointers_project_to_native_channels_and_decode_integer_values() {
+    let mut doc = core_node_pointer_document();
+    let report = read(&doc, ImportMode::Strict).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let keys = &report.scene.animations[0].channels;
+    let node = NodeId(0);
+    assert_eq!(
+        keys.iter()
+            .map(|key| key.target.clone())
+            .collect::<Vec<_>>(),
+        [
+            AnimationTarget::NodeTranslation(node),
+            AnimationTarget::NodeRotation(node),
+            AnimationTarget::NodeScale(node),
+            AnimationTarget::MeshInstanceMorphWeights(MeshInstanceId(0)),
+        ]
+    );
+    assert_eq!(
+        keys[0].values,
+        AnimationValues::Vec3(vec![[0.0, 1.0, -1.0], [1.0, 0.0, 0.0]])
+    );
+    assert_eq!(
+        keys[1].values,
+        AnimationValues::Quat(vec![
+            [0.0, 0.0, 0.0, 1.0],
+            [
+                0.0,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2
+            ]
+        ])
+    );
+    assert_eq!(
+        keys[2].values,
+        AnimationValues::Vec3(vec![[1.0; 3], [2.0; 3]])
+    );
+    assert_eq!(
+        keys[3].values,
+        AnimationValues::MorphWeights {
+            target_count: 2,
+            values: vec![0.0, 1.0, 32768.0 / 65535.0, 0.0]
+        }
+    );
+
+    let weights = doc["animations"][0]["samplers"][3]["output"]
+        .as_u64()
+        .unwrap() as usize;
+    doc["accessors"][weights]["count"] = json!(2);
+    assert!(
+        read(&doc, ImportMode::Strict)
+            .unwrap_err()
+            .to_string()
+            .contains("incompatible format or count")
+    );
+    doc["accessors"][weights]["count"] = json!(4);
+    doc["nodes"][1]["matrix"] = json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    assert!(
+        read(&doc, ImportMode::Strict)
+            .unwrap_err()
+            .to_string()
+            .contains("matrix-authored node")
+    );
+}
+
+#[test]
+fn core_node_and_pointer_aliases_are_duplicates_in_both_orders_and_modes() {
+    for (sampler, path) in ["translation", "rotation", "scale", "weights"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut doc = core_node_pointer_document();
+        doc.as_object_mut().unwrap().remove("extensionsRequired");
+        let core = json!({"sampler": sampler, "target": {"node": 1, "path": path}});
+        let pointer = channel(&format!("/nodes/1/{path}"), sampler);
+        for channels in [
+            json!([core, pointer]),
+            json!([pointer, core]),
+            json!([pointer, pointer]),
+        ] {
+            doc["animations"][0]["channels"] = channels;
+            for mode in [ImportMode::Strict, ImportMode::Lenient] {
+                assert!(
+                    read(&doc, mode)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("same property twice")
+                );
+            }
+        }
+    }
 }

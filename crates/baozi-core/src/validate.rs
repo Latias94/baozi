@@ -465,6 +465,9 @@ impl Scene {
             return Ok(false);
         };
         let valid = match &channel.values {
+            AnimationValues::Bool(v) => {
+                channel.interpolation == AnimationInterpolation::Step && v.len() == keys.len()
+            }
             AnimationValues::Scalar(v) => v.len() == samples && v.iter().all(|x| x.is_finite()),
             AnimationValues::Vec2(v) => finite_samples(v, samples),
             AnimationValues::Vec3(v) => finite_samples(v, samples),
@@ -523,12 +526,16 @@ impl Scene {
         values: &AnimationValues,
     ) -> Result<bool, ValidationError> {
         let Some(pointer) = GltfAnimationPointer::parse(path) else {
-            return Ok(!path.is_empty());
+            return Ok(!path.is_empty() && !matches!(values, AnimationValues::Bool(_)));
         };
         match pointer.host() {
             GltfPointerHost::Material(id) => check_id("material", id.0, self.materials.len())?,
             GltfPointerHost::Camera(id) => check_id("camera", id.0, self.cameras.len())?,
             GltfPointerHost::Light(id) => check_id("light", id.0, self.lights.len())?,
+            GltfPointerHost::Node(id) => check_id("node", id.0, self.nodes.len())?,
+        }
+        if pointer.is_bool() {
+            return Ok(matches!(values, AnimationValues::Bool(_)));
         }
         Ok(matches!(
             (pointer.components(), values),

@@ -138,9 +138,12 @@ impl Projection<'_> {
                 numbered_name("Node", id.0 as usize, node.name.as_deref()),
                 "Xform",
             );
-            self.layer.prims[prim].display_name(node.name.as_deref());
-            self.motion
-                .node(id, node.transform, &mut self.layer.prims[prim], ctx)?;
+            let xform = &mut self.layer.prims[prim];
+            xform.display_name(node.name.as_deref());
+            if !node.visible {
+                xform.attribute("visibility", "token", Value::Token("invisible".into()));
+            }
+            self.motion.node(id, node.transform, xform, ctx)?;
             for &instance in &node.mesh_instances {
                 let value = &scene[instance];
                 if !value.metadata.is_empty() {
@@ -295,6 +298,19 @@ fn warn_source_losses(
         for &light in &node.lights {
             lights[light.index()] = true;
         }
+    }
+    if !cameras.is_empty()
+        && scene.nodes.iter().any(|node| !node.visible)
+        && scene
+            .compute_effective_visibility()
+            .into_iter()
+            .zip(&scene.nodes)
+            .any(|(visible, node)| !visible && !node.cameras.is_empty())
+    {
+        ctx.warn_loss(
+            "usd.camera_visibility",
+            "OpenUSD importers may omit cameras under invisible prims",
+        )?;
     }
     for (unplaced, code, entity) in [
         (

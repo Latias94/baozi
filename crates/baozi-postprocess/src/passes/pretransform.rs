@@ -6,7 +6,7 @@ use baozi_core::{
 };
 
 use super::normals::{to_f32, unit};
-use super::scene_references::{is_pinned, vrm_nodes};
+use super::scene_references::{is_pinned, node_pointer, vrm_nodes};
 use super::space::{map_positions, map_rows, reverse_winding};
 use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
@@ -14,9 +14,10 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Bakes static mesh placements into world-space geometry.
 /// Baked instances keep their IDs and move to an identity root. The authored hierarchy
-/// still supplies placement for cameras, lights, skins, VRM and pinned node subtrees,
-/// and animated, morphed, or explicitly instanced meshes. Meshes with material lengths
-/// also keep their placements when the transform may change those lengths.
+/// still supplies placement for cameras, lights, skins, VRM, and pinned or hidden subtrees.
+/// Meshes affected by transform or visibility animation, morphing, or explicit instancing
+/// keep their authored placements. Meshes with material lengths also keep their placements
+/// when the transform may change those lengths.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -295,16 +296,30 @@ pub(super) fn protected_nodes(
 ) -> Result<Option<Vec<bool>>, PostProcessError> {
     let mut protected = filled(scene.nodes.len(), false)?;
     let mut pending = Vec::new();
-    for channel in scene.animations.iter().flat_map(|clip| &clip.channels) {
-        match channel.target {
+    for (index, channel) in scene
+        .animations
+        .iter()
+        .flat_map(|clip| &clip.channels)
+        .enumerate()
+    {
+        checkpoint(Some(ctx), index)?;
+        let node = match &channel.target {
             AnimationTarget::NodeTranslation(node)
             | AnimationTarget::NodeRotation(node)
             | AnimationTarget::NodeEulerRotation { node, .. }
-            | AnimationTarget::NodeScale(node) => pending.push(node),
+            | AnimationTarget::NodeScale(node) => *node,
+            AnimationTarget::Pointer(path) => {
+                let Some((_, node)) = node_pointer(path) else {
+                    return Ok(None);
+                };
+                node
+            }
             AnimationTarget::MeshInstanceMorphWeights(_)
-            | AnimationTarget::SparseMorphWeight { .. } => {}
+            | AnimationTarget::SparseMorphWeight { .. } => continue,
             _ => return Ok(None),
-        }
+        };
+        pending.try_reserve(1)?;
+        pending.push(node);
     }
     for skin in &scene.skins {
         pending.extend(skin.joints.iter().copied());
@@ -317,7 +332,7 @@ pub(super) fn protected_nodes(
     }
     for (index, node) in scene.nodes.iter().enumerate() {
         checkpoint(Some(ctx), index)?;
-        if is_pinned(&node.metadata) {
+        if !node.visible || is_pinned(&node.metadata) {
             pending.try_reserve(1)?;
             pending.push(
                 NodeId::try_from(index)

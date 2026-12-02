@@ -160,13 +160,11 @@ fn append_host(
     let old = model.node;
     let children = std::mem::take(&mut scene[old].children);
     let host = child_node(scene, old, transform, ctx)?;
-    scene[host].name = scene[old].name.take();
-    scene[host].metadata = std::mem::take(&mut scene[old].metadata);
     for &child in &children {
         ctx.check_cancelled()?;
         scene[child].parent = Some(host);
     }
     scene[host].children = children;
-    model.node = host;
+    model.move_host(scene, host);
     Ok(())
 }

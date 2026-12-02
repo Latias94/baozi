@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use baozi_core::{Positions, Primitive};
+use baozi_core::{AnimationValues, Positions, Primitive};
 use baozi_format_gltf::{
     DracoAttributeRequest, DracoDecodeRequest, DracoDecodedAccessor, DracoDecodedPrimitive,
     DracoDecoder, GltfImporter, GltfOptions,
@@ -176,6 +176,48 @@ fn draco_fixture() -> Vec<u8> {
         doc["extensionsUsed"] = json!([DRACO]);
         doc["extensionsRequired"] = json!([DRACO]);
     })
+}
+
+#[test]
+fn visibility_and_pointer_projection_match_serial_and_parallel_import() {
+    let mut fixture = Fixture::default();
+    for x in [0.0, 1.0] {
+        let position = fixture.position([[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 0.0, 1.0]]);
+        fixture.accessors[position]["min"] = json!([x, 0.0, 0.0]);
+        fixture.accessors[position]["max"] = json!([x, 1.0, 1.0]);
+        fixture
+            .primitives
+            .push(json!({"attributes": {"POSITION": position}}));
+    }
+    let time = fixture.view([0.0_f32, 1.0].into_iter().flat_map(f32::to_le_bytes));
+    let input = fixture.accessor(json!({
+        "bufferView": time, "componentType": 5126, "type": "SCALAR", "count": 2,
+        "min": [0], "max": [1]
+    }));
+    let visibility = fixture.view([0, 255]);
+    let output = fixture.accessor(json!({
+        "bufferView": visibility, "componentType": 5121, "type": "SCALAR", "count": 2
+    }));
+    let bytes = fixture.finish(|doc| {
+        doc["extensionsUsed"] = json!(["KHR_node_visibility", "KHR_animation_pointer"]);
+        doc["nodes"][0]["extensions"] = json!({"KHR_node_visibility": {"visible": false}});
+        doc["animations"] = json!([{
+            "samplers": [{"input": input, "output": output, "interpolation": "STEP"}],
+            "channels": [{"sampler": 0, "target": {"path": "pointer", "extensions": {
+                "KHR_animation_pointer": {"pointer": "/nodes/0/extensions/KHR_node_visibility/visible"}
+            }}}]
+        }]);
+    });
+    let options = ImportOptions::new().with_mode(ImportMode::Strict);
+    let serial = read(&bytes, options.clone()).unwrap();
+    let parallel = read(&bytes, options.with_thread_pool(pool())).unwrap();
+    assert_eq!(serial.scene, parallel.scene);
+    assert_eq!(serial.diagnostics, parallel.diagnostics);
+    assert_eq!(parallel.scene.compute_effective_visibility(), [false]);
+    assert_eq!(
+        parallel.scene.animations[0].channels[0].values,
+        AnimationValues::Bool(vec![false, true])
+    );
 }
 
 #[test]

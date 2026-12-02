@@ -100,12 +100,12 @@ impl ArenaRemap {
         &self,
         original: GltfAnimationPointer,
     ) -> Option<Option<GltfAnimationPointer>> {
-        match original.host() {
-            GltfPointerHost::Material(id) => self
-                .material(id)
-                .map(|id| id.and_then(|id| original.with_host(GltfPointerHost::Material(id)))),
-            _ => None,
-        }
+        let host = match original.host() {
+            GltfPointerHost::Node(id) => self.node(id)?.map(GltfPointerHost::Node),
+            GltfPointerHost::Material(id) => self.material(id)?.map(GltfPointerHost::Material),
+            _ => return None,
+        };
+        Some(host.and_then(|host| original.with_host(host)))
     }
 
     fn new(scene: &Scene) -> Self {

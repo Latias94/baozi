@@ -24,6 +24,14 @@ pub(crate) struct Model {
 }
 
 impl Model {
+    fn move_host(&mut self, scene: &mut Scene, host: NodeId) {
+        let previous = self.node;
+        scene[host].name = scene[previous].name.take();
+        scene[host].metadata = std::mem::take(&mut scene[previous].metadata);
+        scene[host].visible = std::mem::replace(&mut scene[previous].visible, true);
+        self.node = host;
+    }
+
     pub(crate) fn animate(
         &mut self,
         component: animation::Component,
@@ -87,6 +95,10 @@ pub(super) fn read_models(
             .map(|name| copy_string(name, context))
             .transpose()?;
         node.transform = transform.local();
+        let authored = PropertySet::new(object.element, None);
+        let show = authored.integer("Show")?;
+        let visibility = authored.number("Visibility")?;
+        node.visible = show != Some(0) && visibility != Some(0.0);
         properties.capture_user_metadata(&mut node.metadata, budget, context)?;
         let id = NodeId::try_from(scene.nodes.len()).map_err(|_| invalid("node ID exceeds u32"))?;
         scene.nodes.push(node);
@@ -218,9 +230,7 @@ fn expand_animated_pivots(
             context,
         )?
     };
-    scene[host].name = scene[base].name.take();
-    scene[host].metadata = std::mem::take(&mut scene[base].metadata);
-    model.node = host;
+    model.move_host(scene, host);
     model.targets = [base, rotation, scale];
     model.translation_offset = offset;
     Ok(())

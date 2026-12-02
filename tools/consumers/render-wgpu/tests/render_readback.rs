@@ -62,6 +62,56 @@ fn authored_camera_and_directional_light_match_analytic_dielectric() {
 }
 
 #[test]
+fn hidden_subtrees_contribute_no_draws_or_lights_and_keep_the_camera() {
+    let mut scene = quad();
+    let settings = camera(&mut scene);
+    scene.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+    directional(&mut scene, LocalAxes::default());
+    let renderer = common::renderer();
+    let baseline = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert!(baseline.draws[0].visible_pixels > 0);
+
+    let CameraInput::Node(camera) = settings.camera else {
+        unreachable!()
+    };
+    scene[camera].visible = false;
+    let mut parent = Node::new();
+    parent.visible = false;
+    let parent = scene.add_root_node(parent);
+    let mut child = Node::new();
+    child.transform = AuthoredTransform::Trs {
+        translation: [0.0, 0.0, 0.5].into(),
+        rotation: baozi::Quat::IDENTITY,
+        scale: baozi::Vec3::ONE,
+    };
+    child.lights.push(LightId(0));
+    let child = scene.add_child_node(parent, child).unwrap();
+    let instance = scene.add_mesh_instance(child, MeshId(0)).unwrap();
+    scene[instance].instance_transforms = Some(vec![AuthoredTransform::IDENTITY; 2]);
+
+    let frame = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(frame.draws.len(), 1);
+    assert_eq!(frame.draws[0].instance, MeshInstanceId(0));
+    assert_eq!(frame.draw_ids, baseline.draw_ids);
+    assert_eq!(frame.linear_rgba, baseline.linear_rgba);
+
+    scene[NodeId(0)].visible = false;
+    let frame = renderer
+        .render(
+            &scene,
+            None,
+            0.0,
+            RenderSettings {
+                camera: CameraInput::Fit,
+                ..settings
+            },
+        )
+        .unwrap();
+    assert!(frame.draws.is_empty());
+    assert!(frame.draw_ids.iter().all(|&id| id == 0));
+}
+
+#[test]
 fn depth_and_reflected_node_preserve_front_face_and_background() {
     let mut scene = quad();
     let settings = camera(&mut scene);

@@ -28,6 +28,7 @@ pub(crate) type Extensions = HashMap<String, Box<RawValue>>;
 
 pub(crate) const BASISU: &str = "KHR_texture_basisu";
 pub(crate) const WEBP: &str = "EXT_texture_webp";
+pub(crate) const NODE_VISIBILITY: &str = "KHR_node_visibility";
 
 pub(crate) fn has_gltf_asset(header: &[u8]) -> bool {
     #[derive(Deserialize)]

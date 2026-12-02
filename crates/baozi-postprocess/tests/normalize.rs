@@ -260,6 +260,107 @@ fn bake_flattens_repeated_and_unplaced_static_geometry_into_identity_space() {
 }
 
 #[test]
+fn static_bakes_keep_authored_hidden_branches_and_flatten_visible_draws() {
+    let mut original = Scene::new();
+    let mesh = original.add_mesh(LogicalMesh::new(vec![points()]));
+    let mut node = Node::new();
+    node.transform = trs([4.0, 0.0, 0.0], [1.0; 3]);
+    let shown = original.add_root_node(node.clone());
+    node.visible = false;
+    let hidden = original.add_root_node(node);
+    let child = original.add_child_node(hidden, Node::new()).unwrap();
+    let leaf = original.add_child_node(child, Node::new()).unwrap();
+    let shown_draw = original.add_mesh_instance(shown, mesh).unwrap();
+    let hidden_draw = original.add_mesh_instance(hidden, mesh).unwrap();
+    let inherited_draw = original.add_mesh_instance(leaf, mesh).unwrap();
+
+    let normalize = NormalizeScene::new(NormalizeAnchor::None)
+        .with_target_extent(2.0)
+        .with_mode(NormalizeMode::BakeGeometry);
+    let passes: [(&dyn PostProcessPass, f32); 2] =
+        [(&PreTransformVertices, 1.0), (&normalize, 0.5)];
+    for (pass, fit_scale) in passes {
+        let mut scene = original.clone();
+        pass.run(&mut scene, &mut PassContext::default()).unwrap();
+        scene.validate().unwrap();
+
+        assert_eq!(scene[mesh], original[mesh]);
+        assert!(!scene[hidden].visible);
+        assert!(scene[leaf].visible);
+        assert_eq!(scene[child].parent, Some(hidden));
+        assert_eq!(scene[leaf].parent, Some(child));
+        let worlds = scene.compute_world_transforms();
+        let first = [4.0 * fit_scale, 0.0, 0.0];
+        for (owner, draw) in [(hidden, hidden_draw), (leaf, inherited_draw)] {
+            assert_eq!(scene[draw], original[draw]);
+            assert!(!scene.is_node_visible(owner));
+            assert_eq!(
+                worlds[owner].transform_point3([0.0; 3].into()).to_array(),
+                first
+            );
+        }
+        let baked = &scene[shown_draw];
+        assert_ne!(baked.node, shown);
+        assert_ne!(baked.mesh, mesh);
+        assert!(scene.is_node_visible(baked.node));
+        assert_eq!(worlds[baked.node], Mat4::IDENTITY);
+        assert_eq!(scene[baked.mesh].primitives[0].positions.get_f32(0), first);
+        assert!(scene[shown].mesh_instances.is_empty());
+
+        scene[hidden].visible = true;
+        assert!(scene.is_node_visible(leaf));
+    }
+}
+
+#[test]
+fn geometry_bakes_respect_visibility_animated_subtrees() {
+    let mut scene = Scene::new();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![points()]));
+    let mut node = Node::new();
+    node.transform = trs([4.0, 0.0, 0.0], [1.0; 3]);
+    let animated = scene.add_root_node(node.clone());
+    let shown = scene.add_root_node(node);
+    let child = scene.add_child_node(animated, Node::new()).unwrap();
+    let animated_draw = scene.add_mesh_instance(animated, mesh).unwrap();
+    let inherited_draw = scene.add_mesh_instance(child, mesh).unwrap();
+    let shown_draw = scene.add_mesh_instance(shown, mesh).unwrap();
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer("/nodes/0/extensions/KHR_node_visibility/visible".into()),
+            AnimationInterpolation::Step,
+            vec![0.0, 1.0],
+            AnimationValues::Bool(vec![true, false]),
+        )],
+    ));
+    scene.validate().unwrap();
+    let original = scene.clone();
+    let mut ctx = PassContext::default();
+    let error = NormalizeScene::center()
+        .with_mode(NormalizeMode::BakeGeometry)
+        .run(&mut scene, &mut ctx)
+        .unwrap_err();
+    assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));
+    assert_eq!(scene, original);
+
+    PreTransformVertices.run(&mut scene, &mut ctx).unwrap();
+
+    assert!(ctx.diagnostics().is_empty());
+    assert_eq!(scene[clip], original[clip]);
+    assert_eq!(scene[animated_draw], original[animated_draw]);
+    assert_eq!(scene[inherited_draw], original[inherited_draw]);
+    assert_eq!(scene[child].parent, Some(animated));
+    assert_eq!(scene.compute_bounds(), original.compute_bounds());
+    let baked = &scene[shown_draw];
+    assert_ne!(baked.node, shown);
+    assert_eq!(
+        scene[baked.mesh].primitives[0].positions.get_f32(0),
+        [4.0, 0.0, 0.0]
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
 fn geometry_bake_keeps_expanded_placements_in_source_order() {
     let mut scene = Scene::new();
     let mesh_at = |x: f32| {

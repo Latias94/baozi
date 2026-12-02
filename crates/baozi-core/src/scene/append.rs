@@ -329,6 +329,7 @@ impl SceneRemap<'_> {
                             GltfPointerHost::Camera(self.require_id(id)?)
                         }
                         GltfPointerHost::Light(id) => GltfPointerHost::Light(self.require_id(id)?),
+                        GltfPointerHost::Node(id) => GltfPointerHost::Node(self.require_id(id)?),
                     };
                     *path = pointer
                         .with_host(host)

@@ -1,6 +1,7 @@
 mod pointer;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     mem::size_of,
 };
@@ -55,10 +56,48 @@ struct RawSampler {
     interpolation: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
+enum SourceTarget<'a> {
+    Node(usize, &'a str),
+    Pointer(Cow<'a, str>),
+}
+
+impl<'a> SourceTarget<'a> {
+    fn from_pointer(path: Cow<'a, str>) -> Self {
+        fn node_property(path: &str) -> Option<(usize, &'static str)> {
+            let (index, property) = path.strip_prefix("/nodes/")?.split_once('/')?;
+            if (index.len() > 1 && index.starts_with('0'))
+                || !index.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            let index = index.parse::<u32>().ok()? as usize;
+            let property = match property {
+                "translation" => "translation",
+                "rotation" => "rotation",
+                "scale" => "scale",
+                "weights" => "weights",
+                _ => return None,
+            };
+            Some((index, property))
+        }
+        match node_property(&path) {
+            Some((index, property)) => Self::Node(index, property),
+            None => Self::Pointer(path),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum ResolvedTarget<'a> {
-    Node(NodeId, &'a str),
+    Node(NodeId, &'a str, bool),
     Pointer(GltfAnimationPointer),
+}
+
+enum Resolution<'a> {
+    Retained(ResolvedTarget<'a>),
+    OutsideScene,
+    SkippedTexture,
 }
 
 pub(crate) fn read_animations(
@@ -89,25 +128,17 @@ pub(crate) fn read_animations(
     for (index, raw) in doc.animations.iter().enumerate() {
         ctx.check_cancelled()?;
         let mut projected = HashMap::new();
+        let mut targets = HashSet::new();
         let mut retained = 0;
         let mut omitted = 0;
         let mut duration = 0.0f64;
         for (channel_index, channel) in raw.channels.iter().enumerate() {
             ctx.check_cancelled()?;
             let target = &channel.target;
-            let keep = if pointer::is_pointer(target) {
-                match pointers.resolve(target, graph, scene) {
-                    Ok(pointer::Resolution::Retained(pointer)) => {
-                        budget.charge_arrays(&[(1, size_of::<(usize, GltfAnimationPointer)>())])?;
-                        try_reserve_map(&mut projected, 1, "glTF pointer projection")?;
-                        projected.insert(channel_index, pointer);
-                        true
-                    }
-                    Ok(pointer::Resolution::OutsideScene) => false,
-                    Ok(pointer::Resolution::SkippedTexture) => {
-                        duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
-                        continue;
-                    }
+            let is_pointer = pointer::is_pointer(target);
+            let source = if is_pointer {
+                match pointer::read_path(target) {
+                    Ok(path) => SourceTarget::from_pointer(path),
                     Err(reason) => {
                         pointers.report_loss(ctx, index, channel_index, &reason)?;
                         duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
@@ -115,17 +146,44 @@ pub(crate) fn read_animations(
                     }
                 }
             } else if let Some(source) = target.node {
-                item(&graph.nodes, source, "animation target node")?.is_some()
+                SourceTarget::Node(source, &target.path)
             } else {
                 continue;
             };
-            if keep {
-                retained += 1;
-            } else {
-                omitted += 1;
-                duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
+            let resolution = match &source {
+                SourceTarget::Node(source, path) => {
+                    match *item(&graph.nodes, *source, "animation target node")? {
+                        Some(node) => Ok(Resolution::Retained(ResolvedTarget::Node(
+                            node, path, is_pointer,
+                        ))),
+                        None => Ok(Resolution::OutsideScene),
+                    }
+                }
+                SourceTarget::Pointer(path) => pointers.resolve(path, graph, scene),
+            };
+            try_reserve_set(&mut targets, 1, "glTF animation target set")?;
+            if !targets.insert(source) {
+                return Err(ImportError::invalid_data(format!(
+                    "animation {index} targets the same property twice"
+                )));
             }
+            match resolution {
+                Ok(Resolution::Retained(target)) => {
+                    if is_pointer {
+                        budget.charge_arrays(&[(1, size_of::<(usize, ResolvedTarget<'_>)>())])?;
+                        try_reserve_map(&mut projected, 1, "glTF pointer projection")?;
+                        projected.insert(channel_index, target);
+                    }
+                    retained += 1;
+                    continue;
+                }
+                Ok(Resolution::OutsideScene) => omitted += 1,
+                Ok(Resolution::SkippedTexture) => {}
+                Err(reason) => pointers.report_loss(ctx, index, channel_index, &reason)?,
+            }
+            duration = duration.max(declared_end(doc, raw, channel).unwrap_or(0.0));
         }
+        drop(targets);
         if retained == 0 {
             continue;
         }
@@ -155,36 +213,17 @@ pub(crate) fn read_animations(
             clip.unique_source_name = Some(name.into());
         }
         try_reserve(&mut clip.channels, retained, "glTF animation channels")?;
-        let mut targets = HashSet::new();
-        try_reserve_set(&mut targets, retained, "glTF animation target set")?;
         for (channel_index, channel) in raw.channels.iter().enumerate() {
             ctx.check_cancelled()?;
-            let target = if let Some(&pointer) = projected.get(&channel_index) {
-                ResolvedTarget::Pointer(pointer)
+            let target = if let Some(&target) = projected.get(&channel_index) {
+                target
             } else if pointer::is_pointer(&channel.target) {
                 continue;
             } else if let Some(node) = channel.target.node.and_then(|source| graph.nodes[source]) {
-                ResolvedTarget::Node(node, channel.target.path.as_str())
+                ResolvedTarget::Node(node, &channel.target.path, false)
             } else {
                 continue;
             };
-            if !targets.insert(target) {
-                if matches!(target, ResolvedTarget::Pointer(_)) {
-                    pointers.report_loss(
-                        ctx,
-                        index,
-                        channel_index,
-                        "targets the same property twice",
-                    )?;
-                    clip.duration = clip
-                        .duration
-                        .max(declared_end(doc, raw, channel).unwrap_or(0.0));
-                    continue;
-                }
-                return Err(ImportError::invalid_data(format!(
-                    "animation {index} targets the same node property twice"
-                )));
-            }
             let sampler = item(&raw.samplers, channel.sampler, "animation sampler")?;
             let channel = read_channel(doc, resources, sampler, target, scene, budget, ctx)?;
             clip.duration = clip
@@ -249,9 +288,9 @@ fn read_channel(
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<AnimationChannel, ImportError> {
-    let target = match projection {
-        ResolvedTarget::Node(node, path) => target(scene, node, path)?,
-        ResolvedTarget::Pointer(pointer) => AnimationTarget::Pointer(pointer.to_string()),
+    let (target, pointer_encoding) = match projection {
+        ResolvedTarget::Node(node, path, pointer) => (target(scene, node, path)?, pointer),
+        ResolvedTarget::Pointer(pointer) => (AnimationTarget::Pointer(pointer.to_string()), true),
     };
     let (interpolation, stride) = match sampler.interpolation.as_deref().unwrap_or("LINEAR") {
         "STEP" => (AnimationInterpolation::Step, 1),
@@ -263,6 +302,13 @@ fn read_channel(
             )));
         }
     };
+    if matches!(projection, ResolvedTarget::Pointer(pointer) if pointer.is_bool())
+        && interpolation != AnimationInterpolation::Step
+    {
+        return Err(ImportError::invalid_data(
+            "boolean animation pointers require STEP interpolation",
+        ));
+    }
     let input = item(&doc.accessors, sampler.input, "animation input accessor")?;
     if input.encoding() != (Shape::Scalar, Component::F32, false)
         || input.count() < 1 + usize::from(stride == 3)
@@ -292,8 +338,15 @@ fn read_channel(
             pointer::read_values(doc, resources, output, samples, stride, pointer, ctx)?
         }
         (_, AnimationTarget::NodeRotation(_)) => {
-            let (mut values, component) =
-                read_output::<4>(doc, resources, output, samples, Shape::Vec4, budget, ctx)?;
+            let (mut values, component) = read_output::<4>(
+                doc,
+                resources,
+                output,
+                samples,
+                Shape::Vec4,
+                pointer_encoding,
+                ctx,
+            )?;
             normalize_rotations(&mut values, stride, component, ctx)?;
             AnimationValues::Quat(values)
         }
@@ -305,16 +358,30 @@ fn read_channel(
                 ));
             }
             let cells = checked_product(samples, target_count)?;
-            let (values, _) =
-                read_output::<1>(doc, resources, output, cells, Shape::Scalar, budget, ctx)?;
+            let (values, _) = read_output::<1>(
+                doc,
+                resources,
+                output,
+                cells,
+                Shape::Scalar,
+                pointer_encoding,
+                ctx,
+            )?;
             AnimationValues::MorphWeights {
                 target_count,
                 values: values.into_flattened(),
             }
         }
         (_, AnimationTarget::NodeTranslation(_) | AnimationTarget::NodeScale(_)) => {
-            let (values, _) =
-                read_output::<3>(doc, resources, output, samples, Shape::Vec3, budget, ctx)?;
+            let (values, _) = read_output::<3>(
+                doc,
+                resources,
+                output,
+                samples,
+                Shape::Vec3,
+                pointer_encoding,
+                ctx,
+            )?;
             AnimationValues::Vec3(values)
         }
         _ => {
@@ -337,12 +404,14 @@ fn read_output<const N: usize>(
     index: usize,
     count: usize,
     shape: Shape,
-    budget: &DecodeBudget,
+    pointer_encoding: bool,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(Vec<[f32; N]>, Component), ImportError> {
     let output = item(&doc.accessors, index, "animation output accessor")?;
     let (actual_shape, component, normalized) = output.encoding();
-    let compatible = if component == Component::F32 {
+    let compatible = if pointer_encoding {
+        !normalized || component.normalization_divisor().is_some()
+    } else if component == Component::F32 {
         !normalized
     } else {
         shape != Shape::Vec3 && normalized && component.normalization_divisor().is_some()
@@ -352,10 +421,18 @@ fn read_output<const N: usize>(
             "animation output accessor {index} has incompatible format or count"
         )));
     }
+    let budget = resources.budget();
     budget.check_array::<[f32; N]>(count)?;
     let values =
         AccessorData::open(&resources.buffers, index, count, false, ctx)?.floats(ctx, budget)?;
-    Ok((values, component))
+    Ok((
+        values,
+        if normalized {
+            component
+        } else {
+            Component::F32
+        },
+    ))
 }
 
 fn normalize_rotations(

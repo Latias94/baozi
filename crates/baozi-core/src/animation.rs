@@ -219,4 +219,6 @@ pub enum AnimationValues {
         /// Flat payload with each group's weights in mesh target order.
         values: Vec<f32>,
     },
+    /// Boolean values for a pointer channel with [`AnimationInterpolation::Step`].
+    Bool(Vec<bool>),
 }

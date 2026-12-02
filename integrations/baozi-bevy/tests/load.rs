@@ -14,6 +14,7 @@ use bevy::{
         AssetApp, AssetPlugin, LoadState,
         io::{AssetSourceBuilder, AssetSourceId, memory::Dir, memory::MemoryAssetReader},
     },
+    camera::visibility::VisibilityPlugin,
     image::{ImageAddressMode, ImageFilterMode, ImageSampler},
     mesh::{
         UvChannel, VertexAttributeValues,
@@ -54,6 +55,103 @@ fn obj_loads_as_a_spawnable_scene() {
         bevy::mesh::PrimitiveTopology::TriangleList
     );
     assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
+}
+
+#[test]
+fn gltf_visibility_propagates_to_mesh_placements_and_preserves_transforms() {
+    let document = br#"{
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0,2]}],
+        "extensionsUsed":["KHR_node_visibility","EXT_mesh_gpu_instancing"],
+        "nodes":[
+            {"name":"Hidden","children":[1],"translation":[0,3,0],"extensions":{
+                "KHR_node_visibility":{"visible":false}
+            }},
+            {"name":"Inherited","mesh":0,"translation":[0,4,0],"extensions":{
+                "EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":1}}
+            }},
+            {"name":"Visible","mesh":0}
+        ],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "buffers":[{"uri":"geometry.bin","byteLength":60}],
+        "bufferViews":[
+            {"buffer":0,"byteLength":36,"target":34962},
+            {"buffer":0,"byteOffset":36,"byteLength":24}
+        ],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}
+        ]
+    }"#;
+    let mut geometry = Vec::new();
+    floats(
+        &mut geometry,
+        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    );
+    floats(&mut geometry, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    let mut app = headless(&[("model.gltf", document), ("geometry.bin", &geometry)]);
+    let scene = load(&mut app, "test://model.gltf");
+    spawn(&mut app, scene);
+    app.update();
+
+    let world = app.world_mut();
+    let mut names = world.query::<(Entity, &Name)>();
+    let [hidden, inherited, visible] = ["Hidden", "Inherited", "Visible"].map(|label| {
+        names
+            .iter(world)
+            .find_map(|(entity, name)| (name.as_str() == label).then_some(entity))
+            .unwrap()
+    });
+    assert_eq!(world.get::<Visibility>(hidden), Some(&Visibility::Hidden));
+    assert_eq!(world.get::<ChildOf>(inherited).unwrap().parent(), hidden);
+    assert_eq!(
+        world.get::<Visibility>(inherited),
+        Some(&Visibility::Inherited)
+    );
+
+    let mut hidden_draws = Vec::new();
+    let mut hidden_positions = Vec::new();
+    let mut visible_draws = 0;
+    let mut draws =
+        world.query_filtered::<(Entity, &ChildOf, &InheritedVisibility), With<Mesh3d>>();
+    for (drawable, child_of, visibility) in draws.iter(world) {
+        let placement = child_of.parent();
+        let owner = world.get::<ChildOf>(placement).unwrap().parent();
+        assert_eq!(
+            world.get::<Visibility>(drawable),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            world.get::<Visibility>(placement),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(visibility.get(), owner == visible);
+        if owner == inherited {
+            let position = world
+                .get::<GlobalTransform>(drawable)
+                .unwrap()
+                .translation();
+            assert_eq!(position.y, 7.0);
+            hidden_positions.push(position.x.abs());
+            hidden_draws.push(drawable);
+        } else {
+            assert_eq!(owner, visible);
+            visible_draws += 1;
+        }
+    }
+    hidden_positions.sort_by(f32::total_cmp);
+    assert_eq!(hidden_positions, [0.0, 2.0]);
+    assert_eq!(visible_draws, 1);
+
+    world.entity_mut(hidden).insert(Visibility::Inherited);
+    app.update();
+    for entity in hidden_draws {
+        assert!(
+            app.world()
+                .get::<InheritedVisibility>(entity)
+                .unwrap()
+                .get()
+        );
+    }
 }
 
 #[test]
@@ -648,7 +746,7 @@ fn headless(files: &[(&str, &[u8])]) -> App {
             AssetSourceId::Name("test".into()),
             AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
         )
-        .add_plugins((AssetPlugin::default(), TransformPlugin))
+        .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin))
         .add_plugins(BaoziPlugin);
     app.finish();
     app.cleanup();

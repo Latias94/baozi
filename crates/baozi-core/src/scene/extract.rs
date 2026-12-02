@@ -417,6 +417,7 @@ impl Selection {
                     GltfPointerHost::Material(id) => self.materials[id.index()],
                     GltfPointerHost::Camera(id) => self.cameras[id.index()],
                     GltfPointerHost::Light(id) => self.lights[id.index()],
+                    GltfPointerHost::Node(id) => self.nodes[id.index()],
                 })
             }
         }

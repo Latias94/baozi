@@ -27,11 +27,11 @@ enum ChannelTarget<'a> {
 pub(super) fn write<'scene>(
     builder: &mut Builder<'scene, '_>,
     scene: &'scene Scene,
-    graph: &Graph,
+    graph: &mut Graph,
     materials: MaterialUses,
     source_space: SceneSpace,
 ) -> Result<(), ExportError> {
-    let mut pointer_projection = pointer::Projection::new(graph, materials, source_space);
+    let mut pointer_projection = pointer::Projection::new(materials, source_space);
     let mut animations = Vec::with_capacity(scene.animations.len());
     for clip in &scene.animations {
         builder.ctx.check_cancelled()?;
@@ -86,7 +86,8 @@ pub(super) fn write<'scene>(
                     ChannelTarget::Weights(nodes)
                 }
                 AnimationTarget::Pointer(path) => {
-                    let targets = pointer_projection.prepare(builder, scene, channel, path)?;
+                    let targets =
+                        pointer_projection.prepare(builder, scene, graph, channel, path)?;
                     if targets.is_empty() {
                         continue;
                     }
@@ -118,7 +119,8 @@ pub(super) fn write<'scene>(
                     ChannelTarget::Pointers(targets) => {
                         for target in targets {
                             builder.ctx.check_cancelled()?;
-                            channels.push(json!({"sampler": index, "target": target.emit(builder)}));
+                            let target = target.emit(builder, &mut graph.nodes);
+                            channels.push(json!({"sampler": index, "target": target}));
                         }
                     }
                 }
@@ -220,6 +222,9 @@ fn write_sampler(
     );
     let only_samples = source_cubic && interpolation != "CUBICSPLINE";
     let output = match &channel.values {
+        AnimationValues::Bool(rows) => {
+            builder.rows(rows, 1, "SCALAR", 5121, None, |value| [u8::from(value)])?
+        }
         AnimationValues::Scalar(rows) => {
             let values = samples(builder.ctx, rows, only_samples)?;
             builder.rows(&values, 1, "SCALAR", 5126, None, f32::to_le_bytes)?

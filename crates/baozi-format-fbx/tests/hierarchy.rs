@@ -180,6 +180,65 @@ fn close_vec(actual: Vec3, expected: [f64; 3]) {
 }
 
 #[test]
+fn model_visibility_uses_authored_show_and_visibility() {
+    let scene = read(
+        r#"
+Definitions: {
+    ObjectType: "Model" {
+        PropertyTemplate: "FbxNode" {
+            Properties70: { P: "Visibility", "Visibility", "", "A", 0 }
+        }
+    }
+}
+Objects: {
+    Model: 10, "Model::HiddenByShow", "Null" {
+        Show: 0
+        Properties70: { P: "Visibility", "Visibility", "", "A", 1 }
+    }
+    Model: 11, "Model::Default", "Null" {}
+    Model: 12, "Model::HiddenByVisibility", "Null" {
+        Properties70: {
+            P: "Show", "bool", "", "", 1
+            P: "Visibility", "Visibility", "", "A", 0.0
+        }
+    }
+    Model: 13, "Model::Visible", "Null" {
+        Properties70: { P: "Visibility", "Visibility", "", "A", 0.25 }
+    }
+}
+Connections: {
+    C: "OO", 10,0
+    C: "OO", 11,10
+    C: "OO", 12,0
+    C: "OO", 13,0
+}
+"#,
+    );
+    let authored: Vec<_> = scene.nodes.iter().map(|node| node.visible).collect();
+    assert_eq!(authored, [false, true, false, true]);
+    assert_eq!(
+        scene.compute_effective_visibility(),
+        [false, false, false, true]
+    );
+}
+
+#[test]
+fn animated_pivot_keeps_visibility_on_the_named_model() {
+    let source = include_str!("fixtures/animation_linear.fbx").replace(
+        "            P: \"RotationPivot\"",
+        "            P: \"Show\", \"bool\", \"\", \"\", 0\n            P: \"RotationPivot\"",
+    );
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("hidden-animation.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    let host = scene.mesh_instances[0].node;
+    assert_eq!(scene[host].name.as_deref(), Some("Animated"));
+    assert!(!scene[host].visible);
+    assert!(scene[scene.roots[0]].visible);
+}
+
+#[test]
 fn pivots_and_fixed_axis_order_match_fbx_and_geometric_trs_only_moves_the_attachment() {
     let scene = read(PIVOTS);
     let named = |name| {
@@ -467,6 +526,7 @@ fn translation_only_compensation_keeps_descendant_scale_under_a_static_parent() 
         .replace(
             r#"P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3"#,
             r#"P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3
+            P: "Show", "bool", "", "", 0
             P: "Lcl Rotation", "Lcl Rotation", "", "A", 0,0,30"#,
         )
         .replace(
@@ -498,6 +558,11 @@ fn translation_only_compensation_keeps_descendant_scale_under_a_static_parent() 
         .find(|(_, node)| node.name.as_deref() == Some("Child"))
         .unwrap()
         .0;
+    let middle = scene[child].parent.unwrap();
+    assert_eq!(scene[middle].name.as_deref(), Some("Middle"));
+    assert!(!scene[middle].visible);
+    assert!(scene[scene[middle].parent.unwrap()].visible);
+    assert!(!scene.compute_effective_visibility()[child.index()]);
     let angle = 65.0_f64.to_radians();
     close_vec(
         scene.compute_world_transforms()[child].transform_vector3(Vec3::new(1.0, 0.0, 0.0)),

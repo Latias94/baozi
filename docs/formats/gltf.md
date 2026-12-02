@@ -47,9 +47,14 @@ Custom instance accessors participate in layout and count validation and emit a 
 when their values are omitted from the scene.
 Variant mappings keep materials referenced only by alternatives, including their textures.
 
-`KHR_animation_pointer` supports whole floating-point properties on materials, texture
-transforms, cameras, and punctual lights. The scene stores paths with current arena IDs. Use
-`SceneEvaluator::evaluate_pointers_at` to sample these properties independently of node poses.
+`KHR_node_visibility` stores each node's authored `visible` flag. Use
+`Scene::compute_effective_visibility` to apply inherited visibility to mesh and light rendering.
+Camera placements and skin deformation still use the complete hierarchy.
+
+`KHR_animation_pointer` imports node translation, rotation, scale, and morph weights as native
+animation channels. Whole properties on materials, texture transforms, cameras, and punctual
+lights remain pointers, as does boolean node visibility. The scene stores pointer paths with
+current arena IDs. Use `SceneEvaluator::evaluate_pointers_at` to sample those properties.
 
 ## Compression
 

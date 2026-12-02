@@ -6,20 +6,19 @@ use baozi_core::{
 };
 use serde_json::{Map, Value, json};
 
+use super::super::graph::VISIBILITY;
 use super::{Builder, CHECK_ROWS, Graph, MaterialUses, POINTER_EXTENSION};
 use baozi_export::{ExportContext, ExportError};
 
-pub(super) struct Projection<'a> {
-    graph: &'a Graph,
+pub(super) struct Projection {
     material_uses: Option<MaterialUses>,
     materials: BTreeMap<usize, BTreeSet<usize>>,
     source_space: SceneSpace,
 }
 
-impl<'a> Projection<'a> {
-    pub(super) fn new(graph: &'a Graph, materials: MaterialUses, source_space: SceneSpace) -> Self {
+impl Projection {
+    pub(super) fn new(materials: MaterialUses, source_space: SceneSpace) -> Self {
         Self {
-            graph,
             material_uses: Some(materials),
             materials: BTreeMap::new(),
             source_space,
@@ -30,6 +29,7 @@ impl<'a> Projection<'a> {
         &mut self,
         builder: &mut Builder<'_, '_>,
         scene: &Scene,
+        graph: &Graph,
         channel: &AnimationChannel,
         text: &str,
     ) -> Result<Vec<Target>, ExportError> {
@@ -45,10 +45,13 @@ impl<'a> Projection<'a> {
                 format!("{pointer} requires animation value conversion into glTF space"),
             );
         }
-        let Some(base) = pointer
-            .base_value(scene)
-            .filter(|value| pointer.accepts_value(value.as_slice()))
-        else {
+        let Some(base) = pointer.base_value(scene).filter(|value| {
+            if pointer.is_bool() {
+                value.as_bool().is_some()
+            } else {
+                pointer.accepts_value(value.as_slice())
+            }
+        }) else {
             return omit(
                 builder.ctx,
                 format!("{pointer} has no supported authored or default value"),
@@ -61,6 +64,7 @@ impl<'a> Projection<'a> {
             );
         }
         let base = match base {
+            AnimationPointerValue::Bool(value) => Value::Bool(value),
             AnimationPointerValue::Scalar(value) => json!(value),
             value => json!(value.as_slice()),
         };
@@ -82,7 +86,14 @@ impl<'a> Projection<'a> {
             } else {
                 targets.extend(Target::prepare(builder, pointer, &base)?);
             }
-        } else if let Some(mapped) = export_attachment(pointer, self.graph) {
+        } else if pointer.is_bool() && matches!(pointer.host(), GltfPointerHost::Node(_)) {
+            // The graph emits source nodes in arena order and appends attachment nodes afterward.
+            targets.push(Target {
+                pointer,
+                base,
+                create_extension: None,
+            });
+        } else if let Some(mapped) = export_attachment(pointer, graph) {
             targets.extend(Target::prepare(builder, mapped, &base)?);
         } else {
             return omit(
@@ -155,27 +166,42 @@ impl Target {
         }))
     }
 
-    pub(super) fn emit(self, builder: &mut Builder<'_, '_>) -> Value {
-        let object = host(&mut builder.root, self.pointer.host()).expect("prepared pointer host");
-        if let Some((owner, name)) = self.create_extension {
-            let owner = object
-                .pointer_mut(owner)
+    pub(super) fn emit(
+        self,
+        builder: &mut Builder<'_, '_>,
+        nodes: &mut [Map<String, Value>],
+    ) -> Value {
+        let Self {
+            pointer,
+            base,
+            create_extension,
+        } = self;
+        if let GltfPointerHost::Node(id) = pointer.host() {
+            let extensions = nodes[id.index()]
+                .entry("extensions")
+                .or_insert_with(|| json!({}));
+            extensions[VISIBILITY][pointer.property_name()] = base;
+            builder.extend(VISIBILITY);
+        } else {
+            let object = host(&mut builder.root, pointer.host()).expect("prepared pointer host");
+            if let Some((owner, name)) = create_extension {
+                let owner = object
+                    .pointer_mut(owner)
+                    .and_then(Value::as_object_mut)
+                    .expect("prepared extension parent");
+                super::super::extension(owner, name, json!({}));
+            }
+            let parent = object
+                .pointer_mut(pointer.parent_path())
                 .and_then(Value::as_object_mut)
-                .expect("prepared extension parent");
-            super::super::extension(owner, name, json!({}));
+                .expect("prepared property parent");
+            parent.entry(pointer.property_name()).or_insert(base);
         }
-        let parent = object
-            .pointer_mut(self.pointer.parent_path())
-            .and_then(Value::as_object_mut)
-            .expect("prepared property parent");
-        parent
-            .entry(self.pointer.property_name())
-            .or_insert(self.base);
-        if let Some((_, name)) = self.create_extension {
+        if let Some((_, name)) = create_extension {
             builder.extend(name);
         }
         builder.extend(POINTER_EXTENSION);
-        json!({"path": "pointer", "extensions": {POINTER_EXTENSION: {"pointer": self.pointer.to_string()}}})
+        json!({"path": "pointer", "extensions": {POINTER_EXTENSION: {"pointer": pointer.to_string()}}})
     }
 }
 
@@ -248,6 +274,10 @@ fn accepts_samples(
     pointer: GltfAnimationPointer,
     channel: &AnimationChannel,
 ) -> Result<bool, ExportError> {
+    if pointer.is_bool() {
+        return Ok(channel.interpolation == AnimationInterpolation::Step
+            && matches!(channel.values, AnimationValues::Bool(_)));
+    }
     let stride = match channel.interpolation {
         AnimationInterpolation::Step | AnimationInterpolation::Linear => 1,
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier => 3,

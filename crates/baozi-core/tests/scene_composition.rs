@@ -504,6 +504,93 @@ fn pointer_channel(path: &str, values: AnimationValues) -> AnimationChannel {
 }
 
 #[test]
+fn visibility_pointers_validate_step_samples_and_follow_scene_composition() {
+    const PATH: &str = "/nodes/0/extensions/KHR_node_visibility/visible";
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    scene[root].visible = false;
+    let child = scene.add_child_node(root, Node::new()).unwrap();
+    let clip = scene.add_animation(AnimationClip::new(
+        0.0,
+        vec![pointer_channel(PATH, AnimationValues::Bool(vec![true]))],
+    ));
+    scene.validate().unwrap();
+    let pointer = GltfAnimationPointer::parse(PATH).unwrap();
+    assert_eq!(pointer.to_string(), PATH);
+    assert_eq!(pointer.host(), GltfPointerHost::Node(root));
+    let value = pointer.base_value(&scene).unwrap();
+    assert_eq!(value.as_bool(), Some(false));
+    assert_eq!(value.as_slice(), &[0.0]);
+    assert_eq!(AnimationPointerValue::Bool(true).as_slice(), &[1.0]);
+    for (path, interpolation, values) in [
+        (
+            PATH,
+            AnimationInterpolation::Linear,
+            AnimationValues::Bool(vec![false]),
+        ),
+        (
+            PATH,
+            AnimationInterpolation::Step,
+            AnimationValues::Bool(vec![]),
+        ),
+        (
+            PATH,
+            AnimationInterpolation::Step,
+            AnimationValues::Scalar(vec![0.0]),
+        ),
+        (
+            "/application/opacity",
+            AnimationInterpolation::Step,
+            AnimationValues::Bool(vec![false]),
+        ),
+        (
+            "/nodes/1/extensions/KHR_node_visibility/visible",
+            AnimationInterpolation::Step,
+            AnimationValues::Bool(vec![true, false]),
+        ),
+    ] {
+        let mut invalid = scene.clone();
+        let channel = &mut invalid[clip].channels[0];
+        channel.target = AnimationTarget::Pointer(path.into());
+        channel.interpolation = interpolation;
+        channel.values = values;
+        assert_eq!(
+            invalid.validate(),
+            Err(ValidationError::InvalidAnimation(0))
+        );
+    }
+
+    let mut combined = Scene::new();
+    combined.add_root_node(Node::new());
+    let map = combined.append(scene).unwrap();
+    assert_eq!(
+        combined.compute_effective_visibility(),
+        [true, false, false]
+    );
+    let remapped = pointer.with_host(GltfPointerHost::Node(map[root])).unwrap();
+    assert_eq!(
+        combined[map[clip]].channels[0].target,
+        AnimationTarget::Pointer(remapped.to_string())
+    );
+    let animations = combined.extract_animations().unwrap();
+    assert_eq!(combined.clone().into_animations().unwrap(), animations);
+    assert_eq!(
+        animations.compute_effective_visibility(),
+        [true, false, false]
+    );
+    assert_eq!(animations.animations, combined.animations);
+
+    let extracted = combined.extract_subtree(map[child]).unwrap();
+    assert_eq!(combined.into_subtree(map[child]).unwrap(), extracted);
+    assert!(!extracted[root].visible && extracted[child].visible);
+    assert_eq!(extracted.compute_effective_visibility(), [false, false]);
+    assert_eq!(
+        extracted[clip].channels[0].target,
+        AnimationTarget::Pointer(PATH.into())
+    );
+}
+
+#[test]
 fn known_animation_pointers_require_existing_hosts_and_matching_values() {
     let material = "/materials/0/pbrMetallicRoughness/baseColorFactor";
     let camera = "/cameras/0/perspective/yfov";

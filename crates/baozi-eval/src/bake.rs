@@ -137,9 +137,10 @@ impl SceneEvaluator {
     /// Materializes a previously sampled pose in a new scene, leaving the source intact.
     /// Use a pose sampled from the same, unedited scene. The pose supplies the final node
     /// transforms, including any constraints already evaluated. Rigid and morph-only draws
-    /// keep their authored placements. Skinning uses world-space geometry, with an identity
-    /// node added when needed. Mixed rigid and skinned draws are emitted in placement order
-    /// and split into contiguous runs of primitives. Deformed positions are stored as `f32`.
+    /// keep their authored placements. Skinning uses world-space geometry and adds identity
+    /// hosts as needed. Relocated draws keep their original effective visibility.
+    /// Mixed rigid and skinned draws are emitted in placement order and split into contiguous
+    /// runs of primitives. Deformed positions are stored as `f32`.
     ///
     /// The output removes clips, skins, morph targets, VRM node constraints and expression
     /// morph bindings. glTF pointer animation is left at the authored property values.
@@ -231,9 +232,10 @@ struct StaticScene<'a> {
     variants: HashMap<MeshKey, MeshId>,
     instances: Vec<MeshInstance>,
     attachments: Vec<Vec<MeshInstanceId>>,
-    world_root: Option<NodeId>,
+    world_roots: [Option<NodeId>; 2],
+    effective_visibility: Option<Vec<bool>>,
     annotated_hosts: HashMap<NodeId, NodeId>,
-    extra_roots: Vec<NodeId>,
+    extra_roots: Vec<(NodeId, bool)>,
     budget: MeshBudget,
     evaluated: EvaluatedPrimitive,
     unified: bool,
@@ -250,7 +252,8 @@ impl<'a> StaticScene<'a> {
             variants: HashMap::new(),
             instances: Vec::new(),
             attachments,
-            world_root: None,
+            world_roots: [None; 2],
+            effective_visibility: None,
             annotated_hosts: HashMap::new(),
             extra_roots: Vec::new(),
             budget: MeshBudget::default(),
@@ -259,13 +262,13 @@ impl<'a> StaticScene<'a> {
         })
     }
 
-    fn alloc_world_host(&mut self) -> Result<NodeId, EvalError> {
+    fn alloc_world_host(&mut self, visible: bool) -> Result<NodeId, EvalError> {
         let root = NodeId::try_from(self.attachments.len())
             .map_err(|_| EvalError::LimitExceeded("baked nodes"))?;
         self.attachments.try_reserve(1)?;
         self.extra_roots.try_reserve(1)?;
         self.attachments.push(Vec::new());
-        self.extra_roots.push(root);
+        self.extra_roots.push((root, visible));
         Ok(root)
     }
 
@@ -383,9 +386,11 @@ impl<'a> StaticScene<'a> {
             nodes.push(node);
         }
         let mut roots = scene.roots.clone();
-        if !self.extra_roots.is_empty() {
-            roots.try_reserve(self.extra_roots.len())?;
-            roots.extend(self.extra_roots);
+        roots.try_reserve(self.extra_roots.len())?;
+        for (root, visible) in self.extra_roots {
+            self.options.check()?;
+            nodes[root.index()].visible = visible;
+            roots.push(root);
         }
         let mut vrm = scene.vrm.clone();
         if let Some(vrm) = &mut vrm {

@@ -94,7 +94,7 @@ fn build_document(
     appearance::write(&mut builder, scene, options.image_layout)?;
     let (meshes, materials) = geometry::write(&mut builder, scene)?;
     let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
-    animation::write(&mut builder, scene, &graph, materials, source_space)?;
+    animation::write(&mut builder, scene, &mut graph, materials, source_space)?;
     vrm::write(&mut builder, scene, &mut graph)?;
     graph.finish(&mut builder, scene)?;
     builder.finish_xmp();
@@ -389,6 +389,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         metadata: &'ctx MetadataMap,
         location: &str,
     ) -> Result<Map<String, Value>, ExportError> {
+        let is_node = matches!(target, Some(GltfExtensionTarget::Node(_)));
         let allows_xmp = matches!(
             target,
             Some(
@@ -398,7 +399,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             )
         );
         for (key, value) in metadata {
-            if allows_xmp && key == xmp::EXTENSION {
+            if (allows_xmp && key == xmp::EXTENSION) || (is_node && key == graph::VISIBILITY) {
                 continue;
             }
             if extension_metadata_key(key) {
@@ -407,8 +408,8 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         }
         object_with_metadata(self.ctx, name, metadata, |key| {
             !(extension_metadata_key(key)
-                || matches!(target, Some(GltfExtensionTarget::Node(_)))
-                    && self.extensions.defers_extras(key))
+                || is_node
+                    && (key == graph::VISIBILITY_EXTRAS || self.extensions.defers_extras(key)))
         })
     }
 

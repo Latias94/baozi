@@ -353,13 +353,15 @@ def check_packages() -> list[str]:
 
 def check_checksums(directory: str, subtrees: tuple[str, ...]) -> list[str]:
     root = ROOT / directory
-    tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", *(str(root / subtree) for subtree in subtrees)],
+    # Include pending fixtures so manifests can be verified before staging.
+    paths = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
+         *(str(root / subtree) for subtree in subtrees)],
         cwd=ROOT,
     )
     expected = {
         (ROOT / path).relative_to(root).as_posix()
-        for path in tracked.decode("utf-8").split("\0")
+        for path in paths.decode("utf-8").split("\0")
         if path and Path(path).name != "SHA256SUMS"
     }
     hashes = {}

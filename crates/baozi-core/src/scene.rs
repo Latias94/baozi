@@ -391,6 +391,33 @@ impl Scene {
         Ok(id)
     }
 
+    /// Computes effective visibility in node arena order, including every ancestor's visibility.
+    /// Uses the same traversal as [`Self::compute_world_transforms`]. Unreachable nodes are hidden.
+    pub fn compute_effective_visibility(&self) -> Vec<bool> {
+        let mut visible = vec![false; self.nodes.len()];
+        self.walk_world_nodes(
+            &mut WorldTransformScratch::default(),
+            false,
+            None,
+            |id, parent, node| {
+                visible[id.index()] = node.visible && parent.is_none_or(|id| visible[id.index()]);
+                Ok(())
+            },
+        )
+        .expect("could not reserve visibility traversal buffers");
+        visible
+    }
+
+    /// Returns whether the node and all of its ancestors are visible.
+    /// An invalid or unreachable node ID returns `false`. Use [`Self::compute_effective_visibility`]
+    /// to query multiple nodes with one traversal.
+    pub fn is_node_visible(&self, id: NodeId) -> bool {
+        self.compute_effective_visibility()
+            .get(id.index())
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// Computes local-to-world transforms in node arena order without recursing on the hierarchy.
     /// Visits `roots` and `children` depth-first in their listed order, using the first path
     /// to each node.

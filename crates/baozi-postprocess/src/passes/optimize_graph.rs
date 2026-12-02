@@ -1,9 +1,11 @@
 use baozi_core::{
-    AnimationTarget, AuthoredTransform, Mat4, MeshInstanceId, Node, NodeId, Scene, ValidationError,
+    AnimationTarget, AuthoredTransform, GltfPointerHost, Mat4, MeshInstanceId, Node, NodeId, Scene,
+    ValidationError,
 };
 
 use super::scene_references::{
-    animated_node_subtrees, has_opaque_pointer_animation, is_pinned, transform_target, vrm_nodes,
+    animated_node_subtrees, animation_pointers, has_opaque_pointer_animation, is_pinned,
+    node_pointer, transform_target, vrm_nodes,
 };
 use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
@@ -13,6 +15,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// A hoisted single placement uses a local instance transform when its offset is non-identity.
 /// Folding decomposable local transforms preserves their representability as TRS.
 /// Nodes with `baozi:pin = true` keep their authored local transforms and ancestor paths.
+/// Authored hidden nodes, their direct children, and visibility animation targets survive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OptimizeGraph {
@@ -114,8 +117,26 @@ fn protected_nodes(
         }
     }
 
+    for path in animation_pointers(scene) {
+        ctx.check_cancelled()?;
+        if let Some((_, node)) = node_pointer(path) {
+            let keep = protected
+                .get_mut(node.index())
+                .ok_or(ValidationError::InvalidId {
+                    arena: "node",
+                    id: node.0,
+                })?;
+            *keep = true;
+        }
+    }
     for (keep, node) in protected.iter_mut().zip(&scene.nodes) {
-        *keep |= !node.metadata.is_empty() || (preserve_named_nodes && node.name.is_some());
+        *keep |= !node.visible
+            || node
+                .parent
+                .and_then(|parent| scene.node(parent))
+                .is_some_and(|parent| !parent.visible)
+            || !node.metadata.is_empty()
+            || (preserve_named_nodes && node.name.is_some());
     }
     Ok(protected)
 }
@@ -320,12 +341,23 @@ impl GraphPlan {
             .iter_mut()
             .flat_map(|clip| &mut clip.channels)
         {
-            if let AnimationTarget::NodeTranslation(node)
-            | AnimationTarget::NodeRotation(node)
-            | AnimationTarget::NodeEulerRotation { node, .. }
-            | AnimationTarget::NodeScale(node) = &mut channel.target
-            {
-                *node = new_id(*node);
+            match &mut channel.target {
+                AnimationTarget::NodeTranslation(node)
+                | AnimationTarget::NodeRotation(node)
+                | AnimationTarget::NodeEulerRotation { node, .. }
+                | AnimationTarget::NodeScale(node) => *node = new_id(*node),
+                AnimationTarget::Pointer(path) => {
+                    if let Some((pointer, node)) = node_pointer(path) {
+                        let mapped = new_id(node);
+                        if mapped != node {
+                            *path = pointer
+                                .with_host(GltfPointerHost::Node(mapped))
+                                .expect("node pointer host type is unchanged")
+                                .to_string();
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         Ok(remap)

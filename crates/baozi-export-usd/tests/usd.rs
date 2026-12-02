@@ -78,6 +78,68 @@ fn readback(assets: ExportedAssets) -> Scene {
 }
 
 #[test]
+fn all_encodings_preserve_authored_node_visibility() {
+    let mut scene = triangle_scene();
+    let hidden = scene.roots[0];
+    scene[hidden].visible = false;
+    scene.add_child_node(hidden, Node::new()).unwrap();
+    let exporter = exporter().with_mode(ExportMode::Strict);
+
+    for name in OUTPUTS {
+        let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+        assert!(report.diagnostics.is_empty(), "{name}");
+        if name.ends_with(".usda") {
+            let text = std::str::from_utf8(&assets.primary).unwrap();
+            assert_eq!(text.matches(r#"token visibility = "invisible""#).count(), 1);
+        }
+        let restored = readback(assets);
+        let hidden = restored[restored.roots[0]].children[0];
+        assert!(!restored[hidden].visible, "{name}");
+        assert_eq!(restored[hidden].children.len(), 2, "{name}");
+        assert!(
+            restored[hidden]
+                .children
+                .iter()
+                .all(|&child| restored[child].visible),
+            "{name}"
+        );
+        assert!(restored.meshes.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn reports_camera_visibility_on_hidden_nodes_and_their_descendants() {
+    let mut scene = triangle_scene();
+    let hidden = scene.roots[0];
+    scene[hidden].visible = false;
+    let child = scene.add_child_node(hidden, Node::new()).unwrap();
+    let camera = scene.add_camera(Camera::new(CameraProjection::Orthographic {
+        xmag: 4.0,
+        ymag: 2.0,
+        znear: 0.25,
+        zfar: 100.0,
+    }));
+    let strict = exporter().with_mode(ExportMode::Strict);
+    let lenient = exporter().with_mode(ExportMode::Lenient);
+
+    for node in [hidden, child] {
+        scene[node].cameras.push(camera);
+        let error = strict.export_to_memory("camera.usda", &scene).unwrap_err();
+        assert_eq!(error.code(), "usd.camera_visibility");
+        let (assets, report) = lenient.export_to_memory("camera.usda", &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.camera_visibility");
+        assert!(
+            std::str::from_utf8(&assets.primary)
+                .unwrap()
+                .contains("def Camera")
+        );
+        assert!(readback(assets).cameras.is_empty());
+        scene[node].cameras.clear();
+    }
+}
+
+#[test]
 fn all_encodings_preserve_subsets_textures_units_and_camera() {
     let mut scene = triangle_scene();
     scene.space = SceneSpace {

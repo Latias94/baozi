@@ -6,7 +6,10 @@ use std::io::Write;
 
 use baozi_core::{MetadataValue, Scene};
 
-use baozi_export::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
+use baozi_export::{
+    ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter,
+    util::warn_node_visibility_loss,
+};
 
 mod appearance;
 mod geometry;
@@ -104,7 +107,7 @@ struct Model<'a> {
 
 impl<'a> Model<'a> {
     fn plan(scene: &'a Scene, ctx: &mut ExportContext<'_>) -> Result<Self, ExportError> {
-        ctx.check_cancelled()?;
+        warn_node_visibility_loss(scene, ctx)?;
         if !scene.animations.is_empty() {
             ctx.warn_loss("3mf.animations", "3MF omits animation clips")?;
         }
