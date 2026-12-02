@@ -21,20 +21,28 @@ report = baozi3d.load_file(
 scene = report.scene
 scene.validate()
 
+if report.has_warnings or report.has_errors:
+    for diagnostic in report.diagnostics:
+        print(diagnostic.severity, diagnostic.code, diagnostic.message)
+print(scene.space)
+quality = scene.quality()
+print(quality.is_watertight, quality.boundary_edges, quality.surface_area)
+
 primitive = scene.meshes[0].primitives[0]
 print(report.format, primitive.topology, primitive.positions().shape)
 
 fitted = scene.normalize(anchor="center", target_extent=2.0)
 result = fitted.export_bytes("model.glb")
 glb = result.bytes
-for warning in result.diagnostics:
-    print(warning.code, warning.message)
+if result.has_losses:
+    for warning in result.diagnostics:
+        print(warning.code, warning.message)
 fitted.export_file(Path("model.usdz"))
 ```
 
 `load_file(path, *, mode="lenient", limits=None, pipeline=None)` accepts a string or `PathLike[str]` and resolves dependencies through the native filesystem relative to the model directory. `load_bytes(name, data, *, mode="lenient", limits=None, pipeline=None)` accepts `bytes` and uses `name` as a format hint. Use it for self-contained assets. A sidecar unavailable to `load_bytes` is observed as `failed`. A missing file resolved through `load_file` is observed as `missing`.
 
-The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, USD/USDZ, BVH, URDF, and MJCF within Baozi's format profiles. Both loaders return `ImportReport` with the `scene`, a format ID, `diagnostics`, and `observed_assets`. Each observation contains a path, status, and byte count when loaded. [Format profiles](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md)
+The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, USD/USDZ, BVH, URDF, and MJCF within Baozi's format profiles. Both loaders return `ImportReport` with the `scene`, a format ID, `diagnostics`, and `observed_assets`. Use `has_warnings` and `has_errors` to check for the corresponding diagnostic severities. Each observation contains a path, status, and byte count when loaded. [Format profiles](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md)
 
 `ImportLimits` and `PipelineOptions` are typed dictionaries. Integer limit values override the corresponding defaults. Pipeline keys enable the selected passes.
 
@@ -44,7 +52,9 @@ The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, U
 ## Inspect and edit scenes
 
 - `Scene.meshes`, `nodes`, `materials`, and `animations` expose scene entities in arena order. Their IDs are zero-based. `Node.meshes` contains mesh IDs, and `Node.local_transform` is a 4×4 matrix in column order.
+- `Scene.space` is a read-only `SceneSpace` with handedness, up and front axes, meters per unit, front-face winding, and UV origin. Individual fields are `None` when unspecified. `str(scene.space)` gives Baozi's human-readable description.
 - `Scene.compute_bounds()` returns base-pose scene-space `Bounds` with `min` and `max` triples, or `None` if no bounds are available. `Scene.validate()` checks references and payloads. `Scene.inspect_features()` maps core feature names such as `PositionsF64` to entity identifiers such as `mesh#0`.
+- `Scene.quality()` returns a read-only `MeshQualityReport` with topology counts, `is_watertight`, `surface_area`, and `signed_volume`. It measures base-pose mesh placements in scene units without holding the GIL. Treat signed volume as a physical volume only for closed, consistently wound surfaces.
 - `Scene.condition(pipeline=None)` applies the selected passes. `Scene.normalize(*, anchor="center", target_extent=None, mode="root_transform")` fits geometry in scene space. The anchors are `none`, `center`, and `ground`. `root_transform` applies the fit through the hierarchy, and `bake_geometry` writes the fit into static geometry. When supplied, `target_extent` sets the longest side in scene units.
 - `Scene.bake_frame(clip, time_seconds)` samples transforms, deformation, and glTF node
   visibility by clip ID and returns a static scene. Other glTF animation pointer properties
@@ -59,7 +69,7 @@ Conditioning, normalization, and baking return independent scene snapshots. Exis
 
 The extension selects the output format. Supported exporters include glTF/GLB, USD/USDZ, OBJ, PLY, STL, and 3MF. `ExportReport.format` gives the encoder ID, such as `gltf` for both `.gltf` and `.glb` and `usd` for `.usdz`. `ExportBytesResult.format` gives the encoder ID for most outputs and `glb` for binary glTF.
 
-Both methods return export warnings in `diagnostics` in lenient mode. Strict mode rejects losses with a `BaoziExportError` whose `code` identifies the loss. For example, `gltf.position_precision` reports conversion from double-precision positions to glTF's 32-bit positions.
+Both methods return export warnings in `diagnostics` in lenient mode. `has_losses` is true when diagnostics are present, and `is_lossless` is true when the list is empty. Strict mode rejects losses with a `BaoziExportError` whose `code` identifies the loss. For example, `gltf.position_precision` reports conversion from double-precision positions to glTF's 32-bit positions.
 
 ## NumPy geometry buffers
 
@@ -86,6 +96,6 @@ The package includes PEP 561 type information. From an active virtual environmen
 python -m pip install maturin numpy pytest mypy
 maturin develop --locked
 python -m pytest
-python -m mypy --strict tests/type_smoke.py
+python -m mypy --strict python/baozi3d tests/type_smoke.py
 python -m mypy.stubtest baozi3d
 ```

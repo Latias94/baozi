@@ -9,6 +9,16 @@ export interface Diagnostic {
   location: DiagnosticLocation | null;
 }
 
+/** Returns whether any diagnostic has warning severity. */
+export function hasWarnings(diagnostics: readonly Diagnostic[]): boolean {
+  return diagnostics.some((diagnostic) => diagnostic.severity === "warning");
+}
+
+/** Returns whether any diagnostic has error severity. */
+export function hasErrors(diagnostics: readonly Diagnostic[]): boolean {
+  return diagnostics.some((diagnostic) => diagnostic.severity === "error");
+}
+
 export interface DiagnosticLocation {
   path: string | null;
   line: number | null;
@@ -66,6 +76,20 @@ export interface LoadOptions {
   limits?: ImportLimits | undefined;
   pipeline?: PipelineOptions | undefined;
 }
+
+export interface FileLike {
+  readonly name: string;
+  readonly webkitRelativePath?: string | undefined;
+  readonly size?: number | undefined;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface LoadFileListOptions extends LoadOptions {
+  /** Explicit primary bundle path. Auto-selection prefers scene extensions, then depth and lexical order. */
+  primary?: string | undefined;
+}
+
+type FileListInput = Iterable<FileLike> | ArrayLike<FileLike>;
 
 export type BundleFiles = Record<string, Uint8Array> | Iterable<readonly [string, Uint8Array]>;
 
@@ -131,6 +155,8 @@ export interface ObservedAsset {
 export interface ImportResult extends ImportInfo {
   scene: SceneHandle;
 }
+
+export type LoadResult = ImportResult;
 
 export interface SceneSummary {
   nodes: number;
@@ -224,6 +250,7 @@ const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "b
 const typedArrayOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset")!.get!;
 const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")!.get!;
 const typedArrayCopyWithin = Uint8View.prototype.copyWithin;
+const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get!;
 const MAX_WASM_LENGTH = 0xffff_ffff;
 const DEFAULT_MAX_FILES = 256; // Keep in sync with the WASM Limits default.
 const DEFAULT_MAX_FILE_BYTES = 32 * 1024 * 1024;
@@ -282,30 +309,39 @@ function bundleLimits(limits: ImportLimits | undefined) {
   return { maxFiles, maxFileBytes, maxTotalBytes };
 }
 
+function checkFileCount(count: number, maxFiles: number, operation: string): void {
+  if (count > maxFiles) throw limitExceeded(`${operation} exceeds the file limit of ${maxFiles}.`);
+}
+
+function consumeBundleBytes(
+  length: number,
+  remaining: number,
+  { maxFileBytes, maxTotalBytes }: ReturnType<typeof bundleLimits>,
+  operation: string,
+): number {
+  if (length > maxFileBytes) {
+    throw limitExceeded(`${operation} exceeds the per-file byte limit of ${maxFileBytes}.`);
+  }
+  if (length > remaining) {
+    throw limitExceeded(`${operation} exceeds the total byte limit of ${maxTotalBytes}.`);
+  }
+  return remaining - length;
+}
+
 function snapshotFiles(
   files: unknown,
   limits: ReturnType<typeof bundleLimits>,
   validatePath: (path: string) => void,
 ): [string[], Uint8Array[]] {
-  const { maxFiles, maxFileBytes, maxTotalBytes } = limits;
   const paths: string[] = [];
   const inputs: unknown[] = [];
   const payloads: Uint8Array[] = [];
-  let remainingBytes = maxTotalBytes;
+  let remainingBytes = limits.maxTotalBytes;
   const invalidFiles = "loadBundle expects a file Record or an iterable of [path, Uint8Array] pairs.";
-  const checkCount = (count: number) => {
-    if (count > maxFiles) throw limitExceeded(`loadBundle exceeds the file limit of ${maxFiles}.`);
-  };
   const readPayload = (value: unknown) => {
     const payload = inputView(value, "loadBundle");
     const length = typedArrayLength.call(payload) as number;
-    if (length > maxFileBytes) {
-      throw limitExceeded(`loadBundle exceeds the per-file byte limit of ${maxFileBytes}.`);
-    }
-    if (length > remainingBytes) {
-      throw limitExceeded(`loadBundle exceeds the total byte limit of ${maxTotalBytes}.`);
-    }
-    remainingBytes -= length;
+    remainingBytes = consumeBundleBytes(length, remainingBytes, limits, "loadBundle");
     payloads.push(payload.slice());
     inputs.push(value);
   };
@@ -317,7 +353,7 @@ function snapshotFiles(
     if (typeof iterator === "function") {
       const entries = { [Symbol.iterator]: () => Reflect.apply(iterator, files, []) as Iterator<unknown> };
       for (const entry of entries) {
-        checkCount(paths.length + 1);
+        checkFileCount(paths.length + 1, limits.maxFiles, "loadBundle");
         if (!Array.isArray(entry) || entry.length !== 2) {
           throw invalidOptions(invalidFiles);
         }
@@ -331,7 +367,7 @@ function snapshotFiles(
       for (const path of Reflect.ownKeys(files)) {
         if (!Object.prototype.propertyIsEnumerable.call(files, path)) continue;
         if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
-        checkCount(paths.length + 1);
+        checkFileCount(paths.length + 1, limits.maxFiles, "loadBundle");
         validatePath(path);
         paths.push(path);
       }
@@ -344,6 +380,98 @@ function snapshotFiles(
     rethrowOptionsError("Could not read bundle files.", cause);
   }
   return [paths, payloads];
+}
+
+function* iterateFileList(files: FileListInput, maxFiles: number): Iterable<FileLike> {
+  const invalidFiles = "loadFileList expects an iterable or array-like collection of files.";
+  if (files === null || (typeof files !== "object" && typeof files !== "function")) {
+    throw invalidOptions(invalidFiles);
+  }
+  const iterator: unknown = Reflect.get(files, Symbol.iterator);
+  if (typeof iterator === "function") {
+    yield* { [Symbol.iterator]: () => Reflect.apply(iterator, files, []) as Iterator<FileLike> };
+    return;
+  }
+  if (iterator != null || !("length" in files)) throw invalidOptions(invalidFiles);
+  const length = files.length;
+  if (!Number.isSafeInteger(length) || length < 0) throw invalidOptions(invalidFiles);
+  checkFileCount(length, maxFiles, "loadFileList");
+  for (let index = 0; index < length; index += 1) yield files[index];
+}
+
+function relativeFilePath(path: string): string {
+  if (path === "." || path.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(path)) {
+    throw invalidOptions("loadFileList expects relative file paths.");
+  }
+  return path;
+}
+
+function choosePrimary(paths: Iterable<string>): string {
+  const sceneExtension = /\.(?:glb|gltf|vrm|fbx|usdz|usda|usdc|usd|dae|3mf|obj|ply|stl|bvh|urdf|mjcf|xml)$/i;
+  return [...paths]
+    .map((path) => ({ path, preferred: Number(sceneExtension.test(path)), depth: path.split("/").length }))
+    .sort((left, right) => right.preferred - left.preferred || left.depth - right.depth
+      || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))[0].path;
+}
+
+async function readFileList(
+  files: FileListInput,
+  limits: ReturnType<typeof bundleLimits>,
+  requestedPrimary: unknown,
+  normalizePath: (path: string) => string,
+): Promise<[string, Map<string, Uint8Array>]> {
+  const operation = "loadFileList";
+  const pathOf = (path: unknown) => {
+    if (typeof path !== "string" || !path) throw invalidOptions(`${operation} expects non-empty file paths.`);
+    return relativeFilePath(normalizePath(path));
+  };
+  try {
+    let advertisedRemaining = limits.maxTotalBytes;
+    const inputs: { path: string; read: () => Promise<ArrayBuffer> }[] = [];
+    for (const file of iterateFileList(files, limits.maxFiles)) {
+      checkFileCount(inputs.length + 1, limits.maxFiles, operation);
+      const arrayBuffer = file?.arrayBuffer;
+      if (typeof arrayBuffer !== "function") throw invalidOptions(`${operation} expects files with arrayBuffer().`);
+      const relativePath = file.webkitRelativePath;
+      const path = pathOf(relativePath === undefined || relativePath === "" ? file.name : relativePath);
+      const size = file.size;
+      if (size !== undefined) {
+        if (!Number.isSafeInteger(size) || size < 0) {
+          throw invalidOptions(`${operation} file size must be a non-negative safe integer.`);
+        }
+        advertisedRemaining = consumeBundleBytes(size, advertisedRemaining, limits, operation);
+      }
+      inputs.push({ path, read: () => Reflect.apply(arrayBuffer, file, []) });
+    }
+    if (!inputs.length) throw invalidOptions(`${operation} requires at least one file.`);
+
+    const firstFolder = inputs[0].path.match(/^[^/]+\//)?.[0] ?? "";
+    const root = inputs.every(({ path }) => path.startsWith(firstFolder)) ? firstFolder : "";
+    const reads = new Map<string, () => Promise<ArrayBuffer>>();
+    for (const { path, read } of inputs) {
+      const key = relativeFilePath(path.slice(root.length));
+      if (reads.has(key)) throw invalidOptions(`Duplicate file list path: ${key}.`);
+      reads.set(key, read);
+    }
+
+    let primary = requestedPrimary === undefined ? choosePrimary(reads.keys()) : pathOf(requestedPrimary);
+    if (root && !reads.has(primary) && primary.startsWith(root)) primary = primary.slice(root.length);
+    if (!reads.has(primary)) throw invalidOptions(`Primary asset ${primary} is missing from the file list.`);
+
+    let remaining = limits.maxTotalBytes;
+    const entries = new Map<string, Uint8Array>();
+    for (const [path, read] of reads) {
+      const buffer = await read();
+      arrayBufferLength.call(buffer);
+      const bytes = inputView(new Uint8View(buffer), operation);
+      const length = typedArrayLength.call(bytes) as number;
+      remaining = consumeBundleBytes(length, remaining, limits, operation);
+      entries.set(path, bytes);
+    }
+    return [primary, entries];
+  } catch (cause) {
+    rethrowOptionsError("Could not read file list.", cause);
+  }
 }
 
 function requireNumber(value: unknown, label: string): void {
@@ -399,6 +527,31 @@ function callWasm<T>(operation: () => T): T {
     }
     throw error;
   }
+}
+
+/** @internal */
+export function createApi(WasmScene: WasmSceneClass, requireInitialized?: (operation: string) => void) {
+  function loadBytes(name: string, data: Uint8Array, options?: LoadOptions): ImportResult {
+    requireInitialized?.("loadBytes");
+    return SceneHandle.load(WasmScene, name, data, options);
+  }
+
+  function loadBundle(primary: string, files: BundleFiles, options?: LoadOptions): ImportResult {
+    requireInitialized?.("loadBundle");
+    return SceneHandle.loadBundle(WasmScene, primary, files, options);
+  }
+
+  async function loadFileList(files: FileListInput, options?: LoadFileListOptions): Promise<LoadResult> {
+    requireInitialized?.("loadFileList");
+    const { primary, ...loadOptions } = snapshotOptions(options, true) ?? {};
+    const limits = bundleLimits(loadOptions.limits as ImportLimits | undefined);
+    const [path, entries] = await readFileList(
+      files, limits, primary, (name) => callWasm(() => WasmScene.validateBundlePath(name)),
+    );
+    return loadBundle(path, entries, loadOptions);
+  }
+
+  return { loadBytes, loadBundle, loadFileList };
 }
 
 /** An owned scene. Call free() or use a using declaration to release it. */

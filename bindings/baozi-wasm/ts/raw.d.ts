@@ -19,7 +19,7 @@ export interface RawError extends Error {
 
 export interface WasmSceneClass {
   load(name: string, data: Uint8Array, options: unknown): RawScene;
-  validateBundlePath(path: string): void;
+  validateBundlePath(path: string): string;
   loadBundle(primary: string, paths: string[], payloads: Uint8Array[], options: unknown): RawScene;
 }
 

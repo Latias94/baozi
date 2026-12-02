@@ -2,8 +2,9 @@
 
 Import, inspect, condition, and export Baozi scenes from JavaScript or TypeScript. `loadBytes` takes a filename and a `Uint8Array`. The filename helps select the format. The result contains `scene`, `format`, `diagnostics`, and `observedAssets`.
 
-Use `loadBytes` for self-contained assets and `loadBundle(primary, files, options)` when an
-asset references other files. Both return the same import result. The default browser limits
+Use `loadBytes` for self-contained assets, `loadBundle(primary, files, options)` for prepared
+bytes with sidecars, or `await loadFileList(files, options)` for selected files. All three
+return the same import result. The default browser limits
 include 256 files, 32 MiB per file, 128 MiB per import, one million vertices, and three million
 indices. Override individual caps with `options.limits`. Set `options.mode` to `"strict"` to
 reject recoverable format deviations.
@@ -55,6 +56,38 @@ try {
   scene.free();
 }
 ```
+
+`loadFileList` accepts a browser `FileList`, a `File[]`, or any iterable or array-like
+collection of objects with `name` and `arrayBuffer()`. The exported `FileLike` type works
+without DOM types. The loader uses a nonempty `webkitRelativePath` in preference to `name`,
+normalizes separators, and removes one shared top-level folder from a directory selection.
+It checks file counts and advertised sizes before reading any payload, then checks actual
+byte lengths as it reads. Duplicate normalized paths are rejected.
+
+By default, it prefers recognized scene extensions such as `.obj`, `.gltf`, and `.glb`
+over sidecars such as `.mtl` and `.png`. Among equally preferred files, it picks the
+shallowest path, breaking ties lexically. Pass `primary` to load a specific file. An
+explicit path may include the shared folder or start inside it.
+
+```js
+import { hasErrors, hasWarnings, init, loadFileList } from "@baozi/wasm/web";
+
+await init();
+const input = document.querySelector("input[webkitdirectory]");
+input.addEventListener("change", async () => {
+  if (!input.files?.length) return;
+  const { scene, diagnostics } = await loadFileList(input.files);
+  try {
+    if (hasWarnings(diagnostics) || hasErrors(diagnostics)) console.log(diagnostics);
+    console.log(scene.summary());
+  } finally {
+    scene.free();
+  }
+});
+```
+
+`hasWarnings` and `hasErrors` work with diagnostic arrays from any operation, including
+exports. They check exact severities without changing the result objects.
 
 ## Browsers and module workers
 

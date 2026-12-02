@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use baozi::eval::quality::MeshQualityReport as CoreMeshQualityReport;
 use baozi::export::ExportDiagnostic;
 use baozi::postprocess::PostProcessDiagnostic;
 use baozi::{
@@ -174,6 +175,10 @@ pub(crate) struct ImportReport {
     diagnostics: Vec<Py<Diagnostic>>,
     #[pyo3(get)]
     observed_assets: Vec<ObservedAsset>,
+    #[pyo3(get)]
+    has_warnings: bool,
+    #[pyo3(get)]
+    has_errors: bool,
 }
 
 impl ImportReport {
@@ -183,6 +188,8 @@ impl ImportReport {
         limits: ImportLimits,
     ) -> PyResult<Self> {
         let format = report.format.id;
+        let has_warnings = report.has_warnings();
+        let has_errors = report.has_errors();
         let diagnostics = diagnostics(py, report.diagnostics)?;
         let observed_assets = report
             .observed_assets
@@ -195,6 +202,8 @@ impl ImportReport {
             format,
             diagnostics,
             observed_assets,
+            has_warnings,
+            has_errors,
         })
     }
 }
@@ -218,6 +227,51 @@ impl ImportReport {
     #[getter]
     fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         diagnostic_list(py, &self.diagnostics)
+    }
+}
+
+/// Topology and geometric measurements for a scene's base-pose surfaces.
+#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
+pub(crate) struct MeshQualityReport {
+    vertex_count: usize,
+    triangle_count: usize,
+    boundary_edges: usize,
+    non_manifold_edges: usize,
+    non_manifold_vertices: usize,
+    inconsistent_winding_edges: usize,
+    degenerate_triangles: usize,
+    duplicate_triangles: usize,
+    is_watertight: bool,
+    surface_area: f64,
+    signed_volume: f64,
+}
+
+impl From<CoreMeshQualityReport> for MeshQualityReport {
+    fn from(report: CoreMeshQualityReport) -> Self {
+        Self {
+            vertex_count: report.vertex_count,
+            triangle_count: report.triangle_count,
+            boundary_edges: report.boundary_edges,
+            non_manifold_edges: report.non_manifold_edges,
+            non_manifold_vertices: report.non_manifold_vertices,
+            inconsistent_winding_edges: report.inconsistent_winding_edges,
+            degenerate_triangles: report.degenerate_triangles,
+            duplicate_triangles: report.duplicate_triangles,
+            is_watertight: report.is_watertight,
+            surface_area: report.surface_area,
+            signed_volume: report.signed_volume,
+        }
+    }
+}
+
+#[pymethods]
+impl MeshQualityReport {
+    fn __repr__(&self) -> String {
+        let watertight = if self.is_watertight { "True" } else { "False" };
+        format!(
+            "MeshQualityReport(vertex_count={}, triangle_count={}, boundary_edges={}, is_watertight={watertight})",
+            self.vertex_count, self.triangle_count, self.boundary_edges,
+        )
     }
 }
 
@@ -261,7 +315,7 @@ impl ExportBytesResult {
             "ExportBytesResult(format=\"{format}\", diagnostics={})",
             diagnostics.len()
         )
-        .expect("writing to a String succeeds");
+        .map_err(|_| PyMemoryError::new_err("could not format export result repr"))?;
         Ok(Self {
             bytes,
             format: PyString::from_bytes(py, format.as_bytes())?.unbind(),
@@ -286,6 +340,16 @@ impl ExportBytesResult {
     #[getter]
     fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         diagnostic_list(py, &self.diagnostics)
+    }
+
+    #[getter]
+    fn has_losses(&self) -> bool {
+        !self.diagnostics.is_empty()
+    }
+
+    #[getter]
+    fn is_lossless(&self) -> bool {
+        self.diagnostics.is_empty()
     }
 
     fn __bytes__(&self, py: Python<'_>) -> Py<PyBytes> {
@@ -313,6 +377,16 @@ impl ExportReport {
         diagnostic_list(py, &self.diagnostics)
     }
 
+    #[getter]
+    fn has_losses(&self) -> bool {
+        !self.diagnostics.is_empty()
+    }
+
+    #[getter]
+    fn is_lossless(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "ExportReport(format={:?}, diagnostics={}, written_sidecars={})",
@@ -330,5 +404,31 @@ impl ExportReport {
             diagnostics: diagnostics(py, report.diagnostics)?,
             written_sidecars: report.written_sidecars,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_report_error_flag_matches_diagnostic_severity() {
+        let mut report = baozi::load_bytes(
+            "triangle.obj",
+            include_bytes!("../../../fuzz/corpus/obj_import/triangle.obj"),
+        )
+        .unwrap();
+        report
+            .diagnostics
+            .push(CoreDiagnostic::error("test.error", "example error"));
+
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let report = Bound::new(py, ImportReport::new(py, report, ImportLimits::default())?)?;
+            assert!(report.getattr("has_errors")?.extract::<bool>()?);
+            assert!(!report.getattr("has_warnings")?.extract::<bool>()?);
+            Ok(())
+        })
+        .unwrap();
     }
 }

@@ -20,9 +20,10 @@ use self::buffer::ReadOnlyBuffer;
 use self::mesh::{Mesh, Primitive, TexcoordInfo};
 use self::options::LoadOptions;
 use self::report::{
-    Diagnostic, ExportBytesResult, ExportReport, ImportReport, ObservedAsset, SourceLocation,
+    Diagnostic, ExportBytesResult, ExportReport, ImportReport, MeshQualityReport, ObservedAsset,
+    SourceLocation,
 };
-use self::scene::{Animation, Bounds, Material, Node, Scene};
+use self::scene::{Animation, Bounds, Material, Node, Scene, SceneSpace};
 
 fn repr_option(value: Option<impl std::fmt::Debug>) -> String {
     value.map_or_else(|| "None".to_owned(), |value| format!("{value:?}"))
@@ -90,6 +91,8 @@ fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SourceLocation>()?;
     module.add_class::<ObservedAsset>()?;
     module.add_class::<Scene>()?;
+    module.add_class::<SceneSpace>()?;
+    module.add_class::<MeshQualityReport>()?;
     module.add_class::<Bounds>()?;
     module.add_class::<Node>()?;
     module.add_class::<Material>()?;

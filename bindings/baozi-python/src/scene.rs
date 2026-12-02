@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use baozi::eval::{BakeOptions, SceneEvaluator, ScenePose};
-use baozi::scene::AnimationClipId;
+use baozi::eval::{BakeOptions, SceneEvaluator, ScenePose, quality::analyze_scene_quality};
+use baozi::scene::{AnimationClipId, Axis, FrontFaceWinding, Handedness, UvOrigin};
 use baozi::{
     Aabb, EvalError, Exporter, ImportError, ImportLimits, PassContext, Pipeline, PostProcessError,
-    Scene as CoreScene,
+    Scene as CoreScene, SceneSpace as CoreSceneSpace,
 };
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
@@ -14,7 +14,9 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList};
 
 use crate::mesh::Mesh;
-use crate::report::{Diagnostic, ExportBytesResult, ExportReport, diagnostic_list, diagnostics};
+use crate::report::{
+    Diagnostic, ExportBytesResult, ExportReport, MeshQualityReport, diagnostic_list, diagnostics,
+};
 use crate::{error, options, repr_option};
 
 /// An owned snapshot of a validated scene. Scene edits return a new snapshot.
@@ -88,6 +90,12 @@ impl Scene {
             self.inner.materials.len(),
             self.inner.animations.len(),
         )
+    }
+
+    /// The scene's coordinate, unit, and rendering conventions.
+    #[getter]
+    fn space(&self) -> SceneSpace {
+        SceneSpace(self.inner.space)
     }
 
     #[getter]
@@ -169,6 +177,13 @@ impl Scene {
     fn compute_bounds(&self, py: Python<'_>) -> Option<Bounds> {
         let scene = self.inner.as_ref();
         py.detach(|| scene.compute_bounds()).map(Bounds::from)
+    }
+
+    /// Measures the surface topology, area, and signed volume of base-pose placements.
+    fn quality(&self, py: Python<'_>) -> PyResult<MeshQualityReport> {
+        py.detach(|| analyze_scene_quality(&self.inner))
+            .map(MeshQualityReport::from)
+            .map_err(|err| error::eval(py, err))
     }
 
     /// Checks arena references, topology, and payloads.
@@ -284,6 +299,82 @@ impl Scene {
             })
             .map_err(|err| error::export(py, err))?;
         ExportReport::new(py, report)
+    }
+}
+
+/// Coordinate, unit, and rendering conventions. Unknown fields are None.
+#[pyclass(frozen, module = "baozi3d._baozi3d")]
+pub(crate) struct SceneSpace(CoreSceneSpace);
+
+#[pymethods]
+impl SceneSpace {
+    #[getter]
+    fn handedness(&self) -> Option<&'static str> {
+        self.0.handedness.map(|handedness| match handedness {
+            Handedness::LeftHanded => "left",
+            Handedness::RightHanded => "right",
+        })
+    }
+
+    #[getter]
+    fn up_axis(&self) -> Option<&'static str> {
+        self.0.up_axis.map(axis_name)
+    }
+
+    #[getter]
+    fn front_axis(&self) -> Option<&'static str> {
+        self.0.front_axis.map(axis_name)
+    }
+
+    #[getter]
+    fn unit_scale_to_meters(&self) -> Option<f64> {
+        self.0.unit_scale_to_meters
+    }
+
+    #[getter]
+    fn front_face_winding(&self) -> Option<&'static str> {
+        self.0.front_face_winding.map(|winding| match winding {
+            FrontFaceWinding::Clockwise => "cw",
+            FrontFaceWinding::CounterClockwise => "ccw",
+        })
+    }
+
+    #[getter]
+    fn uv_origin(&self) -> Option<&'static str> {
+        self.0.uv_origin.map(|origin| match origin {
+            UvOrigin::TopLeft => "top_left",
+            UvOrigin::BottomLeft => "bottom_left",
+        })
+    }
+
+    fn __str__(&self) -> String {
+        self.0.to_string()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            concat!(
+                "SceneSpace(handedness={}, up_axis={}, front_axis={}, ",
+                "unit_scale_to_meters={}, front_face_winding={}, uv_origin={})",
+            ),
+            repr_option(self.handedness()),
+            repr_option(self.up_axis()),
+            repr_option(self.front_axis()),
+            repr_option(self.unit_scale_to_meters()),
+            repr_option(self.front_face_winding()),
+            repr_option(self.uv_origin()),
+        )
+    }
+}
+
+fn axis_name(axis: Axis) -> &'static str {
+    match axis {
+        Axis::PosX => "+x",
+        Axis::NegX => "-x",
+        Axis::PosY => "+y",
+        Axis::NegY => "-y",
+        Axis::PosZ => "+z",
+        Axis::NegZ => "-z",
     }
 }
 
@@ -447,6 +538,7 @@ mod tests {
             pipeline.set_item("generate_bounds", true).unwrap();
             let cases = [
                 (scene.validate(py).unwrap_err(), "scene.validation"),
+                (scene.quality(py).err().unwrap(), "eval.validation"),
                 (
                     scene.condition(py, Some(&pipeline)).err().unwrap(),
                     "postprocess.validation",

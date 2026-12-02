@@ -108,6 +108,8 @@ def test_file_sidecars_and_import_diagnostics(tmp_path):
         diagnostics = report.diagnostics
         warning = next(row for row in diagnostics if row.code == "obj.mtl_unavailable")
         diagnostics.clear()
+        assert report.has_warnings is True
+        assert report.has_errors is False
         assert warning in report.diagnostics
         assert isinstance(warning, baozi3d.Diagnostic)
         assert warning.severity == "warning"
@@ -123,12 +125,78 @@ def test_file_sidecars_and_import_diagnostics(tmp_path):
     mtl = b"newmtl default\nKd 1 0 0\n"
     path.with_name("missing.mtl").write_bytes(mtl)
     report = baozi3d.load_file(path, mode="strict")
+    assert report.has_warnings is False
+    assert report.has_errors is False
+    for name in ("has_warnings", "has_errors"):
+        with pytest.raises(AttributeError):
+            setattr(report, name, True)
     sidecar = next(asset for asset in report.observed_assets if asset.path == "missing.mtl")
     assert (sidecar.status, sidecar.bytes) == ("loaded", len(mtl))
     material = report.scene.materials[0]
     assert isinstance(material, baozi3d.Material)
     assert (material.id, material.name) == (0, "default")
     assert report.scene.meshes[0].primitives[0].material == material.id
+
+
+def test_scene_space_known_conventions():
+    scene = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb").scene
+    space = scene.space
+    assert isinstance(space, baozi3d.SceneSpace)
+    assert space.handedness == "right"
+    assert space.up_axis == "+y"
+    assert space.front_axis == "+z"
+    assert space.unit_scale_to_meters == 1.0
+    assert space.front_face_winding == "ccw"
+    assert space.uv_origin == "top_left"
+    assert str(space) == "right-handed, +Y up, +Z front, 1 m/unit, CCW, top-left UV"
+    assert repr(space).startswith('SceneSpace(handedness="right", up_axis="+y"')
+    with pytest.raises(AttributeError):
+        scene.space = space
+    with pytest.raises(AttributeError):
+        space.up_axis = "-y"
+
+
+def test_scene_space_unknown_conventions():
+    space = baozi3d.load_bytes("point.ply", F64_POINT_PLY).scene.space
+    assert space.handedness is None
+    assert space.up_axis is None
+    assert space.front_axis is None
+    assert space.unit_scale_to_meters is None
+    assert space.front_face_winding is None
+    assert space.uv_origin is None
+    assert str(space) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("vertices", "faces", "vertex_count", "triangle_count", "boundary", "watertight", "area", "volume"),
+    [
+        (b"", b"f 1 2 3\n", 3, 1, 3, False, 0.5, 0.0),
+        (
+            b"v 0 0 1\n",
+            b"f 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n",
+            4, 4, 0, True, (3 + 3**0.5) / 2, 1 / 6,
+        ),
+    ],
+    ids=["open-triangle", "closed-tetrahedron"],
+)
+def test_scene_quality(vertices, faces, vertex_count, triangle_count, boundary, watertight, area, volume):
+    data = b"v 0 0 0\nv 1 0 0\nv 0 1 0\n" + vertices + faces
+    quality = baozi3d.load_bytes("surface.obj", data, mode="strict").scene.quality()
+    assert isinstance(quality, baozi3d.MeshQualityReport)
+    assert quality.vertex_count == vertex_count
+    assert quality.triangle_count == triangle_count
+    assert quality.boundary_edges == boundary
+    assert quality.non_manifold_edges == 0
+    assert quality.non_manifold_vertices == 0
+    assert quality.inconsistent_winding_edges == 0
+    assert quality.degenerate_triangles == 0
+    assert quality.duplicate_triangles == 0
+    assert quality.is_watertight is watertight
+    assert quality.surface_area == pytest.approx(area)
+    assert quality.signed_volume == pytest.approx(volume)
+    assert repr(quality).startswith("MeshQualityReport(")
+    with pytest.raises(AttributeError):
+        quality.boundary_edges = 5
 
 
 def assert_cached_stream(
@@ -511,6 +579,8 @@ def test_export_preserves_f64_ply_diagnostics(source, codes, tmp_path):
         assert diagnostics[0] is export.diagnostics[0]
         diagnostics.clear()
         assert len(export.diagnostics) == len(expected)
+        assert export.has_losses is True
+        assert export.is_lossless is False
     assert repr(result) == f'ExportBytesResult(format="glb", diagnostics={len(expected)})'
 
     path = tmp_path / "strict.glb"
@@ -527,9 +597,25 @@ def test_export_bytes_result_is_read_only():
     result = scene.export_bytes("triangle.glb")
     with pytest.raises(TypeError):
         baozi3d.ExportBytesResult()
-    for name, value in (("bytes", b""), ("format", "gltf"), ("diagnostics", [])):
+    for name, value in (
+        ("bytes", b""), ("format", "gltf"), ("diagnostics", []),
+        ("has_losses", False), ("is_lossless", True),
+    ):
         with pytest.raises(AttributeError):
             setattr(result, name, value)
+
+
+def test_lossless_export_flags(tmp_path):
+    scene = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb").scene
+    result = scene.export_bytes("triangle.glb", mode="strict")
+    report = scene.export_file(tmp_path / "triangle.glb", mode="strict")
+    for export in (result, report):
+        assert export.diagnostics == []
+        assert export.has_losses is False
+        assert export.is_lossless is True
+        for name in ("has_losses", "is_lossless"):
+            with pytest.raises(AttributeError):
+                setattr(export, name, False)
 
 
 def test_export_obj_with_material_sidecar(tmp_path):

@@ -1,7 +1,11 @@
-import { init, loadBundle, loadBytes, type BundleFiles, type InitInput, type SceneSpace, type Topology } from "@baozi/wasm";
-import { loadBundle as loadBundlerBundle } from "@baozi/wasm/bundler";
-import { init as initNode, loadBundle as loadNodeBundle, loadBytes as loadNode } from "@baozi/wasm/node";
-import { init as initWeb, loadBundle as loadWebBundle } from "@baozi/wasm/web";
+import {
+  hasErrors, hasWarnings, init, loadBundle, loadBytes, loadFileList,
+  type BundleFiles, type Diagnostic, type FileLike, type InitInput, type LoadFileListOptions,
+  type LoadResult, type SceneSpace, type Topology,
+} from "@baozi/wasm";
+import { loadBundle as loadBundlerBundle, loadFileList as loadBundlerFiles } from "@baozi/wasm/bundler";
+import { init as initNode, loadBundle as loadNodeBundle, loadBytes as loadNode, loadFileList as loadNodeFiles } from "@baozi/wasm/node";
+import { init as initWeb, loadBundle as loadWebBundle, loadFileList as loadWebFiles } from "@baozi/wasm/web";
 
 export async function inspect(bytes: Uint8Array): Promise<{
   name: string | null;
@@ -39,4 +43,17 @@ export function inspectBundle(bytes: Uint8Array): number {
   using bundler = loadBundlerBundle("mesh.obj", new Map(entries)).scene;
   using web = loadWebBundle("mesh.obj", files).scene;
   return scene.summary().meshes + node.summary().meshes + bundler.summary().meshes + web.summary().meshes;
+}
+
+export async function inspectFileList(bytes: ArrayBuffer): Promise<boolean> {
+  const file: FileLike = { name: "mesh.obj", size: undefined, arrayBuffer: async () => bytes };
+  const files: ArrayLike<FileLike> = { 0: file, length: 1 };
+  const options: LoadFileListOptions = { primary: "mesh.obj", limits: { maxFiles: 1 } };
+  const result: LoadResult = await loadFileList(files, options);
+  using scene = result.scene;
+  using node = (await loadNodeFiles([file], { primary: undefined })).scene;
+  using bundler = (await loadBundlerFiles(new Set([file]))).scene;
+  using web = (await loadWebFiles(files)).scene;
+  const diagnostics: readonly Diagnostic[] = result.diagnostics;
+  return hasWarnings(diagnostics) || hasErrors(diagnostics);
 }

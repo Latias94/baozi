@@ -50,11 +50,10 @@ impl WasmScene {
         ))
     }
 
-    /// Checks a bundle path before the JavaScript facade snapshots its payload.
+    /// Checks and returns the canonical bundle path before the JavaScript facade reads its payload.
     #[wasm_bindgen(js_name = validateBundlePath)]
-    pub fn validate_bundle_path(path: &str) -> Result<(), JsValue> {
-        bundle_path(path)?;
-        Ok(())
+    pub fn validate_bundle_path(path: &str) -> Result<String, JsValue> {
+        Ok(bundle_path(path)?.to_string())
     }
 
     /// Imports a primary asset and resolves relative dependencies from the supplied bundle.

@@ -20,11 +20,13 @@ from baozi3d import (
     ImportReport,
     Material,
     Mesh,
+    MeshQualityReport,
     Node,
     ObservedAsset,
     PipelineOptions,
     Primitive,
     Scene,
+    SceneSpace,
     SourceLocation,
     TexcoordInfo,
     load_bytes,
@@ -45,6 +47,8 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(report.format, str)
     assert_type(report.diagnostics, list[Diagnostic])
     assert_type(report.observed_assets, list[ObservedAsset])
+    assert_type(report.has_warnings, bool)
+    assert_type(report.has_errors, bool)
     for diagnostic in report.diagnostics:
         assert_type(diagnostic.severity, Literal["info", "warning", "error"])
         assert_type(diagnostic.location, SourceLocation | None)
@@ -60,6 +64,35 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(scene.materials, list[Material])
     assert_type(scene.animations, list[Animation])
     assert_type(scene.diagnostics, list[Diagnostic])
+    space = assert_type(scene.space, SceneSpace)
+    assert_type(space.handedness, Literal["left", "right"] | None)
+    assert_type(space.up_axis, Literal["+x", "-x", "+y", "-y", "+z", "-z"] | None)
+    assert_type(space.front_axis, Literal["+x", "-x", "+y", "-y", "+z", "-z"] | None)
+    assert_type(space.unit_scale_to_meters, float | None)
+    assert_type(space.front_face_winding, Literal["ccw", "cw"] | None)
+    assert_type(space.uv_origin, Literal["top_left", "bottom_left"] | None)
+    assert_type(space.__str__(), str)
+    assert_type(space.__repr__(), str)
+
+    quality = assert_type(scene.quality(), MeshQualityReport)
+    assert_type(quality.vertex_count, int)
+    assert_type(quality.triangle_count, int)
+    assert_type(quality.boundary_edges, int)
+    assert_type(quality.non_manifold_edges, int)
+    assert_type(quality.non_manifold_vertices, int)
+    assert_type(quality.inconsistent_winding_edges, int)
+    assert_type(quality.degenerate_triangles, int)
+    assert_type(quality.duplicate_triangles, int)
+    assert_type(quality.is_watertight, bool)
+    assert_type(quality.surface_area, float)
+    assert_type(quality.signed_volume, float)
+    assert_type(quality.__repr__(), str)
+
+    if TYPE_CHECKING:
+        scene.space = space  # type: ignore[misc]
+        space.up_axis = "+y"  # type: ignore[misc]
+        quality.boundary_edges = 0  # type: ignore[misc]
+
     for node in scene.nodes:
         assert_type(node.local_transform, list[list[float]])
         assert_type(node.meshes, list[int])
@@ -100,9 +133,13 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(bytes(result), bytes)
     assert_type(result.format, str)
     assert_type(result.diagnostics, list[Diagnostic])
+    assert_type(result.has_losses, bool)
+    assert_type(result.is_lossless, bool)
     if TYPE_CHECKING:
         result.bytes = b""  # type: ignore[misc]
-    assert_type(scene.export_file(path), ExportReport)
+    export = assert_type(scene.export_file(path), ExportReport)
+    assert_type(export.has_losses, bool)
+    assert_type(export.is_lossless, bool)
 
 
 def error_details(error: BaoziError) -> None:
