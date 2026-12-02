@@ -1,3 +1,8 @@
+//! Runtime sampling for supported `KHR_animation_pointer` properties.
+//!
+//! The authored value supplies the type and source-default fallback for camera, light,
+//! material, and node visibility tracks.
+
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationPointerValue as Value,
     AnimationTarget, AnimationValues, GltfAnimationPointer, Scene,
@@ -22,6 +27,8 @@ pub(crate) fn sample(
             "animation pointer property is undefined",
         ))?;
         let value = sample_channel(channel, time, pointer, base)?;
+        // Preserve the authored ior == 0 sentinel for specular-glossiness compatibility
+        // after validating the sample. Animated IOR keys require values of at least one.
         if pointer.accepts_value(base.as_slice())
             && !pointer.accepts_animated_value(base.as_slice())
         {
@@ -39,6 +46,7 @@ pub(super) fn sample_channel(
     pointer: GltfAnimationPointer,
     base: Value,
 ) -> Result<Value, EvalError> {
+    // Visibility is discrete. STEP selects a boolean key without blending states.
     if pointer.is_bool() && channel.interpolation != AnimationInterpolation::Step {
         return Err(EvalError::InvalidData(
             "boolean animation pointers require STEP interpolation",
@@ -104,6 +112,8 @@ fn components<const N: usize>(
         check_value(&base, pointer.accepts_value(&base))?;
         return Ok(base);
     };
+    // Property ranges constrain the source value keys. Spline tangents and Bézier control
+    // points can fall outside those ranges while still defining a valid segment.
     let source_keys = match sample {
         Sample::Key(index) | Sample::Tangent { value: index, .. } => [Some(index), None],
         Sample::Line { from, to, .. } => [Some(from), (stride == 1).then_some(to)],

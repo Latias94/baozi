@@ -1,3 +1,8 @@
+//! Maps Baozi PBR workflows to UsdPreviewSurface inputs and texture ports.
+//!
+//! Strict export rejects reported representation losses. Lenient export applies
+//! the supported projection and records the omissions and approximations.
+
 use baozi_core::{
     AlphaMode, BlendMode, Material, PbrMetallicRoughness, ShadingModel, SpecularFactors,
     TextureBinding, TextureChannel, TextureRole,
@@ -91,6 +96,7 @@ impl Preview {
                 None,
             ),
             ShadingModel::PbrSpecularGlossiness => {
+                // Preview Surface takes roughness in both workflows, so invert glossiness.
                 let factors = material.pbr_specular_glossiness.unwrap_or_default();
                 (
                     factors.diffuse,
@@ -121,6 +127,7 @@ impl Preview {
             }
         };
         let (opacity, opacity_threshold, opacity_presence) = match material.alpha_mode {
+            // A zero cutoff accepts every valid alpha sample and behaves as opaque.
             AlphaMode::Opaque | AlphaMode::Mask { cutoff: 0.0 } => (1.0, 0.0, false),
             AlphaMode::Mask { cutoff } => (color[3], cutoff, false),
             AlphaMode::Blend(mode) => {
@@ -166,6 +173,8 @@ impl Preview {
         );
         let coated = coat != 0.0;
         if coated {
+            // Preview Surface's single normal input describes both layers. Compare full
+            // bindings so a shared image with different sampling still reports loss.
             let normal = material
                 .binding(TextureRole::Normal)
                 .copied()
@@ -226,6 +235,7 @@ impl Preview {
         use Channels::{Rgb, Scalar};
         use TextureRole::*;
 
+        // Opacity consumes a texture channel only for presence blending or a positive cutoff.
         let alpha = self.opacity_presence || self.opacity_threshold > 0.0;
         let channels = binding.swizzle.as_slice();
         let scalar = |input| Some((input, Scalar(channels[0])));
@@ -313,6 +323,8 @@ fn warn_omitted(
             ),
         )?;
     }
+    // Neutrality is feature-specific. Some authored extensions still express a
+    // shading opinion when their numeric factors equal the defaults.
     for (active, name) in [
         (
             material.shading_model != ShadingModel::PbrMetallicRoughness

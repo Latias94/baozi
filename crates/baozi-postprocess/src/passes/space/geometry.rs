@@ -1,3 +1,8 @@
+//! Geometry conversion between scene bases, unit scales, and front-face conventions.
+//!
+//! The signed axis permutation maps directions, while positions and position deltas
+//! also use the unit ratio. Winding reversal remaps corner-domain data with the faces.
+
 use baozi_core::{
     Aabb, MorphDelta, Positions, Primitive, TangentBasis, TexcoordValues, TopologyKind,
 };
@@ -16,11 +21,14 @@ impl SpaceMap {
         ctx: &PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         map_positions(&mut p.positions, ctx, |point| self.point(point))?;
+        // The orthogonal basis preserves direction lengths. The positive unit scale
+        // changes distances without changing the direction of a normal.
         let direction = |value| self.basis.direction(value);
         for attribute in [&mut p.normals, &mut p.bitangents].into_iter().flatten() {
             map_rows(&mut attribute.values, ctx, |value| Ok(direction(value)))?;
         }
         if let Some(tangents) = &mut p.tangents {
+            // Reflections negate the cross-product sign for a known tangent basis.
             let reverse_sign = self.basis.reflected && tangents.basis != TangentBasis::Unknown;
             map_rows(&mut tangents.values, ctx, |[x, y, z, w]| {
                 let [x, y, z] = direction([x, y, z]);
@@ -31,6 +39,7 @@ impl SpaceMap {
             if let Some(positions) = &mut morph.positions {
                 map_rows(morph_values(positions)?, ctx, |value| self.point32(value))?;
             }
+            // Keep direction deltas unnormalized so weighted morph blending stays linear.
             for delta in [&mut morph.normals, &mut morph.tangents]
                 .into_iter()
                 .flatten()
@@ -39,6 +48,8 @@ impl SpaceMap {
             }
         }
         if let Some(bounds) = p.bounds {
+            // A signed permutation maps opposite AABB corners to opposite corners.
+            // Sorting each lane accounts for reflected axes without sampling all eight.
             let a = self.point(bounds.min.to_array().map(f64::from));
             let b = self.point(bounds.max.to_array().map(f64::from));
             p.bounds = Aabb::try_from_f64_extrema(
@@ -155,6 +166,7 @@ pub(in crate::passes) fn reverse_winding(
         for (face, &size) in sizes.iter().enumerate() {
             checkpoint(ctx, face)?;
             let end = start + size as usize;
+            // Keep the first corner fixed so reversing a polygon preserves its fan anchor.
             corners.push(start);
             corners.extend((start + 1..end).rev());
             start = end;
@@ -170,6 +182,7 @@ pub(in crate::passes) fn reverse_winding(
             ctx,
         )
     } else {
+        // Expand shared strip and fan corners into independent triangles before reversal.
         let count_out = face_count
             .checked_mul(3)
             .ok_or_else(|| PostProcessError::invalid("reversed index count overflows"))?;

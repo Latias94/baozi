@@ -1,3 +1,8 @@
+//! Resolves front-face winding from effective skin and rigid placement reflections.
+//!
+//! The first skinned corner in face order determines the face's reflection.
+//! A face with only rigid corners falls back to the instance reflection.
+
 use std::ops::Range;
 
 use baozi_core::{CancellationToken, Primitive, TopologyKind};
@@ -27,6 +32,7 @@ pub(crate) fn collect_face_reflections(
     ) {
         for face in 0..source.face_count() {
             checkpoint(cancellation, face)?;
+            // Use the expanded face order, including the alternating winding of strips.
             let corners = source.triangle_corners(face).expect("strip or fan face");
             out.push(
                 face_skin_reflection(source, corners, skin_reflections, cancellation)?
@@ -75,12 +81,14 @@ pub(crate) fn reverse_faces<T>(
         source.topology,
         TopologyKind::TriangleStrip | TopologyKind::TriangleFan
     ) {
+        // Shared corners in strips and fans need expansion before per-face reversal.
         return Err(EvalError::Unsupported(
             "triangulate reflected surfaces before packing",
         ));
     }
     visit_contiguous_faces(source, cancellation, |face, range| {
         if is_reflected(face) {
+            // Keep the first corner as the anchor for any later fan triangulation.
             corners[range.start + 1..range.end].reverse();
         }
         Ok(())

@@ -1,3 +1,8 @@
+//! Binary KTX2 layout for a 2D UASTC texture with no key/value or global data.
+//!
+//! The header and level index locate raw block payloads or independent Zstd frames.
+//! The basic Data Format Descriptor (DFD) defines the texel block and color interpretation.
+
 use baozi_postprocess::PostProcessError;
 
 use crate::{DecodeLimits, Dimensions};
@@ -51,6 +56,7 @@ impl Layout {
         for (index, level) in levels[..level_count].iter_mut().enumerate() {
             let width = (base.width >> index).max(1);
             let height = (base.height >> index).max(1);
+            // A partial edge block still occupies a full 16 bytes in the level.
             let blocks_wide = width.div_ceil(BLOCK_SIDE) as usize;
             let blocks_high = height.div_ceil(BLOCK_SIDE) as usize;
             let raw_length = blocks_wide
@@ -81,6 +87,7 @@ impl Layout {
 
     pub(super) fn data_start(&self) -> usize {
         let start = HEADER_BYTES + self.level_count * LEVEL_INDEX_BYTES + DFD_BYTES;
+        // Raw levels align to the block size. Zstd frames need no inter-level padding.
         if self.supercompressed {
             start
         } else {
@@ -90,6 +97,7 @@ impl Layout {
 
     pub(super) fn place_levels(&mut self, output_limit: usize) -> Result<usize, PostProcessError> {
         let mut offset = self.data_start();
+        // Payloads are smallest mip first, while the index starts with the base level.
         for level in self.levels_mut().iter_mut().rev() {
             level.offset = offset;
             offset = offset
@@ -104,6 +112,7 @@ impl Layout {
         let base = self.levels[0].size;
         let dfd_offset = HEADER_BYTES + self.level_count * LEVEL_INDEX_BYTES;
         output[..IDENTIFIER.len()].copy_from_slice(IDENTIFIER);
+        // vkFormat is undefined for UASTC. The DFD supplies the format instead.
         let header = [
             0,
             1,
@@ -131,6 +140,7 @@ impl Layout {
             let length = (level.length as u64).to_le_bytes();
             entry[..8].copy_from_slice(&(level.offset as u64).to_le_bytes());
             entry[8..16].copy_from_slice(&length);
+            // Retain the raw byte length so the reader can size the decompressed level.
             entry[16..24].copy_from_slice(&(level.raw_length as u64).to_le_bytes());
         }
         write_dfd(&mut output[dfd_offset..][..DFD_BYTES], srgb, has_alpha);
@@ -151,6 +161,8 @@ fn write_dfd(dfd: &mut [u8], srgb: bool, has_alpha: bool) {
     dfd[8..10].copy_from_slice(&2u16.to_le_bytes());
     dfd[10..12].copy_from_slice(&((DFD_BYTES - 4) as u16).to_le_bytes());
     dfd[12..16].copy_from_slice(&[UASTC_MODEL, primaries, transfer, 0]);
+    // The DFD stores dimensions and sample bit length minus one. One sample
+    // describes the whole UASTC block, with channel type RGB or RGBA.
     dfd[16..20].copy_from_slice(&[BLOCK_SIDE as u8 - 1, BLOCK_SIDE as u8 - 1, 0, 0]);
     dfd[20] = BLOCK_BYTES as u8;
     dfd[30] = (BLOCK_BYTES * 8 - 1) as u8;

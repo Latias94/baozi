@@ -1,3 +1,8 @@
+//! Projects texture bindings to UsdUVTexture and Preview Surface connections.
+//!
+//! Primvar readers supply UVs and UsdTransform2d carries the folded transform.
+//! The image cache stages PNG or JPEG sidecars or supplies relative USDZ member paths.
+
 use baozi_core::{
     ColorInterpretation, Sampler, Scene, TextureAddressMode, TextureBinding, TextureBlendOp,
     TextureChannel, TextureId, TextureRole, TextureTransform,
@@ -32,6 +37,7 @@ struct Coordinates {
 
 impl Coordinates {
     fn new(set: u32, transform: TextureTransform) -> Option<Self> {
+        // Fold the authored pivot into translation for UsdTransform2d's origin-based TRS.
         let (_, translation) = transform.to_affine2d();
         let translation = translation.map(|lane| lane as f32);
         let radians = f64::from(transform.rotation);
@@ -105,6 +111,8 @@ struct Group {
 
 impl Group {
     fn add(&mut self, sample: &Sample) -> bool {
+        // A single shader shares its UV and color-space settings and one adjustment
+        // per channel. Incompatible bindings require separate shader nodes.
         if self.texture != sample.texture
             || self.coordinates != sample.coordinates
             || self
@@ -165,6 +173,7 @@ impl Textures {
             })?;
         for (input, channels) in targets.into_iter().flatten() {
             let index = input as usize;
+            // Base-color strength scales RGB. Opacity keeps its own material factor.
             let strength = if input == Input::Opacity
                 && matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse)
             {
@@ -254,6 +263,7 @@ impl Textures {
                     continue;
                 }
             };
+            // The material network shares one primvar name across all bound primitives.
             if sources
                 .uv_sets
                 .is_some_and(|sets| sets.get(binding.uv_set as usize) != Some(&true))
@@ -274,6 +284,7 @@ impl Textures {
                 )?;
                 continue;
             };
+            // Alpha stays linear for both raw and sRGB texture sampling.
             let color = match (output, binding.color_interpretation) {
                 (Output::Scalar(3), _) => None,
                 (_, ColorInterpretation::SrgbColor) => Some("sRGB"),
@@ -385,6 +396,7 @@ fn adjustments(
                     format!("{location} has non-unit normal strength; using unit strength"),
                 )?;
             }
+            // Remap UNORM normal samples to signed tangent-space directions.
             [0.5, 0.5, 1.0].map(|fallback| Adjustment {
                 scale: 2.0,
                 bias: -1.0,

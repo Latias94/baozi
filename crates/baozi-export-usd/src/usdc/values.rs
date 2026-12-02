@@ -1,3 +1,8 @@
+//! Crate `ValueRep` tags and the payloads they reference.
+//!
+//! Type and flag bits sit above a 48-bit payload containing inline bits, a table
+//! index, or an absolute file offset. Out-of-line values are placed on eight-byte boundaries.
+
 use baozi_export::{ExportContext, ExportError};
 
 use super::super::layer::Value;
@@ -190,6 +195,7 @@ impl<'a> Body<'a> {
             previous = *time;
             values.push(self.attribute(value, type_name, tables, ctx)?);
         }
+        // Lay out nested values and times first so the sample record can reference their offsets.
         let times = self.push(
             DOUBLE_VECTOR,
             false,
@@ -228,6 +234,7 @@ impl<'a> Body<'a> {
         width: u64,
         value: &'a Value,
     ) -> Result<Rep, ExportError> {
+        // A zero array payload is Crate's empty-array sentinel.
         if count == 0 {
             return Ok(Rep::at(kind, true, 0));
         }
@@ -266,6 +273,7 @@ impl<'a> Body<'a> {
     ) -> Result<Rep, ExportError> {
         let offset = advance(self.end, self.end.wrapping_neg() & 7)?;
         let end = advance(offset, size)?;
+        // The exclusive end may equal 2^48. Every occupied byte still fits the offset field.
         if end > END_OF_VALUE_AREA {
             return Err(invalid("USDC value area exceeds the 48-bit offset range"));
         }
@@ -299,6 +307,7 @@ impl Payload<'_> {
                 output.words(samples.iter().map(|(time, _)| time.to_le_bytes()))
             }
             Self::Samples { times, values } => {
+                // Each eight-byte jump skips itself because nested payloads were placed earlier.
                 output.word(8)?;
                 output.word(times.0)?;
                 output.word(8)?;
@@ -310,6 +319,7 @@ impl Payload<'_> {
 }
 
 fn numeric(value: &Value, output: &mut Output<'_, '_>) -> Result<(), ExportError> {
+    // USD tuples put the real component first. The Crate quaternion payload puts it last.
     fn quaternion([real, x, y, z]: [f32; 4]) -> [f32; 4] {
         [x, y, z, real]
     }

@@ -1,3 +1,10 @@
+//! Encodes 2D textures as KTX2 UASTC LDR 4×4 blocks.
+//!
+//! The base image is resampled to block-aligned dimensions when needed. Optional
+//! mips halve each axis down to 1×1, replicating edge texels for partial blocks.
+//! The DFD pairs BT.709 primaries with sRGB transfer for sRGB color, or unspecified
+//! primaries with linear transfer otherwise. Zstd frames are independent per level.
+
 use std::borrow::Cow;
 
 use baozi_core::SharedBytes;
@@ -70,6 +77,7 @@ fn encode_compressed(
     layout: &mut container::Layout,
     output_limit: usize,
 ) -> Result<(Vec<u8>, bool), PostProcessError> {
+    // Reserve the container prefix first, then let each frame spend only the remaining budget.
     let mut remaining = output_limit
         .checked_sub(layout.data_start())
         .ok_or_else(|| container::budget_error(output_limit))?;
@@ -123,6 +131,7 @@ fn encode_levels(
     };
     for level in levels {
         if level.size != rgba.dimensions {
+            // Account for the outgoing and incoming pixel planes while both are live.
             let input_bytes = match &rgba.bytes {
                 Cow::Borrowed(_) => borrowed_bytes,
                 Cow::Owned(bytes) => borrowed_bytes

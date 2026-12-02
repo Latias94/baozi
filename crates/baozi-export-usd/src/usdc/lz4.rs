@@ -1,3 +1,8 @@
+//! Encodes USDC table columns and the Crate-specific framing for raw LZ4 blocks.
+//!
+//! Integer columns use wrapping deltas with packed width selectors. Block compression
+//! caps chunk sizes and uses a fixed hash table with 16-bit backward offsets.
+
 use baozi_export::{ExportContext, ExportError};
 
 use super::{BYTE_STEP, checkpoint, invalid, reserve};
@@ -20,12 +25,15 @@ pub(super) fn integers(
         return frame(out, &[], ctx);
     }
     let mut data = Vec::new();
+    // Declare zero as the common delta. Each two-bit selector chooses that value
+    // or a signed 8-, 16-, or 32-bit delta from the variable-width tail.
     let header = 4 + rows.len().div_ceil(4);
     reserve(&mut data, header)?;
     data.resize(header, 0);
     let mut previous = 0;
     for (row, value) in rows.enumerate() {
         checkpoint(ctx, row)?;
+        // Modular subtraction preserves signed sentinels stored as raw u32 bit patterns.
         let delta = value.wrapping_sub(previous) as i32;
         previous = value;
         let (selector, width) = match delta {
@@ -55,6 +63,8 @@ pub(super) fn frame(
     word(out, 0)?;
     let start = out.len();
     reserve(out, 1)?;
+    // The zero tag denotes one raw block. A multi-block frame prefixes each
+    // chunk with its compressed length as an i32.
     out.push(if count == 1 { 0 } else { count as u8 });
     let mut history = Vec::new();
     if count == 1 {
@@ -88,11 +98,14 @@ fn block(
     history: &mut Vec<u32>,
     ctx: &ExportContext<'_>,
 ) -> Result<(), ExportError> {
+    // A block with matches must leave five final literals and start its last
+    // match at least twelve bytes before the end.
     let Some(last_start) = input.len().checked_sub(LAST_MATCH_DISTANCE) else {
         return sequence(out, input, None);
     };
     reserve(history, HASH_SIZE.saturating_sub(history.len()))?;
     history.resize(HASH_SIZE, NO_MATCH);
+    // Reset the dictionary between chunks so each block decodes independently.
     history.fill(NO_MATCH);
     let match_limit = input.len() - LAST_LITERALS;
     let mut anchor = 0;
@@ -181,6 +194,7 @@ fn extension_size(length: usize) -> usize {
 }
 
 fn extension(out: &mut Vec<u8>, length: usize) {
+    // A saturated length nibble always takes an extension byte, even at exactly 15.
     if let Some(extra) = length.checked_sub(15) {
         out.resize(out.len() + extra / 255, 255);
         out.push((extra % 255) as u8);

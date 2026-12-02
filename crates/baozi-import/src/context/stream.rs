@@ -1,3 +1,8 @@
+//! Bounded stream I/O after the import context admits and charges an asset's length.
+//!
+//! A stream exposes the admitted extent even if its backing data grows. Chunked reads
+//! bound the work between cancellation checks and let buffering grow with bytes read.
+
 use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::control::check_cancelled;
@@ -13,6 +18,7 @@ pub(super) fn seek_asset(
     cancellation: &CancellationToken,
 ) -> Result<(), ImportError> {
     let position = stream.seek(SeekFrom::Start(offset));
+    // Cancellation observed during I/O takes precedence over the backend's result.
     check_cancelled(cancellation)?;
     if position.map_err(|error| ImportError::asset(path, error))? != offset {
         return Err(ImportError::asset(
@@ -46,6 +52,7 @@ pub(super) fn buffer_stream(
         let start = bytes.len();
         let end = start.saturating_add(READ_CHUNK).min(length);
         if bytes.capacity() < end {
+            // Grow geometrically to amortize allocations, capped at the admitted length.
             let capacity = end.max(bytes.capacity().saturating_mul(2)).min(length);
             try_reserve_exact(&mut bytes, capacity - start, "asset bytes")?;
         }
@@ -99,6 +106,7 @@ impl Read for BoundedStream {
         let count = self.stream.read(&mut buffer[..allowed]);
         self.check_cancelled()?;
         let count = count?;
+        // A custom stream's byte count must fit the offered slice before updating the offset.
         if count > allowed {
             return Err(io::Error::other(
                 "asset stream returned an invalid byte count",
@@ -112,6 +120,7 @@ impl Read for BoundedStream {
 impl Seek for BoundedStream {
     fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
         self.check_cancelled()?;
+        // End-relative seeks use the admitted length. Positions past it read as EOF.
         let absolute = match at {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::End(delta) => self.length.checked_add_signed(delta),

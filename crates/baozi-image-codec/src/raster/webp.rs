@@ -1,3 +1,8 @@
+//! Checks static WebP RIFF framing and decoder memory before raster decode.
+//!
+//! Frame dimensions must agree with any VP8X canvas. The lossless work budget
+//! includes predictor and color transform maps, palettes, and spatial entropy tiles.
+
 use crate::decode::DecodeContext;
 use baozi_postprocess::PostProcessError;
 
@@ -34,6 +39,7 @@ pub(super) fn checked_payload<'a>(
         .checked_add(8)
         .ok_or_else(malformed)?;
     let tail = bytes.get(end..).ok_or_else(malformed)?;
+    // Tolerate a short zero-filled suffix outside the declared RIFF payload.
     if tail.len() > 3 || tail.iter().any(|&byte| byte != 0) {
         return Err(malformed());
     }
@@ -50,6 +56,7 @@ pub(super) fn checked_payload<'a>(
         };
         let len = u32::from_le_bytes([*e, *f, *g, *h]) as usize;
         let data = rest.get(..len).ok_or_else(malformed)?;
+        // RIFF chunk sizes exclude the mandatory zero pad after an odd payload.
         let padded = len.checked_add(len % 2).ok_or_else(malformed)?;
         chunks = rest.get(padded..).ok_or_else(malformed)?;
         if len != padded && rest[len] != 0 {
@@ -79,6 +86,8 @@ pub(super) fn checked_payload<'a>(
                     let [0x2f, a, b, c, d, ..] = *data else {
                         return Err(malformed());
                     };
+                    // VP8L packs two 14-bit dimensions minus one, an alpha hint,
+                    // and a three-bit version that must be zero.
                     let header = u32::from_le_bytes([a, b, c, d]);
                     if header >> 29 != 0 {
                         return Err(malformed());
@@ -114,6 +123,7 @@ pub(super) fn checked_payload<'a>(
         first = false;
     }
     let (dimensions, lossless) = frame.ok_or_else(malformed)?;
+    // VP8L carries alpha in-band. Only lossy VP8 uses a separate ALPH payload.
     let alpha = if !lossless && has_alpha {
         Some(alpha.ok_or_else(malformed)?)
     } else {
@@ -168,6 +178,8 @@ fn check_lossy_planes(
 }
 
 fn lossless_work_bytes(dimensions: Dimensions, extracted_alpha_bytes: usize) -> Option<usize> {
+    // VP8L's smallest spatial block is 4×4. Bound the decoder's transform maps
+    // and entropy image even when it uses the finest block size.
     let tiles = tile_count(dimensions, 4)?;
     let predictor_and_color_maps = tiles.checked_mul(4 + 4)?;
     let color_index_palette = 256 * 4;

@@ -1,3 +1,8 @@
+//! Fits and packs 128-bit UASTC LDR blocks from 4×4 RGBA8 texels.
+//!
+//! Candidates use uniform decoded byte-space error, including alpha where present.
+//! Mip filtering renormalizes normal maps before blocks reach this encoder.
+
 use std::ops::Range;
 
 const MODES_RGB: [Mode; 2] = [
@@ -149,6 +154,7 @@ pub(super) fn encode(pixels: &[[u8; 4]; 16]) -> [u8; 16] {
     let seed = projected_endpoints(pixels, 0..channels);
     let mut candidates = modes.iter().copied().map(|mode| {
         let (color, alpha) = if matches!(mode.layout, Layout::RgbaDual) {
+            // The dual plane lets alpha select weights independently of RGB.
             (
                 Plane::fit(pixels, mode, 0..3, projected_endpoints(pixels, 0..3)),
                 Some(Plane::fit(
@@ -164,6 +170,7 @@ pub(super) fn encode(pixels: &[[u8; 4]; 16]) -> [u8; 16] {
         Candidate { mode, color, alpha }
     });
     let mut best = candidates.next().unwrap();
+    // Break ties by mode order so equal-scoring candidates yield stable bytes.
     while best.error() != 0 {
         let Some(next) = candidates.next() else { break };
         if next.error() < best.error() {
@@ -193,6 +200,7 @@ fn projected_endpoints(pixels: &[[u8; 4]; 16], channels: Range<usize>) -> [[f64;
         return mean.map(|value| [value; 2]);
     }
 
+    // Seed the endpoint pair at the extremes of an approximate principal axis.
     let mut axis = [0.0; 4];
     axis[pivot] = 1.0;
     for _ in 0..6 {
@@ -227,6 +235,7 @@ impl Plane {
     ) -> Self {
         let weights = mode.weights();
         let evaluate = |seed: [[f64; 2]; 4]| {
+            // Score the palette a decoder actually reconstructs, after endpoint quantization.
             let endpoints =
                 seed.map(|pair| pair.map(|value| mode.range.quantize(value.round() as u8)));
             let expanded = endpoints.map(|pair| pair.map(|code| mode.range.expand(code)));
@@ -263,6 +272,8 @@ impl Plane {
             }
             best = trial;
         }
+        // The anchor texel omits its high weight bit. Swapping endpoints and
+        // complementing the indices preserves the decoded texels while making it fit.
         if best.indices[0] as usize >= weights.len() / 2 {
             for pair in &mut best.endpoints[channels] {
                 pair.swap(0, 1);
@@ -290,6 +301,7 @@ fn refine(pixels: &[[u8; 4]; 16], weights: &[u8], indices: &[u8; 16]) -> Option<
         }
     }
     let determinant = low_square * high_square - cross * cross;
+    // A single distinct selector makes the two-endpoint least-squares fit singular.
     (determinant > 0.0).then(|| {
         rhs.map(|[low, high]| {
             [
@@ -344,6 +356,7 @@ impl Candidate {
             endpoints[3] = alpha.endpoints[3];
         }
         let expanded = endpoints.map(|pair| pair.map(|code| range.expand(code)));
+        // Derive ETC1/EAC transcode hints from the reconstructed UASTC texels.
         let alpha = self.alpha.as_ref().unwrap_or(&self.color);
         let pixels = std::array::from_fn(|index| {
             let primary = self.color.indices[index];
@@ -390,6 +403,7 @@ fn write_endpoints(writer: &mut Bits, range: EndpointRange, pairs: &[[u8; 2]]) {
     let bits = range.bits();
     let endpoints = pairs.as_flattened();
     if range.has_trits() {
+        // Pack the base-three endpoint digits separately from the binary low bits.
         let trits = |group: &[u8]| {
             group
                 .iter()

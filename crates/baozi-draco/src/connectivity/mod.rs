@@ -1,3 +1,9 @@
+//! Sequential index and Edgebreaker corner-table decoding for Draco meshes.
+//!
+//! Both methods check face counts against the draw accessors and enforce Draco's
+//! signed index range. Edgebreaker also bounds seam tables and validates valence
+//! contexts before decoding connectivity.
+
 mod edgebreaker;
 mod sequential;
 pub(crate) mod strip;
@@ -39,6 +45,7 @@ fn corners(faces: usize, request: DracoDecodeRequest<'_>) -> Result<usize, Impor
     let draw_count = request
         .indices
         .map_or(request.vertex_count, |indices| indices.count);
+    // Strips can share corners or include degenerate bridges between runs.
     let count_matches = match request.topology {
         TopologyKind::Triangles => draw_count == corners,
         TopologyKind::TriangleStrip => {

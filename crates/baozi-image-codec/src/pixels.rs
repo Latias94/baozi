@@ -1,3 +1,8 @@
+//! Normalizes pixel layouts to tightly packed, straight-alpha RGBA8.
+//!
+//! Layout conversion preserves the source transfer curve. The resize filter handles sRGB
+//! lookup and re-encoding, opacity-weighted color, and normal-vector renormalization.
+
 use std::borrow::Cow;
 
 use baozi_core::PixelFormat;
@@ -33,6 +38,7 @@ pub(crate) fn raw<'a>(
     let bytes = if format == PixelFormat::Rgba8 {
         Cow::Borrowed(bytes)
     } else {
+        // The borrowed input stays live while a separate RGBA8 plane is written.
         limits.pixel_bytes(dimensions, bpp + 4)?;
         let pixels = convert(request, dimensions, bytes, bpp, |source| {
             let mut rgba = [0, 0, 0, 255];
@@ -90,6 +96,7 @@ pub(crate) fn raster(
         bytes.try_reserve_exact(size - bytes.len())?;
         bytes.resize(size, 0);
         let row_texels = dimensions.width as usize;
+        // Expand from the end so each four-byte write leaves unread RGB samples intact.
         for start in (0..dimensions.pixels).step_by(row_texels).rev() {
             request.check_cancelled()?;
             for index in (start..start + row_texels).rev() {
@@ -116,6 +123,7 @@ pub(crate) fn raster(
     };
     let rgba = convert(request, dimensions, &bytes, bpp, |pixel| {
         let rgba = match (color, pixel) {
+            // Alpha-only decoders also report L8. Interpret those bytes as coverage.
             (ColorType::L8, &[a]) if alpha_only => [0, 0, 0, a],
             (ColorType::L8, &[l]) => [l, l, l, 255],
             (ColorType::La8, &[l, a]) => [l, l, l, a],
@@ -169,5 +177,6 @@ fn convert(
 }
 
 fn unorm16(value: u16) -> u8 {
+    // Round to the nearest 8-bit UNORM value, keeping both endpoints exact.
     ((u32::from(value) + 128) / 257) as u8
 }

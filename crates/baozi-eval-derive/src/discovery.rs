@@ -1,3 +1,8 @@
+//! Resolves the crate path a derive expansion can use for Baozi evaluator types.
+//!
+//! Cargo dependency aliases name the linked crates. Manifest, feature, and target
+//! data supply candidates when rustc's extern arguments are incomplete.
+
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -45,6 +50,7 @@ fn read_workspace_manifest(
     if manifest.contains_key("workspace") {
         return None;
     }
+    // Only active inherited dependency rows require a separate workspace manifest.
     let inherits_dependencies = DEPENDENCY_KINDS.into_iter().any(|kind| {
         dependency_table(manifest, kind)
             .into_iter()
@@ -83,6 +89,7 @@ fn find_evaluator<'a>(
         .get("workspace")
         .or_else(|| workspace?.get("workspace"))
         .and_then(|workspace| workspace.get("dependencies"));
+    // Prefer aliases supplied to rustc via --extern, then infer from the manifest.
     for require_extern in [true, false] {
         if require_extern && environment.externs.is_empty() {
             continue;
@@ -125,6 +132,8 @@ fn find_in<'a>(
             .map(move |(alias, member)| (confirmed, alias, member))
     });
     for (confirmed, alias, member) in dependencies {
+        // The workspace row supplies package identity. The member supplies the alias
+        // and optional flag used for path generation and activation.
         let spec = if inherits(member) {
             let Some(spec) = inherited.and_then(|table| table.get(alias)) else {
                 continue;
@@ -178,6 +187,7 @@ fn target_dependency_tables<'a>(
             let table = target.get(kind)?.as_table_like()?;
             match environment.matches_target(platform) {
                 Some(false) => None,
+                // Keep unknown targets eligible, ranked below confirmed tables.
                 matched => Some((matched == Some(true), table)),
             }
         })
@@ -348,6 +358,8 @@ fn enabled_dependencies(manifest: &Table, feature_keys: &mut HashSet<String>) ->
         .iter()
         .filter_map(|(name, _)| feature_keys.contains(&cargo_env_key(name)).then_some(name))
         .collect();
+    // Explicit features can share names with dependency aliases. Only unclaimed
+    // feature keys may activate an implicit optional dependency by name.
     for feature in &pending {
         feature_keys.remove(&cargo_env_key(feature));
     }
@@ -361,6 +373,8 @@ fn enabled_dependencies(manifest: &Table, feature_keys: &mut HashSet<String>) ->
             continue;
         };
         for entry in entries.iter().filter_map(|value| value.as_str()) {
+            // Both `dep:alias` and `alias/feature` activate the dependency. A weak
+            // `alias?/feature` entry only forwards a feature if the dependency is active.
             if let Some(alias) = entry.strip_prefix("dep:") {
                 enabled.insert(alias.to_owned());
             } else if let Some((alias, _)) = entry.split_once('/') {

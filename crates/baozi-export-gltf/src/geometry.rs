@@ -1,3 +1,8 @@
+//! Lowers logical meshes to glTF primitives and typed accessors.
+//!
+//! Corner and face attributes are projected to vertex rows. The buffer writer aligns
+//! those rows to four bytes and records the decoded stride as meshopt `byteStride`.
+
 mod deformation;
 
 use std::borrow::Cow;
@@ -71,6 +76,7 @@ pub(super) fn write<'scene>(
             placed: rigid || skinned,
             ..MeshVariants::default()
         };
+        // Only the variant referenced by skinned nodes carries joint attributes.
         if rigid || !skinned {
             mapping.rigid = write_mesh(builder, &mut meshes, &mut materials, mesh, false, skinned)?;
         }
@@ -226,12 +232,14 @@ fn write_primitive(
     let mut attributes = Map::new();
     let positions = positions(builder, &primitive.positions)?;
     let mut accessor = builder.vector_rows(&positions, "VEC3", Some(VERTEX_BUFFER))?;
+    // Bounds describe the emitted f32 coordinates, which meshopt preserves exactly.
     bounds(builder.ctx, &mut accessor, &positions, false)?;
     attributes.insert("POSITION".into(), json!(builder.accessor(accessor)));
 
     let mut normals = None;
     if let Some(attribute) = &primitive.normals {
         let values = directions(builder, &attribute.values, "gltf.normal", [0.0, 0.0, 1.0])?;
+        // Quantized directions use signed normalized accessors under KHR_mesh_quantization.
         let accessor = builder.direction_rows(&values, "VEC3")?;
         attributes.insert("NORMAL".into(), json!(builder.accessor(accessor)));
         normals = Some(values);
@@ -526,6 +534,7 @@ fn tangents_for(
             let mut sign = w;
             if reconstruct_sign {
                 sign = if let Some(bitangents) = bitangents {
+                    // glTF reconstructs the bitangent as cross(normal, tangent) times w.
                     let implied = normal.cross(xyz.into());
                     let explicit: baozi_core::Vec3 = bitangents.values[row].into();
                     let direction = implied.dot(explicit);
@@ -581,6 +590,7 @@ fn write_uvs(
                 return Ok(set);
             }
         };
+        // Require an exact UNORM round trip for UVs because rounding can change texel selection.
         let accessor = builder.unorm_rows(&values, "VEC2", None)?;
         attributes.insert(format!("TEXCOORD_{set}"), json!(builder.accessor(accessor)));
     }
@@ -606,6 +616,7 @@ fn write_colors(
                 .ctx
                 .warn_loss("gltf.color", "glTF vertex colors are linear RGBA in [0, 1]")?;
         }
+        // Linearize sRGB color channels and preserve linear alpha coverage.
         let values: Vec<[f32; 4]> =
             map_in_chunks(builder.ctx, channel.values.iter(), CHECK_ROWS, |sample| {
                 std::array::from_fn(|lane| {
@@ -658,6 +669,8 @@ fn custom(
     let lanes = attribute.lanes;
     let chunk_size = lanes * CHECK_ROWS;
     let vertex = Some(VERTEX_BUFFER);
+    // Narrow integer rows only when every value fits. Matrix rows use floats,
+    // which align each column to a four-byte boundary.
     let accessor = match &attribute.data {
         CustomAttributeData::F32(values) => {
             builder.rows(values, lanes, kind, 5126, vertex, f32::to_le_bytes)?

@@ -1,3 +1,8 @@
+//! Surface area and signed volume over face cycles indexed by exact position weld keys.
+//!
+//! The parent uses the same weld IDs for edge incidence and non-manifold vertex-link checks.
+//! Watertightness does not imply consistent winding or a meaningful signed volume.
+
 use baozi_core::{CancellationToken, Mat4};
 
 use crate::{EvalError, checkpoint};
@@ -12,6 +17,7 @@ pub(super) struct Sum {
 
 impl Sum {
     pub(super) fn add(&mut self, value: f64) -> Result<(), EvalError> {
+        // Compensate for rounding loss when small contributions follow a large running sum.
         let corrected = value - self.correction;
         let total = self.total + corrected;
         if !total.is_finite() {
@@ -52,6 +58,7 @@ impl Face {
         c: Point,
         transform: Mat4,
     ) -> Result<(), EvalError> {
+        // Form local edges first so a large placement translation cannot erase small faces.
         let ab = transform.transform_vector3_f64(subtract(b, self.origin));
         let ac = transform.transform_vector3_f64(subtract(c, self.origin));
         let cross = cross(ab, ac);
@@ -93,6 +100,8 @@ impl Measurements {
         cancellation: Option<&CancellationToken>,
     ) -> Result<bool, EvalError> {
         let normal = face.vector_area.map(|sum| sum.total());
+        // Signed fan contributions cancel overlap on concave planar cycles. For a
+        // nonplanar face, measure the area of its first-corner fan triangles.
         let double_area = if face.planar {
             length(normal)
         } else {
@@ -146,6 +155,8 @@ impl Measurements {
             .enumerate()
         {
             checkpoint(cancellation, index)?;
+            // A common local origin per welded component reduces cancellation in the
+            // signed tetrahedral sum. The origin is arbitrary on a closed, oriented shell.
             let reference = self.root(vertex);
             let relative =
                 transform.transform_vector3_f64(subtract(points[vertex], points[reference]));

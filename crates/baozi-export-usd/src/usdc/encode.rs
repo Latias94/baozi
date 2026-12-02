@@ -1,3 +1,8 @@
+//! Plans the Crate specs, field sets, and value payloads for a typed USD layer.
+//!
+//! The structural table writer delta-codes integer columns and LZ4-compresses them.
+//! The value body assigns offsets for attributes, list ops, and time samples.
+
 use baozi_export::{ExportContext, ExportError};
 
 use super::super::layer::{Field, Layer, Property, PropertyValue};
@@ -18,6 +23,7 @@ impl<'a> Plan<'a> {
             body: Body::new(),
             tables: Tables::new(),
         };
+        // Declare authored paths first so forward references resolve to the same interned IDs.
         let prim_paths = plan.declare_paths(layer, ctx)?;
 
         plan.tables.start_spec(0, SpecKind::Root)?;
@@ -63,6 +69,7 @@ impl<'a> Plan<'a> {
             for property in &prim.properties {
                 identifier(&property.name, true, ctx)?;
                 let name = self.tables.token(&property.name, ctx)?;
+                // Crate path rows distinguish properties by negating their name token index.
                 self.tables.paths.define(path, -(name as i32))?;
             }
         }
@@ -146,6 +153,7 @@ impl<'a> Plan<'a> {
         properties: bool,
         ctx: &ExportContext<'_>,
     ) -> Result<(), ExportError> {
+        // USD child lists store local name tokens. The path table supplies their parentage.
         let indices = self.tables.paths.children(path, properties, ctx)?;
         if !indices.is_empty() {
             let rep = self.body.children(indices)?;

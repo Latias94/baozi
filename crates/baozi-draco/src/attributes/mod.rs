@@ -1,3 +1,9 @@
+//! Budgeted decoding and glTF accessor packing for Draco attributes.
+//!
+//! Prediction works on portable integer rows. Inverse transforms restore quantized
+//! floats and octahedral normals, while integral attributes stay in the integer
+//! domain. Admission accounts for decoded rows, temporary storage, and decoder work.
+
 pub(crate) mod compat;
 pub(crate) mod decode;
 mod dequantize;
@@ -43,6 +49,7 @@ impl Layout {
             }
         };
         let column_bytes = rows * component_bytes;
+        // glTF matrix columns start on four-byte boundaries, even for narrow components.
         let column_bytes = if columns > 1 {
             (column_bytes + 3) & !3
         } else {

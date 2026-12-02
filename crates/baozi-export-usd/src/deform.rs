@@ -1,3 +1,8 @@
+//! Lowers Baozi skinning and morph deformation to UsdSkel schemas.
+//!
+//! Skeleton joints use parent-first paths. SkelAnimation carries joint TRS
+//! samples and per-placement blend-shape weights.
+
 use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{LogicalMesh, Mat4, MeshInstanceId, NodeId, Primitive, Scene, Skin, SkinId};
@@ -53,6 +58,7 @@ impl Skeletons {
                     "expanded skin placements are written without their skeleton",
                 )?;
             } else if let Some(rows) = influences::read(mesh, sources, ctx)? {
+                // Morph weights belong to each placement, so those rigs need distinct animation sources.
                 let entry = self.rigs.entry((skin_id, has_morph.then_some(instance_id)));
                 let rig = match entry {
                     Entry::Occupied(entry) => entry.into_mut(),
@@ -78,6 +84,8 @@ impl Skeletons {
             )?;
         }
         if has_morph {
+            // Give morph-only meshes an identity skeleton so they use the same
+            // binding and animation-source relationships as skinned meshes.
             let (skeleton, animation) = bound.unwrap_or_else(|| {
                 let name = format!("MorphRig{prim}");
                 let skeleton = layer.add_prim(Some(root), name, "Skeleton");
@@ -165,6 +173,8 @@ impl Rig {
             )?;
         }
         let rig = JointOrder::new(scene, skin, ctx)?;
+        // UsdSkel stores forward bind transforms. The palette remaps each source
+        // influence index into the parent-first order of the exported skeleton.
         let mut bind = vec![matrix_values(Mat4::IDENTITY); rig.joints.len()];
         let mut palette = Vec::with_capacity(skin.joints.len());
         for (ordinal, (&node, &inverse_bind)) in skin
@@ -213,6 +223,7 @@ impl Rig {
             .map(|&id| matrix_values(scene[id].transform.to_matrix()))
             .collect();
         skeleton_prim.uniform("restTransforms", "matrix4d[]", Value::Matrices(rest));
+        // Animation can name a subset of joints by path. Missing TRS tracks fall back to rest values.
         let animated = rig
             .joints
             .iter()
@@ -325,6 +336,7 @@ impl JointOrder {
         let mut parents = Vec::new();
         for &joint in &skin.joints {
             ctx.check_cancelled()?;
+            // Include ancestors outside the influence palette to preserve local rest transforms.
             let mut current = Some(joint);
             while let Some(node) = current.filter(|node| !order.indices.contains_key(node)) {
                 check_row(parents.len(), ctx)?;

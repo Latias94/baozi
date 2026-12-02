@@ -1,5 +1,16 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+//! Bounded in-memory image decoding and texture transcoding for Baozi scenes.
+//!
+//! [`decode_image_rgba8`] produces tightly packed RGBA8 under [`DecodeLimits`].
+//! Resizing filters sRGB color in linear light and treats normal maps as directions.
+//! [`TextureTranscoder`] writes PNG, JPEG, lossless WebP, or KTX2 UASTC with optional
+//! per-level Zstd supercompression. Its web target routes opaque color to JPEG and
+//! other usages to lossless WebP.
+//!
+//! Use [`DecodeImagesToRaw`] to prepare scene pixels for upload or
+//! [`TextureTranscoder::into_pass`] to encode images as a post-process pass.
+//!
 #![doc = include_str!("../README.md")]
 
 use baozi_core::ImageData;
@@ -103,6 +114,7 @@ impl DecodeLimits {
             height,
             pixels,
         };
+        // Every decode route must be able to hold at least the final RGBA8 plane.
         self.pixel_bytes(dimensions, 4)?;
         Ok(dimensions)
     }
@@ -417,6 +429,7 @@ impl ImageTranscoder for TextureTranscoder {
         };
         let resized = self.resize_target(rgba.dimensions, request.usage)?;
         if self.target == TextureTarget::Ktx2Uastc {
+            // KTX2 uses one sampling interpretation for the DFD and mip filter.
             if request.usage == ImageTextureUsage::Mixed {
                 return Err(PostProcessError::invalid(
                     "KTX2 cannot encode mixed texture usages in one image; use separate images",
@@ -437,6 +450,8 @@ impl ImageTranscoder for TextureTranscoder {
         if self.target == TextureTarget::Preserve && resized.is_none() {
             return Ok(None);
         }
+        // JPEG color transforms and quantization can corrupt data or normal channels
+        // even when alpha is uniformly opaque.
         let opaque_color = match self.target {
             TextureTarget::Jpeg | TextureTarget::Web => {
                 matches!(

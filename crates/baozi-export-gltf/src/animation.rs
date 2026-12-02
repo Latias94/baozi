@@ -1,3 +1,8 @@
+//! Emits glTF animation channels and samplers for the projected scene graph.
+//!
+//! `KHR_animation_pointer` targets resolve against emitted hosts. Independent morph
+//! tracks are combined into a dense `weights` channel over one timeline per placement.
+
 mod morph;
 mod pointer;
 
@@ -84,6 +89,8 @@ pub(super) fn write<'scene>(
                     ChannelTarget::Weights(nodes)
                 }
                 AnimationTarget::SparseMorphWeight { instance, .. } => {
+                    // glTF targets the whole weights array. Synthesis samples active lanes
+                    // together and fills untouched lanes with authored defaults.
                     let group = &morphs[&instance];
                     if !group.should_write(channel_index, builder.ctx)? {
                         continue;
@@ -106,6 +113,7 @@ pub(super) fn write<'scene>(
                         )?;
                         continue;
                     }
+                    // Pointer projection also targets material copies made for different UV sets.
                     let targets =
                         pointer_projection.prepare(builder, scene, graph, channel, path)?;
                     if targets.is_empty() {
@@ -124,6 +132,7 @@ pub(super) fn write<'scene>(
             if let Some(sampler) = write_sampler(builder, channel, collided)? {
                 let index = samplers.len();
                 samplers.push(sampler);
+                // Channels produced by graph expansion share the source sampler and key data.
                 match target {
                     ChannelTarget::Node(node, path) => channels.push(json!({"sampler": index, "target": {"node": node, "path": path}})),
                     ChannelTarget::Weights(nodes) => channels.extend(nodes.iter().map(|node| {
@@ -228,6 +237,7 @@ fn write_sampler(
         builder.ctx.check_cancelled()?;
         for &source in chunk {
             let time = source as f32;
+            // Distinct source times can collide after narrowing. glTF times must increase.
             if !time.is_finite() || time <= previous {
                 builder.ctx.warn_loss(
                     "gltf.animation_time_range",
@@ -279,6 +289,7 @@ fn write_sampler(
             let mut values = samples(builder.ctx, rows, only_samples)?;
             let cubic = interpolation == "CUBICSPLINE";
             let stride = if cubic { 3 } else { 1 };
+            // In a cubic triplet, only the middle row is a rotation. The other rows are derivatives.
             let sample_offset = usize::from(cubic);
             let chunk_size = stride * CHECK_ROWS;
             if any_in_chunks(builder.ctx, &values, chunk_size, |chunk| {
@@ -313,6 +324,8 @@ fn write_sampler(
             target_count,
             values,
         } => {
+            // The weights accessor is SCALAR, with all target lanes contiguous in each row.
+            // Dropping cubic tangents keeps the middle row of each triplet.
             let values = if only_samples {
                 let mut samples = Vec::with_capacity(values.len() / 3);
                 let keys_per_chunk = (CHECK_ROWS / target_count).max(1);

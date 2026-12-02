@@ -1,3 +1,8 @@
+//! Supported glTF material pointer paths relative to a material host.
+//!
+//! Factor and texture-slot descriptors pair each path with its component count and value
+//! limits. Base values resolve against the authored material rather than inferred defaults.
+
 use crate::{AlphaMode, Material, TextureRole, Vec2};
 
 use super::{AnimationPointerValue as Value, Field, Limits, fields};
@@ -18,6 +23,7 @@ impl Property {
         }
         let (parent, field) = path.rsplit_once('/')?;
         for &slot in SLOTS {
+            // Texture-transform scale is a UV pair, while normal-texture scale is scalar.
             let field = if slot.transform == parent {
                 match field {
                     "offset" => TextureField::Offset,
@@ -53,6 +59,7 @@ impl Property {
             Kind::Factor(factor) => return factor.get(material),
             Kind::Texture(slot, field) => (slot, field),
         };
+        // Each glTF slot identifies one textureInfo, so the role must resolve uniquely.
         let mut bindings = material.bindings_for(slot.role);
         let binding = bindings.next()?;
         if bindings.next().is_some() {
@@ -62,6 +69,8 @@ impl Property {
             TextureField::NormalScale | TextureField::OcclusionStrength => {
                 Some(Value::Scalar(binding.strength))
             }
+            // KHR_texture_transform operates about the UV origin. An authored pivot would
+            // couple the offset to rotation and scale when lowering independent tracks.
             _ if binding.transform.pivot != Vec2::ZERO => None,
             TextureField::Offset => Some(Value::Vec2(binding.transform.offset.to_array())),
             TextureField::Rotation => Some(Value::Scalar(binding.transform.rotation)),

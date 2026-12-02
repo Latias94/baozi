@@ -1,3 +1,8 @@
+//! Writes an OpenUSD Crate 0.8 layer in one forward pass.
+//!
+//! Value payloads precede six structural sections and the table of contents.
+//! Structural tables intern tokens, strings, paths, and identical field records.
+
 mod encode;
 mod lz4;
 mod paths;
@@ -31,6 +36,7 @@ pub(super) fn write(
     ctx: &ExportContext<'_>,
     writer: &mut dyn Write,
 ) -> Result<(), ExportError> {
+    // Plan absolute offsets before writing the bootstrap so the sink need not support seeks.
     let Plan { body, tables } = Plan::new(layer, ctx)?;
     let sections = tables.encode(ctx)?;
     let mut toc_offset = body.end();
@@ -58,6 +64,7 @@ pub(super) fn write(
     output.at(toc_offset)?;
     output.word(SECTION_NAMES.len() as u64)?;
     for ((name, start), section) in SECTION_NAMES.into_iter().zip(starts).zip(&sections) {
+        // Each TOC record holds a NUL-padded 16-byte name followed by offset and length.
         let mut entry = [0; 32];
         entry[..name.len()].copy_from_slice(name);
         entry[16..24].copy_from_slice(&start.to_le_bytes());
@@ -128,6 +135,7 @@ fn advance(position: u64, size: u64) -> Result<u64, ExportError> {
 fn index(count: usize) -> Result<u32, ExportError> {
     u32::try_from(count)
         .ok()
+        // Preserve the all-ones sentinel used to terminate field sets.
         .filter(|&index| index != u32::MAX)
         .ok_or_else(|| invalid("USDC table index overflow"))
 }
