@@ -49,9 +49,9 @@ fn first_frame(scene: &Scene) -> Result<Scene, baozi_eval::EvalError> {
 the same scene. With `bake_pose_with`, set the `BakeOptions` mesh, vertex, and index limits
 to bound output geometry, and provide a `CancellationToken` to interrupt baking.
 
-Baking materializes TRS, skinning, and active morphs. It removes their animation data and
-leaves glTF animation-pointer properties at their authored values. With `vrm`, `bake_frame`
-also samples node constraints. Deformed normals and tangents need vertex-domain frames.
+Baking materializes TRS, skinning, active morphs, and glTF node visibility, then removes
+the animation data. Other animation-pointer properties keep their authored values. With
+`vrm`, `bake_frame` also samples node constraints. Deformed normals and tangents need vertex-domain frames.
 The CLI splits vertices at affected seams before evaluating those directions.
 
 ## Deriving a vertex layout

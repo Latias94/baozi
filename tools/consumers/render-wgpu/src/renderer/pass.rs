@@ -4,6 +4,7 @@ use half::f16;
 
 use super::{COLOR_FORMAT, DEPTH_FORMAT, DRAW_FORMAT, GpuDraw, RenderedFrame, Renderer};
 use crate::images::extent;
+use crate::spatial::CameraFrame;
 use crate::{Error, Result};
 
 const GPU_TIMEOUT: Duration = Duration::from_secs(30);
@@ -15,6 +16,7 @@ impl Renderer {
         height: u32,
         frame: &wgpu::BindGroup,
         gpu_draws: Vec<GpuDraw>,
+        camera: CameraFrame,
     ) -> Result<RenderedFrame> {
         let device = &self.device;
         let size = extent(width, height);
@@ -97,6 +99,7 @@ impl Renderer {
             linear_rgba,
             draw_ids,
             draws,
+            camera,
             adapter: self.info.clone(),
         })
     }

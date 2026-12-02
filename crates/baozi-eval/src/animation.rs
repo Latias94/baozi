@@ -4,23 +4,45 @@ use std::array::from_fn;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationTarget, AnimationValues, AuthoredTransform, GltfAnimationPointer, NodeId, Quat, Vec3,
+    AnimationPointerValue, AnimationTarget, AnimationValues, AuthoredTransform,
+    GltfAnimationPointer, GltfPointerHost, NodeId, Quat, Scene, Vec3,
 };
 
 use crate::EvalError;
 
-/// Overlays a clip on the supplied authored locals and morph weights.
+/// Overlays a clip on the supplied authored transforms, weights and visibility.
 pub(crate) fn sample(
+    scene: &Scene,
     clip: &AnimationClip,
     time_seconds: f64,
     locals: &mut [AuthoredTransform],
     weights: &mut [Vec<f32>],
+    visibility: &mut [bool],
 ) -> Result<(), EvalError> {
-    if !time_seconds.is_finite() {
-        return Err(EvalError::NonFinite("animation time"));
-    }
     for channel in &clip.channels {
-        sample_channel(channel, time_seconds, locals, weights)?;
+        if let AnimationTarget::Pointer(path) = &channel.target {
+            let pointer = GltfAnimationPointer::parse(path).ok_or(EvalError::Unsupported(
+                "opaque animation pointer targets have no generic pose binding",
+            ))?;
+            if let GltfPointerHost::Node(id) = pointer.host() {
+                let visible = visibility
+                    .get_mut(id.index())
+                    .ok_or(EvalError::InvalidData(
+                        "visibility node index is out of range",
+                    ))?;
+                let sampled = pointers::sample_channel(
+                    channel,
+                    time_seconds,
+                    pointer,
+                    AnimationPointerValue::Bool(scene[id].visible),
+                )?;
+                *visible = sampled
+                    .as_bool()
+                    .ok_or(EvalError::InvalidData("visibility sample is not boolean"))?;
+            }
+        } else {
+            sample_channel(channel, time_seconds, locals, weights)?;
+        }
     }
     Ok(())
 }
@@ -31,15 +53,6 @@ fn sample_channel(
     locals: &mut [AuthoredTransform],
     weights: &mut [Vec<f32>],
 ) -> Result<(), EvalError> {
-    if let AnimationTarget::Pointer(text) = &channel.target {
-        return if GltfAnimationPointer::parse(text).is_some() {
-            Ok(())
-        } else {
-            Err(EvalError::Unsupported(
-                "opaque animation pointer targets have no generic pose binding",
-            ))
-        };
-    }
     let stride = match channel.interpolation {
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier => 3,
         AnimationInterpolation::Step | AnimationInterpolation::Linear => 1,

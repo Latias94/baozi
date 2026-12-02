@@ -5,13 +5,14 @@ use baozi_core::{
 
 use crate::{EvalError, animation};
 
-/// Reusable storage for node transforms, per-instance morph weights, and skin palettes.
+/// Reusable storage for node transforms and visibility, per-instance morph weights, and skin palettes.
 ///
 /// An empty pose can be filled by [`SceneEvaluator`]. Reuse it between samples of the same
 /// scene to retain buffer capacity. Reinitialize it after editing the scene.
 #[derive(Debug, Default)]
 pub struct ScenePose {
     locals: Vec<AuthoredTransform>,
+    visibility: Vec<bool>,
     worlds: WorldTransforms,
     traversal: WorldTransformScratch,
     weights: Vec<Vec<f32>>,
@@ -40,6 +41,11 @@ impl ScenePose {
     /// Returns the sampled local transforms in node arena order.
     pub fn locals(&self) -> &[AuthoredTransform] {
         &self.locals
+    }
+
+    /// Returns sampled local visibility in node arena order, before inheritance.
+    pub fn local_visibility(&self) -> &[bool] {
+        &self.visibility
     }
 
     /// Returns the sampled local-to-world transforms in node arena order.
@@ -129,6 +135,10 @@ impl ScenePose {
         self.locals.try_reserve(scene.nodes.len())?;
         self.locals
             .extend(scene.nodes.iter().map(|node| node.transform));
+        self.visibility.clear();
+        self.visibility.try_reserve(scene.nodes.len())?;
+        self.visibility
+            .extend(scene.nodes.iter().map(|node| node.visible));
         self.weights.try_reserve(
             scene
                 .mesh_instances
@@ -165,6 +175,7 @@ impl ScenePose {
     pub(crate) fn check_scene_match(&self, scene: &Scene) -> Result<(), EvalError> {
         if self.sampled_arenas != Some(scene_arenas(scene))
             || self.locals.len() != scene.nodes.len()
+            || self.visibility.len() != scene.nodes.len()
             || self.worlds.len() != scene.nodes.len()
         {
             return Err(EvalError::InvalidData("pose does not match the scene"));
@@ -272,10 +283,10 @@ impl SceneEvaluator {
 
     /// Samples one clip at a finite time in seconds and fills the supplied pose.
     ///
-    /// Each pose channel applies its own extrapolation rule. Supported glTF pointer paths
-    /// are evaluated independently through [`Self::evaluate_pointers_at`]. Unsupported pose
-    /// targets, opaque pointers, or invalid pose values return an error. On error the pose
-    /// may be partially updated.
+    /// Each pose channel applies its own extrapolation rule, including glTF node visibility.
+    /// Other supported glTF pointers are evaluated independently through
+    /// [`Self::evaluate_pointers_at`]. Unsupported pose targets, opaque pointers, or invalid pose
+    /// values return an error. On error the pose may be partially updated.
     pub fn evaluate_clip(
         &self,
         scene: &Scene,
@@ -290,7 +301,14 @@ impl SceneEvaluator {
             "animation clip index is out of range",
         ))?;
         pose.reset_inputs(scene)?;
-        animation::sample(clip, time_seconds, &mut pose.locals, &mut pose.weights)?;
+        animation::sample(
+            scene,
+            clip,
+            time_seconds,
+            &mut pose.locals,
+            &mut pose.weights,
+            &mut pose.visibility,
+        )?;
         self.finish(scene, pose)
     }
 

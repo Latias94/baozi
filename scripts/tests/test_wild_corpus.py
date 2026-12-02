@@ -1,4 +1,5 @@
 import contextlib
+from concurrent import futures
 import io
 import json
 import os
@@ -28,6 +29,22 @@ flags = arguments[:separator]
 source, *outputs = map(Path, arguments[separator + 1:])
 assert source.is_absolute() and source.is_file()
 strict = "--strict" in flags
+
+if operation == "inspect" and source.parent == Path.cwd() and source.suffix == ".glb":
+    assert set(flags) == {"--json", "--strict"} and not outputs
+    payload = source.read_bytes()
+    counts = dict(meshes=2, triangles=2, vertices=6, skins=1, animations=1, materials=1)
+    if payload.startswith(b"glTF\x02"):
+        assert len(payload) == 120 and not json.loads(payload[20:]).get("nodes")
+        counts = dict.fromkeys(counts, 0)
+    elif payload.endswith(b"-thin"):
+        counts.update(meshes=1, triangles=1, skins=0, animations=0, materials=0)
+    elif payload.endswith(b"-reject"):
+        sys.exit("error: import " + str(source) + ": GLB reimport rejected")
+    else:
+        assert payload == b"glTF" + source.stem.encode()
+    print(json.dumps({"format": "gltf", "counts": counts, "diagnostics": []}))
+    sys.exit()
 
 if source.stem == "recoverable" and strict:
     sys.exit("error: import " + str(source) + ": test rejection")
@@ -81,8 +98,17 @@ else:
     if source.stem == "precision" and destination.suffix == ".glb" and preset == "none":
         print("export: warning[gltf.position_precision]: protected export message", file=sys.stderr)
     if source.stem != "missing-output":
-        destination.write_bytes({".glb": b"glTF", ".usdz": b"PK\x03\x04"}[destination.suffix]
-                                + (b"strict" if strict else b"lenient"))
+        payload = ({".glb": b"glTF", ".usdz": b"PK\x03\x04"}[destination.suffix]
+                   + (b"strict" if strict else b"lenient"))
+        if destination.suffix == ".glb":
+            if source.stem == "empty-output":
+                payload = (b"glTF\x02\0\0\0\x78\0\0\0\x64\0\0\0JSON"
+                           + b'{"asset":{"version":"2.0"},"scene":0,"scenes":[{}]}'.ljust(100))
+            elif source.stem == "thin-output" and strict:
+                payload += b"-thin"
+            elif source.stem == "rejected-output":
+                payload += b"-reject"
+        destination.write_bytes(payload)
 """
 
 
@@ -332,6 +358,15 @@ exports.validateBytes = async (bytes) => {
                 self.assertLessEqual(len(stdout), corpus.MAX_STDOUT)
                 self.assertLessEqual(len(stderr), corpus.MAX_STDERR)
 
+    def test_future_timeout_does_not_have_to_be_the_builtin_timeout(self):
+        class LegacyFutureTimeout(Exception):
+            pass
+
+        with patch.object(futures, "TimeoutError", LegacyFutureTimeout), \
+                patch.object(futures.Future, "result", side_effect=LegacyFutureTimeout):
+            result, _, _ = corpus.run_command([sys.executable, "-c", "pass"], self.base, 3)
+        self.assertEqual(result["status"], "timeout")
+
     @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
     def test_pipe_readers_share_deadline_after_leader_exits(self):
         marker = self.base / "survived"
@@ -349,10 +384,12 @@ exports.validateBytes = async (bytes) => {
         self.assertFalse(marker.exists())
 
     def test_xml_header_probe_selects_only_mjcf_in_both_modes(self):
-        self.asset("scene.XML", b'\xef\xbb\xbf<?xml version="1.0"?>\n<!-- <note/> -->\n'
-                   b'<!DOCTYPE mujoco [<!ELEMENT mujoco ANY>]>\n<mujoco model="scene"/>')
+        prefix = (b'\xef\xbb\xbf<?xml version="1.0"?>\n<!-- <note/> -->\n'
+                  b'<!DOCTYPE mujoco [<!ELEMENT mujoco ANY>]>\n')
+        element = b'<mujoco model="scene"/>'
+        self.asset("scene.XML", prefix.ljust(64 * 1024 - len(element)) + element)
         self.asset("notes.xml", b"<!-- <mujoco/> --><note><mujoco/></note>")
-        self.asset("late.xml", b" " * 4096 + b"<mujoco/>")
+        self.asset("late.xml", b" " * (64 * 1024) + b"<mujoco/>")
         spec = self.manifest({"path": "scene.XML", "format": "mjcf", "steps": ["inspect_strict"]})
         for options in ((), ("--fidelity-only",)):
             with self.subTest(options=options):
@@ -362,30 +399,57 @@ exports.validateBytes = async (bytes) => {
         for name in ("notes.xml", "late.xml"):
             self.assertIsNone(corpus.find_asset(self.assets, 1, name))
 
-    def test_file_identity_deduplicates_hard_links_before_size_and_fidelity(self):
+    def test_file_identity_deduplicates_only_hard_links_in_the_same_directory(self):
         original = self.asset("motion.bvh")
         oversized = self.asset("big.bvh", b"x" * 30)
         other = self.base / "links"
         other.mkdir()
         try:
+            os.link(original, self.assets / "z-motion.bvh")
             os.link(original, other / original.name)
             os.link(oversized, other / oversized.name)
         except OSError as error:
             self.skipTest(f"hard links unavailable: {error}")
-        spec = self.manifest({"path": original.name, "format": "bvh", "steps": ["inspect_strict"]})
-        for options, omitted_oversized in (((), 1), (("--fidelity-only",), 0)):
+        expected = {"path": original.name, "format": "bvh", "steps": ["inspect_strict"]}
+        spec = self.manifest(expected)
+        roots = [self.assets, other, self.assets]
+        status, report, _ = self.run_harness("--expect", spec, "--fidelity-only", roots=roots)
+        self.assertEqual(status, 1)
+        self.assertEqual(report["fidelity"]["assets"][0]["issues"],
+                         [{"reason": "ambiguous_asset", "roots": [1, 2]}])
+        spec = self.manifest({**expected, "root": 2})
+        for options, omitted_oversized, selected_roots in (((), 2, [1, 2]), (("--fidelity-only",), 0, [2])):
             status, report, _ = self.run_harness(
-                "--expect", spec, "--max-file-bytes", "16", *options, roots=[self.assets, other, self.assets],
+                "--expect", spec, "--max-file-bytes", "16", *options, roots=roots,
             )
             self.assertEqual(status, 0)
             self.assertEqual(report["selection"]["oversized"], omitted_oversized)
-            self.assertEqual([row["path"] for row in report["assets"]], ["motion.bvh"])
-            self.assertEqual(report["fidelity"]["assets"][0]["matched"], {"root": 1, "path": "motion.bvh"})
+            self.assertEqual([(row["root"], row["path"]) for row in report["assets"]],
+                             [(root, "motion.bvh") for root in selected_roots])
+            self.assertEqual(report["fidelity"]["assets"][0]["matched"], {"root": 2, "path": "motion.bvh"})
+
+    def test_file_identity_falls_back_to_path_when_inode_is_unavailable(self):
+        first = self.asset("first.obj")
+        second = self.asset("second.obj")
+        original_lstat = Path.lstat
+
+        def without_inode(path):
+            info = original_lstat(path)
+            return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_dev=info.st_dev, st_ino=0)
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=without_inode):
+            selected, scope = corpus.select_assets([self.assets, first, second], 2, 100)
+            self.assertEqual([asset.path for asset in selected], [first, second])
+            self.assertFalse(scope["asset_limit_reached"])
+            self.assertIsNone(corpus.find_asset(first, 1, second.name))
+            self.assertEqual(corpus.find_asset(first, 1, first.name), selected[0])
 
     def test_case_insensitive_selectors_preserve_disk_spelling(self):
         actual = self.asset("Motion/MOTION.BVH")
         if not (self.assets / "motion/motion.bvh").exists():
             self.skipTest("requires a case-insensitive filesystem")
+        selected, _ = corpus.select_assets([actual.parent, self.assets / "motion"], 10, 100)
+        self.assertEqual([asset.path for asset in selected], [actual])
         for root, selector, spelling in ((self.assets, "motion/motion.bvh", "Motion/MOTION.BVH"),
                                          (actual, "motion.bvh", "MOTION.BVH")):
             spec = self.manifest({"path": selector, "format": "bvh", "steps": ["inspect_strict"]})
@@ -403,19 +467,22 @@ exports.validateBytes = async (bytes) => {
         for invalid in (True, "0", -1, 1.5):
             with self.subTest(count=invalid), self.assertRaises(ValueError):
                 corpus.inspect_summary(json.dumps(valid | {"counts": {"meshes": invalid}}))
-        for invalid in (0, {}, {"kind": ""}, {"kind": 2}, {"kind": "node"},
+        for invalid in (0, {}, {"kind": ""}, {"kind": 2}, {"kind": []}, {"kind": "node"},
+                        {"kind": "unknown", "id": 0}, {"kind": "scene", "id": 0},
                         {"kind": "node", "id": True}, {"kind": "node", "id": -1},
-                        {"kind": "node", "id": "1"}):
+                        {"kind": "node", "id": "1"}, {"kind": "node", "id": 1.0},
+                        {"kind": "node", "id": 2**32}):
             with self.subTest(feature=invalid), self.assertRaises(ValueError):
                 corpus.inspect_summary(json.dumps(valid | {"features": {"skins": [invalid]}}))
 
     def test_fidelity_requires_count_keys_even_for_zero_minimums(self):
         self.asset("model.obj")
-        spec = self.manifest({"path": "model.obj", "format": "gltf", "steps": ["inspect_lenient"],
-                              "counts": {"vertices": 0, "nonexistent": 0}})
+        spec = self.manifest({"path": "model.obj", "format": "gltf", "steps": ["inspect_lenient", "glb_lenient"],
+                              "counts": {"vertices": 0, "nonexistent": 0}, "output_min_variants": 0})
         status, report, _ = self.run_harness("--expect", spec)
         self.assertEqual(status, 1)
         self.assertEqual(report["fidelity"]["assets"][0]["issues"], [
+            {"reason": "output_missing_count", "step": "glb_lenient", "label": "variants"},
             {"reason": "missing_count", "step": "inspect_lenient", "label": "nonexistent"},
         ])
 
@@ -557,6 +624,49 @@ exports.validateBytes = async (bytes) => {
         self.assertIn("Fidelity **PASS**", markdown)
         self.assertNotIn("protected export message", json.dumps(report) + markdown)
 
+    def test_fidelity_rejects_well_formed_empty_glb_without_explicit_minimums(self):
+        self.asset("empty-output.obj")
+        spec = self.manifest({"path": "empty-output.obj", "format": "gltf",
+                              "steps": ["glb_lenient", "glb_strict"]})
+        status, report, _ = self.run_harness("--expect", spec)
+        self.assertEqual(status, 1)
+        self.assertEqual(report["fidelity"]["assets"][0]["issues"],
+                         [{"reason": "empty_glb", "step": f"glb_{mode}"} for mode in corpus.MODES])
+        for mode in corpus.MODES:
+            step = report["assets"][0]["steps"][f"glb_{mode}"]
+            self.assertEqual(step["status"], "ok")
+            self.assertEqual(step["output_inspect"]["status"], "ok")
+            self.assertEqual(step["output_inspect"]["counts"]["triangles"], 0)
+
+    def test_fidelity_compares_output_minimums_in_each_required_glb_mode(self):
+        self.asset("thin-output.obj")
+        minimums = dict(meshes=2, triangles=2, skins=1, animations=1, materials=1)
+        actual = dict(meshes=1, triangles=1, skins=0, animations=0, materials=0)
+        spec = self.manifest({"path": "thin-output.obj", "format": "gltf",
+                              "steps": ["glb_lenient", "glb_strict"],
+                              **{f"output_min_{label}": count for label, count in minimums.items()}})
+        status, report, markdown = self.run_harness("--expect", spec)
+        self.assertEqual(status, 1)
+        issues = report["fidelity"]["assets"][0]["issues"]
+        self.assertEqual({issue["label"] for issue in issues}, set(minimums))
+        for issue in issues:
+            self.assertEqual((issue["reason"], issue["step"]), ("output_count_below_minimum", "glb_strict"))
+            self.assertEqual(issue["expected"], minimums[issue["label"]])
+            self.assertEqual(issue["actual"], actual[issue["label"]])
+        self.assertIn("output_count_below_minimum (glb_strict", markdown)
+
+    def test_fidelity_fails_when_required_glb_cannot_be_strictly_reimported(self):
+        self.asset("rejected-output.obj")
+        spec = self.manifest({"path": "rejected-output.obj", "format": "gltf", "steps": ["glb_lenient"]})
+        status, report, _ = self.run_harness("--expect", spec)
+        self.assertEqual(status, 1)
+        self.assertEqual(report["fidelity"]["assets"][0]["issues"], [
+            {"reason": "output_inspect_status", "step": "glb_lenient", "expected": "ok", "actual": "rejected"},
+        ])
+        steps = report["assets"][0]["steps"]
+        self.assertEqual(steps["glb_lenient"]["output_inspect"]["status"], "rejected")
+        self.assertNotIn("output_inspect", steps["glb_strict"])
+
     def test_fidelity_precision_diagnostics_require_the_matched_glb_preset_override(self):
         self.asset("precision.ply")
         other = self.base / "other"
@@ -682,6 +792,10 @@ exports.validateBytes = async (bytes) => {
             (({**valid, "root": True},), "root"), (({**valid, "root": 2},), "root"),
             (({**valid, "steps": ["unknown"]},), "steps"),
             (({**valid, "counts": {"meshes": True}},), "counts"),
+            (({**valid, "output_min_triangles": 1},), "output minimums require a GLB step"),
+            (({**valid, "steps": ["glb_lenient"], "output_min_meshes": True},), "output_min_meshes"),
+            (({**valid, "steps": ["glb_lenient"], "output_min_triangles": -1},), "output_min_triangles"),
+            (({**valid, "steps": ["glb_lenient"], "output_min_skin": 1},), "fields"),
             (({**valid, "diagnostics": {"usdz_strict": ["sample.notice"]}},), "diagnostics"),
             (({**valid, "validate_glb": True},), "inspect and GLB"),
             (({**valid, "steps": ["glb_lenient"], "validate_glb": True},), "inspect and GLB"),

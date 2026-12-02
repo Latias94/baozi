@@ -1,5 +1,8 @@
 use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
-use baozi::scene::{AnimationClipId, MeshInstanceId, Scene, WorldTransforms};
+use baozi::scene::{
+    AnimationClipId, AnimationPointerValue, GltfAnimationPointer, MeshInstanceId, Scene,
+    WorldTransforms,
+};
 
 use crate::Result;
 
@@ -19,9 +22,13 @@ pub struct EvaluatedDraw {
 pub struct EvaluatedScene {
     pub worlds: WorldTransforms,
     pub draws: Vec<EvaluatedDraw>,
+    /// Effective visibility in node arena order.
+    pub visible: Vec<bool>,
+    /// Sampled glTF properties, including those outside the geometry pose.
+    pub pointers: Vec<(GltfAnimationPointer, AnimationPointerValue)>,
 }
 
-/// Evaluates a base pose or one animation clip and returns world-space draw fields.
+/// Evaluates a base pose or one animation clip and returns visible world-space draw fields.
 pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<EvaluatedScene> {
     scene.validate()?;
     if !time.is_finite() {
@@ -29,14 +36,24 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
     }
     let evaluator = SceneEvaluator::new();
     let mut pose = ScenePose::default();
-    match clip {
+    let pointers = match clip {
         Some(clip) => {
-            evaluator.evaluate_clip(scene, AnimationClipId::try_from(clip)?, time, &mut pose)?
+            let clip = AnimationClipId::try_from(clip)?;
+            let pointers = evaluator.evaluate_pointers_at(scene, clip, time)?;
+            evaluator.evaluate_clip(scene, clip, time, &mut pose)?;
+            pointers
         }
-        None => evaluator.evaluate_rest(scene, &mut pose)?,
-    }
+        None => {
+            evaluator.evaluate_rest(scene, &mut pose)?;
+            Vec::new()
+        }
+    };
+    let visible = scene.compute_effective_visibility_with(|id| pose.local_visibility()[id.index()]);
     let mut draws = Vec::new();
     for (id, instance) in scene.mesh_instances_iter() {
+        if !visible[instance.node.index()] {
+            continue;
+        }
         let mesh = &scene[instance.mesh];
         let placements = instance.instance_transforms.as_ref().map_or(1, Vec::len);
         let count = placements
@@ -61,5 +78,7 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
     Ok(EvaluatedScene {
         worlds: pose.into_worlds(),
         draws,
+        visible,
+        pointers,
     })
 }

@@ -16,17 +16,33 @@ use bevy::{
 use crate::{BaoziLoadError, labeled};
 
 pub(crate) struct PrimitiveAsset {
-    pub(crate) mesh: Handle<Mesh>,
+    mesh: Handle<Mesh>,
+    mirrored: Option<Handle<Mesh>>,
     pub(crate) material: Option<MaterialId>,
     pub(crate) skinned: bool,
     pub(crate) morphed: bool,
 }
 
+impl PrimitiveAsset {
+    pub(crate) fn mesh(&self, mirrored: bool) -> &Handle<Mesh> {
+        self.mirrored
+            .as_ref()
+            .filter(|_| mirrored)
+            .unwrap_or(&self.mesh)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct VariantUsage {
+    used: bool,
+    mirrored: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Usage {
     has_weights: bool,
-    skinned: bool,
-    rigid: bool,
+    skinned: VariantUsage,
+    rigid: VariantUsage,
 }
 
 impl Usage {
@@ -36,17 +52,19 @@ impl Usage {
                 .primitives
                 .iter()
                 .any(|primitive| primitive.influences.is_some()),
-            skinned: false,
-            rigid: false,
+            skinned: VariantUsage::default(),
+            rigid: VariantUsage::default(),
         }
     }
 
-    pub(crate) fn record(&mut self, skinned: bool) {
-        if skinned && self.has_weights {
-            self.skinned = true;
+    pub(crate) fn record(&mut self, skinned: bool, mirrored: bool) {
+        let variant = if skinned && self.has_weights {
+            &mut self.skinned
         } else {
-            self.rigid = true;
-        }
+            &mut self.rigid
+        };
+        variant.used = true;
+        variant.mirrored |= mirrored;
     }
 }
 
@@ -74,8 +92,9 @@ impl MeshAssets {
         context: &mut LoadContext<'_>,
     ) -> Result<&[PrimitiveAsset], BaoziLoadError> {
         let skinned = skinned && usage.has_weights;
+        let want_mirrored = if skinned { usage.skinned } else { usage.rigid }.mirrored;
         let keep_source =
-            usage.rigid && usage.skinned && !self.assets.contains_key(&(id, !skinned));
+            usage.rigid.used && usage.skinned.used && !self.assets.contains_key(&(id, !skinned));
         let entry = match self.assets.entry((id, skinned)) {
             std::collections::hash_map::Entry::Occupied(entry) => return Ok(entry.into_mut()),
             std::collections::hash_map::Entry::Vacant(entry) => entry,
@@ -98,6 +117,8 @@ impl MeshAssets {
             };
             let label = format!("Mesh{}/Primitive{index}{suffix}", id.index());
             let use_skin = skinned && primitive.influences.is_some();
+            let mirror =
+                want_mirrored && !use_skin && primitive.topology == TopologyKind::Triangles;
             let material = primitive.material;
             let morphed = !primitive.positions.is_empty()
                 && primitive.morph_deltas.iter().any(|delta| {
@@ -109,11 +130,10 @@ impl MeshAssets {
                     .len()
                     .checked_mul(logical.morph_targets.len())
                     .ok_or_else(|| BaoziLoadError::Projection("too many morph deltas".into()))?;
-                self.morph_bytes =
-                    self.morph_bytes
-                        .saturating_add(
-                            (count as u64).saturating_mul(size_of::<MorphAttributes>() as u64),
-                        );
+                let copies = if mirror { 2 } else { 1 };
+                self.morph_bytes = self.morph_bytes.saturating_add(
+                    (count as u64).saturating_mul(size_of::<MorphAttributes>() as u64 * copies),
+                );
                 ImportLimits::check_bytes(
                     "Bevy morph target bytes",
                     self.morph_bytes,
@@ -141,8 +161,16 @@ impl MeshAssets {
                         .collect(),
                 );
             }
+            let mirrored = if mirror {
+                let reversed = reverse_triangles(mesh.clone())
+                    .map_err(|reason| BaoziLoadError::Projection(format!("{label}: {reason}")))?;
+                Some(labeled(context, format!("{label}/Mirrored"), reversed))
+            } else {
+                None
+            };
             assets.push(PrimitiveAsset {
                 mesh: labeled(context, label, mesh),
+                mirrored,
                 material,
                 skinned: use_skin,
                 morphed,
@@ -150,6 +178,15 @@ impl MeshAssets {
         }
         Ok(entry.insert(assets))
     }
+}
+
+fn reverse_triangles(mut mesh: Mesh) -> Result<Mesh, &'static str> {
+    if mesh.indices().is_none() {
+        let vertex_count = u32::try_from(mesh.count_vertices()).map_err(|_| "too many vertices")?;
+        mesh.insert_indices(Indices::U32((0..vertex_count).collect()));
+    }
+    mesh.with_inverted_winding()
+        .map_err(|_| "could not reverse triangle winding")
 }
 
 fn project(primitive: Cow<'_, Primitive>, skinned: bool) -> Result<Mesh, &'static str> {

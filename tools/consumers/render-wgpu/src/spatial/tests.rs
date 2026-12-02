@@ -1,0 +1,187 @@
+use baozi::scene::{
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AuthoredTransform, Camera, InfluenceRows, Light, LogicalMesh, Material, Node,
+    PbrMetallicRoughness, Primitive, SceneSpace, Skin, TopologyKind,
+};
+use baozi::{Mat4 as SceneMat4, Quat, Vec3 as SceneVec3};
+use baozi_asset_consumer::evaluate;
+
+use super::*;
+
+#[test]
+fn hidden_geometry_neither_narrows_vertices_nor_changes_fit() {
+    let (mut scene, _, _) = draw_scene();
+    let baseline = fit(&scene);
+    let parent = scene.add_root_node(Node::new());
+    scene[parent].visible = false;
+    scene[parent].transform = transform([1e10, 0., 0.], [1e30, 1., 1.]);
+    let child = scene.add_child_node(parent, Node::new()).unwrap();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
+        TopologyKind::Triangles,
+        vec![[1e10_f64, 0., 0.], [1e10 + 1., 0., 0.], [1e10, 1., 0.]].into(),
+    )]));
+    scene.add_mesh_instance(child, mesh).unwrap();
+    assert_eq!(fit(&scene).view_projection, baseline.view_projection);
+
+    scene[parent].visible = true;
+    assert!(
+        evaluate(&scene, None, 0.0)
+            .unwrap_err()
+            .to_string()
+            .contains("position")
+    );
+}
+
+#[test]
+fn a_hidden_joint_still_drives_visible_skinning() {
+    let (mut scene, mesh_node, _) = draw_scene();
+    let joint = scene.add_root_node(Node::new());
+    scene[joint].visible = false;
+    scene[joint].transform = transform([2., 0., 0.], [1.; 3]);
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![SceneMat4::IDENTITY]));
+    let instance = scene[mesh_node].mesh_instances[0];
+    let mesh = scene[instance].mesh;
+    scene[instance].skin = Some(skin);
+    scene[mesh].primitives[0].influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.; 3],
+    ));
+    let evaluated = evaluate(&scene, None, 0.0).unwrap();
+    assert!(!evaluated.visible[joint.index()]);
+    assert_eq!(evaluated.draws.len(), 1);
+    assert_eq!(evaluated.draws[0].positions[0], [2., 0., 0.]);
+}
+
+#[test]
+fn sampled_pointers_override_appearance_with_inherited_light_visibility() {
+    let (mut scene, _, material) = draw_scene();
+    let light_parent = scene.add_root_node(Node::new());
+    scene[light_parent].visible = false;
+    let light_node = scene.add_child_node(light_parent, Node::new()).unwrap();
+    let light = scene.add_light(Light::new(LightKind::Directional, [1.; 3], 1.));
+    scene[light_node].lights.push(light);
+    let camera_node = scene.add_root_node(Node::new());
+    scene[camera_node].visible = false;
+    scene[camera_node].transform = transform([0., 0., 2.], [1.; 3]);
+    let camera = scene.add_camera(Camera::new(CameraProjection::Orthographic {
+        xmag: 1.,
+        ymag: 1.,
+        znear: 0.1,
+        zfar: 10.,
+    }));
+    scene[camera_node].cameras.push(camera);
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![
+            track(
+                format!("/nodes/{light_parent}/extensions/KHR_node_visibility/visible"),
+                AnimationValues::Bool(vec![false, true]),
+            ),
+            track(
+                format!("/extensions/KHR_lights_punctual/lights/{light}/intensity"),
+                AnimationValues::Scalar(vec![1., 4.]),
+            ),
+            track(
+                format!("/cameras/{camera}/orthographic/xmag"),
+                AnimationValues::Scalar(vec![1., -2.]),
+            ),
+            track(
+                format!("/materials/{material}/pbrMetallicRoughness/baseColorFactor"),
+                AnimationValues::Vec4(vec![[1.; 4], [0.25, 0.5, 0.75, 1.]]),
+            ),
+        ],
+    ));
+
+    for (time, visible) in [(0.0, false), (1.0, true)] {
+        let evaluated = evaluate(&scene, Some(0), time).unwrap();
+        let appearance = Appearance::sampled(&scene, &evaluated.pointers);
+        let camera = CameraFrame::new(
+            &scene,
+            &evaluated,
+            &appearance,
+            CameraInput::Node(camera_node),
+            1.,
+        )
+        .unwrap();
+        assert!(camera.view_projection.is_finite());
+        assert_eq!(camera.eye, Vec3::new(0., 0., 2.));
+        assert_eq!(camera.reflected, visible);
+        assert_eq!(
+            camera.view_projection.x_axis.x,
+            if visible { -0.5 } else { 1. }
+        );
+        assert!(!evaluated.visible[camera_node.index()]);
+        assert_eq!(evaluated.visible[light_node.index()], visible);
+        let uniforms = FrameUniform::new(&scene, &evaluated, &camera, &appearance).unwrap();
+        let intensity = if visible { 4. } else { 2. };
+        assert_eq!(
+            uniforms.lights[0].irradiance,
+            [intensity, intensity, intensity, 0.]
+        );
+        let pbr = appearance
+            .material(&scene, material)
+            .pbr_metallic_roughness
+            .unwrap();
+        assert_eq!(
+            pbr.base_color,
+            if visible {
+                [0.25, 0.5, 0.75, 1.]
+            } else {
+                [1.; 4]
+            }
+        );
+    }
+    assert!(!scene[light_parent].visible);
+    assert_eq!(
+        scene[material].pbr_metallic_roughness.unwrap().base_color,
+        [1.; 4]
+    );
+}
+
+fn draw_scene() -> (Scene, NodeId, baozi::scene::MaterialId) {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mut material = Material::default();
+    material.pbr_metallic_roughness = Some(PbrMetallicRoughness::default());
+    let material = scene.add_material(material);
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0_f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+    );
+    primitive.material = Some(material);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+    (scene, node, material)
+}
+
+fn transform(translation: [f32; 3], scale: [f32; 3]) -> AuthoredTransform {
+    AuthoredTransform::Trs {
+        translation: translation.into(),
+        rotation: Quat::IDENTITY,
+        scale: SceneVec3::from(scale),
+    }
+}
+
+fn fit(scene: &Scene) -> CameraFrame {
+    let evaluated = evaluate(scene, None, 0.0).unwrap();
+    assert_eq!(evaluated.draws.len(), 1);
+    CameraFrame::new(
+        scene,
+        &evaluated,
+        &Appearance::default(),
+        CameraInput::Fit,
+        1.,
+    )
+    .unwrap()
+}
+
+fn track(path: String, values: AnimationValues) -> AnimationChannel {
+    AnimationChannel::new(
+        AnimationTarget::Pointer(path),
+        AnimationInterpolation::Step,
+        vec![0.0, 1.0],
+        values,
+    )
+}

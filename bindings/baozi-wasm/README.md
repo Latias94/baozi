@@ -32,10 +32,15 @@ Node.js 20+ selects the ready-to-use Node entry. `@baozi/wasm/node` selects it e
 
 `BundleFiles` accepts a `Record<string, Uint8Array>` or an iterable of `[path, bytes]`
 pairs such as a `Map`. Keep the paths referenced by the source asset when assembling the
-bundle. The primary path must match a supplied file after normalization. Duplicate normalized
-paths and paths that traverse above the bundle root are rejected. File and byte limits apply
-to all supplied entries, including unreferenced ones. See `observedAssets` for files the
-importer loaded or attempted to read.
+bundle. Local paths reject `..` traversal above their lexical root. Hierarchical URIs
+instead use RFC 3986 dot-segment removal, so `https://example.test/../model.obj` normalizes
+to `https://example.test/model.obj`. URIs are in-memory bundle keys and are not fetched.
+The normalized primary path must match a supplied file, and duplicate normalized keys
+are rejected.
+
+File and byte limits apply to all supplied entries, including unreferenced ones.
+`loadBundle` stops reading payloads when an entry exceeds the per-file or cumulative byte
+limit. See `observedAssets` for files the importer loaded or attempted to read.
 
 ```js
 import { readFile } from "node:fs/promises";
@@ -80,6 +85,9 @@ With Rollup, emit or serve `@baozi/wasm/web/baozi_wasm_bg.wasm` as a binary asse
 Call `scene.free()` when finished. On runtimes with `Symbol.dispose`, TypeScript 5.2+ also supports `using scene = loadBytes(name, bytes).scene`. Garbage collection provides a fallback when `FinalizationRegistry` is available. Repeated disposal is safe. Later scene operations throw a `BaoziError` with code `scene.disposed`.
 
 Attribute, index, meshlet, and export arrays own their JavaScript buffers. They stay valid after further scene operations and after `free()`. A scene returned by `bakeFrame()` has an independent lifetime. Baozi failures are instances of `BaoziError` with `kind`, `code`, `message`, and `diagnostics` fields.
+
+`bakeFrame()` samples transforms, deformation, and glTF node visibility at the requested
+time. Other glTF animation pointer properties keep their authored values.
 
 `summary().meshPrimitiveCounts` lists the primitive count of each mesh in arena order. Use `meshInfo(mesh)` for the mesh name and count, and `primitiveInfo(mesh, primitive)` for topology and attribute domains. `tangents(mesh, primitive)` returns packed XYZW rows when a tangent channel is present. Pass `targetSpace` to the load or conditioning pipeline to convert scene conventions, then read `summary().space` for the resulting axes, winding, UV origin, and units.
 

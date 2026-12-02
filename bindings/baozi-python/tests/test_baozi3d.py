@@ -105,7 +105,10 @@ def test_file_sidecars_and_import_diagnostics(tmp_path):
         (baozi3d.load_bytes(path.name, data), "failed"),
         (baozi3d.load_file(str(path)), "missing"),
     ]:
-        warning = next(row for row in report.diagnostics if row.code == "obj.mtl_unavailable")
+        diagnostics = report.diagnostics
+        warning = next(row for row in diagnostics if row.code == "obj.mtl_unavailable")
+        diagnostics.clear()
+        assert warning in report.diagnostics
         assert isinstance(warning, baozi3d.Diagnostic)
         assert warning.severity == "warning"
         assert "missing.mtl" in warning.message
@@ -380,6 +383,24 @@ def test_bake_out_of_range_clip_is_an_eval_error(clip):
         scene.bake_frame(0.5, 0.0)
 
 
+def test_node_visibility_and_bake_frame_sample_step_keys():
+    fixture = CORPUS / "gltf_import/node_visibility.gltf"
+    scene = baozi3d.load_file(fixture, mode="strict").scene
+    assert [(node.visible, node.effective_visible) for node in scene.nodes] == [
+        (False, False),
+        (True, False),
+    ]
+    for time, visible in [(0.0, False), (0.999, False), (1.0, True)]:
+        baked = scene.bake_frame(0, time)
+        assert [(node.visible, node.effective_visible) for node in baked.nodes] == [
+            (visible, visible),
+            (True, visible),
+        ]
+        assert baked.nodes[1].meshes == [0]
+        assert baked.animations == []
+    assert not scene.nodes[0].visible
+
+
 def test_skinned_baking_checks_the_node_limit_after_materialization():
     document = json.loads((CORPUS / "gltf_import/skinned_valid.gltf").read_bytes())
     document["nodes"][2]["translation"] = [1, 0, 0]
@@ -484,11 +505,12 @@ def test_export_preserves_f64_ply_diagnostics(source, codes, tmp_path):
     expected = [("warning", code) for code in codes]
     for rows in (result.diagnostics, report.diagnostics):
         assert [(row.severity, row.code) for row in rows] == expected
-    diagnostics = result.diagnostics
-    assert diagnostics is not result.diagnostics
-    assert diagnostics[0] is result.diagnostics[0]
-    diagnostics.clear()
-    assert len(result.diagnostics) == len(expected)
+    for export in (result, report):
+        diagnostics = export.diagnostics
+        assert diagnostics is not export.diagnostics
+        assert diagnostics[0] is export.diagnostics[0]
+        diagnostics.clear()
+        assert len(export.diagnostics) == len(expected)
     assert repr(result) == f'ExportBytesResult(format="glb", diagnostics={len(expected)})'
 
     path = tmp_path / "strict.glb"

@@ -4,8 +4,8 @@ mod primitive;
 use std::{collections::HashMap, fmt, ops::Range};
 
 use baozi_core::{
-    AnimationClipId, AuthoredTransform, CancellationToken, LogicalMesh, MeshId, MeshInstance,
-    MeshInstanceId, NodeId, Primitive, Scene,
+    AnimationClipId, CancellationToken, LogicalMesh, MeshId, MeshInstance, MeshInstanceId, NodeId,
+    Primitive, Scene,
 };
 
 use self::primitive::{MeshBudget, materialize, mesh_shell, morph_channels, needs_vertex_frames};
@@ -136,14 +136,14 @@ pub fn bake_frame(
 impl SceneEvaluator {
     /// Materializes a previously sampled pose in a new scene, leaving the source intact.
     /// Use a pose sampled from the same, unedited scene. The pose supplies the final node
-    /// transforms, including any constraints already evaluated. Rigid and morph-only draws
-    /// keep their authored placements. Skinning uses world-space geometry and adds identity
-    /// hosts as needed. Relocated draws keep their original effective visibility.
+    /// transforms and local visibility, including any constraints already evaluated. Rigid and
+    /// morph-only draws keep their authored placements. Skinning uses world-space geometry and adds
+    /// identity hosts as needed. Relocated draws keep their sampled effective visibility.
     /// Mixed rigid and skinned draws are emitted in placement order and split into contiguous
     /// runs of primitives. Deformed positions are stored as `f32`.
     ///
     /// The output removes clips, skins, morph targets, VRM node constraints and expression
-    /// morph bindings. glTF pointer animation is left at the authored property values.
+    /// morph bindings. glTF pointers other than node visibility remain at their authored values.
     ///
     /// # Errors
     ///
@@ -221,7 +221,7 @@ fn bake(scene: &Scene, pose: &ScenePose, options: &BakeOptions<'_>) -> Result<Sc
             )?;
         }
     }
-    output.finish(scene, pose.locals())
+    output.finish(scene, pose)
 }
 
 type MeshKey = (MeshId, Range<usize>, Vec<u32>);
@@ -373,14 +373,15 @@ impl<'a> StaticScene<'a> {
         Ok(())
     }
 
-    fn finish(self, scene: &Scene, locals: &[AuthoredTransform]) -> Result<Scene, EvalError> {
+    fn finish(self, scene: &Scene, pose: &ScenePose) -> Result<Scene, EvalError> {
         let mut nodes = Vec::new();
         nodes.try_reserve_exact(self.attachments.len())?;
         for (index, instances) in self.attachments.into_iter().enumerate() {
             self.options.check()?;
             let mut node = scene.nodes.get(index).cloned().unwrap_or_default();
-            if let Some(&local) = locals.get(index) {
+            if let Some(&local) = pose.locals().get(index) {
                 node.transform = local;
+                node.visible = pose.local_visibility()[index];
             }
             node.mesh_instances = instances;
             nodes.push(node);

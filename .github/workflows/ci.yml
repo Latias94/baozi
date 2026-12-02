@@ -41,6 +41,8 @@ jobs:
           echo "BAOZI_GLTF_VALIDATOR=$validator_dir/node_modules/gltf-validator" >> "$GITHUB_ENV"
       - name: Validate GLB writer tests
         run: cargo nextest run --locked -p baozi --test gltf_export --all-features
+      - name: Validate FBX-to-GLB scorecard
+        run: cargo test --locked -p baozi-fbx-conformance-consumer --test gltf_roundtrip --all-features
       - name: Build Baozi
         run: cargo build --locked -p baozi-cli
       - name: Check the fidelity cohort

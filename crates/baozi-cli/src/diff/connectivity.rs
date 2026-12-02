@@ -89,8 +89,8 @@ impl Diff<'_> {
     pub(super) fn compare_face_corners<T: Copy + Into<Value>>(
         &mut self,
         path: &str,
-        left: (&Primitive, bool, impl Fn(usize) -> T),
-        right: (&Primitive, bool, impl Fn(usize) -> T),
+        left: (&Primitive, impl Fn(usize) -> bool, impl Fn(usize) -> T),
+        right: (&Primitive, impl Fn(usize) -> bool, impl Fn(usize) -> T),
         close: impl Fn(T, T, f64) -> bool,
     ) -> io::Result<()> {
         let (left, left_reverse, left_value) = left;
@@ -99,6 +99,8 @@ impl Diff<'_> {
             return Ok(());
         }
         for (index, (left, right)) in faces(left).zip(faces(right)).enumerate() {
+            let left_reverse = left_reverse(index);
+            let right_reverse = right_reverse(index);
             self.count(
                 format_args!("{path}.connectivity[{index}].count"),
                 left.len(),

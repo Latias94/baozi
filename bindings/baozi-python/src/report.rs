@@ -1,7 +1,10 @@
 use std::fmt::Write;
 
+use baozi::export::ExportDiagnostic;
+use baozi::postprocess::PostProcessDiagnostic;
 use baozi::{
-    AssetObservation, DiagnosticView, ImportLimits, ObservedAsset as CoreObservation, Severity,
+    AssetObservation, Diagnostic as CoreDiagnostic, ImportLimits, ObservedAsset as CoreObservation,
+    Severity,
 };
 use pyo3::exceptions::PyMemoryError;
 use pyo3::prelude::*;
@@ -51,29 +54,81 @@ impl Diagnostic {
     }
 }
 
-pub(crate) fn diagnostics(rows: &[impl DiagnosticView]) -> Vec<Diagnostic> {
-    rows.iter().map(diagnostic).collect()
+impl From<CoreDiagnostic> for Diagnostic {
+    fn from(row: CoreDiagnostic) -> Self {
+        Self {
+            severity: match row.severity {
+                Severity::Info => "info",
+                Severity::Warning => "warning",
+                Severity::Error => "error",
+            },
+            code: row.code,
+            message: row.message,
+            location: row.location.map(|location| SourceLocation {
+                path: location.path.map(|path| path.to_string()),
+                line: location.line,
+                column: location.column,
+                byte_span: location.byte_span.map(|span| (span.start, span.end)),
+            }),
+        }
+    }
 }
 
-fn diagnostic(row: &impl DiagnosticView) -> Diagnostic {
-    Diagnostic {
-        severity: match row.severity() {
-            Severity::Info => "info",
-            Severity::Warning => "warning",
-            Severity::Error => "error",
-        },
-        code: row.code(),
-        message: row.message().into(),
-        location: row.location().map(|location| SourceLocation {
-            path: location.path.as_ref().map(ToString::to_string),
-            line: location.line,
-            column: location.column,
-            byte_span: location
-                .byte_span
-                .as_ref()
-                .map(|span| (span.start, span.end)),
-        }),
+impl From<PostProcessDiagnostic> for Diagnostic {
+    fn from(row: PostProcessDiagnostic) -> Self {
+        Self::warning(row.code, row.message)
     }
+}
+
+impl From<ExportDiagnostic> for Diagnostic {
+    fn from(row: ExportDiagnostic) -> Self {
+        Self::warning(row.code, row.message)
+    }
+}
+
+impl Diagnostic {
+    fn warning(code: &'static str, message: String) -> Self {
+        Self {
+            severity: "warning",
+            code,
+            message,
+            location: None,
+        }
+    }
+}
+
+pub(crate) fn diagnostics(
+    py: Python<'_>,
+    rows: Vec<impl Into<Diagnostic>>,
+) -> PyResult<Vec<Py<Diagnostic>>> {
+    let mut objects = Vec::new();
+    extend_diagnostics(py, &mut objects, rows)?;
+    Ok(objects)
+}
+
+pub(crate) fn extend_diagnostics(
+    py: Python<'_>,
+    objects: &mut Vec<Py<Diagnostic>>,
+    rows: Vec<impl Into<Diagnostic>>,
+) -> PyResult<()> {
+    objects
+        .try_reserve_exact(rows.len())
+        .map_err(|_| PyMemoryError::new_err("could not allocate diagnostics"))?;
+    for row in rows {
+        objects.push(Py::new(py, row.into())?);
+    }
+    Ok(())
+}
+
+pub(crate) fn diagnostic_list<'py>(
+    py: Python<'py>,
+    rows: &[Py<Diagnostic>],
+) -> PyResult<Bound<'py, PyList>> {
+    let list = py.get_type::<PyList>().call0()?.cast_into::<PyList>()?;
+    for row in rows {
+        list.append(row.bind(py))?;
+    }
+    Ok(list)
 }
 
 #[derive(Clone)]
@@ -116,8 +171,7 @@ pub(crate) struct ImportReport {
     scene: Py<Scene>,
     #[pyo3(get)]
     format: &'static str,
-    #[pyo3(get)]
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<Py<Diagnostic>>,
     #[pyo3(get)]
     observed_assets: Vec<ObservedAsset>,
 }
@@ -129,13 +183,13 @@ impl ImportReport {
         limits: ImportLimits,
     ) -> PyResult<Self> {
         let format = report.format.id;
-        let diagnostics = diagnostics(&report.diagnostics);
+        let diagnostics = diagnostics(py, report.diagnostics)?;
         let observed_assets = report
             .observed_assets
             .iter()
             .map(ObservedAsset::from)
             .collect();
-        let scene = Py::new(py, Scene::new(report.into_scene(), limits, Vec::new()))?;
+        let scene = Py::new(py, Scene::new(report.scene, limits, Vec::new()))?;
         Ok(Self {
             scene,
             format,
@@ -159,6 +213,11 @@ impl ImportReport {
     #[getter]
     fn scene(&self, py: Python<'_>) -> Py<Scene> {
         self.scene.clone_ref(py)
+    }
+
+    #[getter]
+    fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        diagnostic_list(py, &self.diagnostics)
     }
 }
 
@@ -192,13 +251,7 @@ impl ExportBytesResult {
         } else {
             report.format.id
         };
-        let mut diagnostics_objects = Vec::new();
-        diagnostics_objects
-            .try_reserve_exact(report.diagnostics.len())
-            .map_err(|_| PyMemoryError::new_err("could not allocate export diagnostics"))?;
-        for row in &report.diagnostics {
-            diagnostics_objects.push(Py::new(py, diagnostic(row))?);
-        }
+        let diagnostics = diagnostics(py, report.diagnostics)?;
         let mut repr = String::new();
         // Format IDs are ASCII identifiers and the diagnostic count fits in 20 decimal digits.
         repr.try_reserve_exact(format.len() + 64)
@@ -206,13 +259,13 @@ impl ExportBytesResult {
         write!(
             repr,
             "ExportBytesResult(format=\"{format}\", diagnostics={})",
-            diagnostics_objects.len()
+            diagnostics.len()
         )
         .expect("writing to a String succeeds");
         Ok(Self {
             bytes,
             format: PyString::from_bytes(py, format.as_bytes())?.unbind(),
-            diagnostics: diagnostics_objects,
+            diagnostics,
             repr: PyString::from_bytes(py, repr.as_bytes())?.unbind(),
         })
     }
@@ -232,12 +285,7 @@ impl ExportBytesResult {
 
     #[getter]
     fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        PyList::new(
-            py,
-            self.diagnostics
-                .iter()
-                .map(|diagnostic| diagnostic.bind(py)),
-        )
+        diagnostic_list(py, &self.diagnostics)
     }
 
     fn __bytes__(&self, py: Python<'_>) -> Py<PyBytes> {
@@ -249,15 +297,22 @@ impl ExportBytesResult {
     }
 }
 
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
+#[pyclass(frozen, module = "baozi3d._baozi3d")]
 pub(crate) struct ExportReport {
+    #[pyo3(get)]
     format: &'static str,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<Py<Diagnostic>>,
+    #[pyo3(get)]
     written_sidecars: Vec<String>,
 }
 
 #[pymethods]
 impl ExportReport {
+    #[getter]
+    fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        diagnostic_list(py, &self.diagnostics)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "ExportReport(format={:?}, diagnostics={}, written_sidecars={})",
@@ -268,12 +323,12 @@ impl ExportReport {
     }
 }
 
-impl From<baozi::ExportReport> for ExportReport {
-    fn from(report: baozi::ExportReport) -> Self {
-        Self {
+impl ExportReport {
+    pub(crate) fn new(py: Python<'_>, report: baozi::ExportReport) -> PyResult<Self> {
+        Ok(Self {
             format: report.format.id,
-            diagnostics: diagnostics(&report.diagnostics),
+            diagnostics: diagnostics(py, report.diagnostics)?,
             written_sidecars: report.written_sidecars,
-        }
+        })
     }
 }

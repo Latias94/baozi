@@ -46,6 +46,8 @@ export interface NodeDto {
   canonical_path: string;
   depth: number;
   transform_kind: string;
+  visible: boolean;
+  effectiveVisible: boolean;
   mesh_count: number;
   camera_count: number;
   light_count: number;

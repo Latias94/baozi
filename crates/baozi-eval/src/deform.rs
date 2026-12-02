@@ -32,6 +32,12 @@ pub struct EvaluatedPrimitive {
 }
 
 impl EvaluatedPrimitive {
+    /// Borrows the world-space positions from [`SceneEvaluator::deform_positions_f64_at`].
+    /// Other deformation methods clear this stream.
+    pub fn positions_f64(&self) -> &[[f64; 3]] {
+        &self.wide_positions
+    }
+
     /// Returns whether the source face at `face_index` needs its winding reversed.
     ///
     /// A face that falls back to rigid placement at every vertex uses the combined node
@@ -119,6 +125,30 @@ impl SceneEvaluator {
         let (primitive, placement, morphs) =
             primitive_at(scene, pose, instance, placement_index, primitive_index)?;
         deform(primitive, placement, morphs, (true, false), out)
+    }
+
+    /// Deforms only the positions of a primitive placement without narrowing the world result.
+    /// Fills [`EvaluatedPrimitive::positions_f64`] and records the placement's winding reflection.
+    /// Placement indexing and error behavior are the same as in [`Self::deform_positions_at`].
+    pub fn deform_positions_f64_at(
+        &self,
+        scene: &Scene,
+        pose: &ScenePose,
+        instance: MeshInstanceId,
+        placement_index: usize,
+        primitive_index: usize,
+        out: &mut EvaluatedPrimitive,
+    ) -> Result<(), EvalError> {
+        let (primitive, placement, morphs) =
+            primitive_at(scene, pose, instance, placement_index, primitive_index)?;
+        deform_with_precision(
+            primitive,
+            placement,
+            morphs,
+            PositionOutput::F64,
+            false,
+            out,
+        )
     }
 
     /// Bounds the geometry at the sampled pose, including every placement.
@@ -237,6 +267,29 @@ pub(crate) fn deform(
     (with_positions, with_frames): (bool, bool),
     out: &mut EvaluatedPrimitive,
 ) -> Result<(), EvalError> {
+    let precision = if with_positions {
+        PositionOutput::F32
+    } else {
+        PositionOutput::None
+    };
+    deform_with_precision(primitive, placement, morphs, precision, with_frames, out)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PositionOutput {
+    None,
+    F32,
+    F64,
+}
+
+fn deform_with_precision(
+    primitive: &Primitive,
+    placement: PlacedPrimitive<'_>,
+    morphs: Morphs<'_>,
+    precision: PositionOutput,
+    with_frames: bool,
+    out: &mut EvaluatedPrimitive,
+) -> Result<(), EvalError> {
     let cancellation = morphs.cancellation;
     check_cancelled(cancellation)?;
     let rigid_normals = if with_frames {
@@ -263,27 +316,33 @@ pub(crate) fn deform(
         out.skinned_vertices
             .try_reserve_exact(primitive.positions.len())?;
     }
+    out.positions.clear();
     out.wide_positions.clear();
-    let wide_positions = match (with_positions, &primitive.positions) {
-        (false, _) => {
-            out.positions.clear();
-            None
-        }
-        (true, Positions::F32(base)) => {
+    let wide_source = matches!(primitive.positions, Positions::F64(_));
+    let wide_base = match (precision, &primitive.positions) {
+        (PositionOutput::None, _) => None,
+        (_, Positions::F32(base)) => {
             morphs.copy_positions(base, &mut out.positions)?;
             None
         }
-        (true, Positions::F64(base)) => {
-            out.positions.clear();
-            out.positions.try_reserve(base.len())?;
-            out.positions.resize(base.len(), [0.0; 3]);
-            Some(morphs.positions(base, &mut out.wide_positions)?)
+        (_, Positions::F64(base)) if morphs.has_position_targets()? => {
+            morphs.copy_positions(base, &mut out.wide_positions)?;
+            None
         }
+        (_, Positions::F64(base)) => Some(base.as_slice()),
         _ => return Err(EvalError::Unsupported("position encoding")),
     };
+    let count = primitive.positions.len();
+    if precision == PositionOutput::F32 && wide_source {
+        out.positions.try_reserve(count)?;
+        out.positions.resize(count, [0.0; 3]);
+    } else if precision == PositionOutput::F64 && out.wide_positions.is_empty() {
+        out.wide_positions.try_reserve(count)?;
+        out.wide_positions.resize(count, [0.0; 3]);
+    }
 
     let mut skinned_count = 0;
-    for vertex in 0..primitive.positions.len() {
+    for vertex in 0..count {
         checkpoint(cancellation, vertex)?;
         let skin_matrix = placement.skin_matrix(vertex)?;
         if track_winding {
@@ -291,12 +350,24 @@ pub(crate) fn deform(
             skinned_count += usize::from(skin_matrix.is_some());
         }
         let linear = skin_matrix.unwrap_or(placement.world);
-        if with_positions {
-            let position = &mut out.positions[vertex];
-            let local = wide_positions.map_or_else(|| position.map(f64::from), |wide| wide[vertex]);
-            *position = linear.transform_point3_f64(local).map(|value| value as f32);
-            if !position.iter().all(|value| value.is_finite()) {
-                return Err(EvalError::NonFinite("position"));
+        if precision != PositionOutput::None {
+            let local = if wide_source {
+                wide_base.map_or_else(|| out.wide_positions[vertex], |base| base[vertex])
+            } else {
+                out.positions[vertex].map(f64::from)
+            };
+            let position = linear.transform_point3_f64(local);
+            if precision == PositionOutput::F32 {
+                let position = position.map(|value| value as f32);
+                if !position.iter().all(|value| value.is_finite()) {
+                    return Err(EvalError::NonFinite("position"));
+                }
+                out.positions[vertex] = position;
+            } else {
+                if !position.iter().all(|value| value.is_finite()) {
+                    return Err(EvalError::NonFinite("position"));
+                }
+                out.wide_positions[vertex] = position;
             }
         }
         if let Some(rigid_normals) = rigid_normals.filter(|_| out.has_normals) {
@@ -341,7 +412,11 @@ pub(crate) fn deform(
         }
     }
     out.skinned_vertices.clear();
-    out.wide_positions.clear();
+    if precision == PositionOutput::F64 {
+        out.positions.clear();
+    } else {
+        out.wide_positions.clear();
+    }
     check_cancelled(cancellation)
 }
 

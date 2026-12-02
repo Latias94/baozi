@@ -394,13 +394,24 @@ impl Scene {
     /// Computes effective visibility in node arena order, including every ancestor's visibility.
     /// Uses the same traversal as [`Self::compute_world_transforms`]. Unreachable nodes are hidden.
     pub fn compute_effective_visibility(&self) -> Vec<bool> {
+        self.compute_effective_visibility_with(|id| self[id].visible)
+    }
+
+    /// Propagates the supplied local visibility through the scene hierarchy.
+    /// The callback visits only reachable nodes, with parents before children.
+    /// Unreachable nodes are hidden in the returned node-arena-ordered flags.
+    pub fn compute_effective_visibility_with(
+        &self,
+        mut local_visibility: impl FnMut(NodeId) -> bool,
+    ) -> Vec<bool> {
         let mut visible = vec![false; self.nodes.len()];
         self.walk_world_nodes(
             &mut WorldTransformScratch::default(),
             false,
             None,
-            |id, parent, node| {
-                visible[id.index()] = node.visible && parent.is_none_or(|id| visible[id.index()]);
+            |id, parent, _| {
+                visible[id.index()] =
+                    local_visibility(id) && parent.is_none_or(|id| visible[id.index()]);
                 Ok(())
             },
         )

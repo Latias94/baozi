@@ -179,9 +179,9 @@ impl StaticScene<'_> {
         if pose.worlds()[node] == Mat4::IDENTITY {
             return Ok(node);
         }
-        let visible = self
-            .effective_visibility
-            .get_or_insert_with(|| scene.compute_effective_visibility())[node.index()];
+        let visible = self.effective_visibility.get_or_insert_with(|| {
+            scene.compute_effective_visibility_with(|id| pose.local_visibility()[id.index()])
+        })[node.index()];
 
         // Give VRM first-person annotated nodes their own identity host so annotations stay valid.
         let has_vrm_annotation = scene

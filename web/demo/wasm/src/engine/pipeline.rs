@@ -2,7 +2,7 @@ use baozi::export::formats::{GltfBufferLayout, GltfCompression, UsdEncoding, Usd
 use baozi::export::{ExportMode, ExportOptions, Exporter};
 use baozi::image_codec::{DecodeLimits, TextureTranscoder};
 use baozi::postprocess::{PassContext, Pipeline, PostProcessFlags, SimplifyMesh};
-use baozi::scene::{Scene, SceneSpace};
+use baozi::scene::{AnimationTarget, GltfAnimationPointer, GltfPointerHost, Scene, SceneSpace};
 use serde::{Deserialize, Serialize};
 
 use super::inspect::{DiagnosticDto, diagnostic_dto, total_image_bytes};
@@ -303,15 +303,15 @@ pub fn build_preview_glb(scene: &Scene) -> Result<Vec<u8>, String> {
     );
     let _ = img_pipe.run(&mut preview);
 
-    let visible = preview.compute_effective_visibility();
+    let retain = preview_attachment_mask(&preview);
     for instance in &mut preview.mesh_instances {
-        if visible.get(instance.node.index()) == Some(&false) {
+        if retain.get(instance.node.index()) == Some(&false) {
             // An empty placement list keeps the mesh from being exported as an unplaced root.
             instance.instance_transforms = Some(Vec::new());
         }
     }
-    for (node, visible) in preview.nodes.iter_mut().zip(visible) {
-        if !visible {
+    for (node, retain) in preview.nodes.iter_mut().zip(retain) {
+        if !retain {
             node.lights.clear();
         }
     }
@@ -323,6 +323,37 @@ pub fn build_preview_glb(scene: &Scene) -> Result<Vec<u8>, String> {
         .export_to_bytes_with("preview.glb", &preview, &options)
         .map_err(|err| format!("preview GLB generation failed: {err}"))?;
     Ok(bytes)
+}
+
+fn preview_attachment_mask(scene: &Scene) -> Vec<bool> {
+    let mut retain = scene.compute_effective_visibility();
+    let mut pending: Vec<_> = scene
+        .animations
+        .iter()
+        .flat_map(|clip| &clip.channels)
+        .filter_map(|channel| {
+            let AnimationTarget::Pointer(path) = &channel.target else {
+                return None;
+            };
+            let pointer = GltfAnimationPointer::parse(path)?;
+            match pointer.host() {
+                GltfPointerHost::Node(node) if pointer.is_bool() => Some(node),
+                _ => None,
+            }
+        })
+        .collect();
+    let mut visited = vec![false; retain.len()];
+    while let Some(id) = pending.pop() {
+        let Some(node) = scene.node(id) else {
+            continue;
+        };
+        if std::mem::replace(&mut visited[id.index()], true) {
+            continue;
+        }
+        retain[id.index()] = true;
+        pending.extend(node.children.iter().copied());
+    }
+    retain
 }
 
 pub fn export_scene(

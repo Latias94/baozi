@@ -22,7 +22,7 @@ use bevy::{
         skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     },
     prelude::*,
-    render::render_resource::TextureFormat,
+    render::render_resource::{Face, TextureFormat},
 };
 
 const GLTF: &str = include_str!("fixtures/skinned.gltf");
@@ -55,6 +55,87 @@ fn obj_loads_as_a_spawnable_scene() {
         bevy::mesh::PrimitiveTopology::TriangleList
     );
     assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
+}
+
+#[test]
+fn gltf_rigid_draws_share_meshes_by_world_winding() {
+    let document = br#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,3]}],
+        "extensionsUsed":["EXT_mesh_gpu_instancing"],
+        "nodes":[
+            {"mesh":0},
+            {"scale":[-1,1,1],"children":[2]},
+            {"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{
+                "TRANSLATION":1,"SCALE":2
+            }}}},
+            {"mesh":0,"scale":[-1,1,1],"translation":[0,8,0]}
+        ],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+        "materials":[{"doubleSided":false}],
+        "buffers":[{"uri":"geometry.bin","byteLength":108}],
+        "bufferViews":[
+            {"buffer":0,"byteLength":36,"target":34962},
+            {"buffer":0,"byteOffset":36,"byteLength":36},
+            {"buffer":0,"byteOffset":72,"byteLength":36}
+        ],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"}
+        ]
+    }"#;
+    let mut geometry = Vec::new();
+    floats(&mut geometry, &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    floats(&mut geometry, &[0., 2., 0., 0., 4., 0., 0., 6., 0.]);
+    floats(&mut geometry, &[1., 1., 1., -1., 1., 1., 1., 1., 1.]);
+    let mut app = headless(&[("mirror.gltf", document), ("geometry.bin", &geometry)]);
+    let scene = load(&mut app, "test://mirror.gltf");
+    spawn(&mut app, scene);
+    app.update();
+
+    let world = app.world_mut();
+    let mut query = world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
+    let mut draws: Vec<_> = query.iter(world).collect();
+    draws.sort_by(|left, right| left.2.translation().y.total_cmp(&right.2.translation().y));
+    let [normal, mirrored, cancelled, mirrored_again, separate_mirror] = draws.as_slice() else {
+        panic!("expected five rigid draws");
+    };
+    assert_eq!(normal.0, cancelled.0);
+    assert_eq!(mirrored.0, mirrored_again.0);
+    assert_eq!(mirrored.0, separate_mirror.0);
+    assert_ne!(normal.0, mirrored.0);
+    let material_handle = normal.1.0.clone();
+    let materials = world.resource::<Assets<StandardMaterial>>();
+    assert_eq!(
+        materials.get(&material_handle).unwrap().cull_mode,
+        Some(Face::Back)
+    );
+
+    let meshes = world.resource::<Assets<Mesh>>();
+    for (draw, material, transform) in draws {
+        assert_eq!(material.0, material_handle);
+        let mesh = meshes.get(&draw.0).unwrap();
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("expected positions");
+        };
+        let Some(VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("expected normals");
+        };
+        let indices = mesh
+            .indices()
+            .map_or_else(|| vec![0, 1, 2], |indices| indices.iter().collect());
+        let [first, second, third]: [usize; 3] = indices.try_into().unwrap();
+        let [origin, edge_one, edge_two] = [first, second, third]
+            .map(|index| transform.transform_point(Vec3::from_array(positions[index])));
+        let normal = transform
+            .affine()
+            .transform_vector3(Vec3::from_array(normals[first]));
+        assert!((edge_one - origin).cross(edge_two - origin).dot(normal) > 0.0);
+    }
 }
 
 #[test]

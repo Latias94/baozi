@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { LightingPreset, ShadingMode } from "../types";
+import { PreviewAnimation } from "./preview-animation";
+import { createPreviewLoader } from "./preview-gltf";
 
 export interface MorphHandle {
   name: string;
@@ -89,7 +90,7 @@ export class StudioViewport {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
-  private loader = new GLTFLoader();
+  private loader = createPreviewLoader();
   private pmrem: THREE.PMREMGenerator;
   private envTextures = new Map<LightingPreset, THREE.Texture>();
   private activePreset: LightingPreset = "dramatic";
@@ -114,9 +115,8 @@ export class StudioViewport {
   private uvTexture: THREE.CanvasTexture;
   private meshletMaterial: THREE.MeshStandardMaterial;
 
-  private mixer: THREE.AnimationMixer | null = null;
+  private animation: PreviewAnimation | null = null;
   private clips: THREE.AnimationClip[] = [];
-  private activeAction: THREE.AnimationAction | null = null;
   private isPlaying = true;
   private morphHandles: MorphHandle[] = [];
 
@@ -305,15 +305,9 @@ export class StudioViewport {
   private loop = (): void => {
     this.animFrameId = requestAnimationFrame(this.loop);
     const dt = Math.min(this.clock.getDelta(), 0.1);
-    const animRunning = Boolean(this.mixer && this.isPlaying);
-    if (animRunning && this.mixer) {
-      this.mixer.update(dt);
-      this.renderer.shadowMap.needsUpdate = true;
-      this.dirty = true;
-    }
-    if (this.activeAction && this.onAnimTick) {
-      const clip = this.activeAction.getClip();
-      this.onAnimTick(this.activeAction.time, clip.duration);
+    if (this.animation && this.isPlaying) {
+      this.animation.advance(dt);
+      this.invalidateAnimationFrame();
     }
     const moved = this.controls.update();
     if (moved || this.controls.autoRotate || this.dirty) {
@@ -366,14 +360,11 @@ export class StudioViewport {
       }
     });
 
-    this.clips = parsed.animations || [];
+    this.clips = parsed.animations;
     if (this.clips.length > 0) {
-      this.mixer = new THREE.AnimationMixer(parsed.scene);
+      this.animation = new PreviewAnimation(parsed.scene);
       this.selectClip(0);
       this.isPlaying = true;
-    } else {
-      this.mixer = null;
-      this.activeAction = null;
     }
 
     this.rebuildBoundsAndStage();
@@ -466,16 +457,10 @@ export class StudioViewport {
   }
 
   public selectClip(index: number): void {
-    if (!this.mixer || index < 0 || index >= this.clips.length) return;
-    if (this.activeAction) {
-      this.activeAction.stop();
-    }
-    const action = this.mixer.clipAction(this.clips[index]);
-    action.reset();
-    action.play();
-    this.activeAction = action;
-    this.renderer.shadowMap.needsUpdate = true;
-    this.dirty = true;
+    const clip = this.clips[index];
+    if (!this.animation || !clip) return;
+    this.animation.select(clip);
+    this.invalidateAnimationFrame();
   }
 
   public setPlaying(playing: boolean): void {
@@ -484,9 +469,15 @@ export class StudioViewport {
   }
 
   public scrubTo(seconds: number): void {
-    if (!this.mixer || !this.activeAction) return;
-    this.activeAction.time = Math.max(0, seconds);
-    this.mixer.update(0);
+    if (!this.animation) return;
+    this.animation.seek(seconds);
+    this.invalidateAnimationFrame();
+  }
+
+  private invalidateAnimationFrame(): void {
+    if (this.animation) {
+      this.onAnimTick?.(this.animation.time, this.animation.duration);
+    }
     this.renderer.shadowMap.needsUpdate = true;
     this.dirty = true;
   }
@@ -591,11 +582,8 @@ export class StudioViewport {
 
   private clearCurrentModel(): void {
     this.clearMeshletMesh();
-    if (this.mixer) {
-      this.mixer.stopAllAction();
-      this.mixer = null;
-    }
-    this.activeAction = null;
+    this.animation?.stop();
+    this.animation = null;
     this.clips = [];
     this.morphHandles = [];
 

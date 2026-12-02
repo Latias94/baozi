@@ -50,6 +50,50 @@ fn bakes_the_selected_clip_and_keeps_the_authored_scene() {
 }
 
 #[test]
+fn sampled_visibility_is_baked_on_nodes_and_relocated_skin_hosts() {
+    let mut scene = Scene::new();
+    let parent = scene.add_root_node(Node::new());
+    scene[parent].visible = false;
+    let child = scene.add_child_node(parent, Node::new()).unwrap();
+    scene[child].transform = AuthoredTransform::Matrix(translated([4.0, 0.0, 0.0]));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![bound_triangle()]));
+    let skin = scene.add_skin(Skin::new(vec![child], vec![Mat4::IDENTITY]));
+    let instance = scene.add_mesh_instance(child, mesh).unwrap();
+    scene[instance].skin = Some(skin);
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer("/nodes/0/extensions/KHR_node_visibility/visible".into()),
+            AnimationInterpolation::Step,
+            vec![0.0, 1.0],
+            AnimationValues::Bool(vec![false, true]),
+        )],
+    ));
+
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::default();
+    for (time, shown) in [(0.0, false), (1.0_f64.next_down(), false), (1.0, true)] {
+        evaluator
+            .evaluate_clip(&scene, clip, time, &mut pose)
+            .unwrap();
+        for baked in [
+            bake_frame(&scene, clip, time).unwrap(),
+            evaluator.bake_pose(&scene, &pose).unwrap(),
+        ] {
+            assert_eq!(baked[parent].visible, shown);
+            assert!(baked[child].visible);
+            assert_eq!(baked.is_node_visible(child), shown);
+            assert_ne!(baked[instance].node, child);
+            assert_eq!(baked.is_node_visible(baked[instance].node), shown);
+        }
+    }
+    evaluator.evaluate_rest(&scene, &mut pose).unwrap();
+    let rest = evaluator.bake_pose(&scene, &pose).unwrap();
+    assert!(!rest.is_node_visible(rest[instance].node));
+    assert!(!scene[parent].visible);
+}
+
+#[test]
 fn bake_pose_checks_provenance_and_remaps_mixed_skin_placements() {
     let mut scene = Scene::new();
     let mut joint = Node::new();
@@ -478,7 +522,7 @@ fn explicit_bitangents_and_collapsed_frames_fail_only_when_deformed() {
 }
 
 #[test]
-fn supported_animation_pointers_keep_authored_properties() {
+fn baked_visibility_is_sampled_but_light_intensity_is_authored() {
     let mut scene = Scene::new();
     let node = scene.add_root_node(Node::new());
     scene[node].visible = false;
@@ -505,7 +549,8 @@ fn supported_animation_pointers_keep_authored_properties() {
     let evaluator = SceneEvaluator::new();
     let baked = evaluator.bake_clip(&scene, clip, 1.0).unwrap();
     assert_eq!(baked[light].intensity, 2.0);
-    assert!(!baked[node].visible);
+    assert!(baked[node].visible);
+    assert!(!scene[node].visible);
     assert!(baked.animations.is_empty());
 }
 

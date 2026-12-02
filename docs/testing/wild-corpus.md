@@ -28,9 +28,12 @@ Blender exports. Licensed or private assets can remain outside the repository.
 
 Directories are scanned in argument order, visiting sorted files before sorted child
 directories. The scan matches supported extensions case-insensitively and does not follow
-nested symlinks or junctions. Duplicate resolved file paths are processed once. The
-defaults are `--max-assets 100`, `--max-file-bytes 134217728` (128 MiB, primary file only),
-and `--timeout 30` seconds per command. A reached selection limit and oversized files
+nested symlinks or junctions. It recognizes MJCF in `.xml` files when the root element
+can be identified from the first 64 KiB. Duplicate paths and hard links in the same
+directory are processed once. Hard links in different directories are checked separately
+because their relative sidecars may differ. The defaults are `--max-assets 100`,
+`--max-file-bytes 134217728` (128 MiB, primary file only), and `--timeout 30` seconds per
+command. A reached selection limit and oversized files
 seen before it are reported. Baozi's normal import limits still apply to dependencies.
 
 ## What runs and what fails the gate
@@ -60,6 +63,15 @@ and required `features` against the inspection for each mode named in `steps`. U
 `diagnostics` object to require diagnostic codes by step. Missing or ambiguous matches and
 unmet assertions fail the gate and appear under fidelity in both reports. `--fidelity-only`
 looks up the manifest paths directly and applies the asset limit to those matches.
+
+Every required GLB export is re-imported with `baozi inspect --strict --json` before the
+temporary file is deleted, including exports made from a Lenient source import. The
+re-import must succeed and contain scene data. Set nonnegative `output_min_*` values
+such as `output_min_triangles`, `output_min_meshes`, `output_min_skins`,
+`output_min_animations`, or `output_min_materials` to require counts from the exported
+file, independently of the source `counts`. Point and motion assets can instead require
+vertices, nodes, or animations. The JSON report records the re-import under
+`output_inspect` for the corresponding GLB step.
 
 An asset with required inspection and GLB steps can set `validate_glb: true` to require zero
 validator errors on those GLB steps. Install Khronos glTF Validator and pass `--gltf-validator`

@@ -2,6 +2,7 @@
 
 //! Indexed, headless rendering of prepared Baozi scenes.
 
+mod appearance;
 mod images;
 mod material;
 mod renderer;
@@ -11,7 +12,7 @@ pub use renderer::{
     AdapterSelector, Backend, IndexedDraw, RenderSettings, RenderedFrame, Renderer, adapter_report,
     adapters,
 };
-pub use spatial::CameraInput;
+pub use spatial::{CameraFrame, CameraInput};
 
 use thiserror::Error;
 

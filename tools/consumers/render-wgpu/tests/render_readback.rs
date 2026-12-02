@@ -3,10 +3,11 @@ mod common;
 mod textures;
 
 use baozi::scene::{
-    AlphaMode, AttributeDomain, AuthoredTransform, BlendMode, ColorChannel, ColorInterpretation,
-    Light, LightId, LocalAxes, LogicalMesh, Material, MaterialId, MeshId, MeshInstance,
-    MeshInstanceId, Node, NodeId, PbrMetallicRoughness, Positions, Primitive, Scene, SceneSpace,
-    ShadingModel, TopologyKind, TypedAttribute,
+    AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AttributeDomain, AuthoredTransform, BlendMode, ColorChannel,
+    ColorInterpretation, Light, LightId, LocalAxes, LogicalMesh, Material, MaterialId, MeshId,
+    MeshInstance, MeshInstanceId, Node, NodeId, PbrMetallicRoughness, Positions, Primitive, Scene,
+    SceneSpace, ShadingModel, TopologyKind, TypedAttribute,
 };
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
@@ -109,6 +110,44 @@ fn hidden_subtrees_contribute_no_draws_or_lights_and_keep_the_camera() {
         .unwrap();
     assert!(frame.draws.is_empty());
     assert!(frame.draw_ids.iter().all(|&id| id == 0));
+    assert!(frame.linear_rgba.iter().all(|&pixel| pixel == [0.0; 4]));
+    assert!(frame.camera.view_projection.is_finite());
+    assert!(frame.camera.eye.is_finite());
+}
+
+#[test]
+fn visibility_keys_clear_and_reveal_inherited_draws_at_the_exact_key() {
+    let mut scene = quad();
+    let mut root = Node::new();
+    root.visible = false;
+    let parent = scene.add_root_node(root);
+    scene.roots.retain(|&node| node != NodeId(0));
+    scene[parent].children.push(NodeId(0));
+    scene[NodeId(0)].parent = Some(parent);
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer(format!(
+                "/nodes/{}/extensions/KHR_node_visibility/visible",
+                parent.0
+            )),
+            AnimationInterpolation::Step,
+            vec![0.0, 1.0],
+            AnimationValues::Bool(vec![false, true]),
+        )],
+    ));
+
+    let renderer = common::renderer();
+    let settings = RenderSettings::default();
+    for time in [0.0, 1.0_f64.next_down()] {
+        let hidden = renderer.render(&scene, Some(0), time, settings).unwrap();
+        assert!(hidden.draws.is_empty());
+        assert!(hidden.draw_ids.iter().all(|&id| id == 0));
+        assert!(hidden.linear_rgba.iter().all(|&pixel| pixel == [0.0; 4]));
+    }
+    let shown = renderer.render(&scene, Some(0), 1.0, settings).unwrap();
+    assert_eq!(shown.draws.len(), 1);
+    assert!(shown.draws[0].visible_pixels > 0);
 }
 
 #[test]

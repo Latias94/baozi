@@ -46,7 +46,10 @@ The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, U
 - `Scene.meshes`, `nodes`, `materials`, and `animations` expose scene entities in arena order. Their IDs are zero-based. `Node.meshes` contains mesh IDs, and `Node.local_transform` is a 4×4 matrix in column order.
 - `Scene.compute_bounds()` returns base-pose scene-space `Bounds` with `min` and `max` triples, or `None` if no bounds are available. `Scene.validate()` checks references and payloads. `Scene.inspect_features()` maps core feature names such as `PositionsF64` to entity identifiers such as `mesh#0`.
 - `Scene.condition(pipeline=None)` applies the selected passes. `Scene.normalize(*, anchor="center", target_extent=None, mode="root_transform")` fits geometry in scene space. The anchors are `none`, `center`, and `ground`. `root_transform` applies the fit through the hierarchy, and `bake_geometry` writes the fit into static geometry. When supplied, `target_extent` sets the longest side in scene units.
-- `Scene.bake_frame(clip, time_seconds)` samples an animation by clip ID and returns a static scene at that time.
+- `Scene.bake_frame(clip, time_seconds)` samples transforms, deformation, and glTF node
+  visibility by clip ID and returns a static scene. Other glTF animation pointer properties
+  keep their authored values. `Node.visible` is local to the node and
+  `Node.effective_visible` also accounts for its ancestors.
 
 Conditioning, normalization, and baking return independent scene snapshots. Existing mesh and primitive objects remain valid. `Scene.diagnostics` contains diagnostics from the operation that produced a conditioned or normalized scene. For load-time diagnostics, use `ImportReport.diagnostics`. Baozi releases the GIL during native import, scene processing, and export work.
 

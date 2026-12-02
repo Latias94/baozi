@@ -278,6 +278,13 @@ impl ImportError {
             .map_or(&[], |context| context.diagnostics.as_slice())
     }
 
+    /// Moves out the retained diagnostics without changing the rest of this error.
+    pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
+        self.context.as_mut().map_or_else(Vec::new, |context| {
+            std::mem::take(&mut Arc::make_mut(context).diagnostics)
+        })
+    }
+
     /// Identifies the asset whose data or access caused this error.
     pub fn with_asset_path(mut self, path: AssetPath) -> Self {
         self.context_mut().asset_path = Some(path);

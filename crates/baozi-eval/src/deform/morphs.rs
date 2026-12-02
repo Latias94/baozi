@@ -66,14 +66,22 @@ impl<'a> Morphs<'a> {
         base: &'buf [[T; 3]],
         scratch: &'buf mut Vec<[T; 3]>,
     ) -> Result<&'buf [[T; 3]], EvalError> {
+        if self.has_position_targets()? {
+            self.copy_positions(base, scratch)?;
+            Ok(scratch)
+        } else {
+            Ok(base)
+        }
+    }
+
+    pub(super) fn has_position_targets(&self) -> Result<bool, EvalError> {
         for (index, (delta, &weight)) in self.deltas.iter().zip(self.weights).enumerate() {
             checkpoint(self.cancellation, index)?;
             if weight != 0.0 && delta.positions.is_some() {
-                self.copy_positions(base, scratch)?;
-                return Ok(scratch);
+                return Ok(true);
             }
         }
-        Ok(base)
+        Ok(false)
     }
 
     pub(super) fn copy_positions<T: MorphScalar>(

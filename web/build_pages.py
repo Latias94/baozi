@@ -83,8 +83,8 @@ SHOWCASE_MANIFEST = [
         "file": "damaged-helmet.glb",
         "tag": "PBR",
         "summary": "Battle-damaged sci-fi helmet with albedo, normal, metallic-roughness, occlusion, and emissive maps.",
-        "credit": "theblueturtle_ / Khronos glTF-Sample-Assets",
-        "license": "CC-BY-4.0",
+        "credit": "theblueturtle_ (original) and ctxwing (glTF remake)",
+        "license": "CC BY-NC 4.0 and CC BY 4.0, respectively",
         "lighting": "dramatic",
     },
     {

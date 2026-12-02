@@ -71,8 +71,11 @@ alpha left unchanged.
 Load the main `WorldAsset` without a label. Use `#Mesh0/Primitive0`, `#Material0`,
 `#Animation0`, and `#Skin0/InverseBindposes` for individual assets. Indices are
 zero-based Baozi arena indices after conditioning. A rigid copy of a primitive
-with authored joint weights has a `/Rigid` suffix. `#AnimationGraph` contains the
-clips in order when animations are present. The scene spawns one
+with authored joint weights has a `/Rigid` suffix. Rigid triangles under a
+negative authored world determinant share a `/Mirrored` variant with reversed
+winding, keeping single-sided culling intact. The loader chooses the variant at
+load time and does not track later determinant sign changes. `#AnimationGraph`
+contains the clips in order when animations are present. The scene spawns one
 `AnimationPlayer`, already linked to the graph. After spawn, find the player
 under your `WorldAssetRoot` and call `player.play(AnimationNodeIndex::new(1)).repeat()`
 to play clip 0. The graph root is node 0 and clip *n* is node *n + 1*.

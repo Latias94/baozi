@@ -10,7 +10,11 @@ use glam::{
     camera::rh::{proj::directx, view::look_to_mat4},
 };
 
+use crate::appearance::Appearance;
 use crate::{Error, Result};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub enum CameraInput {
@@ -21,18 +25,26 @@ pub enum CameraInput {
     Eye([f32; 3]),
 }
 
-pub(crate) struct CameraFrame {
+/// World-space camera and projection resolved for a rendered frame.
+#[derive(Debug, Clone, Copy)]
+pub struct CameraFrame {
+    /// World to clip-space transformation.
     pub view_projection: Mat4,
+    /// World-space camera origin.
     pub eye: Vec3,
+    /// World-space viewing direction.
     pub forward: Vec3,
+    /// Whether the camera uses an orthographic projection.
     pub orthographic: bool,
+    /// Whether the camera reverses front-face winding.
     pub reflected: bool,
 }
 
 impl CameraFrame {
-    pub fn new(
+    pub(crate) fn new(
         scene: &Scene,
         evaluated: &EvaluatedScene,
+        appearance: &Appearance,
         input: CameraInput,
         aspect: f32,
     ) -> Result<Self> {
@@ -49,7 +61,7 @@ impl CameraFrame {
                     reflected: false,
                 }
             }
-            CameraInput::Node(node) => Self::authored(scene, evaluated, node, aspect)?,
+            CameraInput::Node(node) => Self::authored(scene, evaluated, appearance, node, aspect)?,
         };
         if !frame.view_projection.is_finite() {
             return Err(Error::Scene("camera projection is not finite".into()));
@@ -63,17 +75,24 @@ impl CameraFrame {
         let right = up.cross(front);
         let forward = -(front + 0.42 * right + 0.28 * up).normalize();
         let rotation = look_to_mat4(Vec3::ZERO, forward, up);
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for &position in evaluated.draws.iter().flat_map(|draw| &draw.positions) {
-            let p = rotation.transform_point3(Vec3::from_array(position));
-            min = min.min(p);
-            max = max.max(p);
-        }
+        let mut positions = evaluated
+            .draws
+            .iter()
+            .filter(|draw| {
+                let mesh = scene[draw.instance].mesh;
+                scene[mesh].primitives[draw.primitive].corner_count() != 0
+            })
+            .flat_map(|draw| &draw.positions)
+            .map(|&position| rotation.transform_point3(Vec3::from_array(position)));
+        let (min, max) = if let Some(first) = positions.next() {
+            positions.fold((first, first), |(min, max), point| {
+                (min.min(point), max.max(point))
+            })
+        } else {
+            (Vec3::NEG_ONE, Vec3::ONE)
+        };
         if !min.is_finite() || !max.is_finite() {
-            return Err(Error::Scene(
-                "cannot frame empty or non-finite geometry".into(),
-            ));
+            return Err(Error::Scene("cannot frame non-finite geometry".into()));
         }
         let half = (max - min) * 0.5;
         let center = min + half;
@@ -105,6 +124,7 @@ impl CameraFrame {
     fn authored(
         scene: &Scene,
         evaluated: &EvaluatedScene,
+        appearance: &Appearance,
         id: NodeId,
         aspect: f32,
     ) -> Result<Self> {
@@ -113,36 +133,37 @@ impl CameraFrame {
         };
         let attachment = world_camera_frame(scene, &evaluated.worlds, id, camera_id)
             .map_err(|error| Error::Scene(error.to_string()))?;
-        let camera = &scene[camera_id];
         let eye = Vec3::from_array(attachment.position.to_array());
         let forward = Vec3::from_array(attachment.forward.to_array());
         let up = Vec3::from_array(attachment.up.to_array());
         let reflected = attachment.reflected;
-        let (projection, orthographic) = match camera.projection {
-            CameraProjection::Perspective {
-                yfov,
-                aspect_ratio,
-                znear,
-                zfar,
-            } => {
-                let aspect = aspect_ratio.unwrap_or(aspect);
-                let projection = match zfar {
-                    Some(zfar) => directx::perspective(yfov, aspect, znear, zfar),
-                    None => directx::perspective_infinite(yfov, aspect, znear),
-                };
-                (projection, false)
-            }
-            CameraProjection::Orthographic {
-                xmag,
-                ymag,
-                znear,
-                zfar,
-            } => (
-                directx::orthographic(-xmag, xmag, -ymag, ymag, znear, zfar),
-                true,
-            ),
-            _ => return Err(Error::Scene("unsupported camera projection".into())),
-        };
+        let (projection, orthographic, projection_reflected) =
+            match appearance.projection(scene, camera_id) {
+                CameraProjection::Perspective {
+                    yfov,
+                    aspect_ratio,
+                    znear,
+                    zfar,
+                } => {
+                    let aspect = aspect_ratio.unwrap_or(aspect);
+                    let projection = match zfar {
+                        Some(zfar) => directx::perspective(yfov, aspect, znear, zfar),
+                        None => directx::perspective_infinite(yfov, aspect, znear),
+                    };
+                    (projection, false, false)
+                }
+                CameraProjection::Orthographic {
+                    xmag,
+                    ymag,
+                    znear,
+                    zfar,
+                } => (
+                    directx::orthographic(-xmag, xmag, -ymag, ymag, znear, zfar),
+                    true,
+                    xmag.is_sign_negative() ^ ymag.is_sign_negative(),
+                ),
+                _ => return Err(Error::Scene("unsupported camera projection".into())),
+            };
         let flip_x = if reflected { -1.0 } else { 1.0 };
         Ok(Self {
             view_projection: projection
@@ -151,7 +172,7 @@ impl CameraFrame {
             eye,
             forward,
             orthographic,
-            reflected,
+            reflected: reflected ^ projection_reflected,
         })
     }
 }
@@ -182,7 +203,7 @@ impl FrameUniform {
         scene: &Scene,
         evaluated: &EvaluatedScene,
         camera: &CameraFrame,
-        visible: &[bool],
+        appearance: &Appearance,
     ) -> Result<Self> {
         let (eye, orthographic) = if camera.orthographic {
             (-camera.forward, 1.0)
@@ -194,15 +215,18 @@ impl FrameUniform {
             camera: eye.extend(orthographic).to_array(),
             ..Self::zeroed()
         };
+        if evaluated.draws.is_empty() {
+            return Ok(frame);
+        }
         let mut ambient = Vec3::ZERO;
         let mut count = 0;
         let mut authored = false;
         for (node_id, node) in scene.nodes_iter() {
-            if !visible[node_id.index()] {
+            if !evaluated.visible[node_id.index()] {
                 continue;
             }
             for &id in &node.lights {
-                let light = &scene[id];
+                let light = appearance.light(scene, id);
                 let irradiance = Vec3::from_array(light.color) * light.intensity;
                 let (kind, range, cone) = match light.kind {
                     LightKind::Directional => (0.0, None, [0.0; 2]),

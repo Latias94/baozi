@@ -11,10 +11,10 @@ use baozi::{
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 
 use crate::mesh::Mesh;
-use crate::report::{Diagnostic, ExportBytesResult, ExportReport, diagnostics};
+use crate::report::{Diagnostic, ExportBytesResult, ExportReport, diagnostic_list, diagnostics};
 use crate::{error, options, repr_option};
 
 /// An owned snapshot of a validated scene. Scene edits return a new snapshot.
@@ -23,16 +23,19 @@ pub(crate) struct Scene {
     inner: Arc<CoreScene>,
     limits: ImportLimits,
     meshes: PyOnceLock<Vec<Py<Mesh>>>,
-    #[pyo3(get)]
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<Py<Diagnostic>>,
 }
 
 impl Scene {
-    pub fn new(scene: CoreScene, limits: ImportLimits, diagnostics: Vec<Diagnostic>) -> Self {
+    pub fn new(scene: CoreScene, limits: ImportLimits, diagnostics: Vec<Py<Diagnostic>>) -> Self {
         Self::snapshot(Arc::new(scene), limits, diagnostics)
     }
 
-    fn snapshot(scene: Arc<CoreScene>, limits: ImportLimits, diagnostics: Vec<Diagnostic>) -> Self {
+    fn snapshot(
+        scene: Arc<CoreScene>,
+        limits: ImportLimits,
+        diagnostics: Vec<Py<Diagnostic>>,
+    ) -> Self {
         Self {
             inner: scene,
             limits,
@@ -61,7 +64,7 @@ impl Scene {
                 .map(|()| scene);
             (result, context.into_diagnostics())
         });
-        let rows = diagnostics(&rows);
+        let rows = diagnostics(py, rows)?;
         match result {
             Ok(scene) => Ok(Self::new(scene, limits, rows)),
             Err(ProcessingFailure::Pass(error)) => Err(error::postprocess(py, error, rows)),
@@ -99,11 +102,14 @@ impl Scene {
 
     #[getter]
     fn nodes(&self) -> Vec<Node> {
+        let effective_visibility = self.inner.compute_effective_visibility();
         self.inner
             .nodes_iter()
             .map(|(id, node)| Node {
                 id: id.0,
                 name: node.name.clone(),
+                visible: node.visible,
+                effective_visible: effective_visibility[id.index()],
                 parent: node.parent.map(|id| id.0),
                 children: node.children.iter().map(|id| id.0).collect(),
                 meshes: node
@@ -114,6 +120,11 @@ impl Scene {
                 local_transform: node.transform.to_matrix().columns,
             })
             .collect()
+    }
+
+    #[getter]
+    fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        diagnostic_list(py, &self.diagnostics)
     }
 
     #[getter]
@@ -264,14 +275,15 @@ impl Scene {
         let mode = options::export_mode(mode)?;
         let scene = self.inner.as_ref();
         let max_diagnostics = self.limits.max_diagnostics;
-        py.detach(move || {
-            Exporter::default()
-                .with_mode(mode)
-                .with_max_diagnostics(max_diagnostics)
-                .export_to_file(path, scene)
-        })
-        .map(ExportReport::from)
-        .map_err(|err| error::export(py, err))
+        let report = py
+            .detach(move || {
+                Exporter::default()
+                    .with_mode(mode)
+                    .with_max_diagnostics(max_diagnostics)
+                    .export_to_file(path, scene)
+            })
+            .map_err(|err| error::export(py, err))?;
+        ExportReport::new(py, report)
     }
 }
 
@@ -303,6 +315,8 @@ impl Bounds {
 pub(crate) struct Node {
     id: u32,
     name: Option<String>,
+    visible: bool,
+    effective_visible: bool,
     parent: Option<u32>,
     children: Vec<u32>,
     meshes: Vec<u32>,

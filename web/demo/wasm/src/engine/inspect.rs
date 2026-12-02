@@ -62,6 +62,7 @@ pub struct NodeDto {
     pub depth: usize,
     pub transform_kind: &'static str,
     pub visible: bool,
+    #[serde(rename = "effectiveVisible")]
     pub effective_visible: bool,
     pub mesh_count: usize,
     pub camera_count: usize,

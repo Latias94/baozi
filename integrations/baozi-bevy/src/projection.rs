@@ -44,6 +44,7 @@ pub(crate) fn scene(
 struct Graph {
     root: Entity,
     entities: Vec<Entity>,
+    orientations: Vec<i8>,
     targets: Vec<AnimationTargetId>,
     morph_targets: Vec<AnimationTargetId>,
 }
@@ -62,10 +63,12 @@ impl Graph {
             ))
             .id();
         let mut entities = Vec::with_capacity(paths.len());
+        let mut orientations = Vec::with_capacity(paths.len());
         for (index, node) in source.nodes.iter_mut().enumerate() {
             let transform = transform(node.transform).map_err(|reason| {
                 BaoziLoadError::Projection(format!("node {}: {reason}", paths[index]))
             })?;
+            orientations.push(determinant_sign(node.transform));
             let name = node.name.take().unwrap_or_else(|| paths[index].clone());
             let visibility = if node.visible {
                 Visibility::Inherited
@@ -85,16 +88,21 @@ impl Graph {
         for &id in &source.roots {
             world.entity_mut(entities[id.index()]).insert(ChildOf(root));
         }
-        for (index, node) in source.nodes.iter().enumerate() {
-            for &child in &node.children {
+        let mut pending = source.roots.clone();
+        while let Some(parent) = pending.pop() {
+            let sign = orientations[parent.index()];
+            for &child in &source[parent].children {
+                orientations[child.index()] *= sign;
+                pending.push(child);
                 world
                     .entity_mut(entities[child.index()])
-                    .insert(ChildOf(entities[index]));
+                    .insert(ChildOf(entities[parent.index()]));
             }
         }
         Ok(Self {
             root,
             entities,
+            orientations,
             targets,
             morph_targets,
         })
@@ -146,7 +154,11 @@ fn add_instances(
         } else {
             None
         };
-        use_mesh.record(skin.is_some());
+        let orientation = graph.orientations[instance.node.index()];
+        let mirrored = placements
+            .iter()
+            .any(|&local| orientation * determinant_sign(local) < 0);
+        use_mesh.record(skin.is_some(), mirrored);
         bindings.push((index, skin));
     }
     for (index, skin) in bindings {
@@ -169,7 +181,9 @@ fn add_instances(
             .unwrap_or(&logical.default_morph_weights);
         let first_morphed = primitives.iter().find(|asset| asset.morphed);
         let parent = graph.entities[instance.node.index()];
+        let orientation = graph.orientations[instance.node.index()];
         for (placement, &local) in placements.iter().enumerate() {
+            let mirrored = orientation * determinant_sign(local) < 0;
             let local = transform(local).map_err(|reason| {
                 BaoziLoadError::Projection(format!(
                     "instance {index} placement {placement}: {reason}"
@@ -179,7 +193,7 @@ fn add_instances(
             if let Some(asset) = first_morphed {
                 entity.insert(MorphWeights::new(
                     weights.to_vec(),
-                    Some(asset.mesh.clone()),
+                    Some(asset.mesh(mirrored).clone()),
                 )?);
                 if !source.animations.is_empty() {
                     entity.insert((graph.morph_targets[index], AnimatedBy(graph.root)));
@@ -188,7 +202,7 @@ fn add_instances(
             let entity = entity.id();
             for asset in primitives {
                 let mut drawable = world.spawn((
-                    Mesh3d(asset.mesh.clone()),
+                    Mesh3d(asset.mesh(mirrored).clone()),
                     MeshMaterial3d(materials.get(asset.material).clone()),
                     Visibility::Inherited,
                     ChildOf(entity),
@@ -254,6 +268,22 @@ impl SkinAssets {
                 .map(|joint| graph.entities[joint.index()])
                 .collect(),
         }))
+    }
+}
+
+fn determinant_sign(local: AuthoredTransform) -> i8 {
+    let determinant = match local {
+        AuthoredTransform::Trs { scale, .. } => {
+            scale.to_array().into_iter().map(f64::from).product()
+        }
+        _ => local.to_matrix().determinant3x3_f64(),
+    };
+    if determinant < 0.0 {
+        -1
+    } else if determinant > 0.0 {
+        1
+    } else {
+        0
     }
 }
 

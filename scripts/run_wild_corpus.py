@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from concurrent.futures import Future
+from concurrent import futures
 import html
 import json
 import os
@@ -24,10 +24,10 @@ from xml.parsers import expat
 
 
 SUFFIXES = {".gltf", ".glb", ".vrm", ".fbx", ".dae", ".usd", ".usda", ".usdc",
-            ".usdz", ".3mf", ".obj", ".ply", ".stl", ".bvh", ".urdf", ".mjcf"}
+            ".usdz", ".3mf", ".obj", ".ply", ".stl", ".bvh", ".urdf", ".mjcf", ".xml"}
 MAX_STDOUT = 2 * 1024 * 1024
 MAX_STDERR = 256 * 1024
-XML_HEADER_BYTES = 4096
+XML_HEADER_BYTES = 64 * 1024
 MAX_LABELS = 64
 PANIC = re.compile(rb"(?m)^(?:thread ['\"].* panicked at\b|fatal runtime error: .*panic)")
 REJECTION = re.compile(rb"(?m)^error: (import|postprocess|export) ")
@@ -35,6 +35,11 @@ DIAGNOSTIC = re.compile(
     rb"(?m)^(?:import|postprocess|export): (?:info|warning|error)\[([a-zA-Z0-9_.-]{1,80})\]:"
 )
 LABEL = re.compile(r"[a-zA-Z0-9_.-]{1,80}")
+ID_ENTITY_KINDS = {"node", "mesh", "mesh_instance", "material", "skin", "image", "animation_clip",
+                   "camera", "light", "material_variant", "sampler", "texture"}
+OUTPUT_MIN_FIELDS = {f"output_min_{label}": label for label in (
+    "nodes", "meshes", "primitives", "vertices", "triangles", "materials", "images", "skins", "animations", "variants",
+)}
 MODES = ("lenient", "strict")
 OUTPUTS = {"glb": b"glTF", "usdz": b"PK\x03\x04"}
 STEPS = tuple(f"{step}_{mode}" for mode in MODES for step in ("inspect", *OUTPUTS))
@@ -72,7 +77,7 @@ class Asset(NamedTuple):
     root: int
     name: str
     size_bytes: int
-    identity: tuple[int, int]
+    identity: tuple[tuple[int, int] | Path, int, int] | str
 
 
 class Expectation(NamedTuple):
@@ -81,6 +86,7 @@ class Expectation(NamedTuple):
     format: str
     steps: list[str]
     counts: dict[str, int]
+    output_minimums: dict[str, int]
     features: list[str]
     diagnostics: dict[str, list[str]]
     validate_glb: bool
@@ -90,15 +96,12 @@ class Expectation(NamedTuple):
 def is_label(value):
     return isinstance(value, str) and LABEL.fullmatch(value) is not None
 
-
 def is_count(value):
     return type(value) is int and 0 <= value < 2**64
-
 
 def unique_labels(values):
     return (isinstance(values, list) and all(map(is_label, values))
             and len(set(values)) == len(values))
-
 
 def unique_object(pairs):
     result = {}
@@ -111,15 +114,14 @@ def unique_object(pairs):
 
 def load_expectations(path, root_count):
     required = {"path", "format", "steps"}
-    allowed = required | {"root", "counts", "features", "diagnostics", "validate_glb", "glb_preset"}
+    allowed = required | {"root", "counts", "features", "diagnostics", "validate_glb", "glb_preset"} | OUTPUT_MIN_FIELDS.keys()
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     if not isinstance(data, dict) or data.keys() != {"schema", "assets"} or data["schema"] != FIDELITY_SCHEMA:
         raise ValueError(f"expected schema {FIDELITY_SCHEMA} and an assets list")
     if not isinstance(data["assets"], list) or not data["assets"]:
         raise ValueError("assets must be a non-empty list")
 
-    expectations = []
-    selectors = set()
+    expectations, selectors = [], set()
     for index, row in enumerate(data["assets"], start=1):
         if not isinstance(row, dict) or not required <= row.keys() <= allowed:
             raise ValueError(f"asset {index} has invalid or missing fields")
@@ -128,8 +130,7 @@ def load_expectations(path, root_count):
         counts = row.get("counts", {})
         features = row.get("features", [])
         diagnostics = row.get("diagnostics", {})
-        validate_glb = row.get("validate_glb", False)
-        preset = row.get("glb_preset", "gpu")
+        validate_glb, preset = row.get("validate_glb", False), row.get("glb_preset", "gpu")
         if (not isinstance(name, str) or "\0" in name or "\\" in name
                 or any(part in {"", ".", ".."} or PureWindowsPath(part).drive for part in name.split("/"))):
             raise ValueError(f"asset {index} path must be a normalized relative path")
@@ -145,6 +146,13 @@ def load_expectations(path, root_count):
             raise ValueError(f"asset {index} has an invalid format ID")
         if not unique_labels(steps) or not steps or not set(steps) <= set(STEPS):
             raise ValueError(f"asset {index} steps must name distinct supported steps")
+        has_glb = any(step.startswith("glb_") for step in steps)
+        output_minimums = {label: row[key] for key, label in OUTPUT_MIN_FIELDS.items() if key in row}
+        if output_minimums and not has_glb:
+            raise ValueError(f"asset {index} output minimums require a GLB step")
+        for label, minimum in output_minimums.items():
+            if not is_count(minimum):
+                raise ValueError(f"asset {index} output_min_{label} must be a nonnegative integer")
         if not isinstance(counts, dict) or not all(is_label(key) and is_count(value) for key, value in counts.items()):
             raise ValueError(f"asset {index} counts must map labels to nonnegative integers")
         if not unique_labels(features):
@@ -155,18 +163,18 @@ def load_expectations(path, root_count):
             raise ValueError(f"asset {index} diagnostics must map required steps to lists of distinct codes")
         if type(validate_glb) is not bool:
             raise ValueError(f"asset {index} validate_glb must be a boolean")
-        if validate_glb and not all(any(step.startswith(prefix) for step in steps) for prefix in ("inspect_", "glb_")):
+        if validate_glb and not (has_glb and any(step.startswith("inspect_") for step in steps)):
             raise ValueError(f"asset {index} validate_glb requires inspect and GLB steps")
         if preset not in ("gpu", "none"):
             raise ValueError(f"asset {index} glb_preset must be 'gpu' or 'none'")
         selectors.add((root, name))
-        expectations.append(Expectation(root, name, format_id, steps, counts, features, diagnostics, validate_glb, preset))
+        expectations.append(Expectation(root, name, format_id, steps, counts, output_minimums,
+                                        features, diagnostics, validate_glb, preset))
     return expectations
 
 
 def raise_walk_error(error):
     raise error
-
 
 def is_junction(path):
     native = getattr(os.path, "isjunction", None)
@@ -175,15 +183,12 @@ def is_junction(path):
     if os.name != "nt":
         return False
     info = path.lstat()
-    return (
-        info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT != 0
-        and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
-    )
+    return (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT != 0
+            and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
 
 
 class FirstXmlElement(Exception):
     pass
-
 
 def mjcf_xml(path):
     def stop_at_root(name, _attrs):
@@ -202,13 +207,12 @@ def mjcf_xml(path):
     return False
 
 
-def supported_suffix(path):
-    return path.suffix.lower() in SUFFIXES or path.suffix.lower() == ".xml"
-
-
-def file_identity(info):
-    return info.st_dev, info.st_ino
-
+def file_identity(path, info):
+    if not info.st_ino:
+        return os.path.normcase(str(path.resolve()))
+    parent = path.parent.stat()
+    directory = (parent.st_dev, parent.st_ino) if parent.st_ino else path.parent.resolve()
+    return directory, info.st_dev, info.st_ino
 
 def spelled_path(path, info):
     """Recover the directory entry spelling for a successful case-insensitive lookup."""
@@ -218,15 +222,14 @@ def spelled_path(path, info):
         for entry in entries:
             if entry.name == path.name:
                 return path
-            if (entry.inode() == info.st_ino
+            if ((not info.st_ino or entry.inode() == info.st_ino)
                     and unicodedata.normalize("NFC", entry.name).casefold() == name):
                 alias = path.with_name(entry.name)
     return alias
 
-
 def asset_candidate(path, base, number, info):
     if stat.S_ISREG(info.st_mode) and (path.suffix.lower() != ".xml" or mjcf_xml(path)):
-        return Asset(path, number, path.relative_to(base).as_posix(), info.st_size, file_identity(info))
+        return Asset(path, number, path.relative_to(base).as_posix(), info.st_size, file_identity(path, info))
     return None
 
 
@@ -242,18 +245,16 @@ def candidates(root):
         for name in sorted(files):
             yield root, directory / name
 
-
 def scan_assets(roots):
     for number, root in enumerate(roots, start=1):
         for base, path in candidates(root):
-            if supported_suffix(path) and (asset := asset_candidate(path, base, number, path.lstat())) is not None:
+            if path.suffix.lower() in SUFFIXES and (asset := asset_candidate(path, base, number, path.lstat())):
                 yield asset
 
-
-def limit_assets(assets, root_count, max_assets, max_file_bytes):
-    selected = []
-    seen = set()
-    scope = {"roots": root_count, "oversized": 0, "asset_limit_reached": False}
+def select_assets(roots, max_assets, max_file_bytes, *, targets=None):
+    selected, seen = [], set()
+    scope = {"roots": len(roots), "oversized": 0, "asset_limit_reached": False}
+    assets = scan_assets(roots) if targets is None else targets
     for asset in assets:
         if asset.identity in seen:
             continue
@@ -268,47 +269,44 @@ def limit_assets(assets, root_count, max_assets, max_file_bytes):
     return selected, scope
 
 
-def select_assets(roots, max_assets, max_file_bytes):
-    return limit_assets(scan_assets(roots), len(roots), max_assets, max_file_bytes)
-
-
 def find_asset(root, number, name):
-    parts = name.split("/")
-    if not supported_suffix(Path(parts[-1])):
+    *folders, leaf = name.split("/")
+    if Path(leaf).suffix.lower() not in SUFFIXES:
         return None
     try:
-        if root.is_file():
-            info = root.lstat()
-            if len(parts) != 1 or file_identity((root.parent / name).lstat()) != file_identity(info):
-                return None
-            return asset_candidate(root, root.parent, number, info) if supported_suffix(root) else None
-        path = root
-        for part in parts[:-1]:
+        explicit = root.is_file()
+        if explicit and (folders or root.suffix.lower() not in SUFFIXES):
+            return None
+        base = root.parent if explicit else root
+        path = base
+        for part in folders:
             path /= part
-            info = path.lstat()
-            if not stat.S_ISDIR(info.st_mode) or is_junction(path):
+            if not stat.S_ISDIR((info := path.lstat()).st_mode) or is_junction(path):
                 return None
             path = spelled_path(path, info)
-        path /= parts[-1]
-        info = path.lstat()
-        return asset_candidate(spelled_path(path, info), root, number, info)
+        path /= leaf
+        if not stat.S_ISREG((info := path.lstat()).st_mode):
+            return None
+        path = spelled_path(path, info)
+        if explicit:
+            if file_identity(path, info) != file_identity(root, root_info := root.lstat()):
+                return None
+            path, info = root, root_info
+        return asset_candidate(path, base, number, info)
     except OSError:
         return None
-
 
 def match_expectation(expectation, roots):
     numbers = (expectation.root,) if expectation.root is not None else range(1, len(roots) + 1)
     matches = {}
     for number in numbers:
-        asset = find_asset(roots[number - 1], number, expectation.path)
-        if asset is not None:
+        if asset := find_asset(roots[number - 1], number, expectation.path):
             matches.setdefault(asset.identity, asset)
     return list(matches.values())
 
-
 def asset_order(asset):
-    parts = asset.name.split("/")
-    return asset.root, parts[:-1], parts[-1]
+    *folders, leaf = asset.name.split("/")
+    return asset.root, folders, leaf
 
 
 def kill_process_group(process):
@@ -325,25 +323,19 @@ def kill_process_group(process):
     except ProcessLookupError:
         pass
 
-
-def read_limited(stream, limit, process):
-    data = bytearray()
-    while chunk := stream.read(min(64 * 1024, limit + 1 - len(data))):
-        data.extend(chunk)
-        if len(data) > limit:
-            kill_process_group(process)
-            data.pop()
-            return bytes(data), True
-    return bytes(data), False
-
-
 def start_reader(stream, limit, process):
-    result = Future()
+    result = futures.Future()
 
     def read():
+        data = bytearray()
         try:
             with stream:
-                output = read_limited(stream, limit, process)
+                while chunk := stream.read(min(64 * 1024, limit + 1 - len(data))):
+                    data.extend(chunk)
+                    if len(data) > limit:
+                        kill_process_group(process)
+                        break
+            output = bytes(memoryview(data)[:limit]), len(data) > limit
         except Exception as error:
             result.set_exception(error)
         else:
@@ -352,7 +344,6 @@ def start_reader(stream, limit, process):
     # A descendant outside the group can still hold a pipe open after cleanup.
     Thread(target=read, daemon=True).start()
     return result
-
 
 def run_command(command, directory, timeout, max_stdout_bytes=MAX_STDOUT, max_stderr_bytes=MAX_STDERR):
     deadline = time.monotonic() + timeout
@@ -382,7 +373,7 @@ def run_command(command, directory, timeout, max_stdout_bytes=MAX_STDOUT, max_st
         if remaining() == 0:
             return {"status": "timeout"}, stdout, stderr
         finished = True
-    except (subprocess.TimeoutExpired, TimeoutError):
+    except (subprocess.TimeoutExpired, futures.TimeoutError):
         return {"status": "timeout"}, stdout, stderr
     except OSError:
         return {"status": "error", "reason": "subprocess_io"}, b"", b""
@@ -411,37 +402,42 @@ def run_command(command, directory, timeout, max_stdout_bytes=MAX_STDOUT, max_st
 def labeled_counts(items):
     return {name: count for name, count in items if LABEL.fullmatch(name) and is_count(count)}
 
-
 def is_feature_entity(entity):
-    if not isinstance(entity, dict) or not isinstance(kind := entity.get("kind"), str) or not kind:
+    if not isinstance(entity, dict) or not isinstance(kind := entity.get("kind"), str):
         return False
     if kind == "scene":
         return entity.keys() == {"kind"}
-    return entity.keys() == {"kind", "id"} and is_count(entity["id"]) and entity["id"] < 2**32
+    return (kind in ID_ENTITY_KINDS and entity.keys() == {"kind", "id"}
+            and type(entity["id"]) is int and 0 <= entity["id"] < 2**32)
 
 
-def inspect_summary(stdout):
+def inspect_summary(stdout, *, with_features=True):
     data = json.loads(stdout)
-    format_id = data["format"]
-    if not is_label(format_id):
-        raise ValueError("invalid format ID")
-    if not isinstance(data["diagnostics"], list):
-        raise ValueError("invalid diagnostics")
-    counts = data["counts"]
+    format_id, counts, diagnostics = (data[key] for key in ("format", "counts", "diagnostics"))
+    if not is_label(format_id) or not isinstance(diagnostics, list):
+        raise ValueError("invalid inspect format or diagnostics")
     if not isinstance(counts, dict) or not all(is_label(name) and is_count(count) for name, count in counts.items()):
         raise ValueError("invalid inspect counts")
-    features = data["features"]
-    if not isinstance(features, dict) or not all(
-        is_label(name) and isinstance(entities, list) and all(map(is_feature_entity, entities))
-        for name, entities in features.items()
-    ):
-        raise ValueError("invalid feature IDs")
-    return {
-        "format": format_id,
-        "counts": counts,
-        "features": {name: len(entities) for name, entities in features.items()},
-        "diagnostics": labeled_counts(Counter(item["code"] for item in data["diagnostics"]).items()),
-    }
+    summary = {"format": format_id, "counts": counts,
+               "diagnostics": labeled_counts(Counter(item["code"] for item in diagnostics).items())}
+    if with_features:
+        features = data["features"]
+        if not isinstance(features, dict) or not all(
+            is_label(name) and isinstance(entities, list) and all(map(is_feature_entity, entities))
+            for name, entities in features.items()
+        ):
+            raise ValueError("invalid feature IDs")
+        summary["features"] = {name: len(entities) for name, entities in features.items()}
+    return summary
+
+def inspect_file(baozi, path, directory, limits, *flags):
+    result, stdout, _ = run_command([baozi, "inspect", "--json", *flags, "--", str(path)], directory, *limits)
+    if result["status"] == "ok":
+        try:
+            result.update(inspect_summary(stdout, with_features="--features" in flags))
+        except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
+            result.update(status="error", reason="invalid_inspect_json")
+    return result
 
 
 def valid_export(path, signature):
@@ -453,7 +449,6 @@ def valid_export(path, signature):
         pass
     return False
 
-
 def configure_validator(module):
     origin = Path.cwd()
     if (Path(module).is_absolute() or module.startswith(("./", "../", ".\\", "..\\"))
@@ -462,17 +457,15 @@ def configure_validator(module):
     node = shutil.which("node")
     return str(Path(node).resolve(strict=True)) if node is not None else None, str(origin), module
 
-
-def validate_export(output, validator, timeout, max_stdout_bytes, max_stderr_bytes):
+def validate_export(output, validator, limits):
     node, origin, module = validator
-    validator_status = "error"
+    validator_status, errors, warnings = "error", None, None
     if node is not None:
         execution, stdout, _ = run_command(
             [node, "-e", VALIDATOR_SCRIPT, origin, module, output.name],
-            output.parent, timeout, max_stdout_bytes, max_stderr_bytes,
+            output.parent, *limits,
         )
         validator_status = execution["status"]
-    errors, warnings = None, None
     if validator_status == "ok":
         try:
             counts = json.loads(stdout)
@@ -487,24 +480,17 @@ def validate_export(output, validator, timeout, max_stdout_bytes, max_stderr_byt
     return result
 
 
-def run_asset(baozi, asset, timeout, max_stdout_bytes, max_stderr_bytes,
-              *, validator=None, glb_preset="gpu"):
+def run_asset(baozi, asset, limits, *, validator=None, expectation=None):
+    glb_preset = expectation.glb_preset if expectation else "gpu"
     steps = {}
     with tempfile.TemporaryDirectory(prefix="baozi-wild-") as temporary:
         directory = Path(temporary).resolve()
         for mode in MODES:
             flags = ["--strict"] if mode == "strict" else []
-            inspection, stdout, _ = run_command(
-                [baozi, "inspect", "--json", "--features", *flags, "--", str(asset.path)],
-                directory, timeout, max_stdout_bytes, max_stderr_bytes,
-            )
-            if inspection["status"] == "ok":
-                try:
-                    inspection.update(inspect_summary(stdout))
-                except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
-                    inspection.update(status="error", reason="invalid_inspect_json")
+            inspection = inspect_file(baozi, asset.path, directory, limits, "--features", *flags)
             steps[f"inspect_{mode}"] = inspection
             for extension, signature in OUTPUTS.items():
+                step = f"{extension}_{mode}"
                 export = {"status": "skipped"}
                 if inspection["status"] == "ok":
                     output = directory / f"{mode}.{extension}"
@@ -512,27 +498,37 @@ def run_asset(baozi, asset, timeout, max_stdout_bytes, max_stderr_bytes,
                     export, _, stderr = run_command(
                         [baozi, "convert", "--preset", preset, "--loss-policy", "lenient", *flags,
                          "--", str(asset.path), str(output)],
-                        directory, timeout, max_stdout_bytes, max_stderr_bytes,
+                        directory, *limits,
                     )
                     if preset != "gpu":
                         export["preset"] = preset
-                    codes = Counter(code.decode("ascii") for code in DIAGNOSTIC.findall(stderr))
-                    if codes:
+                    if codes := Counter(code.decode("ascii") for code in DIAGNOSTIC.findall(stderr)):
                         export["diagnostics"] = labeled_counts(codes.items())
-                    if export["status"] == "ok":
-                        if not valid_export(output, signature):
-                            export.update(status="error", reason="invalid_export_output")
-                        elif extension == "glb" and validator is not None:
-                            export.update(validate_export(output, validator, timeout, max_stdout_bytes, max_stderr_bytes))
-                steps[f"{extension}_{mode}"] = export
+                    if export["status"] == "ok" and not valid_export(output, signature):
+                        export.update(status="error", reason="invalid_export_output")
+                    if extension == "glb" and export["status"] == "ok":
+                        if expectation and step in expectation.steps:
+                            export["output_inspect"] = inspect_file(baozi, output, directory, limits, "--strict")
+                        if validator is not None:
+                            export.update(validate_export(output, validator, limits))
+                steps[step] = export
     return {"root": asset.root, "path": asset.name, "size_bytes": asset.size_bytes, "steps": steps}
 
 
 def bound_summaries(row):
     for step in row["steps"].values():
-        for field in ("counts", "features", "diagnostics"):
-            if field in step:
-                step[field] = dict(sorted(step[field].items())[:MAX_LABELS])
+        for summary in (step, step.get("output_inspect", {})):
+            for field in summary.keys() & {"counts", "features", "diagnostics"}:
+                summary[field] = dict(sorted(summary[field].items())[:MAX_LABELS])
+
+
+def count_issues(counts, minimums, step, prefix=""):
+    for label, minimum in minimums.items():
+        count = counts.get(label)
+        if count is None:
+            yield {"reason": f"{prefix}missing_count", "step": step, "label": label}
+        elif count < minimum:
+            yield dict(reason=f"{prefix}count_below_minimum", step=step, label=label, expected=minimum, actual=count)
 
 
 def check_fidelity(expectation, steps):
@@ -545,8 +541,19 @@ def check_fidelity(expectation, steps):
         for code in expectation.diagnostics.get(name, ()):
             if not step.get("diagnostics", {}).get(code, 0):
                 issues.append({"reason": "missing_diagnostic", "step": name, "label": code})
-        if expectation.validate_glb and name.startswith("glb_") and step.get("validator_errors") != 0:
-            issues.append({"reason": "glb_validation_required", "step": name})
+        if name.startswith("glb_"):
+            if expectation.validate_glb and step.get("validator_errors") != 0:
+                issues.append({"reason": "glb_validation_required", "step": name})
+            output = step.get("output_inspect", {"status": "missing"})
+            if (status := output["status"]) != "ok":
+                issues.append(dict(reason="output_inspect_status", step=name, expected="ok", actual=status))
+            elif (format_id := output["format"]) != "gltf":
+                issues.append(dict(reason="output_format_mismatch", step=name, expected="gltf", actual=format_id))
+            else:
+                counts = output["counts"]
+                if not any(counts.get(label, 0) for label in OUTPUT_MIN_FIELDS.values()):
+                    issues.append({"reason": "empty_glb", "step": name})
+                issues.extend(count_issues(counts, expectation.output_minimums, name, prefix="output_"))
 
     modes = {name.rsplit("_", 1)[1] for name in expectation.steps}
     for mode in MODES:
@@ -555,15 +562,8 @@ def check_fidelity(expectation, steps):
         if mode not in modes or step["status"] != "ok":
             continue
         if step["format"] != expectation.format:
-            issues.append({"reason": "format_mismatch", "step": name,
-                           "expected": expectation.format, "actual": step["format"]})
-        for label, minimum in expectation.counts.items():
-            count = step["counts"].get(label)
-            if count is None:
-                issues.append({"reason": "missing_count", "step": name, "label": label})
-            elif count < minimum:
-                issues.append({"reason": "count_below_minimum", "step": name, "label": label,
-                               "expected": minimum, "actual": count})
+            issues.append(dict(reason="format_mismatch", step=name, expected=expectation.format, actual=step["format"]))
+        issues.extend(count_issues(step["counts"], expectation.counts, name))
         for label in expectation.features:
             if not step["features"].get(label, 0):
                 issues.append({"reason": "missing_feature", "step": name, "label": label})
@@ -597,7 +597,6 @@ def markdown_code(value):
     escaped = html.escape(json.dumps(value)[1:-1]).replace("|", "&#124;").replace("`", "&#96;")
     return f"<code>{escaped}</code>"
 
-
 def markdown_step(step):
     details = []
     if "preset" in step:
@@ -608,7 +607,6 @@ def markdown_step(step):
         else:
             details.append(f"validator {step['validator_status']}")
     return f"{step['status']} ({', '.join(details)})" if details else step["status"]
-
 
 def markdown_issue(issue):
     details = [str(issue[key]) for key in ("step", "label") if key in issue]
@@ -688,8 +686,7 @@ def main(argv=None):
         parser.error("--fidelity-only requires --expect")
     if not args.roots:
         parser.error("provide at least one local directory or asset file")
-    executable = shutil.which(args.baozi)
-    if executable is None:
+    if (executable := shutil.which(args.baozi)) is None:
         parser.error("Baozi executable not found; build baozi-cli and pass --baozi")
     try:
         executable = str(Path(executable).resolve(strict=True))
@@ -697,23 +694,16 @@ def main(argv=None):
         roots = []
         for root in args.roots:
             root = root.resolve(strict=True)
-            info = root.lstat()
-            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            if stat.S_IFMT((info := root.lstat()).st_mode) not in (stat.S_IFREG, stat.S_IFDIR):
                 raise OSError(f"not a regular file or directory: {root}")
             roots.append(spelled_path(root, info) if stat.S_ISREG(info.st_mode) else root)
-        if args.expect is not None:
-            try:
-                expectations = load_expectations(args.expect, len(roots))
-            except (OSError, RecursionError, ValueError) as error:
-                parser.error(f"invalid fidelity manifest: {error}")
-        else:
-            expectations = []
+        try:
+            expectations = load_expectations(args.expect, len(roots)) if args.expect is not None else []
+        except (OSError, RecursionError, ValueError) as error:
+            parser.error(f"invalid fidelity manifest: {error}")
         matches = [match_expectation(expectation, roots) for expectation in expectations]
-        if args.fidelity_only:
-            targets = sorted({asset for matched in matches for asset in matched}, key=asset_order)
-            assets, scope = limit_assets(targets, len(roots), args.max_assets, args.max_file_bytes)
-        else:
-            assets, scope = select_assets(roots, args.max_assets, args.max_file_bytes)
+        targets = sorted({asset for group in matches for asset in group}, key=asset_order) if args.fidelity_only else None
+        assets, scope = select_assets(roots, args.max_assets, args.max_file_bytes, targets=targets)
         args.report_dir.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         parser.error(str(error))
@@ -725,12 +715,10 @@ def main(argv=None):
     }
     checked = {}
     rows = []
+    limits = args.timeout, args.max_stdout_bytes, args.max_stderr_bytes
     for asset in assets:
         expectation = expected_by_identity.get(asset.identity)
-        row = run_asset(
-            executable, asset, args.timeout, args.max_stdout_bytes, args.max_stderr_bytes,
-            validator=validator, glb_preset=expectation.glb_preset if expectation else "gpu",
-        )
+        row = run_asset(executable, asset, limits, validator=validator, expectation=expectation)
         if expectation is not None:
             checked[asset.identity] = (asset, check_fidelity(expectation, row["steps"]))
         bound_summaries(row)
@@ -751,14 +739,11 @@ def main(argv=None):
         fidelity = fidelity_report(
             expectations, matches, selector_counts, checked, args.max_file_bytes, scope["asset_limit_reached"],
         )
-        passed = passed and fidelity["passed"]
-        report.update(passed=passed, fidelity=fidelity)
-    (args.report_dir / "report.json").write_bytes(
-        (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"),
-    )
+        report.update(passed=passed and fidelity["passed"], fidelity=fidelity)
+    (args.report_dir / "report.json").write_bytes((json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     (args.report_dir / "report.md").write_bytes(markdown(report).encode("utf-8"))
-    print(f"Checked {len(rows)} asset(s). Gate {'passed' if passed else 'failed'}.")
-    return 0 if passed else 1
+    print(f"Checked {len(rows)} asset(s). Gate {'passed' if report['passed'] else 'failed'}.")
+    return 0 if report["passed"] else 1
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@
 | Export | Six writer families, Strict GLB and OpenUSD round trips, sidecar handling, loss policy, and a required Khronos glTF Validator run for GLB writer tests in CI |
 | Textures and rendering | Raw RGBA8, lossless WebP and KTX2 UASTC transfer tags, mip levels and budget regressions. Headless wgpu tests compare indexed draws and sampled pixels, including PNG/WebP in Strict GLB and textures in USDA, USDC and USDZ. [Codec tests](../../crates/baozi-image-codec/tests/texture_targets.rs) · [GPU tests](../../tools/consumers/render-wgpu/tests/readback/textures.rs) |
 | CLI | JSON inspection with diagnostic locations, feature IDs and quality metrics, validation modes, GPU conversion and output failures |
-| Fuzzing | 12 targets with checked-in seed regressions, including the direct Draco decoder, the edit lifecycle and the bounded export round trip. [Fuzz jobs](../contributing/fuzzing.md) |
+| Fuzzing | 16 targets with checked-in seed regressions, including the direct Draco decoder, the edit lifecycle and the bounded export round trip. [Fuzz jobs](../contributing/fuzzing.md) |
 | Asset fidelity | The fixed cohort requires successful steps, minimum scene counts, feature and diagnostic codes, and zero Khronos Validator errors on required GLB exports. The manual wild-corpus workflow also checks the wider fixture set for crashes, timeouts and malformed output. [Corpus gate](wild-corpus.md) |
 | Bevy adapter | A standalone, headless workspace exercises Bevy asset loading and scene spawning, sidecars, material sampling, joint remaps, morphs and animation targeting. [Bevy tests](../../integrations/baozi-bevy/tests/load.rs) |
 

@@ -19,9 +19,9 @@ Open a local file or ZIP to inspect scene data, try geometry and texture passes,
 and download an export. A WebAssembly worker runs the pure-Rust engine, and Three.js draws the
 preview in the WebGL viewport. The workbench in this checkout adds BVH, URDF, and MJCF samples
 and a Web export preset with texture resizing, JPEG/WebP routing, and Zstandard-compressed UASTC
-textures. Screenshot model by theblueturtle_, licensed CC BY 4.0.
-[Damaged Helmet sample and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet) ·
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+textures. The screenshot shows the [Damaged Helmet sample](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/DamagedHelmet/README.md).
+The original model by theblueturtle_ is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+The glTF remake by ctxwing is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Language bindings
 

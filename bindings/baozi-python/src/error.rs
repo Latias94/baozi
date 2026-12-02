@@ -8,7 +8,7 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::report::{Diagnostic, diagnostics};
+use crate::report::{Diagnostic, diagnostic_list, diagnostics, extend_diagnostics};
 
 create_exception!(
     baozi3d,
@@ -93,19 +93,22 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-fn details(py: Python<'_>, error: PyErr, code: &str, rows: Vec<Diagnostic>) -> PyErr {
+fn details(py: Python<'_>, error: PyErr, code: &str, rows: Vec<Py<Diagnostic>>) -> PyErr {
     let value = error.value(py);
     match value
         .setattr("code", code)
-        .and_then(|()| value.setattr("diagnostics", rows))
+        .and_then(|()| value.setattr("diagnostics", diagnostic_list(py, &rows)?))
     {
         Ok(()) => error,
         Err(error) => error,
     }
 }
 
-pub(crate) fn import(py: Python<'_>, error: ImportError) -> PyErr {
-    let rows = diagnostics(error.diagnostics());
+pub(crate) fn import(py: Python<'_>, mut error: ImportError) -> PyErr {
+    let rows = match diagnostics(py, error.take_diagnostics()) {
+        Ok(rows) => rows,
+        Err(error) => return error,
+    };
     let code = error.code();
     let message = error.to_string();
     let exception = match (code, error.kind()) {
@@ -141,7 +144,11 @@ fn postprocess_exception(error: &PostProcessError) -> PyErr {
     }
 }
 
-pub(crate) fn postprocess(py: Python<'_>, error: PostProcessError, rows: Vec<Diagnostic>) -> PyErr {
+pub(crate) fn postprocess(
+    py: Python<'_>,
+    error: PostProcessError,
+    rows: Vec<Py<Diagnostic>>,
+) -> PyErr {
     details(py, postprocess_exception(&error), error.code(), rows)
 }
 
@@ -164,11 +171,13 @@ pub(crate) enum OutputDomain {
 /// Reports final scene checks in the domain of the operation that produced the scene.
 pub(crate) fn output(
     py: Python<'_>,
-    error: ImportError,
+    mut error: ImportError,
     domain: OutputDomain,
-    mut rows: Vec<Diagnostic>,
+    mut rows: Vec<Py<Diagnostic>>,
 ) -> PyErr {
-    rows.extend(diagnostics(error.diagnostics()));
+    if let Err(error) = extend_diagnostics(py, &mut rows, error.take_diagnostics()) {
+        return error;
+    }
     let message = error.to_string();
     let (prefix, operation_error): (_, fn(String) -> PyErr) = match domain {
         OutputDomain::PostProcess => ("postprocess", BaoziPostProcessError::new_err),

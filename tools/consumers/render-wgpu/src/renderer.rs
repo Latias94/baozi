@@ -9,6 +9,7 @@ use glam::Vec3;
 use serde_json::{Value, json};
 use wgpu::util::DeviceExt;
 
+use crate::appearance::Appearance;
 use crate::images::Images;
 use crate::material::{NORMAL, SLOTS, Surface, UvChannel, color_channel, vertex_color};
 use crate::spatial::{CameraFrame, CameraInput, FrameUniform};
@@ -118,6 +119,8 @@ pub struct RenderedFrame {
     /// Top-to-bottom draw IDs from the GPU. Zero is background, other IDs are one-based.
     pub draw_ids: Vec<u32>,
     pub draws: Vec<IndexedDraw>,
+    /// Resolved camera used to render this frame, including clear-only frames.
+    pub camera: CameraFrame,
     pub adapter: wgpu::AdapterInfo,
 }
 
@@ -250,15 +253,17 @@ impl Renderer {
                 "render size must be between 1 and {max} pixels per axis"
             )));
         }
-        let mut evaluated =
+        let evaluated =
             evaluate(scene, clip, time).map_err(|error| Error::Scene(error.to_string()))?;
-        // Resolve camera transforms and framing from the full pose.
-        let camera = CameraFrame::new(scene, &evaluated, camera, width as f32 / height as f32)?;
-        let visible = scene.compute_effective_visibility();
-        evaluated
-            .draws
-            .retain(|draw| visible[scene[draw.instance].node.index()]);
-        let uniforms = FrameUniform::new(scene, &evaluated, &camera, &visible)?;
+        let appearance = Appearance::sampled(scene, &evaluated.pointers);
+        let camera = CameraFrame::new(
+            scene,
+            &evaluated,
+            &appearance,
+            camera,
+            width as f32 / height as f32,
+        )?;
+        let uniforms = FrameUniform::new(scene, &evaluated, &camera, &appearance)?;
         capture(&self.device, || {
             let view = self.buffer(
                 "Baozi frame uniforms",
@@ -273,8 +278,8 @@ impl Renderer {
                     resource: view.as_entire_binding(),
                 }],
             });
-            let gpu_draws = self.upload(scene, &evaluated, &camera)?;
-            self.draw(width, height, &frame_group, gpu_draws)
+            let gpu_draws = self.upload(scene, &evaluated, &camera, &appearance)?;
+            self.draw(width, height, &frame_group, gpu_draws, camera)
         })
     }
 
@@ -283,6 +288,7 @@ impl Renderer {
         scene: &Scene,
         evaluated: &EvaluatedScene,
         camera: &CameraFrame,
+        appearance: &Appearance,
     ) -> Result<Vec<GpuDraw>> {
         let mut images = Images::new(&self.device, &self.queue);
         let default = Material::default();
@@ -315,7 +321,9 @@ impl Renderer {
             };
             let draw_id = u32::try_from(gpu_draws.len() + 1)
                 .map_err(|_| Error::Scene("too many indexed draws".into()))?;
-            let material = primitive.material.map_or(&default, |id| &scene[id]);
+            let material = primitive
+                .material
+                .map_or(&default, |id| appearance.material(scene, id));
             let mut surface = Surface::new(material, draw_id)?;
             let mut uv_channels = [const { None }; SLOTS];
             for (channel, binding) in uv_channels.iter_mut().zip(surface.bindings) {
@@ -388,11 +396,6 @@ impl Renderer {
                     visible_pixels: 0,
                 },
             });
-        }
-        if gpu_draws.is_empty() {
-            return Err(Error::Scene(
-                "scene has no nonempty indexed triangles".into(),
-            ));
         }
         Ok(gpu_draws)
     }

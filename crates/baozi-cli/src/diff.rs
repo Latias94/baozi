@@ -3,13 +3,13 @@ use std::fmt::Display;
 use std::io::{self, Write};
 
 use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
-use baozi::scene::{
-    AnimationClip, AnimationValues, Material, Positions, Primitive, ScenePlacement,
-};
-use baozi::{CancellationToken, Mat4, Scene};
+use baozi::scene::{AnimationClip, AnimationValues, Material, Primitive};
+use baozi::{CancellationToken, Scene};
 use serde_json::{Value, json};
 
 mod connectivity;
+mod world;
+use world::world_positions;
 
 const MAX_DIFFERENCES: usize = 64;
 const MAX_VALUE_CHARS: usize = 120;
@@ -107,6 +107,15 @@ impl Diff<'_> {
             self.check_cancelled()?;
             compare_fields!(self, format_args!("nodes[{index}]"), left, right, visible);
         }
+        if !left.mesh_instances.is_empty() && !right.mesh_instances.is_empty() {
+            self.compare_instance_visibility(
+                left,
+                right,
+                &left.compute_effective_visibility(),
+                &right.compute_effective_visibility(),
+                "",
+            )?;
+        }
         for (mesh, (left, right)) in left.meshes.iter().zip(&right.meshes).enumerate() {
             self.check_cancelled()?;
             self.count(
@@ -132,8 +141,8 @@ impl Diff<'_> {
                 );
                 self.compare_face_corners(
                     &path,
-                    (left, false, |corner| left.vertex_index(corner)),
-                    (right, false, |corner| right.vertex_index(corner)),
+                    (left, |_| false, |corner| left.vertex_index(corner)),
+                    (right, |_| false, |corner| right.vertex_index(corner)),
                     |left, right, _| left == right,
                 )?;
                 compare_fields!(self, path, left, right, material);
@@ -160,6 +169,30 @@ impl Diff<'_> {
         }
         for (index, (left, right)) in left.animations.iter().zip(&right.animations).enumerate() {
             self.compare_animation(&format!("animations[{index}]"), left, right)?;
+        }
+        Ok(())
+    }
+
+    fn compare_instance_visibility(
+        &mut self,
+        left: &Scene,
+        right: &Scene,
+        left_visible: &[bool],
+        right_visible: &[bool],
+        path_prefix: &str,
+    ) -> io::Result<()> {
+        for ((id, left), (_, right)) in left.mesh_instances_iter().zip(right.mesh_instances_iter())
+        {
+            self.check_cancelled()?;
+            let left = left_visible[left.node.index()];
+            let right = right_visible[right.node.index()];
+            if left != right {
+                self.record(
+                    format_args!("{path_prefix}mesh_instances[{id}].effective_visibility"),
+                    left,
+                    right,
+                );
+            }
         }
         Ok(())
     }
@@ -353,7 +386,7 @@ impl Diff<'_> {
         left: &AnimationValues,
         right: &AnimationValues,
     ) -> io::Result<()> {
-        use AnimationValues::{MorphWeights, Quat, Scalar, Vec2, Vec3, Vec4};
+        use AnimationValues::{Bool, MorphWeights, Quat, Scalar, Vec2, Vec3, Vec4};
 
         macro_rules! samples {
             ($left:ident, $right:ident, $close:ident) => {
@@ -361,6 +394,12 @@ impl Diff<'_> {
             };
         }
         match (left, right) {
+            (Bool(left), Bool(right)) => self.samples(
+                path,
+                left.iter().copied(),
+                right.iter().copied(),
+                |left, right, _| left == right,
+            ),
             (Scalar(left), Scalar(right)) => samples!(left, right, numbers_close),
             (Vec2(left), Vec2(right)) => samples!(left, right, components_close),
             (Vec3(left), Vec3(right)) => samples!(left, right, components_close),
@@ -413,6 +452,19 @@ impl Diff<'_> {
             .map_err(|error| format!("prepare right pose constraints: {error}"))?;
         let right_pose = sample_pose(&right_eval, right, seconds)
             .map_err(|error| format!("sample right pose: {error}"))?;
+        if !left.mesh_instances.is_empty() && !right.mesh_instances.is_empty() {
+            self.compare_instance_visibility(
+                left,
+                right,
+                &left.compute_effective_visibility_with(|id| {
+                    left_pose.local_visibility()[id.index()]
+                }),
+                &right.compute_effective_visibility_with(|id| {
+                    right_pose.local_visibility()[id.index()]
+                }),
+                "pose.",
+            )?;
+        }
 
         let mut left_scratch = EvaluatedPrimitive::default();
         let mut right_scratch = EvaluatedPrimitive::default();
@@ -444,12 +496,16 @@ impl Diff<'_> {
                     if connectivity::surface(left.topology) {
                         self.compare_face_corners(
                             &path,
-                            (left, left_reverse, |corner| {
-                                left.positions.get_f64(left.vertex_index(corner))
-                            }),
-                            (right, right_reverse, |corner| {
-                                right.positions.get_f64(right.vertex_index(corner))
-                            }),
+                            (
+                                left,
+                                |_| left_reverse,
+                                |corner| left.positions.get_f64(left.vertex_index(corner)),
+                            ),
+                            (
+                                right,
+                                |_| right_reverse,
+                                |corner| right.positions.get_f64(right.vertex_index(corner)),
+                            ),
                             components_close,
                         )?;
                     }
@@ -528,12 +584,22 @@ impl Diff<'_> {
                             &path,
                             (
                                 left_part,
-                                connectivity::reversed(left.space, left_positions.reflected()),
+                                |face| {
+                                    connectivity::reversed(
+                                        left.space,
+                                        left_positions.reflected(face),
+                                    )
+                                },
                                 |corner| left_positions.get(left_part.vertex_index(corner)),
                             ),
                             (
                                 right_part,
-                                connectivity::reversed(right.space, right_positions.reflected()),
+                                |face| {
+                                    connectivity::reversed(
+                                        right.space,
+                                        right_positions.reflected(face),
+                                    )
+                                },
                                 |corner| right_positions.get(right_part.vertex_index(corner)),
                             ),
                             components_close,
@@ -595,6 +661,7 @@ fn scene_counts(scene: &Scene) -> [(&'static str, usize); 13] {
 
 fn animation_value_kind(values: &AnimationValues) -> &'static str {
     match values {
+        AnimationValues::Bool(_) => "Bool",
         AnimationValues::Scalar(_) => "Scalar",
         AnimationValues::Vec2(_) => "Vec2",
         AnimationValues::Vec3(_) => "Vec3",
@@ -647,78 +714,4 @@ fn sample_pose(
         evaluator.evaluate_rest(scene, &mut pose)?;
     }
     Ok(pose)
-}
-
-fn world_positions<'a>(
-    evaluator: &SceneEvaluator,
-    scene: &'a Scene,
-    pose: &ScenePose,
-    placement: ScenePlacement,
-    placement_index: usize,
-    primitive_index: usize,
-    scratch: &'a mut EvaluatedPrimitive,
-) -> Result<WorldPositions<'a>, EvalError> {
-    let primitive = &scene[placement.mesh].primitives[primitive_index];
-    let positions = &primitive.positions;
-    let mut deformed = None;
-    let skinned = primitive.influences.is_some()
-        && placement
-            .instance
-            .is_some_and(|instance| scene[instance].skin.is_some());
-    if let Some(instance) = placement.instance {
-        let morphed = pose.morph_weights(instance).is_some_and(|weights| {
-            weights
-                .iter()
-                .zip(&primitive.morph_deltas)
-                .any(|(&weight, target)| weight != 0.0 && target.positions.is_some())
-        });
-        if skinned || morphed {
-            evaluator.deform_positions_at(
-                scene,
-                pose,
-                instance,
-                placement_index,
-                primitive_index,
-                scratch,
-            )?;
-            deformed = Some(scratch.positions.as_slice());
-        }
-    }
-    Ok(WorldPositions {
-        positions,
-        deformed,
-        transform: placement.transform,
-        skinned,
-    })
-}
-
-struct WorldPositions<'a> {
-    positions: &'a Positions,
-    deformed: Option<&'a [[f32; 3]]>,
-    transform: Mat4,
-    skinned: bool,
-}
-
-impl WorldPositions<'_> {
-    fn reflected(&self) -> bool {
-        !self.skinned
-            && self
-                .transform
-                .normal_transform()
-                .is_some_and(|normal| normal.is_reflected())
-    }
-
-    fn get(&self, index: usize) -> [f64; 3] {
-        self.deformed.map_or_else(
-            || {
-                self.transform
-                    .transform_point3_f64(self.positions.get_f64(index))
-            },
-            |values| values[index].map(f64::from),
-        )
-    }
-
-    fn iter(&self) -> impl ExactSizeIterator<Item = [f64; 3]> + '_ {
-        (0..self.positions.len()).map(|index| self.get(index))
-    }
 }

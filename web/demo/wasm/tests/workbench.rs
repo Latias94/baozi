@@ -2,13 +2,19 @@ use std::fs;
 use std::path::PathBuf;
 
 use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
-use baozi::scene::{ImageData, TextureBinding, TextureId, TextureRole};
+use baozi::scene::{
+    AnimationInterpolation, AnimationTarget, AnimationValues, ImageData, Light, LightKind,
+    TextureBinding, TextureId, TextureRole,
+};
 use baozi::{CancellationToken, load_bytes};
 use baozi_web_demo::engine::pipeline::{
-    ExportConfig, ExportPreset, Ktx2Compression, PipelineConfig, export_scene,
+    ExportConfig, ExportPreset, Ktx2Compression, PipelineConfig, build_preview_glb, export_scene,
 };
 use baozi_web_demo::engine::zip_writer::write_stored_zip;
 use baozi_web_demo::engine::{LoadConfig, WorkbenchSession};
+
+const NODE_VISIBILITY_SEED: &[u8] =
+    include_bytes!("../../../../fuzz/corpus/gltf_import/node_visibility.gltf");
 
 fn sample_bytes(name: &str) -> Vec<u8> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../app/public/samples");
@@ -123,6 +129,85 @@ fn visibility_filters_workbench_previews_and_meshlets() {
     let meshlets = session.build_meshlets(64, 124, 0.5).unwrap();
     assert_eq!(meshlets.stats.total_triangles, 1);
     assert_eq!(meshlets.positions.len(), 9);
+}
+
+#[test]
+fn animated_visibility_survives_workbench_preview_roundtrip() {
+    let mut session = WorkbenchSession::new();
+    let loaded = session
+        .load_files(
+            vec![("node_visibility.gltf".into(), NODE_VISIBILITY_SEED.to_vec())],
+            None,
+            &LoadConfig::default(),
+            |_, _| {},
+        )
+        .unwrap();
+    let processed = session
+        .apply_pipeline(&PipelineConfig {
+            pretransform_vertices: true,
+            ..PipelineConfig::default()
+        })
+        .unwrap();
+
+    for (inspection, preview_glb) in [
+        (&loaded.summary.inspection, &loaded.preview_glb),
+        (&processed.inspection, &processed.preview_glb),
+    ] {
+        let nodes = serde_json::to_value(&inspection.nodes).unwrap();
+        assert_eq!(nodes[0]["visible"].as_bool(), Some(false));
+        assert_eq!(nodes[0]["effectiveVisible"].as_bool(), Some(false));
+        assert_eq!(nodes[1]["visible"].as_bool(), Some(true));
+        assert_eq!(nodes[1]["effectiveVisible"].as_bool(), Some(false));
+
+        let preview = load_bytes("preview.glb", preview_glb).unwrap().scene;
+        let root = preview.roots[0];
+        let child = preview[root].children[0];
+        assert!(!preview[root].visible);
+        assert!(preview[child].visible);
+        assert_eq!(preview[child].parent, Some(root));
+        assert!(!preview.is_node_visible(child));
+        assert_eq!(preview[child].mesh_instances.len(), 1);
+
+        let [clip] = preview.animations.as_slice() else {
+            panic!("expected one preview animation");
+        };
+        let [channel] = clip.channels.as_slice() else {
+            panic!("expected one visibility channel");
+        };
+        assert_eq!(
+            channel.target,
+            AnimationTarget::Pointer(format!(
+                "/nodes/{}/extensions/KHR_node_visibility/visible",
+                root.index()
+            ))
+        );
+        assert_eq!(channel.interpolation, AnimationInterpolation::Step);
+        assert_eq!(channel.timestamps, [0.0, 1.0]);
+        assert_eq!(channel.values, AnimationValues::Bool(vec![false, true]));
+    }
+}
+
+#[test]
+fn animated_visibility_keeps_meshes_and_lights_on_the_preview_subtree() {
+    let mut scene = load_bytes("node_visibility.gltf", NODE_VISIBILITY_SEED)
+        .unwrap()
+        .scene;
+    let root = scene.roots[0];
+    let child = scene[root].children[0];
+    let mesh = scene.mesh_instances[0].mesh;
+    scene.add_mesh_instance(root, mesh).unwrap();
+    let light = scene.add_light(Light::new(LightKind::Point { range: None }, [1.0; 3], 1.0));
+    scene[root].lights.push(light);
+    scene[child].lights.push(light);
+
+    let glb = build_preview_glb(&scene).unwrap();
+    let preview = load_bytes("preview.glb", &glb).unwrap().scene;
+    let root = preview.roots[0];
+    let child = preview[root].children[0];
+    for node in [root, child] {
+        assert_eq!(preview[node].mesh_instances.len(), 1);
+        assert_eq!(preview[node].lights.len(), 1);
+    }
 }
 
 #[test]

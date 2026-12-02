@@ -289,7 +289,7 @@ capability and loss rules. [Library and CLI overview](support-matrix.md#scene-pr
 | `Scene::fit_transform` | — | Computes a uniform scale and translation from base-pose geometry. Fits the longest side, with optional centering or grounding on the signed up axis (`+Y` when unspecified). | — | The convenience method returns `None` for empty geometry, an invalid extent or an unrepresentable fit. | [`scene_fit` tests][scene-fit-tests] | Base-pose query |
 | `NormalizeScene` with `RootTransform` | — | Fits with a shared root transform. Keeps the mesh, skin and animation data and camera and light attachments. The library pass divides declared meters per unit by the fit scale and scales authored optics lengths with the geometry. | CLI flags `--center`, `--ground` and `--normalize-extent` apply a root transform, with optional resizing in the output units. | Import and export modes are inapplicable to the pass. Invalid fits and cancellation return postprocess errors. | [Root, optics and grounding tests][normalize-tests], [PLY, 3MF and GLB CLI readback][cli-normalize-tests] | Root-transform mode |
 | `NormalizeScene` with `BakeGeometry` | — | Bakes eligible static placements into geometry. | Baked geometry enters the selected writer. | Skinned or animated inputs and unrepresentable transforms fail the pass. The tests also check rollback on failure. | [Geometry bake and rollback tests][normalize-tests] | Static geometry only |
-| `bake_frame` and `SceneEvaluator` baking | — | The helper samples a selected clip in seconds. The evaluator can bake a sampled pose, a clip sample or the rest pose. Static output materializes supported skins and morphs and removes the sampled scene's animation/deformer bindings. The helper evaluates node constraints when VRM is enabled. | `convert --bake-frame` uses the first clip or the rest pose and prepares deformed corner-domain directions for the bake. | Library failures use `EvalError`, including output limit and cancellation errors from `bake_pose_with`. Deformed directions need eligible vertex frames by default. Pointer properties stay at their authored values. | [`bake` evaluator tests][eval-bake-tests], [CLI bake and readback tests][cli-bake-tests], [library contract][eval-bake-api] | Static pose projection |
+| `bake_frame` and `SceneEvaluator` baking | — | The helper samples a selected clip in seconds. The evaluator can bake a sampled pose, a clip sample or the rest pose. Static output materializes supported skins and morphs, keeps sampled node visibility and removes the sampled scene's animation/deformer bindings. The helper evaluates node constraints when VRM is enabled. | `convert --bake-frame` uses the first clip or the rest pose and prepares deformed corner-domain directions for the bake. | Library failures use `EvalError`, including output limit and cancellation errors from `bake_pose_with`. Deformed directions need eligible vertex frames by default. Pointer properties other than node visibility stay at their authored values. | [`bake` evaluator tests][eval-bake-tests], [CLI bake and readback tests][cli-bake-tests], [library contract][eval-bake-api] | Static pose projection |
 
 ## Deferred file families
 
@@ -367,7 +367,7 @@ capability and loss rules. [Library and CLI overview](support-matrix.md#scene-pr
 [gltf-extension-check]: ../../crates/baozi-format-gltf/src/lib.rs#L294
 [gltf-extensions]: https://github.com/KhronosGroup/glTF/tree/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos
 [gltf-node-visibility]: https://github.com/KhronosGroup/glTF/tree/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos/KHR_node_visibility
-[gltf-extras]: ../../crates/baozi/tests/gltf_export.rs#L773
+[gltf-extras]: ../../crates/baozi/tests/gltf_export.rs#L958
 [gltf-extrema]: ../../crates/baozi-format-gltf/src/accessor/decode.rs#L274
 [gltf-instancing]: ../../crates/baozi-format-gltf/tests/instancing.rs
 [gltf-interactivity]: https://github.com/KhronosGroup/glTF/blob/da88a3bbbe168cc728eddf71fa5e1915cc2c0629/extensions/2.0/Khronos/KHR_interactivity/Specification.adoc
@@ -473,7 +473,7 @@ capability and loss rules. [Library and CLI overview](support-matrix.md#scene-pr
 [vrm-constraint]: https://github.com/vrm-c/vrm-specification/blob/94e82dd346fa6cf0337c4421728640e5252dd38e/specification/VRMC_node_constraint-1.0/README.md
 [vrm-core]: ../../crates/baozi-core/tests/vrm.rs
 [vrm-eval]: ../../crates/baozi-eval/tests/constraints.rs
-[vrm-export]: ../../crates/baozi/tests/gltf_export.rs#L1579
+[vrm-export]: ../../crates/baozi/tests/gltf_export.rs#L1827
 [vrm-import]: ../../crates/baozi-format-gltf/tests/vrm.rs
 [vrm-material-remap]: ../../crates/baozi-postprocess/tests/postprocess/appearance_optimization.rs
 [vrm-mtoon]: https://github.com/vrm-c/vrm-specification/blob/94e82dd346fa6cf0337c4421728640e5252dd38e/specification/VRMC_materials_mtoon-1.0/README.md

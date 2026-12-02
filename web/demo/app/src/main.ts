@@ -11,6 +11,7 @@ import {
   type PipelineConfig,
   type ShadingMode,
 } from "./types";
+import { AnimationDock } from "./ui/animation-dock";
 import { fmtBytes, fmtInt, renderInspector, type PanelState } from "./ui/panels";
 import { StudioViewport } from "./viewport/viewer";
 import { BaoziWorkerClient } from "./worker/client";
@@ -72,8 +73,6 @@ let currentPrimaryHint: string | null = null;
 let currentShading: ShadingMode = "pbr";
 let meshletsBuiltForRevision = -1;
 let sceneRevision = 0;
-let isScrubbing = false;
-let isAnimPlaying = true;
 let gridVisible = true;
 let boundsVisible = false;
 let autoRotate = true;
@@ -100,26 +99,15 @@ const dropZone = document.getElementById("drop-zone") as HTMLElement;
 const dropOverlay = document.getElementById("drop-overlay") as HTMLElement;
 const spinBtn = document.getElementById("toggle-spin") as HTMLButtonElement;
 
-const animDock = document.getElementById("anim-dock") as HTMLElement;
-const animPlayBtn = document.getElementById("anim-play-btn") as HTMLButtonElement;
-const animClipSelect = document.getElementById("anim-clip-select") as HTMLSelectElement;
-const animScrubber = document.getElementById("anim-scrubber") as HTMLInputElement;
-const animTime = document.getElementById("anim-time") as HTMLElement;
-const morphRow = document.getElementById("morph-row") as HTMLElement;
-
 const viewport = new StudioViewport(
   canvas,
-  (time, duration) => {
-    if (!isScrubbing && duration > 0) {
-      animScrubber.value = String((time % duration) / duration);
-      animTime.textContent = `${(time % duration).toFixed(2)} / ${duration.toFixed(2)}s`;
-    }
-  },
+  (time, duration) => animationDock.updateTime(time, duration),
   (enabled) => {
     autoRotate = enabled;
     spinBtn.classList.toggle("active", enabled);
   },
 );
+const animationDock = new AnimationDock(viewport);
 
 function populateSampleSelect(): void {
   sampleSelect.innerHTML = state.samples
@@ -268,49 +256,6 @@ function rerenderPanel(): void {
   });
 }
 
-function configureAnimDock(
-  clips: Array<{ name: string; duration: number }>,
-  morphs: Array<{ name: string; weight: number }>,
-): void {
-  if (clips.length === 0 && morphs.length === 0) {
-    animDock.hidden = true;
-    return;
-  }
-  animDock.hidden = false;
-  const animRow = animDock.querySelector<HTMLElement>(".anim-row")!;
-  animRow.hidden = clips.length === 0;
-  if (clips.length > 0) {
-    animClipSelect.innerHTML = clips
-      .map((c, idx) => `<option value="${idx}">${c.name} (${c.duration.toFixed(1)}s)</option>`)
-      .join("");
-    isAnimPlaying = true;
-    animPlayBtn.textContent = "Pause";
-    animScrubber.value = "0";
-  }
-
-  if (morphs.length > 0) {
-    morphRow.hidden = false;
-    morphRow.innerHTML = morphs
-      .slice(0, 6)
-      .map(
-        (m, idx) => `<label class="morph-chip">
-          <span>${m.name}</span>
-          <input type="range" min="0" max="1" step="0.01" value="${m.weight}" data-morph-idx="${idx}" />
-        </label>`,
-      )
-      .join("");
-    morphRow.querySelectorAll<HTMLInputElement>("input[data-morph-idx]").forEach((inp) => {
-      inp.addEventListener("input", () => {
-        const idx = Number(inp.dataset.morphIdx);
-        viewport.setMorphWeight(idx, parseFloat(inp.value));
-      });
-    });
-  } else {
-    morphRow.hidden = true;
-    morphRow.innerHTML = "";
-  }
-}
-
 async function fetchSampleBytes(file: string): Promise<Uint8Array> {
   const cached = sampleByteCache.get(file);
   if (cached) {
@@ -427,7 +372,7 @@ async function runLoadBundle(
     meshletHud.hidden = true;
 
     const anim = await viewport.loadPreviewGlb(previewGlb, preserveCamera);
-    configureAnimDock(anim.clips, anim.morphs);
+    animationDock.configure(anim);
 
     if (currentShading === "meshlets") {
       await activateMeshletOverlay();
@@ -466,7 +411,7 @@ async function runApplyPipeline(pipe: PipelineConfig): Promise<void> {
     meshletsBuiltForRevision = -1;
 
     const anim = await viewport.loadPreviewGlb(previewGlb, true);
-    configureAnimDock(anim.clips, anim.morphs);
+    animationDock.configure(anim);
     if (currentShading === "meshlets") {
       await activateMeshletOverlay();
     } else {
@@ -704,29 +649,6 @@ function wireEvents(): void {
     if ((ev.key === "r" || ev.key === "R") && document.activeElement?.tagName !== "INPUT") {
       viewport.resetCamera();
     }
-  });
-
-  animPlayBtn.addEventListener("click", () => {
-    isAnimPlaying = !isAnimPlaying;
-    animPlayBtn.textContent = isAnimPlaying ? "Pause" : "Play";
-    viewport.setPlaying(isAnimPlaying);
-  });
-  animClipSelect.addEventListener("change", () => {
-    viewport.selectClip(Number(animClipSelect.value));
-  });
-  animScrubber.addEventListener("pointerdown", () => {
-    isScrubbing = true;
-  });
-  animScrubber.addEventListener("pointerup", () => {
-    isScrubbing = false;
-  });
-  animScrubber.addEventListener("input", () => {
-    const clipIdx = Number(animClipSelect.value);
-    const clip = state.inspection?.animations[clipIdx];
-    const dur = clip?.duration_seconds ?? 1;
-    const t = parseFloat(animScrubber.value) * dur;
-    viewport.scrubTo(t);
-    animTime.textContent = `${t.toFixed(2)} / ${dur.toFixed(2)}s`;
   });
 
   let dragDepth = 0;

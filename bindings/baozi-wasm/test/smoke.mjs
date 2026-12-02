@@ -223,16 +223,18 @@ test("diagnoses invalid paths, missing bundle files, and bundle-wide quotas", as
   });
 
   const maxFileBytes = Math.max(...[...files.values()].map(({ length }) => length));
-  const maxTotalBytes = [...files.values()].reduce((sum, { length }) => sum + length, 0);
+  const totalFileBytes = [...files.values()].reduce((sum, { length }) => sum + length, 0);
   const limited = hasError("limitExceeded", "import.limit_exceeded");
-  const exact = loadBundle(objPath, files, { limits: { maxFiles: files.size, maxFileBytes, maxTotalBytes } });
+  const exact = loadBundle(objPath, files, {
+    limits: { maxFiles: files.size, maxFileBytes, maxTotalBytes: totalFileBytes + 4096 },
+  });
   t.after(() => exact.scene.free());
   assert.equal(exact.scene.summary().materials, 1);
   assert.throws(() => loadBundle(objPath, files, { limits: { maxFiles: files.size - 1 } }), limited);
   assert.throws(() => loadBundle(objPath, files, { limits: { maxFileBytes: maxFileBytes - 1 } }), limited);
-  assert.throws(() => loadBundle(objPath, files, { limits: { maxTotalBytes: maxTotalBytes - 1 } }), limited);
+  assert.throws(() => loadBundle(objPath, files, { limits: { maxTotalBytes: totalFileBytes } }), limited);
   assert.throws(() => loadBundle(objPath, [...files, ["unused.bin", Uint8Array.of(0)]], {
-    limits: { maxTotalBytes },
+    limits: { maxTotalBytes: totalFileBytes },
   }), limited);
 });
 
@@ -266,6 +268,15 @@ test("bounds bundle iteration and record value reads before WASM", async () => {
     assert.throws(() => loadBundle(primary, record, { limits: { maxFiles } }), invalid);
   }
 
+  let reads = 0;
+  const unread = { get [primary]() { reads++; return bytes; } };
+  for (const key of ["maxFileBytes", "maxTotalBytes"]) {
+    for (const value of [-1, 0.5, "1", Number.MAX_SAFE_INTEGER + 1]) {
+      assert.throws(() => loadBundle(primary, unread, { limits: { [key]: value } }), invalid);
+    }
+  }
+  assert.equal(reads, 0);
+
   let pulled = 0;
   function* defaultFiles() {
     for (let i = 0; i < 300; i++) {
@@ -277,12 +288,66 @@ test("bounds bundle iteration and record value reads before WASM", async () => {
   assert.equal(pulled, 257);
 });
 
+test("stops consuming bundle entries at the first overflowing payload", () => {
+  const primary = "triangle.obj";
+  const twoBytes = Uint8Array.of(1, 2);
+  const defaultFileLimit = 32 * 1024 * 1024;
+  const oversized = new Uint8Array(defaultFileLimit + 1);
+  const fullFile = oversized.subarray(0, defaultFileLimit);
+  const limited = hasError("limitExceeded", "import.limit_exceeded");
+  for (const [payloads, limits] of [
+    [[twoBytes], { maxFileBytes: 1 }],
+    [[twoBytes, twoBytes], { maxFileBytes: 2, maxTotalBytes: 3 }],
+    [[oversized], undefined],
+    [[fullFile, fullFile, fullFile, fullFile, twoBytes], undefined],
+  ]) {
+    const entries = payloads.map((bytes, index) => [index === 0 ? primary : `${index}.bin`, bytes]);
+    let closed = false;
+    function* files() {
+      try {
+        yield* entries;
+        assert.fail("advanced the iterator after overflowing the byte budget");
+      } finally {
+        closed = true;
+      }
+    }
+    assert.throws(() => loadBundle(primary, files(), { limits }), limited);
+    assert(closed);
+
+    const record = Object.fromEntries(entries);
+    Object.defineProperty(record, "unread.bin", {
+      enumerable: true,
+      get() { assert.fail("read another record value after overflowing the byte budget"); },
+    });
+    assert.throws(() => loadBundle(primary, record, { limits }), limited);
+  }
+});
+
+test("normalizes revoked proxies thrown by bundle or option callbacks", () => {
+  const { proxy, revoke } = Proxy.revocable(new BaoziError("internal", "test.revoked", "revoked"), {});
+  revoke();
+  const primary = "triangle.obj";
+  const throwRevoked = () => { throw proxy; };
+  const invalid = hasError("options", "options.invalid");
+  for (const run of [
+    () => loadBytes(primary, new Uint8Array(), { get mode() { throwRevoked(); } }),
+    () => loadBundle(primary, { [Symbol.iterator]: throwRevoked }),
+    () => loadBundle(primary, { get [primary]() { throwRevoked(); } }),
+  ]) {
+    assert.throws(run, (error) => {
+      invalid(error);
+      assert(error.cause === proxy);
+      return true;
+    });
+  }
+});
+
 test("resolves URI sidecars and rejects aliases for the same bundle path", (t) => {
   const base = "https://example.test/assets/";
   const obj = Buffer.from("mtllib part.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n");
   const mtl = Buffer.from("newmtl red\nKd 1 0 0\n");
   const files = { [`${base}part.obj`]: obj, [`${base}./part.mtl`]: mtl };
-  const result = loadBundle(`${base}part.obj`, files, { mode: "strict" });
+  const result = loadBundle(`${base}../../assets/part.obj`, files, { mode: "strict" });
   t.after(() => result.scene.free());
   assert.equal(result.scene.summary().materials, 1);
   assert(result.observedAssets.some(({ path, status }) => path === `${base}part.mtl` && status === "loaded"));
@@ -442,6 +507,23 @@ test("bakes a BVH clip into an independently owned static scene", async (t) => {
   assert.deepEqual(baked.summary().animations, []);
   assert.equal(baked.importInfo().observedAssets[0].path, "motion.bvh");
   baked.validate();
+});
+
+test("bakes glTF visibility at its boolean STEP keys", async (t) => {
+  const { scene } = await loadSeed(t, "gltf_import/node_visibility.gltf", { mode: "strict" });
+  for (const [time, visible] of [[0, false], [0.999, false], [1, true]]) {
+    const baked = scene.bakeFrame(0, time);
+    t.after(() => baked.free());
+    const { bytes } = baked.exportBytes("visibility.glb", { mode: "strict" });
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true);
+    const document = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)));
+    const parent = document.nodes.find((node) => node.children?.includes(
+      document.nodes.findIndex((node) => node.mesh === 0),
+    ));
+    assert.ok(parent);
+    assert.equal(parent.extensions?.KHR_node_visibility?.visible ?? true, visible);
+    assert.equal(document.animations, undefined);
+  }
 });
 
 test("exports and reimports GLB and USDZ with owned byte arrays", async (t) => {
@@ -664,8 +746,8 @@ test("caps export output on exact byte boundaries and defaults to the import bud
   for (const cap of [-1, 1.5, 2049, "10", Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => scene.exportBytes("triangle.stl", { maxOutputBytes: cap }), hasError("options", "options.invalid"));
   }
-  const { scene: small } = await loadSeed(t, "obj_import/triangle.obj", { limits: { maxTotalBytes: 64 } });
-  assert.throws(() => small.exportBytes("triangle.stl"), exceeded);
+  const { scene: small } = await loadSeed(t, "obj_import/triangle.obj", { limits: { maxTotalBytes: 256 } });
+  assert.throws(() => small.exportBytes("triangle.glb"), exceeded);
 
   const ceiling = 2 ** 31;
   const { scene: largeBudget } = await loadSeed(t, "obj_import/triangle.obj", { limits: { maxTotalBytes: ceiling } });

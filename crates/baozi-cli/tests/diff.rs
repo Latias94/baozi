@@ -89,6 +89,55 @@ fn diff_reports_authored_node_visibility() {
 }
 
 #[test]
+fn diff_reports_each_changed_boolean_animation_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = include_str!("../../../fuzz/corpus/gltf_import/node_visibility.gltf");
+    fs::write(dir.path().join("reveal.gltf"), clip).unwrap();
+    fs::write(
+        dir.path().join("hidden.gltf"),
+        clip.replace("AAAAAAAAgD8A/w==", "AAAAAAAAgD8AAA=="),
+    )
+    .unwrap();
+    let difference = report(
+        run(dir.path(), "reveal.gltf", "hidden.gltf", &["--json"]),
+        3,
+    );
+    assert_eq!(
+        difference["differences"],
+        json!([{"path": "animations[0].channels[0].values[1]", "left": true, "right": false}])
+    );
+}
+
+#[test]
+fn diff_reports_effective_visibility_when_only_a_mesh_ancestor_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../fuzz/corpus/gltf_import/node_visibility.gltf"
+    ))
+    .unwrap();
+    document.as_object_mut().unwrap().remove("animations");
+    document["scenes"][0]["nodes"] = json!([0, 1]);
+    document["nodes"] = json!([
+        {"children": [2], "extensions": {"KHR_node_visibility": {"visible": false}}},
+        {},
+        {"mesh": 0}
+    ]);
+    fs::write(dir.path().join("hidden.gltf"), document.to_string()).unwrap();
+    document["nodes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("children");
+    document["nodes"][1]["children"] = json!([2]);
+    fs::write(dir.path().join("shown.gltf"), document.to_string()).unwrap();
+
+    let diff = report(run(dir.path(), "hidden.gltf", "shown.gltf", &["--json"]), 3);
+    assert_eq!(
+        diff["differences"],
+        json!([{"path": "mesh_instances[0].effective_visibility", "left": false, "right": true}])
+    );
+}
+
+#[test]
 fn compares_sampled_usd_skin_across_text_binary_and_package() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     for right in ["animated_skin.usdc", "animated_skin.usdz"] {
@@ -256,6 +305,8 @@ fn diff_preserves_rigid_world_precision_when_position_morphs_are_inactive() {
     write_diff_scene(dir.path(), "zero.glb", &scene);
     scene[mesh].default_morph_weights[0] = 1.0;
     write_diff_scene(dir.path(), "active.glb", &scene);
+    scene[mesh].primitives[0].morph_deltas[0].positions = Some(MorphDelta::Dense(vec![[0.0; 3]]));
+    write_diff_scene(dir.path(), "zero-displacement.glb", &scene);
 
     let compare = |other| {
         run(
@@ -266,6 +317,7 @@ fn diff_preserves_rigid_world_precision_when_position_morphs_are_inactive() {
         )
     };
     assert_eq!(report(compare("zero.glb"), 0)["equal"], true);
+    assert_eq!(report(compare("zero-displacement.glb"), 0)["equal"], true);
     let different = report(compare("active.glb"), 3);
     assert_eq!(different["differences"][0]["path"], "pose.bounds");
 }
@@ -319,6 +371,47 @@ fn pose_compares_reflected_front_faces_even_when_all_world_positions_match() {
     assert!(differences.iter().all(|entry| {
         let path = entry["path"].as_str().unwrap();
         path.starts_with("pose.") && path.contains(".connectivity")
+    }));
+}
+
+#[test]
+fn pose_compares_reflected_polygon_winding_with_identical_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let quad = r#"#usda 1.0
+(
+    defaultPrim = "Quad"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def Mesh "Quad" {
+    uniform token subdivisionScheme = "none"
+    double3 xformOp:scale = (1, 1, 1)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1)]
+}
+"#;
+    fs::write(dir.path().join("quad.usda"), quad).unwrap();
+    fs::write(
+        dir.path().join("reflected.usda"),
+        quad.replace("(1, 1, 1)", "(-1, 1, 1)"),
+    )
+    .unwrap();
+    let diff = report(
+        run(
+            dir.path(),
+            "quad.usda",
+            "reflected.usda",
+            &["--json", "--pose-at", "0", "--tolerance", "0"],
+        ),
+        3,
+    );
+    assert!(diff["differences"].as_array().unwrap().iter().all(|row| {
+        row["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("pose.mesh_instances[0].placements[0].primitives[0].connectivity")
     }));
 }
 
