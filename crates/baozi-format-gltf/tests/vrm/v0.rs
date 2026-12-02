@@ -278,6 +278,8 @@ fn vrm0_imports_meta_humanoid_expressions_springs_and_mtoon_strict() {
     assert!(!humanoid.human_bones.contains_key("chest"));
 
     let fp = avatar.first_person.as_ref().expect("first_person");
+    assert_eq!(fp.first_person_bone, Some(NodeId(1)));
+    assert!(!fp.metadata.contains_key("firstPersonBone"));
     assert_eq!(fp.mesh_annotations.len(), 2);
     assert!(
         fp.mesh_annotations
@@ -383,6 +385,39 @@ fn vrm0_imports_meta_humanoid_expressions_springs_and_mtoon_strict() {
     let pbr = &scene.materials[2];
     assert_eq!(pbr.shading_model, ShadingModel::PbrMetallicRoughness);
     assert_eq!(pbr.pbr_metallic_roughness.unwrap().metallic, 0.75);
+}
+
+#[test]
+fn vrm0_first_person_bone_sentinel_uses_the_default_reference_frame() {
+    let mut document = vrm0_document();
+    let first_person = &mut document["extensions"]["VRM"]["firstPerson"];
+    first_person["firstPersonBone"] = json!(-1);
+    let report = read(ImportMode::Strict, &document).unwrap();
+    let avatar = report.scene.vrm.as_ref().unwrap().avatar.as_ref().unwrap();
+    assert_eq!(
+        avatar.first_person.as_ref().unwrap().first_person_bone,
+        None
+    );
+    assert_eq!(
+        avatar.look_at.as_ref().unwrap().offset_from_head_bone,
+        Some([0.0, 0.06, 0.02])
+    );
+
+    document["extensions"]["VRM"]["firstPerson"]["firstPersonBone"] = json!(99);
+    assert!(read(ImportMode::Strict, &document).is_err());
+    let report = read(ImportMode::Lenient, &document).unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "gltf-vrm0")
+    );
+    let avatar = report.scene.vrm.as_ref().unwrap().avatar.as_ref().unwrap();
+    assert_eq!(
+        avatar.first_person.as_ref().unwrap().first_person_bone,
+        None
+    );
+    assert_eq!(avatar.look_at.as_ref().unwrap().offset_from_head_bone, None);
 }
 
 #[test]

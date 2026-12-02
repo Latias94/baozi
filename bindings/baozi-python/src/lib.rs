@@ -19,7 +19,9 @@ use pyo3::types::{PyBytes, PyDict};
 use self::buffer::ReadOnlyBuffer;
 use self::mesh::{Mesh, Primitive, TexcoordInfo};
 use self::options::LoadOptions;
-use self::report::{Diagnostic, ExportReport, ImportReport, ObservedAsset, SourceLocation};
+use self::report::{
+    Diagnostic, ExportBytesResult, ExportReport, ImportReport, ObservedAsset, SourceLocation,
+};
 use self::scene::{Animation, Bounds, Material, Node, Scene};
 
 fn repr_option(value: Option<impl std::fmt::Debug>) -> String {
@@ -77,11 +79,12 @@ fn load_bytes(
     ImportReport::new(py, report, options.limits)
 }
 
-/// Native module re-exported by the typed `baozi` package.
+/// Native module re-exported by the typed `baozi3d` package.
 #[pymodule(gil_used = true)]
-fn _baozi(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
     error::register(module)?;
     module.add_class::<ImportReport>()?;
+    module.add_class::<ExportBytesResult>()?;
     module.add_class::<ExportReport>()?;
     module.add_class::<Diagnostic>()?;
     module.add_class::<SourceLocation>()?;
@@ -108,8 +111,8 @@ mod tests {
     fn rlib_loads_an_asset_and_raises_the_structured_limit_error() {
         Python::initialize();
         Python::attach(|py| {
-            let module = PyModule::new(py, "_baozi").unwrap();
-            _baozi(&module).unwrap();
+            let module = PyModule::new(py, "_baozi3d").unwrap();
+            _baozi3d(&module).unwrap();
             let input = PyBytes::new(
                 py,
                 include_bytes!("../../../fuzz/corpus/obj_import/triangle.obj"),

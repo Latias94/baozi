@@ -33,7 +33,8 @@ pub enum PathError {
 }
 
 /// A UTF-8 asset location. Local paths use `/` separators, are normalized
-/// lexically, and treat `~` as a literal. URI references are stored verbatim.
+/// lexically, and treat `~` as a literal. Hierarchical URIs have dot segments removed
+/// from the path. Other URI components and opaque URIs retain their spelling.
 /// A single ASCII letter followed by a colon is interpreted as a Windows drive prefix.
 /// UNC (`//server/share`), device (`//./device`), and verbatim (`//?/...`)
 /// roots are recognized after converting backslashes to `/`. Three or more
@@ -42,12 +43,15 @@ pub enum PathError {
 pub struct AssetPath(String);
 
 impl AssetPath {
-    /// Normalizes a local path or stores an opaque URI spelling.
+    /// Normalizes a local path or the path component of a hierarchical URI.
     /// The exact spelling `.` denotes the relative root for directory listing.
     pub fn new(path: impl AsRef<str>) -> Result<Self, PathError> {
         let path = path.as_ref();
         validate_input(path)?;
-        if path == "." || has_uri_scheme(path) {
+        if has_uri_scheme(path) {
+            return normalize_uri(path).map(Self);
+        }
+        if path == "." {
             return Ok(Self(path.to_owned()));
         }
         normalize_local(path).map(Self)
@@ -249,6 +253,21 @@ impl fmt::Display for AssetPath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
+}
+
+fn normalize_uri(path: &str) -> Result<String, PathError> {
+    if let Ok(uri) = Uri::parse(path)
+        && uri.path().as_str().starts_with('/')
+        && !uri.scheme().as_str().eq_ignore_ascii_case("data")
+    {
+        // Resolving an absolute reference uses the same dot-segment rules as sidecar resolution.
+        let reference = UriRef::parse(path).map_err(|_| PathError::InvalidUri)?;
+        return reference
+            .resolve_against(&uri.strip_fragment())
+            .map(Uri::into_string)
+            .map_err(|_| PathError::InvalidUri);
+    }
+    Ok(path.to_owned())
 }
 
 fn validate_input(path: &str) -> Result<(), PathError> {

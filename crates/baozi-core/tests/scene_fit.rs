@@ -1,6 +1,6 @@
 use baozi_core::{
     Aabb, AuthoredTransform, Axis, LogicalMesh, Mat4, Node, NormalizeAnchor, Primitive, Quat,
-    Scene, TopologyKind, Vec3,
+    Scene, SceneFitError, TopologyKind, Vec3,
 };
 
 fn points(values: Vec<[f64; 3]>) -> LogicalMesh {
@@ -140,6 +140,16 @@ fn scene_fit_rejects_a_placement_that_would_collapse_under_the_new_root() {
         scene.fit_transform(NormalizeAnchor::Center, Some(1.0)),
         None
     );
+}
+
+#[test]
+fn scene_fit_checks_extent_against_the_requested_target() {
+    let mut scene = Scene::new();
+    scene.add_mesh(points(vec![[0.0; 3], [1e45, 0.0, 0.0]]));
+    assert!(matches!(
+        scene.try_fit_transform_with_worlds(NormalizeAnchor::None, Some(1.0), None),
+        Err(SceneFitError::Unrepresentable)
+    ));
 }
 
 #[test]

@@ -1,7 +1,12 @@
 # Baozi
 
-Baozi loads 3D models into an owned Rust `Scene`. Load files or bytes with the built-in formats,
-compose geometry passes, and export the scene to a file or an application-provided sink.
+Baozi is a Rust library for preprocessing DCC source files into inspectable, reproducible
+engine assets. Its owned `Scene` preserves source semantics such as F64 positions and
+corner-domain attributes before target conditioning.
+
+Inspection reports show coordinate and unit conventions and retained material and skinning
+data. Structured diagnostics describe coordinate and unit conversions, export
+approximations, and losses.
 
 **[Open the Browser Workbench](https://frankorz.com/baozi/demo/)** ·
 **[Read the documentation](https://frankorz.com/baozi/)**
@@ -20,10 +25,11 @@ textures. Screenshot model by theblueturtle_, licensed CC BY 4.0.
 
 ## Language bindings
 
-`@baozi/wasm` builds for Node.js, browsers, and WASM-aware bundlers. It exposes an owned
-scene handle and typed arrays for geometry and exports. Python `baozi` supports CPython 3.9+
-with NumPy arrays and releases the GIL during scene processing. Both packages build from
-the candidate source outside the lockstep Rust workspace.
+`@baozi/wasm` exposes an owned scene handle and typed arrays in Node.js, browsers, and
+WASM-aware bundlers. Use `loadBundle` to import a primary file with its sidecars.
+Python `baozi3d` supports CPython 3.9+ with NumPy views and structured byte export reports.
+It releases the GIL during scene processing. Both packages build from the candidate source
+outside the lockstep Rust workspace.
 [WASM package](bindings/baozi-wasm/README.md) · [Python package](bindings/baozi-python/README.md)
 
 ## Quick start

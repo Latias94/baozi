@@ -24,19 +24,30 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Test the corpus runner
         run: python -B -m unittest discover -s scripts/tests -p test_wild_corpus.py
+      - name: Install the Khronos glTF Validator
+        run: |
+          validator_dir=$(mktemp -d "$RUNNER_TEMP/baozi-gltf-validator.XXXXXX")
+          npm --prefix "$validator_dir" install --no-save --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
+          echo "BAOZI_GLTF_VALIDATOR=$validator_dir/node_modules/gltf-validator" >> "$GITHUB_ENV"
       - name: Build Baozi
         run: cargo build --locked --release -p baozi-cli
       - name: Scan pinned fixtures
         run: >-
           python scripts/run_wild_corpus.py --baozi target/release/baozi
-          --report-dir target/wild-corpus --timeout 10 --max-assets 36 --
+          --report-dir target/wild-corpus --timeout 10 --max-assets 64
+          --expect docs/testing/corpus-fidelity.json
+          --gltf-validator "$BAOZI_GLTF_VALIDATOR" --require-gltf-validator --
           tools/consumers/assets/fixtures/upstream/Models
           tools/consumers/assets/fixtures/references/assimp/test/models
           tools/consumers/assets/fixtures/openusd
           crates/baozi-cli/tests/fixtures
+          web/demo/app/public/samples
 
       - name: Upload corpus reports
         if: always()

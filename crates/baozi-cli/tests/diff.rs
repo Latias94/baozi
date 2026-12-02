@@ -3,7 +3,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use baozi::scene::{
-    AuthoredTransform, InfluenceRows, LogicalMesh, Node, Primitive, Skin, TopologyKind,
+    AuthoredTransform, InfluenceRows, LogicalMesh, MorphDelta, MorphTargetDeltas, MorphTargetInfo,
+    Node, Primitive, Skin, TopologyKind,
 };
 use baozi::{ExportMode, Exporter, Mat4, Quat, Scene, SceneSpace, Vec3};
 use serde_json::{Value, json};
@@ -97,6 +98,143 @@ fn different_topologies_return_exit_three_with_ordered_differences() {
             ]
         })
     );
+}
+
+#[test]
+fn material_variants_compare_names_and_bindings_independently_of_mapping_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = json!({"material": 0, "variants": [0]});
+    let second = json!({"material": 1, "variants": [1]});
+    let extension = "KHR_materials_variants";
+    for (stem, name, mappings) in [
+        ("left", "warm", json!([first, second])),
+        ("reordered", "warm", json!([second, first])),
+        ("renamed", "neutral", json!([first, second])),
+        (
+            "remapped",
+            "warm",
+            json!([{"material": 1, "variants": [0]}, {"material": 0, "variants": [1]}]),
+        ),
+    ] {
+        write_indexed_triangle(dir.path(), stem, [0, 1, 2], false);
+        let path = dir.path().join(format!("{stem}.gltf"));
+        let mut gltf: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        gltf["materials"] = json!([{"name": "red"}, {"name": "blue"}]);
+        gltf["extensionsUsed"] = json!([extension]);
+        gltf["extensions"] = json!({(extension): {"variants": [{"name": name}, {"name": "cool"}]}});
+        gltf["meshes"][0]["primitives"][0]["extensions"] =
+            json!({(extension): {"mappings": mappings}});
+        fs::write(path, gltf.to_string()).unwrap();
+    }
+    let compare = |other| run(dir.path(), "left.gltf", other, &["--json"]);
+    assert_eq!(report(compare("reordered.gltf"), 0)["equal"], true);
+    let renamed = report(compare("renamed.gltf"), 3);
+    assert_eq!(
+        renamed["differences"][0]["path"],
+        "material_variants[0].name"
+    );
+    let remapped = report(compare("remapped.gltf"), 3);
+    assert!(
+        remapped["differences"][0]["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("meshes[0].primitives[0].material_variants")
+    );
+}
+
+#[test]
+fn diff_prints_both_inputs_diagnostics_before_a_fatal_import_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("left.obj"),
+        format!("mtllib absent.mtl\n{OBJ_VERTICES}f 1 2 3\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("right.obj"),
+        b"# \xff\nv 0 0 0\nv invalid\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), "left.obj", "right.obj", &["--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 3, "{stderr}");
+    assert!(
+        lines[0].starts_with("import: warning[obj.mtl_unavailable]"),
+        "{stderr}"
+    );
+    assert!(
+        lines[1].starts_with("import: warning[obj.invalid_utf8_replaced]"),
+        "{stderr}"
+    );
+    assert!(lines[2].starts_with("error: import right.obj:"), "{stderr}");
+}
+
+#[test]
+fn diff_compares_wide_bounds_before_outward_rounding() {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, x) in [
+        ("left.ply", 0.999_999_999_f64),
+        ("right.ply", 1.000_000_001),
+    ] {
+        fs::write(dir.path().join(file), format!("ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nend_header\n{x} 0 0\n")).unwrap();
+    }
+    let compare = |threshold| {
+        run(
+            dir.path(),
+            "left.ply",
+            "right.ply",
+            &["--json", "--pose-at", "0", "--tolerance", threshold],
+        )
+    };
+    assert_eq!(report(compare("1e-8"), 0)["equal"], true);
+    let different = report(compare("0"), 3);
+    for (index, expected) in ["bounds", "pose.bounds"].into_iter().enumerate() {
+        let bound = &different["differences"][index];
+        assert_eq!(bound["path"], expected);
+        assert_eq!(bound["left"]["min"][0], 0.999_999_999);
+        assert_eq!(bound["right"]["max"][0], 1.000_000_001);
+    }
+}
+
+#[test]
+fn diff_preserves_rigid_world_precision_when_position_morphs_are_inactive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mut node = Node::new();
+    node.transform = AuthoredTransform::Trs {
+        translation: Vec3::new(16_777_216.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    let node = scene.add_root_node(node);
+    let primitive = Primitive::new(TopologyKind::Points, vec![[0.5_f32, 0.0, 0.0]].into());
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    scene.add_mesh_instance(node, mesh).unwrap();
+    write_diff_scene(dir.path(), "rigid.glb", &scene);
+    scene[mesh].morph_targets.push(MorphTargetInfo::default());
+    scene[mesh].default_morph_weights.push(0.0);
+    let mut deltas = MorphTargetDeltas::default();
+    deltas.positions = Some(MorphDelta::Dense(vec![[4.0, 0.0, 0.0]]));
+    scene[mesh].primitives[0].morph_deltas.push(deltas);
+    write_diff_scene(dir.path(), "zero.glb", &scene);
+    scene[mesh].default_morph_weights[0] = 1.0;
+    write_diff_scene(dir.path(), "active.glb", &scene);
+
+    let compare = |other| {
+        run(
+            dir.path(),
+            "rigid.glb",
+            other,
+            &["--json", "--pose-at", "0", "--tolerance", "0"],
+        )
+    };
+    assert_eq!(report(compare("zero.glb"), 0)["equal"], true);
+    let different = report(compare("active.glb"), 3);
+    assert_eq!(different["differences"][0]["path"], "pose.bounds");
 }
 
 #[test]

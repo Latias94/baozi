@@ -1,4 +1,4 @@
-use crate::{MetadataMap, NodeId, ValidationError, validate::check_id};
+use crate::{MetadataMap, NodeId, Scene, ValidationError, validate::check_id};
 
 use super::{remap_id, reserve};
 
@@ -335,6 +335,14 @@ impl VrmSpring {
             center: None,
             metadata: MetadataMap::new(),
         }
+    }
+
+    pub(super) fn has_ordered_joints(&self, scene: &Scene) -> bool {
+        // Scene hierarchy and joint IDs have already been validated.
+        self.joints.windows(2).all(|pair| {
+            std::iter::successors(scene[pair[1].node].parent, |&node| scene[node].parent)
+                .any(|ancestor| ancestor == pair[0].node)
+        })
     }
 }
 

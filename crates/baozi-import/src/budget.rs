@@ -9,28 +9,39 @@ use baozi_core::MetadataValue;
 use crate::util::alloc::try_reserve_exact;
 use crate::{ImportError, ImportLimits, IoError};
 
-/// A thread-safe total byte limit shared by resource readers and decoders.
+/// A thread-safe ledger for total bytes and custom properties across an import.
 #[derive(Debug, Clone)]
 pub struct SharedByteBudget(Arc<ByteBudget>);
 
 #[derive(Debug)]
 struct ByteBudget {
-    used: Mutex<u64>,
+    usage: Mutex<BudgetUsage>,
     maximum: u64,
+}
+
+#[derive(Debug, Default)]
+struct BudgetUsage {
+    bytes: u64,
+    custom_properties: usize,
+    custom_property_bytes: u64,
 }
 
 impl SharedByteBudget {
     /// Creates an empty budget with the given byte limit.
     pub fn new(maximum: u64) -> Self {
         Self(Arc::new(ByteBudget {
-            used: Mutex::new(0),
+            usage: Mutex::default(),
             maximum,
         }))
     }
 
     /// Returns the bytes currently reserved or committed across all clones.
     pub fn used(&self) -> u64 {
-        *self.0.used.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0
+            .usage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .bytes
     }
 
     /// Charges bytes to the budget and returns a guard that can commit or roll back the charge.
@@ -57,8 +68,8 @@ impl SharedByteBudget {
     }
 
     fn charge_io(&self, resource: &'static str, length: u64) -> Result<(), IoError> {
-        let mut used = self.0.used.lock().unwrap_or_else(PoisonError::into_inner);
-        *used = self.checked_total(resource, *used, length)?;
+        let mut usage = self.0.usage.lock().unwrap_or_else(PoisonError::into_inner);
+        usage.bytes = self.checked_total(resource, usage.bytes, length)?;
         Ok(())
     }
 
@@ -87,8 +98,33 @@ impl SharedByteBudget {
 
     pub(crate) fn release(&self, length: u64) {
         if length != 0 {
-            *self.0.used.lock().unwrap_or_else(PoisonError::into_inner) -= length;
+            self.0
+                .usage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .bytes -= length;
         }
+    }
+
+    fn charge_custom_property(&self, limits: ImportLimits, length: u64) -> Result<(), ImportError> {
+        let mut usage = self.0.usage.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = usage
+            .custom_properties
+            .checked_add(1)
+            .ok_or_else(|| ImportError::invalid_data("custom property count overflow"))?;
+        ImportLimits::check_count("custom properties", count, limits.max_custom_properties)?;
+        let bytes = usage
+            .custom_property_bytes
+            .checked_add(length)
+            .ok_or_else(|| ImportError::invalid_data("custom property byte count overflow"))?;
+        let resource = "custom property bytes";
+        ImportLimits::check_bytes(resource, bytes, limits.max_custom_property_bytes)?;
+        usage.bytes = self
+            .checked_total(resource, usage.bytes, length)
+            .map_err(import_limit)?;
+        usage.custom_properties = count;
+        usage.custom_property_bytes = bytes;
+        Ok(())
     }
 }
 
@@ -145,7 +181,7 @@ impl Drop for ByteReservation {
     }
 }
 
-/// Per-decoder geometry, image, and custom property quotas backed by a shared byte budget.
+/// Per-decoder geometry and image quotas backed by a shared byte and custom property budget.
 #[derive(Debug)]
 pub struct DecodeBudget {
     limits: ImportLimits,
@@ -154,11 +190,10 @@ pub struct DecodeBudget {
     vertices: Cell<usize>,
     indices: Cell<usize>,
     image_bytes: Cell<u64>,
-    custom_properties: Cell<(usize, u64)>,
 }
 
 impl DecodeBudget {
-    /// Starts with empty decoder quotas on the supplied ledger.
+    /// Starts with empty geometry and image quotas on the supplied ledger.
     pub fn new(limits: ImportLimits, bytes: SharedByteBudget) -> Self {
         Self {
             limits,
@@ -167,7 +202,6 @@ impl DecodeBudget {
             vertices: Cell::new(0),
             indices: Cell::new(0),
             image_bytes: Cell::new(0),
-            custom_properties: Cell::new((0, 0)),
         }
     }
 
@@ -235,33 +269,12 @@ impl DecodeBudget {
         key_bytes: usize,
         payload_bytes: usize,
     ) -> Result<(), ImportError> {
-        let (count, bytes) = self.custom_properties.get();
-        let count = count
-            .checked_add(1)
-            .ok_or_else(|| ImportError::invalid_data("custom property count overflow"))?;
-        ImportLimits::check_count(
-            "custom properties",
-            count,
-            self.limits.max_custom_properties,
-        )?;
         let length = array_bytes(&[
             (1, size_of::<(String, MetadataValue)>()),
             (key_bytes, 1),
             (payload_bytes, 1),
         ])?;
-        let bytes = bytes
-            .checked_add(length)
-            .ok_or_else(|| ImportError::invalid_data("custom property byte count overflow"))?;
-        ImportLimits::check_bytes(
-            "custom property bytes",
-            bytes,
-            self.limits.max_custom_property_bytes,
-        )?;
-        self.bytes
-            .reserve("custom property bytes", length)?
-            .commit();
-        self.custom_properties.set((count, bytes));
-        Ok(())
+        self.bytes.charge_custom_property(self.limits, length)
     }
 
     /// Charges arrays specified by `(element count, element size in bytes)` pairs.

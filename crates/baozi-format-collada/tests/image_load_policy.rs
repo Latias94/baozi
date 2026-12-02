@@ -240,9 +240,7 @@ impl SidecarIo {
     fn primary_observation(&self) -> ObservedAsset {
         ObservedAsset::new(
             self.primary.clone(),
-            AssetObservation::Loaded {
-                byte_len: self.source.len() as u64,
-            },
+            AssetObservation::loaded(self.source.len() as u64),
         )
     }
 }

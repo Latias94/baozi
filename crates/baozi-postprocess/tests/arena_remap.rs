@@ -4,6 +4,7 @@ use baozi_core::{
     Material, MaterialId, MaterialVariant, MeshId, MetadataMap, MetadataValue, Node, NodeId,
     PbrMetallicRoughness, Primitive, Quat, Scene, Texture, TextureBinding, TextureRole,
     TopologyKind, Vec3,
+    vrm::{VrmAvatar, VrmData, VrmFirstPerson, VrmSpecVersion},
 };
 use baozi_postprocess::{
     CancellationToken, OptimizeGraph, PassContext, Pipeline, PostProcessErrorKind,
@@ -22,6 +23,37 @@ fn translated_node(x: f32) -> Node {
         scale: Vec3::ONE,
     };
     node
+}
+
+#[test]
+fn optimize_graph_keeps_and_rebases_the_legacy_first_person_bone() {
+    let mut scene = Scene::new();
+    let empty = scene.add_root_node(Node::new());
+    let bone = scene.add_root_node(Node::new());
+    let mut first_person = VrmFirstPerson::new(Vec::new());
+    first_person.first_person_bone = Some(bone);
+    let mut avatar = VrmAvatar::new("0.0");
+    avatar.first_person = Some(first_person);
+    let mut vrm = VrmData::new(VrmSpecVersion::V0);
+    vrm.avatar = Some(avatar);
+    scene.vrm = Some(Box::new(vrm));
+
+    let mut context = PassContext::default().with_arena_remap(&scene);
+    OptimizeGraph::default()
+        .run(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(scene.nodes.len(), 1);
+    assert_eq!(context.arena_remap().unwrap().node(empty), Some(None));
+    assert_eq!(
+        scene
+            .vrm
+            .as_ref()
+            .unwrap()
+            .referenced_nodes()
+            .collect::<Vec<_>>(),
+        [NodeId(0)]
+    );
+    scene.validate().unwrap();
 }
 
 fn triangle(x: f32) -> Primitive {

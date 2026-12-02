@@ -1,7 +1,13 @@
 use baozi_core::{
-    AuthoredTransform, LogicalMesh, Node, Primitive, Quat, Scene, TopologyKind, Vec3,
+    AuthoredTransform, CancellationToken, LogicalMesh, Node, Primitive, Quat, Scene, TopologyKind,
+    Vec3,
 };
-use baozi_eval::quality::{analyze_mesh_quality, analyze_scene_quality};
+use baozi_eval::{
+    EvalError,
+    quality::{
+        analyze_mesh_quality, analyze_scene_quality, analyze_scene_quality_with_cancellation,
+    },
+};
 
 const CUBE: [[f64; 3]; 8] = [
     [0.0, 0.0, 0.0],
@@ -212,6 +218,20 @@ fn scene_quality_counts_placements_and_preserves_precision_under_large_translati
     assert_eq!(report.surface_area, 104.0);
     assert_eq!(report.signed_volume, 48.0);
     assert!(report.is_watertight);
+}
+
+#[test]
+fn scene_quality_honors_cancellation() {
+    let mut scene = Scene::new();
+    scene.add_mesh(cube(true, false, 0.0));
+    let cancellation = CancellationToken::new();
+    let report = analyze_scene_quality_with_cancellation(&scene, Some(&cancellation)).unwrap();
+    assert_eq!(report, analyze_scene_quality(&scene).unwrap());
+    cancellation.cancel();
+    assert!(matches!(
+        analyze_scene_quality_with_cancellation(&scene, Some(&cancellation)),
+        Err(EvalError::Cancelled)
+    ));
 }
 
 #[test]

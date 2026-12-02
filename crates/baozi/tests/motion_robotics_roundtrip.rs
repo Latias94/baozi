@@ -62,7 +62,7 @@ fn bvh_to_glb_and_usdz_preserve_joint_world_motion_between_source_frames() {
     use baozi::eval::{SceneEvaluator, ScenePose};
     use baozi::scene::AnimationClipId;
 
-    let input = include_bytes!("../../../fuzz/corpus/bvh_import/motion.bvh");
+    let input = include_bytes!("fixtures/motion.bvh");
     let importer = Importer::default().with_mode(ImportMode::Strict);
     let scene = importer.read_bytes("motion.bvh", input).unwrap().scene;
     let joint = |scene: &Scene| {
@@ -122,19 +122,13 @@ fn bvh_to_glb_and_usdz_preserve_joint_world_motion_between_source_frames() {
 #[cfg(feature = "format-urdf")]
 #[test]
 fn urdf_geometry_roundtrips_through_glb_and_usdz() {
-    robot_geometry(
-        "hinge.urdf",
-        include_bytes!("../../../fuzz/corpus/urdf_import/hinge.urdf"),
-    );
+    robot_geometry("hinge.urdf", include_bytes!("fixtures/hinge.urdf"));
 }
 
 #[cfg(feature = "format-mjcf")]
 #[test]
 fn mjcf_geometry_roundtrips_through_glb_and_usdz() {
-    robot_geometry(
-        "arm.mjcf",
-        include_bytes!("../../../fuzz/corpus/mjcf_import/arm.mjcf"),
-    );
+    robot_geometry("arm.mjcf", include_bytes!("fixtures/arm.mjcf"));
 }
 
 #[cfg(any(feature = "format-urdf", feature = "format-mjcf"))]

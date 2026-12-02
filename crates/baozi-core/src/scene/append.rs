@@ -2,8 +2,9 @@ use std::ops::Index;
 
 use super::{Scene, arena_id};
 use crate::{
-    AnimationClipId, AnimationTarget, CameraId, ImageId, LightId, MaterialId, MaterialVariantId,
-    MeshId, MeshInstanceId, NodeId, SamplerId, SceneSpace, SkinId, TextureId, ValidationError,
+    AnimationClipId, AnimationTarget, CameraId, GltfAnimationPointer, GltfPointerHost, ImageId,
+    LightId, MaterialId, MaterialVariantId, MeshId, MeshInstanceId, NodeId, SamplerId, SceneSpace,
+    SkinId, TextureId, ValidationError,
 };
 
 macro_rules! append_arenas {
@@ -240,7 +241,9 @@ pub(super) fn check_remappable_animations(scene: &Scene) -> Result<(), Validatio
         .animations
         .iter()
         .flat_map(|clip| &clip.channels)
-        .any(|channel| matches!(channel.target, AnimationTarget::Pointer(_)))
+        .any(|channel| {
+            matches!(&channel.target, AnimationTarget::Pointer(path) if GltfAnimationPointer::parse(path).is_none())
+        })
     {
         return Err(ValidationError::UnsupportedSceneReference(OPAQUE_POINTERS));
     }
@@ -315,8 +318,22 @@ impl SceneRemap<'_> {
                 | AnimationTarget::SparseMorphWeight { instance, .. } => {
                     *instance = self.require_id(*instance)?;
                 }
-                AnimationTarget::Pointer(_) => {
-                    return Err(ValidationError::UnsupportedSceneReference(OPAQUE_POINTERS));
+                AnimationTarget::Pointer(path) => {
+                    let pointer = GltfAnimationPointer::parse(path)
+                        .ok_or(ValidationError::UnsupportedSceneReference(OPAQUE_POINTERS))?;
+                    let host = match pointer.host() {
+                        GltfPointerHost::Material(id) => {
+                            GltfPointerHost::Material(self.require_id(id)?)
+                        }
+                        GltfPointerHost::Camera(id) => {
+                            GltfPointerHost::Camera(self.require_id(id)?)
+                        }
+                        GltfPointerHost::Light(id) => GltfPointerHost::Light(self.require_id(id)?),
+                    };
+                    *path = pointer
+                        .with_host(host)
+                        .expect("host arena is unchanged")
+                        .to_string();
                 }
             }
         }

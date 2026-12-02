@@ -47,9 +47,11 @@ Enable `eval` for animation sampling, skinning, morphs and GPU buffer packing th
 the `VertexLayout` derive. `image-codec` adds `DecodeImagesToRaw` for upload-ready RGBA8
 and `TextureTranscoder` for in-memory PNG, WebP, and KTX2 UASTC output.
 
-`archive` exposes the bounded ZIP asset backend. `mint`, `glam`, and `bytemuck` add math
+`archive` exposes the bounded ZIP asset backend and is enabled by `format-usd` and `format-3mf`.
+`mint`, `glam`, and `bytemuck` add math
 interop, `serde` enables scene serialization, and `tracing` adds spans for import and the
-enabled post-processing pipeline. `all-formats` enables all nine `format-*` features listed
-by the default importer, including the VRM extension to glTF.
+enabled post-processing pipeline. `all-formats` enables `format-stl`, `format-obj`, `format-ply`,
+`format-gltf`, `format-3mf`, `format-vrm`, `format-fbx`, `format-collada`, `format-usd`,
+`format-bvh`, `format-urdf`, and `format-mjcf`.
 
 Licensed under MIT or Apache-2.0.

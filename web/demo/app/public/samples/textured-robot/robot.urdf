@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<robot name="textured_robot">
+  <link name="base">
+    <visual>
+      <geometry><mesh filename="meshes/part.obj"/></geometry>
+    </visual>
+  </link>
+</robot>

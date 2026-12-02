@@ -1584,10 +1584,11 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
         "scenes": [{"nodes": [0]}, {"nodes": [2]}],
         "nodes": [
             {"name": "Unselected"}, {"name": "Unused"},
-            {"name": "Hips", "children": [3]},
+            {"name": "Hips", "children": [3, 4]},
             {"name": "Head", "mesh": 0, "extensions": {
                 "VRMC_node_constraint": {"specVersion": "1.0", "constraint": {"rotation": {"source": 2, "weight": 0.5}}}
-            }}
+            }},
+            {"name": "Tail"}
         ],
         "meshes": [{"primitives": [{
             "mode": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 1},
@@ -1612,7 +1613,7 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
             "VRMC_vrm": {
                 "specVersion": "1.0",
                 "meta": {"name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/", "thumbnailImage": 2},
-                "humanoid": {"humanBones": {"hips": {"node": 2}, "head": {"node": 3}, "tail": {"node": 3}}},
+                "humanoid": {"humanBones": {"hips": {"node": 2}, "head": {"node": 3}, "tail": {"node": 4}}},
                 "expressions": {"preset": {"happy": {
                     "morphTargetBinds": [{"node": 3, "index": 0, "weight": 0.5}],
                     "materialColorBinds": [{"material": 1, "type": "color", "targetValue": [0.25, 0.5, 0.75, 1.0]}]
@@ -1649,7 +1650,7 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
     assert_eq!(avatar.pointer("/meta/thumbnailImage"), Some(&json!(1)));
     assert_eq!(
         avatar.pointer("/humanoid/humanBones/tail/node"),
-        Some(&json!(1))
+        Some(&json!(2))
     );
     assert_eq!(
         avatar.pointer("/expressions/preset/happy/materialColorBinds/0/material"),
@@ -1675,7 +1676,7 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
     let copy = importer().read_bytes("avatar.glb", &glb).unwrap().scene;
     let vrm = copy.vrm.as_deref().unwrap();
     assert_eq!(vrm.human_bone("head"), Some(NodeId(1)));
-    assert_eq!(vrm.human_bone("tail"), Some(NodeId(1)));
+    assert_eq!(vrm.human_bone("tail"), Some(NodeId(2)));
     let thumbnail = vrm
         .avatar
         .as_ref()

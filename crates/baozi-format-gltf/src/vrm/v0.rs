@@ -481,23 +481,32 @@ fn convert_first_person(
             }
         }
     }
-    let first_person = if annotations.is_empty() && raw.first_person_bone.is_none() {
+    let bone = match raw.first_person_bone {
+        Some(index) if index < doc.nodes.len() => Some(NodeId(id(index)?)),
+        Some(index) => {
+            report(
+                ctx,
+                format!("VRM firstPersonBone node {index} is out of range"),
+            )?;
+            None
+        }
+        None => None,
+    };
+    let first_person = if annotations.is_empty() && bone.is_none() {
         None
     } else {
         let mut fp = VrmFirstPerson::new(annotations);
-        if let Some(bone) = raw.first_person_bone {
-            fp.metadata
-                .insert("firstPersonBone".into(), MetadataValue::Uint(bone as u64));
-        }
+        fp.first_person_bone = bone;
         Some(fp)
     };
 
     let mut look_at = VrmLookAt::default();
     let mut has_look_at = false;
-    if let Some(offset) = raw
-        .first_person_bone_offset
-        .as_ref()
-        .and_then(RawVec3::to_array)
+    if (raw.first_person_bone.is_none() || bone.is_some())
+        && let Some(offset) = raw
+            .first_person_bone_offset
+            .as_ref()
+            .and_then(RawVec3::to_array)
     {
         look_at.offset_from_head_bone = Some(offset);
         has_look_at = true;

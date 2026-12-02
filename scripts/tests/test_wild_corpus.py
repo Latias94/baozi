@@ -3,9 +3,11 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -42,17 +44,31 @@ if operation == "inspect":
     else:
         if source.suffix.lower() == ".gltf":
             assert source.with_name("mesh data.bin").read_bytes() == b"sidecar"
+        format_id = source.suffix.lower().removeprefix(".")
+        if format_id == "xml":
+            format_id = "mjcf"
+        elif format_id not in {"bvh", "urdf", "mjcf"}:
+            format_id = "gltf"
+        features = {"skins": [{"kind": "skin", "id": 0}]}
+        if source.stem == "mode-count" and strict:
+            features["skins"] = []
+        if source.stem == "many-labels":
+            features.update({f"a{i:02}": [{"kind": "scene"}] for i in range(65)})
         print(json.dumps({
-            "format": "gltf",
-            "counts": {"vertices": 3},
-            "features": {"skins": [{"kind": "skin", "id": 0}]},
+            "format": format_id,
+            "counts": {"vertices": 3, "meshes": 1 if source.stem == "mode-count" and strict else 2},
+            "features": features,
             "diagnostics": [{"code": "sample.notice", "message": "protected message"}],
         }))
 else:
     assert operation == "convert"
     destination, = outputs
     assert destination.parent == Path.cwd() and destination.parent != source.parent
-    assert flags[flags.index("--preset") + 1] == "gpu"
+    preset = flags[flags.index("--preset") + 1]
+    if source.stem == "precision" and destination.suffix == ".glb":
+        assert preset in {"gpu", "none"}
+    else:
+        assert preset == "gpu"
     assert flags[flags.index("--loss-policy") + 1] == "lenient"
     if source.stem == "strict-convert-reject" and strict:
         sys.exit("error: import " + str(source) + ": strict conversion rejection")
@@ -62,9 +78,15 @@ else:
         raise SystemExit(101)
     if source.stem == "large-stderr" and destination.suffix == ".usdz":
         sys.stderr.write("x" * 1024)
+    if source.stem == "precision" and destination.suffix == ".glb" and preset == "none":
+        print("export: warning[gltf.position_precision]: protected export message", file=sys.stderr)
     if source.stem != "missing-output":
-        destination.write_bytes({".glb": b"glTF", ".usdz": b"PK\x03\x04"}[destination.suffix])
+        destination.write_bytes({".glb": b"glTF", ".usdz": b"PK\x03\x04"}[destination.suffix]
+                                + (b"strict" if strict else b"lenient"))
 """
+
+
+FIDELITY_SCHEMA = "baozi-corpus-fidelity/v1"
 
 
 class WildCorpusTests(unittest.TestCase):
@@ -78,6 +100,10 @@ class WildCorpusTests(unittest.TestCase):
         self.fake = self.base / "fake.py"
         self.fake.write_text(FAKE_BAOZI, encoding="utf-8")
         self.asset("mesh data.bin", b"sidecar")
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("BAOZI_GLTF_VALIDATOR", None)
 
     def asset(self, name, contents=b"fixture"):
         path = self.assets / name
@@ -89,11 +115,11 @@ class WildCorpusTests(unittest.TestCase):
         run_command = corpus.run_command
 
         def run_fake(command, directory, timeout, *limits):
-            return run_command(
-                [sys.executable, str(self.fake), *command[1:]], directory, timeout, *limits,
-            )
+            if command[1] in {"inspect", "convert"}:
+                command = [sys.executable, "-B", str(self.fake), *command[1:]]
+            return run_command(command, directory, timeout, *limits)
 
-        inputs = [str(self.assets), *arguments] if roots is None else [*arguments, "--", *roots]
+        inputs = [str(self.assets), *arguments] if roots is None else [*arguments, "--", *map(str, roots)]
         with patch.object(corpus, "run_command", side_effect=run_fake):
             with contextlib.redirect_stdout(io.StringIO()):
                 status = corpus.main([
@@ -102,6 +128,36 @@ class WildCorpusTests(unittest.TestCase):
         report = json.loads((self.reports / "report.json").read_bytes())
         markdown = (self.reports / "report.md").read_text(encoding="utf-8")
         return status, report, markdown
+
+    def manifest(self, *rows):
+        path = self.base / "expect.json"
+        path.write_text(json.dumps({"schema": FIDELITY_SCHEMA, "assets": rows}), encoding="utf-8")
+        return str(path)
+
+    def validator(self, body, filename="validator module.cjs"):
+        if not shutil.which("node"):
+            self.skipTest("Node.js is required for the offline validator tests")
+        path = self.base / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            """const fs = require('node:fs');
+exports.validateBytes = async (bytes) => {
+    const mode = fs.existsSync('strict.glb') ? 'strict' : 'lenient';
+    if (!(bytes instanceof Uint8Array) || Buffer.from(bytes).toString() !== 'glTF' + mode) {
+        throw new Error('wrong payload or working directory');
+    }
+""" + body + "\n};\n",
+            encoding="utf-8",
+        )
+        return str(path)
+
+    def assert_cli_error(self, message, *arguments, roots=None):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            self.run_harness(*arguments, roots=roots)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(message, stderr.getvalue())
+        self.assertFalse(self.reports.exists())
 
     def test_reports_are_deterministic_and_ordinary_rejections_are_not_crashes(self):
         self.asset("nested/recoverable.dae")
@@ -134,6 +190,8 @@ class WildCorpusTests(unittest.TestCase):
         self.assertNotIn(os.fsencode(self.base), first)
         self.assertNotIn(b"protected message", first)
         self.assertFalse((self.assets / "lenient.glb").exists())
+        self.assertEqual(report.keys(), {"schema", "passed", "limits", "selection", "totals", "assets"})
+        self.assertEqual(good["glb_lenient"], {"status": "ok", "exit_code": 0})
 
     def test_selection_limits_report_scope_and_skip_large_inputs(self):
         self.asset("a-big.obj", b"x" * 17)
@@ -170,6 +228,15 @@ class WildCorpusTests(unittest.TestCase):
         status, report, _ = self.run_harness()
         self.assertEqual(status, 0)
         self.assertEqual([row["path"] for row in report["assets"]], ["local.obj"])
+        spec = self.manifest(*[
+            {"path": path, "format": "gltf", "steps": ["inspect_lenient"]}
+            for path in ("local.obj", "linked.obj", "linked-dir/elsewhere.obj")
+        ])
+        status, report, _ = self.run_harness("--expect", spec, "--fidelity-only")
+        self.assertEqual(status, 1)
+        local, *missing = report["fidelity"]["assets"]
+        self.assertTrue(local["passed"])
+        self.assertEqual([entry["issues"] for entry in missing], [[{"reason": "missing_asset"}]] * 2)
 
     def test_legacy_walk_prunes_windows_junctions(self):
         self.asset("junction/ignored.obj")
@@ -264,6 +331,399 @@ class WildCorpusTests(unittest.TestCase):
                 self.assertEqual(result["status"], expected)
                 self.assertLessEqual(len(stdout), corpus.MAX_STDOUT)
                 self.assertLessEqual(len(stderr), corpus.MAX_STDERR)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
+    def test_pipe_readers_share_deadline_after_leader_exits(self):
+        marker = self.base / "survived"
+        descendant = f"import time; time.sleep(1.5); open({str(marker)!r}, 'w').close()"
+        for inherited_pipe, closed_pipe in (("stdout", "stderr"), ("stderr", "stdout")):
+            with self.subTest(pipe=inherited_pipe):
+                source = (f"import subprocess, sys, time; "
+                          f"subprocess.Popen([sys.executable, '-c', {descendant!r}], "
+                          f"{closed_pipe}=subprocess.DEVNULL); time.sleep(0.85)")
+                start = time.monotonic()
+                result, _, _ = corpus.run_command([sys.executable, "-c", source], self.base, 1.2)
+                self.assertEqual(result["status"], "timeout")
+                self.assertLess(time.monotonic() - start, 1.8)
+        time.sleep(0.5)
+        self.assertFalse(marker.exists())
+
+    def test_xml_header_probe_selects_only_mjcf_in_both_modes(self):
+        self.asset("scene.XML", b'\xef\xbb\xbf<?xml version="1.0"?>\n<!-- <note/> -->\n'
+                   b'<!DOCTYPE mujoco [<!ELEMENT mujoco ANY>]>\n<mujoco model="scene"/>')
+        self.asset("notes.xml", b"<!-- <mujoco/> --><note><mujoco/></note>")
+        self.asset("late.xml", b" " * 4096 + b"<mujoco/>")
+        spec = self.manifest({"path": "scene.XML", "format": "mjcf", "steps": ["inspect_strict"]})
+        for options in ((), ("--fidelity-only",)):
+            with self.subTest(options=options):
+                status, report, _ = self.run_harness("--expect", spec, *options)
+                self.assertEqual(status, 0)
+                self.assertEqual([row["path"] for row in report["assets"]], ["scene.XML"])
+        for name in ("notes.xml", "late.xml"):
+            self.assertIsNone(corpus.find_asset(self.assets, 1, name))
+
+    def test_file_identity_deduplicates_hard_links_before_size_and_fidelity(self):
+        original = self.asset("motion.bvh")
+        oversized = self.asset("big.bvh", b"x" * 30)
+        other = self.base / "links"
+        other.mkdir()
+        try:
+            os.link(original, other / original.name)
+            os.link(oversized, other / oversized.name)
+        except OSError as error:
+            self.skipTest(f"hard links unavailable: {error}")
+        spec = self.manifest({"path": original.name, "format": "bvh", "steps": ["inspect_strict"]})
+        for options, omitted_oversized in (((), 1), (("--fidelity-only",), 0)):
+            status, report, _ = self.run_harness(
+                "--expect", spec, "--max-file-bytes", "16", *options, roots=[self.assets, other, self.assets],
+            )
+            self.assertEqual(status, 0)
+            self.assertEqual(report["selection"]["oversized"], omitted_oversized)
+            self.assertEqual([row["path"] for row in report["assets"]], ["motion.bvh"])
+            self.assertEqual(report["fidelity"]["assets"][0]["matched"], {"root": 1, "path": "motion.bvh"})
+
+    def test_case_insensitive_selectors_preserve_disk_spelling(self):
+        actual = self.asset("Motion/MOTION.BVH")
+        if not (self.assets / "motion/motion.bvh").exists():
+            self.skipTest("requires a case-insensitive filesystem")
+        for root, selector, spelling in ((self.assets, "motion/motion.bvh", "Motion/MOTION.BVH"),
+                                         (actual, "motion.bvh", "MOTION.BVH")):
+            spec = self.manifest({"path": selector, "format": "bvh", "steps": ["inspect_strict"]})
+            for options in ((), ("--fidelity-only",)):
+                with self.subTest(root=root, options=options):
+                    status, report, _ = self.run_harness("--expect", spec, *options, roots=[root])
+                    self.assertEqual(status, 0)
+                    self.assertEqual(report["assets"][0]["path"], spelling)
+                    self.assertEqual(report["fidelity"]["assets"][0]["matched"]["path"], spelling)
+
+    def test_inspect_counts_and_feature_entries_require_typed_values(self):
+        valid = {"format": "gltf", "counts": {"meshes": 0}, "diagnostics": [],
+                 "features": {"metadata": [{"kind": "scene"}], "skins": [{"kind": "skin", "id": 0}]}}
+        self.assertEqual(corpus.inspect_summary(json.dumps(valid))["counts"], {"meshes": 0})
+        for invalid in (True, "0", -1, 1.5):
+            with self.subTest(count=invalid), self.assertRaises(ValueError):
+                corpus.inspect_summary(json.dumps(valid | {"counts": {"meshes": invalid}}))
+        for invalid in (0, {}, {"kind": ""}, {"kind": 2}, {"kind": "node"},
+                        {"kind": "node", "id": True}, {"kind": "node", "id": -1},
+                        {"kind": "node", "id": "1"}):
+            with self.subTest(feature=invalid), self.assertRaises(ValueError):
+                corpus.inspect_summary(json.dumps(valid | {"features": {"skins": [invalid]}}))
+
+    def test_fidelity_requires_count_keys_even_for_zero_minimums(self):
+        self.asset("model.obj")
+        spec = self.manifest({"path": "model.obj", "format": "gltf", "steps": ["inspect_lenient"],
+                              "counts": {"vertices": 0, "nonexistent": 0}})
+        status, report, _ = self.run_harness("--expect", spec)
+        self.assertEqual(status, 1)
+        self.assertEqual(report["fidelity"]["assets"][0]["issues"], [
+            {"reason": "missing_count", "step": "inspect_lenient", "label": "nonexistent"},
+        ])
+
+    def test_e6_selection_accepts_bvh_urdf_and_mjcf_suffixes(self):
+        self.asset("motion.BVH")
+        self.asset("robot.urdf")
+        self.asset("arm.MJCF")
+        status, report, _ = self.run_harness()
+        self.assertEqual(status, 0)
+        self.assertEqual({row["path"]: row["steps"]["inspect_strict"]["format"]
+                          for row in report["assets"]}, {
+            "arm.MJCF": "mjcf", "motion.BVH": "bvh", "robot.urdf": "urdf",
+        })
+
+    def test_validator_env_bare_module_and_cli_relative_path(self):
+        self.asset("model.obj")
+        self.validator(
+            "return {issues: {numErrors: 0, numWarnings: mode === 'strict' ? 2 : 1}, "
+            "privateText: 'protected validator message'};",
+            "node_modules/baozi-fake-validator/index.js",
+        )
+        relative_module = "modules/clean module.cjs"
+        self.validator("return {issues: {numErrors: 0, numWarnings: 0}};", relative_module)
+        self.validator("throw new Error('local file shadowed a bare package');", "baozi-fake-validator")
+        os.environ["BAOZI_GLTF_VALIDATOR"] = "baozi-fake-validator"
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.base)
+        cases = [((), (1, 2)), (("--gltf-validator", relative_module), (0, 0))]
+        for options, warnings in cases:
+            with self.subTest(options=options):
+                status, report, markdown = self.run_harness("--require-gltf-validator", *options)
+                self.assertEqual(status, 0)
+                steps = report["assets"][0]["steps"]
+                for mode, count in zip(corpus.MODES, warnings):
+                    glb = steps[f"glb_{mode}"]
+                    self.assertEqual(glb["validator_status"], "ok")
+                    self.assertEqual((glb["validator_errors"], glb["validator_warnings"]), (0, count))
+                    self.assertNotIn("validator_status", steps[f"usdz_{mode}"])
+                self.assertNotIn("protected validator message", json.dumps(report) + markdown)
+
+    def test_esm_validator_resolves_node_before_changing_directories(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js is required for the offline validator tests")
+        self.asset("model.obj")
+        module = self.base / "validator #.mjs"
+        module.write_text(
+            "await Promise.resolve();\n"
+            "export default {async validateBytes(bytes) {\n"
+            "    if (bytes.subarray(0, 4).toString() !== 'glTF') throw new Error();\n"
+            "    return {issues: {numErrors: 0, numWarnings: 3}};\n"
+            "}};\n", encoding="utf-8",
+        )
+        bin_dir = self.base / "relative-bin"
+        bin_dir.mkdir()
+        try:
+            (bin_dir / Path(node).name).symlink_to(Path(node).resolve())
+        except OSError as error:
+            self.skipTest(f"symlinks unavailable: {error}")
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.base)
+        os.environ["PATH"] = bin_dir.name
+        status, report, _ = self.run_harness("--gltf-validator", module.name)
+        self.assertEqual(status, 0)
+        self.assertEqual(report["assets"][0]["steps"]["glb_strict"]["validator_warnings"], 3)
+
+    def test_validator_reports_counts_or_classifies_bounded_execution_failures(self):
+        self.asset("model.obj")
+        cases = [
+            ("console.error('protected raw log'); return {issues: {numErrors: 3, numWarnings: 1}};",
+             (), "ok", (3, 1)),
+            ("throw new Error('protected thrown message');", (), "error", (None, None)),
+            ("process.stdout.write('protected malformed stdout'); "
+             "return {issues: {numErrors: 0, numWarnings: 0}};", (), "invalid_output", (None, None)),
+            ("await new Promise(resolve => setTimeout(resolve, 8000));",
+             ("--timeout", "1"), "timeout", (None, None)),
+            ("process.stdout.write('protected stdout'.repeat(1024));",
+             ("--max-stdout-bytes", "512"), "output_limit", (None, None)),
+            ("process.stderr.write('protected stderr'.repeat(1024));",
+             ("--max-stderr-bytes", "64"), "output_limit", (None, None)),
+        ]
+        for body, options, execution, counts in cases:
+            with self.subTest(execution=execution, options=options):
+                module = self.validator(body)
+                status, report, markdown = self.run_harness("--gltf-validator", module, *options)
+                self.assertEqual(status, 1)
+                self.assertEqual(report["totals"]["error"], 2)
+                self.assertEqual(report["totals"]["timeout"], 0)
+                steps = report["assets"][0]["steps"]
+                for mode in corpus.MODES:
+                    glb = steps[f"glb_{mode}"]
+                    self.assertEqual((glb["status"], glb["reason"]), ("error", "gltf_validator_errors"))
+                    self.assertEqual(glb["validator_status"], execution)
+                    self.assertEqual((glb["validator_errors"], glb["validator_warnings"]), counts)
+                    self.assertEqual(steps[f"usdz_{mode}"]["status"], "ok")
+                self.assertNotIn("protected", json.dumps(report) + markdown)
+                self.assertNotIn(str(self.base), json.dumps(report) + markdown)
+
+    def test_require_validator_rejects_missing_configuration_before_baozi_lookup(self):
+        self.assert_cli_error("BAOZI_GLTF_VALIDATOR", "--require-gltf-validator", "--baozi", "absent-baozi")
+
+    def test_configured_validator_does_not_run_for_invalid_export(self):
+        self.asset("missing-output.obj")
+        status, report, _ = self.run_harness("--gltf-validator", "no-such-validator")
+        self.assertEqual(status, 1)
+        for mode in corpus.MODES:
+            step = report["assets"][0]["steps"][f"glb_{mode}"]
+            self.assertEqual(step["reason"], "invalid_export_output")
+            self.assertNotIn("validator_status", step)
+
+    def test_missing_configured_validator_fails_successful_exports(self):
+        self.asset("model.obj")
+        module = str(self.base / "missing-validator.cjs")
+        status, report, _ = self.run_harness("--gltf-validator", module, "--require-gltf-validator")
+        self.assertEqual(status, 1)
+        for mode in corpus.MODES:
+            step = report["assets"][0]["steps"][f"glb_{mode}"]
+            self.assertEqual((step["status"], step["reason"]), ("error", "gltf_validator_errors"))
+            self.assertIsNone(step["validator_errors"])
+            self.assertIsNone(step["validator_warnings"])
+
+    def test_fidelity_checks_required_steps_diagnostics_and_glb_validation(self):
+        self.asset("precision.obj")
+        spec = self.manifest({
+            "path": "precision.obj", "format": "gltf", "steps": ["inspect_lenient", "glb_lenient", "glb_strict"],
+            "counts": {"meshes": 2}, "features": ["skins"],
+            "diagnostics": {"inspect_lenient": ["sample.notice"], "glb_lenient": ["gltf.position_precision"]},
+            "validate_glb": True, "glb_preset": "none",
+        })
+        status, report, _ = self.run_harness("--expect", spec)
+        self.assertEqual(status, 1)
+        self.assertEqual([(issue["reason"], issue["step"]) for issue in report["fidelity"]["assets"][0]["issues"]],
+                         [("glb_validation_required", "glb_lenient"), ("glb_validation_required", "glb_strict")])
+        validator = self.validator("return {issues: {numErrors: 0, numWarnings: 1}};")
+        status, report, markdown = self.run_harness("--expect", spec, "--gltf-validator", validator)
+        self.assertEqual(status, 0)
+        self.assertTrue(report["fidelity"]["passed"])
+        self.assertTrue(report["fidelity"]["assets"][0]["passed"])
+        self.assertIn("Fidelity **PASS**", markdown)
+        self.assertNotIn("protected export message", json.dumps(report) + markdown)
+
+    def test_fidelity_precision_diagnostics_require_the_matched_glb_preset_override(self):
+        self.asset("precision.ply")
+        other = self.base / "other"
+        other.mkdir()
+        (other / "precision.ply").write_bytes(b"fixture")
+        expected = {
+            "root": 2, "path": "precision.ply", "format": "gltf",
+            "steps": ["inspect_lenient", "glb_lenient", "glb_strict"],
+            "diagnostics": {"glb_lenient": ["gltf.position_precision"], "glb_strict": ["gltf.position_precision"]},
+        }
+        roots = [self.assets, other]
+        status, report, _ = self.run_harness("--expect", self.manifest(expected), roots=roots)
+        self.assertEqual(status, 1)
+        self.assertEqual([issue["reason"] for issue in report["fidelity"]["assets"][0]["issues"]],
+                         ["missing_diagnostic", "missing_diagnostic"])
+        status, report, markdown = self.run_harness(
+            "--expect", self.manifest({**expected, "glb_preset": "none"}), roots=roots,
+        )
+        self.assertEqual(status, 0)
+        default, override = [asset["steps"] for asset in report["assets"]]
+        for mode in corpus.MODES:
+            self.assertNotIn("preset", default[f"glb_{mode}"])
+            self.assertNotIn("diagnostics", default[f"glb_{mode}"])
+            self.assertEqual(override[f"glb_{mode}"]["preset"], "none")
+            self.assertEqual(override[f"glb_{mode}"]["diagnostics"], {"gltf.position_precision": 1})
+            self.assertNotIn("preset", override[f"usdz_{mode}"])
+        self.assertIn("preset none", markdown)
+
+    def test_fidelity_fails_every_selected_mode_and_preserves_bounded_summaries(self):
+        self.asset("mode-count.obj")
+        self.asset("many-labels.obj")
+        self.asset("recoverable.dae")
+        spec = self.manifest(
+            {"path": "mode-count.obj", "format": "gltf", "steps": ["inspect_lenient", "inspect_strict", "glb_lenient"],
+             "counts": {"meshes": 2}, "features": ["skins"], "diagnostics": {"glb_lenient": ["missing.code"]}},
+            {"path": "many-labels.obj", "format": "gltf", "steps": ["inspect_lenient"], "features": ["skins"]},
+            {"path": "recoverable.dae", "format": "dae", "steps": ["glb_lenient", "inspect_strict"]},
+            {"path": "missing|`<asset>\n.obj", "format": "gltf", "steps": ["inspect_lenient"]},
+        )
+        status, report, markdown = self.run_harness("--expect", spec)
+        self.assertEqual(status, 1)
+        fidelity = report["fidelity"]
+        self.assertFalse(fidelity["passed"])
+        mismatch, many_labels, rejection, missing = fidelity["assets"]
+        self.assertEqual({(issue["reason"], issue["step"]) for issue in mismatch["issues"]}, {
+            ("count_below_minimum", "inspect_strict"), ("missing_feature", "inspect_strict"),
+            ("missing_diagnostic", "glb_lenient"),
+        })
+        self.assertTrue(many_labels["passed"])
+        self.assertNotIn("skins", report["assets"][0]["steps"]["inspect_lenient"]["features"])
+        self.assertEqual(rejection["issues"][0]["reason"], "step_status")
+        self.assertEqual(rejection["issues"][0]["actual"], "rejected")
+        self.assertEqual(missing["issues"][0]["reason"], "missing_asset")
+        self.assertIn("Fidelity **FAIL**", markdown)
+        self.assertIn(r"missing&#124;&#96;&lt;asset&gt;\n.obj", markdown)
+
+    def test_fidelity_export_only_uses_required_conversion_modes_for_inspection(self):
+        self.asset("mode-count.obj")
+        spec = self.manifest({"path": "mode-count.obj", "format": "obj", "steps": ["glb_strict"],
+                              "counts": {"meshes": 2}})
+        status, report, _ = self.run_harness("--expect", spec)
+        self.assertEqual(status, 1)
+        self.assertEqual({(issue["reason"], issue["step"]) for issue in report["fidelity"]["assets"][0]["issues"]}, {
+            ("format_mismatch", "inspect_strict"), ("count_below_minimum", "inspect_strict"),
+        })
+
+    def test_fidelity_only_targets_five_operands_before_asset_limit(self):
+        self.asset("panic.obj")
+        motion = self.asset("nested/motion.bvh")
+        roots = [self.assets, *(self.base / f"root-{number}" for number in (2, 3, 4)), motion]
+        for root in roots[1:4]:
+            root.mkdir()
+        (roots[2] / "robot.urdf").write_bytes(b"fixture")
+        (roots[3] / "arm.mjcf").write_bytes(b"fixture")
+        spec = self.manifest(
+            {"root": 5, "path": "motion.bvh", "format": "bvh", "steps": ["inspect_strict"]},
+            {"root": 3, "path": "robot.urdf", "format": "urdf", "steps": ["inspect_lenient"]},
+            {"path": "arm.mjcf", "format": "mjcf", "steps": ["inspect_lenient"]},
+        )
+        with patch.object(corpus, "candidates", side_effect=AssertionError("walked unrelated assets")):
+            status, report, _ = self.run_harness("--expect", spec, "--fidelity-only", "--max-assets", "3", roots=roots)
+            self.assertEqual(status, 0)
+            self.assertEqual(report["selection"], {"roots": 5, "oversized": 0, "asset_limit_reached": False})
+            self.assertEqual([(row["root"], row["path"]) for row in report["assets"]],
+                             [(3, "robot.urdf"), (4, "arm.mjcf"), (5, "motion.bvh")])
+            status, report, _ = self.run_harness("--expect", spec, "--fidelity-only", "--max-assets", "2", roots=roots)
+            self.assertEqual(status, 1)
+            self.assertTrue(report["selection"]["asset_limit_reached"])
+            self.assertEqual(report["fidelity"]["assets"][0]["issues"][0]["reason"], "asset_limit_reached")
+
+    def test_fidelity_reports_ambiguous_duplicate_oversized_and_truncated_rows(self):
+        self.asset("a.obj")
+        self.asset("large.obj", b"x" * 65)
+        self.asset("last.obj")
+        self.asset("same.obj")
+        other = self.base / "second"
+        other.mkdir()
+        (other / "same.obj").write_bytes(b"fixture")
+        spec = self.manifest(*[
+            {**selector, "format": "gltf", "steps": ["inspect_lenient"]}
+            for selector in ({"path": "a.obj"}, {"root": 1, "path": "a.obj"}, {"path": "large.obj"},
+                             {"path": "last.obj"}, {"path": "same.obj"})
+        ])
+        for options in ((), ("--fidelity-only",)):
+            with self.subTest(options=options):
+                status, report, _ = self.run_harness(
+                    "--expect", spec, "--max-file-bytes", "64", "--max-assets", "1", *options,
+                    roots=[self.assets, other],
+                )
+                self.assertEqual(status, 1)
+                self.assertEqual([row["issues"][0]["reason"] for row in report["fidelity"]["assets"]], [
+                    "duplicate_asset", "duplicate_asset", "oversized_asset", "asset_limit_reached", "ambiguous_asset",
+                ])
+
+    def test_invalid_fidelity_manifest_and_fidelity_only_flag_are_usage_errors(self):
+        self.assert_cli_error("--expect", "--fidelity-only")
+        valid = {"path": "model.obj", "format": "gltf", "steps": ["inspect_lenient"]}
+        cases = [
+            ((), "assets"), ((valid, valid), "duplicate selector"),
+            (({**valid, "extra": 1},), "fields"),
+            (({**valid, "path": "../model.obj"},), "relative path"),
+            (({**valid, "path": "C:/model.obj"},), "relative path"),
+            (({**valid, "root": True},), "root"), (({**valid, "root": 2},), "root"),
+            (({**valid, "steps": ["unknown"]},), "steps"),
+            (({**valid, "counts": {"meshes": True}},), "counts"),
+            (({**valid, "diagnostics": {"usdz_strict": ["sample.notice"]}},), "diagnostics"),
+            (({**valid, "validate_glb": True},), "inspect and GLB"),
+            (({**valid, "steps": ["glb_lenient"], "validate_glb": True},), "inspect and GLB"),
+            (({**valid, "glb_preset": "fast"},), "glb_preset"),
+        ]
+        for rows, message in cases:
+            with self.subTest(rows=rows):
+                self.assert_cli_error(message, "--expect", self.manifest(*rows))
+
+    def test_manifest_checks_filesystem_encoding(self):
+        path = self.manifest({"path": "model.obj", "format": "gltf", "steps": ["inspect_strict"]})
+        failure = UnicodeEncodeError("test", "model.obj", 0, 1, "unencodable filename")
+        with patch.object(corpus.os, "fsencode", side_effect=failure), self.assertRaisesRegex(ValueError, "filesystem encoding"):
+            corpus.load_expectations(Path(path), 1)
+
+    def test_manifest_rejects_duplicate_json_keys(self):
+        spec = self.base / "duplicate.json"
+        spec.write_text(
+            '{"schema":"baozi-corpus-fidelity/v1","assets":[{"path":"a.obj","format":"gltf",'
+            '"steps":["inspect_lenient"],"counts":{"vertices":1,"vertices":2}}]}', encoding="utf-8",
+        )
+        self.assert_cli_error("duplicate JSON key", "--expect", str(spec))
+
+    def test_unusable_manifest_path_is_a_miss(self):
+        self.asset("model.obj")
+        spec = self.manifest(*[
+            {"path": name, "format": "gltf", "steps": ["inspect_lenient"]}
+            for name in ("a" * 5000 + ".obj", "model.obj")
+        ])
+        status, report, _ = self.run_harness("--expect", spec, "--fidelity-only")
+        self.assertEqual(status, 1)
+        missing, found = report["fidelity"]["assets"]
+        self.assertEqual(missing["issues"], [{"reason": "missing_asset"}])
+        self.assertTrue(found["passed"])
+
+    @unittest.skipUnless(os.name == "posix", "requires /dev/null")
+    def test_nonregular_roots_are_usage_errors_in_both_modes(self):
+        spec = self.manifest({"path": "model.obj", "format": "gltf", "steps": ["inspect_lenient"]})
+        for options in ((), ("--fidelity-only",)):
+            with self.subTest(options=options):
+                self.assert_cli_error("not a regular file or directory", "--expect", spec, *options,
+                                      roots=[self.assets, "/dev/null"])
 
 
 if __name__ == "__main__":

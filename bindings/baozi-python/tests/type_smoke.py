@@ -9,11 +9,12 @@ import numpy as np
 from numpy.typing import NDArray
 from typing_extensions import assert_type
 
-from baozi import (
+from baozi3d import (
     Animation,
     BaoziError,
     Bounds,
     Diagnostic,
+    ExportBytesResult,
     ExportReport,
     ImportLimits,
     ImportReport,
@@ -29,10 +30,11 @@ from baozi import (
     load_bytes,
     load_file,
 )
-from baozi._baozi import ReadOnlyBuffer
+from baozi3d._baozi3d import ReadOnlyBuffer
 
 if TYPE_CHECKING:
     ReadOnlyBuffer()  # type: ignore[call-arg]
+    ExportBytesResult()  # type: ignore[call-arg]
 
 
 def smoke(path: Path, data: bytes) -> None:
@@ -93,7 +95,13 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(scene.condition(pipeline=pipeline), Scene)
     assert_type(scene.normalize(anchor="ground", mode="bake_geometry", target_extent=2.0), Scene)
     assert_type(scene.bake_frame(0, 0.125), Scene)
-    assert_type(scene.export_bytes("triangle.glb", mode="strict"), bytes)
+    result = assert_type(scene.export_bytes("triangle.glb", mode="strict"), ExportBytesResult)
+    assert_type(result.bytes, bytes)
+    assert_type(bytes(result), bytes)
+    assert_type(result.format, str)
+    assert_type(result.diagnostics, list[Diagnostic])
+    if TYPE_CHECKING:
+        result.bytes = b""  # type: ignore[misc]
     assert_type(scene.export_file(path), ExportReport)
 
 

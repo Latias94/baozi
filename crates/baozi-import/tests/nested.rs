@@ -47,7 +47,7 @@ fn memory(assets: &[(&str, &[u8])]) -> MemoryAssetIo {
 }
 
 fn loaded(name: &str, byte_len: u64) -> ObservedAsset {
-    ObservedAsset::new(path(name), AssetObservation::Loaded { byte_len })
+    ObservedAsset::new(path(name), AssetObservation::loaded(byte_len))
 }
 
 struct OpenAssets<F>(F);

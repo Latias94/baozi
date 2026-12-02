@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { BaoziError, SceneHandle, type ImportResult, type InitInput, type LoadOptions } from "./index.js";
+import { BaoziError, SceneHandle, type BundleFiles, type ImportResult, type InitInput, type LoadOptions } from "./index.js";
 import initializeWasm, { WasmScene } from "./wasm/web/baozi_wasm.js";
 
 export * from "./index.js";
@@ -32,7 +32,7 @@ async function normalizeInput(value: InitInput | undefined): Promise<InitInput |
   return value;
 }
 
-/** Initialize the WASM module before calling loadBytes in this realm. */
+/** Initialize the WASM module before loading assets in this realm. */
 export function init(input?: InitInput | Promise<InitInput>): Promise<void> {
   if (initialization !== undefined) {
     void Promise.resolve(input).catch(() => {});
@@ -51,9 +51,18 @@ export function init(input?: InitInput | Promise<InitInput>): Promise<void> {
 
 export default init;
 
-export function loadBytes(name: string, data: Uint8Array, options?: LoadOptions): ImportResult {
+function requireInitialized(operation: string): void {
   if (!initialized) {
-    throw new BaoziError("internal", "wasm.uninitialized", "Call and await init() before loadBytes().");
+    throw new BaoziError("internal", "wasm.uninitialized", `Call and await init() before ${operation}().`);
   }
+}
+
+export function loadBytes(name: string, data: Uint8Array, options?: LoadOptions): ImportResult {
+  requireInitialized("loadBytes");
   return SceneHandle.load(WasmScene, name, data, options);
+}
+
+export function loadBundle(primary: string, files: BundleFiles, options?: LoadOptions): ImportResult {
+  requireInitialized("loadBundle");
+  return SceneHandle.loadBundle(WasmScene, primary, files, options);
 }

@@ -115,6 +115,12 @@ pub struct VrmHumanBone {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct VrmFirstPerson {
+    /// Explicit VRM 0.x first-person bone. `None` uses the default reference frame.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub first_person_bone: Option<NodeId>,
     /// Per-node visibility rules for meshes in the avatar.
     pub mesh_annotations: Vec<VrmMeshAnnotation>,
     /// Authored members outside the typed schema, including `extras` and `extensions`.
@@ -159,6 +165,7 @@ pub enum VrmMeshAnnotationKind {
 #[non_exhaustive]
 pub struct VrmLookAt {
     /// Offset of the gaze origin in the head bone's local coordinates, in meters.
+    /// For VRM 0.x, an explicit [`VrmFirstPerson::first_person_bone`] supplies the frame.
     pub offset_from_head_bone: Option<[f32; 3]>,
     /// Whether gaze output drives bone rotations or an expression weight.
     pub kind: Option<VrmLookAtKind>,
@@ -348,10 +355,12 @@ impl VrmAvatar {
             .humanoid
             .iter()
             .flat_map(|humanoid| humanoid.human_bones.values().map(|bone| bone.node));
-        let annotations = self
-            .first_person
-            .iter()
-            .flat_map(|first_person| first_person.mesh_annotations.iter().map(|entry| entry.node));
+        let annotations = self.first_person.iter().flat_map(|first_person| {
+            first_person
+                .first_person_bone
+                .into_iter()
+                .chain(first_person.mesh_annotations.iter().map(|entry| entry.node))
+        });
         let morphs = self.morph_target_binds().map(|bind| bind.node);
         bones.chain(annotations).chain(morphs)
     }
@@ -435,6 +444,14 @@ impl VrmAvatar {
             meta.thumbnail_image = meta.thumbnail_image.and_then(images);
         }
         if let Some(first_person) = &mut self.first_person {
+            if let Some(bone) = first_person.first_person_bone {
+                first_person.first_person_bone = nodes(bone);
+                if first_person.first_person_bone.is_none()
+                    && let Some(look_at) = &mut self.look_at
+                {
+                    look_at.offset_from_head_bone = None;
+                }
+            }
             first_person
                 .mesh_annotations
                 .retain_mut(|entry| remap_id(&mut entry.node, &mut nodes));
@@ -497,6 +514,7 @@ impl VrmFirstPerson {
     /// Creates the per-node visibility settings for an avatar.
     pub fn new(mesh_annotations: Vec<VrmMeshAnnotation>) -> Self {
         Self {
+            first_person_bone: None,
             mesh_annotations,
             metadata: MetadataMap::new(),
         }

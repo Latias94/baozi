@@ -9,6 +9,7 @@ use crate::{AssetPath, ImportError, ImportLimits};
 #[non_exhaustive]
 pub enum AssetObservation {
     /// The file was successfully read or admitted for streaming.
+    #[non_exhaustive]
     Loaded {
         /// Exact length of the admitted file, even when the plugin only reads a range.
         byte_len: u64,
@@ -20,6 +21,11 @@ pub enum AssetObservation {
 }
 
 impl AssetObservation {
+    /// Records a file successfully read or admitted with its exact length in bytes.
+    pub const fn loaded(byte_len: u64) -> Self {
+        Self::Loaded { byte_len }
+    }
+
     pub(crate) fn from_error(error: &ImportError) -> Self {
         if error.is_not_found() {
             Self::Missing

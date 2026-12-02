@@ -103,7 +103,8 @@ pub enum AnimationTarget {
     },
     /// A property identified by a nonempty source or application pointer string.
     /// Supported glTF pointers use current scene IDs and can be parsed with
-    /// [`GltfAnimationPointer::parse`]. Other strings remain opaque to the core scene model.
+    /// [`GltfAnimationPointer::parse`]. Their host and sample type are validated, and scene
+    /// composition remaps their host IDs. Other strings remain opaque to the core scene model.
     Pointer(String),
 }
 

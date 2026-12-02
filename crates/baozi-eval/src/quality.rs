@@ -2,9 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use baozi_core::{FrontFaceWinding, Handedness, LogicalMesh, Mat4, Primitive, Scene, TopologyKind};
+use baozi_core::{
+    CancellationToken, FrontFaceWinding, Handedness, LogicalMesh, Mat4, Primitive, Scene,
+    TopologyKind,
+};
 
-use crate::EvalError;
+use crate::{EvalError, check_cancelled, checkpoint};
 
 mod links;
 mod measure;
@@ -53,7 +56,7 @@ pub struct MeshQualityReport {
 /// for nonplanar faces. Volume uses the same fan integration and is meaningful for closed,
 /// consistently oriented surfaces.
 pub fn analyze_mesh_quality(mesh: &LogicalMesh) -> Result<MeshQualityReport, EvalError> {
-    analyze(mesh, Mat4::IDENTITY)
+    analyze(mesh, Mat4::IDENTITY, None)
 }
 
 /// Analyzes the scene's base-pose mesh placements and includes unplaced meshes at identity.
@@ -63,7 +66,18 @@ pub fn analyze_mesh_quality(mesh: &LogicalMesh) -> Result<MeshQualityReport, Eva
 /// and handedness set the volume sign convention. Reflections contribute a signed volume.
 /// Skinning, morph weights, and animation are independent of this measurement.
 pub fn analyze_scene_quality(scene: &Scene) -> Result<MeshQualityReport, EvalError> {
+    analyze_scene_quality_with_cancellation(scene, None)
+}
+
+/// Computes [`analyze_scene_quality`] and checks the optional token during measurement.
+/// Returns [`EvalError::Cancelled`] when cancellation is requested.
+pub fn analyze_scene_quality_with_cancellation(
+    scene: &Scene,
+    cancellation: Option<&CancellationToken>,
+) -> Result<MeshQualityReport, EvalError> {
+    check_cancelled(cancellation)?;
     scene.validate()?;
+    check_cancelled(cancellation)?;
     let worlds = scene.compute_world_transforms();
     let mut report = MeshQualityReport::default();
     let mut watertight = true;
@@ -72,7 +86,7 @@ pub fn analyze_scene_quality(scene: &Scene) -> Result<MeshQualityReport, EvalErr
     let reverse = (scene.space.handedness == Some(Handedness::LeftHanded))
         ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
     for placement in scene.placements_with_unplaced(&worlds) {
-        let entry = analyze(&scene[placement.mesh], placement.transform)?;
+        let entry = analyze(&scene[placement.mesh], placement.transform, cancellation)?;
         if entry.triangle_count != 0 {
             watertight &= entry.is_watertight;
         }
@@ -100,18 +114,28 @@ pub fn analyze_scene_quality(scene: &Scene) -> Result<MeshQualityReport, EvalErr
     } else {
         volume.total()
     };
+    check_cancelled(cancellation)?;
     Ok(report)
 }
 
-fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, EvalError> {
+fn analyze(
+    mesh: &LogicalMesh,
+    transform: Mat4,
+    cancellation: Option<&CancellationToken>,
+) -> Result<MeshQualityReport, EvalError> {
+    check_cancelled(cancellation)?;
     if !transform.is_finite() {
         return Err(EvalError::NonFinite("quality placement transform"));
     }
-    let mut analysis = Surface::default();
+    let mut analysis = Surface {
+        cancellation,
+        ..Surface::default()
+    };
     let mut vertex_ids = Vec::new();
     let mut face = Vec::new();
     let mut cycles = PolygonCycles::default();
     for primitive in &mesh.primitives {
+        check_cancelled(cancellation)?;
         let corners = primitive.corner_count();
         let polygon_sizes = match (primitive.topology, &primitive.polygon_face_sizes) {
             (TopologyKind::Triangles, None) if corners.is_multiple_of(3) => None,
@@ -138,7 +162,8 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
         vertex_ids.resize(primitive.positions.len(), usize::MAX);
         if let Some(sizes) = polygon_sizes {
             let mut base = 0usize;
-            for &size in sizes {
+            for (index, &size) in sizes.iter().enumerate() {
+                checkpoint(cancellation, index)?;
                 let end = base
                     .checked_add(size as usize)
                     .filter(|end| *end <= corners);
@@ -148,6 +173,7 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
                 face.clear();
                 face.try_reserve_exact(size as usize)?;
                 for corner in base..end {
+                    checkpoint(cancellation, corner)?;
                     face.push(analysis.vertex(primitive, corner, &mut vertex_ids)?);
                 }
                 cycles.measure(&mut face, transform, &mut analysis)?;
@@ -160,6 +186,7 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
             }
         } else {
             for row in 0..primitive.face_count() {
+                checkpoint(cancellation, row)?;
                 let [a, b, c] = primitive
                     .triangle_corners(row)
                     .expect("surface triangle topology");
@@ -176,7 +203,8 @@ fn analyze(mesh: &LogicalMesh, transform: Mat4) -> Result<MeshQualityReport, Eva
 }
 
 #[derive(Default)]
-struct Surface {
+struct Surface<'a> {
+    cancellation: Option<&'a CancellationToken>,
     welded: HashMap<[u64; 3], usize>,
     points: Vec<Point>,
     edges: HashMap<[usize; 2], [usize; 2]>,
@@ -198,7 +226,7 @@ impl PolygonCycles {
         &mut self,
         vertices: &mut Vec<usize>,
         transform: Mat4,
-        surface: &mut Surface,
+        surface: &mut Surface<'_>,
     ) -> Result<(), EvalError> {
         let authored_triangles = vertices.len() - 2;
         vertices.dedup();
@@ -215,7 +243,8 @@ impl PolygonCycles {
         self.indices.try_reserve(vertices.len())?;
         let mut polygons = 0;
         let mut collapsed = 0;
-        for vertex in vertices.iter().copied().chain([vertices[0]]) {
+        for (index, vertex) in vertices.iter().copied().chain([vertices[0]]).enumerate() {
+            checkpoint(surface.cancellation, index)?;
             if let Some(&start) = self.indices.get(&vertex) {
                 if self.path.len() - start >= 3 {
                     surface.face(&self.path[start..], transform)?;
@@ -239,7 +268,7 @@ impl PolygonCycles {
     }
 }
 
-impl Surface {
+impl Surface<'_> {
     fn vertex(
         &mut self,
         primitive: &Primitive,
@@ -286,10 +315,11 @@ impl Surface {
         let triangle_count = vertices.len() - 2;
         add(&mut self.report.triangle_count, triangle_count)?;
         let mut face = measure::Face::new(self.points[vertices[0]]);
-        for pair in vertices[1..].windows(2) {
+        for (index, pair) in vertices[1..].windows(2).enumerate() {
+            checkpoint(self.cancellation, index)?;
             face.triangle(self.points[pair[0]], self.points[pair[1]], transform)?;
         }
-        if !self.measures.add_face(face, vertices)? {
+        if !self.measures.add_face(face, vertices, self.cancellation)? {
             add(&mut self.report.degenerate_triangles, triangle_count)?;
             return Ok(());
         }
@@ -306,7 +336,8 @@ impl Surface {
         self.links.try_reserve(vertices.len())?;
         let cycle = vertices.iter().copied().cycle();
         let adjacent = cycle.clone().zip(cycle.clone().skip(1)).zip(cycle.skip(2));
-        for ((previous, current), next) in adjacent.take(vertices.len()) {
+        for (index, ((previous, current), next)) in adjacent.take(vertices.len()).enumerate() {
+            checkpoint(self.cancellation, index)?;
             if previous == current || current == next || previous == next {
                 continue;
             }
@@ -343,8 +374,11 @@ impl Surface {
     }
 
     fn finish(mut self, transform: Mat4) -> Result<MeshQualityReport, EvalError> {
-        self.report.non_manifold_vertices = links::non_manifold_vertices(&mut self.links)?;
-        for &[forward, backward] in self.edges.values() {
+        check_cancelled(self.cancellation)?;
+        self.report.non_manifold_vertices =
+            links::non_manifold_vertices(&mut self.links, self.cancellation)?;
+        for (index, &[forward, backward]) in self.edges.values().enumerate() {
+            checkpoint(self.cancellation, index)?;
             match forward.saturating_add(backward) {
                 1 => self.report.boundary_edges += 1,
                 2 if forward == 0 || backward == 0 => self.report.inconsistent_winding_edges += 1,
@@ -359,7 +393,9 @@ impl Surface {
             && self.report.degenerate_triangles == 0
             && self.report.duplicate_triangles == 0;
         (self.report.surface_area, self.report.signed_volume) =
-            self.measures.finish(&self.points, transform)?;
+            self.measures
+                .finish(&self.points, transform, self.cancellation)?;
+        check_cancelled(self.cancellation)?;
         Ok(self.report)
     }
 }

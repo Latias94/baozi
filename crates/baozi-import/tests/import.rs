@@ -16,8 +16,13 @@ fn path_normalization_keeps_relative_origins_and_opaque_uris() {
     );
     assert!(path.resolve_from_file("../../../../outside.bin").is_err());
     assert!(AssetPath::new("a\0b").is_err());
-    let uri = "https://catalog.example/a//../b.gltf?download=1";
-    assert_eq!(AssetPath::new(uri).unwrap().as_str(), uri);
+    let uri = "https://catalog.example/a//../b.gltf?path=/../#/.";
+    assert_eq!(
+        AssetPath::new(uri).unwrap().as_str(),
+        "https://catalog.example/a/b.gltf?path=/../#/."
+    );
+    let opaque = "data:/a/../b";
+    assert_eq!(AssetPath::new(opaque).unwrap().as_str(), opaque);
 }
 
 struct Named;

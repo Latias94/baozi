@@ -13,6 +13,56 @@ permissions:
   contents: read
 
 jobs:
+  corpus-fidelity:
+    name: Pinned asset fidelity and Khronos glTF Validator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Install the Khronos glTF Validator
+        run: |
+          validator_dir=$(mktemp -d "$RUNNER_TEMP/baozi-gltf-validator.XXXXXX")
+          npm --prefix "$validator_dir" install --no-save --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
+          echo "BAOZI_GLTF_VALIDATOR=$validator_dir/node_modules/gltf-validator" >> "$GITHUB_ENV"
+      - name: Validate GLB writer tests
+        run: cargo nextest run --locked -p baozi --test gltf_export --all-features
+      - name: Build Baozi
+        run: cargo build --locked -p baozi-cli
+      - name: Check the fidelity cohort
+        run: >-
+          python3 scripts/run_wild_corpus.py --baozi target/debug/baozi
+          --report-dir "$RUNNER_TEMP/baozi-corpus-fidelity" --timeout 10
+          --expect docs/testing/corpus-fidelity.json --fidelity-only
+          --gltf-validator "$BAOZI_GLTF_VALIDATOR" --require-gltf-validator --
+          tools/consumers/assets/fixtures/upstream/Models
+          tools/consumers/assets/fixtures/references/assimp/test/models
+          tools/consumers/assets/fixtures/openusd
+          crates/baozi-cli/tests/fixtures
+          web/demo/app/public/samples
+      - name: Upload fidelity reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: corpus-fidelity-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/baozi-corpus-fidelity/report.*
+          if-no-files-found: ignore
+          retention-days: 14
+
   semver:
     name: Canonical patch compatibility
     runs-on: ubuntu-24.04

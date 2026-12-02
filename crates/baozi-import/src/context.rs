@@ -121,7 +121,7 @@ impl<'a> ImportContext<'a> {
             charge.commit();
             context
                 .observations
-                .record(observation, AssetObservation::Loaded { byte_len: length });
+                .record(observation, AssetObservation::loaded(length));
             Ok((handle, length))
         })();
         let (handle, length) = match admitted {
@@ -189,12 +189,8 @@ impl<'a> ImportContext<'a> {
                 }
             })?;
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
-        self.observations.replace_status(
-            &self.path,
-            AssetObservation::Loaded {
-                byte_len: bytes.len() as u64,
-            },
-        );
+        self.observations
+            .replace_status(&self.path, AssetObservation::loaded(bytes.len() as u64));
         Ok(bytes)
     }
 
@@ -539,12 +535,8 @@ impl<'a> ImportContext<'a> {
         })?;
         if path == self.path {
             let handle = self.relative_primary(io, &path, access, check)?;
-            self.observations.record(
-                observation,
-                AssetObservation::Loaded {
-                    byte_len: self.primary_len,
-                },
-            );
+            self.observations
+                .record(observation, AssetObservation::loaded(self.primary_len));
             return Ok((path, handle));
         }
 
@@ -555,7 +547,7 @@ impl<'a> ImportContext<'a> {
                 check(&handle, length).map_err(|error| error.with_asset_path(path.clone()))?;
                 self.check_cancelled()?;
                 self.observations
-                    .record(observation, AssetObservation::Loaded { byte_len: length });
+                    .record(observation, AssetObservation::loaded(length));
                 return Ok((path, handle));
             }
             Some(RelativeAsset::Failed(error)) => return Err(error.clone()),
@@ -576,7 +568,7 @@ impl<'a> ImportContext<'a> {
                     self.files = files;
                 }
                 self.observations
-                    .record(observation, AssetObservation::Loaded { byte_len: length });
+                    .record(observation, AssetObservation::loaded(length));
                 let entry = match &handle {
                     AssetHandle::Bytes(bytes) => RelativeAsset::Buffered(bytes.clone()),
                     AssetHandle::Stream(_) => RelativeAsset::Streamed(accounted.max(length)),

@@ -215,6 +215,60 @@ fn motion_and_robotics_samples_load_with_their_preview_and_inspection() {
 }
 
 #[test]
+fn unpacked_textured_obj_and_nested_urdf_preserve_sidecars_and_glb_textures() {
+    let files = [
+        "meshes/part.obj",
+        "meshes/part.mtl",
+        "meshes/textures/albedo.png",
+        "robot.urdf",
+    ];
+    for (primary, format, paths) in [
+        (files[0], "obj", &files[..3]),
+        (files[3], "urdf", &files[..]),
+    ] {
+        let inputs: Vec<_> = paths
+            .iter()
+            .map(|&path| {
+                (
+                    path.to_owned(),
+                    sample_bytes(&format!("textured-robot/{path}")),
+                )
+            })
+            .collect();
+        let mut session = WorkbenchSession::new();
+        let result = session
+            .load_files(
+                inputs.clone(),
+                Some(primary.to_owned()),
+                &LoadConfig {
+                    strict: true,
+                    ..LoadConfig::default()
+                },
+                |_, _| {},
+            )
+            .unwrap();
+        let inspection = result.summary.inspection;
+        assert_eq!(inspection.primary_name, primary);
+        assert_eq!(inspection.format_id, format);
+        assert_eq!(inspection.counts.materials, 1);
+        assert_eq!(inspection.counts.images, 1);
+        for (path, bytes) in inputs {
+            let asset = inspection
+                .observations
+                .iter()
+                .find(|asset| asset.path == path)
+                .unwrap();
+            assert_eq!(asset.status, "loaded");
+            assert_eq!(asset.bytes, Some(bytes.len() as u64));
+        }
+        let roundtrip = load_bytes("part.glb", &result.preview_glb).unwrap().scene;
+        assert_eq!(roundtrip.meshes.len(), 1);
+        assert_eq!(roundtrip.materials.len(), 1);
+        assert_eq!(roundtrip.images.len(), 1);
+    }
+}
+
+#[test]
 fn mujoco_xml_is_selected_over_its_mesh_file_in_unpacked_and_zip_bundles() {
     let files = [
         ("00-metadata.xml", b"<metadata/>".as_slice()),

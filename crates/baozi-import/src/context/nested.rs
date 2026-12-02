@@ -15,8 +15,8 @@ impl ImportContext<'_> {
     /// The backend applies its [admission policy](crate::AssetIo::check_resolved_reference).
     /// The registry probes the child independently of any explicit format ID on the primary asset.
     ///
-    /// The child inherits this import's options, cancellation token, and remaining file and byte
-    /// quotas. Its scene is validated before it is returned. Each admitted child counts as one
+    /// The child inherits this import's options, cancellation token, and remaining file, byte,
+    /// and custom property quotas. Its scene is validated before it is returned. Each admitted child counts as one
     /// file, and diagnostics and observations are retained even if the caller recovers from an
     /// error. A path can be imported again after its previous invocation has ended. Failed or
     /// cancelled retries preserve a prior loaded observation, including its byte length.
@@ -123,7 +123,7 @@ impl ImportContext<'_> {
             }
         };
         self.observations
-            .record(observation, AssetObservation::Loaded { byte_len: length });
+            .record(observation, AssetObservation::loaded(length));
 
         // Move the live ledgers into the synchronous child so every access sees the same limits
         // and updates the same first-seen rows. Restore them before propagating any child error.

@@ -1,16 +1,26 @@
 use std::collections::HashMap;
 
-use crate::EvalError;
+use baozi_core::CancellationToken;
+
+use crate::{EvalError, check_cancelled, checkpoint};
 
 const MISSING: usize = usize::MAX;
 
-pub(super) fn non_manifold_vertices(links: &mut [[usize; 3]]) -> Result<usize, EvalError> {
+pub(super) fn non_manifold_vertices(
+    links: &mut [[usize; 3]],
+    cancellation: Option<&CancellationToken>,
+) -> Result<usize, EvalError> {
     links.sort_unstable_by_key(|link| link[0]);
+    check_cancelled(cancellation)?;
     let mut neighbors = HashMap::new();
     let mut count = 0;
-    for faces in links.chunk_by(|left, right| left[0] == right[0]) {
+    for (index, faces) in links
+        .chunk_by(|left, right| left[0] == right[0])
+        .enumerate()
+    {
+        checkpoint(cancellation, index)?;
         neighbors.clear();
-        if !connected(faces, &mut neighbors)? {
+        if !connected(faces, &mut neighbors, cancellation)? {
             count += 1;
         }
     }
@@ -20,8 +30,10 @@ pub(super) fn non_manifold_vertices(links: &mut [[usize; 3]]) -> Result<usize, E
 fn connected(
     faces: &[[usize; 3]],
     neighbors: &mut HashMap<usize, [usize; 2]>,
+    cancellation: Option<&CancellationToken>,
 ) -> Result<bool, EvalError> {
-    for &[_, left, right] in faces {
+    for (index, &[_, left, right]) in faces.iter().enumerate() {
+        checkpoint(cancellation, index)?;
         if !connect(neighbors, left, right)? || !connect(neighbors, right, left)? {
             return Ok(false);
         }
@@ -38,6 +50,7 @@ fn connected(
     let mut current = start;
     let mut previous = MISSING;
     for steps in 0..=faces.len() {
+        checkpoint(cancellation, steps)?;
         let [first, second] = neighbors[&current];
         let next = if first == previous { second } else { first };
         if next == MISSING {

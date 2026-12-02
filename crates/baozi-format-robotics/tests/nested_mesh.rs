@@ -1,16 +1,17 @@
 #![cfg(feature = "urdf")]
 
 use baozi_core::{
-    AttributeDomain, AuthoredTransform, FrontFaceWinding, LogicalMesh, Node, Primitive, Quat,
-    Scene, SceneSpace, TexcoordChannel, TexcoordValues, TopologyKind, Vec3,
+    AttributeDomain, AuthoredTransform, FrontFaceWinding, LogicalMesh, MetadataValue, Node,
+    Primitive, Quat, Scene, SceneSpace, TexcoordChannel, TexcoordValues, TopologyKind, Vec3,
 };
 use baozi_format_robotics::UrdfImporter;
 use baozi_import::{
-    AssetPath, FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportError,
-    ImportLimits, ImportMode, Importer, MemoryAssetIo,
+    AssetPath, DecodeBudget, FormatImporter, FormatInfo, FormatRegistry, ImportContext,
+    ImportError, ImportErrorKind, ImportLimits, ImportMode, Importer, MemoryAssetIo,
 };
 
 struct StaticMesh;
+const PROPERTY: &str = "user:authored";
 
 impl FormatImporter for StaticMesh {
     fn info(&self) -> FormatInfo {
@@ -36,6 +37,10 @@ impl FormatImporter for StaticMesh {
             TopologyKind::Triangles,
             vec![[0.0f32, 0.0, 0.0], [0.0, 100.0, 0.0], [100.0, 0.0, 0.0]].into(),
         );
+        DecodeBudget::new(*ctx.limits(), ctx.budget()).charge_custom_property(PROPERTY.len(), 0)?;
+        primitive
+            .metadata
+            .insert(PROPERTY.into(), MetadataValue::Bool(true));
         primitive.texcoords.push(TexcoordChannel::new(
             AttributeDomain::Corner,
             TexcoordValues::Vec2(vec![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]),
@@ -43,6 +48,57 @@ impl FormatImporter for StaticMesh {
         let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
         scene.add_mesh_instance(node, mesh)?;
         Ok(scene)
+    }
+}
+
+#[test]
+fn sibling_urdf_meshes_share_custom_property_count_and_byte_limits() {
+    let root = AssetPath::new("robot.urdf").unwrap();
+    let first = AssetPath::new("first.testmesh").unwrap();
+    let second = AssetPath::new("second.testmesh").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(
+        root.clone(),
+        &br#"<robot name="rig"><link name="base">
+        <visual><geometry><mesh filename="first.testmesh"/></geometry></visual>
+        <visual><geometry><mesh filename="second.testmesh"/></geometry></visual>
+    </link></robot>"#[..],
+    );
+    for path in [first, second.clone()] {
+        io.insert(path, &b"mesh payload"[..]);
+    }
+    let property_bytes = (size_of::<(String, MetadataValue)>() + PROPERTY.len()) as u64;
+    let make_importer = |limits| {
+        Importer::new(FormatRegistry::new())
+            .with_format(UrdfImporter)
+            .with_format(StaticMesh)
+            .with_mode(ImportMode::Strict)
+            .with_limits(limits)
+    };
+    let limits = ImportLimits::default().with_max_custom_properties(2);
+    let report = make_importer(limits.with_max_custom_property_bytes(2 * property_bytes))
+        .read_asset(&io, &root)
+        .unwrap();
+    assert_eq!(report.scene.meshes.len(), 2);
+    assert!(
+        report
+            .scene
+            .meshes
+            .iter()
+            .all(|mesh| mesh.primitives[0].metadata[PROPERTY] == MetadataValue::Bool(true))
+    );
+    for (limits, resource) in [
+        (limits.with_max_custom_properties(1), "custom properties"),
+        (
+            limits.with_max_custom_property_bytes(property_bytes),
+            "custom property bytes",
+        ),
+    ] {
+        let error = make_importer(limits).read_asset(&io, &root).unwrap_err();
+        assert_eq!(error.asset_path(), Some(&second));
+        assert!(
+            matches!(error.kind(), ImportErrorKind::LimitExceeded { resource: actual, .. } if *actual == resource)
+        );
     }
 }
 

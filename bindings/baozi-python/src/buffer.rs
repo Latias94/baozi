@@ -83,7 +83,7 @@ enum Shape {
 }
 
 /// Owns a single immutable geometry stream independently of the scene.
-#[pyclass(frozen, module = "baozi._baozi")]
+#[pyclass(frozen, module = "baozi3d._baozi3d")]
 pub(crate) struct ReadOnlyBuffer {
     data: BufferData,
     shape: Shape,

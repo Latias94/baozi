@@ -53,8 +53,8 @@ The matrix covers STL, OBJ, PLY, glTF, 3MF, FBX, COLLADA, USD, BVH, URDF, and MJ
 plus registry detection, edit lifecycle, export round-trips, Draco decoding, and image
 transcoding. [Scheduled Fuzz workflow](../../.github/workflows/fuzz.yml) · [Fuzzing](fuzzing.md)
 
-The Rust and wild-corpus jobs pin Python 3.13. The hygiene, package and registry tools use the
-standard-library `tomllib` and need at least Python 3.11. The standalone wild-corpus runner uses
+The Rust, fidelity, and wild-corpus jobs pin Python 3.13. The hygiene, package and registry
+tools use the standard-library `tomllib` and need at least Python 3.11. The wild-corpus runner uses
 only the standard library and supports Python 3.9–3.13. Hygiene checks dependency declarations,
 package licenses, and Rust sources in the root and standalone workspaces. Both bindings must
 include a README and copies of the root licenses, and their Cargo and npm or Python metadata
@@ -78,18 +78,21 @@ loading and scene tests use a pinned Bevy version outside Baozi's core toolchain
 The Pages workflow runs the native tests in `web/demo/wasm` before building the WASM workbench
 and site. [Pages workflow](../../.github/workflows/pages.yml)
 
-The Bindings workflow runs on changes to the bindings, shared Rust sources, fuzz fixtures,
+The Bindings workflow runs on changes to the bindings, shared Rust sources, test fixtures,
 root manifest, and license policy. It tests both packages on Rust 1.95.0 and stable and
 audits their locked dependency graphs with cargo-deny 0.20.2 and all features enabled.
-The npm job lints the native and WASM targets, builds all three WASM variants, runs Node 22
-smoke tests and the ES2022-only `npm run test:types` check, and dry-runs `npm pack`.
-The Python job lints the native and extension-module configurations, builds a release wheel,
-and runs pytest against the wheel installed in a fresh virtual environment on Python 3.9
-and 3.13. On Python 3.13, strict mypy and stubtest check the installed package's PEP 561
-typing. [Bindings workflow](../../.github/workflows/bindings.yml)
+The `@baozi/wasm` job lints the native and WASM targets, builds all three WASM variants,
+runs Node 22 smoke tests including `loadBundle`, checks ES2022 types, and dry-runs `npm pack`.
+The `baozi3d` job lints the native and extension-module configurations, builds a release
+wheel, and runs pytest against the wheel in fresh Python 3.9 and 3.13 environments.
+On Python 3.13, strict mypy and stubtest check the installed package's PEP 561 typing.
+[Bindings workflow](../../.github/workflows/bindings.yml)
 
-The manually dispatched [Wild Asset Corpus workflow](../../.github/workflows/wild-corpus.yml)
-builds the CLI, scans pinned fixture roots and retains bounded JSON and Markdown reports.
+The pinned asset fidelity job runs the GLB writer tests and the manifest cohort with
+Khronos glTF Validator `2.0.0-dev.3.10`. It runs on pull requests and pushes to `main`.
+The manually dispatched workflow uses the same gate across the wider fixture set and
+retains bounded JSON and Markdown reports.
+[Wild Asset Corpus workflow](../../.github/workflows/wild-corpus.yml)
 The scheduled [scale profile](../testing/scale-profile-policy.md) compares GLB bytes from serial
 and parallel conditioning at a million triangles.
 [Behavior gates](../testing/behavior-gates.md) · [Wild corpus](../testing/wild-corpus.md)

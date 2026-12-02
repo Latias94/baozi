@@ -1,0 +1,120 @@
+{
+  "schema": "baozi-corpus-fidelity/v1",
+  "assets": [
+    {
+      "root": 1,
+      "path": "BoxTextured/glTF/BoxTextured.gltf",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "gltf",
+      "counts": {"meshes": 1, "materials": 1, "images": 1, "triangles": 12},
+      "features": ["encoded_images"],
+      "validate_glb": true
+    },
+    {
+      "root": 1,
+      "path": "CesiumMan/glTF/CesiumMan.gltf",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "gltf",
+      "counts": {"meshes": 1, "materials": 1, "images": 1, "animations": 1, "skins": 1},
+      "features": ["encoded_images", "node_animations", "skinning"],
+      "validate_glb": true
+    },
+    {
+      "root": 1,
+      "path": "SimpleInstancing/glTF-Binary/SimpleInstancing.glb",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "gltf",
+      "counts": {"meshes": 1, "triangles": 12},
+      "features": ["gpu_instancing"],
+      "validate_glb": true
+    },
+    {
+      "root": 2,
+      "path": "Collada/box_nested_animation.dae",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "collada",
+      "counts": {"meshes": 1, "materials": 1, "animations": 1, "skins": 1},
+      "features": ["node_animations", "non_vertex_texcoords", "skinning"],
+      "validate_glb": true
+    },
+    {
+      "root": 2,
+      "path": "FBX/cubes_with_mirroring_and_pivot.fbx",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "fbx",
+      "counts": {"meshes": 4, "materials": 2, "triangles": 420},
+      "features": ["non_vertex_normals", "non_vertex_texcoords", "positions_f64"],
+      "validate_glb": true
+    },
+    {
+      "root": 3,
+      "path": "pixar-lbs-0.8.usdc",
+      "steps": ["inspect_lenient", "glb_lenient"],
+      "format": "usd",
+      "counts": {"meshes": 6, "animations": 1, "skins": 4},
+      "features": ["node_animations", "skinning"],
+      "diagnostics": {"inspect_lenient": ["usd.prim_type"]},
+      "validate_glb": true
+    },
+    {
+      "root": 4,
+      "path": "animated_skin.usdc",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "usd",
+      "counts": {"meshes": 1, "animations": 1, "skins": 1},
+      "features": ["node_animations", "skinning"],
+      "validate_glb": true
+    },
+    {
+      "root": 5,
+      "path": "arm.mjcf",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "mjcf",
+      "counts": {"meshes": 2, "materials": 2, "nodes": 5},
+      "features": ["cameras", "lights"],
+      "validate_glb": true
+    },
+    {
+      "root": 5,
+      "path": "double-precision.ply",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "ply",
+      "counts": {"meshes": 1, "vertices": 1},
+      "features": ["positions_f64"],
+      "diagnostics": {
+        "glb_lenient": ["gltf.position_precision"],
+        "glb_strict": ["gltf.position_precision"]
+      },
+      "glb_preset": "none",
+      "validate_glb": true
+    },
+    {
+      "root": 5,
+      "path": "motion.bvh",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "bvh",
+      "counts": {"animations": 1, "nodes": 3},
+      "features": ["node_animations"],
+      "diagnostics": {"glb_lenient": ["gltf.animation_euler"]},
+      "validate_glb": true
+    },
+    {
+      "root": 5,
+      "path": "textured-robot/meshes/part.obj",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "obj",
+      "counts": {"meshes": 1, "materials": 1, "images": 1, "triangles": 1},
+      "features": ["encoded_images", "non_vertex_texcoords"],
+      "validate_glb": true
+    },
+    {
+      "root": 5,
+      "path": "textured-robot/robot.urdf",
+      "steps": ["inspect_lenient", "inspect_strict", "glb_lenient", "glb_strict"],
+      "format": "urdf",
+      "counts": {"meshes": 1, "materials": 1, "images": 1, "nodes": 2},
+      "features": ["encoded_images", "metadata"],
+      "validate_glb": true
+    }
+  ]
+}

@@ -344,7 +344,11 @@ fn uri_origins_resolve_offline_and_through_memory_asset_io() {
 
     let mut io = MemoryAssetIo::new();
     io.insert(origin.clone(), bytes);
-    io.insert(expected.clone(), SharedBytes::from(&b"texture"[..]));
+    let aliased = AssetPath::new(
+        "https://cdn.example.test/models/./textures/%2e%2e/texture%20one.png?v=2#pixel",
+    )
+    .unwrap();
+    io.insert(aliased, SharedBytes::from(&b"texture"[..]));
     let report = importer(move |ctx| {
         let origin = ctx.source_path().clone();
         assert_eq!(ctx.resolve_reference(&origin, reference)?, expected);

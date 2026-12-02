@@ -45,6 +45,13 @@ impl Scene {
     /// Returns `None` for empty geometry, any non-finite transformed position, or bounds outside
     /// the finite `f32` range.
     pub fn compute_bounds(&self) -> Option<Aabb> {
+        self.compute_bounds_f64()
+            .and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max))
+    }
+
+    /// Returns the base-pose minimum and maximum coordinates without narrowing to `f32`.
+    /// Uses the same placements and mesh-local fallback as [`Self::compute_bounds`].
+    pub fn compute_bounds_f64(&self) -> Option<([f64; 3], [f64; 3])> {
         let mut extrema = None;
         if self.mesh_instances.is_empty() {
             for mesh in &self.meshes {
@@ -68,7 +75,7 @@ impl Scene {
                 .ok()?;
             }
         }
-        extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max))
+        extrema
     }
 
     /// Computes a uniform scale and translation for the base-pose geometry without editing it.
@@ -143,7 +150,12 @@ impl Scene {
             )?
             .ok_or(SceneFitError::Unrepresentable)?;
         Aabb::try_from_f64_extrema(min, max).ok_or(SceneFitError::Unrepresentable)?;
-        let expected_extent = longest_side(authored) * f64::from(fit.columns[0][0]);
+        let original_extent = longest_side(authored);
+        let expected_extent = if original_extent > 0.0 {
+            target_extent.map_or(original_extent, f64::from)
+        } else {
+            0.0
+        };
         let tolerance = expected_extent * 1e-3;
         let anchor_tolerance = if expected_extent > 0.0 {
             tolerance

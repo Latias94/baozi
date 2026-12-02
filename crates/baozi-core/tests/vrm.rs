@@ -7,8 +7,8 @@ use baozi_core::{
     vrm::{
         VrmAimAxis, VrmAvatar, VrmCapsule, VrmCollider, VrmColliderGroup, VrmColliderShape,
         VrmConstraintKind, VrmData, VrmExpression, VrmExpressions, VrmFirstPerson, VrmHumanBone,
-        VrmHumanoid, VrmMaterialColorBind, VrmMaterialColorKind, VrmMeshAnnotation,
-        VrmMeshAnnotationKind, VrmMeta, VrmMorphTargetBind, VrmNodeConstraint,
+        VrmHumanoid, VrmLookAt, VrmLookAtRange, VrmMaterialColorBind, VrmMaterialColorKind,
+        VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta, VrmMorphTargetBind, VrmNodeConstraint,
         VrmNodeConstraintBinding, VrmSpecVersion, VrmSphere, VrmSpring, VrmSpringBone,
         VrmSpringJoint, VrmTextureTransformBind,
     },
@@ -517,6 +517,169 @@ fn vrm_validation_rejects_bad_references_and_morph_target_indices() {
         invalid.validate(),
         Err(ValidationError::InvalidVrm(_))
     ));
+}
+
+#[test]
+fn vrm0_first_person_bone_is_validated_remapped_and_filtered() {
+    let mut source = Scene::new();
+    let omitted = source.add_root_node(Node::new());
+    let bone = source.add_root_node(Node::new());
+    let mut first_person = VrmFirstPerson::new(Vec::new());
+    first_person.first_person_bone = Some(bone);
+    let mut look_at = VrmLookAt::default();
+    let offset = Some([0.0, 0.125, 0.25]);
+    look_at.offset_from_head_bone = offset;
+    let mut avatar = VrmAvatar::new("0.0");
+    avatar.first_person = Some(first_person);
+    avatar.look_at = Some(look_at);
+    let mut vrm = VrmData::new(VrmSpecVersion::V0);
+    vrm.avatar = Some(avatar);
+    source.vrm = Some(Box::new(vrm));
+
+    fn settings(scene: &Scene) -> (Option<NodeId>, Option<[f32; 3]>) {
+        let avatar = scene.vrm.as_ref().unwrap().avatar.as_ref().unwrap();
+        (
+            avatar.first_person.as_ref().unwrap().first_person_bone,
+            avatar.look_at.as_ref().unwrap().offset_from_head_bone,
+        )
+    }
+    source.validate().unwrap();
+    assert_eq!(
+        source
+            .vrm
+            .as_ref()
+            .unwrap()
+            .referenced_nodes()
+            .collect::<Vec<_>>(),
+        [bone]
+    );
+    let mut invalid = source.clone();
+    invalid
+        .vrm
+        .as_mut()
+        .unwrap()
+        .avatar
+        .as_mut()
+        .unwrap()
+        .first_person
+        .as_mut()
+        .unwrap()
+        .first_person_bone = Some(NodeId(9));
+    assert_eq!(
+        invalid.validate(),
+        Err(ValidationError::InvalidId {
+            arena: "VRM node",
+            id: 9
+        })
+    );
+
+    let mut combined = Scene::new();
+    combined.add_root_node(Node::new());
+    let map = combined.append_cloned(&source).unwrap();
+    assert_eq!(settings(&combined), (Some(map[bone]), offset));
+    assert_eq!(
+        settings(&source.extract_subtree(bone).unwrap()),
+        (Some(NodeId(0)), offset)
+    );
+    assert_eq!(
+        settings(&source.into_subtree(omitted).unwrap()),
+        (None, None)
+    );
+}
+
+#[test]
+fn vrm1_checks_duplicate_humanoid_bones_and_avatar_ranges() {
+    let scene = avatar_scene("Avatar");
+    let mut duplicate = scene.clone();
+    let vrm = duplicate.vrm.as_mut().unwrap();
+    let bones = &mut vrm
+        .avatar
+        .as_mut()
+        .unwrap()
+        .humanoid
+        .as_mut()
+        .unwrap()
+        .human_bones;
+    bones.insert("leftEye".into(), bones["head"].clone());
+    assert!(matches!(
+        duplicate.validate(),
+        Err(ValidationError::InvalidVrm(_))
+    ));
+    duplicate.vrm.as_mut().unwrap().spec_version = VrmSpecVersion::V0;
+    duplicate.validate().unwrap();
+
+    for (weight, valid) in [
+        (-0.01, false),
+        (1.01, false),
+        (f32::NAN, false),
+        (0.0, true),
+        (1.0, true),
+    ] {
+        let mut weighted = scene.clone();
+        happy_expression_mut(weighted.vrm.as_mut().unwrap()).morph_target_binds[0].weight = weight;
+        assert_eq!(weighted.validate().is_ok(), valid, "weight {weight}");
+    }
+    for (input_max, valid) in [
+        (-0.01, false),
+        (180.01, false),
+        (f32::INFINITY, false),
+        (0.0, true),
+        (180.0, true),
+    ] {
+        let mut directed = scene.clone();
+        let mut look_at = VrmLookAt::default();
+        look_at.range_map_vertical_up = Some(VrmLookAtRange::new(Some(input_max), None));
+        directed
+            .vrm
+            .as_mut()
+            .unwrap()
+            .avatar
+            .as_mut()
+            .unwrap()
+            .look_at = Some(look_at);
+        assert_eq!(
+            directed.validate().is_ok(),
+            valid,
+            "LookAt input range {input_max}"
+        );
+    }
+
+    let mut legacy = duplicate;
+    happy_expression_mut(legacy.vrm.as_mut().unwrap()).morph_target_binds[0].weight = 1.25;
+    let mut look_at = VrmLookAt::default();
+    look_at.range_map_vertical_down = Some(VrmLookAtRange::new(Some(200.0), None));
+    legacy
+        .vrm
+        .as_mut()
+        .unwrap()
+        .avatar
+        .as_mut()
+        .unwrap()
+        .look_at = Some(look_at);
+    legacy.validate().unwrap();
+}
+
+#[test]
+fn spring_joints_must_descend_in_strict_order() {
+    let scene = avatar_scene("Avatar");
+    for (nodes, valid) in [
+        ([1, 3], true), // A chain may skip intervening nodes.
+        ([3, 2], false),
+        ([2, 2], false),
+        ([0, 3], false),
+    ] {
+        let mut candidate = scene.clone();
+        candidate
+            .vrm
+            .as_mut()
+            .unwrap()
+            .spring_bone
+            .as_mut()
+            .unwrap()
+            .springs[1]
+            .joints = nodes.map(|id| VrmSpringJoint::new(NodeId(id))).into();
+        assert_eq!(candidate.validate().is_ok(), valid, "chain {nodes:?}");
+    }
 }
 
 #[test]

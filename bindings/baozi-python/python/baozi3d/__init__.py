@@ -1,6 +1,6 @@
 """Import, condition, evaluate, and export 3D assets with Baozi."""
 
-from ._baozi import (
+from ._baozi3d import (
     Animation as Animation,
     BaoziCancelledError as BaoziCancelledError,
     BaoziError as BaoziError,
@@ -12,6 +12,7 @@ from ._baozi import (
     BaoziValidationError as BaoziValidationError,
     Bounds as Bounds,
     Diagnostic as Diagnostic,
+    ExportBytesResult as ExportBytesResult,
     ExportReport as ExportReport,
     ImportReport as ImportReport,
     Material as Material,
@@ -39,6 +40,7 @@ __all__ = [
     "BaoziValidationError",
     "Bounds",
     "Diagnostic",
+    "ExportBytesResult",
     "ExportReport",
     "ImportLimits",
     "ImportReport",

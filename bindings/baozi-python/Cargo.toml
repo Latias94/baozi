@@ -11,7 +11,7 @@ description = "Python bindings for the Baozi 3D asset pipeline"
 resolver = "3"
 
 [lib]
-name = "_baozi"
+name = "_baozi3d"
 crate-type = ["cdylib", "rlib"]
 
 [features]

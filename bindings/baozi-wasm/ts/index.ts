@@ -64,6 +64,8 @@ export interface LoadOptions {
   pipeline?: PipelineOptions | undefined;
 }
 
+export type BundleFiles = Record<string, Uint8Array> | Iterable<readonly [string, Uint8Array]>;
+
 export interface ImportLimits {
   maxFileBytes?: number | undefined;
   maxTotalBytes?: number | undefined;
@@ -219,23 +221,82 @@ const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "b
 const typedArrayOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset")!.get!;
 const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")!.get!;
 const typedArrayCopyWithin = Uint8View.prototype.copyWithin;
+const MAX_WASM_LENGTH = 0xffff_ffff;
+const DEFAULT_MAX_FILES = 256; // Keep in sync with the WASM Limits default.
 
 function invalidOptions(message: string, cause?: unknown): BaoziError {
   return new BaoziError("options", "options.invalid", message, [], { cause });
 }
 
-function inputView(data: unknown): Uint8Array {
+function limitExceeded(message: string): BaoziError {
+  return new BaoziError("limitExceeded", "import.limit_exceeded", message);
+}
+
+function inputView(data: unknown, operation = "loadBytes"): Uint8Array {
   try {
     if (typedArrayTag.call(data) !== "Uint8Array") {
-      throw invalidOptions("loadBytes expects a Uint8Array.");
+      throw invalidOptions(`${operation} expects a Uint8Array.`);
     }
     // Validate the backing buffer without copying any elements.
     typedArrayCopyWithin.call(data, 0, 0, 0);
-    return new Uint8View(typedArrayBuffer.call(data), typedArrayOffset.call(data), typedArrayLength.call(data));
+    const length = typedArrayLength.call(data);
+    if (length > MAX_WASM_LENGTH) {
+      throw limitExceeded(`${operation} input exceeds the WASM byte length limit of ${MAX_WASM_LENGTH}.`);
+    }
+    return new Uint8View(typedArrayBuffer.call(data), typedArrayOffset.call(data), length);
   } catch (cause) {
     if (cause instanceof BaoziError) throw cause;
-    throw invalidOptions("loadBytes expects a valid Uint8Array.", cause);
+    throw invalidOptions(`${operation} expects a valid Uint8Array.`, cause);
   }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+function snapshotFiles(files: unknown, maxFiles: number): [string[], Uint8Array[]] {
+  const paths: string[] = [];
+  const values: unknown[] = [];
+  const invalidFiles = "loadBundle expects a file Record or an iterable of [path, Uint8Array] pairs.";
+  const checkCount = (count: number) => {
+    if (count > maxFiles) throw limitExceeded(`loadBundle exceeds the file limit of ${maxFiles}.`);
+  };
+  try {
+    if (files === null || (typeof files !== "object" && typeof files !== "function")) {
+      throw invalidOptions(invalidFiles);
+    }
+    const iterator: unknown = Reflect.get(files, Symbol.iterator);
+    if (typeof iterator === "function") {
+      const entries = { [Symbol.iterator]: () => Reflect.apply(iterator, files, []) as Iterator<unknown> };
+      for (const entry of entries) {
+        checkCount(paths.length + 1);
+        if (!Array.isArray(entry) || entry.length !== 2) {
+          throw invalidOptions(invalidFiles);
+        }
+        const path: unknown = entry[0];
+        if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
+        paths.push(path);
+        values.push(entry[1]);
+      }
+    } else if (iterator == null && isPlainRecord(files)) {
+      for (const path of Reflect.ownKeys(files)) {
+        if (!Object.prototype.propertyIsEnumerable.call(files, path)) continue;
+        if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
+        checkCount(paths.length + 1);
+        paths.push(path);
+      }
+      for (const path of paths) values.push(files[path]);
+    } else {
+      throw invalidOptions(invalidFiles);
+    }
+  } catch (cause) {
+    if (cause instanceof BaoziError) throw cause;
+    throw invalidOptions("Could not read bundle files.", cause);
+  }
+  // Later getters or iterator steps can invalidate earlier views. Check after all have run.
+  return [paths, values.map((value) => inputView(value, "loadBundle"))];
 }
 
 function requireNumber(value: unknown, label: string): void {
@@ -248,16 +309,12 @@ function requirePrimitiveIndices(mesh: unknown, primitive: unknown): void {
 }
 
 function copyOptions(value: unknown, label: string, load = false): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw invalidOptions(`${label} must be a plain object.`);
-  }
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
+  if (!isPlainRecord(value)) {
     throw invalidOptions(`${label} must be a plain object.`);
   }
   const copy = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(value)) {
-    const item = (value as Record<string, unknown>)[key];
+    const item = value[key];
     if (item === undefined) continue;
     if (load && (key === "limits" || key === "pipeline")) {
       copy[key] = copyOptions(item, key);
@@ -314,7 +371,25 @@ export class SceneHandle implements Disposable {
     }
     const snapshot = snapshotOptions(options, true);
     const bytes = inputView(data);
-    const scene = new SceneHandle(callWasm(() => WasmScene.load(name, bytes, snapshot)));
+    return SceneHandle.#importResult(() => WasmScene.load(name, bytes, snapshot));
+  }
+
+  /** @internal */
+  static loadBundle(WasmScene: WasmSceneClass, primary: string, files: BundleFiles, options?: LoadOptions): ImportResult {
+    if (typeof primary !== "string") {
+      throw invalidOptions("loadBundle expects a primary path string.");
+    }
+    const snapshot = snapshotOptions(options, true);
+    const maxFiles = (snapshot?.limits as ImportLimits | undefined)?.maxFiles ?? DEFAULT_MAX_FILES;
+    if (!Number.isInteger(maxFiles) || maxFiles < 0 || maxFiles > MAX_WASM_LENGTH) {
+      throw invalidOptions("limits.maxFiles must be a non-negative 32-bit integer.");
+    }
+    const [paths, payloads] = snapshotFiles(files, maxFiles);
+    return SceneHandle.#importResult(() => WasmScene.loadBundle(primary, paths, payloads, snapshot));
+  }
+
+  static #importResult(load: () => RawScene): ImportResult {
+    const scene = new SceneHandle(callWasm(load));
     try {
       return { ...scene.importInfo(), scene };
     } catch (error) {

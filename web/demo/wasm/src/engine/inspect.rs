@@ -204,7 +204,7 @@ pub fn diagnostic_dto(diag: &dyn DiagnosticView) -> DiagnosticDto {
 
 pub fn observation_dto(obs: &ObservedAsset) -> ObservationDto {
     let (status, bytes) = match obs.status {
-        AssetObservation::Loaded { byte_len } => ("loaded", Some(byte_len)),
+        AssetObservation::Loaded { byte_len, .. } => ("loaded", Some(byte_len)),
         AssetObservation::Missing => ("missing", None),
         AssetObservation::Failed => ("failed", None),
         _ => ("unknown", None),

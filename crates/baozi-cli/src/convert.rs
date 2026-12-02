@@ -314,7 +314,7 @@ impl Convert {
             importer =
                 importer.with_progress(|event| progress("import", event.stage, event.fraction));
         }
-        let mut imported = read(&importer, &self.input)?;
+        let mut imported = read(&importer, &self.input, stderr)?;
         write_import_diagnostics(&imported.diagnostics, stderr)?;
         if self.scene.is_some() && imported.format.id != "gltf" {
             return Err("--scene requires a glTF, GLB, or VRM input".into());

@@ -1,6 +1,6 @@
 use crate::{
-    AnimationClip, AnimationTarget, LogicalMesh, MeshInstance, Node, NodeId, ValidationError,
-    validate::check_id, vrm::VrmSpringBone,
+    AnimationClip, AnimationTarget, GltfAnimationPointer, GltfPointerHost, LogicalMesh,
+    MeshInstance, Node, NodeId, ValidationError, validate::check_id, vrm::VrmSpringBone,
 };
 
 use super::{
@@ -14,7 +14,8 @@ impl Scene {
     /// The selected node and its descendants keep their attachments. Their ancestors,
     /// referenced skin joints and skeleton roots, and their ancestors are retained as
     /// transform-only dependencies so world transforms and skinning remain unchanged.
-    /// Clips keep only channels targeting retained nodes or instances; empty clips are omitted.
+    /// Clips keep only channels targeting retained entities, including supported glTF pointers.
+    /// Empty clips are omitted.
     /// Entity arenas are compacted in source order, so IDs can change. Canonical node paths
     /// can also change if a sibling group loses members.
     ///
@@ -86,8 +87,9 @@ impl Scene {
     /// morph animation or VRM expressions retain their bindings, target definitions, and rest weights as
     /// lightweight descriptors. They have no primitives or repeated placement transforms.
     /// Their mesh and instance IDs can change when the arenas are compacted.
-    /// Other instances, appearance resources, cameras, and lights are omitted. VRM thumbnails
-    /// and material bindings are omitted along with their appearance resources.
+    /// Other instances, appearance resources, cameras, and lights are omitted along with channels
+    /// targeting them. VRM thumbnails and material bindings are omitted along with their appearance
+    /// resources.
     /// Application metadata on the scene and retained entities is copied without remapping.
     ///
     /// # Errors
@@ -332,7 +334,6 @@ impl Selection {
                     mesh
                 }
             );
-            scene.animations = take_field!(animations);
         } else {
             project!(mesh_instances);
             project!(meshes);
@@ -343,19 +344,22 @@ impl Selection {
             project!(textures);
             project!(images);
             project!(samplers);
-            scene.animations = match source {
-                ProjectSource::Borrowed(source) => self.clone_clips(&source.animations),
-                ProjectSource::Owned(source) => {
-                    let mut clips = std::mem::take(&mut source.animations);
-                    clips.retain_mut(|clip| {
-                        clip.channels
-                            .retain(|channel| self.keeps_target(&channel.target));
-                        !clip.channels.is_empty()
-                    });
-                    clips
-                }
-            };
         }
+        scene.animations = match source {
+            ProjectSource::Borrowed(source) => {
+                self.clone_clips(&source.animations, animations_only)
+            }
+            ProjectSource::Owned(source) => {
+                let mut clips = std::mem::take(&mut source.animations);
+                clips.retain_mut(|clip| {
+                    let keep_empty = animations_only && clip.channels.is_empty();
+                    clip.channels
+                        .retain(|channel| self.keeps_target(&channel.target));
+                    keep_empty || !clip.channels.is_empty()
+                });
+                clips
+            }
+        };
         SceneRemap::Extract(&ids).rebase(&mut scene)?;
         if !animations_only && let Some(mut vrm) = scene.vrm.take() {
             if let Some(avatar) = &mut vrm.avatar {
@@ -374,7 +378,7 @@ impl Selection {
         Ok(scene)
     }
 
-    fn clone_clips(&self, clips: &[AnimationClip]) -> Vec<AnimationClip> {
+    fn clone_clips(&self, clips: &[AnimationClip], keep_empty: bool) -> Vec<AnimationClip> {
         clips
             .iter()
             .filter_map(|clip| {
@@ -384,13 +388,15 @@ impl Selection {
                     .filter(|channel| self.keeps_target(&channel.target))
                     .cloned()
                     .collect();
-                (!channels.is_empty()).then(|| AnimationClip {
-                    channels,
-                    name: clip.name.clone(),
-                    metadata: clip.metadata.clone(),
-                    duration: clip.duration,
-                    source_index: clip.source_index,
-                    unique_source_name: clip.unique_source_name.clone(),
+                (!channels.is_empty() || (keep_empty && clip.channels.is_empty())).then(|| {
+                    AnimationClip {
+                        channels,
+                        name: clip.name.clone(),
+                        metadata: clip.metadata.clone(),
+                        duration: clip.duration,
+                        source_index: clip.source_index,
+                        unique_source_name: clip.unique_source_name.clone(),
+                    }
                 })
             })
             .collect()
@@ -406,7 +412,13 @@ impl Selection {
             | AnimationTarget::SparseMorphWeight { instance, .. } => {
                 self.mesh_instances[instance.index()]
             }
-            AnimationTarget::Pointer(_) => false,
+            AnimationTarget::Pointer(ref path) => {
+                GltfAnimationPointer::parse(path).is_some_and(|pointer| match pointer.host() {
+                    GltfPointerHost::Material(id) => self.materials[id.index()],
+                    GltfPointerHost::Camera(id) => self.cameras[id.index()],
+                    GltfPointerHost::Light(id) => self.lights[id.index()],
+                })
+            }
         }
     }
 }

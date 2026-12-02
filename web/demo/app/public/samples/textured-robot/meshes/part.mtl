@@ -1,0 +1,5 @@
+newmtl painted
+Kd 1 1 1
+Pm 0.1
+Pr 0.6
+map_Kd textures/albedo.png

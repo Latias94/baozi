@@ -1,6 +1,6 @@
-use baozi_core::Mat4;
+use baozi_core::{CancellationToken, Mat4};
 
-use crate::EvalError;
+use crate::{EvalError, checkpoint};
 
 pub(super) type Point = [f64; 3];
 
@@ -86,7 +86,12 @@ impl Measurements {
         Ok(())
     }
 
-    pub(super) fn add_face(&mut self, face: Face, vertices: &[usize]) -> Result<bool, EvalError> {
+    pub(super) fn add_face(
+        &mut self,
+        face: Face,
+        vertices: &[usize],
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<bool, EvalError> {
         let normal = face.vector_area.map(|sum| sum.total());
         let double_area = if face.planar {
             length(normal)
@@ -98,7 +103,8 @@ impl Measurements {
             return Ok(false);
         }
         let vertex = vertices[0];
-        for &other in &vertices[1..] {
+        for (index, &other) in vertices[1..].iter().enumerate() {
+            checkpoint(cancellation, index)?;
             self.join(vertex, other);
         }
         self.face_volume.try_reserve(1)?;
@@ -132,9 +138,14 @@ impl Measurements {
         mut self,
         points: &[Point],
         transform: Mat4,
+        cancellation: Option<&CancellationToken>,
     ) -> Result<(f64, f64), EvalError> {
         let mut sixfold_volume = Sum::default();
-        for (vertex, normal) in std::mem::take(&mut self.face_volume) {
+        for (index, (vertex, normal)) in std::mem::take(&mut self.face_volume)
+            .into_iter()
+            .enumerate()
+        {
+            checkpoint(cancellation, index)?;
             let reference = self.root(vertex);
             let relative =
                 transform.transform_vector3_f64(subtract(points[vertex], points[reference]));

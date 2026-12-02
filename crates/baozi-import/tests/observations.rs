@@ -74,10 +74,7 @@ fn failures_preserve_the_format_diagnostics_and_first_seen_asset_order() {
     assert_eq!(
         error.observed_assets(),
         [
-            ObservedAsset::new(
-                path("models/model.asset"),
-                AssetObservation::Loaded { byte_len: 7 }
-            ),
+            ObservedAsset::new(path("models/model.asset"), AssetObservation::loaded(7)),
             ObservedAsset::new(path("models/missing.mtl"), AssetObservation::Missing),
             ObservedAsset::new(path("models/bad.png"), AssetObservation::Failed),
         ]
@@ -109,7 +106,7 @@ fn a_propagated_sidecar_parse_error_marks_the_loaded_sidecar_failed() {
     assert_eq!(
         error.observed_assets(),
         [
-            ObservedAsset::new(root, AssetObservation::Loaded { byte_len: 5 }),
+            ObservedAsset::new(root, AssetObservation::loaded(5)),
             ObservedAsset::new(sidecar, AssetObservation::Failed),
         ]
     );
@@ -160,7 +157,7 @@ fn successful_retry_replaces_a_failed_status_without_reordering_assets() {
     assert_eq!(report.failed_assets().count(), 0);
     assert_eq!(
         report.observed_assets[1].status,
-        AssetObservation::Loaded { byte_len: 1 }
+        AssetObservation::loaded(1)
     );
 }
 
@@ -175,6 +172,25 @@ fn missing_primary_is_reported_before_format_selection() {
         error.observed_assets(),
         [ObservedAsset::new(primary, AssetObservation::Missing)]
     );
+}
+
+#[test]
+fn primary_failures_keep_the_asset_path_when_observation_budget_is_zero() {
+    let io = Backend(|_: &AssetPath| Err(io::Error::from(io::ErrorKind::NotFound).into()));
+    let primary = path("model.asset");
+    let importer = Importer::default().with_limits(
+        ImportLimits::default()
+            .with_max_asset_observation_bytes(0)
+            .with_max_file_bytes(0),
+    );
+    let missing = importer.read_asset(&io, &primary).unwrap_err();
+    assert!(missing.is_not_found());
+    let oversized = importer.read_bytes(primary.as_str(), b"data").unwrap_err();
+    assert_eq!(oversized.code(), "import.limit_exceeded");
+    for error in [missing, oversized] {
+        assert_eq!(error.asset_path(), Some(&primary));
+        assert!(error.observed_assets().is_empty());
+    }
 }
 
 #[test]

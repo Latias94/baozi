@@ -4,15 +4,25 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
-import { BaoziError, SceneHandle, init, loadBytes } from "@baozi/wasm";
-import { loadBytes as loadBytesNode } from "@baozi/wasm/node";
-import { init as initWeb, loadBytes as loadBytesWeb } from "@baozi/wasm/web";
+import { BaoziError, SceneHandle, init, loadBundle, loadBytes } from "@baozi/wasm";
+import { loadBundle as loadBundleNode, loadBytes as loadBytesNode } from "@baozi/wasm/node";
+import { init as initWeb, loadBundle as loadBundleWeb, loadBytes as loadBytesWeb } from "@baozi/wasm/web";
 
 const corpus = new URL("../../../fuzz/corpus/", import.meta.url);
 const sharedWasm = new URL("../dist/wasm/baozi_wasm_bg.wasm", import.meta.url);
+const bundleFixture = new URL("../../../web/demo/app/public/samples/textured-robot/", import.meta.url);
+const objPath = "meshes/part.obj";
+const mtlPath = "meshes/part.mtl";
+const texturePath = "meshes/textures/albedo.png";
 
 function readSeed(path) {
   return readFile(new URL(path, corpus));
+}
+
+async function texturedFiles() {
+  return new Map(await Promise.all([objPath, mtlPath, texturePath].map(async (path) =>
+    [path, await readFile(new URL(path, bundleFixture))],
+  )));
 }
 
 async function loadSeed(t, path, options) {
@@ -37,6 +47,7 @@ function hasError(kind, code) {
 test("loads tracked assets through the Node ESM package exports", async (t) => {
   await init();
   assert.equal(loadBytes, loadBytesNode);
+  assert.equal(loadBundle, loadBundleNode);
   for (const [seed, expectedFormat] of [
     ["gltf_import/triangle.glb", "gltf"],
     ["obj_import/triangle.obj", "obj"],
@@ -62,6 +73,7 @@ test("loads tracked assets through the Node ESM package exports", async (t) => {
 test("retries web initialization and observes ignored rejections", async (t) => {
   const triangle = await readSeed("obj_import/triangle.obj");
   assert.throws(() => loadBytesWeb("triangle.obj", triangle), hasError("internal", "wasm.uninitialized"));
+  assert.throws(() => loadBundleWeb("triangle.obj", { "triangle.obj": triangle }), hasError("internal", "wasm.uninitialized"));
   await assert.rejects(initWeb(Promise.reject(new Error("first attempt"))), hasError("internal", "wasm.initialization"));
 
   const wasm = await readFile(sharedWasm);
@@ -73,7 +85,10 @@ test("retries web initialization and observes ignored rejections", async (t) => 
   await init(Promise.reject(new Error("ignored by Node")));
   const { scene } = loadBytesWeb("triangle.obj", triangle);
   t.after(() => scene.free());
+  const bundled = loadBundleWeb("triangle.obj", { "triangle.obj": triangle });
+  t.after(() => bundled.scene.free());
   assert.equal(scene.summary().vertices, 3);
+  assert.equal(bundled.scene.summary().vertices, 3);
 });
 
 test("initializes the web package from structural responses and requests", async (t) => {
@@ -123,11 +138,16 @@ test("resolves the shared binary from the web default URL and bundler import", a
   const result = spawnSync(process.execPath, ["--experimental-wasm-modules", "--input-type=module", "--eval", `
     import assert from "node:assert/strict";
     import { readFileSync } from "node:fs";
-    import { init, loadBytes } from "@baozi/wasm/bundler";
+    import { init, loadBundle, loadBytes } from "@baozi/wasm/bundler";
     await init(Promise.reject(new Error("ignored by bundler")));
     const seed = new URL(${JSON.stringify(new URL("obj_import/triangle.obj", corpus).href)});
-    const { scene } = loadBytes("triangle.obj", readFileSync(seed));
-    try { assert.equal(scene.summary().vertices, 3); } finally { scene.free(); }
+    const bytes = readFileSync(seed);
+    const { scene } = loadBytes("triangle.obj", bytes);
+    const bundle = loadBundle("triangle.obj", new Map([["triangle.obj", bytes]]));
+    try {
+      assert.equal(scene.summary().vertices, 3);
+      assert.equal(bundle.scene.summary().vertices, 3);
+    } finally { scene.free(); bundle.scene.free(); }
   `], { cwd: new URL("../", import.meta.url), encoding: "utf8" });
   assert.equal(result.status, 0, result.error ?? result.stderr);
 });
@@ -143,6 +163,193 @@ test("returns diagnostics and observations for an unavailable sidecar", async (t
     status: "failed",
     bytes: null,
   });
+});
+
+test("loads a shared textured OBJ as a Record or Map and round-trips it through GLB", async (t) => {
+  const entries = await texturedFiles();
+  for (const files of [Object.fromEntries(entries), entries]) {
+    const { scene, format, observedAssets } = loadBundle(`./${objPath}`, files, { mode: "strict" });
+    t.after(() => scene.free());
+    assert.equal(format, "obj");
+    assert.equal(scene.summary().materials, 1);
+    for (const path of [mtlPath, texturePath]) {
+      assert.deepEqual(observedAssets.find((asset) => asset.path === path), {
+        path, status: "loaded", bytes: entries.get(path).length,
+      });
+    }
+    const { bytes } = scene.exportBytes("part.glb");
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true);
+    const gltf = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)));
+    assert.equal(gltf.images.length, 1);
+    assert.equal(gltf.materials[0].pbrMetallicRoughness.baseColorTexture.index, 0);
+    const roundTrip = loadBytes("part.glb", bytes, { mode: "strict" });
+    t.after(() => roundTrip.scene.free());
+    assert.equal(roundTrip.scene.summary().materials, 1);
+    assert.equal(roundTrip.scene.summary().vertices, 3);
+    roundTrip.scene.validate();
+  }
+});
+
+test("resolves nested URDF mesh sidecars within the same bundle", async (t) => {
+  const files = await texturedFiles();
+  files.set("robot.urdf", await readFile(new URL("robot.urdf", bundleFixture)));
+  const { scene, format, observedAssets } = loadBundle("robot.urdf", files, { mode: "strict" });
+  t.after(() => scene.free());
+  assert.equal(format, "urdf");
+  assert.equal(scene.summary().meshes, 1);
+  assert.equal(scene.summary().materials, 1);
+  assert.deepEqual(observedAssets.filter((asset) => asset.status === "loaded").map((asset) => asset.path).sort(),
+    [...files.keys()].sort());
+});
+
+test("diagnoses invalid paths, missing bundle files, and bundle-wide quotas", async (t) => {
+  const files = await texturedFiles();
+  const obj = files.get(objPath);
+  const pathError = hasError("import", "import.path");
+  const invalid = hasError("options", "options.invalid");
+  assert.throws(() => loadBundle({ toString() { assert.fail("coerced primary"); } }, files), invalid);
+  assert.throws(() => loadBundle(objPath, [[objPath, obj], ["meshes\\part.obj", obj]]), pathError);
+  assert.throws(() => loadBundle("missing.obj", files), /primary.*missing\.obj.*bundle/i);
+  assert.throws(() => loadBundle("../part.obj", files), pathError);
+  assert.throws(() => loadBundle(objPath, [...files, ["../part.mtl", obj]]), pathError);
+  assert.throws(() => loadBundle(objPath, [[objPath, obj.buffer]]), invalid);
+  assert.throws(() => loadBundle(objPath, [[objPath]]), invalid);
+
+  const missing = loadBundle(objPath, { [objPath]: obj });
+  t.after(() => missing.scene.free());
+  assert(missing.diagnostics.some((row) => row.code === "obj.mtl_unavailable"));
+  assert.deepEqual(missing.observedAssets.find((asset) => asset.path === mtlPath), {
+    path: mtlPath, status: "missing", bytes: null,
+  });
+
+  const maxFileBytes = Math.max(...[...files.values()].map(({ length }) => length));
+  const maxTotalBytes = [...files.values()].reduce((sum, { length }) => sum + length, 0);
+  const limited = hasError("limitExceeded", "import.limit_exceeded");
+  const exact = loadBundle(objPath, files, { limits: { maxFiles: files.size, maxFileBytes, maxTotalBytes } });
+  t.after(() => exact.scene.free());
+  assert.equal(exact.scene.summary().materials, 1);
+  assert.throws(() => loadBundle(objPath, files, { limits: { maxFiles: files.size - 1 } }), limited);
+  assert.throws(() => loadBundle(objPath, files, { limits: { maxFileBytes: maxFileBytes - 1 } }), limited);
+  assert.throws(() => loadBundle(objPath, files, { limits: { maxTotalBytes: maxTotalBytes - 1 } }), limited);
+  assert.throws(() => loadBundle(objPath, [...files, ["unused.bin", Uint8Array.of(0)]], {
+    limits: { maxTotalBytes },
+  }), limited);
+});
+
+test("bounds bundle iteration and record value reads before WASM", async () => {
+  const bytes = await readSeed("obj_import/triangle.obj");
+  const limited = hasError("limitExceeded", "import.limit_exceeded");
+  const invalid = hasError("options", "options.invalid");
+  const primary = "triangle.obj";
+  let closed = false;
+  function* files() {
+    try {
+      yield [primary, bytes];
+      yield Object.defineProperty(["overflow.bin", bytes], 0, {
+        get() { assert.fail("inspected the first overflowing item"); },
+      });
+      assert.fail("pulled another item after the first overflow");
+    } finally {
+      closed = true;
+    }
+  }
+  assert.throws(() => loadBundle(primary, files(), { limits: { maxFiles: 1 } }), limited);
+  assert(closed);
+
+  const record = { get [primary]() { assert.fail("read a value before checking keys"); } };
+  assert.throws(() => loadBundle(primary, record, { limits: { maxFiles: 0 } }), limited);
+  assert.throws(() => loadBundle(primary, {
+    [primary]: bytes,
+    get [Symbol("file")]() { assert.fail("read the symbol value"); },
+  }), invalid);
+  for (const maxFiles of [-1, 0.5, "1"]) {
+    assert.throws(() => loadBundle(primary, record, { limits: { maxFiles } }), invalid);
+  }
+
+  let pulled = 0;
+  function* defaultFiles() {
+    for (let i = 0; i < 300; i++) {
+      pulled++;
+      yield [`${i}.obj`, bytes];
+    }
+  }
+  assert.throws(() => loadBundle("0.obj", defaultFiles()), limited);
+  assert.equal(pulled, 257);
+});
+
+test("resolves URI sidecars and rejects aliases for the same bundle path", (t) => {
+  const base = "https://example.test/assets/";
+  const obj = Buffer.from("mtllib part.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n");
+  const mtl = Buffer.from("newmtl red\nKd 1 0 0\n");
+  const files = { [`${base}part.obj`]: obj, [`${base}./part.mtl`]: mtl };
+  const result = loadBundle(`${base}part.obj`, files, { mode: "strict" });
+  t.after(() => result.scene.free());
+  assert.equal(result.scene.summary().materials, 1);
+  assert(result.observedAssets.some(({ path, status }) => path === `${base}part.mtl` && status === "loaded"));
+  assert.throws(() => loadBundle(`${base}part.obj`, { ...files, [`${base}part.mtl`]: mtl }),
+    hasError("import", "import.path"));
+});
+
+test("rejects views whose length would wrap at the WASM boundary", (t) => {
+  let bytes;
+  try {
+    bytes = new Uint8Array(2 ** 32);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    t.skip("this runtime cannot allocate a 4 GiB Uint8Array");
+    return;
+  }
+  const limited = hasError("limitExceeded", "import.limit_exceeded");
+  assert.throws(() => loadBytes("large.obj", bytes), limited);
+  assert.throws(() => loadBundle("large.obj", { "large.obj": bytes }), limited);
+});
+
+test("snapshots cross-realm bundle maps, records, options, and typed arrays", async (t) => {
+  const data = [...await readSeed("obj_import/triangle.obj")];
+  const bytes = runInNewContext("new Uint8Array([0, ...data, 0]).subarray(1, -1)", { data });
+  for (const key of ["buffer", "byteOffset", "byteLength", "length", "subarray", "constructor"]) {
+    Object.defineProperty(bytes, key, { get: () => assert.fail(`read overridden ${key}`) });
+  }
+  for (const expression of [
+    'new Map([["triangle.obj", bytes]])',
+    '({ get "triangle.obj"() { return bytes; } })',
+  ]) {
+    const files = runInNewContext(expression, { bytes });
+    const options = runInNewContext('({ mode: "strict", limits: { maxFiles: 1 } })');
+    const { scene } = loadBundle("triangle.obj", files, options);
+    t.after(() => scene.free());
+    assert.equal(scene.summary().vertices, 3);
+  }
+});
+
+test("rejects bundle payloads detached before or during snapshotting", async () => {
+  const invalid = hasError("options", "options.invalid");
+  const bytes = new Uint8Array(await readSeed("obj_import/triangle.obj"));
+  const detached = new Uint8Array(bytes);
+  structuredClone(detached.buffer, { transfer: [detached.buffer] });
+  assert.throws(() => loadBundle("triangle.obj", { "triangle.obj": detached }), invalid);
+
+  function* files() {
+    yield ["triangle.obj", bytes];
+    structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+    yield ["unused.bin", Uint8Array.of(0)];
+  }
+  assert.throws(() => loadBundle("triangle.obj", files()), invalid);
+});
+
+test("rejects bundle views shrunk out of bounds while snapshotting", {
+  skip: typeof ArrayBuffer.prototype.resize !== "function",
+}, () => {
+  const buffer = new ArrayBuffer(16, { maxByteLength: 32 });
+  const bytes = new Uint8Array(buffer, 8, 8);
+  const files = {
+    "triangle.obj": bytes,
+    get "unused.bin"() {
+      buffer.resize(4);
+      return Uint8Array.of(0);
+    },
+  };
+  assert.throws(() => loadBundle("triangle.obj", files), hasError("options", "options.invalid"));
 });
 
 test("reads typed primitive streams and load-time conditioning options", async (t) => {

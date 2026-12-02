@@ -11,7 +11,7 @@ use crate::buffer::{ReadOnlyBuffer, array_view};
 use crate::repr_option;
 
 /// Shared mesh geometry in a scene, addressed by its zero-based ID.
-#[pyclass(frozen, module = "baozi._baozi")]
+#[pyclass(frozen, module = "baozi3d._baozi3d")]
 pub(crate) struct Mesh {
     scene: Arc<Scene>,
     index: usize,
@@ -72,7 +72,7 @@ impl Mesh {
 type StreamCache = PyOnceLock<Py<ReadOnlyBuffer>>;
 
 /// A drawable part of a mesh, with read-only NumPy views of its attribute streams.
-#[pyclass(frozen, module = "baozi._baozi")]
+#[pyclass(frozen, module = "baozi3d._baozi3d")]
 pub(crate) struct Primitive {
     scene: Arc<Scene>,
     mesh_index: usize,
@@ -230,7 +230,7 @@ impl Primitive {
 }
 
 /// The domain, component count, and display name of one texture coordinate set.
-#[pyclass(frozen, module = "baozi._baozi", get_all)]
+#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
 pub(crate) struct TexcoordInfo {
     domain: &'static str,
     components: u8,

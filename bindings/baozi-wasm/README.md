@@ -2,9 +2,11 @@
 
 Import, inspect, condition, and export Baozi scenes from JavaScript or TypeScript. `loadBytes` takes a filename and a `Uint8Array`. The filename helps select the format. The result contains `scene`, `format`, `diagnostics`, and `observedAssets`.
 
-Use `loadBytes` for self-contained assets. The default browser limits include 32 MiB per file,
-128 MiB per import, one million vertices, and three million indices. Override individual caps
-with `options.limits`. Set `options.mode` to `"strict"` to reject recoverable format deviations.
+Use `loadBytes` for self-contained assets and `loadBundle(primary, files, options)` when an
+asset references other files. Both return the same import result. The default browser limits
+include 256 files, 32 MiB per file, 128 MiB per import, one million vertices, and three million
+indices. Override individual caps with `options.limits`. Set `options.mode` to `"strict"` to
+reject recoverable format deviations.
 
 ```sh
 npm install @baozi/wasm
@@ -25,6 +27,29 @@ try {
 ```
 
 Node.js 20+ selects the ready-to-use Node entry. `@baozi/wasm/node` selects it explicitly.
+
+## Assets with sidecars
+
+`BundleFiles` accepts a `Record<string, Uint8Array>` or an iterable of `[path, bytes]`
+pairs such as a `Map`. Keep the paths referenced by the source asset when assembling the
+bundle. The primary path must match a supplied file after normalization. Duplicate normalized
+paths and paths that traverse above the bundle root are rejected. File and byte limits apply
+to all supplied entries, including unreferenced ones. See `observedAssets` for files the
+importer loaded or attempted to read.
+
+```js
+import { readFile } from "node:fs/promises";
+import { loadBundle } from "@baozi/wasm";
+
+const paths = ["model.obj", "model.mtl", "textures/albedo.png"];
+const files = new Map(await Promise.all(paths.map(async (path) => [path, await readFile(path)])));
+const { scene, observedAssets } = loadBundle("model.obj", files);
+try {
+  console.log(scene.summary(), observedAssets);
+} finally {
+  scene.free();
+}
+```
 
 ## Browsers and module workers
 
@@ -62,4 +87,4 @@ Attribute, index, meshlet, and export arrays own their JavaScript buffers. They 
 
 ## Build from the checkout
 
-From `bindings/baozi-wasm`, run `npm ci`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run test:types`. Building requires Rust 1.95 or later with `wasm32-unknown-unknown` and `wasm-pack` 0.15+. Use `npm run build -- --offline` with cached Cargo dependencies and an installed or cached `wasm-bindgen` matching the crate lockfile. The smoke tests read assets from the repository's fuzz corpus. `npm pack` includes the assembled `dist` with one shared WASM binary, this README, and the licenses.
+From `bindings/baozi-wasm`, run `npm ci`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run test:types`. Building requires Rust 1.95 or later with `wasm32-unknown-unknown` and `wasm-pack` 0.15+. Use `npm run build -- --offline` with cached Cargo dependencies and an installed or cached `wasm-bindgen` matching the crate lockfile. The smoke tests read the fuzz corpus and the textured OBJ and URDF files shared with the Workbench. `npm pack` includes the assembled `dist` with one shared WASM binary, this README, and the licenses.

@@ -485,13 +485,121 @@ fn scene_with_opaque_pointer() -> Scene {
     pointer.add_animation(AnimationClip::new(
         0.0,
         vec![AnimationChannel::new(
-            AnimationTarget::Pointer("/materials/0/pbrMetallicRoughness/roughnessFactor".into()),
+            AnimationTarget::Pointer("/application/0/phase".into()),
             AnimationInterpolation::Step,
             vec![0.0],
             AnimationValues::Scalar(vec![0.5]),
         )],
     ));
     pointer
+}
+
+fn pointer_channel(path: &str, values: AnimationValues) -> AnimationChannel {
+    AnimationChannel::new(
+        AnimationTarget::Pointer(path.into()),
+        AnimationInterpolation::Step,
+        vec![0.0],
+        values,
+    )
+}
+
+#[test]
+fn known_animation_pointers_require_existing_hosts_and_matching_values() {
+    let material = "/materials/0/pbrMetallicRoughness/baseColorFactor";
+    let camera = "/cameras/0/perspective/yfov";
+    let light = "/extensions/KHR_lights_punctual/lights/0/color";
+    let channels = vec![
+        pointer_channel(material, AnimationValues::Vec4(vec![[1.0; 4]])),
+        pointer_channel(camera, AnimationValues::Scalar(vec![1.0])),
+        pointer_channel(light, AnimationValues::Vec3(vec![[1.0; 3]])),
+    ];
+    let mut scene = rigged_scene("Pointers", 0.0);
+    let clip = scene.add_animation(AnimationClip::new(0.0, channels));
+    scene.validate().unwrap();
+    for (channel, arena, path) in [
+        (0, "material", material),
+        (1, "camera", camera),
+        (2, "light", light),
+    ] {
+        let mut missing_host = scene.clone();
+        missing_host[clip].channels[channel].target =
+            AnimationTarget::Pointer(path.replace("/0/", "/99/"));
+        assert_eq!(
+            missing_host.validate(),
+            Err(ValidationError::InvalidId { arena, id: 99 })
+        );
+
+        let mut wrong_type = scene.clone();
+        // Quaternions have four components, but a glTF pointer to a vec4 requires Vec4 samples.
+        wrong_type[clip].channels[channel].values =
+            AnimationValues::Quat(vec![[0.0, 0.0, 0.0, 1.0]]);
+        assert_eq!(
+            wrong_type.validate(),
+            Err(ValidationError::InvalidAnimation(clip.index()))
+        );
+    }
+}
+
+#[test]
+fn known_animation_pointers_follow_append_and_extraction_remaps() {
+    let mut incoming = rigged_scene("Pointers", 1.0);
+    let channels = [
+        "/materials/0/pbrMetallicRoughness/roughnessFactor",
+        "/cameras/0/perspective/yfov",
+        "/extensions/KHR_lights_punctual/lights/0/intensity",
+    ];
+    let clip = incoming.add_animation(AnimationClip::new(
+        0.0,
+        channels
+            .iter()
+            .map(|path| pointer_channel(path, AnimationValues::Scalar(vec![0.5])))
+            .collect(),
+    ));
+    let initial = rigged_scene("Destination", 0.0);
+    let mut combined = initial.clone();
+    let map = combined.append_cloned(&incoming).unwrap();
+    let mut moved = initial;
+    moved.append(incoming).unwrap();
+    assert_eq!(moved, combined);
+    let targets = |scene: &Scene, clip: AnimationClipId| {
+        scene[clip]
+            .channels
+            .iter()
+            .map(|channel| channel.target.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        targets(&combined, map[clip]),
+        [map[MaterialId(0)].0, map[CameraId(0)].0, map[LightId(0)].0,]
+            .into_iter()
+            .zip(channels)
+            .map(|(id, path)| AnimationTarget::Pointer(path.replace("/0/", &format!("/{id}/"))))
+            .collect::<Vec<_>>()
+    );
+
+    let root = map[NodeId(0)];
+    let extracted = combined.extract_subtree(root).unwrap();
+    assert_eq!(combined.clone().into_subtree(root).unwrap(), extracted);
+    assert_eq!(
+        targets(&extracted, AnimationClipId(1)),
+        channels.map(|path| AnimationTarget::Pointer(path.into()))
+    );
+    let body_only = combined.extract_subtree(map[NodeId(2)]).unwrap();
+    assert_eq!(
+        targets(&body_only, AnimationClipId(1)),
+        [AnimationTarget::Pointer(channels[0].into())]
+    );
+
+    let animations = combined.extract_animations().unwrap();
+    assert_eq!(combined.into_animations().unwrap(), animations);
+    assert_eq!(animations.animations.len(), 2);
+    assert!(
+        animations
+            .animations
+            .iter()
+            .flat_map(|clip| &clip.channels)
+            .all(|channel| !matches!(channel.target, AnimationTarget::Pointer(_)))
+    );
 }
 
 #[test]

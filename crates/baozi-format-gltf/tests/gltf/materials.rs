@@ -641,9 +641,7 @@ fn corrupt_companion_image_preserves_its_path_and_previous_diagnostics() {
     assert_eq!(error.observed_assets()[0].path, source);
     assert_eq!(
         error.observed_assets()[0].status,
-        AssetObservation::Loaded {
-            byte_len: json.len() as u64
-        }
+        AssetObservation::loaded(json.len() as u64)
     );
     assert_eq!(error.observed_assets()[1].path, image);
     assert_eq!(error.observed_assets()[1].status, AssetObservation::Failed);

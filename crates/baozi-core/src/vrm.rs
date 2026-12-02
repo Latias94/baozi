@@ -115,7 +115,8 @@ impl VrmData {
     /// Each reference is mapped from its original ID. Pass `Some` for an arena with
     /// unchanged IDs. Return `None` for an omitted entity. Thumbnails, optional bone bindings,
     /// mesh annotations, expression binds, and colliders are removed when their references
-    /// are omitted. A constraint requires both endpoints. A spring requires every joint and
+    /// are omitted. An omitted first-person bone also clears its local offset.
+    /// A constraint requires both endpoints. A spring requires every joint and
     /// its center when authored. Collider group indices and links into the collider table
     /// are compacted, and emptied groups are removed.
     /// The avatar is omitted if remapping removes an authored bone required by VRM 1.0.

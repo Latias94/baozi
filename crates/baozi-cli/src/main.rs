@@ -132,21 +132,30 @@ fn run(
             features,
             quality,
         } => {
-            let report = read(&importer(strict, cancellation), &input)?;
+            let report = read(&importer(strict, cancellation), &input, stderr)?;
+            if !json {
+                write_import_diagnostics(&report.diagnostics, stderr)?;
+            }
             let features = features.then(|| report.scene.inspect_features());
             let quality = quality
-                .then(|| baozi::eval::quality::analyze_scene_quality(&report.scene))
+                .then(|| {
+                    baozi::eval::quality::analyze_scene_quality_with_cancellation(
+                        &report.scene,
+                        Some(cancellation),
+                    )
+                })
                 .transpose()
                 .map_err(|error| format!("inspect quality {}: {error}", input.display()))?;
+            check_inspect_cancellation(cancellation)?;
             if json {
                 inspect::write_json(&report, features.as_ref(), quality.as_ref(), stdout)?;
             } else {
-                write_import_diagnostics(&report.diagnostics, stderr)?;
                 inspect::write_text(&report, features.as_ref(), quality.as_ref(), stdout)?;
             }
+            check_inspect_cancellation(cancellation)?;
         }
         Command::Validate { input, strict } => {
-            let report = read(&importer(strict, cancellation), &input)?;
+            let report = read(&importer(strict, cancellation), &input, stderr)?;
             write_import_diagnostics(&report.diagnostics, stderr)?;
             report
                 .scene
@@ -164,9 +173,9 @@ fn run(
             json,
         } => {
             let importer = importer(false, cancellation);
-            let left = read(&importer, &left)?;
-            let right = read(&importer, &right)?;
+            let left = read(&importer, &left, stderr)?;
             write_import_diagnostics(&left.diagnostics, stderr)?;
+            let right = read(&importer, &right, stderr)?;
             write_import_diagnostics(&right.diagnostics, stderr)?;
             let equal = diff::write_diff(
                 &left.scene,
@@ -199,10 +208,28 @@ fn importer(strict: bool, cancellation: &CancellationToken) -> Importer {
         .with_cancellation(cancellation.clone())
 }
 
-fn read(importer: &Importer, path: &Path) -> Result<ImportReport, String> {
-    importer
-        .read_file(path)
-        .map_err(|error| format!("import {}: {error}", path.display()))
+fn check_inspect_cancellation(cancellation: &CancellationToken) -> io::Result<()> {
+    if cancellation.is_cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "inspect cancelled",
+        ));
+    }
+    Ok(())
+}
+
+fn read(
+    importer: &Importer,
+    path: &Path,
+    stderr: &mut impl Write,
+) -> Result<ImportReport, Box<dyn Error>> {
+    match importer.read_file(path) {
+        Ok(report) => Ok(report),
+        Err(error) => {
+            write_import_diagnostics(error.diagnostics(), stderr)?;
+            Err(format!("import {}: {error}", path.display()).into())
+        }
+    }
 }
 
 fn write_import_diagnostics(diagnostics: &[Diagnostic], stderr: &mut impl Write) -> io::Result<()> {

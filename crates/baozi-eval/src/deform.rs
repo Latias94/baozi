@@ -121,12 +121,29 @@ impl SceneEvaluator {
         pose: &ScenePose,
         scratch: &mut EvaluatedPrimitive,
     ) -> Result<Option<Aabb>, EvalError> {
+        let extrema = self.compute_animated_bounds_f64_with_scratch(scene, pose, scratch)?;
+        let bounds = extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max));
+        if extrema.is_some() && bounds.is_none() && !scene.mesh_instances.is_empty() {
+            return Err(EvalError::NonFinite("bounds"));
+        }
+        Ok(bounds)
+    }
+
+    /// Computes the sampled pose's minimum and maximum coordinates without narrowing to `f32`.
+    /// Uses the placements, mesh-local fallback, and scratch behavior of
+    /// [`Self::compute_animated_bounds_with_scratch`].
+    pub fn compute_animated_bounds_f64_with_scratch(
+        &self,
+        scene: &Scene,
+        pose: &ScenePose,
+        scratch: &mut EvaluatedPrimitive,
+    ) -> Result<Option<Extrema>, EvalError> {
         scratch.positions.clear();
         scratch.wide_positions.clear();
         scratch.has_normals = false;
         scratch.has_tangents = false;
         if scene.mesh_instances.is_empty() {
-            return Ok(scene.compute_bounds());
+            return Ok(scene.compute_bounds_f64());
         }
         let mut extrema = None;
         for (id, source) in scene.mesh_instances_iter() {
@@ -155,11 +172,7 @@ impl SceneEvaluator {
         }
         scratch.positions.clear();
         scratch.wide_positions.clear();
-        extrema
-            .map(|(min, max)| {
-                Aabb::try_from_f64_extrema(min, max).ok_or(EvalError::NonFinite("bounds"))
-            })
-            .transpose()
+        Ok(extrema)
     }
 }
 

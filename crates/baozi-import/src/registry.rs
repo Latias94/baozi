@@ -4,6 +4,7 @@ use std::fmt;
 use baozi_core::Scene;
 
 use crate::context::PROBE_BYTES;
+use crate::observation::ObservationLedger;
 use crate::options::FormatOptions;
 use crate::{
     AssetDependency, AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken,
@@ -691,7 +692,7 @@ fn memory_asset(
     let limits = options.limits();
     ImportLimits::check_bytes("file bytes", len, limits.max_file_bytes)
         .and_then(|()| ImportLimits::check_bytes("total bytes", len, limits.max_total_bytes))
-        .map_err(|error| failed_primary(&path, error))?;
+        .map_err(|error| failed_primary(&path, error, limits.max_asset_observation_bytes))?;
     Ok((path, AssetHandle::Bytes(bytes.into())))
 }
 
@@ -709,17 +710,15 @@ fn open_asset(
     let opened = io.open(path);
     crate::control::check_cancelled(options.cancellation())
         .and_then(|()| opened.map_err(|error| ImportError::asset(path, error)))
-        .map_err(|error| failed_primary(path, error))
+        .map_err(|error| failed_primary(path, error, options.limits().max_asset_observation_bytes))
 }
 
-fn failed_primary(path: &AssetPath, error: ImportError) -> ImportError {
-    let status = AssetObservation::from_error(&error);
-    error.with_import_context(
-        None,
-        Some(path.clone()),
-        vec![ObservedAsset::new(path.clone(), status)],
-        Vec::new(),
-    )
+fn failed_primary(path: &AssetPath, error: ImportError, observation_limit: u64) -> ImportError {
+    let mut observations = ObservationLedger::default();
+    if let Ok((index, _)) = observations.begin(path, observation_limit) {
+        observations.record(index, AssetObservation::from_error(&error));
+    }
+    error.with_import_context(None, Some(path.clone()), observations.finish(), Vec::new())
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]

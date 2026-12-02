@@ -11,49 +11,49 @@ use pyo3::types::PyDict;
 use crate::report::{Diagnostic, diagnostics};
 
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziError,
     PyException,
     "Base error raised by Baozi operations."
 );
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziImportError,
     BaoziError,
     "The asset could not be imported."
 );
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziValidationError,
     BaoziError,
     "A scene invariant was violated."
 );
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziPostProcessError,
     BaoziError,
     "A conditioning or normalization pass failed."
 );
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziEvalError,
     BaoziError,
     "A scene pose could not be evaluated."
 );
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziExportError,
     BaoziError,
     "The asset could not be exported."
 );
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziLimitExceededError,
     BaoziError,
     "A configured resource limit was exceeded."
 );
 create_exception!(
-    baozi,
+    baozi3d,
     BaoziCancelledError,
     BaoziError,
     "The operation was cancelled."

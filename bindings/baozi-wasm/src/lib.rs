@@ -10,10 +10,10 @@ mod options;
 mod report;
 mod scene;
 
-use baozi::ImportLimits;
 use baozi::eval::meshlets;
 use baozi::scene::{Positions, TexcoordValues};
-use js_sys::{Float32Array, Float64Array, Uint8Array, Uint32Array};
+use baozi::{ImportLimits, ImportReport};
+use js_sys::{Array, Float32Array, Float64Array, Uint8Array, Uint32Array};
 use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
 
@@ -23,7 +23,9 @@ use self::options::{
     PipelineOptions,
 };
 use self::report::{Bounds, LoadInfo, MeshInfo, PrimitiveInfo, SourceReport, Summary, diagnostics};
-use self::scene::{SceneState, allocation, check_input, index, load};
+use self::scene::{
+    InputBytes, SceneState, allocation, check_input, copy_input, index, load, load_bundle,
+};
 
 /// Owns one validated Baozi scene and its browser resource limits.
 #[wasm_bindgen]
@@ -38,26 +40,33 @@ impl WasmScene {
     pub fn load(name: &str, data: Uint8Array, options: JsValue) -> Result<WasmScene, JsValue> {
         let options: LoadOptions = decode_options(options)?;
         let limits = ImportLimits::from(options.limits);
-        let length = data.length();
-        check_input(u64::from(length), limits)?;
-        let view = data.subarray(0, length);
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length as usize)
-            .map_err(|_| allocation("input bytes", length as usize))?;
-        bytes.resize(length as usize, 0);
-        if view.length() != length {
-            return Err(Failure::options("the input buffer changed while importing").into());
-        }
-        view.copy_to(&mut bytes);
-
-        let mut report = load(name, bytes, options, limits)?;
-        let import_info = Rc::new(SourceReport::take(&mut report));
-        let state = SceneState {
-            scene: report.into_scene(),
+        let length = data.byte_len();
+        check_input(length as u64, limits)?;
+        let bytes = copy_input(&data, length)?;
+        Ok(Self::from_report(
+            load(name, bytes, options, limits)?,
             limits,
-        };
-        Ok(WasmScene { state, import_info })
+        ))
+    }
+
+    /// Imports a primary asset and resolves relative dependencies from the supplied bundle.
+    #[wasm_bindgen(js_name = loadBundle)]
+    pub fn load_bundle(
+        primary: &str,
+        paths: Vec<String>,
+        payloads: Array,
+        options: JsValue,
+    ) -> Result<WasmScene, JsValue> {
+        let options: LoadOptions = decode_options(options)?;
+        let limits = ImportLimits::from(options.limits);
+        let payloads = (0..payloads.length()).map(|index| {
+            payloads
+                .get(index)
+                .dyn_into::<Uint8Array>()
+                .map_err(|_| Failure::options("bundle payloads must be Uint8Array views"))
+        });
+        let report = load_bundle(primary, paths, payloads, options, limits)?;
+        Ok(Self::from_report(report, limits))
     }
 
     /// Returns the source format, diagnostics, and asset observations.
@@ -245,6 +254,31 @@ impl WasmScene {
             format: report.format.id,
             diagnostics: diagnostics(&report.diagnostics),
         })
+    }
+}
+
+impl WasmScene {
+    fn from_report(mut report: ImportReport, limits: ImportLimits) -> Self {
+        let import_info = Rc::new(SourceReport::take(&mut report));
+        let state = SceneState {
+            scene: report.into_scene(),
+            limits,
+        };
+        Self { state, import_info }
+    }
+}
+
+impl InputBytes for Uint8Array {
+    fn byte_len(&self) -> usize {
+        self.length() as usize
+    }
+
+    fn copy_into(&self, output: &mut [u8]) -> Result<(), Failure> {
+        if self.byte_len() != output.len() {
+            return Err(Failure::options("the input buffer changed while importing"));
+        }
+        self.copy_to(output);
+        Ok(())
     }
 }
 

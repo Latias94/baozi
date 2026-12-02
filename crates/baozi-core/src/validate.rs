@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AttributeDomain,
-    AuthoredTransform, CustomAttributeData, MorphDelta, NodeId, Positions, Primitive, Quat, Scene,
-    TangentBasis, TexcoordValues, TopologyKind, TypedAttribute,
+    AuthoredTransform, CustomAttributeData, GltfAnimationPointer, GltfPointerHost, MorphDelta,
+    NodeId, Positions, Primitive, Quat, Scene, TangentBasis, TexcoordValues, TopologyKind,
+    TypedAttribute,
 };
 
 mod error;
@@ -511,9 +512,31 @@ impl Scene {
                 matches!(channel.values, AnimationValues::Scalar(_))
                     && (*target_index as usize) < self[mesh].morph_targets.len()
             }
-            AnimationTarget::Pointer(pointer) => !pointer.is_empty(),
+            AnimationTarget::Pointer(path) => self.valid_pointer_channel(path, &channel.values)?,
         };
         Ok(valid && compatible)
+    }
+
+    fn valid_pointer_channel(
+        &self,
+        path: &str,
+        values: &AnimationValues,
+    ) -> Result<bool, ValidationError> {
+        let Some(pointer) = GltfAnimationPointer::parse(path) else {
+            return Ok(!path.is_empty());
+        };
+        match pointer.host() {
+            GltfPointerHost::Material(id) => check_id("material", id.0, self.materials.len())?,
+            GltfPointerHost::Camera(id) => check_id("camera", id.0, self.cameras.len())?,
+            GltfPointerHost::Light(id) => check_id("light", id.0, self.lights.len())?,
+        }
+        Ok(matches!(
+            (pointer.components(), values),
+            (1, AnimationValues::Scalar(_))
+                | (2, AnimationValues::Vec2(_))
+                | (3, AnimationValues::Vec3(_))
+                | (4, AnimationValues::Vec4(_))
+        ))
     }
 }
 

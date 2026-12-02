@@ -11,14 +11,14 @@ use baozi::{
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::PyDict;
 
 use crate::mesh::Mesh;
-use crate::report::{Diagnostic, ExportReport, diagnostics};
+use crate::report::{Diagnostic, ExportBytesResult, ExportReport, diagnostics};
 use crate::{error, options, repr_option};
 
 /// An owned snapshot of a validated scene. Scene edits return a new snapshot.
-#[pyclass(frozen, module = "baozi._baozi")]
+#[pyclass(frozen, module = "baozi3d._baozi3d")]
 pub(crate) struct Scene {
     inner: Arc<CoreScene>,
     limits: ImportLimits,
@@ -236,29 +236,26 @@ impl Scene {
         }
     }
 
-    /// Encodes a single self-contained file in the format selected by the name's extension.
+    /// Encodes a self-contained file selected by the name's extension and returns its diagnostics.
     #[pyo3(signature = (name, *, mode="lenient"))]
-    fn export_bytes<'py>(
+    fn export_bytes(
         &self,
-        py: Python<'py>,
+        py: Python<'_>,
         name: String,
         mode: &str,
-    ) -> PyResult<Bound<'py, PyBytes>> {
+    ) -> PyResult<ExportBytesResult> {
         let mode = options::export_mode(mode)?;
         let scene = self.inner.as_ref();
         let max_diagnostics = self.limits.max_diagnostics;
-        let (bytes, _) = py
-            .detach(move || {
+        let (bytes, report) = py
+            .detach(|| {
                 Exporter::default()
                     .with_mode(mode)
                     .with_max_diagnostics(max_diagnostics)
                     .export_to_bytes(&name, scene)
             })
             .map_err(|err| error::export(py, err))?;
-        PyBytes::new_with(py, bytes.len(), |output| {
-            output.copy_from_slice(&bytes);
-            Ok(())
-        })
+        ExportBytesResult::new(py, &name, &bytes, report)
     }
 
     /// Writes a native file and any sidecars required by its format.
@@ -278,7 +275,7 @@ impl Scene {
     }
 }
 
-#[pyclass(frozen, module = "baozi._baozi", get_all)]
+#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
 pub(crate) struct Bounds {
     min: (f32, f32, f32),
     max: (f32, f32, f32),
@@ -302,7 +299,7 @@ impl Bounds {
     }
 }
 
-#[pyclass(frozen, module = "baozi._baozi", get_all)]
+#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
 pub(crate) struct Node {
     id: u32,
     name: Option<String>,
@@ -324,7 +321,7 @@ impl Node {
     }
 }
 
-#[pyclass(frozen, module = "baozi._baozi", get_all)]
+#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
 pub(crate) struct Material {
     id: u32,
     name: Option<String>,
@@ -347,7 +344,7 @@ impl Material {
     }
 }
 
-#[pyclass(frozen, module = "baozi._baozi", get_all)]
+#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
 pub(crate) struct Animation {
     id: u32,
     name: Option<String>,

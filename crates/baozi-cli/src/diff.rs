@@ -3,14 +3,17 @@ use std::fmt::Display;
 use std::io::{self, Write};
 
 use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
-use baozi::scene::{AnimationClip, AnimationValues, Material, Positions, ScenePlacement};
-use baozi::{Aabb, CancellationToken, Mat4, Scene};
+use baozi::scene::{
+    AnimationClip, AnimationValues, Material, Positions, Primitive, ScenePlacement,
+};
+use baozi::{CancellationToken, Mat4, Scene};
 use serde_json::{Value, json};
 
 mod connectivity;
 
 const MAX_DIFFERENCES: usize = 64;
 const MAX_VALUE_CHARS: usize = 120;
+type Extrema = ([f64; 3], [f64; 3]);
 
 macro_rules! compare_fields {
     ($diff:expr, $path:expr, $left:ident, $right:ident, $($field:ident),+ $(,)?) => {
@@ -97,9 +100,9 @@ impl Diff<'_> {
         }
         compare_fields!(self, "scene", left, right, vrm);
 
-        let left_bounds = left.compute_bounds();
+        let left_bounds = left.compute_bounds_f64();
         self.check_cancelled()?;
-        self.bounds("bounds", left_bounds, right.compute_bounds());
+        self.bounds("bounds", left_bounds, right.compute_bounds_f64());
         for (mesh, (left, right)) in left.meshes.iter().zip(&right.meshes).enumerate() {
             self.check_cancelled()?;
             self.count(
@@ -130,10 +133,26 @@ impl Diff<'_> {
                     |left, right, _| left == right,
                 )?;
                 compare_fields!(self, path, left, right, material);
+                self.compare_variant_mappings(&path, left, right)?;
             }
         }
         for (index, (left, right)) in left.materials.iter().zip(&right.materials).enumerate() {
             self.compare_material(&format!("materials[{index}]"), left, right)?;
+        }
+        for (index, (left, right)) in left
+            .material_variants
+            .iter()
+            .zip(&right.material_variants)
+            .enumerate()
+        {
+            self.check_cancelled()?;
+            compare_fields!(
+                self,
+                format_args!("material_variants[{index}]"),
+                left,
+                right,
+                name
+            );
         }
         for (index, (left, right)) in left.animations.iter().zip(&right.animations).enumerate() {
             self.compare_animation(&format!("animations[{index}]"), left, right)?;
@@ -141,19 +160,51 @@ impl Diff<'_> {
         Ok(())
     }
 
-    fn bounds(&mut self, path: &str, left: Option<Aabb>, right: Option<Aabb>) {
+    fn bounds(&mut self, path: &str, left: Option<Extrema>, right: Option<Extrema>) {
         let equal = match (left, right) {
-            (Some(left), Some(right)) => {
-                components_close(left.min.to_array(), right.min.to_array(), self.tolerance)
-                    && components_close(left.max.to_array(), right.max.to_array(), self.tolerance)
+            (Some((left_min, left_max)), Some((right_min, right_max))) => {
+                components_close(left_min, right_min, self.tolerance)
+                    && components_close(left_max, right_max, self.tolerance)
             }
             _ => left == right,
         };
         if !equal {
-            let corners =
-                |bounds: Aabb| json!({"min": bounds.min.to_array(), "max": bounds.max.to_array()});
+            let corners = |(min, max): Extrema| json!({"min": min, "max": max});
             self.record(path, left.map(corners), right.map(corners));
         }
+    }
+
+    fn compare_variant_mappings(
+        &mut self,
+        path: &str,
+        left: &Primitive,
+        right: &Primitive,
+    ) -> io::Result<()> {
+        if left.material_variants == right.material_variants {
+            return Ok(());
+        }
+        let mut left = left.material_variants.clone();
+        let mut right = right.material_variants.clone();
+        left.sort_unstable_by_key(|&(variant, _)| variant);
+        right.sort_unstable_by_key(|&(variant, _)| variant);
+        self.count(
+            format_args!("{path}.material_variants.count"),
+            left.len(),
+            right.len(),
+        );
+        for (index, (left, right)) in left.into_iter().zip(right).enumerate() {
+            if index.is_multiple_of(1024) {
+                self.check_cancelled()?;
+            }
+            if left != right {
+                self.record(
+                    format_args!("{path}.material_variants[{index}]"),
+                    json!(left),
+                    json!(right),
+                );
+            }
+        }
+        Ok(())
     }
 
     fn compare_material(
@@ -363,11 +414,11 @@ impl Diff<'_> {
         let mut right_scratch = EvaluatedPrimitive::default();
         self.check_cancelled()?;
         let left_bounds = left_eval
-            .compute_animated_bounds_with_scratch(left, &left_pose, &mut left_scratch)
+            .compute_animated_bounds_f64_with_scratch(left, &left_pose, &mut left_scratch)
             .map_err(|error| format!("compute left pose bounds: {error}"))?;
         self.check_cancelled()?;
         let right_bounds = right_eval
-            .compute_animated_bounds_with_scratch(right, &right_pose, &mut right_scratch)
+            .compute_animated_bounds_f64_with_scratch(right, &right_pose, &mut right_scratch)
             .map_err(|error| format!("compute right pose bounds: {error}"))?;
         self.bounds("pose.bounds", left_bounds, right_bounds);
 
@@ -611,10 +662,12 @@ fn world_positions<'a>(
             .instance
             .is_some_and(|instance| scene[instance].skin.is_some());
     if let Some(instance) = placement.instance {
-        let morphed = primitive
-            .morph_deltas
-            .iter()
-            .any(|target| target.positions.is_some());
+        let morphed = pose.morph_weights(instance).is_some_and(|weights| {
+            weights
+                .iter()
+                .zip(&primitive.morph_deltas)
+                .any(|(&weight, target)| weight != 0.0 && target.positions.is_some())
+        });
         if skinned || morphed {
             evaluator.deform_positions_at(
                 scene,

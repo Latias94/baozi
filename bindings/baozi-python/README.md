@@ -1,18 +1,22 @@
 # Baozi for Python
 
-Baozi imports, conditions, evaluates, and exports 3D scenes from Python. PyPI releases are wheel-only. The wheels target the CPython `abi3-py39` stable ABI and require CPython 3.9 or later and NumPy 1.26 or later. A local source build uses the full repository checkout for the Rust workspace dependencies and requires Rust 1.95 or later and maturin.
+The `baozi3d` package imports, conditions, evaluates, and exports 3D scenes from Python. PyPI releases are wheel-only. The wheels target the CPython `abi3-py39` stable ABI and require CPython 3.9 or later and NumPy 1.26 or later. A local source build uses the full repository checkout for the Rust workspace dependencies and requires Rust 1.95 or later and maturin.
+
+```sh
+python -m pip install baozi3d
+```
 
 ## Load and process a scene
 
 ```python
 from pathlib import Path
 
-from baozi import ImportLimits, PipelineOptions, load_file
+import baozi3d
 
-report = load_file(
+report = baozi3d.load_file(
     Path("model.obj"),
-    limits=ImportLimits(max_file_bytes=64 * 1024 * 1024),
-    pipeline=PipelineOptions(triangulate=True, generate_normals=True),
+    limits=baozi3d.ImportLimits(max_file_bytes=64 * 1024 * 1024),
+    pipeline=baozi3d.PipelineOptions(triangulate=True, generate_normals=True),
 )
 scene = report.scene
 scene.validate()
@@ -21,7 +25,10 @@ primitive = scene.meshes[0].primitives[0]
 print(report.format, primitive.topology, primitive.positions().shape)
 
 fitted = scene.normalize(anchor="center", target_extent=2.0)
-glb = fitted.export_bytes("model.glb")
+result = fitted.export_bytes("model.glb")
+glb = result.bytes
+for warning in result.diagnostics:
+    print(warning.code, warning.message)
 fitted.export_file(Path("model.usdz"))
 ```
 
@@ -40,9 +47,16 @@ The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, U
 - `Scene.compute_bounds()` returns base-pose scene-space `Bounds` with `min` and `max` triples, or `None` if no bounds are available. `Scene.validate()` checks references and payloads. `Scene.inspect_features()` maps core feature names such as `PositionsF64` to entity identifiers such as `mesh#0`.
 - `Scene.condition(pipeline=None)` applies the selected passes. `Scene.normalize(*, anchor="center", target_extent=None, mode="root_transform")` fits geometry in scene space. The anchors are `none`, `center`, and `ground`. `root_transform` applies the fit through the hierarchy, and `bake_geometry` writes the fit into static geometry. When supplied, `target_extent` sets the longest side in scene units.
 - `Scene.bake_frame(clip, time_seconds)` samples an animation by clip ID and returns a static scene at that time.
-- `Scene.export_bytes(name, *, mode="lenient")` returns a self-contained file as `bytes`. `Scene.export_file(path, *, mode="lenient")` returns an `ExportReport` with the format ID, diagnostics, and any written sidecars. The extension selects the output format. Supported exporters include glTF/GLB, USD/USDZ, OBJ, PLY, STL, and 3MF.
 
 Conditioning, normalization, and baking return independent scene snapshots. Existing mesh and primitive objects remain valid. `Scene.diagnostics` contains diagnostics from the operation that produced a conditioned or normalized scene. For load-time diagnostics, use `ImportReport.diagnostics`. Baozi releases the GIL during native import, scene processing, and export work.
+
+## Export scenes
+
+`Scene.export_bytes(name, *, mode="lenient")` returns an `ExportBytesResult` with read-only `bytes`, `format`, and `diagnostics` properties. Use `result.bytes` or `bytes(result)` to get the self-contained payload. `Scene.export_file(path, *, mode="lenient")` returns an `ExportReport` with `format`, `diagnostics`, and `written_sidecars`.
+
+The extension selects the output format. Supported exporters include glTF/GLB, USD/USDZ, OBJ, PLY, STL, and 3MF. `ExportReport.format` gives the encoder ID, such as `gltf` for both `.gltf` and `.glb` and `usd` for `.usdz`. `ExportBytesResult.format` gives the encoder ID for most outputs and `glb` for binary glTF.
+
+Both methods return export warnings in `diagnostics` in lenient mode. Strict mode rejects losses with a `BaoziExportError` whose `code` identifies the loss. For example, `gltf.position_precision` reports conversion from double-precision positions to glTF's 32-bit positions.
 
 ## NumPy geometry buffers
 
@@ -70,5 +84,5 @@ python -m pip install maturin numpy pytest mypy
 maturin develop --locked
 python -m pytest
 python -m mypy --strict tests/type_smoke.py
-python -m mypy.stubtest baozi
+python -m mypy.stubtest baozi3d
 ```

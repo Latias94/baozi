@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     NodeId, Scene, ValidationError,
@@ -22,11 +22,11 @@ impl VrmData {
         }
         if let Some(avatar) = &self.avatar {
             self.check_extension_version(&avatar.spec_version)?;
-            validate_avatar(scene, avatar)?;
+            validate_avatar(scene, avatar, self.spec_version)?;
         }
         if let Some(spring_bone) = &self.spring_bone {
             self.check_extension_version(&spring_bone.spec_version)?;
-            validate_spring_bone(spring_bone)?;
+            validate_spring_bone(scene, spring_bone)?;
         }
         self.validate_constraints(scene)
     }
@@ -155,7 +155,27 @@ enum Walk {
     Finish(Dependency),
 }
 
-fn validate_avatar(scene: &Scene, avatar: &VrmAvatar) -> Result<(), ValidationError> {
+fn validate_avatar(
+    scene: &Scene,
+    avatar: &VrmAvatar,
+    version: VrmSpecVersion,
+) -> Result<(), ValidationError> {
+    let v1 = version == VrmSpecVersion::V1;
+    if v1 && let Some(humanoid) = &avatar.humanoid {
+        let mut nodes = HashSet::new();
+        nodes
+            .try_reserve(humanoid.human_bones.len())
+            .map_err(|_| ValidationError::AllocationFailed("VRM humanoid nodes"))?;
+        if humanoid
+            .human_bones
+            .values()
+            .any(|bone| !nodes.insert(bone.node))
+        {
+            return Err(ValidationError::InvalidVrm(
+                "humanoid bones must reference distinct nodes",
+            ));
+        }
+    }
     if let Some(look_at) = &avatar.look_at {
         check_finite(
             "VRM look-at offset",
@@ -182,12 +202,26 @@ fn validate_avatar(scene: &Scene, avatar: &VrmAvatar) -> Result<(), ValidationEr
                     .chain(range.output_scale)
                     .all(f32::is_finite),
             )?;
+            if v1
+                && range
+                    .input_max_value
+                    .is_some_and(|value| !(0.0..=180.0).contains(&value))
+            {
+                return Err(ValidationError::InvalidVrm(
+                    "look-at input maximum must be in [0, 180]",
+                ));
+            }
         }
     }
     let mut morph_target_counts = HashMap::new();
     for expression in avatar.expression_values() {
         for bind in &expression.morph_target_binds {
             check_finite("VRM morph target weight", bind.weight.is_finite())?;
+            if v1 && !(0.0..=1.0).contains(&bind.weight) {
+                return Err(ValidationError::InvalidVrm(
+                    "morph target weight must be in [0, 1]",
+                ));
+            }
             let target_count = if let Some(&count) = morph_target_counts.get(&bind.node) {
                 count
             } else {
@@ -231,8 +265,17 @@ fn validate_avatar(scene: &Scene, avatar: &VrmAvatar) -> Result<(), ValidationEr
     Ok(())
 }
 
-fn validate_spring_bone(spring_bone: &VrmSpringBone) -> Result<(), ValidationError> {
+fn validate_spring_bone(scene: &Scene, spring_bone: &VrmSpringBone) -> Result<(), ValidationError> {
     spring_bone.validate_links()?;
+    if spring_bone
+        .springs
+        .iter()
+        .any(|spring| !spring.has_ordered_joints(scene))
+    {
+        return Err(ValidationError::InvalidVrm(
+            "each spring joint must be a strict descendant of its predecessor",
+        ));
+    }
     for collider in &spring_bone.colliders {
         let (radius, offset, tail) = match (&collider.shape.sphere, &collider.shape.capsule) {
             (Some(sphere), None) => (sphere.radius, sphere.offset, None),

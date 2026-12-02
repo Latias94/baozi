@@ -83,8 +83,9 @@ selects readers, writers, processors and the evaluator through Cargo features.
 
 The candidate source includes a native CLI, a Bevy 0.20 adapter, and the browser workbench.
 Standalone `@baozi/wasm` provides browser, bundler, and Node.js entry points with owned typed
-arrays. Python `baozi` provides file and byte imports, scene preparation, baking, and export
-with NumPy views of cached mesh streams. Each binding builds outside the lockstep Rust inventory.
+arrays and multi-file imports through `loadBundle`. Python `baozi3d` provides file and byte
+imports, scene preparation, baking, export reports, and NumPy views of cached mesh streams.
+Each binding builds outside the lockstep Rust inventory.
 [CLI][cli] · [Bevy dependency][bevy] · [Workbench source][workbench] ·
 [Live Browser Workbench][workbench-live] ·
 [WASM package](../../bindings/baozi-wasm/README.md) · [Python package](../../bindings/baozi-python/README.md)
