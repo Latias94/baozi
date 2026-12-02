@@ -57,12 +57,6 @@ impl<'a> Projection<'a> {
                 format!("{pointer} has no supported authored or default value"),
             );
         };
-        if !pointer.is_bool() && !pointer.accepts_animated_value(base.as_slice()) {
-            return omit(
-                builder.ctx,
-                format!("{pointer} cannot be animated with its authored base value"),
-            );
-        }
         if !accepts_samples(builder.ctx, pointer, channel)? {
             return omit(
                 builder.ctx,

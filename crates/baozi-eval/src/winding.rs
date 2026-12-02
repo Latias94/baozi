@@ -6,7 +6,7 @@ use crate::{EvalError, checkpoint};
 
 pub(crate) fn collect_face_reflections(
     source: &Primitive,
-    skinned_vertices: &[bool],
+    skin_reflections: &[Option<bool>],
     rigid_reflected: bool,
     cancellation: Option<&CancellationToken>,
     out: &mut Vec<bool>,
@@ -29,13 +29,15 @@ pub(crate) fn collect_face_reflections(
             checkpoint(cancellation, face)?;
             let corners = source.triangle_corners(face).expect("strip or fan face");
             out.push(
-                face_has_skin(source, corners, skinned_vertices, cancellation)? != rigid_reflected,
+                face_skin_reflection(source, corners, skin_reflections, cancellation)?
+                    .unwrap_or(rigid_reflected),
             );
         }
     } else {
         visit_contiguous_faces(source, cancellation, |_, corners| {
             out.push(
-                face_has_skin(source, corners, skinned_vertices, cancellation)? != rigid_reflected,
+                face_skin_reflection(source, corners, skin_reflections, cancellation)?
+                    .unwrap_or(rigid_reflected),
             );
             Ok(())
         })?;
@@ -43,12 +45,12 @@ pub(crate) fn collect_face_reflections(
     Ok(())
 }
 
-fn face_has_skin(
+fn face_skin_reflection(
     source: &Primitive,
     corners: impl IntoIterator<Item = usize>,
-    skinned_vertices: &[bool],
+    skin_reflections: &[Option<bool>],
     cancellation: Option<&CancellationToken>,
-) -> Result<bool, EvalError> {
+) -> Result<Option<bool>, EvalError> {
     for (index, corner) in corners.into_iter().enumerate() {
         if index != 0 {
             checkpoint(cancellation, index)?;
@@ -56,11 +58,11 @@ fn face_has_skin(
         let vertex = source
             .try_vertex_index(corner)
             .ok_or(EvalError::InvalidData("invalid corner index"))?;
-        if skinned_vertices[vertex] {
-            return Ok(true);
+        if let Some(reflected) = skin_reflections[vertex] {
+            return Ok(Some(reflected));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(crate) fn reverse_faces<T>(

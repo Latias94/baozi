@@ -1,17 +1,55 @@
-use std::{collections::HashMap, mem::size_of};
+use std::collections::HashMap;
 
 use baozi_core::{AttributeDomain, ColorChannel, ColorInterpretation, Primitive};
-use baozi_import::util::alloc::try_reserve_map;
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
 use crate::layer::{Array, Prim, Property, Value, field, push};
 use crate::mesh::{
-    Opinion, checkpoint, color_space, filled, index, owned_name, recover, scalar, tuple, value,
+    Opinion, checkpoint, color_space, filled, index, owned_name, recover, reserve_map_entry,
+    scalar, tuple, value,
 };
 
-use super::{Index, authored_samples};
+use super::Index;
 
 type DisplayColor = ([f32; 3], ColorInterpretation);
+
+#[derive(Clone, Copy)]
+pub(super) struct DisplayValues {
+    color: Option<DisplayColor>,
+    opacity: Option<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct DisplayKey {
+    color: Option<([u32; 3], ColorInterpretation)>,
+    opacity: Option<u32>,
+}
+
+impl DisplayValues {
+    pub(super) fn apply(
+        self,
+        primitives: &mut [Primitive],
+        budget: &DecodeBudget,
+        ctx: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        if self.color.is_none() && self.opacity.is_none() {
+            return Ok(());
+        }
+        for primitive in primitives {
+            ctx.check_cancelled()?;
+            apply_color(primitive, self.color, self.opacity, budget, ctx)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn key(self) -> Option<DisplayKey> {
+        let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
+        (self.color.is_some() || self.opacity.is_some()).then(|| DisplayKey {
+            color: self.color.map(|(rgb, space)| (rgb.map(bits), space)),
+            opacity: self.opacity.map(bits),
+        })
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct Sources {
@@ -64,17 +102,43 @@ impl DisplayAncestors {
         budget: &DecodeBudget,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        let Some(parent) = index.parent(row) else {
-            return Ok(());
-        };
-        let prim = index.nth(row);
-        let local_color = COLOR.authored(prim).is_some();
-        let local_opacity = OPACITY.authored(prim).is_some();
-        if primitives.is_empty() || local_color && local_opacity {
+        if primitives.is_empty() || index.parent(row).is_none() {
             return Ok(());
         }
-        let sources = self.sources(index, parent, budget, ctx)?;
-        let color = if let Some(owner) = sources.color.filter(|_| !local_color) {
+        self.resolve(index, row, false, budget, ctx)?
+            .apply(primitives, budget, ctx)
+    }
+
+    pub(super) fn for_instancer(
+        &mut self,
+        index: &Index<'_, '_>,
+        row: usize,
+        budget: &DecodeBudget,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<DisplayValues, ImportError> {
+        self.resolve(index, row, true, budget, ctx)
+    }
+
+    fn resolve(
+        &mut self,
+        index: &Index<'_, '_>,
+        row: usize,
+        include_local: bool,
+        budget: &DecodeBudget,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<DisplayValues, ImportError> {
+        let prim = index.nth(row);
+        let local_color = COLOR.authored(prim, ctx)?.is_some();
+        let local_opacity = OPACITY.authored(prim, ctx)?.is_some();
+        let sources = index
+            .parent(row)
+            .filter(|_| !local_color || !local_opacity)
+            .map(|parent| self.sources(index, parent, budget, ctx))
+            .transpose()?
+            .unwrap_or_default();
+        let color = if local_color && include_local {
+            read_color(prim, ctx)?
+        } else if let Some(owner) = sources.color.filter(|_| !local_color) {
             self.effective
                 .get_mut(&owner)
                 .expect("display color source was cached")
@@ -83,7 +147,9 @@ impl DisplayAncestors {
         } else {
             None
         };
-        let opacity = if let Some(owner) = sources.opacity.filter(|_| !local_opacity) {
+        let opacity = if local_opacity && include_local {
+            read_opacity(prim, ctx)?
+        } else if let Some(owner) = sources.opacity.filter(|_| !local_opacity) {
             self.effective
                 .get_mut(&owner)
                 .expect("display opacity source was cached")
@@ -92,14 +158,7 @@ impl DisplayAncestors {
         } else {
             None
         };
-        if color.is_none() && opacity.is_none() {
-            return Ok(());
-        }
-        for primitive in primitives {
-            ctx.check_cancelled()?;
-            apply_color(primitive, color, opacity, budget, ctx)?;
-        }
-        Ok(())
+        Ok(DisplayValues { color, opacity })
     }
 
     fn sources(
@@ -124,19 +183,15 @@ impl DisplayAncestors {
             for (attribute, source) in
                 [(COLOR, &mut sources.color), (OPACITY, &mut sources.opacity)]
             {
-                if let Some(property) = attribute.authored(prim) {
+                if let Some(property) = attribute.authored(prim, ctx)? {
                     *source = is_constant(property).then_some(row);
                 }
             }
-            if self.effective.len() == self.effective.capacity() {
-                let growth = self.effective.capacity().max(4).saturating_mul(2);
-                budget.charge_arrays(&[(growth, size_of::<(usize, Entry)>() + 1)])?;
-                try_reserve_map(
-                    &mut self.effective,
-                    1,
-                    "OpenUSD inherited display attributes",
-                )?;
-            }
+            reserve_map_entry(
+                &mut self.effective,
+                budget,
+                "OpenUSD inherited display attributes",
+            )?;
             self.effective.insert(
                 row,
                 Entry {
@@ -153,34 +208,26 @@ impl DisplayAncestors {
 struct Attribute {
     name: &'static str,
     indices: &'static str,
-    samples: &'static str,
 }
 
 const COLOR: Attribute = Attribute {
     name: "primvars:displayColor",
     indices: "primvars:displayColor:indices",
-    samples: "primvars:displayColor.timeSamples",
 };
 
 const OPACITY: Attribute = Attribute {
     name: "primvars:displayOpacity",
     indices: "primvars:displayOpacity:indices",
-    samples: "primvars:displayOpacity.timeSamples",
 };
 
 impl Attribute {
-    fn authored<'a, 'data>(self, prim: &'a Prim<'data>) -> Option<&'a Property<'data>> {
-        let default = prim.property(self.name);
-        let samples = prim.property(self.samples);
-        if default.is_some_and(|property| property.value.is_some())
-            || samples
-                .and_then(|property| property.value.as_ref())
-                .is_some_and(authored_samples)
-        {
-            default.or(samples)
-        } else {
-            None
-        }
+    fn authored<'a, 'data>(
+        self,
+        prim: &'a Prim<'data>,
+        ctx: &ImportContext<'_>,
+    ) -> Result<Option<&'a Property<'data>>, ImportError> {
+        let opinion = Opinion::find(prim, self.name, ctx)?;
+        Ok(opinion.authored_value(ctx)?.and(opinion.attribute()))
     }
 
     fn read<'a, 'data, const N: usize>(

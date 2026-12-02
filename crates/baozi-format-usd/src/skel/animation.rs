@@ -150,14 +150,7 @@ impl<'a, 'data> Animation<'a, 'data> {
         let Some(column) = self.columns[joint] else {
             return Ok(None);
         };
-        let transform = if self.complete_default {
-            AuthoredTransform::Trs {
-                translation: vec3(tuple(self.translation.default_at(column))?)?,
-                rotation: quaternion(self.rotation.default_at(column))?.into(),
-                scale: vec3(tuple(self.scale.default_at(column))?)?,
-            }
-        } else {
-            let Some(rest) = rest else { return Ok(None) };
+        let transform = if let Some(rest) = rest.filter(|_| !self.complete_default) {
             let Some(transform) = rest_trs(rest) else {
                 ctx.recover(
                     "usd.skel_animation",
@@ -169,6 +162,21 @@ impl<'a, 'data> Animation<'a, 'data> {
                 return Ok(None);
             };
             transform
+        } else {
+            let initial = |track: &Track<'a, 'data>| {
+                if !self.complete_default
+                    && let Some(frame) = track.samples.first()
+                {
+                    frame.values.at(column)
+                } else {
+                    track.default_at(column)
+                }
+            };
+            AuthoredTransform::Trs {
+                translation: vec3(tuple(initial(&self.translation))?)?,
+                rotation: quaternion(initial(&self.rotation))?.into(),
+                scale: vec3(tuple(initial(&self.scale))?)?,
+            }
         };
         Ok(Some(Pose {
             transform,

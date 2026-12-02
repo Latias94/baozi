@@ -142,17 +142,9 @@ impl<'a> Projection<'a> {
         let Some(projected) = host.and_then(|host| pointer.with_host(host)) else {
             return Ok(Resolution::OutsideScene);
         };
-        let Some(base) = projected.base_value(scene) else {
+        if projected.base_value(scene).is_none() {
             return Err(ImportError::invalid_data(format!(
                 "{pointer} has no supported authored or default value"
-            )));
-        };
-        // A static zero IOR locks the material into specular-glossiness compatibility mode.
-        if projected.accepts_value(base.as_slice())
-            && !projected.accepts_animated_value(base.as_slice())
-        {
-            return Err(ImportError::invalid_data(format!(
-                "{pointer} has a static IOR of zero and cannot be animated"
             )));
         }
         Ok(Resolution::Retained(ResolvedTarget::Pointer(projected)))

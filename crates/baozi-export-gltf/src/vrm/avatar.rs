@@ -36,6 +36,15 @@ impl OutputIds<'_> {
     fn image(&self, id: ImageId) -> Option<usize> {
         self.images.get(id.index()).copied().flatten()
     }
+
+    fn materials(&self, source: usize) -> impl Iterator<Item = usize> + '_ {
+        let destinations = self.material_destinations.get(&source);
+        destinations
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(destinations.is_none().then_some(source))
+    }
 }
 
 pub(super) fn write(
@@ -344,14 +353,7 @@ fn expression(
                 ));
             }
         };
-        let material = value.material.index();
-        let destinations = ids.material_destinations.get(&material);
-        for destination in destinations
-            .into_iter()
-            .flatten()
-            .copied()
-            .chain(destinations.is_none().then_some(material))
-        {
+        for destination in ids.materials(value.material.index()) {
             let mut binding = object(ctx, &value.metadata)?;
             field(&mut binding, "material", destination);
             field(&mut binding, "type", kind);
@@ -367,19 +369,21 @@ fn expression(
 
     let mut transforms = Vec::new();
     for value in &value.texture_transform_binds {
-        let mut binding = object(ctx, &value.metadata)?;
-        field(&mut binding, "material", value.material.index());
-        optional(
-            &mut binding,
-            "scale",
-            (value.scale != [1.0; 2]).then(|| json!(value.scale)),
-        );
-        optional(
-            &mut binding,
-            "offset",
-            (value.offset != [0.0; 2]).then(|| json!(value.offset)),
-        );
-        transforms.push(Value::Object(binding));
+        for destination in ids.materials(value.material.index()) {
+            let mut binding = object(ctx, &value.metadata)?;
+            field(&mut binding, "material", destination);
+            optional(
+                &mut binding,
+                "scale",
+                (value.scale != [1.0; 2]).then(|| json!(value.scale)),
+            );
+            optional(
+                &mut binding,
+                "offset",
+                (value.offset != [0.0; 2]).then(|| json!(value.offset)),
+            );
+            transforms.push(Value::Object(binding));
+        }
     }
     optional(
         &mut output,

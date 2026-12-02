@@ -3,8 +3,9 @@ use std::{borrow::Cow, collections::HashMap};
 use baozi::{
     ImportLimits,
     scene::{
-        ColorInterpretation, LogicalMesh, MaterialId, MeshId, MorphDelta, MorphMode,
-        MorphTargetInfo, Primitive, TangentBasis, TexcoordValues, TopologyKind,
+        ColorInterpretation, LogicalMesh, Material as BaoziMaterial, MaterialId, MeshId,
+        MorphDelta, MorphMode, MorphTargetInfo, Primitive, TangentBasis, TexcoordValues,
+        TopologyKind,
     },
 };
 use bevy::{
@@ -89,6 +90,7 @@ impl MeshAssets {
         logical: &mut LogicalMesh,
         usage: Usage,
         skinned: bool,
+        materials: &[BaoziMaterial],
         context: &mut LoadContext<'_>,
     ) -> Result<&[PrimitiveAsset], BaoziLoadError> {
         let skinned = skinned && usage.has_weights;
@@ -117,9 +119,11 @@ impl MeshAssets {
             };
             let label = format!("Mesh{}/Primitive{index}{suffix}", id.index());
             let use_skin = skinned && primitive.influences.is_some();
-            let mirror =
-                want_mirrored && !use_skin && primitive.topology == TopologyKind::Triangles;
             let material = primitive.material;
+            let mirror = want_mirrored
+                && !use_skin
+                && primitive.topology == TopologyKind::Triangles
+                && material.is_none_or(|id| !materials[id.index()].double_sided);
             let morphed = !primitive.positions.is_empty()
                 && primitive.morph_deltas.iter().any(|delta| {
                     delta.positions.is_some() || delta.normals.is_some() || delta.tangents.is_some()

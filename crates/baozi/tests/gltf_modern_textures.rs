@@ -258,11 +258,15 @@ fn extended_webp_requires_a_nonempty_image_chunk_inside_riff() {
     let mut animated_canvas = *canvas;
     animated_canvas[8] = 0x02;
     let animation = b"ANIM\x06\0\0\0\0\0\0\0\0\0";
-    let mut frame = b"ANMF\0\0\0\0".to_vec();
-    frame.extend_from_slice(&[0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 1, 0, 0, 0]);
-    frame.extend_from_slice(&simple[12..]);
-    let length = (frame.len() as u32) - 8;
-    frame[4..8].copy_from_slice(&length.to_le_bytes());
+    let animation_frame = |subchunks: &[u8]| {
+        let mut frame = b"ANMF\0\0\0\0".to_vec();
+        frame.extend_from_slice(&[0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 1, 0, 0, 0]);
+        frame.extend_from_slice(subchunks);
+        let length = (frame.len() as u32) - 8;
+        frame[4..8].copy_from_slice(&length.to_le_bytes());
+        frame
+    };
+    let frame = animation_frame(&simple[12..]);
     let animated = riff(&[&animated_canvas, animation, &frame]);
     let (doc, bin) = textured_triangle(extension, mime, &animated);
     let report = importer
@@ -276,7 +280,20 @@ fn extended_webp_requires_a_nonempty_image_chunk_inside_riff() {
     let shell = riff(&[canvas]);
     let empty_payload = riff(&[canvas, b"VP8L\0\0\0\0"]);
     let outside_riff = [shell.as_slice(), &simple[12..]].concat();
-    for image in [shell, empty_payload, outside_riff] {
+    let invalid_frames = [b"".as_slice(), b"VP8L\0\0\0\0", b"VP8L\x02\0\0\0"]
+        .into_iter()
+        .map(|subchunks| {
+            riff(&[
+                &animated_canvas,
+                animation,
+                &animation_frame(subchunks),
+                &frame,
+            ])
+        });
+    for image in [shell, empty_payload, outside_riff]
+        .into_iter()
+        .chain(invalid_frames)
+    {
         let (doc, bin) = textured_triangle(extension, mime, &image);
         let error = importer
             .read_bytes("invalid.glb", &glb(&doc, &bin))
@@ -295,7 +312,7 @@ fn extended_webp_requires_a_nonempty_image_chunk_inside_riff() {
 }
 
 #[test]
-fn basis_ktx2_transfer_follows_each_binding_even_when_the_image_is_shared() {
+fn basis_ktx2_color_encoding_follows_each_binding_even_when_the_image_is_shared() {
     let (extension, mime, fixture) = MODERN_TEXTURES[1];
     let mut image = STANDARD.decode(fixture).unwrap();
     let dfd_offset = u32::from_le_bytes(image[48..52].try_into().unwrap()) as usize;
@@ -318,10 +335,11 @@ fn basis_ktx2_transfer_follows_each_binding_even_when_the_image_is_shared() {
             TextureRole::Normal,
             TextureId(normal_texture),
         ));
-        for (transfer, missing, retained) in [
-            (2, TextureRole::Normal, TextureRole::BaseColor),
-            (1, TextureRole::BaseColor, TextureRole::Normal),
+        for (primaries, transfer, missing, retained) in [
+            (1, 2, TextureRole::Normal, TextureRole::BaseColor),
+            (0, 1, TextureRole::BaseColor, TextureRole::Normal),
         ] {
+            image[dfd_offset + 13] = primaries;
             image[dfd_offset + 14] = transfer;
             let (mut doc, bin) = textured_triangle(extension, mime, &image);
             if normal_texture == 1 {
@@ -370,6 +388,48 @@ fn basis_ktx2_transfer_follows_each_binding_even_when_the_image_is_shared() {
             assert_eq!(bindings.len(), 1);
             assert_eq!(bindings[0].role, retained);
         }
+    }
+}
+
+#[test]
+fn basis_ktx2_rejects_wrong_primaries_with_the_right_transfer() {
+    let (extension, mime, fixture) = MODERN_TEXTURES[1];
+    let mut image = STANDARD.decode(fixture).unwrap();
+    let dfd_offset = u32::from_le_bytes(image[48..52].try_into().unwrap()) as usize;
+    let importer = strict_importer();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    for (role, valid_primaries, wrong_primaries, transfer) in [
+        (TextureRole::BaseColor, 1, 0, 2),
+        (TextureRole::Normal, 0, 1, 1),
+    ] {
+        image[dfd_offset + 14] = transfer;
+        image[dfd_offset + 13] = valid_primaries;
+        let (mut doc, bin) = textured_triangle(extension, mime, &image);
+        if role == TextureRole::Normal {
+            doc["materials"][0] = json!({"normalTexture": {"index": 0}});
+        }
+        let mut scene = importer
+            .read_bytes("texture.glb", &glb(&doc, &bin))
+            .unwrap()
+            .scene;
+        assert_eq!(scene.materials[0].bindings[0].role, role);
+        image[dfd_offset + 13] = wrong_primaries;
+        let mut bin = bin;
+        bin[60..].copy_from_slice(&image);
+        let error = importer
+            .read_bytes("texture.glb", &glb(&doc, &bin))
+            .unwrap_err();
+        assert!(error.to_string().contains("color primaries"), "{error}");
+
+        scene.images[0].data = encoded_image(mime, &image);
+        let error = exporter.export_to_bytes("texture.glb", &scene).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "gltf.texture_transfer",
+                ..
+            }
+        ));
     }
 }
 

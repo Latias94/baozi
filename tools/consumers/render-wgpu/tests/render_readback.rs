@@ -5,9 +5,9 @@ mod textures;
 use baozi::scene::{
     AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
     AnimationValues, AttributeDomain, AuthoredTransform, BlendMode, ColorChannel,
-    ColorInterpretation, Light, LightId, LocalAxes, LogicalMesh, Material, MaterialId, MeshId,
-    MeshInstance, MeshInstanceId, Node, NodeId, PbrMetallicRoughness, Positions, Primitive, Scene,
-    SceneSpace, ShadingModel, TopologyKind, TypedAttribute,
+    ColorInterpretation, InfluenceRows, Light, LightId, LocalAxes, LogicalMesh, Material,
+    MaterialId, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, PbrMetallicRoughness,
+    Positions, Primitive, Scene, SceneSpace, ShadingModel, Skin, TopologyKind, TypedAttribute,
 };
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
@@ -192,6 +192,84 @@ fn depth_and_reflected_node_preserve_front_face_and_background() {
     assert_eq!(frame.pixel(6, 16).unwrap(), [0.25, 0.5, 0.75, 1.0]);
     assert_eq!(frame.pixel(29, 16).unwrap(), [0.25, 0.5, 0.75, 1.0]);
     assert_eq!(frame.pixel(30, 16).unwrap(), [0.0; 4]);
+}
+
+#[test]
+fn mixed_rigid_and_skinned_faces_keep_single_sided_coverage() {
+    let mut scene = quad();
+    let settings = camera(&mut scene);
+    let mirror = AuthoredTransform::Trs {
+        translation: baozi::Vec3::ZERO,
+        rotation: baozi::Quat::IDENTITY,
+        scale: [-1.0, 1.0, 1.0].into(),
+    };
+    scene.nodes[0].transform = mirror;
+    let joint = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![baozi::Mat4::IDENTITY]));
+    scene.mesh_instances[0].skin = Some(skin);
+    let triangle = [[0.25_f32, -0.5, 0.0], [0.75, -0.5, 0.0], [0.25, 0.5, 0.0]];
+    let mut primitive = Primitive::new(TopologyKind::Triangles, triangle.repeat(2).into());
+    primitive.indices = Some(vec![0, 1, 2, 3, 4, 5]);
+    primitive.material = Some(MaterialId(0));
+    primitive.influences = Some(InfluenceRows::new(
+        vec![0, 0, 0, 0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+    scene.meshes[0].primitives[0] = primitive;
+
+    let renderer = common::renderer();
+    for placement in [AuthoredTransform::IDENTITY, mirror] {
+        scene.mesh_instances[0].instance_transforms = Some(vec![placement]);
+        let frame = renderer.render(&scene, None, 0.0, settings).unwrap();
+        assert_eq!(frame.draws.len(), 1);
+        assert_eq!(frame.draws[0].index_count, 6);
+        for column in [9, 22] {
+            assert_eq!(frame.draw_ids[(16 * frame.width + column) as usize], 1);
+        }
+    }
+}
+
+#[test]
+fn render_file_matches_the_static_orthographic_camera_at_the_first_key() {
+    use baozi::export::{ExportMode, Exporter};
+
+    let mut scene = quad();
+    scene.nodes[0].transform = AuthoredTransform::Trs {
+        translation: [0.25, 0.0, 0.0].into(),
+        rotation: baozi::Quat::IDENTITY,
+        scale: baozi::Vec3::ONE,
+    };
+    let settings = camera(&mut scene);
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer("/cameras/0/orthographic/xmag".into()),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![1.0, -1.0]),
+        )],
+    ));
+    let (glb, _) = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("orthographic.glb", &scene)
+        .unwrap();
+    let renderer = common::renderer();
+    let path = std::env::temp_dir().join(format!("baozi-orthographic-{}.glb", std::process::id()));
+    std::fs::write(&path, glb).unwrap();
+    let baseline = renderer.render_file(&path, None, 0.0, settings);
+    let sampled = renderer.render_file(&path, Some(0), 0.0, settings);
+    std::fs::remove_file(&path).unwrap();
+
+    let baseline = baseline.unwrap();
+    let sampled = sampled.unwrap();
+    assert!(baseline.draws[0].visible_pixels > 0);
+    assert_eq!(
+        sampled.camera.view_projection,
+        baseline.camera.view_projection
+    );
+    assert_eq!(sampled.draw_ids, baseline.draw_ids);
+    assert_eq!(sampled.linear_rgba, baseline.linear_rgba);
 }
 
 #[test]

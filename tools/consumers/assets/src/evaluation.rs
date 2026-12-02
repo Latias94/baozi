@@ -1,7 +1,7 @@
 use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi::scene::{
     AnimationClipId, AnimationPointerValue, GltfAnimationPointer, MeshInstanceId, Scene,
-    WorldTransforms,
+    TopologyKind, WorldTransforms,
 };
 
 use crate::Result;
@@ -10,8 +10,8 @@ use crate::Result;
 pub struct EvaluatedDraw {
     pub instance: MeshInstanceId,
     pub primitive: usize,
-    /// Whether the complete placement reflects a draw with no skin deformation.
-    pub reflected_placement: bool,
+    /// Winding reversal flags in triangle order, empty if no triangle needs reversal.
+    pub reflected_faces: Vec<bool>,
     pub positions: Vec<[f32; 3]>,
     pub normals: Option<Vec<[f32; 3]>>,
     /// World-space tangent directions and signs. Zero rows have no usable tangent frame.
@@ -61,13 +61,26 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
             .ok_or("too many instanced draws")?;
         draws.try_reserve(count)?;
         for placement in 0..placements {
-            for primitive in 0..mesh.primitives.len() {
+            for (primitive, source) in mesh.primitives.iter().enumerate() {
                 let mut out = EvaluatedPrimitive::default();
                 evaluator.deform_primitive_at(scene, &pose, id, placement, primitive, &mut out)?;
+                let face_count = if source.topology == TopologyKind::Triangles {
+                    source.face_count()
+                } else {
+                    0
+                };
+                let mut reflected_faces = Vec::new();
+                if let Some(first) = (0..face_count).find(|&face| out.is_face_reflected(face)) {
+                    reflected_faces.try_reserve_exact(face_count)?;
+                    reflected_faces.resize(first, false);
+                    reflected_faces.push(true);
+                    reflected_faces
+                        .extend((first + 1..face_count).map(|face| out.is_face_reflected(face)));
+                }
                 draws.push(EvaluatedDraw {
                     instance: id,
                     primitive,
-                    reflected_placement: out.reflected_placement,
+                    reflected_faces,
                     normals: out.take_normals(),
                     tangents: out.take_tangents(),
                     positions: out.positions,

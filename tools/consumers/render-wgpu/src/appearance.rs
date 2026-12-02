@@ -2,9 +2,8 @@ use std::collections::HashMap;
 
 use baozi::Scene;
 use baozi::scene::{
-    AlphaMode, AnimationPointerValue as Value, Axis, Camera, CameraId, CameraProjection,
-    GltfAnimationPointer, GltfPointerHost, Light, LightId, LightKind, Material, MaterialId,
-    TextureRole,
+    AlphaMode, AnimationPointerValue as Value, CameraId, CameraProjection, GltfAnimationPointer,
+    GltfPointerHost, Light, LightId, LightKind, Material, MaterialId, TextureRole,
 };
 
 #[derive(Default)]
@@ -21,9 +20,8 @@ impl Appearance {
             let property = (pointer.parent_path(), pointer.property_name(), value);
             match pointer.host() {
                 GltfPointerHost::Camera(id) => {
-                    let authored = &scene[id];
-                    let projection = out.cameras.entry(id).or_insert(authored.projection);
-                    apply_camera(projection, authored, property);
+                    let projection = out.cameras.entry(id).or_insert(scene[id].projection);
+                    apply_camera(projection, scene, pointer, value);
                 }
                 GltfPointerHost::Light(id) => {
                     let light = out.lights.entry(id).or_insert_with(|| scene[id].clone());
@@ -57,30 +55,31 @@ impl Appearance {
 
 type Property = (&'static str, &'static str, Value);
 
-fn apply_camera(projection: &mut CameraProjection, authored: &Camera, property: Property) {
+fn apply_camera(
+    projection: &mut CameraProjection,
+    scene: &Scene,
+    pointer: GltfAnimationPointer,
+    value: Value,
+) {
     use CameraProjection::{Orthographic, Perspective};
-    let (_, name, Value::Scalar(sample)) = property else {
+    let Value::Scalar(sample) = value else {
         return;
     };
-    match (projection, name) {
+    match (projection, pointer.property_name()) {
         (Perspective { yfov, .. }, "yfov") => *yfov = sample,
         (Perspective { aspect_ratio, .. }, "aspectRatio") => *aspect_ratio = Some(sample),
         (Perspective { znear, .. } | Orthographic { znear, .. }, "znear") => *znear = sample,
         (Perspective { zfar, .. }, "zfar") => *zfar = Some(sample),
         (Orthographic { zfar, .. }, "zfar") => *zfar = sample,
-        (Orthographic { xmag, .. }, "xmag") => {
-            *xmag = if authored.local_axes.right == Axis::NegX {
-                -sample
-            } else {
-                sample
-            };
-        }
-        (Orthographic { ymag, .. }, "ymag") => {
-            *ymag = if authored.local_axes.up == Axis::NegY {
-                -sample
-            } else {
-                sample
-            };
+        (Orthographic { xmag: extent, .. }, "xmag")
+        | (Orthographic { ymag: extent, .. }, "ymag") => {
+            if let Some(Value::Scalar(base)) = pointer.base_value(scene) {
+                *extent = if base.is_sign_negative() {
+                    -sample
+                } else {
+                    sample
+                };
+            }
         }
         _ => {}
     }

@@ -169,6 +169,7 @@ fn add_instances(
             logical,
             usage[instance.mesh.index()],
             skin.is_some(),
+            &source.materials,
             context,
         )?;
         let placements = instance

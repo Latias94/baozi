@@ -81,6 +81,54 @@ fn triangle_scene(primitive: Primitive) -> Scene {
     }
 }
 
+#[cfg(feature = "eval")]
+#[test]
+fn baked_skin_winding_follows_the_joint_frame_under_a_shared_reflected_parent() {
+    let mut triangle = primitive();
+    triangle.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; 3],
+    ));
+    triangle.influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mirror = AuthoredTransform::Trs {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(-1.0, 1.0, 1.0),
+    };
+    let mut parent = Node::new();
+    parent.transform = mirror;
+    let parent = scene.add_root_node(parent);
+    let mesh_node = scene.add_child_node(parent, Node::new()).unwrap();
+    let joint = scene.add_child_node(parent, Node::new()).unwrap();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle]));
+    let instance = scene.add_mesh_instance(mesh_node, mesh).unwrap();
+    let mut skin = Skin::new(vec![joint], vec![Mat4::IDENTITY]);
+    skin.skeleton = Some(parent);
+    let skin = scene.add_skin(skin);
+    scene[instance].skin = Some(skin);
+    let clip = scene.add_animation(AnimationClip::new(0.0, Vec::new()));
+
+    for (inverse_bind, indices) in [(Mat4::IDENTITY, [0, 2, 1]), (mirror.to_matrix(), [0, 1, 2])] {
+        scene.skins[skin.index()].inverse_bind_matrices[0] = inverse_bind;
+        let baked = baozi::eval::bake_frame(&scene, clip, 0.0).unwrap();
+        let (glb, _) = exporter().export_to_bytes("baked.glb", &baked).unwrap();
+        let roundtrip = importer().read_bytes("baked.glb", &glb).unwrap().scene;
+        let primitive = &roundtrip.meshes[0].primitives[0];
+        assert_eq!(primitive.indices.as_deref(), Some(indices.as_slice()));
+        let [first, second, third] =
+            indices.map(|index| Vec3::from(primitive.positions.as_f32().unwrap()[index as usize]));
+        let normals = &primitive.normals.as_ref().unwrap().values;
+        assert_eq!(normals, &[[0.0, 0.0, 1.0]; 3]);
+        assert!((second - first).cross(third - first).dot(normals[0].into()) > 0.0);
+    }
+}
+
 #[cfg(feature = "postprocess")]
 #[test]
 fn generated_tangents_roundtrip_with_the_authored_gltf_image_up_sign() {

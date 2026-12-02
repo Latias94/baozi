@@ -232,32 +232,22 @@ impl<'package> SurfaceAssets<'package> {
         context: &mut ImportContext<'_>,
     ) -> Result<(Style, Corners), ImportError> {
         let [first, second, third] = triangle.properties;
-        let has_indices = triangle.properties.iter().any(Option::is_some);
-        // A group with no default index is only usable when the triangle has authored indices.
-        let group = triangle.group.or_else(|| {
-            object
-                .property
-                .filter(|(_, index)| index.is_some() || has_indices)
-                .map(|(group, _)| group)
-        });
-        let Some(group) = group else {
-            if has_indices {
-                return Err(invalid("triangle property index has no group"));
-            }
+        let (group, indices) = if let Some(first) = first {
+            let group = triangle
+                .group
+                .or_else(|| object.property.map(|(group, _)| group))
+                .ok_or_else(|| invalid("triangle property index has no group"))?;
+            let indices = match (second, third) {
+                (Some(second), Some(third)) => [first, second, third],
+                _ => [first; 3],
+            };
+            (group, indices)
+        } else if let Some((group, Some(index))) = object.property {
+            (group, [index; 3])
+        } else {
             return Ok((Style::Plain, Corners::Plain));
         };
-        let first = first
-            .or_else(|| {
-                object
-                    .property
-                    .filter(|&(id, _)| id == group)
-                    .and_then(|(_, index)| index)
-            })
-            .ok_or_else(|| invalid("triangle property group has no first property index"))?;
-        let indices = match (second, third) {
-            (Some(second), Some(third)) => [first, second, third],
-            _ => [first; 3],
-        };
+        let first = indices[0];
         match model.resources.get(&group) {
             Some(Resource::Bases(values)) => {
                 property_values(values, indices)?;

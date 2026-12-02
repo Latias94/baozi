@@ -39,6 +39,48 @@ fn placement_origins(scene: &Scene) -> Vec<[f64; 3]> {
 }
 
 #[test]
+fn unrepresentable_constant_instancer_opacity_reports_loss() {
+    let source = r#"#usda 1.0
+def Mesh "Prototype" { TRIANGLE }
+def Xform "Tinted" {
+    float[] primvars:displayOpacity = [0.2, 0.8]
+    def PointInstancer "Crowd" {
+        color3f[] primvars:displayColor = [(1, 0, 0)]
+        rel prototypes = </Prototype>
+        int[] protoIndices = [0]
+        point3f[] positions = [(1, 0, 0)]
+    }
+}
+"#;
+    let error = read(source, ImportMode::Strict).unwrap_err();
+    assert!(
+        error.to_string().contains("primvars:displayOpacity"),
+        "{error}"
+    );
+    let report = read(source, ImportMode::Lenient).unwrap();
+    let [warning] = report.diagnostics.as_slice() else {
+        panic!(
+            "expected an opacity diagnostic, got {:?}",
+            report.diagnostics
+        );
+    };
+    assert_eq!(warning.code, "usd.primvar");
+    assert!(
+        warning
+            .message
+            .contains("constant interpolation requires one element")
+    );
+    let scene = report.scene;
+    scene.validate().unwrap();
+    let tinted = scene.mesh_instances[1].mesh;
+    assert_eq!(
+        scene[tinted].primitives[0].colors[0].values,
+        [[1.0, 0.0, 0.0, 1.0]; 3]
+    );
+    assert!(scene.meshes[0].primitives[0].colors.is_empty());
+}
+
+#[test]
 fn prefers_nonempty_float_orientations_and_masks_signed_64_bit_ids() {
     let scene = strict(
         r#"#usda 1.0

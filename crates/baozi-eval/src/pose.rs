@@ -20,6 +20,8 @@ pub struct ScenePose {
     sampled_arenas: Option<[(usize, usize); 3]>,
     #[cfg(feature = "vrm")]
     constraint_worlds: Vec<Mat4>,
+    #[cfg(feature = "vrm")]
+    pub(crate) spring_bones_applied: bool,
 }
 
 impl ScenePose {
@@ -131,6 +133,10 @@ impl ScenePose {
 
     fn reset_inputs(&mut self, scene: &Scene) -> Result<(), EvalError> {
         self.sampled_arenas = None;
+        #[cfg(feature = "vrm")]
+        {
+            self.spring_bones_applied = false;
+        }
         self.locals.clear();
         self.locals.try_reserve(scene.nodes.len())?;
         self.locals
@@ -314,10 +320,11 @@ impl SceneEvaluator {
 
     /// Samples the supported glTF animation pointers in one clip at a finite time in seconds.
     ///
-    /// Returns one typed path and value per pointer channel in clip order. `SourceDefault`
-    /// extrapolation uses the addressed scene property's authored value. The scene and its
-    /// pose are read-only. The authored values used for the sample must be in the property's
-    /// range, but finite spline and extrapolated results are returned without clamping.
+    /// Returns typed paths and values in clip order. A material with a static IOR of zero
+    /// keeps that value and produces no IOR update. `SourceDefault` extrapolation uses the
+    /// addressed scene property's authored value. The scene and its pose are read-only.
+    /// The authored values used for the sample must be in the property's range, but finite
+    /// spline and extrapolated results are returned without clamping.
     /// Boolean properties require STEP interpolation and one boolean value per key.
     /// Unrecognized pointers, missing properties and invalid samples return an error.
     pub fn evaluate_pointers_at(

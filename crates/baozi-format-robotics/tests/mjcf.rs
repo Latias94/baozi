@@ -377,6 +377,63 @@ fn nested_frames_compose_poses_and_scope_defaults_for_all_visual_children() {
 }
 
 #[test]
+fn framed_joints_keep_body_local_poses_and_source_order() {
+    let xml = model(
+        r#"
+        <default>
+          <default class="framed"><joint pos="0 1 0" axis="0 0 2" damping=".5"/></default>
+        </default>
+        <worldbody><body name="base" pos="10 0 0">
+          <joint name="before"/>
+          <frame pos="1 0 0" euler="0 0 90" childclass="framed">
+            <frame pos="2 0 0" quat="1 1 0 0">
+              <joint name="frame_joint"/>
+              <body name="tool"><joint name="tool_joint"/></body>
+            </frame>
+          </frame>
+          <joint name="after"/>
+        </body></worldbody>"#,
+    );
+    let scene = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("framed-joints.xml", xml.as_bytes())
+        .unwrap()
+        .scene;
+    let joints = |body: &str| {
+        let MetadataValue::Array(joints) = &scene[node(&scene, body)].metadata["mjcf.joint.items"]
+        else {
+            panic!("expected joint array for {body}");
+        };
+        joints.as_slice()
+    };
+    let [
+        MetadataValue::Map(before),
+        MetadataValue::Map(framed),
+        MetadataValue::Map(after),
+    ] = joints("base")
+    else {
+        panic!("expected three base joints");
+    };
+    assert_eq!(before["name"], MetadataValue::String("before".into()));
+    assert_eq!(framed["name"], MetadataValue::String("frame_joint".into()));
+    assert_eq!(after["name"], MetadataValue::String("after".into()));
+    let (MetadataValue::Vec3(position), MetadataValue::Vec3(axis)) =
+        (&framed["pos"], &framed["axis"])
+    else {
+        panic!("expected framed joint position and axis");
+    };
+    assert_vector(Vec3::from(*position), [1.0, 2.0, 1.0]);
+    assert_vector(Vec3::from(*axis), [2.0, 0.0, 0.0]);
+    assert_eq!(framed["damping"], MetadataValue::Float(0.5));
+    assert_eq!(after["damping"], MetadataValue::Float(0.0));
+    let [MetadataValue::Map(tool)] = joints("tool") else {
+        panic!("expected one tool joint");
+    };
+    assert_eq!(tool["name"], MetadataValue::String("tool_joint".into()));
+    assert_eq!(tool["pos"], MetadataValue::Vec3([0.0, 1.0, 0.0]));
+}
+
+#[test]
 fn projects_visuals_and_joint_metadata_with_authored_units() {
     let xml = model(
         r#"
@@ -392,7 +449,7 @@ fn projects_visuals_and_joint_metadata_with_authored_units() {
             <light name="spot" pos="0 1 0" cutoff="45" attenuation="1 0.5 0.25" intensity="2"/>
             <camera name="perspective" pos="0 0 1" zaxis="0 1 0"/>
           </body>
-          <body name="slider"><freejoint name="floating"/></body>
+          <body name="slider"><frame><freejoint name="floating"/></frame></body>
         </worldbody>"#,
     );
     let scene = importer()

@@ -85,7 +85,7 @@ impl<'a> World<'a, '_, '_, '_> {
             self.build.ctx.check_cancelled()?;
             match child.name.as_str() {
                 "body" => self.body(child, scope)?,
-                "frame" => self.frame(child, scope)?,
+                "frame" => self.children(child, self.frame_scope(child, scope)?)?,
                 "geom" | "site" | "camera" | "light" => {
                     let attributes = self.defaults.attributes(child, scope.class)?;
                     match child.name.as_str() {
@@ -105,38 +105,31 @@ impl<'a> World<'a, '_, '_, '_> {
         Ok(())
     }
 
-    fn frame(&mut self, element: &'a Element, scope: Scope<'a>) -> Result<(), ImportError> {
+    fn frame_scope(
+        &self,
+        element: &'a Element,
+        scope: Scope<'a>,
+    ) -> Result<Scope<'a>, ImportError> {
         let attributes = self.defaults.attributes(element, scope.class)?;
         let pose = Pose::read(attributes, self.compiler)?;
-        self.children(
-            element,
-            Scope {
-                class: self.defaults.child_class(element, scope.class)?,
-                frame: scope.frame.compose(pose.rigid, element)?,
-                ..scope
-            },
-        )
+        Ok(Scope {
+            class: self.defaults.child_class(element, scope.class)?,
+            frame: scope.frame.compose(pose.rigid, element)?,
+            ..scope
+        })
     }
 
     fn body(&mut self, element: &'a Element, scope: Scope<'a>) -> Result<(), ImportError> {
         let attributes = self.defaults.attributes(element, scope.class)?;
-        let class = self.defaults.child_class(element, scope.class)?;
+        let mut body_scope = Scope {
+            parent: None,
+            class: self.defaults.child_class(element, scope.class)?,
+            frame: RigidPose::IDENTITY,
+        };
         let pose = Pose::read(attributes, self.compiler)?;
         let mut body = scope.node(element, pose.rigid, self.build.ctx)?;
         let mut joints = Vec::new();
-        for child in &element.children {
-            self.build.ctx.check_cancelled()?;
-            let properties = match child.name.as_str() {
-                "joint" => joint(
-                    self.defaults.attributes(child, class)?,
-                    self.compiler,
-                    self.build,
-                )?,
-                "freejoint" => free_joint(child, self.build)?,
-                _ => continue,
-            };
-            push(&mut joints, MetadataValue::Map(properties), self.build.ctx)?;
-        }
+        self.collect_joints(element, body_scope, &mut joints)?;
         if !joints.is_empty() {
             metadata(
                 &mut body.metadata,
@@ -145,15 +138,35 @@ impl<'a> World<'a, '_, '_, '_> {
                 self.build,
             )?;
         }
-        let id = self.build.node(scope.parent, body)?;
-        self.children(
-            element,
-            Scope {
-                parent: Some(id),
-                class,
-                frame: RigidPose::IDENTITY,
-            },
-        )
+        body_scope.parent = Some(self.build.node(scope.parent, body)?);
+        self.children(element, body_scope)
+    }
+
+    fn collect_joints(
+        &self,
+        element: &'a Element,
+        scope: Scope<'a>,
+        joints: &mut Vec<MetadataValue>,
+    ) -> Result<(), ImportError> {
+        for child in &element.children {
+            self.build.ctx.check_cancelled()?;
+            let properties = match child.name.as_str() {
+                "joint" => joint(
+                    self.defaults.attributes(child, scope.class)?,
+                    scope.frame,
+                    self.compiler,
+                    self.build,
+                )?,
+                "freejoint" => free_joint(child, self.build)?,
+                "frame" => {
+                    self.collect_joints(child, self.frame_scope(child, scope)?, joints)?;
+                    continue;
+                }
+                _ => continue,
+            };
+            push(joints, MetadataValue::Map(properties), self.build.ctx)?;
+        }
+        Ok(())
     }
 
     fn geom(&mut self, attributes: Attributes<'a>, scope: Scope<'a>) -> Result<(), ImportError> {
@@ -299,6 +312,7 @@ fn geom_size(value: &str) -> Result<[f32; 3], ImportError> {
 
 fn joint(
     attributes: Attributes<'_>,
+    frame: RigidPose,
     compiler: Compiler<'_>,
     build: &Build<'_, '_>,
 ) -> Result<MetadataMap, ImportError> {
@@ -310,8 +324,21 @@ fn joint(
         ));
     }
     let mut properties = joint_identity(attributes.element, kind, build)?;
-    let pos = attributes.parse("pos", floats)?.unwrap_or([0.0; 3]);
-    let axis = attributes.parse("axis", floats)?.unwrap_or([0.0, 0.0, 1.0]);
+    let mut pos = attributes.parse("pos", floats)?.unwrap_or([0.0; 3]);
+    let mut axis = attributes.parse("axis", floats)?.unwrap_or([0.0, 0.0, 1.0]);
+    if frame != RigidPose::IDENTITY {
+        let frame = frame.authored().to_matrix();
+        let position = frame.transform_point3(Vec3::from(pos));
+        let direction = frame.transform_vector3(Vec3::from(axis));
+        if !position.is_finite() || !direction.is_finite() {
+            return Err(at(
+                attributes.element,
+                "composed MJCF joint position or axis exceeds the finite range",
+            ));
+        }
+        pos = position.to_array();
+        axis = direction.to_array();
+    }
     let damping = attributes.parse("damping", scalar)?.unwrap_or(0.0);
     let range = attributes.parse::<[f32; 2]>("range", floats)?;
     let limited = match attributes.attr("limited").unwrap_or("auto") {

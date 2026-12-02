@@ -151,6 +151,75 @@ def SkelRoot "Rig" {{
 }
 
 #[test]
+fn meshless_skeleton_without_rest_uses_first_evaluable_pose_and_keeps_tracks() {
+    let source = r#"#usda 1.0
+(timeCodesPerSecond = 20)
+def Skeleton "Rig" (prepend apiSchemas = ["SkelBindingAPI"]) {
+    uniform token[] joints = ["Root"]
+    rel skel:animationSource = <Motion>
+    def SkelAnimation "Motion" {
+        uniform token[] joints = ["Root"]
+        float3[] translations.timeSamples = {30: [(6, 0, 0)], 10: [(2, 0, 0)]}
+        quatf[] rotations.timeSamples = {20: [(0, 0, 0, 1)], 30: [(1, 0, 0, 0)]}
+        half3[] scales.timeSamples = {15: [(2, 3, 4)], 50: [(1, 1, 1)]}
+    }
+}
+"#;
+    let scene = strict_scene(source);
+    scene.validate().unwrap();
+    assert!(scene.meshes.is_empty());
+    assert!(scene.skins.is_empty());
+    let joint = scene
+        .nodes_iter()
+        .find(|(_, node)| node.name.as_deref() == Some("Root"))
+        .unwrap()
+        .0;
+    let [clip] = scene.animations.as_slice() else {
+        panic!("expected one skeletal clip");
+    };
+    assert_eq!(clip.duration, 2.0);
+    assert_eq!(clip.channels.len(), 3);
+    for (target, timestamps) in [
+        (AnimationTarget::NodeTranslation(joint), [0.0, 1.0]),
+        (AnimationTarget::NodeRotation(joint), [0.5, 1.0]),
+        (AnimationTarget::NodeScale(joint), [0.25, 2.0]),
+    ] {
+        let channel = clip
+            .channels
+            .iter()
+            .find(|channel| channel.target == target)
+            .unwrap();
+        assert_eq!(channel.timestamps, timestamps);
+    }
+    let mut pose = ScenePose::from_rest(&scene).unwrap();
+    assert_eq!(
+        pose.worlds()[joint].transform_point3_f64([0.0; 3]),
+        [2.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        pose.worlds()[joint].transform_point3_f64([1.0, 0.0, 0.0]),
+        [0.0; 3]
+    );
+    SceneEvaluator::new()
+        .evaluate_clip(&scene, AnimationClipId(0), 2.0, &mut pose)
+        .unwrap();
+    assert_eq!(
+        pose.worlds()[joint].transform_point3_f64([1.0, 0.0, 0.0]),
+        [7.0, 0.0, 0.0]
+    );
+
+    let partial = source.replacen(
+        "joints = [\"Root\"]",
+        "joints = [\"Root\", \"Root/Uncovered\"]",
+        1,
+    );
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let error = read("skin.usda", partial.as_bytes(), mode).unwrap_err();
+        assert_invalid(&error, "joint Root/Uncovered has no rest transform");
+    }
+}
+
+#[test]
 fn two_mesh_bindings_reuse_joint_nodes_skin_and_animation_channels() {
     let source = rig_layer(CHILD_ONLY, CHILD_BIND, CHILD_REST, &motion(""));
     let (rig, panel) = source.split_once("    def Mesh \"Panel\"").unwrap();

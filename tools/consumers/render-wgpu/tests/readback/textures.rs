@@ -559,9 +559,29 @@ fn morphed_tangent_shades_in_the_blended_skin_frame() {
         0.00001,
     );
     let renderer = common::renderer();
-    let morphed = renderer.render(&scene, None, 0.0, settings).unwrap();
+    // The blended skin matrix has negative determinant (z' = -0.5 * z), so the reflected
+    // single-sided quad now faces -Z: back-face culled from +Z and visible from -Z.
+    let culled = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(culled.draws[0].visible_pixels, 0);
+    assert_eq!(culled.pixel(16, 16).unwrap()[0], 0.0);
+    let back_camera = common::camera(
+        &mut scene,
+        [0.0, 0.0, -2.0],
+        LocalAxes {
+            right: Axis::NegX,
+            up: Axis::PosY,
+            forward: Axis::PosZ,
+        },
+        1.0,
+    );
+    let front_settings = RenderSettings {
+        camera: CameraInput::Node(back_camera),
+        ..settings
+    };
+    let morphed = renderer.render(&scene, None, 0.0, front_settings).unwrap();
     scene.meshes[0].default_morph_weights[0] = 0.0;
-    let rest = renderer.render(&scene, None, 0.0, settings).unwrap();
+    let rest = renderer.render(&scene, None, 0.0, front_settings).unwrap();
+    assert!(morphed.draws[0].visible_pixels > 0);
     assert_eq!(morphed.draw_ids, rest.draw_ids);
     let bright = morphed.pixel(16, 16).unwrap()[0];
     let dark = rest.pixel(16, 16).unwrap()[0];

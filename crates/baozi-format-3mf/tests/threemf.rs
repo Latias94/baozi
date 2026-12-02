@@ -425,19 +425,24 @@ fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrect
 }
 
 #[test]
-fn omitting_either_secondary_property_makes_the_first_property_uniform() {
+fn omitting_a_corner_property_uses_the_object_or_first_property_uniformly() {
     let colors = r##"<materials:colorgroup id="2">
       <materials:color color="#FF0000"/><materials:color color="#00FF00"/>
       <materials:color color="#0000FF"/>
+    </materials:colorgroup>
+    <materials:colorgroup id="3">
+      <materials:color color="#FF0000"/><materials:color color="#0000FF"/>
     </materials:colorgroup>"##;
     let faces = r#"
+      <triangle v1="0" v2="1" v3="2" p2="0" p3="2"/>
+      <triangle v1="0" v2="1" v3="2" pid="3" p2="0" p3="1"/>
       <triangle v1="0" v2="1" v3="2" pid="2" p1="1" p3="2"/>
       <triangle v1="0" v2="1" v3="2" pid="2" p1="0" p2="2"/>
       <triangle v1="0" v2="1" v3="2" pid="2" p1="2" p2="1" p3="0"/>"#;
     let xml = model(
         "millimeter",
         "",
-        &(colors.to_owned() + &mesh(1, "", faces)),
+        &(colors.to_owned() + &mesh(1, r#"pid="2" pindex="1""#, faces)),
         r#"<item objectid="1"/>"#,
     );
     let bytes = package(&xml, &[], false);
@@ -453,7 +458,14 @@ fn omitting_either_secondary_property_makes_the_first_property_uniform() {
     };
     assert_eq!(
         painted.colors[0].values,
-        [[green; 3], [red; 3], [blue, green, red]].concat()
+        [
+            [green; 3],
+            [green; 3],
+            [green; 3],
+            [red; 3],
+            [blue, green, red]
+        ]
+        .concat()
     );
 }
 

@@ -361,6 +361,59 @@ fn a_simulated_head_center_preserves_tail_history_in_world_space() {
 }
 
 #[test]
+fn a_simulated_head_center_preserves_bending_across_animation_resampling() {
+    let (mut scene, root, head, tip) =
+        horizontal_chain_scene(VrmSpecVersion::V1, 0.0, 1.0, 0.25, true);
+    let clip = scene.add_animation(AnimationClip::new(
+        2.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::NodeTranslation(root),
+            AnimationInterpolation::Linear,
+            vec![0.0, 2.0],
+            AnimationValues::Vec3(vec![[0.0, 1.0, 0.0], [0.0, 1.0, 2.0]]),
+        )],
+    ));
+    let mid = scene[head].children[0];
+    let mut head_centered = scene.clone();
+    head_centered
+        .vrm
+        .as_mut()
+        .unwrap()
+        .spring_bone
+        .as_mut()
+        .unwrap()
+        .springs[0]
+        .center = Some(head);
+    let evaluator = SceneEvaluator::new();
+    let mut root_pose = ScenePose::from_rest(&scene).unwrap();
+    let mut head_pose = ScenePose::from_rest(&head_centered).unwrap();
+    let mut root_solver = VrmSpringBoneSolver::new(&scene, &root_pose).unwrap();
+    let mut head_solver = VrmSpringBoneSolver::new(&head_centered, &head_pose).unwrap();
+    for step in 0..=20 {
+        let time = f64::from(step) / 10.0;
+        evaluator
+            .evaluate_clip(&scene, clip, time, &mut root_pose)
+            .unwrap();
+        evaluator
+            .evaluate_clip(&head_centered, clip, time, &mut head_pose)
+            .unwrap();
+        root_solver.step(&scene, &mut root_pose, 0.1).unwrap();
+        head_solver
+            .step(&head_centered, &mut head_pose, 0.1)
+            .unwrap();
+        for node in [mid, tip] {
+            let expected = world_pos(&root_pose, node);
+            let actual = world_pos(&head_pose, node);
+            assert!(
+                (actual - expected).length() < 1e-4,
+                "at time {time}: {actual:?} != {expected:?}"
+            );
+        }
+    }
+    assert!(world_pos(&head_pose, tip).y < 0.0);
+}
+
+#[test]
 fn sphere_and_capsule_colliders_push_spring_tail_outside_radius() {
     for use_capsule in [false, true] {
         let mut scene = Scene::new();

@@ -1,10 +1,10 @@
 use baozi::scene::{
-    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
-    AuthoredTransform, Camera, InfluenceRows, Light, LogicalMesh, Material, Node,
-    PbrMetallicRoughness, Primitive, SceneSpace, Skin, TopologyKind,
+    AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTarget, AnimationValues, AuthoredTransform, Camera, InfluenceRows, Light, LogicalMesh,
+    Material, Node, PbrMetallicRoughness, Primitive, SceneSpace, Skin, TopologyKind,
 };
 use baozi::{Mat4 as SceneMat4, Quat, Vec3 as SceneVec3};
-use baozi_asset_consumer::evaluate;
+use baozi_asset_consumer::{evaluate, prepare_for_render};
 
 use super::*;
 
@@ -137,6 +137,71 @@ fn sampled_pointers_override_appearance_with_inherited_light_visibility() {
         scene[material].pbr_metallic_roughness.unwrap().base_color,
         [1.; 4]
     );
+}
+
+#[test]
+fn converted_orthographic_pointer_keys_match_static_projection() {
+    for (right, up, xmag, ymag) in [
+        (Axis::PosX, Axis::NegY, 2.0_f32, -1.0_f32),
+        (Axis::NegX, Axis::PosY, -2.0, 1.0),
+    ] {
+        let (mut scene, _, _) = draw_scene();
+        let mut camera = Camera::new(CameraProjection::Orthographic {
+            xmag: xmag.abs(),
+            ymag: ymag.abs(),
+            znear: 0.1,
+            zfar: 10.0,
+        });
+        camera.local_axes.right = right;
+        camera.local_axes.up = up;
+        let camera = scene.add_camera(camera);
+        let mut node = Node::new();
+        node.transform = transform([0., 0., 2.], [1.; 3]);
+        node.cameras.push(camera);
+        let node = scene.add_root_node(node);
+        let mut clip = AnimationClip::new(
+            1.0,
+            vec![
+                track(
+                    format!("/cameras/{camera}/orthographic/xmag"),
+                    AnimationValues::Scalar(vec![xmag, -2.0 * xmag]),
+                ),
+                track(
+                    format!("/cameras/{camera}/orthographic/ymag"),
+                    AnimationValues::Scalar(vec![ymag, 2.0 * ymag]),
+                ),
+            ],
+        );
+        for channel in &mut clip.channels {
+            channel.extrapolation = AnimationExtrapolation::SourceDefault;
+        }
+        scene.add_animation(clip);
+        prepare_for_render(&mut scene).unwrap();
+        assert_eq!(scene.space, SceneSpace::WGPU);
+
+        let frame_at = |clip, time| {
+            let evaluated = evaluate(&scene, clip, time).unwrap();
+            let appearance = Appearance::sampled(&scene, &evaluated.pointers);
+            CameraFrame::new(&scene, &evaluated, &appearance, CameraInput::Node(node), 1.).unwrap()
+        };
+        let base = frame_at(None, 0.0);
+        for time in [0.0, 2.0] {
+            let frame = frame_at(Some(0), time);
+            assert_eq!(frame.view_projection, base.view_projection);
+            assert_eq!(frame.reflected, base.reflected);
+        }
+
+        let end = frame_at(Some(0), 1.0);
+        assert_eq!(
+            end.view_projection.x_axis.x,
+            -0.5 * base.view_projection.x_axis.x
+        );
+        assert_eq!(
+            end.view_projection.y_axis.y,
+            0.5 * base.view_projection.y_axis.y
+        );
+        assert_ne!(end.reflected, base.reflected);
+    }
 }
 
 fn draw_scene() -> (Scene, NodeId, baozi::scene::MaterialId) {

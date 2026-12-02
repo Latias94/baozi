@@ -310,13 +310,19 @@ impl Renderer {
                     "scene needs UnifyAndJoinVertices before rendering".into(),
                 ));
             }
-            let packed_indices = PackedIndices::from_primitive(primitive)
+            let mut packed_indices = PackedIndices::from_primitive(primitive)
                 .map_err(|error| Error::Scene(error.to_string()))?;
             let index_count = u32::try_from(packed_indices.len())
                 .map_err(|_| Error::Scene("index count does not fit u32".into()))?;
-            let (indices, index_format) = match &packed_indices {
-                PackedIndices::U16(values) => (cast_slice(values), wgpu::IndexFormat::Uint16),
-                PackedIndices::U32(values) => (cast_slice(values), wgpu::IndexFormat::Uint32),
+            let (indices, index_format) = match &mut packed_indices {
+                PackedIndices::U16(values) => {
+                    reverse_reflected_triangles(values, &draw.reflected_faces);
+                    (cast_slice(values), wgpu::IndexFormat::Uint16)
+                }
+                PackedIndices::U32(values) => {
+                    reverse_reflected_triangles(values, &draw.reflected_faces);
+                    (cast_slice(values), wgpu::IndexFormat::Uint32)
+                }
                 _ => return Err(Error::Scene("unsupported packed index format".into())),
             };
             let draw_id = u32::try_from(gpu_draws.len() + 1)
@@ -359,7 +365,6 @@ impl Renderer {
                 .collect();
             let bind_group = self.surface_group(scene, &mut images, &surface)?;
             let clockwise = (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise))
-                ^ draw.reflected_placement
                 ^ camera.reflected;
             let pipeline = usize::from(surface.blend)
                 | (usize::from(surface.double_sided) << 1)
@@ -497,6 +502,14 @@ fn layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::BindGroupLayo
         entries: &slots,
     });
     (frame, surface)
+}
+
+fn reverse_reflected_triangles<T>(indices: &mut [T], reflected_faces: &[bool]) {
+    for (triangle, &reflected) in indices.chunks_exact_mut(3).zip(reflected_faces) {
+        if reflected {
+            triangle.swap(1, 2);
+        }
+    }
 }
 
 fn pipeline(

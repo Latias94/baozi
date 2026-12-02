@@ -19,7 +19,7 @@ pub struct EvaluatedPrimitive {
     /// Deformed positions in the source primitive's vertex order.
     pub positions: Vec<[f32; 3]>,
     /// Whether the effective placement reverses front-face winding.
-    /// When faces differ, this is the skinned placement parity. Use
+    /// When faces differ, this uses the first skinned vertex's transform. Use
     /// [`Self::is_face_reflected`] to resolve winding for each face.
     pub reflected_placement: bool,
     normals: Vec<[f32; 3]>,
@@ -27,7 +27,7 @@ pub struct EvaluatedPrimitive {
     has_normals: bool,
     has_tangents: bool,
     wide_positions: Vec<[f64; 3]>,
-    skinned_vertices: Vec<bool>,
+    skin_reflections: Vec<Option<bool>>,
     face_reflections: Vec<bool>,
 }
 
@@ -41,7 +41,8 @@ impl EvaluatedPrimitive {
     /// Returns whether the source face at `face_index` needs its winding reversed.
     ///
     /// A face that falls back to rigid placement at every vertex uses the combined node
-    /// and instance transform. Other faces use the placement applied after skinning.
+    /// and instance transform. Other faces use the first skinned corner's blended skin
+    /// transform, including any outer placement.
     /// Returns [`Self::reflected_placement`] when no per-face result is stored for this index.
     pub fn is_face_reflected(&self, face_index: usize) -> bool {
         self.face_reflections
@@ -307,13 +308,14 @@ fn deform_with_precision(
         out.tangents.clear();
         None
     };
-    let (rigid_reflected, skinned_reflected) = placement.reflections();
-    let track_winding = rigid_reflected != skinned_reflected;
-    out.reflected_placement = skinned_reflected;
+    let rigid_reflected = placement.world.determinant3x3_f64() < 0.0;
+    let track_winding = placement
+        .skin
+        .is_some_and(|(_, rows)| !rows.weights.is_empty());
     out.face_reflections.clear();
-    out.skinned_vertices.clear();
+    out.skin_reflections.clear();
     if track_winding {
-        out.skinned_vertices
+        out.skin_reflections
             .try_reserve_exact(primitive.positions.len())?;
     }
     out.positions.clear();
@@ -341,13 +343,20 @@ fn deform_with_precision(
         out.wide_positions.resize(count, [0.0; 3]);
     }
 
-    let mut skinned_count = 0;
+    let mut skinned_reflected = None;
+    let mut mixed_skin_reflections = false;
+    let mut has_rigid_vertices = false;
     for vertex in 0..count {
         checkpoint(cancellation, vertex)?;
         let skin_matrix = placement.skin_matrix(vertex)?;
         if track_winding {
-            out.skinned_vertices.push(skin_matrix.is_some());
-            skinned_count += usize::from(skin_matrix.is_some());
+            let reflected = skin_matrix.map(|matrix| matrix.determinant3x3_f64() < 0.0);
+            if let Some(reflected) = reflected {
+                mixed_skin_reflections |= reflected != *skinned_reflected.get_or_insert(reflected);
+            } else {
+                has_rigid_vertices = true;
+            }
+            out.skin_reflections.push(reflected);
         }
         let linear = skin_matrix.unwrap_or(placement.world);
         if precision != PositionOutput::None {
@@ -391,12 +400,12 @@ fn deform_with_precision(
             }
         }
     }
-    if track_winding && skinned_count == 0 {
-        out.reflected_placement = rigid_reflected;
-    } else if track_winding && skinned_count < primitive.positions.len() {
+    out.reflected_placement = skinned_reflected.unwrap_or(rigid_reflected);
+    if mixed_skin_reflections || (has_rigid_vertices && out.reflected_placement != rigid_reflected)
+    {
         winding::collect_face_reflections(
             primitive,
-            &out.skinned_vertices,
+            &out.skin_reflections,
             rigid_reflected,
             cancellation,
             &mut out.face_reflections,
@@ -411,7 +420,7 @@ fn deform_with_precision(
             out.face_reflections.clear();
         }
     }
-    out.skinned_vertices.clear();
+    out.skin_reflections.clear();
     if precision == PositionOutput::F64 {
         out.positions.clear();
     } else {
@@ -590,19 +599,6 @@ impl<'a> PlacedPrimitive<'a> {
             skin_placement: Ok(None),
             cancellation,
         }
-    }
-
-    fn reflections(&self) -> (bool, bool) {
-        let rigid = self.world.determinant3x3_f64() < 0.0;
-        let skinned = if self.skin.is_some_and(|(_, rows)| !rows.weights.is_empty()) {
-            matches!(
-                &self.skin_placement,
-                Ok(Some(matrix)) if matrix.determinant3x3_f64() < 0.0
-            )
-        } else {
-            rigid
-        };
-        (rigid, skinned)
     }
 
     fn skin_matrix(&self, vertex: usize) -> Result<Option<Mat4>, EvalError> {

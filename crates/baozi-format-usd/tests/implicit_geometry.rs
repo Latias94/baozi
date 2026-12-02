@@ -412,7 +412,7 @@ def Xform "World" {
 }
 
 #[test]
-fn inherits_display_components_independently_with_overrides_and_value_blocks() {
+fn inherits_display_components_independently_past_declarations_and_value_blocks() {
     let scene = strict(
         r#"#usda 1.0
 def Xform "Tinted" {
@@ -424,7 +424,7 @@ def Xform "Tinted" {
     float[] primvars:displayOpacity = [0.5]
     def Cube "Inherited" {
         uniform token[] xformOpOrder = ["!resetXformStack!"]
-        color3f[] primvars:displayColor
+        color3f[] primvars:displayColor (interpolation = "vertex")
     }
     def Sphere "LocalOpacity" {
         float[] primvars:displayOpacity = [0.25]
@@ -438,17 +438,18 @@ def Xform "Tinted" {
             interpolation = "vertex"
         )
     }
-    def Mesh "BlockedColor" {
+    def Mesh "LocalColorBlock" {
         uniform token subdivisionScheme = "none"
         point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
         int[] faceVertexCounts = [3]
         int[] faceVertexIndices = [0, 1, 2]
         color3f[] primvars:displayColor = None
     }
-    def Xform "BlockedOpacity" {
+    def Xform "AncestorBlocks" {
+        color3f[] primvars:displayColor = None (interpolation = "vertex")
         float[] primvars:displayOpacity = None
-        def Cone "Opaque" {}
-        def Sphere "NoColorChannel" {
+        def Cone "InheritedPastBlocks" {}
+        def Sphere "RepeatedColorBlock" {
             color3f[] primvars:displayColor = None
         }
     }
@@ -481,14 +482,19 @@ def Xform "Tinted" {
             ColorInterpretation::SrgbColor,
         ),
         (
-            "Opaque",
-            [0.25, 0.5, 1.0, 1.0],
+            "InheritedPastBlocks",
+            [0.25, 0.5, 1.0, 0.5],
             ColorInterpretation::SrgbColor,
         ),
         (
-            "BlockedColor",
-            [1.0, 1.0, 1.0, 0.5],
-            ColorInterpretation::LinearColor,
+            "LocalColorBlock",
+            [0.25, 0.5, 1.0, 0.5],
+            ColorInterpretation::SrgbColor,
+        ),
+        (
+            "RepeatedColorBlock",
+            [0.25, 0.5, 1.0, 0.5],
+            ColorInterpretation::SrgbColor,
         ),
         (
             "OpacityOnly",
@@ -511,7 +517,6 @@ def Xform "Tinted" {
             [0.0, 0.0, 1.0, 0.5]
         ]
     );
-    assert!(colors("NoColorChannel").is_empty());
 }
 
 #[test]

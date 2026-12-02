@@ -3,7 +3,8 @@ mod material;
 use std::{f32::consts, fmt};
 
 use crate::{
-    Axis, Camera, CameraId, CameraProjection, Light, LightId, LightKind, MaterialId, NodeId, Scene,
+    Axis, Camera, CameraId, CameraProjection, Handedness, Light, LightId, LightKind, MaterialId,
+    NodeId, Scene, SceneSpace,
 };
 
 /// A scene arena entry addressed by a supported glTF animation pointer.
@@ -174,7 +175,7 @@ impl GltfAnimationPointer {
                 field.get(scene.materials.get(id.index())?)
             }
             (GltfPointerHost::Camera(id), Property::Camera(field)) => field
-                .get(scene.cameras.get(id.index())?)
+                .get(scene.cameras.get(id.index())?, scene.space)
                 .map(AnimationPointerValue::Scalar),
             (GltfPointerHost::Light(id), Property::Light(field)) => {
                 field.get(scene.lights.get(id.index())?)
@@ -308,7 +309,7 @@ fields!(CameraField {
 });
 
 impl CameraField {
-    fn get(self, camera: &Camera) -> Option<f32> {
+    fn get(self, camera: &Camera, space: SceneSpace) -> Option<f32> {
         use CameraProjection::{Orthographic, Perspective};
         Some(match (self, camera.projection) {
             (Self::Aspect, Perspective { aspect_ratio, .. }) => aspect_ratio?,
@@ -316,14 +317,23 @@ impl CameraField {
             (Self::PerspectiveNear, Perspective { znear, .. }) => znear,
             (Self::PerspectiveFar, Perspective { zfar, .. }) => zfar?,
             (Self::XMag, Orthographic { xmag, .. }) => {
-                if camera.local_axes.right == Axis::NegX {
+                let up = space.up_axis.unwrap_or(Axis::PosY).as_vec3();
+                let front = space.front_axis.unwrap_or(Axis::PosZ).as_vec3();
+                let handedness = if space.handedness == Some(Handedness::LeftHanded) {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let expected_right = up.cross(front) * handedness;
+                if camera.local_axes.right.as_vec3().dot(expected_right) < 0.0 {
                     -xmag
                 } else {
                     xmag
                 }
             }
             (Self::YMag, Orthographic { ymag, .. }) => {
-                if camera.local_axes.up == Axis::NegY {
+                let expected_up = space.up_axis.unwrap_or(Axis::PosY).as_vec3();
+                if camera.local_axes.up.as_vec3().dot(expected_up) < 0.0 {
                     -ymag
                 } else {
                     ymag
@@ -376,7 +386,41 @@ impl LightField {
 
 #[cfg(test)]
 mod tests {
-    use super::GltfAnimationPointer;
+    use crate::{Axis, Camera, CameraProjection, LocalAxes, Scene, SceneSpace};
+
+    use super::{AnimationPointerValue, GltfAnimationPointer};
+
+    #[test]
+    fn orthographic_pointer_base_signs_follow_the_scene_basis() {
+        let mut scene = Scene::new();
+        let camera = scene.add_camera(Camera::new(CameraProjection::Orthographic {
+            xmag: 2.0,
+            ymag: 3.0,
+            znear: 0.1,
+            zfar: 10.0,
+        }));
+        let pointers = [
+            "/cameras/0/orthographic/xmag",
+            "/cameras/0/orthographic/ymag",
+        ]
+        .map(|path| GltfAnimationPointer::parse(path).unwrap());
+        for (space, forward, [positive_right, negative_right]) in [
+            (SceneSpace::GLTF, Axis::NegZ, [Axis::PosX, Axis::NegX]),
+            (SceneSpace::WGPU, Axis::PosZ, [Axis::NegX, Axis::PosX]),
+        ] {
+            scene.space = space;
+            for (right, up, expected) in [
+                (positive_right, Axis::NegY, [2.0, -3.0]),
+                (negative_right, Axis::PosY, [-2.0, 3.0]),
+            ] {
+                scene[camera].local_axes = LocalAxes { right, up, forward };
+                assert_eq!(
+                    pointers.map(|pointer| pointer.base_value(&scene)),
+                    expected.map(|value| Some(AnimationPointerValue::Scalar(value)))
+                );
+            }
+        }
+    }
 
     #[test]
     fn material_ior_accepts_the_zero_sentinel_only_as_a_static_value() {

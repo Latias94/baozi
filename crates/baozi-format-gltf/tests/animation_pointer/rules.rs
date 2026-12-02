@@ -169,17 +169,13 @@ fn ior_pointer_keys_require_at_least_one_and_ignore_cubic_derivative_ranges() {
 }
 
 #[test]
-fn ior_pointer_to_static_zero_reports_loss_and_keeps_the_material() {
+fn ior_pointer_to_static_zero_is_retained_even_when_required() {
     let mut doc = document();
     doc["extensionsUsed"]
         .as_array_mut()
         .unwrap()
         .push(json!(IOR_EXTENSION));
     doc["materials"][1]["extensions"][IOR_EXTENSION] = json!({"ior": 0});
-    doc["animations"][0]["channels"] = json!([channel(LIGHT, 0)]);
-    let report = read(&doc, ImportMode::Strict).unwrap();
-    assert_eq!(report.scene.materials[0].ior, Some(0.0));
-
     let bytes: Vec<_> = [1.25f32, 1.6]
         .into_iter()
         .flat_map(f32::to_le_bytes)
@@ -187,18 +183,17 @@ fn ior_pointer_to_static_zero_reports_loss_and_keeps_the_material() {
     let accessor = output(&mut doc, &bytes, "SCALAR", 5126, 2);
     doc["animations"][0]["samplers"][1]["output"] = json!(accessor);
     doc["animations"][0]["channels"] = json!([channel(IOR, 1), channel(LIGHT, 0)]);
-    for mode in [ImportMode::Strict, ImportMode::Lenient] {
-        let error = read(&doc, mode).unwrap_err();
-        assert!(
-            error.to_string().contains("has a static IOR of zero"),
-            "{error}"
-        );
+    for required in [true, false] {
+        if !required {
+            doc.as_object_mut().unwrap().remove("extensionsRequired");
+        }
+        for mode in [ImportMode::Strict, ImportMode::Lenient] {
+            let report = read(&doc, mode).unwrap();
+            assert_eq!(report.scene.materials[0].ior, Some(0.0));
+            let channels = &report.scene.animations[0].channels;
+            assert_eq!(channels.len(), 2);
+            assert_eq!(channels[0].values, AnimationValues::Scalar(vec![1.25, 1.6]));
+            assert!(report.diagnostics.is_empty());
+        }
     }
-    doc.as_object_mut().unwrap().remove("extensionsRequired");
-    assert!(read(&doc, ImportMode::Strict).is_err());
-    let report = read(&doc, ImportMode::Lenient).unwrap();
-    assert_eq!(report.scene.materials[0].ior, Some(0.0));
-    assert_eq!(report.scene.animations[0].channels.len(), 1);
-    assert_eq!(report.diagnostics.len(), 1);
-    assert_eq!(report.diagnostics[0].code, "gltf-animation-pointer");
 }

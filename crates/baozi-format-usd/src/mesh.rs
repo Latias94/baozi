@@ -210,6 +210,13 @@ impl<'a, 'data> Opinion<'a, 'data> {
                 context,
             )?;
         }
+        self.authored_value(context)
+    }
+
+    pub(crate) fn authored_value(
+        &self,
+        context: &ImportContext<'_>,
+    ) -> Result<Option<&'a Value<'data>>, ImportError> {
         let default = self
             .default_value
             .filter(|value| !matches!(value, Value::None));
@@ -318,7 +325,7 @@ pub(crate) fn filled<T: Copy>(
     Ok(values)
 }
 
-fn reserve_map_entry<K: Eq + Hash, V>(
+pub(crate) fn reserve_map_entry<K: Eq + Hash, V>(
     map: &mut HashMap<K, V>,
     budget: &DecodeBudget,
     resource: &'static str,

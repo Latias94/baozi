@@ -357,7 +357,7 @@ impl Rig {
                 .or(rest_transform)
                 .ok_or_else(|| {
                     invalid(format_args!(
-                        "joint {path} has no rest transform or default animation pose"
+                        "joint {path} has no rest transform or animation pose"
                     ))
                 })?;
             let node = add_node(scene, Some(parent), Some(label), transform, budget, ctx)?;

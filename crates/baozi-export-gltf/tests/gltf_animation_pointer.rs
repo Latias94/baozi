@@ -3,9 +3,9 @@ mod common;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
     AnimationPointerValue, AnimationTarget, AnimationValues, Camera, CameraId, CameraProjection,
-    Image, ImageData, Light, LightId, LightKind, LogicalMesh, Material, MaterialId, Node,
-    PbrMetallicRoughness, Primitive, Scene, SceneSpace, ShadingModel, Texture, TextureBinding,
-    TextureRole, TopologyKind, UvOrigin,
+    GltfAnimationPointer, Image, ImageData, Light, LightId, LightKind, LogicalMesh, Material,
+    MaterialId, Node, PbrMetallicRoughness, Primitive, Scene, SceneSpace, ShadingModel, Texture,
+    TextureBinding, TextureRole, TopologyKind, UvOrigin,
 };
 use baozi_eval::{SceneEvaluator, ScenePose};
 use baozi_export::{ExportErrorKind, ExportMode, ExportOptions};
@@ -440,8 +440,13 @@ fn uv_origin_conversion_diagnoses_only_tracks_with_inexact_conversion() {
 }
 
 #[test]
-fn export_rejects_ior_animation_with_static_or_animated_zero() {
-    for (base, first, valid) in [(0.0, 1.0, false), (1.5, 0.0, false), (1.0, 1.0, true)] {
+fn static_zero_ior_disables_sampling_but_does_not_discard_valid_keys() {
+    for (base, first, valid) in [
+        (0.0, 1.0, true),
+        (0.0, 0.0, false),
+        (1.5, 0.0, false),
+        (1.0, 1.0, true),
+    ] {
         let mut scene = scene();
         scene.materials[0].ior = Some(base);
         scene.add_animation(AnimationClip::new(
@@ -451,12 +456,28 @@ fn export_rejects_ior_animation_with_static_or_animated_zero() {
                 scalar(ROUGHNESS),
             ],
         ));
-        assert_eq!(
-            SceneEvaluator::new()
-                .evaluate_pointers_at(&scene, baozi_core::AnimationClipId(0), 0.0)
-                .is_ok(),
-            valid,
-        );
+        let samples =
+            SceneEvaluator::new().evaluate_pointers_at(&scene, baozi_core::AnimationClipId(0), 0.0);
+        if valid {
+            let roughness = (
+                GltfAnimationPointer::parse(ROUGHNESS).unwrap(),
+                AnimationPointerValue::Scalar(0.25),
+            );
+            let expected = if base == 0.0 {
+                vec![roughness]
+            } else {
+                vec![
+                    (
+                        GltfAnimationPointer::parse(IOR).unwrap(),
+                        AnimationPointerValue::Scalar(first),
+                    ),
+                    roughness,
+                ]
+            };
+            assert_eq!(samples.unwrap(), expected);
+        } else {
+            assert!(samples.is_err());
+        }
         let exporter = common::exporter();
         let strict = exporter.export_to_bytes_with(
             "ior.gltf",

@@ -109,7 +109,7 @@ fn avatar_scene(name: &str) -> Scene {
     ];
     let mut hair = VrmSpring::new(vec![VrmSpringJoint::new(head), VrmSpringJoint::new(tip)]);
     hair.collider_groups = vec![0, 2, 1];
-    hair.center = Some(omitted);
+    hair.center = Some(hips);
     springs.springs = vec![VrmSpring::new(vec![VrmSpringJoint::new(omitted)]), hair];
 
     let mut retained_constraint = constraint(tip, head, VrmConstraintKind::Rotation);
@@ -199,7 +199,7 @@ fn append_rebases_typed_references_and_spring_links() {
     assert_eq!(spring.colliders[4].node, map[NodeId(2)]);
     assert_eq!(spring.collider_groups[4].colliders, [3, 5, 4]);
     assert_eq!(spring.springs[3].joints[1].node, map[NodeId(3)]);
-    assert_eq!(spring.springs[3].center, Some(map[NodeId(0)]));
+    assert_eq!(spring.springs[3].center, Some(map[NodeId(1)]));
     assert_eq!(spring.springs[3].collider_groups, [3, 5, 4]);
     let binding = &vrm.node_constraints[3];
     assert_eq!(binding.node, map[NodeId(3)]);
@@ -717,33 +717,44 @@ fn spring_chains_cannot_share_a_joint_or_a_skipped_bone() {
 }
 
 #[test]
-fn spring_center_cannot_descend_from_its_own_first_joint() {
-    let mut scene = avatar_scene("Avatar");
-    let side_branch = scene.add_child_node(NodeId(2), Node::new()).unwrap();
-    for (center, valid) in [
-        (NodeId(0), true),
-        (NodeId(1), true),
-        (NodeId(2), true),
-        (NodeId(3), false),
-        (side_branch, false),
+fn spring_center_rules_follow_the_spring_extension_version() {
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    let head = scene.add_child_node(root, Node::new()).unwrap();
+    let tip = scene.add_child_node(head, Node::new()).unwrap();
+    let other_head = scene.add_child_node(root, Node::new()).unwrap();
+    let other_descendant = scene.add_child_node(other_head, Node::new()).unwrap();
+    let nested_head = scene.add_child_node(other_descendant, Node::new()).unwrap();
+    let unrelated = scene.add_root_node(Node::new());
+    for (head, center, valid_in_v1) in [
+        (head, root, true),
+        (head, head, true),
+        (head, tip, false),
+        (head, other_head, false),
+        (head, unrelated, false),
+        (nested_head, other_head, false),
+        (nested_head, other_descendant, false),
+        (nested_head, nested_head, false),
+        (nested_head, root, true),
     ] {
-        scene
-            .vrm
-            .as_mut()
-            .unwrap()
-            .spring_bone
-            .as_mut()
-            .unwrap()
-            .springs[1]
-            .center = Some(center);
-        let expected = if valid {
-            Ok(())
-        } else {
-            Err(ValidationError::InvalidVrm(
-                "spring center must not be a strict descendant of the first joint",
-            ))
-        };
-        assert_eq!(scene.validate(), expected, "center {center:?}");
+        for (version, valid) in [("1.0", valid_in_v1), ("0.0", true)] {
+            let mut spring = VrmSpring::new(vec![VrmSpringJoint::new(head)]);
+            spring.center = Some(center);
+            let mut spring_bone = VrmSpringBone::new(version);
+            spring_bone.springs = vec![
+                VrmSpring::new(vec![VrmSpringJoint::new(other_head)]),
+                spring,
+            ];
+            let mut vrm = VrmData::new(VrmSpecVersion::V0);
+            vrm.spring_bone = Some(spring_bone);
+            scene.vrm = Some(Box::new(vrm));
+            let result = scene.validate();
+            assert_eq!(
+                result.is_ok(),
+                valid,
+                "SpringBone {version}, head {head:?}, center {center:?}: {result:?}"
+            );
+        }
     }
 }
 

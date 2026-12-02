@@ -21,14 +21,12 @@ pub(crate) fn sample(
         let base = pointer.base_value(scene).ok_or(EvalError::InvalidData(
             "animation pointer property is undefined",
         ))?;
+        let value = sample_channel(channel, time, pointer, base)?;
         if pointer.accepts_value(base.as_slice())
             && !pointer.accepts_animated_value(base.as_slice())
         {
-            return Err(EvalError::InvalidData(
-                "animation pointer cannot be animated with its authored base value",
-            ));
+            continue;
         }
-        let value = sample_channel(channel, time, pointer, base)?;
         output.try_reserve(1)?;
         output.push((pointer, value));
     }

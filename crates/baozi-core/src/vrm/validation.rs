@@ -335,14 +335,6 @@ fn validate_spring_paths(
             continue;
         };
         let head = first.node;
-        if spring
-            .center
-            .is_some_and(|center| ancestors(scene[center].parent).any(|node| node == head))
-        {
-            return Err(ValidationError::InvalidVrm(
-                "spring center must not be a strict descendant of the first joint",
-            ));
-        }
         let tip = spring.joints.last().unwrap_or(first).node;
         for bone in ancestors(Some(tip))
             .take_while(|&node| node != head)
@@ -354,6 +346,23 @@ fn validate_spring_paths(
             if !bones.insert(bone) {
                 return Err(ValidationError::InvalidVrm(
                     "spring chains must not share joints or intermediate bones",
+                ));
+            }
+        }
+    }
+    if spring_bone.spec_version == "1.0" {
+        for spring in &spring_bone.springs {
+            let (Some(center), Some(first)) = (spring.center, spring.joints.first()) else {
+                continue;
+            };
+            if !ancestors(Some(first.node)).any(|node| node == center) {
+                return Err(ValidationError::InvalidVrm(
+                    "spring center must be the first joint or one of its ancestors",
+                ));
+            }
+            if ancestors(Some(center)).any(|node| node != first.node && bones.contains(&node)) {
+                return Err(ValidationError::InvalidVrm(
+                    "spring center must not belong to or descend from another spring chain",
                 ));
             }
         }

@@ -1,9 +1,12 @@
-use baozi_core::{AuthoredTransform, MeshId, NodeId};
+use std::collections::HashMap;
+
+use baozi_core::{AuthoredTransform, NodeId};
 use baozi_import::{ImportContext, ImportError};
 
 use crate::{
     invalid,
     layer::{Value, paths},
+    mesh::reserve_map_entry,
     xform,
 };
 
@@ -31,9 +34,7 @@ impl Projection<'_> {
         let mut cycles = Cycles::new(index, range.clone(), budget, ctx)?;
         let mut leaves_by_root = budget.array(range.len(), "OpenUSD point prototype cache")?;
         leaves_by_root.resize_with(range.len(), || None);
-        let mut meshes_by_row =
-            budget.array::<Option<MeshId>>(range.len(), "OpenUSD point prototype meshes")?;
-        meshes_by_row.resize(range.len(), None);
+        let mut meshes_by_display = HashMap::new();
         'instancer: for (row, node) in instancers {
             ctx.check_cancelled()?;
             let paths = prototype_paths(index, row)?;
@@ -92,30 +93,42 @@ impl Projection<'_> {
                 roots.push(root - range.start);
             }
             budget.check_array::<AuthoredTransform>(transform_count)?;
+            if transform_count == 0 {
+                continue;
+            }
+            let display = scope
+                .display_ancestors
+                .for_instancer(index, row, budget, ctx)?;
+            let display_key = display.key();
 
             for (root, group) in roots.into_iter().zip(groups).filter(|(_, g)| !g.is_empty()) {
                 for &(mesh_row, local) in leaves_by_root[root].iter().flatten() {
                     ctx.check_cancelled()?;
-                    let mesh_slot = mesh_row - range.start;
-                    let entry = &mut meshes_by_row[mesh_slot];
-                    let mesh = if let Some(mesh) = *entry {
+                    let key = (mesh_row, display_key);
+                    let mesh = if let Some(&mesh) = meshes_by_display.get(&key) {
                         mesh
                     } else {
-                        let mesh = match scope.nodes[mesh_slot].and_then(|node| {
-                            self.scene[node]
-                                .mesh_instances
-                                .first()
-                                .map(|&id| self.scene[id].mesh)
-                        }) {
+                        let ordinary = if display_key.is_none() {
+                            scope.nodes[mesh_row - range.start].and_then(|node| {
+                                self.scene[node]
+                                    .mesh_instances
+                                    .first()
+                                    .map(|&id| self.scene[id].mesh)
+                            })
+                        } else {
+                            None
+                        };
+                        let mesh = match ordinary {
                             Some(mesh) => mesh,
                             None => {
-                                let geometry = self.mesh_geometry(
+                                let mut geometry = self.mesh_geometry(
                                     index,
                                     mesh_row,
                                     false,
                                     &mut scope.display_ancestors,
                                     ctx,
                                 )?;
+                                display.apply(&mut geometry.mesh.primitives, budget, ctx)?;
                                 self.store_mesh(
                                     index,
                                     mesh_row,
@@ -126,7 +139,12 @@ impl Projection<'_> {
                                 )?
                             }
                         };
-                        *entry = Some(mesh);
+                        reserve_map_entry(
+                            &mut meshes_by_display,
+                            budget,
+                            "OpenUSD point prototype meshes",
+                        )?;
+                        meshes_by_display.insert(key, mesh);
                         mesh
                     };
                     let mut transforms =

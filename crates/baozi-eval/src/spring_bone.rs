@@ -60,7 +60,8 @@ enum WorldCollider {
 #[derive(Debug, Clone)]
 struct SpringChain {
     center: Option<NodeId>,
-    step_center: Mat4,
+    reference_center: Mat4,
+    solved_center: Option<Mat4>,
     colliders: Vec<usize>,
     joints: Vec<JointSegment>,
 }
@@ -141,7 +142,7 @@ impl VrmSpringBoneSolver {
                     "VRM spring center node is out of range",
                 ));
             }
-            let (step_center, world_to_center) = center_frame(spring.center, worlds)?;
+            let (reference_center, world_to_center) = center_frame(spring.center, worlds)?;
 
             let mut chain_colliders = Vec::new();
             for &group_index in &spring.collider_groups {
@@ -180,7 +181,8 @@ impl VrmSpringBoneSolver {
             }
             chains.push(SpringChain {
                 center: spring.center,
-                step_center,
+                reference_center,
+                solved_center: None,
                 colliders: chain_colliders,
                 joints,
             });
@@ -211,10 +213,12 @@ impl VrmSpringBoneSolver {
         self.check_match(scene, pose)?;
         let worlds = pose.worlds();
         for chain in &mut self.chains {
-            let (_, world_to_center) = center_frame(chain.center, worlds)?;
+            let (reference_center, world_to_center) = center_frame(chain.center, worlds)?;
             for seg in &mut chain.joints {
                 seg.reset(worlds, world_to_center)?;
             }
+            chain.reference_center = reference_center;
+            chain.solved_center = None;
         }
         Ok(())
     }
@@ -223,7 +227,8 @@ impl VrmSpringBoneSolver {
     /// world transforms, and skinning palettes in `pose`.
     ///
     /// Skipped nodes contribute their sampled local transforms to the simulated segment.
-    /// If the solver moves a center, tail history keeps its world-space positions.
+    /// Tail history follows externally sampled center motion, excluding the solver's
+    /// own changes to that center.
     ///
     /// When `dt_seconds == 0.0`, the solver validates its inputs and returns without
     /// modifying `pose`.
@@ -264,8 +269,7 @@ impl VrmSpringBoneSolver {
         }
 
         for chain in &mut self.chains {
-            let frame = center_frame(chain.center, pose.worlds())?;
-            chain.step_center = frame.0;
+            let frame = chain.step_frame(pose)?;
 
             let locals = pose.locals_mut();
             for seg in &mut chain.joints {
@@ -294,10 +298,9 @@ impl VrmSpringBoneSolver {
         }
 
         pose.update_worlds(scene)?;
+        pose.spring_bones_applied = true;
         for chain in &mut self.chains {
-            if let Some(center) = chain.center {
-                chain.reproject_tails(pose.worlds()[center])?;
-            }
+            chain.solved_center = chain.center.map(|center| pose.worlds()[center]);
         }
         Ok(())
     }
@@ -313,20 +316,15 @@ impl VrmSpringBoneSolver {
 }
 
 impl SpringChain {
-    fn reproject_tails(&mut self, center_world: Mat4) -> Result<(), EvalError> {
-        if center_world != self.step_center {
-            let new_from_old = invert_center(center_world)? * self.step_center;
-            for joint in &mut self.joints {
-                for tail in [&mut joint.prev_tail, &mut joint.current_tail] {
-                    let projected = new_from_old.transform_point3(*tail);
-                    if !projected.is_finite() {
-                        return Err(EvalError::NonFinite("VRM spring tail position"));
-                    }
-                    *tail = projected;
-                }
-            }
+    fn step_frame(&mut self, pose: &ScenePose) -> Result<(Mat4, Mat4), EvalError> {
+        let Some(center) = self.center else {
+            return Ok((Mat4::IDENTITY, Mat4::IDENTITY));
+        };
+        let world = pose.worlds()[center];
+        if !pose.spring_bones_applied || self.solved_center != Some(world) {
+            self.reference_center = world;
         }
-        Ok(())
+        Ok((self.reference_center, invert_center(self.reference_center)?))
     }
 }
 

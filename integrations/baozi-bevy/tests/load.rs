@@ -70,8 +70,11 @@ fn gltf_rigid_draws_share_meshes_by_world_winding() {
             }}}},
             {"mesh":0,"scale":[-1,1,1],"translation":[0,8,0]}
         ],
-        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
-        "materials":[{"doubleSided":false}],
+        "meshes":[{"primitives":[
+            {"attributes":{"POSITION":0},"material":0},
+            {"attributes":{"POSITION":0},"material":1}
+        ]}],
+        "materials":[{"doubleSided":false},{"doubleSided":true}],
         "buffers":[{"uri":"geometry.bin","byteLength":108}],
         "bufferViews":[
             {"buffer":0,"byteLength":36,"target":34962},
@@ -95,25 +98,35 @@ fn gltf_rigid_draws_share_meshes_by_world_winding() {
 
     let world = app.world_mut();
     let mut query = world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
-    let mut draws: Vec<_> = query.iter(world).collect();
-    draws.sort_by(|left, right| left.2.translation().y.total_cmp(&right.2.translation().y));
-    let [normal, mirrored, cancelled, mirrored_again, separate_mirror] = draws.as_slice() else {
-        panic!("expected five rigid draws");
+    let materials = world.resource::<Assets<StandardMaterial>>();
+    let (mut culled, double_sided): (Vec<_>, Vec<_>) = query
+        .iter(world)
+        .partition(|(_, material, _)| !materials.get(&material.0).unwrap().double_sided);
+    culled.sort_by(|left, right| left.2.translation().y.total_cmp(&right.2.translation().y));
+    let [normal, mirrored, cancelled, mirrored_again, separate_mirror] = culled.as_slice() else {
+        panic!("expected five single-sided draws");
     };
     assert_eq!(normal.0, cancelled.0);
     assert_eq!(mirrored.0, mirrored_again.0);
     assert_eq!(mirrored.0, separate_mirror.0);
     assert_ne!(normal.0, mirrored.0);
     let material_handle = normal.1.0.clone();
-    let materials = world.resource::<Assets<StandardMaterial>>();
     assert_eq!(
         materials.get(&material_handle).unwrap().cull_mode,
         Some(Face::Back)
     );
+    assert_eq!(double_sided.len(), 5);
+    let (first_mesh, first_material, _) = double_sided[0];
+    assert_eq!(materials.get(&first_material.0).unwrap().cull_mode, None);
+    assert!(double_sided.iter().all(|(mesh, _, _)| *mesh == first_mesh));
+    assert!(
+        culled
+            .iter()
+            .all(|(_, material, _)| material.0 == material_handle)
+    );
 
     let meshes = world.resource::<Assets<Mesh>>();
-    for (draw, material, transform) in draws {
-        assert_eq!(material.0, material_handle);
+    for (draw, material, transform) in culled.into_iter().chain(double_sided) {
         let mesh = meshes.get(&draw.0).unwrap();
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
@@ -131,10 +144,16 @@ fn gltf_rigid_draws_share_meshes_by_world_winding() {
         let [first, second, third]: [usize; 3] = indices.try_into().unwrap();
         let [origin, edge_one, edge_two] = [first, second, third]
             .map(|index| transform.transform_point(Vec3::from_array(positions[index])));
-        let normal = transform
-            .affine()
-            .transform_vector3(Vec3::from_array(normals[first]));
-        assert!((edge_one - origin).cross(edge_two - origin).dot(normal) > 0.0);
+        let affine = transform.affine();
+        let normal = affine.transform_vector3(Vec3::from_array(normals[first]));
+        let sidedness = (edge_one - origin).cross(edge_two - origin).dot(normal);
+        let unflipped_mirror =
+            materials.get(&material.0).unwrap().double_sided && affine.matrix3.determinant() < 0.0;
+        if unflipped_mirror {
+            assert!(sidedness < 0.0);
+        } else {
+            assert!(sidedness > 0.0);
+        }
     }
 }
 
