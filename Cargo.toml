@@ -39,7 +39,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -48,28 +48,28 @@ repository = "https://github.com/Latias94/baozi"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 
 [workspace.dependencies]
-baozi = { path = "crates/baozi", version = "0.1.0", default-features = false }
-baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0", default-features = false }
-baozi-format-mesh = { path = "crates/baozi-format-mesh", version = "0.1.0", default-features = false }
-baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
-baozi-draco = { path = "crates/baozi-draco", version = "0.1.0" }
-baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.0" }
-baozi-format-fbx = { path = "crates/baozi-format-fbx", version = "0.1.0" }
-baozi-format-collada = { path = "crates/baozi-format-collada", version = "0.1.0" }
-baozi-format-usd = { path = "crates/baozi-format-usd", version = "0.1.0" }
-baozi-format-bvh = { path = "crates/baozi-format-bvh", version = "0.1.0" }
-baozi-format-robotics = { path = "crates/baozi-format-robotics", version = "0.1.0", default-features = false }
-baozi-export = { path = "crates/baozi-export", version = "0.1.0", default-features = false }
-baozi-export-gltf = { path = "crates/baozi-export-gltf", version = "0.1.0", default-features = false }
-baozi-export-usd = { path = "crates/baozi-export-usd", version = "0.1.0" }
-baozi-export-3mf = { path = "crates/baozi-export-3mf", version = "0.1.0" }
+baozi = { path = "crates/baozi", version = "0.1.1", default-features = false }
+baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.1", default-features = false }
+baozi-format-mesh = { path = "crates/baozi-format-mesh", version = "0.1.1", default-features = false }
+baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.1" }
+baozi-draco = { path = "crates/baozi-draco", version = "0.1.1" }
+baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.1" }
+baozi-format-fbx = { path = "crates/baozi-format-fbx", version = "0.1.1" }
+baozi-format-collada = { path = "crates/baozi-format-collada", version = "0.1.1" }
+baozi-format-usd = { path = "crates/baozi-format-usd", version = "0.1.1" }
+baozi-format-bvh = { path = "crates/baozi-format-bvh", version = "0.1.1" }
+baozi-format-robotics = { path = "crates/baozi-format-robotics", version = "0.1.1", default-features = false }
+baozi-export = { path = "crates/baozi-export", version = "0.1.1", default-features = false }
+baozi-export-gltf = { path = "crates/baozi-export-gltf", version = "0.1.1", default-features = false }
+baozi-export-usd = { path = "crates/baozi-export-usd", version = "0.1.1" }
+baozi-export-3mf = { path = "crates/baozi-export-3mf", version = "0.1.1" }
 criterion = { version = "0.8", default-features = false }
-baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
-baozi-eval = { path = "crates/baozi-eval", version = "0.1.0", default-features = false }
-baozi-eval-derive = { path = "crates/baozi-eval-derive", version = "0.1.0" }
-baozi-binary-derive = { path = "crates/baozi-binary-derive", version = "0.1.0" }
-baozi-image-codec = { path = "crates/baozi-image-codec", version = "0.1.0" }
-baozi-import = { path = "crates/baozi-import", version = "0.1.0", default-features = false }
+baozi-core = { path = "crates/baozi-core", version = "0.1.1" }
+baozi-eval = { path = "crates/baozi-eval", version = "0.1.1", default-features = false }
+baozi-eval-derive = { path = "crates/baozi-eval-derive", version = "0.1.1" }
+baozi-binary-derive = { path = "crates/baozi-binary-derive", version = "0.1.1" }
+baozi-image-codec = { path = "crates/baozi-image-codec", version = "0.1.1" }
+baozi-import = { path = "crates/baozi-import", version = "0.1.1", default-features = false }
 thiserror = "2"
 bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

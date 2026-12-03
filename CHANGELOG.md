@@ -9,17 +9,50 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
+Backward-compatible `0.1.x` ergonomics and reliability release across Rust, Bevy 0.20, Python,
+WebAssembly, and the CLI. Introduces cancellable scene validation, throttled byte/item progress
+reporting, preflight format probing, accurate export loss accounting, five self-contained runnable
+examples, and fixes for export loss reporting and Bevy image decode budget propagation.
+
 ### Added
 
-- **Progress, cancellation, and preflight ergonomics (`baozi-core`, `baozi-import`, `baozi-format-*`, `baozi-postprocess`, `baozi-eval`, `baozi-export`, `baozi`):**
-  - Added `Scene::validate_with_cancellation` with periodic checkpoints wired through import, post-processing, and export validation.
-  - Added throttled byte/item progress reporting during primary stream reads, FBX/USD/OBJ/PLY parsing, `TranscodeImages` per-image processing, and export encoding.
-  - Added `ExportReport::loss_occurred` and `ExportReport::diagnostics_truncated` so `has_losses` / `is_lossless` stay accurate even when `max_diagnostics` is zero or saturated.
-  - Added `Importer::probe_bytes`, `Importer::probe_asset`, `Importer::supports_extension`, `ImportLimits::{for_untrusted, for_desktop}`, and `SceneEvaluator::bake_clip_with`.
-- **CLI progress (`baozi-cli`):** Extended `--progress` to `inspect`, `validate` (including per-file batch progress), and `diff` on stderr without affecting `--json` stdout.
-- **Bevy 0.20 (`baozi-bevy`):** Added per-format Cargo features (`format-*`, `draco`, `parallel`) with feature-scoped extension registration for zero-conflict `GltfPlugin` coexistence, propagated `with_limits` to `DecodeImagesToRaw`'s `DecodeLimits`, added configurable `BaoziPlugin` / `BaoziAssetLoader` builders, and added the queryable `#Report` (`BaoziSceneReport`) asset with structured diagnostics, observed assets, and named animation entries (`animation_by_name`).
-- **Python (`baozi3d`) & TypeScript (`@baozi3d/wasm`):** Added `CancellationToken` + GIL-safe `on_progress` and `compression="meshopt"` / `max_output_bytes` / loss flags to `baozi3d`; added `onProgress`, `AbortSignal` on `loadFileList`, `scene.quality()`, `scene.inspectFeatures()`, `compression: "meshopt"`, and loss flags to `@baozi3d/wasm`.
-- **Runnable examples:** Added [`crates/baozi/examples/asset_pipeline.rs`](crates/baozi/examples/asset_pipeline.rs), [`crates/baozi/examples/animation_and_skinning.rs`](crates/baozi/examples/animation_and_skinning.rs), [`integrations/baozi-bevy/examples/viewer.rs`](integrations/baozi-bevy/examples/viewer.rs), [`bindings/baozi-python/examples/inspect_and_convert.py`](bindings/baozi-python/examples/inspect_and_convert.py), and [`bindings/baozi-wasm/examples/node_bundle_convert.mjs`](bindings/baozi-wasm/examples/node_bundle_convert.mjs).
+- **Cooperative cancellation & fine-grained progress (`baozi-core`, `baozi-import`, `baozi-format-*`, `baozi-postprocess`, `baozi-eval`, `baozi-export`, `baozi`):**
+  - Added `ValidationError::Cancelled`, `Scene::validate_with_cancellation`, `Scene::validate_with_policy`, and `ImportLimits::validate_scene_with_cancellation`, wiring periodic cancellation checkpoints through import, post-processing, evaluation/baking, and export validation.
+  - Added `ProgressCounter` and throttled byte/item progress fractions during primary stream reads, FBX binary/ASCII parsing, OpenUSD USDA/USDC parsing, OBJ scanning, PLY body decoding, `TranscodeImages` per-image transcoding, and export encoding/publishing.
+  - Added `ExportReport::loss_occurred()` and `ExportReport::diagnostics_truncated()` to report representation loss and diagnostic saturation independently of `max_diagnostics`.
+- **Preflight probing, resource presets, and clip baking (`baozi-import`, `baozi-eval`, `baozi`):**
+  - Added `FormatProbe` along with `Importer::probe_bytes`, `Importer::probe_asset`, and `Importer::supports_extension` for lightweight header-only format detection before full scene decoding.
+  - Added `ImportLimits::for_untrusted()` (conservative web/server budgets) and `ImportLimits::for_desktop()` (2 GiB file / 4 GiB total desktop budgets).
+  - Added `SceneEvaluator::bake_clip_with` for bounded, cancellable animation clip baking with `BakeOptions`.
+- **CLI progress (`baozi-cli`):**
+  - Extended `--progress` to `inspect`, `validate` (including per-file batch progress), and `diff`, writing progress to `stderr` without affecting `--json` output on `stdout`.
+- **Bevy 0.20 (`baozi-bevy`):**
+  - Added the queryable `#Report` sub-asset (`BaoziSceneReport` and `BaoziAnimationEntry`) exposing structured import, conditioning, and projection diagnostics (`has_warnings`), `observed_assets`, and named animation lookup (`animation_by_name`, `first_animation`) with `Handle<AnimationClip>` and `AnimationNodeIndex`.
+  - Added per-format Cargo features (`format-*`, `draco`, `parallel`), feature-scoped `AssetLoader::extensions()` registration for zero-conflict coexistence with `GltfPlugin`, and configurable `BaoziPlugin` / `BaoziAssetLoader` builders (also published in standalone `baozi-bevy 0.1.0`).
+- **Python (`baozi3d`):**
+  - Added `CancellationToken` and read-only `ProgressEvent`, plus optional `cancellation=` and GIL-safe `on_progress=` callbacks on `load_file`, `load_bytes`, `Scene.condition`, `Scene.quality`, `Scene.bake_frame`, `Scene.export_bytes`, and `Scene.export_file` (re-acquiring the GIL only at checkpoints and cleanly propagating callback exceptions as cancellations).
+  - Added `compression="none" | "meshopt"` and `max_output_bytes=` (accounting for sidecar outputs and preserving existing destination files on overflow) to `Scene.export_bytes` and `Scene.export_file`, plus `loss_occurred` and `diagnostics_truncated` properties on `ExportReport` and `ExportBytesResult`, with full PEP 561 `.pyi` stub coverage.
+- **TypeScript / WebAssembly (`@baozi3d/wasm`):**
+  - Added `ProgressEvent` and `onProgress` to `LoadOptions` and `ExportOptions`, and `signal?: AbortSignal` to `loadFileList` for cancelling multi-file reads.
+  - Added `scene.quality()`, `scene.inspectFeatures()`, `compression?: "none" | "meshopt"` on `exportBytes`, and `lossOccurred` / `diagnosticsTruncated` on `ExportBytesResult`.
+- **Runnable examples & documentation:**
+  - Added five self-contained runnable examples (each runs out of the box with zero arguments and optionally accepts a custom 3D asset path), indexed in [`README.md`](README.md):
+    - [`crates/baozi/examples/asset_pipeline.rs`](crates/baozi/examples/asset_pipeline.rs) — probing, progress/cancellation, conditioning, and GLB export
+    - [`crates/baozi/examples/animation_and_skinning.rs`](crates/baozi/examples/animation_and_skinning.rs) — animation sampling, skinning, and bounded clip baking
+    - [`integrations/baozi-bevy/examples/viewer.rs`](integrations/baozi-bevy/examples/viewer.rs) — Bevy 0.20 scene loading, `#Report` diagnostics, and named animation playback
+    - [`bindings/baozi-python/examples/inspect_and_convert.py`](bindings/baozi-python/examples/inspect_and_convert.py) — Python progress/cancellation, inspection, and budgeted Meshopt export
+    - [`bindings/baozi-wasm/examples/node_bundle_convert.mjs`](bindings/baozi-wasm/examples/node_bundle_convert.mjs) — Node/WASM multi-file bundle import, quality/feature inspection, and export
+
+### Fixed
+
+- **Export loss reporting (`baozi-export`, `baozi3d`, `@baozi3d/wasm`):** Fixed `ExportReport::has_losses()` and `ExportReport::is_lossless()` silently misreporting lossy exports when `max_diagnostics` is `0` or saturated by tracking `loss_occurred` independently of retained diagnostics.
+- **Bevy image decode limits (`baozi-bevy`):** Fixed `BaoziPlugin::with_limits` and `BaoziAssetLoader::with_limits` not forwarding configured `ImportLimits` to the default `DecodeImagesToRaw` conditioning pass; they now derive `DecodeLimits::from_import_limits(limits)`.
+
+### Changed
+
+- **Release & CI infrastructure:** Updated the npm package scope to `@baozi3d/wasm`, extended `publish-crates.yml` with optional standalone `baozi-bevy` OIDC Trusted Publishing (`publish_workspace` / `publish_bevy`), and added `baozi-bevy` example builds and `-D warnings` rustdoc gates to CI.
 
 ## [0.1.0] - 2026-12-03
 
@@ -143,3 +176,7 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
 - Added mandatory Khronos glTF Validator (`2.0.0-dev.3.10`) corpus fidelity gate covering 12
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
+
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Latias94/baozi/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/Latias94/baozi/releases/tag/v0.1.0

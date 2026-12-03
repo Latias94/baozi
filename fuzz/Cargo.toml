@@ -13,8 +13,8 @@ cargo-fuzz = true
 fuzzing = ["dep:libfuzzer-sys", "dep:rawzip", "dep:ruzstd"]
 
 [dependencies]
-baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "archive", "postprocess", "export", "eval", "image-codec"] }
-baozi-draco = { path = "../crates/baozi-draco", version = "0.1.0" }
+baozi = { path = "../crates/baozi", version = "0.1.1", default-features = false, features = ["all-formats", "archive", "postprocess", "export", "eval", "image-codec"] }
+baozi-draco = { path = "../crates/baozi-draco", version = "0.1.1" }
 libfuzzer-sys = { version = "0.4", optional = true }
 rawzip = { version = "0.5.3", optional = true }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true }

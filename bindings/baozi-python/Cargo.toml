@@ -1,6 +1,6 @@
 [package]
 name = "baozi-python"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -21,7 +21,7 @@ crate-type = ["cdylib", "rlib"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-baozi = { version = "0.1.0", path = "../../crates/baozi", features = [
+baozi = { version = "0.1.1", path = "../../crates/baozi", features = [
     "all-formats", "postprocess", "archive", "export", "eval", "image-codec", "draco", "parallel",
 ] }
 pyo3 = { version = "0.30", features = ["abi3-py39"] }

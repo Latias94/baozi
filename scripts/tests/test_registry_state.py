@@ -55,6 +55,8 @@ class RegistryStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "placeholder"):
             self.validate()
         self.state = deepcopy(self.draft)
+        self.state["packages"][0]["expected_presence"] = "absent"
+        self.state["packages"][0]["credential_route"] = "publish-new"
         self.state["packages"][0]["trusted_publishers"] = [{
             "repository_owner": "Latias94",
             "repository": "baozi",
@@ -89,7 +91,7 @@ class RegistryStateTests(unittest.TestCase):
     def test_schema_version_and_token_routes_fail_closed(self):
         for key, invalid, problem in (
             ("schema_version", True, "schema_version"),
-            ("version", "0.1.1", "workspace version"),
+            ("version", "0.9.0", "workspace version"),
             ("tag", "v0.9.0", "tag"),
         ):
             with self.subTest(key=key):
@@ -115,6 +117,7 @@ class RegistryStateTests(unittest.TestCase):
             self.validate(release=True, head=head, tag_commit=head)
         for entry in self.state["packages"]:
             entry["expected_owners"] = [{"kind": "team", "id": 42}]
+        self.state["packages"][-2]["credential_route"] = "pending"
         with self.assertRaisesRegex(ValueError, "pending"):
             self.validate(release=True, head=head, tag_commit=head)
         self.state["packages"][-2]["credential_route"] = "publish-update"
