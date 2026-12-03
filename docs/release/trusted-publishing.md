@@ -14,7 +14,7 @@ maintainer reviewer before real uploads run):
 | --- | --- | --- | --- | --- |
 | crates.io | 22 lockstep Rust crates | `publish-crates.yml` | `crates-io` | `rust-lang/crates-io-auth-action@v1` (`id-token: write`) |
 | PyPI | `baozi3d` (`cp39-abi3` wheels + sdist) | `publish-pypi.yml` | `pypi` | `pypa/gh-action-pypi-publish@release/v1` (`id-token: write`) |
-| npm | `@baozi/wasm` | `publish-npm.yml` | `npm` | Node 24 / `npm >= 11.5.1` native OIDC + `--provenance` (`id-token: write`) |
+| npm | `@baozi3d/wasm` | `publish-npm.yml` | `npm` | Node 24 / `npm >= 11.5.1` native OIDC + `--provenance` (`id-token: write`) |
 
 ---
 
@@ -58,15 +58,15 @@ PyPI supports **Pending Publishers**, so even the very first `0.1.0` release nee
 
 ---
 
-## 3. npm (`@baozi/wasm`)
+## 3. npm (`@baozi3d/wasm`)
 
-1. Publish the initial `@baozi/wasm` version (or configure the package on npmjs.com), then open
+1. Publish the initial `@baozi3d/wasm` version (or configure the package on npmjs.com), then open
    **Package Settings -> Trusted Publisher -> GitHub Actions** and bind:
    - **Organization / Owner:** `Latias94`
    - **Repository:** `baozi`
    - **Workflow filename:** `publish-npm.yml`
    - **Environment:** `npm`
-2. Run **Actions -> Publish @baozi/wasm to npm (OIDC)** with `dry_run: true` to test and inspect
+2. Run **Actions -> Publish @baozi3d/wasm to npm (OIDC)** with `dry_run: true` to test and inspect
    the packed tarball, then rerun with `dry_run: false` to publish with automatic SLSA provenance.
 
 See also: [Release policy](../contributing/release-policy.md) | [Registry rehearsal](registry-rehearsal.md)

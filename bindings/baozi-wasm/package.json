@@ -1,5 +1,5 @@
 {
-  "name": "@baozi/wasm",
+  "name": "@baozi3d/wasm",
   "version": "0.1.0",
   "description": "WebAssembly bindings for the Baozi 3D asset pipeline",
   "author": "Mingzhen Zhuang <superfrankie621@gmail.com>",

@@ -9,8 +9,8 @@ format. `ImportMode::Lenient` is the default. `ImportMode::Strict` rejects recov
 within a supported profile. Neither mode bypasses resource limits or backend authorization.
 [Parser boundaries](../security/parser-threat-model.md)
 
-The `@baozi/wasm` and Python `baozi3d` packages enable the same import profiles with Draco
-support. `@baozi/wasm` accepts self-contained bytes with `loadBytes` and supplies sidecars
+The `@baozi3d/wasm` and Python `baozi3d` packages enable the same import profiles with Draco
+support. `@baozi3d/wasm` accepts self-contained bytes with `loadBytes` and supplies sidecars
 through `loadBundle`. Python resolves relative resources through `baozi3d.load_file`.
 The browser workbench accepts ZIP bundles and includes BVH, URDF, and MJCF samples.
 [WASM package](../../bindings/baozi-wasm/README.md) · [Python package](../../bindings/baozi-python/README.md) ·

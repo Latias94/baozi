@@ -5,7 +5,7 @@
 [![Crates.io](https://img.shields.io/crates/v/baozi.svg)](https://crates.io/crates/baozi)
 [![docs.rs](https://img.shields.io/docsrs/baozi)](https://docs.rs/baozi)
 [![PyPI](https://img.shields.io/pypi/v/baozi3d.svg)](https://pypi.org/project/baozi3d/)
-[![npm](https://img.shields.io/npm/v/%40baozi%2Fwasm.svg)](https://www.npmjs.com/package/@baozi/wasm)
+[![npm](https://img.shields.io/npm/v/%40baozi3d%2Fwasm.svg)](https://www.npmjs.com/package/@baozi3d/wasm)
 [![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](Cargo.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen)](crates/baozi/src/lib.rs)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
@@ -20,7 +20,7 @@ with structured diagnostics explaining every conversion, approximation, and loss
 
 - **Zero `unsafe`** across all 22 core crates, fuzz harnesses, WASM, Bevy adapter, and Workbench (`#![forbid(unsafe_code)]`)
 - **Primary delivery & DCC paths:** glTF 2.0 / GLB (23 of 28 ratified Khronos extensions, including `KHR_node_visibility`, `KHR_animation_pointer`, Meshopt, WebP, KTX2, and Draco 2.2) and FBX 7.1–7.7 to GLB verified against a pinned `ufbx` world-space oracle
-- **Multi-runtime:** Rust workspace (22 lockstep crates, MSRV 1.95), `baozi` CLI (with completions, man pages, and Nix flake), Python `baozi3d`, `@baozi/wasm`, Bevy 0.20 adapter, and an interactive Browser Workbench
+- **Multi-runtime:** Rust workspace (22 lockstep crates, MSRV 1.95), `baozi` CLI (with completions, man pages, and Nix flake), Python `baozi3d`, `@baozi3d/wasm`, Bevy 0.20 adapter, and an interactive Browser Workbench
 
 **[Open the Browser Workbench](https://frankorz.com/baozi/demo/)** |
 **[Documentation](https://frankorz.com/baozi/)** |
@@ -68,7 +68,7 @@ MJCF samples.
 | --- | --- | --- | --- |
 | Rust library | `baozi` (+ 20 modular crates) | Owned `Scene` IR, `SceneSpace` display, 12 importers, 6 exporters, post-process, eval, image codec, Draco | [Facade README](crates/baozi/README.md) |
 | Native CLI | `baozi-cli` (`baozi`) | `inspect --tree`, batch `validate`, `diff`, `convert --dry-run`/`--threads`, `formats`, `completions`, `man`, `binstall`, Nix `flake.nix` | [CLI README](crates/baozi-cli/README.md) |
-| TypeScript / WASM | `@baozi/wasm` | Bundler, browser, and Node ESM entries; `loadBytes`, `loadBundle`, browser `loadFileList`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
+| TypeScript / WASM | `@baozi3d/wasm` | Bundler, browser, and Node ESM entries; `loadBytes`, `loadBundle`, browser `loadFileList`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
 | Python | `baozi3d` | CPython 3.9+ `abi3` wheels, NumPy views, `scene.space`, `scene.quality()`, GIL release, `ExportBytesResult`, PEP 561 stubs | [Python README](bindings/baozi-python/README.md) |
 | Game engine | `baozi-bevy` | Standalone Bevy 0.20 scene/asset loader (glTF, OBJ, FBX, USD, etc.) | [Bevy README](integrations/baozi-bevy/README.md) |
 | Browser app | `web/` | Static GitHub Pages site and `/demo/` WASM workbench | [Web README](web/README.md) |
@@ -131,7 +131,7 @@ baozi completions zsh > _baozi                             # Shell completions (
 baozi man --out-dir ./man                                  # Generate roff man pages for all commands
 ```
 
-### Python (`baozi3d`) and TypeScript (`@baozi/wasm`)
+### Python (`baozi3d`) and TypeScript (`@baozi3d/wasm`)
 
 ```python
 import baozi3d
@@ -143,7 +143,7 @@ print(len(result.bytes), result.is_lossless)
 ```
 
 ```ts
-import { loadBundle, loadFileList, hasWarnings } from "@baozi/wasm";
+import { loadBundle, loadFileList, hasWarnings } from "@baozi3d/wasm";
 
 const { scene, diagnostics } = loadBundle("chair.obj", {
   "chair.obj": objBytes,

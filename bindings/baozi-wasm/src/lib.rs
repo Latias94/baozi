@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-//! WebAssembly bridge for `@baozi/wasm`. Bulk outputs own their JavaScript buffers.
+//! WebAssembly bridge for `@baozi3d/wasm`. Bulk outputs own their JavaScript buffers.
 
 use std::rc::Rc;
 

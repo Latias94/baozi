@@ -1,6 +1,6 @@
-# @baozi/wasm
+# @baozi3d/wasm
 
-[![npm](https://img.shields.io/npm/v/%40baozi%2Fwasm.svg)](https://www.npmjs.com/package/@baozi/wasm)
+[![npm](https://img.shields.io/npm/v/%40baozi3d%2Fwasm.svg)](https://www.npmjs.com/package/@baozi3d/wasm)
 [![Bindings CI](https://github.com/Latias94/baozi/actions/workflows/bindings.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/bindings.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
 
@@ -14,14 +14,14 @@ indices. Override individual caps with `options.limits`. Set `options.mode` to `
 reject recoverable format deviations.
 
 ```sh
-npm install @baozi/wasm
+npm install @baozi3d/wasm
 ```
 
 ## Node.js ESM
 
 ```js
 import { readFile } from "node:fs/promises";
-import { loadBytes } from "@baozi/wasm";
+import { loadBytes } from "@baozi3d/wasm";
 
 const { scene, format } = loadBytes("model.glb", await readFile("model.glb"));
 try {
@@ -31,7 +31,7 @@ try {
 }
 ```
 
-Node.js 20+ selects the ready-to-use Node entry. `@baozi/wasm/node` selects it explicitly.
+Node.js 20+ selects the ready-to-use Node entry. `@baozi3d/wasm/node` selects it explicitly.
 
 ## Assets with sidecars
 
@@ -49,7 +49,7 @@ limit. See `observedAssets` for files the importer loaded or attempted to read.
 
 ```js
 import { readFile } from "node:fs/promises";
-import { loadBundle } from "@baozi/wasm";
+import { loadBundle } from "@baozi3d/wasm";
 
 const paths = ["model.obj", "model.mtl", "textures/albedo.png"];
 const files = new Map(await Promise.all(paths.map(async (path) => [path, await readFile(path)])));
@@ -74,7 +74,7 @@ shallowest path, breaking ties lexically. Pass `primary` to load a specific file
 explicit path may include the shared folder or start inside it.
 
 ```js
-import { hasErrors, hasWarnings, init, loadFileList } from "@baozi/wasm/web";
+import { hasErrors, hasWarnings, init, loadFileList } from "@baozi3d/wasm/web";
 
 await init();
 const input = document.querySelector("input[webkitdirectory]");
@@ -95,11 +95,11 @@ exports. They check exact severities without changing the result objects.
 
 ## Browsers and module workers
 
-`@baozi/wasm/web` and the browser default require `await init()` once per realm. Preserve the package's layout so the web glue can find the shared WASM file, or supply a URL, bytes, or compiled module to `init(input)`. With Vite, import the asset URL so it also resolves when dependencies are prebundled.
+`@baozi3d/wasm/web` and the browser default require `await init()` once per realm. Preserve the package's layout so the web glue can find the shared WASM file, or supply a URL, bytes, or compiled module to `init(input)`. With Vite, import the asset URL so it also resolves when dependencies are prebundled.
 
 ```js
-import { init, loadBytes } from "@baozi/wasm/web";
-import wasmUrl from "@baozi/wasm/web/baozi_wasm_bg.wasm?url";
+import { init, loadBytes } from "@baozi3d/wasm/web";
+import wasmUrl from "@baozi3d/wasm/web/baozi_wasm_bg.wasm?url";
 
 async function inspectScene() {
   await init(wasmUrl);
@@ -115,7 +115,7 @@ async function inspectScene() {
 inspectScene();
 ```
 
-With Rollup, emit or serve `@baozi/wasm/web/baozi_wasm_bg.wasm` as a binary asset and pass its URL to `init`. The same web entry works in a module worker. `@baozi/wasm/bundler` and the opt-in `bundler` export condition initialize automatically in bundlers configured for WASM ESM imports.
+With Rollup, emit or serve `@baozi3d/wasm/web/baozi_wasm_bg.wasm` as a binary asset and pass its URL to `init`. The same web entry works in a module worker. `@baozi3d/wasm/bundler` and the opt-in `bundler` export condition initialize automatically in bundlers configured for WASM ESM imports.
 
 ## Scene lifetimes
 

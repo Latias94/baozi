@@ -22,7 +22,7 @@ cargo ci package --toolchain 1.95.0   # Package all 22 crates and run packaged c
 cargo ci licenses                     # Verify CLI (3 triples) and WASM/Python binding notices
 cargo ci fuzz                         # Fuzz metadata, seed regressions, and corpus SHA-256 sums
 cargo ci fuzz --asan --shard 1/4      # Sharded AddressSanitizer smoke runs (16 targets)
-cargo ci bindings                     # Standalone @baozi/wasm and baozi3d checks
+cargo ci bindings                     # Standalone @baozi3d/wasm and baozi3d checks
 cargo ci integrations                 # Standalone baozi-bevy and web workbench checks
 cargo ci all                          # Full local suite
 cargo ci --dry-run all                # Inspect planned commands without executing them

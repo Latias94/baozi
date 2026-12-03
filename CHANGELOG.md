@@ -107,7 +107,7 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
 
 ### Bindings, Integrations, and Browser Workbench
 
-- **`@baozi/wasm`:** Standalone TypeScript/WASM package with bundler, browser, and Node ESM
+- **`@baozi3d/wasm`:** Standalone TypeScript/WASM package with bundler, browser, and Node ESM
   entries, `loadBytes`, multi-file `loadBundle`, browser `loadFileList`, `hasWarnings` /
   `hasErrors` helpers, explicit handle disposal, and owned typed array views.
 - **Python `baozi3d`:** Standalone CPython 3.9+ `abi3` extension (renamed from `baozi` to avoid

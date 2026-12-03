@@ -1,10 +1,10 @@
-name: Publish @baozi/wasm to npm (OIDC)
+name: Publish @baozi3d/wasm to npm (OIDC)
 
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Build, test, and pack @baozi/wasm without publishing to npm"
+        description: "Build, test, and pack @baozi3d/wasm without publishing to npm"
         type: boolean
         required: true
         default: true
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Build, test, and pack @baozi/wasm
+    name: Build, test, and pack @baozi3d/wasm
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -83,14 +83,14 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish @baozi/wasm to npm via Trusted Publishing
+    name: Publish @baozi3d/wasm to npm via Trusted Publishing
     needs: build
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
       name: npm
-      url: https://www.npmjs.com/package/@baozi/wasm
+      url: https://www.npmjs.com/package/@baozi3d/wasm
     permissions:
       contents: read
       id-token: write

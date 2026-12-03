@@ -2,10 +2,10 @@ import {
   hasErrors, hasWarnings, init, loadBundle, loadBytes, loadFileList,
   type BundleFiles, type Diagnostic, type FileLike, type InitInput, type LoadFileListOptions,
   type LoadResult, type SceneSpace, type Topology,
-} from "@baozi/wasm";
-import { loadBundle as loadBundlerBundle, loadFileList as loadBundlerFiles } from "@baozi/wasm/bundler";
-import { init as initNode, loadBundle as loadNodeBundle, loadBytes as loadNode, loadFileList as loadNodeFiles } from "@baozi/wasm/node";
-import { init as initWeb, loadBundle as loadWebBundle, loadFileList as loadWebFiles } from "@baozi/wasm/web";
+} from "@baozi3d/wasm";
+import { loadBundle as loadBundlerBundle, loadFileList as loadBundlerFiles } from "@baozi3d/wasm/bundler";
+import { init as initNode, loadBundle as loadNodeBundle, loadBytes as loadNode, loadFileList as loadNodeFiles } from "@baozi3d/wasm/node";
+import { init as initWeb, loadBundle as loadWebBundle, loadFileList as loadWebFiles } from "@baozi3d/wasm/web";
 
 export async function inspect(bytes: Uint8Array): Promise<{
   name: string | null;

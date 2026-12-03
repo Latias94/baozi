@@ -4,9 +4,9 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
-import { BaoziError, SceneHandle, hasErrors, hasWarnings, init, loadBundle, loadBytes, loadFileList } from "@baozi/wasm";
-import { loadBundle as loadBundleNode, loadBytes as loadBytesNode, loadFileList as loadFileListNode } from "@baozi/wasm/node";
-import { init as initWeb, loadBundle as loadBundleWeb, loadBytes as loadBytesWeb, loadFileList as loadFileListWeb } from "@baozi/wasm/web";
+import { BaoziError, SceneHandle, hasErrors, hasWarnings, init, loadBundle, loadBytes, loadFileList } from "@baozi3d/wasm";
+import { loadBundle as loadBundleNode, loadBytes as loadBytesNode, loadFileList as loadFileListNode } from "@baozi3d/wasm/node";
+import { init as initWeb, loadBundle as loadBundleWeb, loadBytes as loadBytesWeb, loadFileList as loadFileListWeb } from "@baozi3d/wasm/web";
 
 const corpus = new URL("../../../fuzz/corpus/", import.meta.url);
 const sharedWasm = new URL("../dist/wasm/baozi_wasm_bg.wasm", import.meta.url);
@@ -112,7 +112,7 @@ test("initializes the web package from structural responses and requests", async
       const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
         import assert from "node:assert/strict";
         import { readFileSync } from "node:fs";
-        import { init, loadBytes } from "@baozi/wasm/web";
+        import { init, loadBytes } from "@baozi3d/wasm/web";
 
         const wasm = readFileSync(new URL("./dist/wasm/baozi_wasm_bg.wasm", import.meta.url));
         const url = "https://example.test/baozi.wasm";
@@ -153,7 +153,7 @@ test("resolves the shared binary from the web default URL and bundler import", a
   const result = spawnSync(process.execPath, ["--experimental-wasm-modules", "--input-type=module", "--eval", `
     import assert from "node:assert/strict";
     import { readFileSync } from "node:fs";
-    import { hasErrors, hasWarnings, init, loadBundle, loadBytes, loadFileList } from "@baozi/wasm/bundler";
+    import { hasErrors, hasWarnings, init, loadBundle, loadBytes, loadFileList } from "@baozi3d/wasm/bundler";
     await init(Promise.reject(new Error("ignored by bundler")));
     const seed = new URL(${JSON.stringify(new URL("obj_import/triangle.obj", corpus).href)});
     const bytes = readFileSync(seed);

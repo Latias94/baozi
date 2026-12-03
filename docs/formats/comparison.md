@@ -82,7 +82,7 @@ selects readers, writers, processors and the evaluator through Cargo features.
 | Entry points | `baozi`, `baozi-cli` |
 
 The candidate source includes a native CLI, a Bevy 0.20 adapter, and the browser workbench.
-Standalone `@baozi/wasm` provides browser, bundler, and Node.js entry points with owned typed
+Standalone `@baozi3d/wasm` provides browser, bundler, and Node.js entry points with owned typed
 arrays and multi-file imports through `loadBundle`. Python `baozi3d` provides file and byte
 imports, scene preparation, baking, export reports, and NumPy views of cached mesh streams.
 Each binding builds outside the lockstep Rust inventory.
