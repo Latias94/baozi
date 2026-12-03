@@ -211,6 +211,21 @@ Full methodology and comparator notes: [Benchmarks](docs/testing/benchmarks.md#d
 
 ---
 
+## Runnable examples
+
+Every example works out of the box with zero external fixture downloads (most also accept a local file or directory path):
+
+| Runtime | Example | What it demonstrates | Run |
+| --- | --- | --- | --- |
+| Rust (pipeline) | [`asset_pipeline.rs`](crates/baozi/examples/asset_pipeline.rs) | `probe_bytes`, `ImportLimits::for_desktop()`, progress/cancellation, `Pipeline::realtime_quality()`, WebP + Meshopt GLB export, quality & fingerprint round-trip | `cargo run -p baozi --example asset_pipeline --all-features` |
+| Rust (animation) | [`animation_and_skinning.rs`](crates/baozi/examples/animation_and_skinning.rs) | `SceneEvaluator` skin palettes, morph weights, `KHR_node_visibility`, deformed bounds, and `bake_clip_with` -> GLB | `cargo run -p baozi --example animation_and_skinning --all-features` |
+| Rust (extensibility) | [`engine_vertex_layout.rs`](crates/baozi/examples/engine_vertex_layout.rs), [`custom_format.rs`](crates/baozi/examples/custom_format.rs), [`retro_archive.rs`](crates/baozi/examples/retro_archive.rs), [`minimal_wgpu.rs`](tools/consumers/render-wgpu/examples/minimal_wgpu.rs) | `#[derive(VertexLayout)]`, custom importers/passes/exporters, `BinaryRead` + texture transcoding, minimal `wgpu` integration | `cargo run -p baozi --example engine_vertex_layout --all-features` |
+| Bevy 0.20 | [`viewer.rs`](integrations/baozi-bevy/examples/viewer.rs) | `BaoziPlugin::new().with_limits(...)`, `#Report` diagnostics & named animation lookup (`animation_by_name`), `#AnimationGraph` playback | `cargo run --manifest-path integrations/baozi-bevy/Cargo.toml --example viewer` |
+| Python (`baozi3d`) | [`inspect_and_convert.py`](bindings/baozi-python/examples/inspect_and_convert.py) | Batch inspect, `CancellationToken`, `on_progress`, `scene.space` / `quality()` / `inspect_features()`, Meshopt GLB export | `python bindings/baozi-python/examples/inspect_and_convert.py` |
+| TypeScript / Node | [`node_bundle_convert.mjs`](bindings/baozi-wasm/examples/node_bundle_convert.mjs) | `loadBundle`, `onProgress`, `quality()`, `inspectFeatures()`, `validate()`, Meshopt GLB export, explicit `free()` | `node bindings/baozi-wasm/examples/node_bundle_convert.mjs` |
+
+---
+
 ## Extending Baozi & contributing
 
 - **Custom formats & passes:** Implement `FormatImporter`, `FormatExporter`, `PostProcessPass`, or register custom glTF extension codecs via `GltfOptions` and `GltfExportExtensions`. Optional `binary-derive` and `archive` simplify custom container loaders ([Format onboarding](docs/contributing/format-onboarding.md), [`custom_format`](crates/baozi/examples/custom_format.rs), [`retro_archive`](crates/baozi/examples/retro_archive.rs)).

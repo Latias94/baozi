@@ -7,6 +7,20 @@ publishable Rust crates share one lockstep version adhering to
 [Semantic Versioning](https://semver.org/) within each `0.x` minor line (see
 [Release policy](docs/contributing/release-policy.md)).
 
+## [Unreleased]
+
+### Added
+
+- **Progress, cancellation, and preflight ergonomics (`baozi-core`, `baozi-import`, `baozi-format-*`, `baozi-postprocess`, `baozi-eval`, `baozi-export`, `baozi`):**
+  - Added `Scene::validate_with_cancellation` with periodic checkpoints wired through import, post-processing, and export validation.
+  - Added throttled byte/item progress reporting during primary stream reads, FBX/USD/OBJ/PLY parsing, `TranscodeImages` per-image processing, and export encoding.
+  - Added `ExportReport::loss_occurred` and `ExportReport::diagnostics_truncated` so `has_losses` / `is_lossless` stay accurate even when `max_diagnostics` is zero or saturated.
+  - Added `Importer::probe_bytes`, `Importer::probe_asset`, `Importer::supports_extension`, `ImportLimits::{for_untrusted, for_desktop}`, and `SceneEvaluator::bake_clip_with`.
+- **CLI progress (`baozi-cli`):** Extended `--progress` to `inspect`, `validate` (including per-file batch progress), and `diff` on stderr without affecting `--json` stdout.
+- **Bevy 0.20 (`baozi-bevy`):** Added per-format Cargo features (`format-*`, `draco`, `parallel`) with feature-scoped extension registration for zero-conflict `GltfPlugin` coexistence, propagated `with_limits` to `DecodeImagesToRaw`'s `DecodeLimits`, added configurable `BaoziPlugin` / `BaoziAssetLoader` builders, and added the queryable `#Report` (`BaoziSceneReport`) asset with structured diagnostics, observed assets, and named animation entries (`animation_by_name`).
+- **Python (`baozi3d`) & TypeScript (`@baozi3d/wasm`):** Added `CancellationToken` + GIL-safe `on_progress` and `compression="meshopt"` / `max_output_bytes` / loss flags to `baozi3d`; added `onProgress`, `AbortSignal` on `loadFileList`, `scene.quality()`, `scene.inspectFeatures()`, `compression: "meshopt"`, and loss flags to `@baozi3d/wasm`.
+- **Runnable examples:** Added [`crates/baozi/examples/asset_pipeline.rs`](crates/baozi/examples/asset_pipeline.rs), [`crates/baozi/examples/animation_and_skinning.rs`](crates/baozi/examples/animation_and_skinning.rs), [`integrations/baozi-bevy/examples/viewer.rs`](integrations/baozi-bevy/examples/viewer.rs), [`bindings/baozi-python/examples/inspect_and_convert.py`](bindings/baozi-python/examples/inspect_and_convert.py), and [`bindings/baozi-wasm/examples/node_bundle_convert.mjs`](bindings/baozi-wasm/examples/node_bundle_convert.mjs).
+
 ## [0.1.0] - 2026-12-03
 
 First canonical release of Baozi (replacing the noncanonical `baozi 0.0.1` crates.io
