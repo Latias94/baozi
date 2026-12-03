@@ -9,10 +9,20 @@ on:
         required: true
         default: true
       skip_already_published:
-        description: "Skip crates whose current workspace version already exists on crates.io"
+        description: "Skip crates whose current version already exists on crates.io"
         type: boolean
         required: true
         default: true
+      publish_workspace:
+        description: "Verify and publish the 22 lockstep workspace crates (Rust 1.95)"
+        type: boolean
+        required: true
+        default: true
+      publish_bevy:
+        description: "Verify and publish the standalone baozi-bevy adapter (Rust 1.97.1)"
+        type: boolean
+        required: true
+        default: false
 
 concurrency:
   group: publish-crates-${{ github.ref }}
@@ -28,6 +38,7 @@ env:
 jobs:
   verify:
     name: Verify lockstep packages and consumer checks
+    if: ${{ inputs.publish_workspace }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -55,6 +66,7 @@ jobs:
   publish:
     name: Publish 22 crates to crates.io via Trusted Publishing
     needs: verify
+    if: ${{ inputs.publish_workspace }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment:
@@ -155,4 +167,169 @@ jobs:
               )
               if index < len(order):
                   wait_until_indexed(crate, version)
+          PY
+
+  verify-bevy:
+    name: Verify standalone baozi-bevy adapter (Rust 1.97.1)
+    if: ${{ inputs.publish_bevy }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: integrations/baozi-bevy
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: integrations/baozi-bevy
+          shared-key: bevy-1.97.1
+          save-if: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Verify repository hygiene
+        working-directory: .
+        run: python3 scripts/check_hygiene.py
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --lib --no-default-features -- -D warnings
+      - run: cargo clippy --locked --lib --no-default-features --features format-fbx,format-usd -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features --features bevy/debug_glam_assert -- -D warnings
+      - run: cargo nextest run --locked --lib --no-default-features
+      - run: cargo nextest run --locked --lib --no-default-features --features format-fbx,format-usd
+      - run: cargo nextest run --locked --all-targets --all-features --features bevy/debug_glam_assert
+      - name: Check rustdoc without warnings
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --no-deps --all-features
+
+  publish-bevy:
+    name: Publish baozi-bevy to crates.io via Trusted Publishing
+    needs: [verify-bevy, publish]
+    if: ${{ always() && inputs.publish_bevy && needs.verify-bevy.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/baozi-bevy
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: integrations/baozi-bevy
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: integrations/baozi-bevy
+          shared-key: bevy-1.97.1
+          save-if: "false"
+      - name: Resolve baozi-bevy version
+        id: meta
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+          manifest = tomllib.load(open("Cargo.toml", "rb"))
+          print(f"version={manifest['package']['version']}")
+          print(f"baozi_version={manifest['dependencies']['baozi']['version']}")
+          PY
+      - name: Authenticate with crates.io via OIDC Trusted Publishing
+        if: ${{ !inputs.dry_run }}
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish baozi-bevy
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          SKIP_PUBLISHED: ${{ inputs.skip_already_published }}
+          BEVY_VERSION: ${{ steps.meta.outputs.version }}
+          BAOZI_VERSION: ${{ steps.meta.outputs.baozi_version }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          dry_run = os.environ["DRY_RUN"] == "true"
+          skip_published = os.environ["SKIP_PUBLISHED"] == "true"
+          version = os.environ["BEVY_VERSION"]
+          baozi_version = os.environ["BAOZI_VERSION"]
+
+          def is_published(crate: str, target_version: str) -> bool:
+              url = f"https://crates.io/api/v1/crates/{crate}/{target_version}"
+              request = urllib.request.Request(
+                  url, headers={"User-Agent": "baozi-release-workflow (https://github.com/Latias94/baozi)"}
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      data = json.loads(response.read().decode("utf-8"))
+                      return data.get("version", {}).get("num") == target_version
+              except urllib.error.HTTPError as error:
+                  if error.code == 404:
+                      return False
+                  raise
+
+          def wait_until_indexed(crate: str, target_version: str, timeout_seconds: int = 180) -> None:
+              deadline = time.monotonic() + timeout_seconds
+              while time.monotonic() < deadline:
+                  if is_published(crate, target_version):
+                      return
+                  time.sleep(5)
+              raise SystemExit(f"Timed out waiting for {crate} {target_version} on crates.io")
+
+          if dry_run:
+              if is_published("baozi", baozi_version):
+                  print(f"Dry run: verifying baozi-bevy {version} against published baozi {baozi_version}...")
+                  subprocess.run(
+                      ["cargo", "publish", "--dry-run", "--locked", "--all-features"],
+                      check=True,
+                  )
+              else:
+                  print(
+                      f"Dry run: baozi {baozi_version} is not on crates.io yet; verifying baozi-bevy {version} archive layout (--no-verify)..."
+                  )
+                  subprocess.run(
+                      ["cargo", "package", "--locked", "--no-verify", "--all-features"],
+                      check=True,
+                  )
+              sys.exit(0)
+
+          if skip_published and is_published("baozi-bevy", version):
+              print(f"Skipping already published baozi-bevy {version}")
+              sys.exit(0)
+
+          wait_until_indexed("baozi", baozi_version)
+          print(f"Publishing baozi-bevy {version}...", flush=True)
+          subprocess.run(
+              ["cargo", "publish", "--locked", "--all-features"],
+              check=True,
+          )
+          wait_until_indexed("baozi-bevy", version)
+          print(f"Published and verified baozi-bevy {version} on crates.io")
           PY
