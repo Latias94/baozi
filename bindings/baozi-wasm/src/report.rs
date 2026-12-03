@@ -1,12 +1,93 @@
+use std::collections::BTreeMap;
+
+use baozi::eval::quality::MeshQualityReport as CoreMeshQualityReport;
 use baozi::scene::{
-    AttributeDomain, Axis, FrontFaceWinding, Handedness, LogicalMesh, Primitive, TexcoordValues,
-    TopologyKind, UvOrigin,
+    AttributeDomain, Axis, FeatureEntity, FrontFaceWinding, Handedness, LogicalMesh, Primitive,
+    TexcoordValues, TopologyKind, UvOrigin,
 };
 use baozi::{
     Aabb, AssetObservation, DiagnosticView, ImportReport, ObservedAsset, Scene, SceneSpace,
     Severity,
 };
 use serde::Serialize;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeshQualityReport {
+    vertex_count: usize,
+    triangle_count: usize,
+    boundary_edges: usize,
+    non_manifold_edges: usize,
+    non_manifold_vertices: usize,
+    inconsistent_winding_edges: usize,
+    degenerate_triangles: usize,
+    duplicate_triangles: usize,
+    is_watertight: bool,
+    surface_area: f64,
+    signed_volume: f64,
+}
+
+impl From<CoreMeshQualityReport> for MeshQualityReport {
+    fn from(report: CoreMeshQualityReport) -> Self {
+        Self {
+            vertex_count: report.vertex_count,
+            triangle_count: report.triangle_count,
+            boundary_edges: report.boundary_edges,
+            non_manifold_edges: report.non_manifold_edges,
+            non_manifold_vertices: report.non_manifold_vertices,
+            inconsistent_winding_edges: report.inconsistent_winding_edges,
+            degenerate_triangles: report.degenerate_triangles,
+            duplicate_triangles: report.duplicate_triangles,
+            is_watertight: report.is_watertight,
+            surface_area: report.surface_area,
+            signed_volume: report.signed_volume,
+        }
+    }
+}
+
+pub(crate) fn scene_features(scene: &Scene) -> BTreeMap<String, Vec<FeatureOwner>> {
+    scene
+        .inspect_features()
+        .iter()
+        .map(|(feature, owners)| {
+            let mut name = format!("{feature:?}");
+            name[..1].make_ascii_lowercase();
+            (
+                name,
+                owners.iter().copied().map(FeatureOwner::from).collect(),
+            )
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+pub(crate) struct FeatureOwner {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u32>,
+}
+
+impl From<FeatureEntity> for FeatureOwner {
+    fn from(owner: FeatureEntity) -> Self {
+        let (kind, id) = match owner {
+            FeatureEntity::Scene => ("scene", None),
+            FeatureEntity::Node(id) => ("node", Some(id.0)),
+            FeatureEntity::Mesh(id) => ("mesh", Some(id.0)),
+            FeatureEntity::MeshInstance(id) => ("meshInstance", Some(id.0)),
+            FeatureEntity::Material(id) => ("material", Some(id.0)),
+            FeatureEntity::Skin(id) => ("skin", Some(id.0)),
+            FeatureEntity::Image(id) => ("image", Some(id.0)),
+            FeatureEntity::AnimationClip(id) => ("animationClip", Some(id.0)),
+            FeatureEntity::Camera(id) => ("camera", Some(id.0)),
+            FeatureEntity::Light(id) => ("light", Some(id.0)),
+            FeatureEntity::MaterialVariant(id) => ("materialVariant", Some(id.0)),
+            FeatureEntity::Sampler(id) => ("sampler", Some(id.0)),
+            FeatureEntity::Texture(id) => ("texture", Some(id.0)),
+            _ => ("unknown", None),
+        };
+        Self { kind, id }
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Diagnostic<'a> {

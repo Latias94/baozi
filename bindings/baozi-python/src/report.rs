@@ -282,6 +282,10 @@ pub(crate) struct ExportBytesResult {
     format: Py<PyString>,
     diagnostics: Vec<Py<Diagnostic>>,
     repr: Py<PyString>,
+    #[pyo3(get)]
+    loss_occurred: bool,
+    #[pyo3(get)]
+    diagnostics_truncated: bool,
 }
 
 impl ExportBytesResult {
@@ -305,6 +309,8 @@ impl ExportBytesResult {
         } else {
             report.format.id
         };
+        let loss_occurred = report.loss_occurred();
+        let diagnostics_truncated = report.diagnostics_truncated();
         let diagnostics = diagnostics(py, report.diagnostics)?;
         let mut repr = String::new();
         // Format IDs are ASCII identifiers and the diagnostic count fits in 20 decimal digits.
@@ -321,6 +327,8 @@ impl ExportBytesResult {
             format: PyString::from_bytes(py, format.as_bytes())?.unbind(),
             diagnostics,
             repr: PyString::from_bytes(py, repr.as_bytes())?.unbind(),
+            loss_occurred,
+            diagnostics_truncated,
         })
     }
 }
@@ -368,6 +376,10 @@ pub(crate) struct ExportReport {
     diagnostics: Vec<Py<Diagnostic>>,
     #[pyo3(get)]
     written_sidecars: Vec<String>,
+    #[pyo3(get)]
+    loss_occurred: bool,
+    #[pyo3(get)]
+    diagnostics_truncated: bool,
 }
 
 #[pymethods]
@@ -401,6 +413,8 @@ impl ExportReport {
     pub(crate) fn new(py: Python<'_>, report: baozi::ExportReport) -> PyResult<Self> {
         Ok(Self {
             format: report.format.id,
+            loss_occurred: report.loss_occurred(),
+            diagnostics_truncated: report.diagnostics_truncated(),
             diagnostics: diagnostics(py, report.diagnostics)?,
             written_sidecars: report.written_sidecars,
         })

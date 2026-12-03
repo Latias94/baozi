@@ -638,6 +638,186 @@ def test_export_obj_with_material_sidecar(tmp_path):
     }
 
 
+def test_cancelled_token_is_honored_by_import_scene_operations_and_export(tmp_path):
+    source = CORPUS / "obj_import/triangle.obj"
+    data = source.read_bytes()
+    scene = baozi3d.load_bytes(source.name, data).scene
+    animated = baozi3d.load_file(CORPUS / "bvh_import/motion.bvh").scene
+    output = tmp_path / "triangle.glb"
+    token = baozi3d.CancellationToken()
+    assert token.is_cancelled is False
+    token.cancel()
+    assert token.is_cancelled is True
+
+    for operation, code in (
+        (lambda: baozi3d.load_file(source, cancellation=token), "import.cancelled"),
+        (lambda: baozi3d.load_bytes(source.name, data, cancellation=token), "import.cancelled"),
+        (lambda: scene.condition(cancellation=token), "postprocess.cancelled"),
+        (lambda: scene.quality(cancellation=token), "eval.cancelled"),
+        (lambda: animated.bake_frame(0, 0.125, cancellation=token), "eval.cancelled"),
+        (lambda: scene.export_bytes(output.name, cancellation=token), "export.cancelled"),
+        (lambda: scene.export_file(output, cancellation=token), "export.cancelled"),
+    ):
+        with pytest.raises(baozi3d.BaoziCancelledError) as raised:
+            operation()
+        assert raised.value.code == code
+    assert not output.exists()
+
+
+def test_progress_and_cross_thread_cancellation():
+    source = CORPUS / "obj_import/triangle.obj"
+    token = baozi3d.CancellationToken()
+    events = []
+    report = baozi3d.load_file(source, cancellation=token, on_progress=events.append)
+    assert all(isinstance(event, baozi3d.ProgressEvent) for event in events)
+    assert any(event.fraction is None for event in events)
+    assert (events[-1].stage, events[-1].fraction, events[-1].path) == (
+        "complete", 1.0, source.name,
+    )
+    with pytest.raises(AttributeError):
+        events[-1].stage = "other"
+
+    events.clear()
+    report.scene.condition({"generate_normals": True}, on_progress=events.append)
+    assert len(events) > 1
+    assert (events[-1].stage, events[-1].fraction, events[-1].path) == ("complete", 1.0, None)
+
+    events.clear()
+    report.scene.export_bytes("triangle.glb", on_progress=events.append)
+    assert events[0].stage == "validate"
+    assert (events[-1].stage, events[-1].fraction, events[-1].path) == (
+        "complete", 1.0, "triangle.glb",
+    )
+
+    start = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def cancel():
+            assert start.wait(5)
+            token.cancel()
+
+        worker = pool.submit(cancel)
+
+        def on_progress(event):
+            start.set()
+            worker.result(timeout=5)
+
+        with pytest.raises(baozi3d.BaoziCancelledError):
+            baozi3d.load_bytes(source.name, source.read_bytes(), cancellation=token,
+                               on_progress=on_progress)
+    assert token.is_cancelled
+
+
+@pytest.mark.parametrize("exception", [RuntimeError("stop"), KeyboardInterrupt()])
+def test_progress_propagates_original_exception_and_cancels_token(exception, tmp_path):
+    source = CORPUS / "obj_import/triangle.obj"
+    scene = baozi3d.load_file(source).scene
+    output = tmp_path / "triangle.glb"
+    for operation in (
+        lambda **options: baozi3d.load_bytes(source.name, source.read_bytes(), **options),
+        lambda **options: scene.condition({"generate_normals": True}, **options),
+        lambda **options: scene.export_bytes(output.name, **options),
+        lambda **options: scene.export_file(output, **options),
+    ):
+        token = baozi3d.CancellationToken()
+        calls = 0
+
+        def fail(event):
+            nonlocal calls
+            calls += 1
+            raise exception
+
+        with pytest.raises(type(exception)) as raised:
+            operation(cancellation=token, on_progress=fail)
+        assert raised.value is exception
+        assert calls == 1
+        assert token.is_cancelled
+    assert not output.exists()
+
+
+def test_meshopt_compression_and_export_byte_limits(tmp_path):
+    scene = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb", pipeline={"generate_normals": True}).scene
+    result = scene.export_bytes("triangle.glb", compression="meshopt")
+    length = struct.unpack_from("<I", result.bytes, 12)[0]
+    assert "EXT_meshopt_compression" in json.loads(result.bytes[20:20 + length])["extensionsUsed"]
+    baozi3d.load_bytes("triangle.glb", result.bytes, mode="strict").scene.validate()
+    limit = len(result.bytes)
+    assert scene.export_bytes("triangle.glb", compression="meshopt", max_output_bytes=limit).bytes == result.bytes
+    with pytest.raises(baozi3d.BaoziLimitExceededError) as raised:
+        scene.export_bytes("triangle.glb", compression="meshopt", max_output_bytes=limit - 1)
+    assert raised.value.code == "export.limit_exceeded"
+
+    path = tmp_path / "triangle.glb"
+    path.write_bytes(b"original")
+    with pytest.raises(baozi3d.BaoziLimitExceededError):
+        scene.export_file(path, compression="meshopt", max_output_bytes=limit - 1)
+    assert path.read_bytes() == b"original"
+    events = []
+    scene.export_file(path, compression="meshopt", max_output_bytes=limit, on_progress=events.append)
+    assert path.read_bytes() == result.bytes
+    assert [event.stage for event in events].count("publish") == 1
+    assert events[-1].stage == "complete"
+    for invalid in ("draco", 1):
+        with pytest.raises(ValueError, match="compression"):
+            scene.export_bytes("triangle.glb", compression=invalid)
+
+
+def test_file_export_budget_includes_sidecar_bytes(tmp_path):
+    scene = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb").scene
+    path = tmp_path / "triangle.gltf"
+    scene.export_file(path)
+    primary_bytes = path.stat().st_size
+    sidecar = path.with_suffix(".bin")
+    total_bytes = primary_bytes + sidecar.stat().st_size
+    path.unlink()
+    sidecar.unlink()
+    with pytest.raises(baozi3d.BaoziLimitExceededError):
+        scene.export_file(path, max_output_bytes=total_bytes - 1)
+    assert list(tmp_path.iterdir()) == []
+
+    def cancel_before_publish(event):
+        if event.stage == "publish":
+            raise KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        scene.export_file(path, max_output_bytes=total_bytes, on_progress=cancel_before_publish)
+    assert list(tmp_path.iterdir()) == []
+    assert scene.export_file(path, max_output_bytes=total_bytes).written_sidecars == [sidecar.name]
+
+
+def test_export_loss_and_diagnostic_truncation_flags(tmp_path):
+    scene = baozi3d.load_bytes("point.ply", F64_POINT_PLY, limits={"max_diagnostics": 0}).scene
+    for report in (scene.export_bytes("point.glb"), scene.export_file(tmp_path / "point.glb")):
+        assert report.loss_occurred is True
+        assert report.diagnostics_truncated is True
+        assert report.diagnostics == []
+
+    clean = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb").scene.export_bytes("triangle.glb")
+    assert clean.loss_occurred is False
+    assert clean.diagnostics_truncated is False
+
+
+def test_inspect_and_convert_example(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "examples" / "inspect_and_convert.py"
+    run = subprocess.run([sys.executable, script], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert "Scene space" in run.stdout
+    assert "MeshQualityReport" in run.stdout
+    assert "complete" in run.stderr
+    assert list(tmp_path.iterdir()) == []
+
+    inputs = tmp_path / "source"
+    inputs.mkdir()
+    (inputs / "triangle.obj").write_bytes((CORPUS / "obj_import/triangle.obj").read_bytes())
+    output = tmp_path / "converted"
+    run = subprocess.run(
+        [sys.executable, script, inputs, "--out", output, "--compression", "meshopt", "--json"],
+        cwd=tmp_path, capture_output=True, text=True, check=True,
+    )
+    row, = json.loads(run.stdout)
+    assert row["quality"]["triangle_count"] == 1
+    assert row["export"]["written_sidecars"] == []
+    assert (output / "triangle.glb").read_bytes().startswith(b"glTF")
+
+
 def test_python_thread_progresses_during_native_import():
     seed = (CORPUS / "stl_import/binary_triangle.stl").read_bytes()
     facets = 250_000

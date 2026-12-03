@@ -228,15 +228,120 @@ test("loads a textured OBJ from an array-like directory selection and strips its
     2: fileLike("part.obj", entries.get(objPath), `picked\\${objPath.replaceAll("/", "\\")}`),
     length: 3,
   };
-  const { scene, format, observedAssets } = await loadFileList(files, { mode: "strict" });
+  const events = [];
+  const { scene, format, observedAssets } = await loadFileList(files, {
+    mode: "strict",
+    onProgress: (event) => events.push(event),
+  });
   t.after(() => scene.free());
   assert.equal(format, "obj");
   assert.equal(scene.summary().materials, 1);
+  assert.deepEqual(events.slice(0, 3), [
+    { stage: "readFile", fraction: 1 / 3, path: mtlPath },
+    { stage: "readFile", fraction: 2 / 3, path: texturePath },
+    { stage: "readFile", fraction: 1, path: objPath },
+  ]);
+  assert.deepEqual(events.at(-1), { stage: "complete", fraction: 1, path: objPath });
   for (const [path, bytes] of entries) {
     assert.deepEqual(observedAssets.find((asset) => asset.path === path), {
       path, status: "loaded", bytes: bytes.length,
     });
   }
+});
+
+test("aborts file lists before reading and after an in-flight read", async () => {
+  const controller = new AbortController();
+  const bytes = await readSeed("obj_import/triangle.obj");
+  const reads = [];
+  const files = [
+    { name: "triangle.obj", async arrayBuffer() {
+      reads.push("triangle.obj");
+      await Promise.resolve();
+      controller.abort();
+      return Uint8Array.from(bytes).buffer;
+    } },
+    { name: "sidecar.mtl", async arrayBuffer() {
+      reads.push("sidecar.mtl");
+      return new ArrayBuffer(0);
+    } },
+  ];
+  const cancelled = hasError("cancelled", "import.cancelled");
+  await assert.rejects(loadFileList(files, { signal: AbortSignal.abort() }), cancelled);
+  assert.deepEqual(reads, []);
+  await assert.rejects(loadFileList(files, { signal: controller.signal }), cancelled);
+  assert.deepEqual(reads, ["triangle.obj"]);
+});
+
+test("forwards native bundle and byte progress and preserves a callback failure", async (t) => {
+  const files = await texturedFiles();
+  const bytes = files.get(objPath);
+  for (const load of [
+    (options) => loadBundle(objPath, files, options),
+    (options) => loadBytes(objPath, bytes, options),
+  ]) {
+    const events = [];
+    const { scene } = load({ onProgress: (event) => events.push(event) });
+    t.after(() => scene.free());
+    assert(events.some(({ stage, fraction }) => stage === "parse" && fraction === null));
+    assert.deepEqual(events.at(-1), { stage: "complete", fraction: 1, path: objPath });
+    const failure = new Error("progress failed");
+    let calls = 0;
+    assert.throws(() => load({ onProgress() { calls++; throw failure; } }), (error) => error === failure);
+    assert.equal(calls, 1);
+  }
+});
+
+test("inspects mesh quality and features and exports meshopt with report flags", async (t) => {
+  const { scene } = loadBundle(objPath, await texturedFiles(), {
+    limits: { maxDiagnostics: 0 },
+    pipeline: { generateNormals: true },
+  });
+  t.after(() => scene.free());
+  const quality = scene.quality();
+  assert.equal(quality.vertexCount, 3);
+  assert.equal(quality.triangleCount, 1);
+  assert.equal(quality.boundaryEdges, 3);
+  assert.equal(quality.isWatertight, false);
+  assert(quality.surfaceArea > 0);
+  assert.deepEqual(scene.inspectFeatures().encodedImages, [{ kind: "image", id: 0 }]);
+
+  const events = [];
+  const result = scene.exportBytes("part.glb", {
+    compression: "meshopt",
+    onProgress: (event) => events.push(event),
+  });
+  assert.deepEqual(events[0], { stage: "validate", fraction: 0, path: "part.glb" });
+  assert.deepEqual(events.at(-1), { stage: "complete", fraction: 1, path: "part.glb" });
+  assert.equal(result.lossOccurred, true);
+  assert.equal(result.diagnosticsTruncated, true);
+  assert.deepEqual(result.diagnostics, []);
+  const { bytes } = result;
+  const jsonLength = new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true);
+  const gltf = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)));
+  assert(gltf.extensionsUsed.includes("EXT_meshopt_compression"));
+  const roundTrip = loadBytes("part.glb", bytes, { mode: "strict" });
+  t.after(() => roundTrip.scene.free());
+  roundTrip.scene.validate();
+
+  const failure = new Error("export progress failed");
+  assert.throws(() => scene.exportBytes("part.glb", {
+    onProgress() { throw failure; },
+  }), (error) => error === failure);
+  assert.throws(() => scene.exportBytes("part.glb", {
+    onProgress() { scene.free(); },
+  }), hasError("internal", "scene.busy"));
+  assert.equal(scene.quality().triangleCount, 1);
+  assert.throws(() => scene.exportBytes("part.glb", { compression: "draco" }), hasError("options"));
+});
+
+test("runs the Node bundle example with its built-in textured asset", () => {
+  const result = spawnSync(process.execPath, ["examples/node_bundle_convert.mjs"], {
+    cwd: new URL("../", import.meta.url), encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+  assert.match(result.stderr, /complete/);
+  assert.match(result.stdout, /encodedImages/);
+  assert.match(result.stdout, /lossOccurred/);
 });
 
 test("selects the shallowest scene path then sorts lexically and honors an explicit primary", async (t) => {

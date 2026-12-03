@@ -54,6 +54,12 @@ The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, U
 - `ImportLimits` accepts `max_file_bytes`, `max_total_bytes`, `max_files`, `max_asset_observation_bytes`, `max_vertices`, `max_indices`, `max_meshes`, `max_nodes`, `max_depth`, `max_image_bytes`, `max_custom_properties`, `max_custom_property_bytes`, and `max_diagnostics`.
 - `PipelineOptions` accepts `triangulate`, `remove_degenerates`, `generate_normals`, `generate_tangents`, `unify_vertices`, `generate_bounds`, and `optimize_vertex_cache`.
 
+## Progress and cancellation
+
+Pass `on_progress` to `load_file`, `load_bytes`, `scene.condition`, or either export method. The callback receives a read-only `ProgressEvent` with `stage`, `fraction` between zero and one when known, and an optional asset `path`. An exception raised by the callback cancels the operation and is propagated to the caller.
+
+Pass `cancellation=baozi3d.CancellationToken()` to those operations or to `scene.quality()` and `scene.bake_frame()`. Share the token with another thread and call `token.cancel()` to request cancellation. The operation raises `BaoziCancelledError` at a cancellation checkpoint. File publication follows Baozi's atomic export protocol once it starts replacing files.
+
 ## Inspect and edit scenes
 
 - `Scene.meshes`, `nodes`, `materials`, and `animations` expose scene entities in arena order. Their IDs are zero-based. `Node.meshes` contains mesh IDs, and `Node.local_transform` is a 4×4 matrix in column order.
@@ -75,6 +81,17 @@ Conditioning, normalization, and baking return independent scene snapshots. Exis
 The extension selects the output format. Supported exporters include glTF/GLB, USD/USDZ, OBJ, PLY, STL, and 3MF. `ExportReport.format` gives the encoder ID, such as `gltf` for both `.gltf` and `.glb` and `usd` for `.usdz`. `ExportBytesResult.format` gives the encoder ID for most outputs and `glb` for binary glTF.
 
 Both methods return export warnings in `diagnostics` in lenient mode. `has_losses` is true when diagnostics are present, and `is_lossless` is true when the list is empty. Strict mode rejects losses with a `BaoziExportError` whose `code` identifies the loss. For example, `gltf.position_precision` reports conversion from double-precision positions to glTF's 32-bit positions.
+
+Set `compression="meshopt"` on either export method to enable meshopt for glTF and GLB. Use `"none"` for uncompressed output. `max_output_bytes` caps the encoded output, including sidecars for `export_file`. Exceeding the cap raises `BaoziLimitExceededError` before any files are published. `loss_occurred` records representation loss even when the diagnostic cap omits warnings. `diagnostics_truncated` indicates that the cap omitted a warning.
+
+## Examples
+
+From this directory after installing the package or building the extension, run the built-in OBJ example or pass a file or a directory of scene files. Directory inputs convert supported files at the top level. With a custom input, output defaults to `./converted`. The built-in example uses a temporary directory by default. `--json` writes reports to stdout and progress to stderr. [inspect_and_convert.py](examples/inspect_and_convert.py)
+
+```sh
+python3 examples/inspect_and_convert.py
+python3 examples/inspect_and_convert.py assets/ --out converted --compression meshopt --json
+```
 
 ## NumPy geometry buffers
 

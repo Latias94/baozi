@@ -71,10 +71,19 @@ export type InitInput =
   | ArrayBufferView
   | WasmModule;
 
+export interface ProgressEvent {
+  stage: string;
+  fraction: number | null;
+  path?: string;
+}
+
+type ProgressCallback = (event: ProgressEvent) => void;
+
 export interface LoadOptions {
   mode?: Mode | undefined;
   limits?: ImportLimits | undefined;
   pipeline?: PipelineOptions | undefined;
+  onProgress?: ProgressCallback | undefined;
 }
 
 export interface FileLike {
@@ -87,7 +96,12 @@ export interface FileLike {
 export interface LoadFileListOptions extends LoadOptions {
   /** Explicit primary bundle path. Auto-selection prefers scene extensions, then depth and lexical order. */
   primary?: string | undefined;
+  /** An AbortSignal checked before and between file reads. */
+  signal?: AbortSignal | undefined;
 }
+
+// FileList also works in projects that compile without the DOM library.
+type AbortSignal = { readonly aborted: boolean };
 
 type FileListInput = Iterable<FileLike> | ArrayLike<FileLike>;
 
@@ -138,6 +152,9 @@ export interface ExportOptions {
   mode?: Mode | undefined;
   /** Maximum encoded bytes. Defaults to the scene's import `maxTotalBytes` and cannot exceed it. */
   maxOutputBytes?: number | undefined;
+  /** Geometry and animation compression for glTF and GLB. */
+  compression?: "none" | "meshopt" | undefined;
+  onProgress?: ProgressCallback | undefined;
 }
 
 export interface ImportInfo {
@@ -168,6 +185,31 @@ export interface SceneSummary {
   indices: number;
   animations: AnimationInfo[];
   space: SceneSpace;
+}
+
+export interface MeshQualityReport {
+  vertexCount: number;
+  triangleCount: number;
+  boundaryEdges: number;
+  nonManifoldEdges: number;
+  nonManifoldVertices: number;
+  inconsistentWindingEdges: number;
+  degenerateTriangles: number;
+  duplicateTriangles: number;
+  isWatertight: boolean;
+  surfaceArea: number;
+  signedVolume: number;
+}
+
+export type SceneFeatureOwner = { kind: "scene" | "unknown" } | {
+  kind: "node" | "mesh" | "meshInstance" | "material" | "skin" | "image" | "animationClip"
+    | "camera" | "light" | "materialVariant" | "sampler" | "texture";
+  id: number;
+};
+
+/** Present features, keyed by camelCase names such as `encodedImages`. */
+export interface SceneFeatureReport {
+  [feature: string]: SceneFeatureOwner[] | undefined;
 }
 
 export type CoordinateAxis = "posX" | "negX" | "posY" | "negY" | "posZ" | "negZ";
@@ -232,6 +274,11 @@ export interface ExportResult {
   bytes: Uint8Array;
   format: string;
   diagnostics: Diagnostic[];
+}
+
+export interface ExportBytesResult extends ExportResult {
+  lossOccurred: boolean;
+  diagnosticsTruncated: boolean;
 }
 
 const finalizers = typeof FinalizationRegistry === "function"
@@ -414,12 +461,12 @@ function choosePrimary(paths: Iterable<string>): string {
       || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))[0].path;
 }
 
-async function readFileList(
+function fileListReads(
   files: FileListInput,
   limits: ReturnType<typeof bundleLimits>,
   requestedPrimary: unknown,
   normalizePath: (path: string) => string,
-): Promise<[string, Map<string, Uint8Array>]> {
+): [string, Map<string, () => Promise<ArrayBuffer>>] {
   const operation = "loadFileList";
   const pathOf = (path: unknown) => {
     if (typeof path !== "string" || !path) throw invalidOptions(`${operation} expects non-empty file paths.`);
@@ -457,21 +504,42 @@ async function readFileList(
     let primary = requestedPrimary === undefined ? choosePrimary(reads.keys()) : pathOf(requestedPrimary);
     if (root && !reads.has(primary) && primary.startsWith(root)) primary = primary.slice(root.length);
     if (!reads.has(primary)) throw invalidOptions(`Primary asset ${primary} is missing from the file list.`);
+    return [primary, reads];
+  } catch (cause) {
+    rethrowOptionsError("Could not read file list.", cause);
+  }
+}
 
-    let remaining = limits.maxTotalBytes;
-    const entries = new Map<string, Uint8Array>();
-    for (const [path, read] of reads) {
+function checkAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new BaoziError("cancelled", "import.cancelled", "File list load cancelled.");
+}
+
+async function readFileList(
+  reads: Map<string, () => Promise<ArrayBuffer>>,
+  limits: ReturnType<typeof bundleLimits>,
+  signal: AbortSignal | undefined,
+  onProgress: ProgressCallback | undefined,
+): Promise<Map<string, Uint8Array>> {
+  const operation = "loadFileList";
+  let remaining = limits.maxTotalBytes;
+  const entries = new Map<string, Uint8Array>();
+  for (const [path, read] of reads) {
+    checkAborted(signal);
+    try {
       const buffer = await read();
+      checkAborted(signal);
       arrayBufferLength.call(buffer);
       const bytes = inputView(new Uint8View(buffer), operation);
       const length = typedArrayLength.call(bytes) as number;
       remaining = consumeBundleBytes(length, remaining, limits, operation);
       entries.set(path, bytes);
+    } catch (cause) {
+      checkAborted(signal);
+      rethrowOptionsError("Could not read file list.", cause);
     }
-    return [primary, entries];
-  } catch (cause) {
-    rethrowOptionsError("Could not read file list.", cause);
+    onProgress?.({ stage: "readFile", fraction: entries.size / reads.size, path });
   }
+  return entries;
 }
 
 function requireNumber(value: unknown, label: string): void {
@@ -483,16 +551,27 @@ function requirePrimitiveIndices(mesh: unknown, primitive: unknown): void {
   requireNumber(primitive, "primitive");
 }
 
-function copyOptions(value: unknown, label: string, load = false): Record<string, unknown> {
+type OptionsKind = "load" | "fileList" | "export";
+
+function copyOptions(value: unknown, label: string, kind?: OptionsKind): Record<string, unknown> {
   if (!isPlainRecord(value)) {
     throw invalidOptions(`${label} must be a plain object.`);
   }
   const copy = Object.create(null) as Record<string, unknown>;
+  const load = kind === "load" || kind === "fileList";
   for (const key of Object.keys(value)) {
     const item = value[key];
     if (item === undefined) continue;
     if (load && (key === "limits" || key === "pipeline")) {
       copy[key] = copyOptions(item, key);
+    } else if (kind !== undefined && key === "onProgress") {
+      if (typeof item !== "function") throw invalidOptions(`${label}.${key} must be a function.`);
+      copy[key] = item;
+    } else if (kind === "fileList" && key === "signal") {
+      if (typeof item !== "object" || item === null || typeof Reflect.get(item, "aborted") !== "boolean") {
+        throw invalidOptions(`${label}.${key} must be an AbortSignal.`);
+      }
+      copy[key] = item;
     } else if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
       copy[key] = item;
     } else {
@@ -502,10 +581,10 @@ function copyOptions(value: unknown, label: string, load = false): Record<string
   return copy;
 }
 
-function snapshotOptions(options: unknown, load = false): Record<string, unknown> | undefined {
+function snapshotOptions(options: unknown, kind?: OptionsKind): Record<string, unknown> | undefined {
   if (options === undefined) return undefined;
   try {
-    return copyOptions(options, "options", load);
+    return copyOptions(options, "options", kind);
   } catch (cause) {
     rethrowOptionsError("Could not read options.", cause);
   }
@@ -522,6 +601,7 @@ function callWasm<T>(operation: () => T): T {
   try {
     return operation();
   } catch (error) {
+    if (typeof error === "object" && error !== null && baoziErrors.has(error)) throw error;
     if (isRawError(error)) {
       throw new BaoziError(error.kind, error.code, error.message, error.diagnostics, { cause: error });
     }
@@ -543,11 +623,14 @@ export function createApi(WasmScene: WasmSceneClass, requireInitialized?: (opera
 
   async function loadFileList(files: FileListInput, options?: LoadFileListOptions): Promise<LoadResult> {
     requireInitialized?.("loadFileList");
-    const { primary, ...loadOptions } = snapshotOptions(options, true) ?? {};
-    const limits = bundleLimits(loadOptions.limits as ImportLimits | undefined);
-    const [path, entries] = await readFileList(
+    const { primary, signal, ...loadOptions } = (snapshotOptions(options, "fileList") ?? {}) as LoadFileListOptions;
+    checkAborted(signal);
+    const limits = bundleLimits(loadOptions.limits);
+    const [path, reads] = fileListReads(
       files, limits, primary, (name) => callWasm(() => WasmScene.validateBundlePath(name)),
     );
+    const entries = await readFileList(reads, limits, signal, loadOptions.onProgress);
+    checkAborted(signal);
     return loadBundle(path, entries, loadOptions);
   }
 
@@ -557,6 +640,7 @@ export function createApi(WasmScene: WasmSceneClass, requireInitialized?: (opera
 /** An owned scene. Call free() or use a using declaration to release it. */
 export class SceneHandle implements Disposable {
   #scene: RawScene | undefined;
+  #exporting = false;
 
   private constructor(scene: RawScene) {
     this.#scene = scene;
@@ -568,7 +652,7 @@ export class SceneHandle implements Disposable {
     if (typeof name !== "string") {
       throw invalidOptions("loadBytes expects a filename string.");
     }
-    const snapshot = snapshotOptions(options, true);
+    const snapshot = snapshotOptions(options, "load");
     const bytes = inputView(data);
     return SceneHandle.#importResult(() => WasmScene.load(name, bytes, snapshot));
   }
@@ -578,7 +662,7 @@ export class SceneHandle implements Disposable {
     if (typeof primary !== "string") {
       throw invalidOptions("loadBundle expects a primary path string.");
     }
-    const snapshot = snapshotOptions(options, true);
+    const snapshot = snapshotOptions(options, "load");
     const limits = bundleLimits(snapshot?.limits as ImportLimits | undefined);
     const validatePath = (path: string) => callWasm(() => WasmScene.validateBundlePath(path));
     validatePath(primary);
@@ -597,6 +681,7 @@ export class SceneHandle implements Disposable {
   }
 
   free(): void {
+    this.#checkExporting();
     const scene = this.#scene;
     if (scene === undefined) {
       return;
@@ -619,6 +704,16 @@ export class SceneHandle implements Disposable {
 
   summary(): SceneSummary {
     return this.#withScene((scene) => scene.summary());
+  }
+
+  /** Measures surface topology, area, and signed volume in the base pose. */
+  quality(): MeshQualityReport {
+    return this.#withScene((scene) => scene.quality());
+  }
+
+  /** Lists the scene entities that own each present feature. */
+  inspectFeatures(): SceneFeatureReport {
+    return this.#withScene((scene) => scene.inspectFeatures());
   }
 
   meshInfo(mesh: number): MeshInfo {
@@ -698,14 +793,28 @@ export class SceneHandle implements Disposable {
     return this.#withScene((scene) => scene.buildMeshlets(mesh, primitive, snapshot));
   }
 
-  exportBytes(name: string, options?: ExportOptions): ExportResult {
+  exportBytes(name: string, options?: ExportOptions): ExportBytesResult {
     this.#requireScene();
     if (typeof name !== "string") throw invalidOptions("exportBytes expects a filename string.");
-    const snapshot = snapshotOptions(options);
-    return this.#withScene((scene) => scene.exportBytes(name, snapshot));
+    const snapshot = snapshotOptions(options, "export");
+    return this.#withScene((scene) => {
+      this.#exporting = snapshot?.onProgress !== undefined;
+      try {
+        return scene.exportBytes(name, snapshot);
+      } finally {
+        this.#exporting = false;
+      }
+    });
+  }
+
+  #checkExporting(): void {
+    if (this.#exporting) {
+      throw new BaoziError("internal", "scene.busy", "The scene is exporting.");
+    }
   }
 
   #requireScene(): RawScene {
+    this.#checkExporting();
     const scene = this.#scene;
     if (scene === undefined) {
       throw new BaoziError("internal", "scene.disposed", "The scene has been disposed.");

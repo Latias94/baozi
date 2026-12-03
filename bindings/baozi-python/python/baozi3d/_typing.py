@@ -1,6 +1,11 @@
-"""Typed dictionaries for the native functions' keyword options."""
+"""Types for the native functions' keyword options."""
 
-from typing import TypedDict
+from typing import TYPE_CHECKING, Callable, TypedDict
+
+if TYPE_CHECKING:
+    from ._baozi3d import ProgressEvent
+
+_ProgressCallback = Callable[["ProgressEvent"], None]
 
 
 class ImportLimits(TypedDict, total=False):

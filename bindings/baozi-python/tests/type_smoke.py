@@ -13,6 +13,7 @@ from baozi3d import (
     Animation,
     BaoziError,
     Bounds,
+    CancellationToken,
     Diagnostic,
     ExportBytesResult,
     ExportReport,
@@ -25,6 +26,7 @@ from baozi3d import (
     ObservedAsset,
     PipelineOptions,
     Primitive,
+    ProgressEvent,
     Scene,
     SceneSpace,
     SourceLocation,
@@ -42,8 +44,16 @@ if TYPE_CHECKING:
 def smoke(path: Path, data: bytes) -> None:
     limits = ImportLimits(max_file_bytes=4_000_000, max_asset_observation_bytes=8_192)
     pipeline: PipelineOptions = {"triangulate": True, "generate_normals": True}
-    report = assert_type(load_file(path, mode="strict", limits=limits), ImportReport)
-    assert_type(load_bytes("triangle.obj", data, pipeline=pipeline), ImportReport)
+    token = CancellationToken()
+    assert_type(token.is_cancelled, bool)
+
+    def progress(event: ProgressEvent) -> None:
+        assert_type(event.stage, str)
+        assert_type(event.fraction, float | None)
+        assert_type(event.path, str | None)
+
+    report = assert_type(load_file(path, mode="strict", limits=limits, cancellation=token), ImportReport)
+    assert_type(load_bytes("triangle.obj", data, pipeline=pipeline, on_progress=progress), ImportReport)
     assert_type(report.format, str)
     assert_type(report.diagnostics, list[Diagnostic])
     assert_type(report.observed_assets, list[ObservedAsset])
@@ -74,7 +84,7 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(space.__str__(), str)
     assert_type(space.__repr__(), str)
 
-    quality = assert_type(scene.quality(), MeshQualityReport)
+    quality = assert_type(scene.quality(cancellation=token), MeshQualityReport)
     assert_type(quality.vertex_count, int)
     assert_type(quality.triangle_count, int)
     assert_type(quality.boundary_edges, int)
@@ -125,21 +135,25 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(scene.inspect_features(), dict[str, list[str]])
     assert_type(scene.__repr__(), str)
     scene.validate()
-    assert_type(scene.condition(pipeline=pipeline), Scene)
+    assert_type(scene.condition(pipeline=pipeline, cancellation=token, on_progress=progress), Scene)
     assert_type(scene.normalize(anchor="ground", mode="bake_geometry", target_extent=2.0), Scene)
-    assert_type(scene.bake_frame(0, 0.125), Scene)
-    result = assert_type(scene.export_bytes("triangle.glb", mode="strict"), ExportBytesResult)
+    assert_type(scene.bake_frame(0, 0.125, cancellation=token), Scene)
+    result = assert_type(scene.export_bytes("triangle.glb", mode="strict", compression="meshopt"), ExportBytesResult)
     assert_type(result.bytes, bytes)
     assert_type(bytes(result), bytes)
     assert_type(result.format, str)
     assert_type(result.diagnostics, list[Diagnostic])
     assert_type(result.has_losses, bool)
     assert_type(result.is_lossless, bool)
+    assert_type(result.loss_occurred, bool)
+    assert_type(result.diagnostics_truncated, bool)
     if TYPE_CHECKING:
         result.bytes = b""  # type: ignore[misc]
-    export = assert_type(scene.export_file(path), ExportReport)
+    export = assert_type(scene.export_file(path, max_output_bytes=100_000, on_progress=progress), ExportReport)
     assert_type(export.has_losses, bool)
     assert_type(export.is_lossless, bool)
+    assert_type(export.loss_occurred, bool)
+    assert_type(export.diagnostics_truncated, bool)
 
 
 def error_details(error: BaoziError) -> None:

@@ -4,7 +4,9 @@
 compile_error!("baozi-python must be compiled with panic = \"unwind\"");
 
 mod buffer;
+mod control;
 mod error;
+mod export;
 mod mesh;
 mod options;
 mod report;
@@ -17,6 +19,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
 use self::buffer::ReadOnlyBuffer;
+use self::control::{CancellationToken, OperationControl, ProgressEvent};
 use self::mesh::{Mesh, Primitive, TexcoordInfo};
 use self::options::LoadOptions;
 use self::report::{
@@ -31,24 +34,28 @@ fn repr_option(value: Option<impl std::fmt::Debug>) -> String {
 
 /// Loads a file and resolves related assets relative to its directory.
 #[pyfunction]
-#[pyo3(signature = (path, *, mode="lenient", limits=None, pipeline=None))]
+#[pyo3(signature = (path, *, mode="lenient", limits=None, pipeline=None, cancellation=None, on_progress=None))]
 fn load_file(
     py: Python<'_>,
     path: PathBuf,
     mode: &str,
     limits: Option<&Bound<'_, PyDict>>,
     pipeline: Option<&Bound<'_, PyDict>>,
+    cancellation: Option<&Bound<'_, CancellationToken>>,
+    on_progress: Option<Py<PyAny>>,
 ) -> PyResult<ImportReport> {
     let options = LoadOptions::parse(mode, limits, pipeline)?;
-    let report = py
-        .detach(move || options.importer().read_file(path))
-        .map_err(|err| error::import(py, err))?;
+    let control = OperationControl::new(py, cancellation, on_progress)?;
+    let report = py.detach(|| control.importer(options.importer()).read_file(path));
+    control.check_callback(py)?;
+    let report = report.map_err(|err| error::import(py, err))?;
     ImportReport::new(py, report, options.limits)
 }
 
 /// Loads a self-contained byte string using its name as a format hint.
 #[pyfunction]
-#[pyo3(signature = (name, data, *, mode="lenient", limits=None, pipeline=None))]
+#[pyo3(signature = (name, data, *, mode="lenient", limits=None, pipeline=None, cancellation=None, on_progress=None))]
+#[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn load_bytes(
     py: Python<'_>,
     name: String,
@@ -56,27 +63,34 @@ fn load_bytes(
     mode: &str,
     limits: Option<&Bound<'_, PyDict>>,
     pipeline: Option<&Bound<'_, PyDict>>,
+    cancellation: Option<&Bound<'_, CancellationToken>>,
+    on_progress: Option<Py<PyAny>>,
 ) -> PyResult<ImportReport> {
     let options = LoadOptions::parse(mode, limits, pipeline)?;
+    let control = OperationControl::new(py, cancellation, on_progress)?;
     let input = data.as_bytes();
     let input_limit = options
         .limits
         .max_file_bytes
         .min(options.limits.max_total_bytes);
-    ImportLimits::check_count("files", 1, options.limits.max_files)
-        .and_then(|()| ImportLimits::check_bytes("input bytes", input.len() as u64, input_limit))
-        .map_err(|err| error::import(py, err))?;
     // The bound PyBytes keeps its immutable payload alive while the GIL is released.
-    let report = py
-        .detach(move || {
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(input.len())
-                .map_err(|_| ImportError::allocation("input bytes", input.len()))?;
-            bytes.extend_from_slice(input);
-            options.importer().read_shared_bytes(&name, bytes.into())
-        })
-        .map_err(|err| error::import(py, err))?;
+    let report = py.detach(|| {
+        if control.cancellation.is_cancelled() {
+            return Err(baozi::ImportErrorKind::Cancelled.into());
+        }
+        ImportLimits::check_count("files", 1, options.limits.max_files)?;
+        ImportLimits::check_bytes("input bytes", input.len() as u64, input_limit)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(input.len())
+            .map_err(|_| ImportError::allocation("input bytes", input.len()))?;
+        bytes.extend_from_slice(input);
+        control
+            .importer(options.importer())
+            .read_shared_bytes(&name, bytes.into())
+    });
+    control.check_callback(py)?;
+    let report = report.map_err(|err| error::import(py, err))?;
     ImportReport::new(py, report, options.limits)
 }
 
@@ -84,6 +98,8 @@ fn load_bytes(
 #[pymodule(gil_used = true)]
 fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
     error::register(module)?;
+    module.add_class::<CancellationToken>()?;
+    module.add_class::<ProgressEvent>()?;
     module.add_class::<ImportReport>()?;
     module.add_class::<ExportBytesResult>()?;
     module.add_class::<ExportReport>()?;

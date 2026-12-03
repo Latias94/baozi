@@ -2,12 +2,14 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use baozi::eval::meshlets::MeshletConfig;
+use baozi::export::GltfCompression;
 use baozi::postprocess::{NormalizeAnchor, NormalizeMode, NormalizeScene};
 use baozi::{ExportMode, ImportLimits, ImportMode, Pipeline, PostProcessFlags, SceneSpace};
 use serde::de::{DeserializeOwned, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 
 use crate::error::Failure;
+use crate::progress::Progress;
 
 pub(crate) struct OptionObject<T>(pub T);
 
@@ -46,6 +48,7 @@ pub(crate) struct LoadOptions {
     pub limits: Limits,
     #[serde(deserialize_with = "map_only")]
     pub pipeline: PipelineOptions,
+    pub on_progress: Progress,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -290,6 +293,25 @@ impl TryFrom<MeshletOptions> for MeshletConfig {
 pub(crate) struct ExportOptions {
     pub mode: Mode,
     pub max_output_bytes: Option<u64>,
+    pub compression: Compression,
+    pub on_progress: Progress,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Compression {
+    #[default]
+    None,
+    Meshopt,
+}
+
+impl From<Compression> for GltfCompression {
+    fn from(compression: Compression) -> Self {
+        match compression {
+            Compression::None => Self::None,
+            Compression::Meshopt => Self::Meshopt,
+        }
+    }
 }
 
 impl ExportOptions {

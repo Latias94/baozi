@@ -2,17 +2,22 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use baozi::eval::{BakeOptions, SceneEvaluator, ScenePose, quality::analyze_scene_quality};
+use baozi::eval::{
+    BakeOptions, SceneEvaluator, ScenePose, quality::analyze_scene_quality_with_cancellation,
+};
+use baozi::postprocess::PostProcessProgress;
 use baozi::scene::{AnimationClipId, Axis, FrontFaceWinding, Handedness, UvOrigin};
 use baozi::{
-    Aabb, EvalError, Exporter, ImportError, ImportLimits, PassContext, Pipeline, PostProcessError,
-    Scene as CoreScene, SceneSpace as CoreSceneSpace,
+    Aabb, CancellationToken as CoreToken, EvalError, ImportError, ImportLimits, PassContext,
+    Pipeline, PostProcessError, Scene as CoreScene, SceneSpace as CoreSceneSpace,
 };
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList};
 
+use crate::control::{CancellationToken, OperationControl};
+use crate::export::ExportSettings;
 use crate::mesh::Mesh;
 use crate::report::{
     Diagnostic, ExportBytesResult, ExportReport, MeshQualityReport, diagnostic_list, diagnostics,
@@ -50,22 +55,44 @@ impl Scene {
         Self::snapshot(Arc::clone(&self.inner), self.limits, Vec::new())
     }
 
-    fn process(&self, py: Python<'_>, pipeline: Pipeline) -> PyResult<Self> {
+    fn process(
+        &self,
+        py: Python<'_>,
+        pipeline: Pipeline,
+        control: &OperationControl,
+    ) -> PyResult<Self> {
         let limits = self.limits;
         let (result, rows) = py.detach(|| {
-            let mut scene = self.inner.as_ref().clone();
-            let mut context = PassContext::new().with_max_diagnostics(limits.max_diagnostics);
-            let result = pipeline
-                .run_with(&mut scene, &mut context)
-                .map_err(ProcessingFailure::Pass)
-                .and_then(|()| {
-                    limits
-                        .validate_scene(&scene)
-                        .map_err(ProcessingFailure::Output)
-                })
-                .map(|()| scene);
+            let mut context = PassContext::new()
+                .with_max_diagnostics(limits.max_diagnostics)
+                .with_cancellation(control.cancellation.clone());
+            let notify;
+            if let Some(progress) = &control.progress {
+                notify = |event: PostProcessProgress<'_>| {
+                    if event.pass != "complete" {
+                        progress.report(event.pass, Some(event.fraction), None);
+                    }
+                };
+                context = context.with_progress(&notify);
+            }
+            let result = (|| {
+                context.check_cancelled().map_err(ProcessingFailure::Pass)?;
+                let mut scene = self.inner.as_ref().clone();
+                pipeline
+                    .run_with(&mut scene, &mut context)
+                    .map_err(ProcessingFailure::Pass)?;
+                limits
+                    .validate_scene_with_cancellation(&scene, &control.cancellation)
+                    .map_err(ProcessingFailure::Output)?;
+                if let Some(progress) = &control.progress {
+                    progress.report("complete", Some(1.0), None);
+                    context.check_cancelled().map_err(ProcessingFailure::Pass)?;
+                }
+                Ok(scene)
+            })();
             (result, context.into_diagnostics())
         });
+        control.check_callback(py)?;
         let rows = diagnostics(py, rows)?;
         match result {
             Ok(scene) => Ok(Self::new(scene, limits, rows)),
@@ -180,8 +207,14 @@ impl Scene {
     }
 
     /// Measures the surface topology, area, and signed volume of base-pose placements.
-    fn quality(&self, py: Python<'_>) -> PyResult<MeshQualityReport> {
-        py.detach(|| analyze_scene_quality(&self.inner))
+    #[pyo3(signature = (*, cancellation=None))]
+    fn quality(
+        &self,
+        py: Python<'_>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+    ) -> PyResult<MeshQualityReport> {
+        let cancellation = cancellation.map(|token| &token.get().0);
+        py.detach(|| analyze_scene_quality_with_cancellation(&self.inner, cancellation))
             .map(MeshQualityReport::from)
             .map_err(|err| error::eval(py, err))
     }
@@ -211,13 +244,28 @@ impl Scene {
     }
 
     /// Returns a new scene with the selected conditioning passes applied.
-    #[pyo3(signature = (pipeline=None))]
-    fn condition(&self, py: Python<'_>, pipeline: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    #[pyo3(signature = (pipeline=None, *, cancellation=None, on_progress=None))]
+    fn condition(
+        &self,
+        py: Python<'_>,
+        pipeline: Option<&Bound<'_, PyDict>>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+        on_progress: Option<Py<PyAny>>,
+    ) -> PyResult<Self> {
         let flags = options::pipeline_flags(pipeline)?;
+        let control = OperationControl::new(py, cancellation, on_progress)?;
         if flags.is_empty() {
+            if let Some(progress) = &control.progress {
+                py.detach(|| progress.report("complete", Some(1.0), None));
+            }
+            control.check_callback(py)?;
+            PassContext::new()
+                .with_cancellation(control.cancellation)
+                .check_cancelled()
+                .map_err(|err| error::postprocess(py, err, Vec::new()))?;
             return Ok(self.unchanged_snapshot());
         }
-        self.process(py, Pipeline::from_flags(flags))
+        self.process(py, Pipeline::from_flags(flags), &control)
     }
 
     /// Returns a new scene with its authored bounds centered, grounded, or scaled.
@@ -232,23 +280,33 @@ impl Scene {
         let Some(normalize) = options::normalization(py, anchor, target_extent, mode)? else {
             return Ok(self.unchanged_snapshot());
         };
-        self.process(py, Pipeline::new().with_normalization(normalize))
+        self.process(
+            py,
+            Pipeline::new().with_normalization(normalize),
+            &OperationControl::default(),
+        )
     }
 
     /// Evaluates an animation clip and returns a static scene at the requested time.
+    #[pyo3(signature = (clip, time_seconds, *, cancellation=None))]
     fn bake_frame(
         &self,
         py: Python<'_>,
         #[pyo3(from_py_with = clip_index)] clip: AnimationClipId,
         time_seconds: f64,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
     ) -> PyResult<Self> {
         let scene = self.inner.as_ref();
         let limits = self.limits;
+        let cancellation = cancellation.map(|token| &token.get().0);
         match py.detach(|| {
-            let baked = bake(scene, clip, time_seconds, limits).map_err(BakeFailure::Eval)?;
-            limits
-                .validate_scene(&baked)
-                .map_err(BakeFailure::Validate)?;
+            let baked =
+                bake(scene, clip, time_seconds, limits, cancellation).map_err(BakeFailure::Eval)?;
+            match cancellation {
+                Some(token) => limits.validate_scene_with_cancellation(&baked, token),
+                None => limits.validate_scene(&baked),
+            }
+            .map_err(BakeFailure::Validate)?;
             Ok(baked)
         }) {
             Ok(baked) => Ok(Self::new(baked, limits, Vec::new())),
@@ -263,41 +321,54 @@ impl Scene {
     }
 
     /// Encodes a self-contained file selected by the name's extension and returns its diagnostics.
-    #[pyo3(signature = (name, *, mode="lenient"))]
+    #[pyo3(signature = (name, *, mode="lenient", compression=None, max_output_bytes=None, cancellation=None, on_progress=None))]
+    #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
     fn export_bytes(
         &self,
         py: Python<'_>,
         name: String,
         mode: &str,
+        compression: Option<&Bound<'_, PyAny>>,
+        max_output_bytes: Option<u64>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+        on_progress: Option<Py<PyAny>>,
     ) -> PyResult<ExportBytesResult> {
-        let mode = options::export_mode(mode)?;
-        let scene = self.inner.as_ref();
-        let max_diagnostics = self.limits.max_diagnostics;
-        let (bytes, report) = py
-            .detach(|| {
-                Exporter::default()
-                    .with_mode(mode)
-                    .with_max_diagnostics(max_diagnostics)
-                    .export_to_bytes(&name, scene)
-            })
-            .map_err(|err| error::export(py, err))?;
+        let settings = ExportSettings::parse(
+            mode,
+            compression,
+            self.limits.max_diagnostics,
+            max_output_bytes,
+        )?;
+        let control = OperationControl::new(py, cancellation, on_progress)?;
+        let result = py.detach(|| settings.bytes(&name, &self.inner, &control));
+        control.check_callback(py)?;
+        let (bytes, report) = result.map_err(|err| error::export(py, err))?;
         ExportBytesResult::new(py, &name, &bytes, report)
     }
 
     /// Writes a native file and any sidecars required by its format.
-    #[pyo3(signature = (path, *, mode="lenient"))]
-    fn export_file(&self, py: Python<'_>, path: PathBuf, mode: &str) -> PyResult<ExportReport> {
-        let mode = options::export_mode(mode)?;
-        let scene = self.inner.as_ref();
-        let max_diagnostics = self.limits.max_diagnostics;
-        let report = py
-            .detach(move || {
-                Exporter::default()
-                    .with_mode(mode)
-                    .with_max_diagnostics(max_diagnostics)
-                    .export_to_file(path, scene)
-            })
-            .map_err(|err| error::export(py, err))?;
+    #[pyo3(signature = (path, *, mode="lenient", compression=None, max_output_bytes=None, cancellation=None, on_progress=None))]
+    #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
+    fn export_file(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        mode: &str,
+        compression: Option<&Bound<'_, PyAny>>,
+        max_output_bytes: Option<u64>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+        on_progress: Option<Py<PyAny>>,
+    ) -> PyResult<ExportReport> {
+        let settings = ExportSettings::parse(
+            mode,
+            compression,
+            self.limits.max_diagnostics,
+            max_output_bytes,
+        )?;
+        let control = OperationControl::new(py, cancellation, on_progress)?;
+        let result = py.detach(|| settings.file(&path, &self.inner, &control));
+        control.check_callback(py)?;
+        let report = result.map_err(|err| error::export(py, err))?;
         ExportReport::new(py, report)
     }
 }
@@ -496,7 +567,11 @@ fn bake(
     clip: AnimationClipId,
     time_seconds: f64,
     limits: ImportLimits,
+    cancellation: Option<&CoreToken>,
 ) -> Result<CoreScene, EvalError> {
+    if cancellation.is_some_and(CoreToken::is_cancelled) {
+        return Err(EvalError::Cancelled);
+    }
     let evaluator = SceneEvaluator::with_vrm_constraints(scene)?;
     let mut pose = ScenePose::default();
     evaluator.evaluate_clip(scene, clip, time_seconds, &mut pose)?;
@@ -504,6 +579,7 @@ fn bake(
     options.max_meshes = limits.max_meshes;
     options.max_vertices = limits.max_vertices;
     options.max_indices = limits.max_indices;
+    options.cancellation = cancellation.cloned();
     evaluator.bake_pose_with(scene, &pose, &options)
 }
 
@@ -538,13 +614,19 @@ mod tests {
             pipeline.set_item("generate_bounds", true).unwrap();
             let cases = [
                 (scene.validate(py).unwrap_err(), "scene.validation"),
-                (scene.quality(py).err().unwrap(), "eval.validation"),
+                (scene.quality(py, None).err().unwrap(), "eval.validation"),
                 (
-                    scene.condition(py, Some(&pipeline)).err().unwrap(),
+                    scene
+                        .condition(py, Some(&pipeline), None, None)
+                        .err()
+                        .unwrap(),
                     "postprocess.validation",
                 ),
                 (
-                    scene.bake_frame(py, AnimationClipId(0), 0.0).err().unwrap(),
+                    scene
+                        .bake_frame(py, AnimationClipId(0), 0.0, None)
+                        .err()
+                        .unwrap(),
                     "eval.validation",
                 ),
             ];

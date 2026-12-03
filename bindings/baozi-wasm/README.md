@@ -33,6 +33,15 @@ try {
 
 Node.js 20+ selects the ready-to-use Node entry. `@baozi3d/wasm/node` selects it explicitly.
 
+## Examples
+
+From this directory after `npm run build`, run the Node example with its in-memory textured OBJ, or pass a primary asset path relative to a bundle directory. Supply `OUT_GLB` to save the encoded bytes. [node_bundle_convert.mjs](examples/node_bundle_convert.mjs)
+
+```sh
+node examples/node_bundle_convert.mjs
+node examples/node_bundle_convert.mjs meshes/model.obj assets/ converted.glb
+```
+
 ## Assets with sidecars
 
 `BundleFiles` accepts a `Record<string, Uint8Array>` or an iterable of `[path, bytes]`
@@ -93,6 +102,8 @@ input.addEventListener("change", async () => {
 `hasWarnings` and `hasErrors` work with diagnostic arrays from any operation, including
 exports. They check exact severities without changing the result objects.
 
+Pass `onProgress` to the load methods or `scene.exportBytes()` to receive `{ stage, fraction, path }` events. A `null` fraction means the stage has no known total. `loadFileList` reports a `readFile` event after each read and accepts an `AbortSignal` checked before and between reads. If aborted, it rejects with a `BaoziError` whose `kind` is `cancelled`.
+
 ## Browsers and module workers
 
 `@baozi3d/wasm/web` and the browser default require `await init()` once per realm. Preserve the package's layout so the web glue can find the shared WASM file, or supply a URL, bytes, or compiled module to `init(input)`. With Vite, import the asset URL so it also resolves when dependencies are prebundled.
@@ -128,7 +139,11 @@ time. Other glTF animation pointer properties keep their authored values.
 
 `summary().meshPrimitiveCounts` lists the primitive count of each mesh in arena order. Use `meshInfo(mesh)` for the mesh name and count, and `primitiveInfo(mesh, primitive)` for topology and attribute domains. `tangents(mesh, primitive)` returns packed XYZW rows when a tangent channel is present. Pass `targetSpace` to the load or conditioning pipeline to convert scene conventions, then read `summary().space` for the resulting axes, winding, UV origin, and units.
 
+`scene.quality()` measures base-pose surface topology, area, and signed volume. `scene.inspectFeatures()` maps present features such as `encodedImages` to their owners, such as `{ kind: "image", id: 0 }`.
+
 `exportBytes(name, { maxOutputBytes })` caps the returned data. The limit defaults to the scene's `maxTotalBytes` import limit and may be lowered for individual exports.
+
+Set `compression: "meshopt"` to enable geometry and animation compression for glTF and GLB, or `"none"` for uncompressed output. The result includes `lossOccurred` and `diagnosticsTruncated`, so a caller can detect losses when the diagnostic cap omits warnings. An export progress callback can report status or cancel by throwing. Use the scene handle again once `exportBytes()` returns or throws.
 
 ## Build from the checkout
 

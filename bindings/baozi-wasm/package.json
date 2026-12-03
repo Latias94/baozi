@@ -18,7 +18,7 @@
     "node": ">=20"
   },
   "keywords": ["3d", "asset-pipeline", "gltf", "mesh", "webassembly"],
-  "files": ["dist", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"],
+  "files": ["dist", "examples/node_bundle_convert.mjs", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"],
   "sideEffects": [
     "./dist/bundler.js",
     "./dist/node.js",

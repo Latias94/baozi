@@ -2,11 +2,13 @@ import type {
   BaoziErrorKind,
   Bounds,
   Diagnostic,
-  ExportResult,
+  ExportBytesResult,
   ImportInfo,
   MeshInfo,
   MeshletStreams,
+  MeshQualityReport,
   PrimitiveInfo,
+  SceneFeatureReport,
   SceneSummary,
 } from "./index.js";
 
@@ -27,6 +29,8 @@ export interface RawScene {
   free(): void;
   importInfo(): ImportInfo;
   summary(): SceneSummary;
+  quality(): MeshQualityReport;
+  inspectFeatures(): SceneFeatureReport;
   meshInfo(mesh: number): MeshInfo;
   primitiveInfo(mesh: number, primitive: number): PrimitiveInfo;
   positions(mesh: number, primitive: number): Float32Array | Float64Array;
@@ -41,5 +45,5 @@ export interface RawScene {
   normalize(options: unknown): Diagnostic[];
   bakeFrame(clip: number, timeSeconds: number): RawScene;
   buildMeshlets(mesh: number, primitive: number, options: unknown): MeshletStreams;
-  exportBytes(name: string, options: unknown): ExportResult;
+  exportBytes(name: string, options: unknown): ExportBytesResult;
 }

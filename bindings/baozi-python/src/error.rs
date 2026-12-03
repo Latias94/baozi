@@ -188,6 +188,7 @@ pub(crate) fn output(
             ("limit_exceeded", BaoziLimitExceededError::new_err(message))
         }
         ImportErrorKind::Validation(_) => ("validation", BaoziValidationError::new_err(message)),
+        ImportErrorKind::Cancelled => ("cancelled", BaoziCancelledError::new_err(message)),
         ImportErrorKind::Allocation { .. } => ("allocation", operation_error(message)),
         _ => ("invalid_data", operation_error(message)),
     };
@@ -196,9 +197,10 @@ pub(crate) fn output(
 
 pub(crate) fn export(py: Python<'_>, error: ExportError) -> PyErr {
     let message = error.to_string();
-    let exception = match error.kind() {
-        ExportErrorKind::Validation(_) => BaoziValidationError::new_err(message),
-        ExportErrorKind::Cancelled => BaoziCancelledError::new_err(message),
+    let exception = match (error.code(), error.kind()) {
+        ("export.limit_exceeded", _) => BaoziLimitExceededError::new_err(message),
+        (_, ExportErrorKind::Validation(_)) => BaoziValidationError::new_err(message),
+        (_, ExportErrorKind::Cancelled) => BaoziCancelledError::new_err(message),
         _ => BaoziExportError::new_err(message),
     };
     details(py, exception, error.code(), Vec::new())

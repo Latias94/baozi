@@ -7,10 +7,12 @@ use std::rc::Rc;
 mod error;
 mod export;
 mod options;
+mod progress;
 mod report;
 mod scene;
 
 use baozi::eval::meshlets;
+use baozi::eval::quality::analyze_scene_quality;
 use baozi::scene::{Positions, TexcoordValues};
 use baozi::{ImportLimits, ImportReport};
 use js_sys::{Array, Float32Array, Float64Array, Uint8Array, Uint32Array};
@@ -22,7 +24,10 @@ use self::options::{
     ExportOptions, FitMode, LoadOptions, MeshletOptions, NormalizeOptions, OptionObject,
     PipelineOptions,
 };
-use self::report::{Bounds, LoadInfo, MeshInfo, PrimitiveInfo, SourceReport, Summary, diagnostics};
+use self::report::{
+    Bounds, LoadInfo, MeshInfo, MeshQualityReport, PrimitiveInfo, SourceReport, Summary,
+    diagnostics, scene_features,
+};
 use self::scene::{
     InputBytes, SceneState, allocation, bundle_path, check_input, copy_input, index, load,
     load_bundle,
@@ -44,8 +49,9 @@ impl WasmScene {
         let length = data.byte_len();
         check_input(length as u64, limits)?;
         let bytes = copy_input(&data, length)?;
+        let progress = options.on_progress.clone();
         Ok(Self::from_report(
-            load(name, bytes, options, limits)?,
+            progress.finish(load(name, bytes, options, limits))?,
             limits,
         ))
     }
@@ -72,7 +78,8 @@ impl WasmScene {
                 .dyn_into::<Uint8Array>()
                 .map_err(|_| Failure::options("bundle payloads must be Uint8Array views"))
         });
-        let report = load_bundle(primary, paths, payloads, options, limits)?;
+        let progress = options.on_progress.clone();
+        let report = progress.finish(load_bundle(primary, paths, payloads, options, limits))?;
         Ok(Self::from_report(report, limits))
     }
 
@@ -85,6 +92,19 @@ impl WasmScene {
     /// Returns arena counts and animation metadata.
     pub fn summary(&self) -> Result<JsValue, JsValue> {
         encode(&Summary::from(&self.state.scene))
+    }
+
+    /// Measures surface topology, area, and signed volume across base-pose mesh placements.
+    pub fn quality(&self) -> Result<JsValue, JsValue> {
+        self.state.check_placement_work(true)?;
+        let report = analyze_scene_quality(&self.state.scene).map_err(Failure::from)?;
+        encode(&MeshQualityReport::from(report))
+    }
+
+    /// Returns the authored features present in the scene and the entities that own them.
+    #[wasm_bindgen(js_name = inspectFeatures)]
+    pub fn inspect_features(&self) -> Result<JsValue, JsValue> {
+        encode(&scene_features(&self.state.scene))
     }
 
     /// Returns the name and primitive count of a logical mesh.
@@ -255,11 +275,14 @@ impl WasmScene {
     #[wasm_bindgen(js_name = exportBytes)]
     pub fn export_bytes(&self, name: &str, options: JsValue) -> Result<JsValue, JsValue> {
         let options: ExportOptions = decode_options(options)?;
-        let (bytes, report) = export::export(&self.state, name, options)?;
+        let progress = options.on_progress.clone();
+        let (bytes, report) = progress.finish(export::export(&self.state, name, options))?;
         encode(&ExportResult {
             bytes: Uint8Array::from(bytes.as_slice()),
             format: report.format.id,
             diagnostics: diagnostics(&report.diagnostics),
+            loss_occurred: report.loss_occurred(),
+            diagnostics_truncated: report.diagnostics_truncated(),
         })
     }
 }
@@ -325,9 +348,12 @@ struct MeshletStreams {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ExportResult<'a> {
     #[serde(with = "serde_wasm_bindgen::preserve")]
     bytes: Uint8Array,
     format: &'static str,
     diagnostics: Vec<report::Diagnostic<'a>>,
+    loss_occurred: bool,
+    diagnostics_truncated: bool,
 }

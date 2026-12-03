@@ -1,7 +1,8 @@
 import {
   hasErrors, hasWarnings, init, loadBundle, loadBytes, loadFileList,
-  type BundleFiles, type Diagnostic, type FileLike, type InitInput, type LoadFileListOptions,
-  type LoadResult, type SceneSpace, type Topology,
+  type BundleFiles, type Diagnostic, type ExportBytesResult, type ExportResult,
+  type FileLike, type InitInput, type LoadFileListOptions, type LoadResult,
+  type MeshQualityReport, type ProgressEvent, type SceneFeatureReport, type SceneSpace, type Topology,
 } from "@baozi3d/wasm";
 import { loadBundle as loadBundlerBundle, loadFileList as loadBundlerFiles } from "@baozi3d/wasm/bundler";
 import { init as initNode, loadBundle as loadNodeBundle, loadBytes as loadNode, loadFileList as loadNodeFiles } from "@baozi3d/wasm/node";
@@ -45,10 +46,34 @@ export function inspectBundle(bytes: Uint8Array): number {
   return scene.summary().meshes + node.summary().meshes + bundler.summary().meshes + web.summary().meshes;
 }
 
-export async function inspectFileList(bytes: ArrayBuffer): Promise<boolean> {
+export function convertBundle(files: BundleFiles, onProgress: (event: ProgressEvent) => void): {
+  quality: MeshQualityReport;
+  features: SceneFeatureReport;
+  result: ExportResult;
+  lossOccurred: boolean;
+  diagnosticsTruncated: boolean;
+} {
+  using scene = loadBundle("mesh.obj", files, { onProgress }).scene;
+  const result: ExportBytesResult = scene.exportBytes("mesh.glb", {
+    compression: "meshopt",
+    onProgress(event) {
+      const typed: ProgressEvent = event;
+      onProgress(typed);
+    },
+  });
+  return {
+    quality: scene.quality(), features: scene.inspectFeatures(), result,
+    lossOccurred: result.lossOccurred, diagnosticsTruncated: result.diagnosticsTruncated,
+  };
+}
+
+export async function inspectFileList(
+  bytes: ArrayBuffer,
+  signal?: { readonly aborted: boolean },
+): Promise<boolean> {
   const file: FileLike = { name: "mesh.obj", size: undefined, arrayBuffer: async () => bytes };
   const files: ArrayLike<FileLike> = { 0: file, length: 1 };
-  const options: LoadFileListOptions = { primary: "mesh.obj", limits: { maxFiles: 1 } };
+  const options: LoadFileListOptions = { primary: "mesh.obj", limits: { maxFiles: 1 }, signal };
   const result: LoadResult = await loadFileList(files, options);
   using scene = result.scene;
   using node = (await loadNodeFiles([file], { primary: undefined })).scene;

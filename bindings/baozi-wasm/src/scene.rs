@@ -117,7 +117,7 @@ fn importer(options: LoadOptions, limits: ImportLimits) -> Importer {
     if let Some(pipeline) = options.pipeline.pipeline() {
         importer = importer.with_postprocess(pipeline);
     }
-    importer
+    options.on_progress.importer(importer)
 }
 
 impl SceneState {

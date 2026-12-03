@@ -5,7 +5,7 @@ from typing import Literal, NoReturn, TypedDict, final
 import numpy as np
 from numpy.typing import NDArray
 
-from ._typing import ImportLimits, PipelineOptions
+from ._typing import ImportLimits, PipelineOptions, _ProgressCallback
 
 __all__ = [
     "Animation",
@@ -18,6 +18,7 @@ __all__ = [
     "BaoziPostProcessError",
     "BaoziValidationError",
     "Bounds",
+    "CancellationToken",
     "Diagnostic",
     "ExportBytesResult",
     "ExportReport",
@@ -28,6 +29,7 @@ __all__ = [
     "Node",
     "ObservedAsset",
     "Primitive",
+    "ProgressEvent",
     "ReadOnlyBuffer",
     "Scene",
     "SceneSpace",
@@ -38,6 +40,7 @@ __all__ = [
 ]
 
 _Mode = Literal["lenient", "strict"]
+_Compression = Literal["none", "meshopt"]
 _Domain = Literal["vertex", "corner", "face", "unknown"]
 _Axis = Literal["+x", "-x", "+y", "-y", "+z", "-z"]
 _Float32Array = NDArray[np.float32]
@@ -50,6 +53,8 @@ def load_file(
     mode: _Mode = "lenient",
     limits: ImportLimits | None = None,
     pipeline: PipelineOptions | None = None,
+    cancellation: CancellationToken | None = None,
+    on_progress: _ProgressCallback | None = None,
 ) -> ImportReport: ...
 def load_bytes(
     name: str,
@@ -58,7 +63,26 @@ def load_bytes(
     mode: _Mode = "lenient",
     limits: ImportLimits | None = None,
     pipeline: PipelineOptions | None = None,
+    cancellation: CancellationToken | None = None,
+    on_progress: _ProgressCallback | None = None,
 ) -> ImportReport: ...
+
+@final
+class CancellationToken:
+    def __new__(cls) -> CancellationToken: ...
+    def cancel(self) -> None: ...
+    @property
+    def is_cancelled(self) -> bool: ...
+
+@final
+class ProgressEvent:
+    def __new__(cls, _forbidden: NoReturn, /) -> ProgressEvent: ...
+    @property
+    def stage(self) -> str: ...
+    @property
+    def fraction(self) -> float | None: ...
+    @property
+    def path(self) -> str | None: ...
 
 @final
 class Scene:
@@ -76,10 +100,16 @@ class Scene:
     @property
     def diagnostics(self) -> list[Diagnostic]: ...
     def compute_bounds(self) -> Bounds | None: ...
-    def quality(self) -> MeshQualityReport: ...
+    def quality(self, *, cancellation: CancellationToken | None = None) -> MeshQualityReport: ...
     def validate(self) -> None: ...
     def inspect_features(self) -> dict[str, list[str]]: ...
-    def condition(self, pipeline: PipelineOptions | None = None) -> Scene: ...
+    def condition(
+        self,
+        pipeline: PipelineOptions | None = None,
+        *,
+        cancellation: CancellationToken | None = None,
+        on_progress: _ProgressCallback | None = None,
+    ) -> Scene: ...
     def normalize(
         self,
         *,
@@ -87,10 +117,28 @@ class Scene:
         target_extent: float | None = None,
         mode: Literal["root_transform", "bake_geometry"] = "root_transform",
     ) -> Scene: ...
-    def bake_frame(self, clip: int, time_seconds: float) -> Scene: ...
-    def export_bytes(self, name: str, *, mode: _Mode = "lenient") -> ExportBytesResult: ...
+    def bake_frame(
+        self, clip: int, time_seconds: float, *, cancellation: CancellationToken | None = None
+    ) -> Scene: ...
+    def export_bytes(
+        self,
+        name: str,
+        *,
+        mode: _Mode = "lenient",
+        compression: _Compression | None = None,
+        max_output_bytes: int | None = None,
+        cancellation: CancellationToken | None = None,
+        on_progress: _ProgressCallback | None = None,
+    ) -> ExportBytesResult: ...
     def export_file(
-        self, path: str | PathLike[str], *, mode: _Mode = "lenient"
+        self,
+        path: str | PathLike[str],
+        *,
+        mode: _Mode = "lenient",
+        compression: _Compression | None = None,
+        max_output_bytes: int | None = None,
+        cancellation: CancellationToken | None = None,
+        on_progress: _ProgressCallback | None = None,
     ) -> ExportReport: ...
 
 @final
@@ -277,6 +325,10 @@ class ExportBytesResult:
     def has_losses(self) -> bool: ...
     @property
     def is_lossless(self) -> bool: ...
+    @property
+    def loss_occurred(self) -> bool: ...
+    @property
+    def diagnostics_truncated(self) -> bool: ...
 
 @final
 class ExportReport:
@@ -291,6 +343,10 @@ class ExportReport:
     def has_losses(self) -> bool: ...
     @property
     def is_lossless(self) -> bool: ...
+    @property
+    def loss_occurred(self) -> bool: ...
+    @property
+    def diagnostics_truncated(self) -> bool: ...
 
 @final
 class Diagnostic:

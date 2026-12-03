@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 
+use baozi::export::GltfCompression;
 use baozi::{ExportReport, Exporter};
 
 use crate::error::Failure;
@@ -28,10 +29,15 @@ pub(crate) fn export(
         limit,
         failure: None,
     };
-    let result = Exporter::default()
+    let exporter = Exporter::default()
         .with_mode(options.mode.into())
         .with_max_diagnostics(state.limits.max_diagnostics)
-        .export_to_writer(name, &state.scene, &mut output);
+        .with_option(GltfCompression::from(options.compression));
+    let result =
+        options
+            .on_progress
+            .exporter(exporter)
+            .export_to_writer(name, &state.scene, &mut output);
     if let Some(error) = output.failure {
         return Err(error);
     }
