@@ -98,7 +98,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
       - uses: actions/download-artifact@v7
         with:
           name: baozi-wasm-tarball
@@ -121,4 +120,4 @@ jobs:
             echo "Expected exactly one tarball, found ${#tarballs[@]}" >&2
             exit 1
           fi
-          npm publish "${tarballs[0]}" --provenance --access public
+          npm publish "./${tarballs[0]}" --registry https://registry.npmjs.org --provenance --access public
