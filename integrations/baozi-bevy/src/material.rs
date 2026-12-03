@@ -19,7 +19,7 @@ use bevy::{
     render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
 };
 
-use crate::{BaoziLoadError, labeled};
+use crate::{BaoziLoadError, labeled, report::ProjectionDiagnostics};
 
 pub(crate) struct MaterialAssets {
     authored: Vec<Handle<StandardMaterial>>,
@@ -74,11 +74,12 @@ pub(crate) fn project(
     source: &Scene,
     context: &mut LoadContext<'_>,
     limits: &ImportLimits,
+    warnings: &mut ProjectionDiagnostics<'_>,
 ) -> Result<MaterialAssets, BaoziLoadError> {
     let mut images = ImagePlan::new(source, limits.max_image_bytes);
     let mut authored = Vec::with_capacity(source.materials.len());
     for (index, material) in source.materials.iter().enumerate() {
-        let value = material_asset(material, &mut images, context)?;
+        let value = material_asset(material, &mut images, context, warnings)?;
         authored.push(labeled(context, format!("Material{index}"), value));
     }
     Ok(MaterialAssets {
@@ -96,6 +97,7 @@ fn material_asset<'a>(
     material: &'a Material,
     images: &mut ImagePlan<'a>,
     context: &mut LoadContext<'_>,
+    warnings: &mut ProjectionDiagnostics<'_>,
 ) -> Result<StandardMaterial, BaoziLoadError> {
     let factors = material.pbr_metallic_roughness.unwrap_or_default();
     let [red, green, blue, alpha] = factors.base_color;
@@ -124,7 +126,7 @@ fn material_asset<'a>(
             out.ior = ior;
         }
     }
-    let bindings = Bindings::new(material);
+    let bindings = Bindings::new(material, warnings);
     let mut emissive_gain = 1.0;
     let mut uv_transform = None;
     for (slot, binding) in [
@@ -135,12 +137,14 @@ fn material_asset<'a>(
         (Slot::Occlusion, bindings.occlusion),
     ] {
         if slot == Slot::MetallicRoughness && binding.is_none() {
-            let metallic = images.resolve(material, bindings.metallic, uv_transform)?;
-            let mut roughness = images.resolve(material, bindings.roughness, uv_transform)?;
+            let metallic = images.resolve(material, bindings.metallic, uv_transform, warnings)?;
+            let mut roughness =
+                images.resolve(material, bindings.roughness, uv_transform, warnings)?;
             if let (Some(metallic), Some(other)) = (metallic, roughness)
                 && !metallic.can_pack_with(other)
             {
                 warn_binding(
+                    warnings,
                     material,
                     TextureRole::Roughness,
                     "cannot pack with the metallic texture (UVs, sampler or dimensions differ)",
@@ -155,7 +159,7 @@ fn material_asset<'a>(
             }
             continue;
         }
-        let Some(input) = images.resolve(material, binding, uv_transform)? else {
+        let Some(input) = images.resolve(material, binding, uv_transform, warnings)? else {
             continue;
         };
         let image = images.get(input, slot, context)?;
@@ -216,7 +220,7 @@ struct Bindings<'a> {
 }
 
 impl<'a> Bindings<'a> {
-    fn new(material: &'a Material) -> Self {
+    fn new(material: &'a Material, warnings: &mut ProjectionDiagnostics<'_>) -> Self {
         let mut slots = Self::default();
         for binding in &material.bindings {
             let slot = match binding.role {
@@ -229,18 +233,29 @@ impl<'a> Bindings<'a> {
                 TextureRole::Normal => &mut slots.normal,
                 TextureRole::Occlusion => &mut slots.occlusion,
                 _ => {
-                    warn_binding(material, binding.role, "not projected to StandardMaterial");
+                    warn_binding(
+                        warnings,
+                        material,
+                        binding.role,
+                        "not projected to StandardMaterial",
+                    );
                     continue;
                 }
             };
             if slot.is_some() {
-                warn_binding(material, binding.role, "only the first layer is considered");
+                warn_binding(
+                    warnings,
+                    material,
+                    binding.role,
+                    "only the first layer is considered",
+                );
             } else {
                 *slot = Some(binding);
             }
         }
         if slots.base_color.is_some() && slots.diffuse.is_some() {
             warn_binding(
+                warnings,
                 material,
                 TextureRole::Diffuse,
                 "the base color texture takes precedence",
@@ -249,6 +264,7 @@ impl<'a> Bindings<'a> {
         if slots.packed.is_some() {
             for binding in [slots.metallic, slots.roughness].into_iter().flatten() {
                 warn_binding(
+                    warnings,
                     material,
                     binding.role,
                     "the packed metallic-roughness texture takes precedence",
@@ -259,11 +275,18 @@ impl<'a> Bindings<'a> {
     }
 }
 
-fn warn_binding(material: &Material, role: TextureRole, reason: &str) {
-    bevy::log::warn!(
+fn warn_binding(
+    warnings: &mut ProjectionDiagnostics<'_>,
+    material: &Material,
+    role: TextureRole,
+    reason: &str,
+) {
+    let message = format_args!(
         "Baozi material {:?}, {role:?} texture: {reason}",
         material.name
     );
+    bevy::log::warn!("{message}");
+    warnings.warning("bevy-material-texture", message);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -450,11 +473,12 @@ impl<'a> ImagePlan<'a> {
         material: &Material,
         binding: Option<&'a TextureBinding>,
         common: Option<Affine2>,
+        warnings: &mut ProjectionDiagnostics<'_>,
     ) -> Result<Option<TextureInput<'a>>, BaoziLoadError> {
         let Some(binding) = binding else {
             return Ok(None);
         };
-        let warn = |reason| warn_binding(material, binding.role, reason);
+        let mut warn = |reason| warn_binding(warnings, material, binding.role, reason);
         if !matches!(
             binding.blend_op,
             TextureBlendOp::Replace | TextureBlendOp::Multiply
@@ -689,7 +713,10 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use baozi::scene::{Texture, TextureId};
+    use baozi::{
+        AssetPath,
+        scene::{Texture, TextureId},
+    };
     use bevy::log::{Level, tracing, tracing_subscriber};
 
     use super::*;
@@ -746,9 +773,11 @@ mod tests {
         }
         let images = ImagePlan::new(&scene, 8);
         let mut common = None;
+        let mut warnings =
+            ProjectionDiagnostics::new(None, AssetPath::new("model.obj").unwrap(), 0);
         for binding in &material.bindings {
             let input = images
-                .resolve(&material, Some(binding), common)
+                .resolve(&material, Some(binding), common, &mut warnings)
                 .unwrap()
                 .unwrap();
             common = Some(input.transform);
@@ -797,8 +826,10 @@ mod tests {
                 .bindings
                 .push(TextureBinding::new(role, TextureId(index as u32)));
         }
+        let mut warnings =
+            ProjectionDiagnostics::new(None, AssetPath::new("model.obj").unwrap(), 0);
         tracing::subscriber::with_default(subscriber, || {
-            let slots = Bindings::new(&material);
+            let slots = Bindings::new(&material, &mut warnings);
             assert_eq!(slots.diffuse.unwrap().texture, TextureId(0));
         });
         let log = log.lock().unwrap();

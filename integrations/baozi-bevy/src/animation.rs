@@ -25,14 +25,20 @@ use bevy::{
     prelude::{AnimationClip, AnimationGraph, Handle, Quat, Reflect, Transform, Vec3, Vec4},
 };
 
-use crate::{BaoziLoadError, labeled};
+use crate::{BaoziAnimationEntry, BaoziLoadError, labeled, report::ProjectionDiagnostics};
+
+pub(crate) struct AnimationAssets {
+    pub(crate) graph: Handle<AnimationGraph>,
+    pub(crate) entries: Vec<BaoziAnimationEntry>,
+}
 
 pub(crate) fn project(
     source: &Scene,
     nodes: &[AnimationTargetId],
     instances: &[AnimationTargetId],
     context: &mut LoadContext<'_>,
-) -> Result<Option<Handle<AnimationGraph>>, BaoziLoadError> {
+    warnings: &mut ProjectionDiagnostics<'_>,
+) -> Result<Option<AnimationAssets>, BaoziLoadError> {
     if source.animations.is_empty() {
         return Ok(None);
     }
@@ -52,27 +58,50 @@ pub(crate) fn project(
                 ))
             })?;
             let Some((target, curve)) = mapped else {
-                bevy::log::warn!(
+                let message = format_args!(
                     "Baozi animation {index} cannot project channel {:?}",
                     channel.target
                 );
+                bevy::log::warn!("{message}");
+                warnings.warning("bevy-animation-channel", message);
                 continue;
             };
             if channel.extrapolation != AnimationExtrapolation::Clamp
                 && (channel.timestamps[0] > 0.0
                     || channel.timestamps.last() != Some(&clip.duration))
             {
-                bevy::log::warn!(
+                let message = format_args!(
                     "Baozi animation {index}, channel {channel_index}: Bevy clamps outside the keyed range"
                 );
+                bevy::log::warn!("{message}");
+                warnings.warning("bevy-animation-extrapolation", message);
             }
             asset.add_variable_curve_to_target(target, curve);
         }
         asset.set_duration(duration);
         clips.push(labeled(context, format!("Animation{index}"), asset));
     }
-    let (graph, _) = AnimationGraph::from_clips(clips);
-    Ok(Some(labeled(context, "AnimationGraph".into(), graph)))
+    let (graph, indices) = AnimationGraph::from_clips(clips.iter().cloned());
+    let entries = source
+        .animations
+        .iter()
+        .zip(clips)
+        .zip(indices)
+        .enumerate()
+        .map(
+            |(index, ((source, clip), node_index))| BaoziAnimationEntry {
+                index,
+                name: source.name.clone(),
+                duration_seconds: source.duration as f32,
+                clip,
+                node_index,
+            },
+        )
+        .collect();
+    Ok(Some(AnimationAssets {
+        graph: labeled(context, "AnimationGraph".into(), graph),
+        entries,
+    }))
 }
 
 fn map_channel(

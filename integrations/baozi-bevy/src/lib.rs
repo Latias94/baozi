@@ -6,12 +6,15 @@ mod animation;
 mod material;
 mod mesh;
 mod projection;
+mod report;
 mod source;
+
+pub use report::{BaoziAnimationEntry, BaoziDiagnostic, BaoziObservedAsset, BaoziSceneReport};
 
 use baozi::{
     Diagnostic, ImportError, ImportErrorKind, ImportLimits, Importer, Pipeline, SceneSpace,
     eval::EvalError,
-    image_codec::DecodeImagesToRaw,
+    image_codec::{DecodeImagesToRaw, DecodeLimits},
     postprocess::{PassContext, PostProcessErrorKind},
 };
 use bevy::{
@@ -116,7 +119,8 @@ impl Plugin for BaoziPlugin {
         init_asset::<Image>(app);
         init_asset::<StandardMaterial>(app);
         init_asset::<SkinnedMeshInverseBindposes>(app);
-        let mut loader = BaoziAssetLoader::default();
+        init_asset::<BaoziSceneReport>(app);
+        let mut loader = BaoziAssetLoader::default().with_scene_reports();
         if let Some(limits) = self.limits {
             loader = loader.with_limits(limits);
         }
@@ -155,21 +159,27 @@ fn init_asset<A: Asset>(app: &mut App) {
 /// Imports a model and its relative sidecars from a Bevy asset source.
 ///
 /// The primary asset is a Bevy [`WorldAsset`]. The loader also produces labeled meshes,
-/// materials, images, inverse bind poses, and animation clips. The GPU pipeline
-/// includes [`baozi::postprocess::ConvertMaterialsToMetallicRoughness`] before the
-/// raw image pass.
+/// materials, images, inverse bind poses, and animation clips. [`BaoziPlugin`] enables
+/// [`BaoziSceneReport`] assets. For manual registration, initialize the report asset type
+/// and call [`Self::with_scene_reports`]. The GPU pipeline includes
+/// [`baozi::postprocess::ConvertMaterialsToMetallicRoughness`] before the raw image pass.
 #[derive(TypePath)]
 pub struct BaoziAssetLoader {
     importer: Importer,
     pipeline: Pipeline,
+    custom_pipeline: bool,
+    scene_reports: bool,
     extensions: Vec<&'static str>,
 }
 
 impl Default for BaoziAssetLoader {
     fn default() -> Self {
+        let importer = Importer::default();
         Self {
-            importer: Importer::default(),
-            pipeline: Pipeline::for_gpu(SceneSpace::WGPU).with(DecodeImagesToRaw::new()),
+            pipeline: default_pipeline(*importer.limits()),
+            importer,
+            custom_pipeline: false,
+            scene_reports: false,
             extensions: SUPPORTED_EXTENSIONS.to_vec(),
         }
     }
@@ -187,20 +197,24 @@ impl BaoziAssetLoader {
     #[must_use]
     pub fn with_importer(mut self, importer: Importer) -> Self {
         self.importer = importer;
+        self.update_default_pipeline(ImportLimits::default());
         self
     }
 
     /// Replaces the conditioning [`Pipeline`] run before Bevy scene projection.
+    /// The supplied passes retain their own settings when the import limits change.
     #[must_use]
     pub fn with_pipeline(mut self, pipeline: Pipeline) -> Self {
         self.pipeline = pipeline;
+        self.custom_pipeline = true;
         self
     }
 
-    /// Overrides the [`ImportLimits`] applied to primary reads, sidecars, and validation.
+    /// Overrides the [`ImportLimits`] applied to reads, validation, and default image decoding.
     #[must_use]
     pub fn with_limits(mut self, limits: ImportLimits) -> Self {
         self.importer = self.importer.with_limits(limits);
+        self.update_default_pipeline(limits);
         self
     }
 
@@ -211,11 +225,37 @@ impl BaoziAssetLoader {
         self
     }
 
+    /// Enables the `#Report` labeled asset on a manually registered loader.
+    ///
+    /// Call `app.init_asset::<BaoziSceneReport>()` before loading. [`BaoziPlugin`]
+    /// performs both steps when it installs the loader.
+    #[must_use]
+    pub fn with_scene_reports(mut self) -> Self {
+        self.scene_reports = true;
+        self
+    }
+
     /// Returns the extensions this loader will register with Bevy.
     #[must_use]
     pub fn registered_extensions(&self) -> &[&str] {
         &self.extensions
     }
+
+    fn update_default_pipeline(&mut self, limits: ImportLimits) {
+        if !self.custom_pipeline {
+            self.pipeline = default_pipeline(limits);
+        }
+    }
+}
+
+fn default_pipeline(limits: ImportLimits) -> Pipeline {
+    const DEFAULT_DECODED_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+    let max_output_bytes = limits.max_image_bytes.min(DEFAULT_DECODED_IMAGE_BYTES) as usize;
+    Pipeline::for_gpu(SceneSpace::WGPU).with(
+        DecodeImagesToRaw::new()
+            .with_limits(DecodeLimits::from_import_limits(limits))
+            .with_max_output_bytes(max_output_bytes),
+    )
 }
 
 /// A failed read, import, or Bevy projection.
@@ -313,7 +353,13 @@ impl AssetLoader for BaoziAssetLoader {
                 diagnostic.message
             );
         }
-        projection::scene(report.scene, context, limits)
+        let scene_report = self.scene_reports.then(|| BaoziSceneReport {
+            format: report.format.id.into(),
+            diagnostics: report.diagnostics,
+            observed_assets: report.observed_assets,
+            animations: Vec::new(),
+        });
+        projection::scene(report.scene, scene_report, path, context, limits)
     }
 
     fn extensions(&self) -> &[&str] {
@@ -329,6 +375,16 @@ fn labeled<A: Asset>(context: &mut LoadContext<'_>, label: String, value: A) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_limits_preserve_an_explicit_pipeline() {
+        let loader = BaoziAssetLoader::new()
+            .with_pipeline(Pipeline::for_gpu(SceneSpace::BLENDER))
+            .with_limits(ImportLimits::default().with_max_image_bytes(128));
+        let mut scene = baozi::Scene::new();
+        loader.pipeline.run(&mut scene).unwrap();
+        assert_eq!(scene.space, SceneSpace::BLENDER);
+    }
 
     #[test]
     fn default_extensions_match_enabled_format_features() {

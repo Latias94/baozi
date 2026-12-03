@@ -84,10 +84,11 @@ asset sources.
 The GPU pipeline converts to `SceneSpace::WGPU`, triangulates surfaces, prepares
 vertex attributes and four-influence skin weights, and runs
 `ConvertMaterialsToMetallicRoughness`. `DecodeImagesToRaw` decodes supported
-encoded images. The adapter projects base color (with a diffuse texture
-fallback), metallic-roughness, emissive, tangent-space normal, and occlusion
-textures as RGBA8. It packs separate metallic and roughness maps when there is
-no authored packed map and the sources have compatible dimensions, UVs, and
+encoded images within the configured import budgets. The adapter projects base
+color (with a diffuse texture fallback), metallic-roughness, emissive,
+tangent-space normal, and occlusion textures as RGBA8. It packs separate
+metallic and roughness maps when there is no authored packed map and the
+sources have compatible dimensions, UVs, and
 samplers. A missing or omitted map leaves that channel's material factor in
 effect. The adapter logs warnings for bindings it cannot project, including
 separate opacity and height textures. It preserves UV set 0 or 1, a common UV
@@ -105,9 +106,26 @@ negative authored world determinant share a `/Mirrored` variant with reversed
 winding, keeping single-sided culling intact. The loader chooses the variant at
 load time and does not track later determinant sign changes. `#AnimationGraph`
 contains the clips in order when animations are present. The scene spawns one
-`AnimationPlayer`, already linked to the graph. After spawn, find the player
-under your `WorldAssetRoot` and call `player.play(AnimationNodeIndex::new(1)).repeat()`
-to play clip 0. The graph root is node 0 and clip *n* is node *n + 1*.
+`AnimationPlayer`, already linked to the graph.
+
+With `BaoziPlugin`, load `#Report` as a `Handle<BaoziSceneReport>` on any successfully loaded model.
+It includes the format ID, observed source paths and their access outcomes, and
+structured import, conditioning, and projection diagnostics. `has_warnings()`
+checks the retained diagnostics. The animation catalog includes each clip handle,
+authored name, duration, and node index in `#AnimationGraph`.
+For a manually registered `BaoziAssetLoader`, call `app.init_asset::<BaoziSceneReport>()`
+and enable the label with `BaoziAssetLoader::with_scene_reports()`.
+
+```rust
+let report: Handle<BaoziSceneReport> = asset_server.load("models/rig.fbx#Report");
+
+// After the report has loaded and the WorldAssetRoot has spawned its player.
+if let Some(entry) = reports.get(&report).and_then(|report| {
+    report.animation_by_name("Walk").or_else(|| report.first_animation())
+}) {
+    player.play(entry.node_index).repeat();
+}
+```
 
 Node tracks use Baozi's escaped canonical node paths as Bevy animation target
 identities, not display names. Duplicate or unnamed siblings remain distinct.
@@ -129,18 +147,31 @@ skinned batches with nonidentity placements, and skinned primitives with empty
 or all-zero influence rows are rejected. Enable the optional `draco` feature for
 Draco-compressed glTF meshes; the adapter does not transcode KTX2 textures into raw pixels.
 
+## Run the viewer
+
+From this directory, open the bundled animated scene or pass a model file path.
+The viewer prints the scene report and loops the first animation when one is available.
+Place relative sidecars within the model's directory tree.
+
+```sh
+cargo run --example viewer
+cargo run --example viewer -- path/to/model.fbx
+```
+
 ## Run the checks
 
 From this directory, use Rust 1.97.1 or newer and install
-`cargo-nextest`. Reuse Baozi's root target directory:
+`cargo-nextest`. Use the integration's standalone target directory.
 
 ```sh
-export CARGO_TARGET_DIR="$(git rev-parse --show-toplevel)/target"
-export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export RUSTC_WRAPPER="" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 cargo fmt -- --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo check --locked --examples --all-features
 cargo nextest run --locked
 cargo nextest run --locked --features bevy/debug_glam_assert
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
 ```
 
 The tests use Bevy's in-memory asset reader and spawn real Bevy scenes. They do

@@ -215,7 +215,8 @@ impl AssetLoader for SceneLoader {
         let source = self.0.lock().unwrap().take().unwrap();
         let limits = ImportLimits::default().with_max_image_bytes(20);
         limits.validate_scene(&source)?;
-        crate::projection::scene(source, context, &limits)
+        let path = crate::source::primary_path(context)?;
+        crate::projection::scene(source, None, path, context, &limits)
     }
 
     fn extensions(&self) -> &[&str] {

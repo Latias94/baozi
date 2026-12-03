@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use baozi::{
-    ImportLimits, Scene as BaoziScene,
+    AssetPath, ImportLimits, Scene as BaoziScene,
     eval::ScenePose,
     scene::{AuthoredTransform, MeshInstanceId, SkinId},
 };
@@ -18,26 +18,47 @@ use bevy::{
     prelude::*,
 };
 
-use crate::{BaoziLoadError, animation, labeled, material, mesh};
+use crate::{
+    BaoziLoadError, BaoziSceneReport, animation, labeled, material, mesh,
+    report::ProjectionDiagnostics,
+};
 
 pub(crate) fn scene(
     mut source: BaoziScene,
+    mut report: Option<BaoziSceneReport>,
+    path: AssetPath,
     context: &mut LoadContext<'_>,
     limits: &ImportLimits,
 ) -> Result<WorldAsset, BaoziLoadError> {
+    let mut warnings = ProjectionDiagnostics::new(
+        report.as_mut().map(|report| &mut report.diagnostics),
+        path,
+        limits.max_diagnostics,
+    );
     let mut world = World::new();
     let graph = Graph::spawn(&mut source, &mut world)?;
-    let materials = material::project(&source, context, limits)?;
+    let materials = material::project(&source, context, limits, &mut warnings)?;
     let meshes = mesh::MeshAssets::new(limits);
     add_instances(&mut source, &graph, &materials, &mut world, context, meshes)?;
-    if let Some(handle) =
-        animation::project(&source, &graph.targets, &graph.morph_targets, context)?
-    {
-        world
-            .entity_mut(graph.root)
-            .insert((AnimationPlayer::default(), AnimationGraphHandle(handle)));
+    if let Some(animations) = animation::project(
+        &source,
+        &graph.targets,
+        &graph.morph_targets,
+        context,
+        &mut warnings,
+    )? {
+        world.entity_mut(graph.root).insert((
+            AnimationPlayer::default(),
+            AnimationGraphHandle(animations.graph),
+        ));
+        if let Some(report) = &mut report {
+            report.animations = animations.entries;
+        }
     }
     materials.finish_images(source.images, &source.samplers, context)?;
+    if let Some(report) = report {
+        labeled(context, "Report".into(), report);
+    }
     Ok(WorldAsset::new(world))
 }
 

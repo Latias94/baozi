@@ -11,12 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baozi::ImportLimits;
-use baozi_bevy::BaoziPlugin;
+use baozi::{AssetObservation, ImportLimits, Severity};
+use baozi_bevy::{BaoziAssetLoader, BaoziPlugin, BaoziSceneReport};
 use bevy::{
     animation::{
         AnimatedBy, AnimationTargetId,
-        graph::{AnimationGraphHandle, AnimationNodeIndex},
+        graph::{AnimationGraphHandle, AnimationNodeIndex, AnimationNodeType},
     },
     asset::{
         AssetApp, AssetPlugin, LoadState,
@@ -63,6 +63,26 @@ fn obj_loads_as_a_spawnable_scene() {
         bevy::mesh::PrimitiveTopology::TriangleList
     );
     assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
+}
+
+#[test]
+fn manually_registered_loader_still_loads_without_a_report_asset_type() {
+    let mut app = app_with_assets(&[("triangle.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")]);
+    app.add_plugins(bevy::world_serialization::WorldSerializationPlugin)
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<SkinnedMeshInverseBindposes>()
+        .init_asset::<StandardMaterial>()
+        .register_asset_loader(BaoziAssetLoader::new());
+    app.finish();
+    app.cleanup();
+
+    let scene: Handle<WorldAsset> = load(&mut app, "test://triangle.obj");
+    assert!(
+        app.world()
+            .resource::<Assets<WorldAsset>>()
+            .contains(&scene)
+    );
 }
 
 #[test]
@@ -428,6 +448,73 @@ fn obj_follows_a_nested_material_library_from_the_same_asset_source() {
 }
 
 #[test]
+fn scene_report_records_import_conditioning_and_projection_warnings() {
+    let obj = b"mtllib missing.mtl\nmtllib surface.mtl\nv 0 0 0\nv 1 0 0\nv 2 0 0\n\
+                vt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n";
+    let mtl = b"newmtl Paint\nmap_d paint.png\n";
+    let mut app = headless(&[
+        ("model.obj", obj),
+        ("surface.mtl", mtl),
+        ("paint.png", PAINT),
+    ]);
+    let handle = load(&mut app, "test://model.obj#Report");
+    let reports = app.world().resource::<Assets<BaoziSceneReport>>();
+    let report = reports.get(&handle).unwrap();
+    assert_eq!(report.format, "obj");
+    assert!(report.has_warnings());
+    assert!(report.first_animation().is_none());
+    let diagnostic = |code| {
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|item| item.code == code)
+            .unwrap_or_else(|| panic!("missing {code} in {:?}", report.diagnostics));
+        assert_eq!(diagnostic.severity, Severity::Warning);
+        diagnostic
+    };
+    let missing = diagnostic("obj.mtl_unavailable");
+    assert!(missing.message.contains("missing.mtl"));
+    let location = missing.location.as_ref().unwrap();
+    assert_eq!(location.path.as_ref().unwrap().as_str(), "model.obj");
+    assert_eq!(location.line, Some(1));
+    assert!(
+        diagnostic("generate_normals")
+            .message
+            .contains("fallback normals")
+    );
+    let projection = diagnostic("bevy-material-texture");
+    assert!(
+        projection
+            .message
+            .contains("Opacity texture: not projected")
+    );
+    assert_eq!(
+        projection
+            .location
+            .as_ref()
+            .unwrap()
+            .path
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "model.obj",
+    );
+    assert_eq!(
+        report
+            .observed_assets
+            .iter()
+            .map(|asset| (asset.path.as_str(), asset.status))
+            .collect::<Vec<_>>(),
+        [
+            ("model.obj", AssetObservation::loaded(obj.len() as u64)),
+            ("missing.mtl", AssetObservation::Missing),
+            ("surface.mtl", AssetObservation::loaded(mtl.len() as u64)),
+            ("paint.png", AssetObservation::loaded(PAINT.len() as u64)),
+        ],
+    );
+}
+
+#[test]
 fn obj_packs_compatible_scalar_maps_and_projects_ior_to_reflectance() {
     let obj = b"mtllib pbr.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n\
                 vt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n";
@@ -527,14 +614,43 @@ fn gltf_preserves_material_factors_uvs_samplers_and_color_interpretation() {
 #[test]
 fn gltf_skins_remap_joints_and_clips_animate_only_the_canonical_targets() {
     let mut app = skinned_app(GLTF);
+    let report: Handle<BaoziSceneReport> = load(&mut app, "test://models/rig.gltf#Report");
+    let world = app.world();
+    let report = world
+        .resource::<Assets<BaoziSceneReport>>()
+        .get(&report)
+        .unwrap();
+    assert_eq!(report.format, "gltf");
+    let entry = report.animation_by_name("Test motion").unwrap();
+    assert!(report.animation_by_name("test motion").is_none());
+    assert!(std::ptr::eq(entry, report.first_animation().unwrap()));
+    assert_eq!(entry.index, 0);
+    assert_eq!(entry.duration_seconds, 2.0);
+    assert!(
+        world
+            .resource::<Assets<AnimationClip>>()
+            .contains(&entry.clip)
+    );
+    let (catalog_clip, node_index) = (entry.clip.clone(), entry.node_index);
     let scene: Handle<WorldAsset> = load(&mut app, "test://models/rig.gltf");
     let clip: Handle<AnimationClip> = load(&mut app, "test://models/rig.gltf#Animation0");
+    let graph: Handle<AnimationGraph> = load(&mut app, "test://models/rig.gltf#AnimationGraph");
+    assert_eq!(catalog_clip, clip);
     spawn(&mut app, scene);
     let world = app.world_mut();
-    let (player, _) = world
+    let (player, graph_handle) = world
         .query::<(Entity, &AnimationGraphHandle)>()
         .single(world)
         .unwrap();
+    assert_eq!(graph_handle.0, graph);
+    let graph = world
+        .resource::<Assets<AnimationGraph>>()
+        .get(&graph)
+        .unwrap();
+    assert!(matches!(
+        &graph.get(node_index).unwrap().node_type,
+        AnimationNodeType::Clip(handle) if *handle == clip
+    ));
     let (draw, mesh, skin) = world
         .query::<(Entity, &Mesh3d, &SkinnedMesh)>()
         .single(world)
@@ -606,7 +722,7 @@ fn gltf_skins_remap_joints_and_clips_animate_only_the_canonical_targets() {
     world
         .get_mut::<AnimationPlayer>(player)
         .unwrap()
-        .play(AnimationNodeIndex::new(1))
+        .play(node_index)
         .pause()
         .seek_to(1.0);
     app.update();
@@ -858,6 +974,30 @@ fn plugin_with_limits_rejects_oversized_asset() {
 }
 
 #[test]
+fn plugin_with_limits_rejects_decoded_images_over_budget() {
+    const PNG_16X16: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16, 8,
+        6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 25, 73, 68, 65, 84, 120, 156, 99, 80, 104, 248, 255,
+        159, 18, 204, 48, 106, 192, 168, 1, 163, 6, 12, 23, 3, 0, 181, 177, 158, 31, 247, 11, 14,
+        249, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let limits = ImportLimits::default().with_max_image_bytes(128);
+    let mut app = headless_with_plugin(
+        &[
+            ("textured.obj", b"mtllib surface.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n"),
+            ("surface.mtl", b"newmtl Paint\nmap_Kd paint.png\n"),
+            ("paint.png", PNG_16X16),
+        ],
+        BaoziPlugin::new().with_limits(limits),
+    );
+    assert_load_failure(
+        &mut app,
+        "test://textured.obj",
+        "exceeds the remaining output budget of 128 bytes",
+    );
+}
+
+#[test]
 fn plugin_with_extensions_limits_registered_formats() {
     let mut app = headless_with_plugin(
         &[(
@@ -875,6 +1015,14 @@ fn headless(files: &[(&str, &[u8])]) -> App {
 }
 
 fn headless_with_plugin(files: &[(&str, &[u8])], plugin: BaoziPlugin) -> App {
+    let mut app = app_with_assets(files);
+    app.add_plugins(plugin);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+fn app_with_assets(files: &[(&str, &[u8])]) -> App {
     let dir = Dir::default();
     for (path, data) in files {
         dir.insert_asset(Path::new(path), data.to_vec());
@@ -885,10 +1033,7 @@ fn headless_with_plugin(files: &[(&str, &[u8])], plugin: BaoziPlugin) -> App {
             AssetSourceId::Name("test".into()),
             AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
         )
-        .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin))
-        .add_plugins(plugin);
-    app.finish();
-    app.cleanup();
+        .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin));
     app
 }
 

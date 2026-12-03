@@ -48,3 +48,11 @@ parallel = ["baozi/parallel"]
 baozi = { version = "0.1.0", path = "../../crates/baozi", default-features = false, features = ["eval", "image-codec"] }
 bevy = { version = "0.20", default-features = false, features = ["async_executor", "bevy_animation", "bevy_curve", "bevy_log", "bevy_pbr", "bevy_world_serialization", "morph_animation", "std"] }
 thiserror = "2"
+
+[dev-dependencies]
+bevy = { version = "0.20", default-features = false, features = ["bevy_winit", "x11"] }
+
+[[example]]
+name = "viewer"
+required-features = ["format-gltf"]
+test = true
