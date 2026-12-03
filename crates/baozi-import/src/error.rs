@@ -454,7 +454,11 @@ impl From<PathError> for ImportError {
 
 impl From<ValidationError> for ImportError {
     fn from(error: ValidationError) -> Self {
-        ImportErrorKind::Validation(error).into()
+        match error {
+            ValidationError::Cancelled => ImportErrorKind::Cancelled,
+            error => ImportErrorKind::Validation(error),
+        }
+        .into()
     }
 }
 

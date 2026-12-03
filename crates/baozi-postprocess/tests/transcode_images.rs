@@ -1,11 +1,13 @@
+use std::sync::Mutex;
+
 use baozi_core::{
     AlphaMode, BlendMode, Image, ImageData, ImageId, Material, MetadataValue, PixelFormat, Scene,
     SharedBytes, Texture, TextureBinding, TextureChannel, TextureChannelSwizzle, TextureRole,
 };
 use baozi_postprocess::{
     CancellationToken, ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PassContext,
-    Pipeline, PostProcessError, PostProcessErrorKind, PostProcessPass, TranscodeImages,
-    TranscodedImage,
+    Pipeline, PostProcessError, PostProcessErrorKind, PostProcessPass, PostProcessProgress,
+    TranscodeImages, TranscodedImage,
 };
 
 // Uncompressed TGA and PNG for the same single RGB pixel.
@@ -64,6 +66,56 @@ fn external(uri: &str) -> Image {
 
 fn png() -> TranscodedImage {
     TranscodedImage::new(SharedBytes::from(PNG), "image/png")
+}
+
+#[test]
+fn transcode_progress_tracks_each_image_and_cancellation_keeps_source_images() {
+    let pipeline = Pipeline::new().with(pass(|_| Ok(Some(png()))));
+    let mut original = Scene::new();
+    for name in ["first.tga", "second.tga", "third.tga"] {
+        original.add_image(external(name));
+    }
+    for cancel in [false, true] {
+        let token = CancellationToken::new();
+        let events = Mutex::new(Vec::new());
+        let progress = |event: PostProcessProgress<'_>| {
+            events
+                .lock()
+                .unwrap()
+                .push((event.pass.to_owned(), event.fraction));
+            if cancel && event.pass == "transcode_images" && event.fraction > 0.0 {
+                token.cancel();
+            }
+        };
+        let mut context = PassContext::new()
+            .with_progress(&progress)
+            .with_cancellation(token.clone());
+        let mut scene = original.clone();
+        let result = pipeline.run_with(&mut scene, &mut context);
+        let events = events.lock().unwrap();
+        assert_eq!(events[0], ("transcode_images".into(), 0.0));
+        assert_eq!(events[1], ("transcode_images".into(), 1.0 / 3.0));
+        if cancel {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                PostProcessErrorKind::Cancelled
+            ));
+            assert_eq!(scene, original);
+            assert_eq!(events.len(), 2);
+        } else {
+            result.unwrap();
+            assert_eq!(events.len(), 5);
+            assert_eq!(events[2], ("transcode_images".into(), 2.0 / 3.0));
+            assert!(events[3].1 < 1.0);
+            assert_eq!(events[4], ("complete".into(), 1.0));
+            assert!(
+                scene
+                    .images
+                    .iter()
+                    .all(|image| matches!(image.data, ImageData::Encoded { .. }))
+            );
+        }
+    }
 }
 
 #[test]

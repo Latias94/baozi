@@ -8,7 +8,7 @@ use baozi::scene::{AnimationClip, AnimationValues, Material, Primitive};
 use baozi::{CancellationToken, Scene};
 use serde_json::{Value, json};
 
-use super::{Outcome, importer, read};
+use super::{Outcome, importer, read, with_import_progress};
 use crate::cli::DiffArgs;
 use crate::output::OutputContext;
 
@@ -42,8 +42,13 @@ pub(super) fn run(
         None,
         cancellation,
     );
+    let progress = args.progress && !out.quiet();
+    let importer = with_import_progress(importer, progress);
     let left = read(&importer, &args.left, None, true, out)?.scene;
     let right = read(&importer, &args.right, None, true, out)?.scene;
+    if progress {
+        OutputContext::progress("diff", "compare", None);
+    }
     let mut diff = Diff {
         tolerance: f64::from(args.tolerance),
         cancellation,
@@ -55,6 +60,9 @@ pub(super) fn run(
         diff.compare_pose(&left, &right, seconds, args.clip.unwrap_or(0))?;
     }
     diff.check_cancelled()?;
+    if progress {
+        OutputContext::progress("diff", "complete", Some(1.0));
+    }
     let equal = diff.differences.is_empty();
     diff.write(equal, args.json, args.pose_at.is_some(), out)?;
     Ok(if equal {

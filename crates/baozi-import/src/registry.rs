@@ -13,6 +13,10 @@ use crate::{
     ProbeInput, ProgressEvent, SceneSummary,
 };
 
+mod probe;
+
+pub use probe::FormatProbe;
+
 /// The format plugins available for automatic probing or explicit selection by ID.
 #[derive(Default)]
 pub struct FormatRegistry {
@@ -96,7 +100,8 @@ impl FormatRegistry {
         }
         let length = context.primary_len();
         let mut buffer = [0; PROBE_BYTES];
-        self.select(path, context.header(&mut buffer)?, length)
+        self.select(path, context.header(&mut buffer)?, length, |_, _| {})
+            .map(|(format, _)| format)
     }
 
     fn select(
@@ -104,7 +109,8 @@ impl FormatRegistry {
         path: &AssetPath,
         header: &[u8],
         total_len: u64,
-    ) -> Result<&dyn FormatImporter, ImportError> {
+        mut candidate: impl FnMut(&dyn FormatImporter, MatchConfidence),
+    ) -> Result<(&dyn FormatImporter, MatchConfidence), ImportError> {
         let hint = path.extension().map(str::to_ascii_lowercase);
         let probe = ProbeInput::new(header, hint.as_deref(), Some(total_len));
         let mut best = MatchConfidence::None;
@@ -112,6 +118,9 @@ impl FormatRegistry {
         let mut ties = Vec::new();
         for format in &self.formats {
             let score = format.can_read(&probe);
+            if score != MatchConfidence::None {
+                candidate(format.as_ref(), score);
+            }
             if score > best {
                 best = score;
                 winner = Some(format.as_ref());
@@ -128,7 +137,9 @@ impl FormatRegistry {
         if !ties.is_empty() {
             return Err(ImportErrorKind::AmbiguousFormat(ties).into());
         }
-        winner.ok_or_else(|| ImportErrorKind::UnknownFormat(path.clone()).into())
+        winner
+            .map(|format| (format, best))
+            .ok_or_else(|| ImportErrorKind::UnknownFormat(path.clone()).into())
     }
 }
 
@@ -635,7 +646,9 @@ pub(crate) fn import_scene(
 ) -> Result<Scene, ImportError> {
     let scene = importer.import(context)?;
     context.check_cancelled()?;
-    context.limits().validate_scene(&scene)?;
+    context
+        .limits()
+        .validate_scene_with_cancellation(&scene, context.cancellation())?;
     Ok(scene)
 }
 
@@ -644,14 +657,18 @@ fn memory_asset(
     name: &str,
     bytes: impl AsRef<[u8]> + Into<SharedBytes>,
 ) -> Result<(AssetPath, AssetHandle), ImportError> {
+    let path = memory_path(options, name, bytes.as_ref().len() as u64)?;
+    Ok((path, AssetHandle::Bytes(bytes.into())))
+}
+
+fn memory_path(options: &ImportOptions, name: &str, len: u64) -> Result<AssetPath, ImportError> {
     check_start(options)?;
     let path = AssetPath::new(name)?;
-    let len = bytes.as_ref().len() as u64;
     let limits = options.limits();
     ImportLimits::check_bytes("file bytes", len, limits.max_file_bytes)
         .and_then(|()| ImportLimits::check_bytes("total bytes", len, limits.max_total_bytes))
         .map_err(|error| failed_primary(&path, error, limits.max_asset_observation_bytes))?;
-    Ok((path, AssetHandle::Bytes(bytes.into())))
+    Ok(path)
 }
 
 fn check_start(options: &ImportOptions) -> Result<(), ImportError> {

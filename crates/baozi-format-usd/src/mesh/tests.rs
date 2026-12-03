@@ -490,7 +490,7 @@ def Mesh "Animated"
     let importer = Importer::default().with_format(MeshCase(|context: &mut ImportContext<'_>| {
         let budget = DecodeBudget::new(*context.limits(), context.budget());
         let bytes = context.read_primary()?;
-        let layer = crate::usda::read(&bytes, &budget, context)?;
+        let layer = crate::usda::read(&bytes, &budget, context, &|_| Ok(()))?;
         Ok(read(&layer.prims[0], std::iter::empty(), &budget, context)?.mesh)
     }));
     let strict = importer.options().clone().with_mode(ImportMode::Strict);

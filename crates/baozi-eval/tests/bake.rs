@@ -50,6 +50,58 @@ fn bakes_the_selected_clip_and_keeps_the_authored_scene() {
 }
 
 #[test]
+fn bake_clip_with_applies_limits_and_the_unifier_and_propagates_cancellation() {
+    let mut primitive = bound_triangle();
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Corner,
+        vec![[0.0, 0.0, 1.0]; 3],
+    ));
+    let mut scene = skinned(primitive);
+    let clip = translation_clip(&mut scene, NodeId(0), [2.0, 0.0, 0.0]);
+    let original = scene.clone();
+    let evaluator = SceneEvaluator::new();
+    let unify = |source: &Primitive, _, _| {
+        let mut unified = source.clone();
+        unified.normals.as_mut().unwrap().domain = AttributeDomain::Vertex;
+        Ok(unified)
+    };
+    let mut options = BakeOptions::default().with_vertex_unifier(&unify);
+    options.max_meshes = 0;
+    assert_eq!(
+        evaluator.bake_clip_with(&scene, clip, 0.5, &options),
+        Err(EvalError::LimitExceeded("baked meshes"))
+    );
+    options.max_meshes = 1;
+    let baked = evaluator
+        .bake_clip_with(&scene, clip, 0.5, &options)
+        .unwrap();
+    let primitive = &baked.meshes[0].primitives[0];
+    assert_eq!(
+        primitive.normals.as_ref().unwrap().domain,
+        AttributeDomain::Vertex
+    );
+    assert_eq!(primitive.positions.get_f64(0), [1.0, 0.0, 0.0]);
+    assert!(baked.animations.is_empty());
+
+    let token = CancellationToken::new();
+    options.cancellation = Some(token.clone());
+    let cancelling_unifier = |source: &Primitive, vertices, indices| {
+        token.cancel();
+        unify(source, vertices, indices)
+    };
+    let options = options.with_vertex_unifier(&cancelling_unifier);
+    assert_eq!(
+        evaluator.bake_clip_with(&scene, clip, 0.5, &options),
+        Err(EvalError::Cancelled)
+    );
+    assert_eq!(
+        evaluator.bake_clip_with(&scene, clip, 0.5, &options),
+        Err(EvalError::Cancelled)
+    );
+    assert_eq!(scene, original);
+}
+
+#[test]
 fn sampled_visibility_is_baked_on_nodes_and_relocated_skin_hosts() {
     let mut scene = Scene::new();
     let parent = scene.add_root_node(Node::new());

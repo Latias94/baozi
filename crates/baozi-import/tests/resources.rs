@@ -1,12 +1,16 @@
 use baozi_core::SharedBytes;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use baozi_core::Scene;
 use baozi_import::{
-    AssetHandle, AssetIo, AssetPath, AssetStream, DecodeBudget, FormatImporter, FormatInfo,
-    FormatRegistry, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    Importer, IoError, MemoryAssetIo, PathError, Severity, SharedByteBudget, SourceLocation,
+    AssetHandle, AssetIo, AssetPath, AssetStream, CancellationToken, DecodeBudget, FormatImporter,
+    FormatInfo, FormatRegistry, ImportContext, ImportError, ImportErrorKind, ImportLimits,
+    ImportMode, Importer, IoError, MemoryAssetIo, PathError, Severity, SharedByteBudget,
+    SourceLocation,
     util::uri::{data_uri_byte_len, decode_data_uri, split_data_uri},
 };
 
@@ -80,6 +84,57 @@ impl Seek for ShortStream {
         match at {
             SeekFrom::End(0) => Ok(self.admitted),
             _ => self.bytes.seek(at),
+        }
+    }
+}
+
+#[test]
+fn primary_read_progress_advances_by_chunk_and_can_cancel() {
+    const LENGTH: usize = 256 * 1024;
+    let io = TestIo(|_: &str| Ok(ShortStream::handle(vec![42; LENGTH], LENGTH as u64)));
+    let path = AssetPath::new("model.toy").unwrap();
+    let importer = importer(|ctx| {
+        assert_eq!(ctx.read_primary()?.len(), LENGTH);
+        assert_eq!(ctx.read_primary()?.len(), LENGTH);
+        Ok(())
+    });
+    for cancel in [false, true] {
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let observed = stages.clone();
+        let token = CancellationToken::new();
+        let options = importer
+            .options()
+            .clone()
+            .with_cancellation(token.clone())
+            .with_progress(move |event| {
+                observed
+                    .lock()
+                    .unwrap()
+                    .push((event.stage.to_owned(), event.fraction));
+                if cancel && event.stage == "read" {
+                    token.cancel();
+                }
+            });
+        let result = importer.read_asset_with(&io, &path, &options);
+        let observed = stages.lock().unwrap();
+        assert_eq!(observed[0], ("probe".into(), Some(0.0)));
+        assert_eq!(observed[1], ("parse".into(), None));
+        let fractions: Vec<_> = observed
+            .iter()
+            .filter(|(stage, _)| stage == "read")
+            .map(|(_, fraction)| fraction.unwrap())
+            .collect();
+        if cancel {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ImportErrorKind::Cancelled
+            ));
+            assert_eq!(fractions, [0.25]);
+            assert_eq!(observed.len(), 3);
+        } else {
+            result.unwrap();
+            assert_eq!(fractions, [0.25, 0.5, 0.75, 1.0]);
+            assert_eq!(observed.last().unwrap(), &("complete".into(), Some(1.0)));
         }
     }
 }

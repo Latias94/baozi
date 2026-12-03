@@ -7,10 +7,12 @@ mod tests;
 mod value;
 mod variants;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::RefCell};
 
+use baozi_core::ProgressCounter;
 use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
+use crate::ParseProgress;
 use crate::layer::{Field, Layer, ListOp, Name, Prim, Property, Specifier, Value, push};
 
 use self::lexer::{Kind, Lexer, Token};
@@ -24,6 +26,7 @@ pub(crate) fn read<'a>(
     bytes: &'a [u8],
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
+    report: &ParseProgress<'_>,
 ) -> Result<Layer<'a>, ImportError> {
     ctx.check_cancelled()?;
     ImportLimits::check_bytes(
@@ -31,7 +34,9 @@ pub(crate) fn read<'a>(
         bytes.len() as u64,
         ctx.limits().max_file_bytes,
     )?;
-    let mut lex = Lexer::new(bytes, budget, ctx)?;
+    report(0.0)?;
+    let progress = RefCell::new(ProgressCounter::new(bytes.len() as u64, 256 * 1024, 20));
+    let mut lex = Lexer::new(bytes, budget, ctx, &progress, report)?;
     let token = lex.next()?;
     let mut parser = Parser {
         lex,
@@ -42,6 +47,7 @@ pub(crate) fn read<'a>(
     };
     let layer = parser.layer()?;
     ctx.check_cancelled()?;
+    report(1.0)?;
     Ok(layer)
 }
 

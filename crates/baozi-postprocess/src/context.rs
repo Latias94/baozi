@@ -173,6 +173,7 @@ pub enum ArenaEdit {
 pub struct PassContext<'a> {
     cancellation: Option<CancellationToken>,
     progress: Option<&'a PostProcessProgressCallback<'a>>,
+    pub(crate) pass_progress: Option<(f32, f32)>,
     diagnostics: Vec<PostProcessDiagnostic>,
     max_diagnostics: usize,
     arena_remap: Option<ArenaRemap>,
@@ -198,6 +199,7 @@ impl<'a> PassContext<'a> {
         Self {
             cancellation: None,
             progress: None,
+            pass_progress: None,
             diagnostics: Vec::new(),
             max_diagnostics: 1024,
             arena_remap: None,
@@ -300,6 +302,18 @@ impl<'a> PassContext<'a> {
         self.cancellation.as_ref()
     }
 
+    /// Reports progress within a pass and checks cancellation before and after the callback.
+    /// Supply fractions in nondecreasing order from `0.0` to `1.0`. The pipeline maps them into
+    /// the pass's share of overall pipeline progress. A standalone pass reports them directly.
+    pub fn report_subprogress(&self, pass: &str, fraction: f32) -> Result<(), PostProcessError> {
+        self.check_cancelled()?;
+        let fraction = self.pass_progress.map_or(fraction, |(start, end)| {
+            (start + (end - start) * fraction).min(1.0 - f32::EPSILON)
+        });
+        self.report_progress(pass, fraction);
+        self.check_cancelled()
+    }
+
     /// Records a warning with the pass name as its diagnostic code.
     pub fn warn(&mut self, pass: &'static str, message: impl Into<String>) {
         self.warn_with_code(pass, pass, message);
@@ -333,6 +347,7 @@ impl<'a> PassContext<'a> {
         Self {
             cancellation: self.cancellation.clone(),
             progress: None,
+            pass_progress: None,
             diagnostics: Vec::new(),
             max_diagnostics: self.remaining_diagnostics(),
             arena_remap: None,

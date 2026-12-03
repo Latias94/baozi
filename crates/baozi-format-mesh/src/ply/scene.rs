@@ -1,7 +1,7 @@
 use baozi_core::{
     ColorChannel, CustomAttribute, CustomAttributeData, LogicalMesh, MeshId, MeshInstance,
-    MeshInstanceId, Node, NodeId, Positions, Primitive, Scene, TexcoordValues, TopologyKind,
-    TypedAttribute,
+    MeshInstanceId, Node, NodeId, Positions, Primitive, ProgressCounter, Scene, TexcoordValues,
+    TopologyKind, TypedAttribute,
 };
 use baozi_import::util::alloc::try_reserve;
 use baozi_import::{ByteReservation, ImportContext, ImportError, ImportLimits};
@@ -38,7 +38,19 @@ impl<'a> Header<'a> {
             .iter()
             .all(Option::is_some);
         let mut body = Body::new(ctx, &self, text)?;
-        ctx.report_progress("ply-body", None)?;
+        ctx.report_progress("ply-body", Some(0.0))?;
+        let total = self.elements.iter().fold(0_u64, |total, element| {
+            total.saturating_add(element.count as u64)
+        });
+        let mut progress = ProgressCounter::new(total, 4096, 20);
+        let mut completed = 0_u64;
+        let mut record_read = |ctx: &ImportContext<'_>| {
+            completed = completed.saturating_add(1);
+            if let Some(fraction) = progress.advance(completed) {
+                ctx.report_progress("ply-body", Some(fraction))?;
+            }
+            Ok::<(), ImportError>(())
+        };
         let mut vertex = Primitive::default();
         let mut surfaces = Vec::new();
         let mut indices = Indices::new(vertices, limits.max_indices);
@@ -60,7 +72,14 @@ impl<'a> Header<'a> {
                     allow_unknown_elements,
                 )?;
             }
-            let primitive = element.read(ctx, &mut body, kind, has_vertex_normals, &mut indices)?;
+            let primitive = element.read(
+                ctx,
+                &mut body,
+                kind,
+                has_vertex_normals,
+                &mut indices,
+                &mut record_read,
+            )?;
             if kind == Kind::Vertex {
                 vertex = primitive;
             } else if primitive
@@ -70,6 +89,9 @@ impl<'a> Header<'a> {
             {
                 push(&mut surfaces, primitive, "PLY primitives")?;
             }
+        }
+        if total == 0 {
+            ctx.report_progress("ply-body", Some(1.0))?;
         }
         drop(staging);
         ctx.check_cancelled()?;

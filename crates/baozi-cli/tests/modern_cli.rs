@@ -37,6 +37,42 @@ fn failure(output: &Output, code: i32, message: &str) {
     assert!(!output.stderr.contains(&0x1b), "{output:?}");
 }
 
+#[test]
+fn progress_stays_on_stderr_and_quiet_keeps_identical_json() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in ["first.obj", "second.obj"] {
+        fs::write(dir.path().join(path), TRIANGLE_OBJ).unwrap();
+    }
+    for args in [
+        &["inspect", "first.obj", "--json"][..],
+        &["validate", "first.obj", "--json"],
+        &["validate", "first.obj", "second.obj", "--json"],
+        &["diff", "first.obj", "second.obj", "--json"],
+    ] {
+        let baseline = run(dir.path(), args);
+        assert!(report(&baseline).is_object());
+        let mut progress_args = args.to_vec();
+        progress_args.push("--progress");
+        let progress = run(dir.path(), &progress_args);
+        assert!(progress.status.success(), "{progress:?}");
+        assert_eq!(progress.stdout, baseline.stdout);
+        let stderr = String::from_utf8(progress.stderr).unwrap();
+        assert!(stderr.contains("progress: import probe 0%"), "{stderr}");
+        if args[0] == "validate" && args.len() == 4 {
+            let first = stderr.find("[1/2] first.obj\n").unwrap();
+            let second = stderr.find("[2/2] second.obj\n").unwrap();
+            assert!(first < second);
+        }
+        if args[0] == "diff" {
+            assert!(stderr.contains("progress: diff compare"), "{stderr}");
+        }
+        progress_args.push("--quiet");
+        let quiet = run(dir.path(), &progress_args);
+        assert_eq!(report(&quiet), report(&baseline));
+        assert_eq!(quiet.stdout, baseline.stdout);
+    }
+}
+
 fn write_tree_scene(dir: &Path) {
     let geometry: Vec<_> = [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0]
         .into_iter()

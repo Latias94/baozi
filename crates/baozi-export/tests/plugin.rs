@@ -372,6 +372,85 @@ fn checks_cancellation_before_encoding_and_before_publishing_to_sink() {
 }
 
 #[test]
+fn cancellation_inside_a_custom_validation_policy_reaches_core_validation() {
+    use baozi_core::ValidationError;
+
+    struct ValidatingFormat(CancellationToken);
+
+    impl FormatExporter for ValidatingFormat {
+        fn info(&self) -> ExportFormatInfo {
+            ExportFormatInfo::new("validate", "Test Validator", &["validation"])
+        }
+
+        fn validate_scene(&self, scene: &Scene) -> Result<(), ValidationError> {
+            self.0.cancel();
+            let result = scene.validate_allowing_sparse_morph_conflicts();
+            assert_eq!(result, Err(ValidationError::Cancelled));
+            result
+        }
+
+        fn export(
+            &self,
+            _: &Scene,
+            _: &mut ExportContext<'_>,
+            _: &mut dyn Write,
+        ) -> Result<(), ExportError> {
+            panic!("validation cancellation reached encoding")
+        }
+    }
+
+    let token = CancellationToken::new();
+    let error = Exporter::default()
+        .with_format(ValidatingFormat(token.clone()))
+        .with_cancellation(token)
+        .export_to_bytes("scene.validation", &Scene::new())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+    let error = ExportError::from(ValidationError::Cancelled);
+    assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+}
+
+#[test]
+fn a_progress_callback_can_cancel_during_one_large_write() {
+    struct Payload;
+
+    impl FormatExporter for Payload {
+        fn info(&self) -> ExportFormatInfo {
+            ExportFormatInfo::new("payload", "Payload", &["payload"])
+        }
+
+        fn export(
+            &self,
+            _: &Scene,
+            _: &mut ExportContext<'_>,
+            writer: &mut dyn Write,
+        ) -> Result<(), ExportError> {
+            writer.write_all(&vec![0; 1024 * 1024])?;
+            Ok(())
+        }
+    }
+
+    let token = CancellationToken::new();
+    let callback_token = token.clone();
+    let encode_events = AtomicUsize::new(0);
+    let exporter = Exporter::default()
+        .with_format(Payload)
+        .with_cancellation(token)
+        .with_progress(move |event| {
+            if event.stage == "encode" && encode_events.fetch_add(1, Ordering::Relaxed) == 1 {
+                assert_eq!(event.fraction, None);
+                callback_token.cancel();
+            }
+        });
+    let mut bytes = Vec::new();
+    let error = exporter
+        .export_to_writer("asset.payload", &Scene::new(), &mut bytes)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+    assert_eq!(bytes.len(), 256 * 1024);
+}
+
+#[test]
 fn cancellation_from_inside_a_sink_write_finishes_publication() {
     let (exporter, _) = exporter();
     let token = CancellationToken::new();

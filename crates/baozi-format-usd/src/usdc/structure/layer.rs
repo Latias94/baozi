@@ -1,10 +1,12 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use baozi_core::ProgressCounter;
 use baozi_import::util::alloc::try_reserve_map;
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
 use crate::{
+    ParseProgress,
     layer::{
         Field, Layer, MAX_VARIANT_DEPTH, Prim, Property, Specifier, Value, Variant, VariantSet,
         push,
@@ -36,6 +38,9 @@ struct PrimReader<'t, 'a, 'io> {
     values: &'t Values<'t, 'a, 'io>,
     variants: VariantPaths<'t>,
     pending: Scratch<PendingPrim>,
+    report: &'t ParseProgress<'t>,
+    emitted: u64,
+    progress: ProgressCounter,
 }
 
 impl<'a> PrimReader<'_, 'a, '_> {
@@ -64,6 +69,14 @@ impl<'a> PrimReader<'_, 'a, '_> {
             let index = layer.prims.len();
             push(&mut layer.prims, prim, values.budget)?;
             self.queue_prims(id, Some(index), depth + 1)?;
+            self.emitted += 1;
+            if let Some(fraction) = self
+                .progress
+                .advance(self.emitted)
+                .filter(|&fraction| fraction < 1.0)
+            {
+                (self.report)(0.75 + 0.25 * fraction)?;
+            }
         }
         Ok(())
     }
@@ -180,6 +193,7 @@ impl<'a> Tables<'a> {
         &self,
         budget: &DecodeBudget,
         ctx: &ImportContext<'_>,
+        report: &ParseProgress<'_>,
     ) -> Result<Layer<'a>, ImportError> {
         let values = Values::new(self, self.body.len(), budget, ctx);
         let root = self
@@ -193,12 +207,15 @@ impl<'a> Tables<'a> {
             })
             .ok_or_else(|| invalid("USDC is missing its pseudo-root spec"))?;
         let variants = self.variant_paths(ctx)?;
-        let prim_count = self.validate_child_lists(root, &variants, &values)?;
+        let prim_count = self.validate_child_lists(root, &variants, &values, report)?;
         let mut reader = PrimReader {
             tables: self,
             values: &values,
             variants,
             pending: Scratch::new(prim_count, "USDC prim traversal", ctx)?,
+            report,
+            emitted: 0,
+            progress: ProgressCounter::new(prim_count as u64, 4096, 20),
         };
         let mut layer = Layer::default();
         self.metadata(self.spec(root)?, &mut layer.fields, &values)?;
@@ -272,6 +289,7 @@ impl<'a> Tables<'a> {
         root: u32,
         variants: &VariantPaths<'_>,
         values: &Values<'_, 'a, '_>,
+        report: &ParseProgress<'_>,
     ) -> Result<usize, ImportError> {
         let mut listed = Scratch::filled(
             self.specs.rows.len(),
@@ -282,8 +300,12 @@ impl<'a> Tables<'a> {
         let mut node_count = 0;
         let mut prim_count = 0;
         listed.rows[root as usize] = true;
+        let mut progress = ProgressCounter::new(self.paths.order.rows.len() as u64, 4096, 20);
         for (row, &id) in self.paths.order.rows.iter().enumerate() {
             checkpoint(values.ctx, row)?;
+            if let Some(fraction) = progress.advance(row as u64) {
+                report(0.5 + 0.25 * fraction)?;
+            }
             let Some(spec) = self.specs.rows[id as usize] else {
                 continue;
             };
@@ -349,6 +371,7 @@ impl<'a> Tables<'a> {
                 ));
             }
         }
+        report(0.75)?;
         Ok(prim_count)
     }
 

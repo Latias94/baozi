@@ -29,6 +29,7 @@ pub use context::ImportContext;
 pub use control::{ProgressCallback, ProgressEvent};
 pub use diagnostic::{Diagnostic, Severity, SourceLocation};
 pub use error::{ImportError, ImportErrorKind, IoError};
+pub use format::MatchConfidence as ProbeConfidence;
 pub use format::{
     AssetDependency, DependencyKind, FormatImporter, FormatInfo, ImportMode, MatchConfidence,
     ProbeInput, SceneSummary,
@@ -42,5 +43,5 @@ pub use options::{CustomPropertiesOptions, ImageLoadPolicy, ImportOption, Import
 pub use path::{AssetPath, PathError};
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 pub use rayon::{ThreadPool, ThreadPoolBuilder};
-pub use registry::{FormatRegistry, Importer};
+pub use registry::{FormatProbe, FormatRegistry, Importer};
 pub use report::ImportReport;

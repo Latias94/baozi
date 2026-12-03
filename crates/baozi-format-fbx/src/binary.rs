@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 
+use baozi_core::ProgressCounter;
 use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{
     ByteReservation, CancellationToken, ImportContext, ImportError, SharedByteBudget,
@@ -28,20 +29,27 @@ pub(crate) fn parse<'a>(
     context: &ImportContext<'_>,
 ) -> Result<Parsed<'a>, ImportError> {
     let budget = context.budget();
+    context.report_progress("fbx-parse", Some(0.0))?;
+    let progress = RefCell::new(ProgressCounter::new(source.len() as u64, 256 * 1024, 20));
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     if let Some(pool) = context
         .thread_pool()
         .filter(|pool| pool.current_num_threads() > 1)
     {
-        match parse_parallel(source, context, pool, &budget) {
-            Ok(parsed) => return Ok(parsed),
+        match parse_parallel(source, context, pool, &budget, &progress) {
+            Ok(parsed) => {
+                context.report_progress("fbx-parse", Some(1.0))?;
+                return Ok(parsed);
+            }
             Err(error) if matches!(error.kind(), baozi_import::ImportErrorKind::Cancelled) => {
                 return Err(error);
             }
             Err(_) => {}
         }
     }
-    parse_tree(source, context, &budget, ArrayRead::Eager).map(AdmittedTree::commit)
+    let parsed = parse_tree(source, context, &budget, ArrayRead::Eager, &progress)?;
+    context.report_progress("fbx-parse", Some(1.0))?;
+    Ok(parsed.commit())
 }
 
 /// Validates record and property spans without inflating compressed arrays.
@@ -49,7 +57,17 @@ pub(crate) fn parse_metadata<'a>(
     source: &'a [u8],
     context: &ImportContext<'_>,
 ) -> Result<Parsed<'a>, ImportError> {
-    parse_tree(source, context, &context.budget(), ArrayRead::Metadata).map(AdmittedTree::commit)
+    context.report_progress("fbx-parse", Some(0.0))?;
+    let progress = RefCell::new(ProgressCounter::new(source.len() as u64, 256 * 1024, 20));
+    let parsed = parse_tree(
+        source,
+        context,
+        &context.budget(),
+        ArrayRead::Metadata,
+        &progress,
+    )?;
+    context.report_progress("fbx-parse", Some(1.0))?;
+    Ok(parsed.commit())
 }
 
 #[derive(Clone, Copy)]
@@ -77,6 +95,7 @@ fn parse_tree<'a>(
     context: &ImportContext<'_>,
     budget: &SharedByteBudget,
     arrays: ArrayRead,
+    progress: &RefCell<ProgressCounter>,
 ) -> Result<AdmittedTree<'a>, ImportError> {
     context.check_cancelled()?;
     if !has_magic(source) {
@@ -90,6 +109,7 @@ fn parse_tree<'a>(
         big_endian: source[ENDIAN_OFFSET] == 1,
         arrays,
         admission: &admission,
+        progress,
     };
     let version = reader.u32()?;
     check_version(version)?;
@@ -109,9 +129,18 @@ struct Reader<'a, 'b> {
     big_endian: bool,
     arrays: ArrayRead,
     admission: &'b RefCell<ByteReservation>,
+    progress: &'b RefCell<ProgressCounter>,
 }
 
 impl<'a> Reader<'a, '_> {
+    fn report(&self, context: &ImportContext<'_>, position: usize) -> Result<(), ImportError> {
+        let fraction = self.progress.borrow_mut().advance(position as u64);
+        if let Some(fraction) = fraction.filter(|&value| value < 1.0) {
+            context.report_progress("fbx-parse", Some(fraction))?;
+        }
+        Ok(())
+    }
+
     fn reserve(
         &self,
         resource: &'static str,
@@ -192,6 +221,7 @@ impl<'a> Reader<'a, '_> {
         let mut nodes = Vec::new();
         loop {
             context.check_cancelled()?;
+            self.report(context, self.offset)?;
             let end = self.record_word()?;
             let count = self.record_word()?;
             let property_length = self.record_word()?;
@@ -241,6 +271,7 @@ impl<'a> Reader<'a, '_> {
         for _ in 0..count {
             context.check_cancelled()?;
             let property = self.property(context)?;
+            self.report(context, self.offset)?;
             self.reserve_row(&mut properties, context)?;
             properties.push(property);
         }
@@ -307,7 +338,13 @@ impl<'a> Reader<'a, '_> {
                 ArrayRead::Metadata => return Ok(Array::Compressed { count }),
                 ArrayRead::Eager => {
                     self.reserve(INFLATED_BYTES, decoded_length, context)?;
-                    Cow::Owned(inflate(bytes, decoded_length, context.cancellation())?)
+                    let start = self.offset - bytes.len();
+                    Cow::Owned(inflate(
+                        bytes,
+                        decoded_length,
+                        context.cancellation(),
+                        |read| self.report(context, start + read),
+                    )?)
                 }
                 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
                 ArrayRead::Deferred => {
@@ -341,8 +378,9 @@ fn parse_parallel<'a>(
     context: &ImportContext<'_>,
     pool: &rayon::ThreadPool,
     budget: &SharedByteBudget,
+    progress: &RefCell<ProgressCounter>,
 ) -> Result<Parsed<'a>, ImportError> {
-    let mut pending = parse_tree(source, context, budget, ArrayRead::Deferred)?;
+    let mut pending = parse_tree(source, context, budget, ArrayRead::Deferred, progress)?;
     let token = context.cancellation();
     pool.install(|| inflate_nodes(&mut pending.parsed.nodes, token))?;
     Ok(pending.commit())
@@ -367,7 +405,9 @@ fn inflate_nodes(nodes: &mut [FbxNode<'_>], token: &CancellationToken) -> Result
                 else {
                     return None;
                 };
-                match inflate(bytes, count as u64 * encoding.width() as u64, token) {
+                match inflate(bytes, count as u64 * encoding.width() as u64, token, |_| {
+                    Ok(())
+                }) {
                     Ok(output) => {
                         *array = Array::Binary {
                             encoding,
@@ -389,6 +429,7 @@ fn inflate(
     input: &[u8],
     decoded_length: u64,
     token: &CancellationToken,
+    mut on_chunk: impl FnMut(usize) -> Result<(), ImportError>,
 ) -> Result<Vec<u8>, ImportError> {
     const CHUNK: usize = 8 * 1024;
 
@@ -439,6 +480,7 @@ fn inflate(
             try_reserve_exact(&mut output, additional, INFLATED_BYTES)?;
         }
         output.extend_from_slice(&block[..written]);
+        on_chunk(decoder.total_in() as usize)?;
         if status == Status::StreamEnd {
             check_cancelled(token)?;
             return Ok(output);

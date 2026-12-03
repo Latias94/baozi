@@ -133,6 +133,14 @@ required-features = ["format-vrm"]
 name = "custom_pass_and_exporter"
 required-features = ["postprocess", "export"]
 
+[[example]]
+name = "asset_pipeline"
+required-features = ["fs", "format-fbx", "format-gltf", "format-usd", "format-obj", "postprocess", "fingerprint", "image-codec", "eval", "export-gltf"]
+
+[[example]]
+name = "animation_and_skinning"
+required-features = ["fs", "format-gltf", "format-usd", "eval", "postprocess", "export-gltf"]
+
 [[bench]]
 name = "import_baseline"
 harness = false

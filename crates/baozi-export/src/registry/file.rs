@@ -72,9 +72,7 @@ impl Exporter {
             directory,
             file: None,
         };
-        let encoded = format
-            .export(scene, &mut context, &mut primary)
-            .and_then(|()| context.check_cancelled());
+        let encoded = super::encode_to_writer(format, scene, &mut context, &mut primary);
         let primary = primary.finish(name, encoded)?;
         context.report_progress("publish", None)?;
         let policy = options

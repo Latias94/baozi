@@ -10,12 +10,24 @@ pub struct ExportReport {
     pub diagnostics: Vec<ExportDiagnostic>,
     /// Names of the resources written alongside the primary asset, in staging order.
     pub written_sidecars: Vec<String>,
+    pub(crate) loss_occurred: bool,
+    pub(crate) diagnostics_truncated: bool,
 }
 
 impl ExportReport {
-    /// Returns whether the report contains any representation loss diagnostics.
+    /// Returns whether the encoder reported any representation loss, regardless of the diagnostic limit.
+    pub fn loss_occurred(&self) -> bool {
+        self.loss_occurred
+    }
+
+    /// Returns whether the diagnostic limit omitted any distinct representation loss warning.
+    pub fn diagnostics_truncated(&self) -> bool {
+        self.diagnostics_truncated
+    }
+
+    /// Returns whether the encoder reported losses or the report contains loss diagnostics.
     pub fn has_losses(&self) -> bool {
-        !self.diagnostics.is_empty()
+        self.loss_occurred() || !self.diagnostics.is_empty()
     }
 
     /// Returns whether the export reported no representation losses.
@@ -34,6 +46,8 @@ mod tests {
             format: ExportFormatInfo::new("test", "Test", &[]),
             diagnostics: Vec::new(),
             written_sidecars: vec!["companion.bin".into()],
+            loss_occurred: false,
+            diagnostics_truncated: false,
         };
         assert!(!report.has_losses());
         assert!(report.is_lossless());

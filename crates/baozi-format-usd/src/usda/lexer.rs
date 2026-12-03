@@ -1,9 +1,12 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::str;
 
+use baozi_core::ProgressCounter;
 use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits, SourceLocation};
 
 use super::{MAX_IDENTIFIER_BYTES, MAX_NESTING};
+use crate::ParseProgress;
 
 const BLOCK: usize = 4096;
 const TEXT: &str = "USDA decoded text";
@@ -45,6 +48,8 @@ pub(super) struct Lexer<'a, 'b, 'ctx> {
     next_poll: usize,
     budget: &'b DecodeBudget,
     ctx: &'b ImportContext<'ctx>,
+    progress: &'b RefCell<ProgressCounter>,
+    report: &'b ParseProgress<'b>,
 }
 
 impl<'a, 'b, 'ctx> Lexer<'a, 'b, 'ctx> {
@@ -52,6 +57,8 @@ impl<'a, 'b, 'ctx> Lexer<'a, 'b, 'ctx> {
         bytes: &'a [u8],
         budget: &'b DecodeBudget,
         ctx: &'b ImportContext<'ctx>,
+        progress: &'b RefCell<ProgressCounter>,
+        report: &'b ParseProgress<'b>,
     ) -> Result<Self, ImportError> {
         let mut lexer = Self {
             bytes,
@@ -59,6 +66,8 @@ impl<'a, 'b, 'ctx> Lexer<'a, 'b, 'ctx> {
             next_poll: 0,
             budget,
             ctx,
+            progress,
+            report,
         };
         lexer.header()?;
         validate_utf8(bytes, ctx)?;
@@ -446,6 +455,10 @@ impl<'a, 'b, 'ctx> Lexer<'a, 'b, 'ctx> {
         if self.at >= self.next_poll {
             self.ctx.check_cancelled()?;
             self.next_poll = self.at.saturating_add(BLOCK);
+            let fraction = self.progress.borrow_mut().advance(self.at as u64);
+            if let Some(fraction) = fraction.filter(|&fraction| fraction < 1.0) {
+                (self.report)(fraction)?;
+            }
         }
         Ok(())
     }

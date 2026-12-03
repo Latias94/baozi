@@ -1,6 +1,37 @@
 use super::triangle;
 use baozi_core::*;
 
+#[test]
+fn cancelled_validation_returns_no_proof_and_preserves_legacy_validation() {
+    let scene = Scene::new();
+    let token = CancellationToken::new();
+    let validated = scene.validate_with_cancellation(&token).unwrap();
+    assert!(std::ptr::eq(validated.into_inner(), &scene));
+    token.cancel();
+    assert_eq!(
+        scene.validate_with_cancellation(&token).unwrap_err(),
+        ValidationError::Cancelled
+    );
+    assert_eq!(scene.validate(), Ok(()));
+}
+
+#[test]
+fn validation_policy_honors_cancellation_in_existing_validators() {
+    let scene = Scene::new();
+    let token = CancellationToken::new();
+    let result = scene.validate_with_policy(&token, |scene| {
+        token.cancel();
+        assert_eq!(scene.validate(), Err(ValidationError::Cancelled));
+        assert_eq!(
+            scene.validate_allowing_sparse_morph_conflicts(),
+            Err(ValidationError::Cancelled)
+        );
+        Ok(())
+    });
+    assert_eq!(result, Err(ValidationError::Cancelled));
+    assert_eq!(scene.validate(), Ok(()));
+}
+
 fn scene_with_primitive(primitive: Primitive) -> Scene {
     Scene {
         meshes: vec![LogicalMesh::new(vec![primitive])],

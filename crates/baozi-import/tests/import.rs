@@ -324,6 +324,57 @@ impl FormatImporter for Probe {
 }
 
 #[test]
+fn probe_helpers_use_only_the_prefix_and_report_ranked_candidates() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let io = CountingIo(reads.clone());
+    let path = AssetPath::new("model.BIN").unwrap();
+    let import = importer(Probe("weak", MatchConfidence::Low))
+        .with_format(Probe("strong", MatchConfidence::High))
+        .with_format(Probe("other-weak", MatchConfidence::Low))
+        .with_format(Named)
+        .with_format_id("named");
+
+    assert!(import.supports_extension(".TOY"));
+    assert!(!import.supports_extension("model.toy"));
+    assert!(!import.supports_extension(""));
+    let from_stream = import.probe_asset(&io, &path).unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), 4096);
+    let mut bytes = vec![0; 128 * 1024];
+    bytes[0] = 42;
+    let from_bytes = import.probe_bytes(path.as_str(), &bytes).unwrap();
+    assert_eq!(from_stream, from_bytes);
+    assert_eq!(from_bytes.format.id, "strong");
+    assert_eq!(from_bytes.confidence, ProbeConfidence::High);
+    let candidates: Vec<_> = from_bytes
+        .candidates
+        .iter()
+        .map(|(format, _)| format.id)
+        .collect();
+    assert_eq!(candidates, ["strong", "weak", "other-weak"]);
+
+    let import = import.with_format(Probe("tie", MatchConfidence::High));
+    let error = import.probe_bytes(path.as_str(), &bytes).unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::AmbiguousFormat(ids) if ids == &["strong", "tie"])
+    );
+    bytes[0] = 0;
+    let error = import.probe_bytes(path.as_str(), &bytes).unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::UnknownFormat(unknown) if *unknown == path));
+
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let import = import.with_cancellation(token).with_progress(move |event| {
+        assert_eq!(event.stage, "probe");
+        cancel.cancel();
+    });
+    let error = import.probe_asset(&io, &path).unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    assert_eq!(reads.load(Ordering::Relaxed), 4096);
+    let error = import.probe_bytes(path.as_str(), &bytes).unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+}
+
+#[test]
 fn probing_uses_the_seekable_length_and_ranks_or_rejects_ties() {
     let bytes_read = Arc::new(AtomicUsize::new(0));
     let io = CountingIo(bytes_read.clone());

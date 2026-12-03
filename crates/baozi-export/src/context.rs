@@ -10,6 +10,11 @@ use crate::{
     ExportReport, ExportedAssets,
 };
 
+mod progress;
+
+#[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
+pub(crate) use progress::EncodeProgress;
+
 /// A single representation loss reported in Lenient mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -43,6 +48,8 @@ pub struct ExportContext<'a> {
     options: &'a ExportOptions,
     diagnostics: Vec<ExportDiagnostic>,
     seen_diagnostics: HashSet<ExportDiagnostic>,
+    loss_occurred: bool,
+    diagnostics_truncated: bool,
     pub(crate) sidecars: Option<Vec<(String, SidecarBytes)>>,
     sidecar_names: HashMap<String, SidecarName>,
 }
@@ -95,6 +102,8 @@ impl<'a> ExportContext<'a> {
             options,
             diagnostics: Vec::new(),
             seen_diagnostics: HashSet::new(),
+            loss_occurred: false,
+            diagnostics_truncated: false,
             sidecars: sidecars.then(Vec::new),
             sidecar_names: HashMap::new(),
         }
@@ -177,11 +186,17 @@ impl<'a> ExportContext<'a> {
         if self.mode() == ExportMode::Strict {
             return Err(ExportError::unsupported(code, message));
         }
-        if self.diagnostics.len() < self.options.max_diagnostics() {
+        self.loss_occurred = true;
+        if !self.diagnostics_truncated {
             let diagnostic = ExportDiagnostic::new(code, message);
-            if !self.seen_diagnostics.contains(&diagnostic) {
+            if self.seen_diagnostics.contains(&diagnostic) {
+                return Ok(());
+            }
+            if self.diagnostics.len() < self.options.max_diagnostics() {
                 self.seen_diagnostics.insert(diagnostic.clone());
                 self.diagnostics.push(diagnostic);
+            } else {
+                self.diagnostics_truncated = true;
             }
         }
         Ok(())
@@ -244,6 +259,8 @@ impl<'a> ExportContext<'a> {
         ExportReport {
             format,
             diagnostics: self.diagnostics,
+            loss_occurred: self.loss_occurred,
+            diagnostics_truncated: self.diagnostics_truncated,
             written_sidecars: self
                 .sidecars
                 .into_iter()
@@ -254,26 +271,22 @@ impl<'a> ExportContext<'a> {
     }
 
     pub(crate) fn into_assets_and_report(
-        self,
+        mut self,
         format: ExportFormatInfo,
         primary: Vec<u8>,
     ) -> (ExportedAssets, ExportReport) {
-        let sidecars = self.sidecars.unwrap_or_default();
-        let written_sidecars = sidecars.iter().map(|(name, _)| name.clone()).collect();
-        (
-            ExportedAssets::new(
-                self.name,
-                primary,
-                sidecars
-                    .into_iter()
-                    .map(|(name, bytes)| (name, bytes.into_vec()))
-                    .collect(),
-            ),
-            ExportReport {
-                format,
-                diagnostics: self.diagnostics,
-                written_sidecars,
-            },
-        )
+        let sidecars = self.sidecars.take().unwrap_or_default();
+        let name = self.name;
+        let mut report = self.into_report(format);
+        report.written_sidecars = sidecars.iter().map(|(name, _)| name.clone()).collect();
+        let assets = ExportedAssets::new(
+            name,
+            primary,
+            sidecars
+                .into_iter()
+                .map(|(name, bytes)| (name, bytes.into_vec()))
+                .collect(),
+        );
+        (assets, report)
     }
 }

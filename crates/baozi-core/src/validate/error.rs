@@ -140,6 +140,9 @@ pub enum ValidationError {
     /// Both scenes supply unequal values for the named scene metadata key.
     #[error("conflicting scene metadata for key {0:?}")]
     ConflictingSceneMetadata(Box<str>),
+    /// Scene validation observed a cancellation request.
+    #[error("scene validation cancelled")]
+    Cancelled,
 }
 
 /// An attribute stream with an unexpected element or scalar count.

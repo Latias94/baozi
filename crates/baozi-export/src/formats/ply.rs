@@ -4,6 +4,7 @@ use baozi_core::{
     Mat4, NormalTransform, Positions, Primitive, Scene, SceneSpace, TopologyKind, Vec3,
 };
 
+use crate::context::EncodeProgress;
 use crate::util::{placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
@@ -98,11 +99,13 @@ impl FormatExporter for PlyExporter {
         writer.write_all(b"end_header\n")?;
 
         let mut rows = Rows::new(encoding, &mut writer);
+        let total = u64::from(geometry.vertices).saturating_add(geometry.faces as u64);
+        let mut progress = EncodeProgress::new(ctx, total);
         for source in &geometry.sources {
-            source.write_vertices(&mut rows, &vertex, geometry.double, ctx)?;
+            source.write_vertices(&mut rows, &vertex, geometry.double, ctx, &mut progress)?;
         }
         for source in geometry.sources.iter().filter(|source| source.faces() != 0) {
-            source.write_faces(&mut rows, &face, ctx)?;
+            source.write_faces(&mut rows, &face, ctx, &mut progress)?;
         }
         writer.into_inner().map_err(|error| error.into_error())?;
         Ok(())
@@ -274,6 +277,7 @@ impl Source<'_> {
         layout: &Layout<'_>,
         double: bool,
         ctx: &ExportContext<'_>,
+        progress: &mut EncodeProgress<'_, '_>,
     ) -> Result<(), ExportError> {
         let attributes = layout.bind(&self.vertex);
         for vertex in self.vertex_indices() {
@@ -289,6 +293,7 @@ impl Source<'_> {
                 })?;
             }
             attributes.write_row(rows, vertex, &self.transform)?;
+            progress.advance(1)?;
         }
         Ok(())
     }
@@ -298,6 +303,7 @@ impl Source<'_> {
         rows: &mut Rows<'_>,
         layout: &FaceLayout<'_>,
         ctx: &ExportContext<'_>,
+        progress: &mut EncodeProgress<'_, '_>,
     ) -> Result<(), ExportError> {
         let attributes = layout.properties.bind(&self.face);
         if let Some(sizes) = self.primitive.polygon_face_sizes.as_deref() {
@@ -308,6 +314,7 @@ impl Source<'_> {
                     start + corner
                 })?;
                 start += count as usize;
+                progress.advance(1)?;
             }
         } else {
             for face in 0..self.faces() {
@@ -317,6 +324,7 @@ impl Source<'_> {
                     .triangle_corners(face)
                     .ok_or_else(|| invalid("invalid PLY triangle corners"))?;
                 self.write_face(rows, layout, &attributes, face, 3, |corner| corners[corner])?;
+                progress.advance(1)?;
             }
         }
         Ok(())

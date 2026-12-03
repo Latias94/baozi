@@ -7,6 +7,55 @@ fn importer(mode: ImportMode) -> Importer {
     Importer::default().with_format(UsdImporter).with_mode(mode)
 }
 
+#[test]
+fn reports_monotonic_parse_progress_for_usda_and_usdc() {
+    use std::sync::{Arc, Mutex};
+
+    let usda = format!(
+        "#usda 1.0\n#{}\ndef Scope \"Root\" {{}}\n",
+        "s".repeat(900_000)
+    );
+    for (name, bytes) in [
+        ("progress.usda", usda.as_bytes()),
+        (
+            "progress.usdc",
+            include_bytes!("fixtures/moving_mesh.usdc").as_slice(),
+        ),
+    ] {
+        for cancel in [false, true] {
+            let fractions = Arc::new(Mutex::new(Vec::new()));
+            let observed = fractions.clone();
+            let token = baozi_import::CancellationToken::new();
+            let import = importer(ImportMode::Strict)
+                .with_cancellation(token.clone())
+                .with_progress(move |event| {
+                    if event.stage == "usd-parse" {
+                        let fraction = event.fraction.unwrap();
+                        observed.lock().unwrap().push(fraction);
+                        if cancel && fraction > 0.0 && fraction < 1.0 {
+                            token.cancel();
+                        }
+                    }
+                });
+            let result = import.read_bytes(name, bytes);
+            let fractions = fractions.lock().unwrap();
+            assert_eq!(fractions.first(), Some(&0.0));
+            assert!(fractions.windows(2).all(|pair| pair[0] < pair[1]));
+            if cancel {
+                assert!(matches!(
+                    result.unwrap_err().kind(),
+                    ImportErrorKind::Cancelled
+                ));
+                assert_eq!(fractions.len(), 2);
+            } else {
+                result.unwrap();
+                assert!(fractions.len() >= 4);
+                assert_eq!(fractions.last(), Some(&1.0));
+            }
+        }
+    }
+}
+
 fn minimum(scene: &Scene, time: f64) -> [f32; 3] {
     let evaluator = SceneEvaluator::new();
     let mut pose = ScenePose::default();

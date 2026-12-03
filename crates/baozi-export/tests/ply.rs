@@ -5,7 +5,8 @@ use baozi_core::{
     TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_export::formats::ply::PlyEncoding;
-use baozi_export::{ExportErrorKind, ExportMode, Exporter};
+use baozi_export::{CancellationToken, ExportErrorKind, ExportMode, Exporter};
+use std::sync::{Arc, Mutex};
 
 fn mesh(primitive: Primitive) -> LogicalMesh {
     LogicalMesh::new(vec![primitive])
@@ -46,6 +47,84 @@ fn split(bytes: &[u8]) -> (&str, &[u8]) {
         std::str::from_utf8(&bytes[..start]).unwrap(),
         &bytes[start..],
     )
+}
+
+#[test]
+fn zero_diagnostic_budget_still_reports_loss() {
+    let mut scene = scene(Primitive::new(
+        TopologyKind::Points,
+        vec![[0.0_f32; 3]].into(),
+    ));
+    scene.add_material(Material::default());
+    let (_, report) = Exporter::default()
+        .with_max_diagnostics(0)
+        .export_to_bytes("material.ply", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert!(report.loss_occurred());
+    assert!(report.diagnostics_truncated());
+    assert!(report.has_losses());
+    assert!(!report.is_lossless());
+}
+
+#[test]
+fn encode_progress_is_throttled_and_cancellation_stops_before_publication() {
+    let scene = scene(Primitive::new(
+        TopologyKind::Points,
+        vec![[0.0_f32; 3]; 65_536].into(),
+    ));
+    for cancel in [false, true] {
+        let entries = Arc::new(Mutex::new(Vec::new()));
+        let events = entries.clone();
+        let token = CancellationToken::new();
+        let exporter = Exporter::default()
+            .with_cancellation(token.clone())
+            .with_progress(move |event| {
+                events
+                    .lock()
+                    .unwrap()
+                    .push((event.stage.to_owned(), event.fraction));
+                if cancel
+                    && event.stage == "encode"
+                    && event.fraction.is_some_and(|value| value < 1.0)
+                {
+                    token.cancel();
+                }
+            });
+        let mut published = false;
+        let result = exporter.export_to_sink("points.ply", &scene, |_: &str, bytes: &[u8]| {
+            assert!(bytes.len() > 750_000);
+            published = true;
+            Ok(())
+        });
+        let events = entries.lock().unwrap();
+        assert_eq!(events[0], ("validate".into(), Some(0.0)));
+        assert_eq!(events[1], ("encode".into(), None));
+        let fractions: Vec<_> = events
+            .iter()
+            .filter(|(stage, _)| stage == "encode")
+            .filter_map(|(_, value)| *value)
+            .collect();
+        assert_eq!(fractions.first(), Some(&0.0625));
+        if cancel {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ExportErrorKind::Cancelled
+            ));
+            assert!(!published);
+            assert_eq!(events.len(), 3);
+        } else {
+            result.unwrap();
+            assert!(published);
+            assert_eq!(fractions.len(), 16);
+            assert!(fractions.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(fractions.last(), Some(&1.0));
+            assert_eq!(
+                &events[events.len() - 2..],
+                &[("publish".into(), None), ("complete".into(), Some(1.0))]
+            );
+        }
+    }
 }
 
 #[test]

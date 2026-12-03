@@ -6,7 +6,9 @@ use std::path::Path;
 use baozi::{CancellationToken, ImportReport, Importer};
 use serde_json::json;
 
-use super::{Outcome, check_scene_selection, importer, read, write_import_diagnostics};
+use super::{
+    Outcome, check_scene_selection, importer, read, with_import_progress, write_import_diagnostics,
+};
 use crate::cli::ValidateArgs;
 use crate::output::{OutputContext, diagnostics_json};
 
@@ -21,11 +23,12 @@ pub(super) fn run(
         args.scene,
         cancellation,
     );
+    let importer = with_import_progress(importer, args.progress && !output.quiet());
     let [input] = args.inputs.as_slice() else {
         return run_batch(&args, &importer, cancellation, output);
     };
     let report = read(&importer, input, args.scene, !args.json, output)?;
-    validate_scene(&report, input)?;
+    validate_scene(&report, input, cancellation)?;
     if args.json {
         output.json(&json!({
             "valid": true,
@@ -48,9 +51,12 @@ fn run_batch(
     let total = args.inputs.len();
     let mut files = args.json.then(|| Vec::with_capacity(total));
     let mut failed = 0;
-    for input in &args.inputs {
+    for (index, input) in args.inputs.iter().enumerate() {
         if cancellation.is_cancelled() {
             return Ok(Outcome::Failed);
+        }
+        if args.progress && !output.quiet() {
+            output.batch_progress(index + 1, total, input.display());
         }
         let imported = importer.read_file(input);
         if cancellation.is_cancelled() {
@@ -60,7 +66,7 @@ fn run_batch(
             Ok(report) => {
                 let error = check_scene_selection(args.scene, &report)
                     .map_err(|error| format!("validate {}: {error}", input.display()))
-                    .and_then(|()| validate_scene(&report, input))
+                    .and_then(|()| validate_scene(&report, input, cancellation))
                     .err();
                 (Some(report.format.id), report.diagnostics, error)
             }
@@ -111,9 +117,14 @@ fn run_batch(
     })
 }
 
-fn validate_scene(report: &ImportReport, input: &Path) -> Result<(), String> {
+fn validate_scene(
+    report: &ImportReport,
+    input: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(), String> {
     report
         .scene
-        .validate()
+        .validate_with_cancellation(cancellation)
+        .map(|_| ())
         .map_err(|error| format!("validate {}: {error}", input.display()))
 }

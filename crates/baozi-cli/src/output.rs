@@ -127,6 +127,10 @@ impl OutputContext {
             let _ = writeln!(writer, "progress: {operation} {stage}");
         }
     }
+
+    pub(crate) fn batch_progress(&mut self, index: usize, total: usize, path: impl Display) {
+        let _ = writeln!(self.stderr, "[{index}/{total}] {path}");
+    }
 }
 
 pub(crate) fn diagnostics_json(diagnostics: &[Diagnostic]) -> Vec<Value> {

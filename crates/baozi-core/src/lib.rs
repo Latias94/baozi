@@ -32,7 +32,7 @@ pub use animation::*;
 pub use attribute::*;
 pub use bytes::SharedBytes;
 pub use camera::*;
-pub use control::CancellationToken;
+pub use control::{CancellationToken, ProgressCounter};
 pub use deform::*;
 pub use features::*;
 pub use id::*;

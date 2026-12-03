@@ -62,7 +62,10 @@ impl error::Error for EvalError {
 
 impl From<ValidationError> for EvalError {
     fn from(error: ValidationError) -> Self {
-        Self::Validation(Box::new(error))
+        match error {
+            ValidationError::Cancelled => Self::Cancelled,
+            error => Self::Validation(Box::new(error)),
+        }
     }
 }
 

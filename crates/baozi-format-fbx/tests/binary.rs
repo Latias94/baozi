@@ -143,6 +143,29 @@ fn zlib(bytes: &[u8], compression: Compression) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+#[test]
+fn reports_progress_inside_a_large_compressed_array() {
+    let layout = Layout::little(7500);
+    let expanded = vec![0; 1024 * 1024];
+    let compressed = zlib(&expanded, Compression::none());
+    let bytes = layout.property_file(layout.array(b'c', expanded.len() as u32, 1, &compressed));
+    let fractions = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = fractions.clone();
+    importer()
+        .with_progress(move |event| {
+            if event.stage == "fbx-parse" {
+                observed.lock().unwrap().push(event.fraction.unwrap());
+            }
+        })
+        .read_bytes("cache.fbx", &bytes)
+        .unwrap();
+    let fractions = fractions.lock().unwrap();
+    assert_eq!(fractions.first(), Some(&0.0));
+    assert_eq!(fractions.last(), Some(&1.0));
+    assert!(fractions.len() >= 4 && fractions.len() <= 21);
+    assert!(fractions.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
 fn triangle(layout: Layout) -> Vec<u8> {
     let positions: Vec<_> = POSITIONS
         .into_iter()

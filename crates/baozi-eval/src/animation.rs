@@ -4,11 +4,11 @@ use std::array::from_fn;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationPointerValue, AnimationTarget, AnimationValues, AuthoredTransform,
+    AnimationPointerValue, AnimationTarget, AnimationValues, AuthoredTransform, CancellationToken,
     GltfAnimationPointer, GltfPointerHost, NodeId, Quat, Scene, Vec3,
 };
 
-use crate::EvalError;
+use crate::{EvalError, checkpoint};
 
 /// Overlays a clip on the supplied authored transforms, weights and visibility.
 pub(crate) fn sample(
@@ -18,8 +18,10 @@ pub(crate) fn sample(
     locals: &mut [AuthoredTransform],
     weights: &mut [Vec<f32>],
     visibility: &mut [bool],
+    token: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
-    for channel in &clip.channels {
+    for (index, channel) in clip.channels.iter().enumerate() {
+        checkpoint(token, index)?;
         if let AnimationTarget::Pointer(path) = &channel.target {
             let pointer = GltfAnimationPointer::parse(path).ok_or(EvalError::Unsupported(
                 "opaque animation pointer targets have no generic pose binding",
@@ -41,7 +43,7 @@ pub(crate) fn sample(
                     .ok_or(EvalError::InvalidData("visibility sample is not boolean"))?;
             }
         } else {
-            sample_channel(channel, time_seconds, locals, weights)?;
+            sample_channel(channel, time_seconds, locals, weights, token)?;
         }
     }
     Ok(())
@@ -52,6 +54,7 @@ fn sample_channel(
     time: f64,
     locals: &mut [AuthoredTransform],
     weights: &mut [Vec<f32>],
+    token: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
     let stride = match channel.interpolation {
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier => 3,
@@ -108,6 +111,7 @@ fn sample_channel(
                 return Err(EvalError::InvalidData("invalid animation sample count"));
             }
             for (lane, output) in output.iter_mut().enumerate() {
+                checkpoint(token, lane)?;
                 *output = narrow(sample.component(|index| values[index * target_count + lane]))?;
             }
         }

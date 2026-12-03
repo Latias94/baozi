@@ -56,6 +56,7 @@ pub trait FormatExporter: Send + Sync + 'static {
     }
 
     /// Encodes the primary asset into `writer` and stages any companions through `context`.
+    /// The writer may report progress and return an I/O error if a callback cancels the export.
     fn export(
         &self,
         scene: &Scene,
@@ -65,13 +66,16 @@ pub trait FormatExporter: Send + Sync + 'static {
 
     /// Returns the owned primary asset and stages companions through `context`.
     /// Override this when the encoder can reuse its working buffer as the output.
+    /// An override can use [`ExportContext::report_progress`] to report encoding work directly.
     fn export_owned(
         &self,
         scene: &Scene,
         context: &mut ExportContext<'_>,
     ) -> Result<Vec<u8>, ExportError> {
         let mut bytes = Vec::new();
-        self.export(scene, context, &mut bytes)?;
+        context.with_progress_writer(&mut bytes, |context, writer| {
+            self.export(scene, context, writer)
+        })?;
         Ok(bytes)
     }
 }
@@ -487,19 +491,23 @@ impl Exporter {
         let primary = match sink.open_asset(name).map_err(primary_error)? {
             Some(mut writer) => {
                 context.check_cancelled()?;
-                exporter
-                    .export(scene, &mut context, &mut StagedWriter(writer.as_mut()))
-                    .map_err(|error| {
-                        error.map_io(|source| match source.downcast::<StagedWriteError>() {
-                            Ok(source) => primary_error(source.0),
-                            Err(source) => source.into(),
-                        })
-                    })?;
+                encode_to_writer(
+                    exporter,
+                    scene,
+                    &mut context,
+                    &mut StagedWriter(writer.as_mut()),
+                )
+                .map_err(|error| {
+                    error.map_io(|source| match source.downcast::<StagedWriteError>() {
+                        Ok(source) => primary_error(source.0),
+                        Err(source) => source.into(),
+                    })
+                })?;
                 context.check_cancelled()?;
                 writer.flush().map_err(primary_error)?;
                 SinkPrimary::Staged(writer)
             }
-            None => SinkPrimary::Owned(exporter.export_owned(scene, &mut context)?),
+            None => SinkPrimary::Owned(encode_owned(exporter, scene, &mut context)?),
         };
         context.check_cancelled()?;
         let sidecars = context.sidecars.take().unwrap_or_default();
@@ -546,8 +554,7 @@ impl Exporter {
         writer: &mut dyn Write,
     ) -> Result<(ExportFormatInfo, ExportContext<'a>), ExportError> {
         let (exporter, mut context) = self.prepare(name, scene, sidecars, options)?;
-        exporter.export(scene, &mut context, writer)?;
-        context.check_cancelled()?;
+        encode_to_writer(exporter, scene, &mut context, writer)?;
         Ok((exporter.info(), context))
     }
 
@@ -559,8 +566,7 @@ impl Exporter {
         options: &'a ExportOptions,
     ) -> Result<(ExportFormatInfo, ExportContext<'a>, Vec<u8>), ExportError> {
         let (exporter, mut context) = self.prepare(name, scene, sidecars, options)?;
-        let bytes = exporter.export_owned(scene, &mut context)?;
-        context.check_cancelled()?;
+        let bytes = encode_owned(exporter, scene, &mut context)?;
         Ok((exporter.info(), context, bytes))
     }
 
@@ -581,18 +587,45 @@ impl Exporter {
                 .ok_or_else(|| ExportErrorKind::UnknownFormat(id.to_owned()).into()),
             None => self.registry.select(name),
         };
-        match &exporter {
-            Ok(exporter) => exporter.validate_scene(scene),
-            Err(_) => scene.validate(),
+        if let Ok(exporter) = &exporter {
+            scene.validate_with_policy(options.cancellation(), |scene| {
+                exporter.validate_scene(scene)
+            })?;
+        } else {
+            scene.validate_with_cancellation(options.cancellation())?;
         }
-        .map_err(ExportErrorKind::Validation)?;
-        check_cancelled(options.cancellation())?;
         let exporter = exporter?;
         let context = ExportContext::new(name, options, sidecars);
         context.report_progress("encode", None)?;
         context.check_cancelled()?;
         Ok((exporter, context))
     }
+}
+
+fn encode_to_writer(
+    exporter: &dyn FormatExporter,
+    scene: &Scene,
+    context: &mut ExportContext<'_>,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    let encoded = context.with_progress_writer(writer, |context, writer| {
+        exporter.export(scene, context, writer)
+    });
+    context.check_cancelled()?;
+    encoded?;
+    context.report_progress("encode", Some(1.0))
+}
+
+fn encode_owned(
+    exporter: &dyn FormatExporter,
+    scene: &Scene,
+    context: &mut ExportContext<'_>,
+) -> Result<Vec<u8>, ExportError> {
+    let encoded = exporter.export_owned(scene, context);
+    context.check_cancelled()?;
+    let bytes = encoded?;
+    context.report_progress("encode", Some(1.0))?;
+    Ok(bytes)
 }
 
 enum SinkPrimary {

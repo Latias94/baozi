@@ -302,6 +302,7 @@ impl Element<'_> {
         kind: Kind,
         has_vertex_normals: bool,
         indices: &mut Indices,
+        mut record_read: impl FnMut(&ImportContext<'_>) -> Result<(), ImportError>,
     ) -> Result<Primitive, ImportError> {
         let strict = ctx.mode() == ImportMode::Strict;
         if kind == Kind::Face && strict {
@@ -340,6 +341,7 @@ impl Element<'_> {
             let (corners, repetitions) = record
                 .read(ctx, &mut row, &self.properties, &mut output, kind, indices)
                 .map_err(|error| mark.attach(ctx, error))?;
+            record_read(ctx)?;
             if kind == Kind::Face {
                 if corners == 2 {
                     skipped_faces.get_or_insert((mark, 0_usize)).1 += 1;

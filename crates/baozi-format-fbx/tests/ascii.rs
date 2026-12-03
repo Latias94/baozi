@@ -29,6 +29,27 @@ fn importer() -> Importer {
 }
 
 #[test]
+fn ascii_scan_can_be_cancelled_from_an_intermediate_progress_update() {
+    let bytes = format!("{HEADER};{}\n{TRIANGLE}", "a".repeat(900_000));
+    let token = baozi_import::CancellationToken::new();
+    let cancel = token.clone();
+    let error = importer()
+        .with_cancellation(token)
+        .with_progress(move |event| {
+            if event.stage == "fbx-parse" {
+                let fraction = event.fraction.unwrap();
+                if fraction > 0.0 && fraction < 1.0 {
+                    cancel.cancel();
+                }
+            }
+            assert_ne!(event.stage, "complete");
+        })
+        .read_bytes("triangle.fbx", bytes.as_bytes())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+}
+
+#[test]
 fn imports_quoted_triangle_with_wrapped_numeric_arrays() {
     let source =
         format!("\u{feff} \t; exporter notes\n{BANNER}{HEADER}{TRIANGLE}").replace('\n', "\r");

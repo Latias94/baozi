@@ -38,7 +38,7 @@ pub struct BakeOptions<'a> {
     pub max_vertices: usize,
     /// Maximum total explicit indices across unique output meshes.
     pub max_indices: usize,
-    /// Shared flag checked during materialization and around scene validation.
+    /// Shared flag checked during validation, sampling, and materialization.
     pub cancellation: Option<CancellationToken>,
     unify: Option<&'a VertexUnifier<'a>>,
     report: Option<&'a ErrorReporter<'a>>,
@@ -78,6 +78,15 @@ impl<'a> BakeOptions<'a> {
 
     fn check(&self) -> Result<(), EvalError> {
         check_cancelled(self.cancellation.as_ref())
+    }
+
+    fn validate_scene(&self, scene: &Scene) -> Result<(), EvalError> {
+        if let Some(token) = &self.cancellation {
+            scene.validate_with_cancellation(token)?;
+        } else {
+            scene.validate()?;
+        }
+        Ok(())
     }
 
     fn at<T>(
@@ -165,9 +174,7 @@ impl SceneEvaluator {
     ) -> Result<Scene, EvalError> {
         options.check()?;
         pose.check_scene_match(scene)?;
-        let valid = scene.validate();
-        options.check()?;
-        valid?;
+        options.validate_scene(scene)?;
         bake(scene, pose, options)
     }
 
@@ -179,10 +186,39 @@ impl SceneEvaluator {
         clip: AnimationClipId,
         time_seconds: f64,
     ) -> Result<Scene, EvalError> {
-        scene.validate()?;
+        self.sample_and_bake(scene, clip, time_seconds, &BakeOptions::default())
+    }
+
+    /// Samples and bakes one clip with limits, cancellation, and optional vertex unification.
+    /// Uses the same sampling rules as [`Self::evaluate_clip`] and geometry rules as
+    /// [`Self::bake_pose_with`]. An error or cancellation leaves the source scene intact.
+    pub fn bake_clip_with(
+        &self,
+        scene: &Scene,
+        clip: AnimationClipId,
+        time_seconds: f32,
+        options: &BakeOptions<'_>,
+    ) -> Result<Scene, EvalError> {
+        self.sample_and_bake(scene, clip, f64::from(time_seconds), options)
+    }
+
+    fn sample_and_bake(
+        &self,
+        scene: &Scene,
+        clip: AnimationClipId,
+        time_seconds: f64,
+        options: &BakeOptions<'_>,
+    ) -> Result<Scene, EvalError> {
+        options.validate_scene(scene)?;
         let mut pose = ScenePose::default();
-        self.evaluate_clip(scene, clip, time_seconds, &mut pose)?;
-        bake(scene, &pose, &BakeOptions::default())
+        self.evaluate_clip_inner(
+            scene,
+            clip,
+            time_seconds,
+            &mut pose,
+            options.cancellation.as_ref(),
+        )?;
+        bake(scene, &pose, options)
     }
 
     /// Bakes the authored transforms and morph weights, using this evaluator's constraints.
@@ -450,13 +486,10 @@ impl<'a> StaticScene<'a> {
             vrm,
             ..Scene::default()
         };
-        let valid = if self.unified {
-            output.validate()
-        } else {
-            Ok(())
-        };
+        if self.unified {
+            self.options.validate_scene(&output)?;
+        }
         self.options.check()?;
-        valid?;
         Ok(output)
     }
 }

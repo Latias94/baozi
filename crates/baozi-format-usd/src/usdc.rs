@@ -17,12 +17,14 @@ use std::mem::size_of;
 use baozi_import::util::alloc::try_reserve_exact;
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits};
 
+use crate::ParseProgress;
 use crate::layer::{Layer, Name, hash_table_bytes as hash_bytes};
 
 pub(crate) fn read<'a>(
     bytes: &'a [u8],
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
+    report: &ParseProgress<'_>,
 ) -> Result<Layer<'a>, ImportError> {
     ctx.check_cancelled()?;
     ImportLimits::check_bytes(
@@ -30,9 +32,12 @@ pub(crate) fn read<'a>(
         bytes.len() as u64,
         ctx.limits().max_file_bytes,
     )?;
+    report(0.0)?;
     let (sections, body) = structure::Sections::read(bytes, ctx)?;
-    let tables = structure::Tables::read(sections, body, ctx)?;
-    tables.layer(budget, ctx)
+    let tables = structure::Tables::read(sections, body, ctx, report)?;
+    let layer = tables.layer(budget, ctx, report)?;
+    report(1.0)?;
+    Ok(layer)
 }
 
 fn invalid(message: &'static str) -> ImportError {

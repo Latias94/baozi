@@ -160,6 +160,8 @@ fn primary_is_package(context: &mut ImportContext<'_>) -> Result<bool, ImportErr
     Ok(header.as_slice() == ZIP_MAGIC)
 }
 
+type ParseProgress<'a> = dyn Fn(f32) -> Result<(), ImportError> + 'a;
+
 pub(crate) fn decode<'a>(
     bytes: &'a [u8],
     origin: &AssetPath,
@@ -169,14 +171,15 @@ pub(crate) fn decode<'a>(
     let binary = bytes.starts_with(CRATE_MAGIC);
     let ascii = text_header(bytes);
     let extension = origin.extension();
+    let report = |fraction| context.report_asset_progress(origin, "usd-parse", Some(fraction));
     let read = if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("usdc")) && !binary
         || extension.is_some_and(|ext| ext.eq_ignore_ascii_case("usda")) && !ascii
     {
         Err(invalid("layer encoding does not match its extension"))
     } else if binary {
-        usdc::read(bytes, budget, context)
+        usdc::read(bytes, budget, context, &report)
     } else if ascii {
-        usda::read(bytes, budget, context)
+        usda::read(bytes, budget, context, &report)
     } else {
         Err(invalid("expected USDA 1.0 or a Crate header"))
     };

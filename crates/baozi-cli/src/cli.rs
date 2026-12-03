@@ -170,6 +170,9 @@ pub(crate) struct InspectArgs {
     /// Write JSON to stdout.
     #[arg(long)]
     pub(crate) json: bool,
+    /// Report stage progress to stderr.
+    #[arg(long)]
+    pub(crate) progress: bool,
     /// Include the node hierarchy and its attachments.
     #[arg(long)]
     pub(crate) tree: bool,
@@ -193,6 +196,9 @@ pub(crate) struct ValidateArgs {
     /// Write a validation report to stdout as JSON.
     #[arg(long)]
     pub(crate) json: bool,
+    /// Report stage and batch progress to stderr.
+    #[arg(long)]
+    pub(crate) progress: bool,
     /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
     #[arg(long, value_name = "INDEX")]
     pub(crate) scene: Option<usize>,
@@ -227,6 +233,9 @@ pub(crate) struct DiffArgs {
     /// Write one JSON report to stdout.
     #[arg(long)]
     pub(crate) json: bool,
+    /// Report stage progress to stderr.
+    #[arg(long)]
+    pub(crate) progress: bool,
     #[command(flatten)]
     pub(crate) import: ImportArgs,
 }

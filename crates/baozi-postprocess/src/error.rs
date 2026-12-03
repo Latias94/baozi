@@ -53,7 +53,11 @@ impl From<PostProcessErrorKind> for PostProcessError {
 
 impl From<baozi_core::ValidationError> for PostProcessError {
     fn from(error: baozi_core::ValidationError) -> Self {
-        PostProcessErrorKind::Validation(error).into()
+        match error {
+            baozi_core::ValidationError::Cancelled => PostProcessErrorKind::Cancelled,
+            error => PostProcessErrorKind::Validation(error),
+        }
+        .into()
     }
 }
 

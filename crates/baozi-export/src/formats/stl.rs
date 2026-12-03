@@ -8,6 +8,7 @@ use baozi_core::{
 };
 use earcut::Earcut;
 
+use crate::context::EncodeProgress;
 use crate::util::{PlacementName, placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
@@ -49,7 +50,7 @@ impl FormatExporter for StlExporter {
         let mut names = HashMap::new();
         let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut emitted_meshes = vec![false; scene.meshes.len()];
-        let mut binary_count = 0u32;
+        let mut facets = 0_u64;
         let mut losses = Losses {
             names: scene.name.is_some(),
             ..Losses::default()
@@ -104,10 +105,9 @@ impl FormatExporter for StlExporter {
         // Validate and count the emitted facets before writing the binary header.
         for solid in &solids {
             solid.for_each_facet(ctx, |facet| {
-                if encoding == StlEncoding::Binary {
-                    binary_count = binary_count
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("binary STL facet count exceeds u32"))?;
+                facets = facets.saturating_add(1);
+                if encoding == StlEncoding::Binary && facets > u64::from(u32::MAX) {
+                    return Err(invalid("binary STL facet count exceeds u32"));
                 }
                 losses.normals |= facet.normal_lost;
                 losses.precision |= facet.position_rounded;
@@ -121,8 +121,8 @@ impl FormatExporter for StlExporter {
 
         ctx.check_cancelled()?;
         match encoding {
-            StlEncoding::Binary => write_binary(writer, &solids, binary_count, ctx),
-            StlEncoding::Ascii => write_ascii(writer, &solids, &names, ctx),
+            StlEncoding::Binary => write_binary(writer, &solids, facets as u32, ctx),
+            StlEncoding::Ascii => write_ascii(writer, &solids, &names, facets, ctx),
         }
     }
 }
@@ -534,6 +534,7 @@ fn write_binary(
     preamble[..BINARY_HEADER.len()].copy_from_slice(BINARY_HEADER);
     preamble[HEADER_BYTES..].copy_from_slice(&count.to_le_bytes());
     writer.write_all(&preamble)?;
+    let mut progress = EncodeProgress::new(ctx, u64::from(count));
     for solid in solids {
         solid.for_each_facet(ctx, |facet| {
             let mut record = [0; FACET_BYTES];
@@ -547,7 +548,7 @@ fn write_binary(
                 *bytes = value.to_le_bytes();
             }
             writer.write_all(&record)?;
-            Ok(())
+            progress.advance(1)
         })?;
     }
     Ok(())
@@ -557,8 +558,10 @@ fn write_ascii(
     writer: &mut dyn Write,
     solids: &[Solid<'_>],
     names: &HashMap<PlacementName, Cow<'_, str>>,
+    count: u64,
     ctx: &ExportContext<'_>,
 ) -> Result<(), ExportError> {
+    let mut progress = EncodeProgress::new(ctx, count);
     if solids.is_empty() {
         writer.write_all(b"solid\nendsolid\n")?;
     }
@@ -580,7 +583,7 @@ fn write_ascii(
                 writeln!(writer, "      vertex {x} {y} {z}")?;
             }
             writer.write_all(b"    endloop\n  endfacet\n")?;
-            Ok(())
+            progress.advance(1)
         })?;
         boundary(writer, "endsolid")?;
     }

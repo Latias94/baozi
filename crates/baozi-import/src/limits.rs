@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use baozi_core::{ImageData, Scene};
 
-use crate::{ImportError, util::alloc::try_reserve_set};
+use crate::{
+    CancellationToken, ImportError, control::check_cancelled, util::alloc::try_reserve_set,
+};
 
 /// Resource, scene, and diagnostic limits for one import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,34 @@ impl ImportLimits {
             max_diagnostics: 1024,
         }
     }
+
+    /// Returns conservative limits for untrusted input in web and server environments.
+    pub const fn for_untrusted() -> Self {
+        Self {
+            max_file_bytes: 32 * 1024 * 1024,
+            max_total_bytes: 128 * 1024 * 1024,
+            max_files: 256,
+            max_asset_observation_bytes: 1024 * 1024,
+            max_vertices: 1_000_000,
+            max_indices: 3_000_000,
+            max_meshes: 8_192,
+            max_nodes: 16_384,
+            max_depth: 128,
+            max_image_bytes: 32 * 1024 * 1024,
+            ..Self::new()
+        }
+    }
+
+    /// Returns limits for larger desktop assets, allowing 2 GiB per file and 4 GiB total.
+    pub const fn for_desktop() -> Self {
+        Self {
+            max_file_bytes: 2 * 1024 * 1024 * 1024,
+            max_total_bytes: 4 * 1024 * 1024 * 1024,
+            max_image_bytes: 2 * 1024 * 1024 * 1024,
+            ..Self::new()
+        }
+    }
+
     /// Sets the `max_file_bytes` setting.
     #[must_use]
     pub const fn with_max_file_bytes(mut self, value: u64) -> Self {
@@ -184,25 +214,58 @@ impl ImportLimits {
 
     /// Validates arena structure and applies the import limits to an assembled scene.
     pub fn validate_scene(&self, scene: &Scene) -> Result<(), ImportError> {
-        self.check_scene(scene)?;
-        scene.validate()?;
-        self.check_depth(scene)
+        self.validate_scene_inner(scene, None)
     }
 
-    fn check_scene(&self, scene: &Scene) -> Result<(), ImportError> {
+    /// Validates structure and limits, observing cancellation while traversing the scene.
+    /// Returns [`crate::ImportErrorKind::Cancelled`] if cancellation is observed.
+    pub fn validate_scene_with_cancellation(
+        &self,
+        scene: &Scene,
+        token: &CancellationToken,
+    ) -> Result<(), ImportError> {
+        self.validate_scene_inner(scene, Some(token))
+    }
+
+    fn validate_scene_inner(
+        &self,
+        scene: &Scene,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), ImportError> {
+        checkpoint(token, 0)?;
+        self.check_scene(scene, token)?;
+        if let Some(token) = token {
+            scene.validate_with_cancellation(token)?;
+        } else {
+            scene.validate()?;
+        }
+        self.check_depth(scene, token)?;
+        checkpoint(token, 0)
+    }
+
+    fn check_scene(
+        &self,
+        scene: &Scene,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), ImportError> {
         Self::check_count("nodes", scene.nodes.len(), self.max_nodes)?;
         Self::check_count("meshes", scene.meshes.len(), self.max_meshes)?;
         let mut vertices = 0usize;
         let mut indices = 0usize;
-        for p in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-            vertices = vertices.saturating_add(p.positions.len());
-            indices = indices.saturating_add(p.indices.as_ref().map_or(0, Vec::len));
+        for (index, mesh) in scene.meshes.iter().enumerate() {
+            checkpoint(token, index)?;
+            for (index, primitive) in mesh.primitives.iter().enumerate() {
+                checkpoint(token, index)?;
+                vertices = vertices.saturating_add(primitive.positions.len());
+                indices = indices.saturating_add(primitive.indices.as_ref().map_or(0, Vec::len));
+            }
         }
         Self::check_count("vertices", vertices, self.max_vertices)?;
         Self::check_count("indices", indices, self.max_indices)?;
         let mut identities = HashSet::new();
         let mut total = 0u64;
-        for image in &scene.images {
+        for (index, image) in scene.images.iter().enumerate() {
+            checkpoint(token, index)?;
             let (ImageData::Encoded { bytes, .. } | ImageData::Pixels { bytes, .. }) = &image.data
             else {
                 continue;
@@ -222,9 +285,16 @@ impl ImportLimits {
     }
 
     /// Walks a structurally valid scene's hierarchy.
-    fn check_depth(&self, scene: &Scene) -> Result<(), ImportError> {
+    fn check_depth(
+        &self,
+        scene: &Scene,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), ImportError> {
         let mut pending: Vec<_> = scene.roots.iter().map(|&id| (id, 1usize)).collect();
+        let mut visited = 0;
         while let Some((id, depth)) = pending.pop() {
+            checkpoint(token, visited)?;
+            visited += 1;
             Self::check_count("node depth", depth, self.max_depth)?;
             pending.extend(
                 scene[id]
@@ -234,5 +304,51 @@ impl ImportLimits {
             );
         }
         Ok(())
+    }
+}
+
+fn checkpoint(token: Option<&CancellationToken>, index: usize) -> Result<(), ImportError> {
+    if index.is_multiple_of(4096)
+        && let Some(token) = token
+    {
+        check_cancelled(token)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ImportErrorKind;
+    use baozi_core::ValidationError;
+
+    #[test]
+    fn presets_keep_the_existing_defaults() {
+        let default = ImportLimits::default();
+        assert_eq!(default, ImportLimits::new());
+        assert_eq!(default.max_file_bytes, 512 * 1024 * 1024);
+        assert_eq!(default.max_total_bytes, 1024 * 1024 * 1024);
+        assert_eq!(default.max_vertices, 16_000_000);
+        let untrusted = ImportLimits::for_untrusted();
+        assert_eq!(untrusted.max_file_bytes, 32 * 1024 * 1024);
+        assert_eq!(untrusted.max_total_bytes, 128 * 1024 * 1024);
+        assert_eq!(untrusted.max_files, 256);
+        assert_eq!(untrusted.max_vertices, 1_000_000);
+        assert_eq!(untrusted.max_indices, 3_000_000);
+        let desktop = ImportLimits::for_desktop();
+        assert_eq!(desktop.max_file_bytes, 2 * 1024 * 1024 * 1024);
+        assert_eq!(desktop.max_total_bytes, 4 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn validation_maps_to_cancelled_with_a_signalled_token() {
+        let token = CancellationToken::new();
+        token.cancel();
+        let error = ImportLimits::default()
+            .validate_scene_with_cancellation(&Scene::new(), &token)
+            .unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        let error = ImportError::from(ValidationError::Cancelled);
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
     }
 }

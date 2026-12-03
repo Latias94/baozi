@@ -1,7 +1,7 @@
 mod nested;
 mod stream;
 
-use baozi_core::SharedBytes;
+use baozi_core::{ProgressCounter, SharedBytes};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::SeekFrom;
@@ -20,7 +20,7 @@ use crate::{
     IoError, ObservedAsset, ProgressEvent, SourceLocation,
 };
 
-use stream::{BoundedStream, buffer_stream, read_exact, seek_asset};
+use stream::{BoundedStream, READ_CHUNK, buffer_stream, read_exact, seek_asset};
 
 pub(crate) const PROBE_BYTES: usize = 4096;
 
@@ -176,6 +176,7 @@ impl<'a> ImportContext<'a> {
     }
 
     /// Loads the entire primary asset and caches it as shared immutable bytes.
+    /// An unbuffered stream reports the fraction read in the `read` stage.
     pub fn read_primary(&mut self) -> Result<SharedBytes, ImportError> {
         let handle = self.open_primary()?;
         let bytes = self
@@ -209,7 +210,7 @@ impl<'a> ImportContext<'a> {
             }
             AssetHandle::Stream(stream) => {
                 seek_asset(stream.as_mut(), offset, &self.path, cancellation)?;
-                buffer_stream(stream.as_mut(), len, &self.path, cancellation)
+                buffer_stream(stream.as_mut(), len, &self.path, cancellation, |_| Ok(()))
             }
         }
     }
@@ -434,9 +435,20 @@ impl<'a> ImportContext<'a> {
 
     /// Reports a stage update and checks cancellation before and after the callback.
     pub fn report_progress(&self, stage: &str, fraction: Option<f32>) -> Result<(), ImportError> {
+        self.report_asset_progress(&self.path, stage, fraction)
+    }
+
+    /// Reports progress for an identified asset being processed by this import, such as a
+    /// referenced layer. Checks cancellation before and after the callback.
+    pub fn report_asset_progress(
+        &self,
+        path: &AssetPath,
+        stage: &str,
+        fraction: Option<f32>,
+    ) -> Result<(), ImportError> {
         self.check_cancelled()?;
         if let Some(callback) = self.options.progress() {
-            callback(ProgressEvent::new(stage, fraction, &self.path));
+            callback(ProgressEvent::new(stage, fraction, path));
         }
         self.check_cancelled()
     }
@@ -701,6 +713,17 @@ impl<'a> ImportContext<'a> {
         let length = usize::try_from(length).map_err(|_| {
             ImportError::invalid_data("asset is too large to buffer on this target")
         })?;
-        buffer_stream(stream.as_mut(), length, path, self.options.cancellation()).map(Into::into)
+        let mut progress = (path == &self.path && self.options.progress().is_some())
+            .then(|| ProgressCounter::new(length as u64, READ_CHUNK as u64, 50));
+        buffer_stream(stream.as_mut(), length, path, self.cancellation(), |read| {
+            if let Some(fraction) = progress
+                .as_mut()
+                .and_then(|progress| progress.advance(read as u64))
+            {
+                self.report_progress("read", Some(fraction))?;
+            }
+            Ok(())
+        })
+        .map(Into::into)
     }
 }

@@ -35,7 +35,7 @@ where
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
         let budget = DecodeBudget::new(*ctx.limits(), ctx.budget());
-        let layer = super::read(&bytes, &budget, ctx)?;
+        let layer = super::read(&bytes, &budget, ctx, &|_| Ok(()))?;
         self.0(&layer);
         Ok(Scene::default())
     }

@@ -14,6 +14,7 @@ use baozi_core::{
     TopologyKind, TypedAttribute, UvOrigin, Vec3,
 };
 
+use crate::context::EncodeProgress;
 use crate::util::{PlacementName, placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
 
@@ -64,6 +65,7 @@ impl FormatExporter for ObjExporter {
         let mut names = HashMap::new();
         let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut totals = Indices::default();
+        let mut elements = 0_u64;
         let mut has_smoothing_state = false;
         let worlds = scene.compute_world_transforms();
         for placement in placements(scene, &worlds) {
@@ -92,6 +94,7 @@ impl FormatExporter for ObjExporter {
                     )?;
                     continue;
                 }
+                elements = elements.saturating_add(primitive.face_count() as u64);
                 if surface {
                     if primitive.smoothing_groups.is_some() {
                         has_smoothing_state = true;
@@ -167,6 +170,10 @@ impl FormatExporter for ObjExporter {
             material: None,
             smoothing: None,
         };
+        let total = [totals.vertex, totals.texcoord, totals.normal]
+            .into_iter()
+            .fold(elements, |total, rows| total.saturating_add(rows as u64));
+        let mut progress = EncodeProgress::new(ctx, total);
         for (name_owner, frame, primitives) in objects {
             ctx.check_cancelled()?;
             let name = &names[&name_owner];
@@ -182,9 +189,9 @@ impl FormatExporter for ObjExporter {
                         .material_for_variant(None)
                         .map(|id| library.names[id.index()].as_str())
                 });
-                geometry.write_rows(&frame, flip_v, output.writer, ctx)?;
+                geometry.write_rows(&frame, flip_v, output.writer, ctx, &mut progress)?;
                 output.use_material(material)?;
-                geometry.write_elements(&mut output, frame.reverse_winding, ctx)?;
+                geometry.write_elements(&mut output, frame.reverse_winding, ctx, &mut progress)?;
             }
         }
         Ok(())
@@ -459,6 +466,7 @@ impl<'a> Geometry<'a> {
         flip_v: bool,
         writer: &mut dyn Write,
         ctx: &ExportContext<'_>,
+        progress: &mut EncodeProgress<'_, '_>,
     ) -> Result<(), ExportError> {
         let compact = self.primitive.positions.as_f32().is_some();
         for index in 0..self.primitive.positions.len() {
@@ -483,6 +491,7 @@ impl<'a> Geometry<'a> {
                 }
             }
             writeln!(writer)?;
+            progress.advance(1)?;
         }
         if let Some(channel) = self.texcoord {
             let v = |value| if flip_v { 1.0 - value } else { value };
@@ -491,12 +500,14 @@ impl<'a> Geometry<'a> {
                     for &[u, y] in values {
                         ctx.check_cancelled()?;
                         writeln!(writer, "vt {u} {}", v(y))?;
+                        progress.advance(1)?;
                     }
                 }
                 TexcoordValues::Vec3(values) => {
                     for &[u, y, w] in values {
                         ctx.check_cancelled()?;
                         writeln!(writer, "vt {u} {} {w}", v(y))?;
+                        progress.advance(1)?;
                     }
                 }
                 _ => unreachable!("checked OBJ texture coordinate layout"),
@@ -507,6 +518,7 @@ impl<'a> Geometry<'a> {
                 ctx.check_cancelled()?;
                 let [x, y, z] = frame.normal(normal);
                 writeln!(writer, "vn {x} {y} {z}")?;
+                progress.advance(1)?;
             }
         }
         Ok(())
@@ -517,6 +529,7 @@ impl<'a> Geometry<'a> {
         out: &mut Output<'_>,
         reverse: bool,
         ctx: &ExportContext<'_>,
+        progress: &mut EncodeProgress<'_, '_>,
     ) -> Result<(), ExportError> {
         use TopologyKind::*;
 
@@ -536,7 +549,7 @@ impl<'a> Geometry<'a> {
                 false,
                 ctx,
             )?;
-            return Ok(());
+            return progress.advance(primitive.face_count() as u64);
         }
         let mut polygon_start = 0;
         for face in 0..primitive.face_count() {
@@ -584,6 +597,7 @@ impl<'a> Geometry<'a> {
                 }
                 _ => unreachable!("checked OBJ topology"),
             }
+            progress.advance(1)?;
         }
         Ok(())
     }

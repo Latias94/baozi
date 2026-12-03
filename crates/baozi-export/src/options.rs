@@ -40,7 +40,7 @@ pub struct ProgressEvent<'a> {
     /// The current stage. The driver emits `validate`, `encode`, `publish`, and `complete`.
     /// Only file and sink exports have a `publish` stage.
     pub stage: &'a str,
-    /// Fraction of the operation completed, in `0.0..=1.0`, when known.
+    /// Fraction of the stage completed, in `0.0..=1.0`, when known.
     pub fraction: Option<f32>,
     /// The requested name of the primary asset.
     pub name: &'a str,
@@ -174,6 +174,10 @@ impl ExportOptions {
     pub fn with_max_diagnostics(mut self, max_diagnostics: usize) -> Self {
         self.max_diagnostics = max_diagnostics;
         self
+    }
+
+    pub(crate) fn has_progress(&self) -> bool {
+        self.progress.is_some()
     }
 
     pub(crate) fn report_progress(&self, name: &str, stage: &str, fraction: Option<f32>) {

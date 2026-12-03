@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use baozi_core::ProgressCounter;
 use baozi_import::util::number::{parse_f64, parse_i64};
 use baozi_import::{ImageLoadPolicy, ImportContext, ImportError};
 
@@ -33,7 +34,7 @@ pub(crate) fn parse<'a>(
     bytes: &'a [u8],
     context: &ImportContext<'_>,
 ) -> Result<Parsed<'a>, ImportError> {
-    context.check_cancelled()?;
+    context.report_progress("fbx-parse", Some(0.0))?;
     let bom_len = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
     let source = std::str::from_utf8(bytes).map_err(|error| {
         invalid(format_args!(
@@ -45,6 +46,7 @@ pub(crate) fn parse<'a>(
         source,
         offset: bom_len,
         poll_at: bom_len,
+        progress: ProgressCounter::new(bytes.len() as u64, 256 * 1024, 20),
         start: bom_len,
         token: Token::End,
         context,
@@ -90,6 +92,7 @@ pub(crate) fn parse<'a>(
     if nodes.is_empty() {
         return Err(invalid("empty ASCII document"));
     }
+    context.report_progress("fbx-parse", Some(1.0))?;
     Ok(Parsed { version, nodes })
 }
 
@@ -136,6 +139,7 @@ struct Parser<'a, 'context, 'io> {
     source: &'a str,
     offset: usize,
     poll_at: usize,
+    progress: ProgressCounter,
     start: usize,
     token: Token<'a>,
     context: &'context ImportContext<'io>,
@@ -374,6 +378,9 @@ impl<'a> Parser<'a, '_, '_> {
         while self.offset < bytes.len() {
             if self.offset >= self.poll_at {
                 self.context.check_cancelled()?;
+                if let Some(fraction) = self.progress.advance(self.offset as u64) {
+                    self.context.report_progress("fbx-parse", Some(fraction))?;
+                }
                 self.poll_at = self.offset.saturating_add(POLL_BYTES);
             }
             let end = self.poll_at.min(bytes.len());

@@ -1,9 +1,10 @@
 use baozi_core::{
-    AnimationClipId, AnimationPointerValue, AuthoredTransform, GltfAnimationPointer, Mat4,
-    MeshInstanceId, Scene, SkinId, WorldTransformScratch, WorldTransforms,
+    AnimationClipId, AnimationPointerValue, AuthoredTransform, CancellationToken,
+    GltfAnimationPointer, Mat4, MeshInstanceId, Scene, SkinId, WorldTransformScratch,
+    WorldTransforms,
 };
 
-use crate::{EvalError, animation};
+use crate::{EvalError, animation, check_cancelled, checkpoint};
 
 /// Reusable storage for node transforms and visibility, per-instance morph weights, and skin palettes.
 ///
@@ -131,7 +132,11 @@ impl ScenePose {
         Ok(())
     }
 
-    fn reset_inputs(&mut self, scene: &Scene) -> Result<(), EvalError> {
+    fn reset_inputs(
+        &mut self,
+        scene: &Scene,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
         self.sampled_arenas = None;
         #[cfg(feature = "vrm")]
         {
@@ -145,6 +150,7 @@ impl ScenePose {
         self.visibility.try_reserve(scene.nodes.len())?;
         self.visibility
             .extend(scene.nodes.iter().map(|node| node.visible));
+        check_cancelled(token)?;
         self.weights.try_reserve(
             scene
                 .mesh_instances
@@ -153,7 +159,13 @@ impl ScenePose {
         )?;
         self.weights
             .resize_with(scene.mesh_instances.len(), Vec::new);
-        for (weights, instance) in self.weights.iter_mut().zip(&scene.mesh_instances) {
+        for (index, (weights, instance)) in self
+            .weights
+            .iter_mut()
+            .zip(&scene.mesh_instances)
+            .enumerate()
+        {
+            checkpoint(token, index)?;
             let mesh = scene.mesh(instance.mesh).ok_or(EvalError::InvalidData(
                 "mesh instance references an unknown mesh",
             ))?;
@@ -283,7 +295,7 @@ impl SceneEvaluator {
 
     /// Evaluates the scene's authored pose and applies any configured constraints.
     pub fn evaluate_rest(&self, scene: &Scene, pose: &mut ScenePose) -> Result<(), EvalError> {
-        pose.reset_inputs(scene)?;
+        pose.reset_inputs(scene, None)?;
         self.finish(scene, pose)
     }
 
@@ -300,13 +312,25 @@ impl SceneEvaluator {
         time_seconds: f64,
         pose: &mut ScenePose,
     ) -> Result<(), EvalError> {
+        self.evaluate_clip_inner(scene, clip, time_seconds, pose, None)
+    }
+
+    pub(crate) fn evaluate_clip_inner(
+        &self,
+        scene: &Scene,
+        clip: AnimationClipId,
+        time_seconds: f64,
+        pose: &mut ScenePose,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
+        check_cancelled(token)?;
         if !time_seconds.is_finite() {
             return Err(EvalError::NonFinite("animation time"));
         }
         let clip = scene.animation(clip).ok_or(EvalError::InvalidData(
             "animation clip index is out of range",
         ))?;
-        pose.reset_inputs(scene)?;
+        pose.reset_inputs(scene, token)?;
         animation::sample(
             scene,
             clip,
@@ -314,8 +338,12 @@ impl SceneEvaluator {
             &mut pose.locals,
             &mut pose.weights,
             &mut pose.visibility,
+            token,
         )?;
-        self.finish(scene, pose)
+        check_cancelled(token)?;
+        let finished = self.finish(scene, pose);
+        check_cancelled(token)?;
+        finished
     }
 
     /// Samples the supported glTF animation pointers in one clip at a finite time in seconds.

@@ -52,6 +52,19 @@ fn quad_scene() -> Scene {
 }
 
 #[test]
+fn cancelled_pipeline_validation_has_a_distinct_error_kind() {
+    let token = CancellationToken::new();
+    token.cancel();
+    let mut context = PassContext::new().with_cancellation(token);
+    let error = Pipeline::new()
+        .run_with(&mut Scene::new(), &mut context)
+        .unwrap_err();
+    assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
+    let error = PostProcessError::from(baozi_core::ValidationError::Cancelled);
+    assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
+}
+
+#[test]
 fn preflight_rejects_custom_and_explicit_builtin_passes_before_any_edits_or_progress() {
     let original = quad_scene();
     let pipeline = || {

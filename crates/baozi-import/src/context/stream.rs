@@ -9,7 +9,7 @@ use crate::control::check_cancelled;
 use crate::util::alloc::try_reserve_exact;
 use crate::{AssetPath, AssetStream, CancellationToken, ImportError};
 
-const READ_CHUNK: usize = 64 * 1024;
+pub(super) const READ_CHUNK: usize = 64 * 1024;
 
 pub(super) fn seek_asset(
     stream: &mut dyn AssetStream,
@@ -45,6 +45,7 @@ pub(super) fn buffer_stream(
     length: usize,
     path: &AssetPath,
     cancellation: &CancellationToken,
+    mut on_chunk: impl FnMut(usize) -> Result<(), ImportError>,
 ) -> Result<Vec<u8>, ImportError> {
     let mut bytes = Vec::new();
     while bytes.len() < length {
@@ -58,6 +59,7 @@ pub(super) fn buffer_stream(
         }
         bytes.resize(end, 0);
         read_exact(stream, &mut bytes[start..end], path, cancellation)?;
+        on_chunk(end)?;
     }
     Ok(bytes)
 }

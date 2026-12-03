@@ -10,7 +10,7 @@ use baozi::scene::SceneFeatureReport;
 use baozi::{CancellationToken, ImportReport};
 use serde_json::{Value, json};
 
-use super::{importer, read, summary_counts};
+use super::{importer, read, summary_counts, with_import_progress};
 use crate::cli::InspectArgs;
 use crate::output::{OutputContext, diagnostics_json};
 use tree::{SceneTree, TreeNode};
@@ -26,6 +26,7 @@ pub(super) fn run(
         args.scene,
         cancellation,
     );
+    let importer = with_import_progress(importer, args.progress && !output.quiet());
     let report = read(&importer, &args.input, args.scene, !args.json, output)?;
     let features = args.features.then(|| report.scene.inspect_features());
     let quality = args

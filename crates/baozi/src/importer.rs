@@ -6,8 +6,8 @@ use baozi_import::ImportErrorKind;
 use baozi_import::{FormatImporter, FormatRegistry, ProgressEvent};
 
 use crate::{
-    AssetDependency, AssetIo, AssetPath, CancellationToken, ImageLoadPolicy, ImportError,
-    ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport, SceneSummary,
+    AssetDependency, AssetIo, AssetPath, CancellationToken, FormatProbe, ImageLoadPolicy,
+    ImportError, ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport, SceneSummary,
 };
 #[cfg(feature = "postprocess")]
 use crate::{Diagnostic, Pipeline, PostProcessFlags};
@@ -60,6 +60,25 @@ impl Importer {
     /// Borrows the registry for plugin registration or replacement.
     pub fn registry_mut(&mut self) -> &mut FormatRegistry {
         self.inner.registry_mut()
+    }
+
+    /// Detects the format from an in-memory header and filename without importing the scene.
+    pub fn probe_bytes(&self, name: &str, bytes: &[u8]) -> Result<FormatProbe, ImportError> {
+        self.inner.probe_bytes(name, bytes)
+    }
+
+    /// Detects an asset's format through its backend without importing the scene.
+    pub fn probe_asset(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+    ) -> Result<FormatProbe, ImportError> {
+        self.inner.probe_asset(io, path)
+    }
+
+    /// Returns whether a plugin advertises the extension, ignoring ASCII case and a leading dot.
+    pub fn supports_extension(&self, ext: &str) -> bool {
+        self.inner.supports_extension(ext)
     }
 
     /// Registers a new format plugin with a unique format ID.
@@ -539,7 +558,7 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
                 .map(|warning| Diagnostic::warning(warning.code, warning.message)),
         );
         let result = result.and_then(|()| {
-            limits.validate_scene(&report.scene)?;
+            limits.validate_scene_with_cancellation(&report.scene, options.cancellation())?;
             if options.cancellation().is_cancelled() {
                 return Err(ImportErrorKind::Cancelled.into());
             }

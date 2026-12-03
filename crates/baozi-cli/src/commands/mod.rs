@@ -69,6 +69,15 @@ fn importer(
     }
 }
 
+fn with_import_progress(importer: Importer, enabled: bool) -> Importer {
+    if enabled {
+        importer
+            .with_progress(|event| OutputContext::progress("import", event.stage, event.fraction))
+    } else {
+        importer
+    }
+}
+
 fn read(
     importer: &Importer,
     path: &Path,

@@ -283,6 +283,9 @@ impl TranscodeImages {
     ) -> Result<Vec<(usize, TranscodedImage)>, PostProcessError> {
         let mut remaining = self.max_output_bytes;
         let mut replacements = Vec::new();
+        let progress = |index| {
+            context.report_subprogress(self.name(), (index + 1) as f32 / images.len() as f32)
+        };
         #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
         if let Some(pool) = context
             .thread_pool()
@@ -329,6 +332,7 @@ impl TranscodeImages {
                                 &mut remaining,
                                 &mut replacements,
                             )?;
+                            progress(first + offset)?;
                             staged = offset + 1;
                         }
                     }
@@ -342,6 +346,7 @@ impl TranscodeImages {
                             &mut remaining,
                             &mut replacements,
                         )?;
+                        progress(first + offset)?;
                     }
                 }
                 return Ok(replacements);
@@ -350,6 +355,7 @@ impl TranscodeImages {
         for (index, (image, &summary)) in images.iter().zip(summaries).enumerate() {
             let result = self.transcode(image, summary, remaining, context)?;
             stage_replacement(index, result, &mut remaining, &mut replacements)?;
+            progress(index)?;
         }
         Ok(replacements)
     }

@@ -102,7 +102,7 @@ fn reads_double_backed_timecode_values_in_crate_08() {
         .with_format(Probe(
             |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
                 let (sections, body) = Sections::read(bytes, ctx)?;
-                let tables = Tables::read(sections, body, ctx)?;
+                let tables = Tables::read(sections, body, ctx, &|_| Ok(()))?;
                 let values = Values::new(&tables, body.len(), budget, ctx);
                 let double = (1u64 << 62) | (9 << 48) | u64::from(2.5f32.to_bits());
                 let rep = Rep::read(&mut Reader::new(&double.to_le_bytes()), body.len())?;
@@ -780,7 +780,7 @@ mod packed_arrays {
                     let offset = body.len() as u64;
                     body.extend_from_slice(&count.to_le_bytes());
                     body.extend_from_slice(&payload);
-                    let tables = Tables::read(sections, &body, ctx)?;
+                    let tables = Tables::read(sections, &body, ctx, &|_| Ok(()))?;
                     let values = Values::new(&tables, body.len(), budget, ctx);
                     let bits = (1u64 << 63) | (u64::from(compressed) << 61) | (kind << 48) | offset;
                     let rep = Rep::read(&mut Reader::new(&bits.to_le_bytes()), body.len())?;

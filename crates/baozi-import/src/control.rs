@@ -14,9 +14,9 @@ pub(crate) fn check_cancelled(token: &CancellationToken) -> Result<(), ImportErr
 pub struct ProgressEvent<'a> {
     /// Name of the stage reporting progress.
     pub stage: &'a str,
-    /// Fraction completed, when the stage knows its total work.
+    /// Fraction of this stage completed, when its total work is known.
     pub fraction: Option<f32>,
-    /// Primary source asset for the import.
+    /// Source asset associated with the progress update.
     pub path: &'a AssetPath,
 }
 

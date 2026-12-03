@@ -1,7 +1,8 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::mem::size_of;
 
-use baozi_core::Scene;
+use baozi_core::{ProgressCounter, Scene};
 use baozi_import::{
     CancellationToken, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
     ImportErrorKind, ImportLimits, ImportOptions, Importer,
@@ -52,7 +53,7 @@ where
         data,
         options,
         move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
-            check(&read(bytes, budget, ctx)?);
+            check(&read(bytes, budget, ctx, &|_| Ok(()))?);
             Ok(())
         },
     )
@@ -367,7 +368,7 @@ fn commits_only_retained_array_bytes_after_growth_and_fallback() {
         &ImportOptions::default(),
         |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
             let before = ctx.budget().used();
-            let layer = read(bytes, budget, ctx)?;
+            let layer = read(bytes, budget, ctx, &|_| Ok(()))?;
             let prim = &layer.prims[0];
             let Some(Value::I32Array(packed)) = prim.value("packed") else {
                 panic!("missing packed array");
@@ -398,7 +399,7 @@ fn commits_only_retained_array_bytes_after_growth_and_fallback() {
         &options,
         move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
             let before = ctx.budget().used();
-            let error = read(bytes, budget, ctx).unwrap_err();
+            let error = read(bytes, budget, ctx, &|_| Ok(())).unwrap_err();
             assert_eq!(ctx.budget().used() - before, prim_bytes);
             Err(error)
         },
@@ -701,7 +702,8 @@ fn polls_cancellation_within_long_token_scans() {
         source.as_bytes(),
         &options,
         move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
-            let mut lex = Lexer::new(bytes, budget, ctx)?;
+            let progress = RefCell::new(ProgressCounter::new(bytes.len() as u64, 4096, 20));
+            let mut lex = Lexer::new(bytes, budget, ctx, &progress, &|_| Ok(()))?;
             let first = lex.next()?;
             assert_eq!(lex.raw(first), b"def");
             cancellation.cancel();

@@ -7,7 +7,7 @@ use std::ops::Range;
 use baozi_import::util::alloc::{try_reserve_map, try_reserve_set};
 use baozi_import::{ByteReservation, ImportContext, ImportError, ImportLimits};
 
-use crate::layer::Name;
+use crate::{ParseProgress, layer::Name};
 
 use super::compression::{exact, integers};
 use super::values::{Rep, ValueArea};
@@ -475,21 +475,47 @@ impl<'a> Tables<'a> {
         sections: Sections<'a>,
         body: &'a [u8],
         ctx: &ImportContext<'_>,
+        report: &ParseProgress<'_>,
     ) -> Result<Self, ImportError> {
+        let total = sections
+            .slices
+            .iter()
+            .map(|&slice| slice.len())
+            .sum::<usize>()
+            .max(1);
+        let mut decoded = 0;
+        let mut section_read = |bytes: &[u8]| {
+            decoded += bytes.len();
+            report(0.5 * (decoded as f32 / total as f32))
+        };
         let Sections {
             version,
-            slices: [tokens, strings, fields, sets, paths, specs],
+            slices:
+                [
+                    token_bytes,
+                    string_bytes,
+                    field_bytes,
+                    set_bytes,
+                    path_bytes,
+                    spec_bytes,
+                ],
         } = sections;
-        let tokens = Tokens::read(tokens, ctx)?;
-        let strings = read_strings(strings, &tokens, ctx)?;
+        let tokens = Tokens::read(token_bytes, ctx)?;
+        section_read(token_bytes)?;
+        let strings = read_strings(string_bytes, &tokens, ctx)?;
+        section_read(string_bytes)?;
         let area = ValueArea {
             version,
             end: body.len(),
         };
-        let fields = read_fields(fields, area, &tokens, ctx)?;
-        let sets = read_sets(sets, &fields.rows, tokens.ranges.rows.len(), ctx)?;
-        let paths = Paths::read(paths, &tokens, ctx)?;
-        let specs = read_specs(specs, &sets.rows, &paths, ctx)?;
+        let fields = read_fields(field_bytes, area, &tokens, ctx)?;
+        section_read(field_bytes)?;
+        let sets = read_sets(set_bytes, &fields.rows, tokens.ranges.rows.len(), ctx)?;
+        section_read(set_bytes)?;
+        let paths = Paths::read(path_bytes, &tokens, ctx)?;
+        section_read(path_bytes)?;
+        let specs = read_specs(spec_bytes, &sets.rows, &paths, ctx)?;
+        section_read(spec_bytes)?;
         Ok(Self {
             version,
             body,

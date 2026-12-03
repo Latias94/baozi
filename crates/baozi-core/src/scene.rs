@@ -609,6 +609,18 @@ impl Scene {
             )
     }
 
+    /// Checks the scene with cooperative cancellation and borrows it as a validated scene.
+    ///
+    /// Returns [`ValidationError::Cancelled`] if cancellation is observed before or during
+    /// validation. Otherwise, this performs the same checks as [`Self::validate`].
+    pub fn validate_with_cancellation(
+        &self,
+        token: &CancellationToken,
+    ) -> Result<Validated<&Self>, ValidationError> {
+        self.validate_scene(false, Some(token))?;
+        Ok(Validated(self))
+    }
+
     /// Runs [`Self::validate`] and consumes the scene to produce a read-only wrapper on success.
     ///
     /// To continue editing a validated scene, recover it with [`Validated::into_inner`].

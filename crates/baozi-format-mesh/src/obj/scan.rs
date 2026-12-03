@@ -1,3 +1,4 @@
+use baozi_core::ProgressCounter;
 use baozi_import::{
     AssetPath, Diagnostic, ImportContext, ImportError, ImportLimits, SourceLocation,
     util::text::{TextLine, TextScanner},
@@ -21,10 +22,15 @@ pub(super) fn scan_statements<'a>(
     let mut pending = None;
     let mut library_quotes = None;
     let mut next_poll = SCAN_CHUNK;
+    let mut progress = ProgressCounter::new(text.len() as u64, 256 * 1024, 20);
+    ctx.report_progress("obj-parse", Some(0.0))?;
     for line in TextScanner::new(text) {
         let end = line.byte_offset.saturating_add(line.text.len());
         if end >= next_poll {
             ctx.check_cancelled()?;
+            if let Some(fraction) = progress.advance(line.byte_offset as u64) {
+                ctx.report_progress("obj-parse", Some(fraction))?;
+            }
             next_poll = end.saturating_add(SCAN_CHUNK);
         }
         ImportLimits::check_count("OBJ line bytes", line.text.len(), MAX_RECORD_BYTES)?;
@@ -66,7 +72,7 @@ pub(super) fn scan_statements<'a>(
     if let Some(location) = pending {
         return Err(location.error("unterminated OBJ line continuation"));
     }
-    Ok(())
+    ctx.report_progress("obj-parse", Some(1.0))
 }
 
 pub(super) fn uncomment(text: &str) -> &str {

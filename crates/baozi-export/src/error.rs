@@ -98,7 +98,11 @@ impl From<ExportErrorKind> for ExportError {
 
 impl From<ValidationError> for ExportError {
     fn from(value: ValidationError) -> Self {
-        ExportErrorKind::Validation(value).into()
+        match value {
+            ValidationError::Cancelled => ExportErrorKind::Cancelled,
+            value => ExportErrorKind::Validation(value),
+        }
+        .into()
     }
 }
 

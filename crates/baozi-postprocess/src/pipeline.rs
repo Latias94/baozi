@@ -509,10 +509,18 @@ impl Pipeline {
             context.check_cancelled()?;
             #[cfg(feature = "tracing")]
             let _span = tracing::debug_span!("prepare scene", pass = name).entered();
-            pass.run(scene, context)?;
+            let end = (index + 1) as f32 / passes.len() as f32;
+            let previous = context.pass_progress.replace((fraction, end));
+            let result = pass.run(scene, context);
+            context.pass_progress = previous;
+            result?;
         }
         context.check_cancelled()?;
-        scene.validate()?;
+        if let Some(token) = context.cancellation() {
+            scene.validate_with_cancellation(token)?;
+        } else {
+            scene.validate()?;
+        }
         context.check_cancelled()?;
         context.report_progress("complete", 1.0);
         context.check_cancelled()
