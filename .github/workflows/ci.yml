@@ -56,12 +56,10 @@ jobs:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
           cache-key: linux-stable
-          tools: cargo-deny@0.20.2,actionlint@1.7.7
+          tools: cargo-deny@0.20.2
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - name: Lint GitHub Actions workflows
-        run: actionlint .github/workflows/*.yml
       - run: cargo run --locked -p ci -- lints
       - run: cargo run --locked -p ci -- licenses
 

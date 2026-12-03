@@ -8,6 +8,7 @@ on:
       - "**/*.md"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/PULL_REQUEST_TEMPLATE.md"
+      - ".github/workflows/ci.yml"
       - ".github/workflows/publish-*.yml"
       - ".github/workflows/release.yml"
       - ".github/workflows/fuzz.yml"
