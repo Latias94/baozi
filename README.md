@@ -70,7 +70,7 @@ MJCF samples.
 | Native CLI | `baozi-cli` (`baozi`) | `inspect --tree`, batch `validate`, `diff`, `convert --dry-run`/`--threads`, `formats`, `completions`, `man`, `binstall`, Nix `flake.nix` | [CLI README](crates/baozi-cli/README.md) |
 | TypeScript / WASM | `@baozi3d/wasm` | Bundler, browser, and Node ESM entries; `loadBytes`, `loadBundle`, browser `loadFileList`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
 | Python | `baozi3d` | CPython 3.9+ `abi3` wheels, NumPy views, `scene.space`, `scene.quality()`, GIL release, `ExportBytesResult`, PEP 561 stubs | [Python README](bindings/baozi-python/README.md) |
-| Game engine | `baozi-bevy` | Standalone Bevy 0.20 scene/asset loader (glTF, OBJ, FBX, USD, etc.) | [Bevy README](integrations/baozi-bevy/README.md) |
+| Game engine | `baozi-bevy` | Standalone Bevy 0.20 scene/asset loader with per-format features, `draco`, `parallel`, and zero-conflict `GltfPlugin` coexistence | [Bevy README](integrations/baozi-bevy/README.md) |
 | Browser app | `web/` | Static GitHub Pages site and `/demo/` WASM workbench | [Web README](web/README.md) |
 
 ---
@@ -79,12 +79,11 @@ MJCF samples.
 
 ### Rust
 
-Baozi is preparing its first canonical release, `0.1.0` (the crates.io `0.0.1` entry is a
-noncanonical placeholder). From a source checkout:
+Add `baozi` from [crates.io](https://crates.io/crates/baozi) (requires Rust **1.95+**):
 
 ```toml
 [dependencies]
-baozi = { path = "path/to/baozi/crates/baozi" }
+baozi = "0.1"
 ```
 
 ```rust

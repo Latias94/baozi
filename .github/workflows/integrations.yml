@@ -53,5 +53,9 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo fmt -- --check
-      - run: cargo clippy --locked --all-targets --features bevy/debug_glam_assert -- -D warnings
-      - run: cargo nextest run --locked --features bevy/debug_glam_assert
+      - run: cargo clippy --locked --lib --no-default-features -- -D warnings
+      - run: cargo clippy --locked --lib --no-default-features --features format-fbx,format-usd -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features --features bevy/debug_glam_assert -- -D warnings
+      - run: cargo nextest run --locked --lib --no-default-features
+      - run: cargo nextest run --locked --lib --no-default-features --features format-fbx,format-usd
+      - run: cargo nextest run --locked --all-features --features bevy/debug_glam_assert

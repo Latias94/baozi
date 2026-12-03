@@ -1,9 +1,17 @@
+#![cfg(all(
+    feature = "format-obj",
+    feature = "format-gltf",
+    feature = "format-fbx",
+    feature = "format-ply"
+))]
+
 use std::{
     path::Path,
     thread,
     time::{Duration, Instant},
 };
 
+use baozi::ImportLimits;
 use baozi_bevy::BaoziPlugin;
 use bevy::{
     animation::{
@@ -835,7 +843,38 @@ fn floats(buffer: &mut Vec<u8>, values: &[f32]) {
     buffer.extend(values.iter().copied().flat_map(f32::to_le_bytes));
 }
 
+#[test]
+fn plugin_with_limits_rejects_oversized_asset() {
+    let mut limits = ImportLimits::default();
+    limits.max_file_bytes = 8;
+    let mut app = headless_with_plugin(
+        &[(
+            "triangle.obj",
+            b"o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        )],
+        BaoziPlugin::new().with_limits(limits),
+    );
+    assert_load_failure(&mut app, "test://triangle.obj", "primary file bytes");
+}
+
+#[test]
+fn plugin_with_extensions_limits_registered_formats() {
+    let mut app = headless_with_plugin(
+        &[(
+            "triangle.obj",
+            b"o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        )],
+        BaoziPlugin::new().with_extensions(["obj"]),
+    );
+    let scene: Handle<WorldAsset> = load(&mut app, "test://triangle.obj");
+    spawn(&mut app, scene);
+}
+
 fn headless(files: &[(&str, &[u8])]) -> App {
+    headless_with_plugin(files, BaoziPlugin::default())
+}
+
+fn headless_with_plugin(files: &[(&str, &[u8])], plugin: BaoziPlugin) -> App {
     let dir = Dir::default();
     for (path, data) in files {
         dir.insert_asset(Path::new(path), data.to_vec());
@@ -847,7 +886,7 @@ fn headless(files: &[(&str, &[u8])]) -> App {
             AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
         )
         .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin))
-        .add_plugins(BaoziPlugin);
+        .add_plugins(plugin);
     app.finish();
     app.cleanup();
     app

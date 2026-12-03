@@ -1,17 +1,22 @@
 # Baozi for Bevy
 
+[![Crates.io](https://img.shields.io/crates/v/baozi-bevy.svg)](https://crates.io/crates/baozi-bevy)
+[![docs.rs](https://img.shields.io/docsrs/baozi-bevy)](https://docs.rs/baozi-bevy)
+[![Integrations CI](https://github.com/Latias94/baozi/actions/workflows/integrations.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/integrations.yml)
+[![MSRV 1.97.1](https://img.shields.io/badge/MSRV-1.97.1-blue?logo=rust)](https://github.com/Latias94/baozi/blob/main/integrations/baozi-bevy/Cargo.toml)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen)](https://github.com/Latias94/baozi/blob/main/integrations/baozi-bevy/src/lib.rs)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
+
 `BaoziPlugin` loads Baozi models directly as Bevy `WorldAsset` assets. The adapter
 supports Bevy **0.20** and requires Rust **1.97.1** or newer. Its own Cargo
 workspace and lockfile keep those requirements separate from Baozi's core
 workspace. Rendering apps provide their own window, renderer, camera, and lights.
 
-## Load a model
-
-Add the adapter by path from a checkout of Baozi:
+## Install & load a model
 
 ```toml
 [dependencies]
-baozi-bevy = { path = "../baozi/integrations/baozi-bevy" }
+baozi-bevy = "0.1"
 bevy = "0.20"
 ```
 
@@ -21,7 +26,7 @@ use bevy::prelude::*;
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, BaoziPlugin))
+        .add_plugins((DefaultPlugins, BaoziPlugin::default()))
         .add_systems(Startup, setup)
         .run();
 }
@@ -39,16 +44,40 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 }
 ```
 
-If the app enables Bevy's native `bevy_gltf` loader, use
-`DefaultPlugins.build().disable::<bevy::gltf::GltfPlugin>()` when you want Baozi
-to own `.gltf` and `.glb`, including requests for labeled subassets. With a
-narrow Bevy feature set that does not include `bevy_gltf`, there is no conflict.
+### Coexisting with Bevy's built-in `GltfPlugin`
 
-The loader registers OBJ, STL, PLY, glTF/GLB, VRM, FBX, COLLADA, 3MF, and
-USD/USDA/USDC/USDZ extensions. It uses Baozi's default scene selection. Relative
-sidecars that Baozi discovers, such as glTF buffers or OBJ material libraries and
-their images, are read from the same Bevy asset source as the model. The adapter
-does not open native absolute paths, remote URLs, or unrelated asset sources.
+`BaoziAssetLoader` registers only the file extensions corresponding to `baozi-bevy`'s enabled
+format features. To keep Bevy's native `GltfPlugin` for `.gltf` and `.glb` while letting Baozi
+load FBX, OpenUSD, OBJ, or other formats without disabling `GltfPlugin`:
+
+```toml
+[dependencies]
+baozi-bevy = { version = "0.1", default-features = false, features = ["format-fbx", "format-usd", "format-obj"] }
+```
+
+When you do enable `format-gltf` (included in `default`) alongside `DefaultPlugins` and want
+Baozi to own `.gltf` and `.glb` (including labeled subassets), disable Bevy's built-in loader:
+`DefaultPlugins.build().disable::<bevy::gltf::GltfPlugin>()`. You can also customize budgets or
+override registered extensions at runtime via `BaoziPlugin::default().with_limits(...)` and
+`.with_extensions(...)`.
+
+### Cargo features
+
+| Feature | Default | Description |
+| --- | :---: | --- |
+| `all-formats` | Yes | Enables all 9 scene/mesh formats (`format-stl`, `format-obj`, `format-ply`, `format-gltf`, `format-vrm`, `format-3mf`, `format-fbx`, `format-collada`, `format-usd`) |
+| `format-gltf`, `format-vrm` | Yes | glTF 2.0 / GLB (`.gltf`, `.glb`) and VRM 0.x / 1.0 (`.vrm`) |
+| `format-fbx` | Yes | Binary and ASCII FBX 7.1–7.7 (`.fbx`) |
+| `format-usd` | Yes | OpenUSD layers and packages (`.usd`, `.usda`, `.usdc`, `.usdz`) |
+| `format-obj`, `format-stl`, `format-ply` | Yes | Wavefront OBJ/MTL, STL, and PLY |
+| `format-collada`, `format-3mf` | Yes | COLLADA (`.dae`) and 3MF (`.3mf`) |
+| `draco` | No | Pure-Rust Draco 2.2 mesh decoding for glTF/GLB (implies `format-gltf`) |
+| `parallel` | No | Rayon parallel import and post-processing passes (non-WASM targets) |
+
+The loader uses Baozi's default scene selection. Relative sidecars that Baozi discovers, such as
+glTF buffers or OBJ material libraries and their images, are read from the same Bevy asset
+source as the model. The adapter does not open native absolute paths, remote URLs, or unrelated
+asset sources.
 
 ## Render and animate
 
@@ -97,8 +126,8 @@ per-map UV transforms that cannot be represented by `StandardMaterial` are not
 baked. Color and data images have one mip level, and border/decal wrapping falls
 back to clamp-to-edge. Animation uses endpoint clamping. Non-TRS matrices,
 skinned batches with nonidentity placements, and skinned primitives with empty
-or all-zero influence rows are rejected. The adapter does not enable Baozi's
-optional Draco decoder and does not convert KTX2 textures into raw pixels.
+or all-zero influence rows are rejected. Enable the optional `draco` feature for
+Draco-compressed glTF meshes; the adapter does not transcode KTX2 textures into raw pixels.
 
 ## Run the checks
 

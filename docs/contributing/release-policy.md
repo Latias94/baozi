@@ -3,8 +3,9 @@
 The first canonical release is planned as lockstep `0.1.0`. All 22 publishable packages inherit
 the workspace version. Internal dependencies require that version without an exact `=` pin.
 The release unit includes both derive crates (`baozi-eval-derive` and `baozi-binary-derive`),
-the optional `baozi-draco` and `baozi-image-codec` codecs, and `baozi-cli`. Fuzz targets,
-workspace consumers and the standalone Bevy adapter are not published.
+the optional `baozi-draco` and `baozi-image-codec` codecs, and `baozi-cli`. Fuzz targets and
+workspace consumers are not published. The standalone `baozi-bevy` adapter (Bevy 0.20, MSRV 1.97.1)
+is published independently outside the 22-crate Rust 1.95 lockstep train.
 [Workspace manifest](../../Cargo.toml)
 
 ## Compatibility through `0.x`

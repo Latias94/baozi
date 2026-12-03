@@ -28,12 +28,81 @@ use bevy::{
     world_serialization::WorldSerializationPlugin,
 };
 
+/// File extensions enabled by this crate's own format features.
+///
+/// Keying the default extension list to `baozi-bevy`'s own features keeps
+/// `default-features = false, features = ["format-fbx"]` free of `.gltf`/`.glb`
+/// collisions with Bevy's built-in `GltfPlugin`, even when another crate in the
+/// workspace activates `baozi/format-gltf` via Cargo feature unification.
+const SUPPORTED_EXTENSIONS: &[&str] = &[
+    #[cfg(feature = "format-gltf")]
+    "gltf",
+    #[cfg(feature = "format-gltf")]
+    "glb",
+    #[cfg(feature = "format-vrm")]
+    "vrm",
+    #[cfg(feature = "format-obj")]
+    "obj",
+    #[cfg(feature = "format-stl")]
+    "stl",
+    #[cfg(feature = "format-ply")]
+    "ply",
+    #[cfg(feature = "format-fbx")]
+    "fbx",
+    #[cfg(feature = "format-collada")]
+    "dae",
+    #[cfg(feature = "format-3mf")]
+    "3mf",
+    #[cfg(feature = "format-usd")]
+    "usd",
+    #[cfg(feature = "format-usd")]
+    "usda",
+    #[cfg(feature = "format-usd")]
+    "usdc",
+    #[cfg(feature = "format-usd")]
+    "usdz",
+];
+
 /// Installs [`BaoziAssetLoader`] after Bevy's `AssetPlugin`.
 ///
 /// Use `DefaultPlugins` for rendering. Headless apps can use `MinimalPlugins`,
 /// `AssetPlugin`, and `TransformPlugin`.
-#[derive(Default)]
-pub struct BaoziPlugin;
+///
+/// By default, the plugin registers only the extensions corresponding to
+/// `baozi-bevy`'s enabled format features. Use [`BaoziPlugin::with_limits`] or
+/// [`BaoziPlugin::with_extensions`] to customize resource budgets or override
+/// the registered file extensions at runtime.
+#[derive(Clone, Debug, Default)]
+pub struct BaoziPlugin {
+    limits: Option<ImportLimits>,
+    extensions: Option<Vec<&'static str>>,
+}
+
+impl BaoziPlugin {
+    /// Creates a plugin with default import limits and feature-selected extensions.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Overrides the [`ImportLimits`] enforced by [`BaoziAssetLoader`].
+    #[must_use]
+    pub fn with_limits(mut self, limits: ImportLimits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    /// Overrides the file extensions registered with Bevy's [`AssetServer`].
+    ///
+    /// Pass an explicit subset (for example `["fbx", "usd", "usda", "usdc", "usdz"]`)
+    /// when keeping `default` features enabled while letting Bevy's `GltfPlugin`
+    /// handle `.gltf` and `.glb`.
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: impl IntoIterator<Item = &'static str>) -> Self {
+        self.extensions = Some(extensions.into_iter().collect());
+        self
+    }
+}
 
 impl Plugin for BaoziPlugin {
     fn build(&self, app: &mut App) {
@@ -47,6 +116,13 @@ impl Plugin for BaoziPlugin {
         init_asset::<Image>(app);
         init_asset::<StandardMaterial>(app);
         init_asset::<SkinnedMeshInverseBindposes>(app);
+        let mut loader = BaoziAssetLoader::default();
+        if let Some(limits) = self.limits {
+            loader = loader.with_limits(limits);
+        }
+        if let Some(extensions) = &self.extensions {
+            loader = loader.with_extensions(extensions.iter().copied());
+        }
         app.register_type::<Name>()
             .register_type::<Transform>()
             .register_type::<GlobalTransform>()
@@ -66,7 +142,7 @@ impl Plugin for BaoziPlugin {
             .register_type::<AnimationGraphHandle>()
             .register_type::<AnimationTargetId>()
             .register_type::<AnimatedBy>()
-            .register_asset_loader(BaoziAssetLoader::default());
+            .register_asset_loader(loader);
     }
 }
 
@@ -86,6 +162,7 @@ fn init_asset<A: Asset>(app: &mut App) {
 pub struct BaoziAssetLoader {
     importer: Importer,
     pipeline: Pipeline,
+    extensions: Vec<&'static str>,
 }
 
 impl Default for BaoziAssetLoader {
@@ -93,7 +170,51 @@ impl Default for BaoziAssetLoader {
         Self {
             importer: Importer::default(),
             pipeline: Pipeline::for_gpu(SceneSpace::WGPU).with(DecodeImagesToRaw::new()),
+            extensions: SUPPORTED_EXTENSIONS.to_vec(),
         }
+    }
+}
+
+impl BaoziAssetLoader {
+    /// Creates a loader with default importer, GPU conditioning pipeline, and
+    /// feature-selected extensions.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replaces the underlying Baozi [`Importer`].
+    #[must_use]
+    pub fn with_importer(mut self, importer: Importer) -> Self {
+        self.importer = importer;
+        self
+    }
+
+    /// Replaces the conditioning [`Pipeline`] run before Bevy scene projection.
+    #[must_use]
+    pub fn with_pipeline(mut self, pipeline: Pipeline) -> Self {
+        self.pipeline = pipeline;
+        self
+    }
+
+    /// Overrides the [`ImportLimits`] applied to primary reads, sidecars, and validation.
+    #[must_use]
+    pub fn with_limits(mut self, limits: ImportLimits) -> Self {
+        self.importer = self.importer.with_limits(limits);
+        self
+    }
+
+    /// Overrides the file extensions reported to Bevy's [`AssetServer`].
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: impl IntoIterator<Item = &'static str>) -> Self {
+        self.extensions = extensions.into_iter().collect();
+        self
+    }
+
+    /// Returns the extensions this loader will register with Bevy.
+    #[must_use]
+    pub fn registered_extensions(&self) -> &[&str] {
+        &self.extensions
     }
 }
 
@@ -196,14 +317,49 @@ impl AssetLoader for BaoziAssetLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &[
-            "gltf", "glb", "vrm", "obj", "stl", "ply", "fbx", "dae", "3mf", "usd", "usda", "usdc",
-            "usdz",
-        ]
+        &self.extensions
     }
 }
 
 fn labeled<A: Asset>(context: &mut LoadContext<'_>, label: String, value: A) -> Handle<A> {
     context.add_labeled_asset(label.clone(), value);
     context.get_label_handle(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_extensions_match_enabled_format_features() {
+        let loader = BaoziAssetLoader::default();
+        let exts = loader.registered_extensions();
+        assert_eq!(exts.contains(&"gltf"), cfg!(feature = "format-gltf"));
+        assert_eq!(exts.contains(&"glb"), cfg!(feature = "format-gltf"));
+        assert_eq!(exts.contains(&"vrm"), cfg!(feature = "format-vrm"));
+        assert_eq!(exts.contains(&"obj"), cfg!(feature = "format-obj"));
+        assert_eq!(exts.contains(&"stl"), cfg!(feature = "format-stl"));
+        assert_eq!(exts.contains(&"ply"), cfg!(feature = "format-ply"));
+        assert_eq!(exts.contains(&"fbx"), cfg!(feature = "format-fbx"));
+        assert_eq!(exts.contains(&"dae"), cfg!(feature = "format-collada"));
+        assert_eq!(exts.contains(&"3mf"), cfg!(feature = "format-3mf"));
+        assert_eq!(exts.contains(&"usd"), cfg!(feature = "format-usd"));
+        assert_eq!(exts.contains(&"usda"), cfg!(feature = "format-usd"));
+        assert_eq!(exts.contains(&"usdc"), cfg!(feature = "format-usd"));
+        assert_eq!(exts.contains(&"usdz"), cfg!(feature = "format-usd"));
+        assert!(!exts.contains(&"bvh"));
+        assert!(!exts.contains(&"urdf"));
+        assert!(!exts.contains(&"mjcf"));
+    }
+
+    #[test]
+    fn custom_extensions_and_limits_builders_override_defaults() {
+        let mut limits = ImportLimits::default();
+        limits.max_file_bytes = 4096;
+        let loader = BaoziAssetLoader::new()
+            .with_limits(limits)
+            .with_extensions(["fbx", "usd"]);
+        assert_eq!(loader.registered_extensions(), &["fbx", "usd"]);
+        assert_eq!(loader.importer.limits().max_file_bytes, 4096);
+    }
 }

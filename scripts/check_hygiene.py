@@ -309,7 +309,7 @@ def check_packages() -> list[str]:
             ))
         if publishable:
             fields = package["package"]
-            if fields.get("version") != {"workspace": True}:
+            if directory.is_relative_to(ROOT / "crates") and fields.get("version") != {"workspace": True}:
                 errors.append(f"{name}: publishable package must inherit the workspace version")
             if fields.get("metadata", {}).get("docs", {}).get("rs", {}).get("all-features") is not True:
                 errors.append(f"{name}: docs.rs must build with all features")
@@ -322,8 +322,9 @@ def check_packages() -> list[str]:
                     errors.append(f"{member}: missing {license_name}")
                 elif license_path.read_bytes() != expected:
                     errors.append(f"{member}/{license_name}: must match the workspace license")
-            if binding or directory.is_relative_to(ROOT / "crates"):
-                errors.extend(license_errors(directory, ROOT, build_dirs=build_dirs))
+            if binding or directory.is_relative_to(ROOT / "crates") or member == BEVY_INTEGRATION:
+                license_build_dirs = ("target",) if member == BEVY_INTEGRATION else build_dirs
+                errors.extend(license_errors(directory, ROOT, build_dirs=license_build_dirs))
         roots = {}
         for target in metadata["targets"]:
             library = not LIBRARY_KINDS.isdisjoint(target["kind"])

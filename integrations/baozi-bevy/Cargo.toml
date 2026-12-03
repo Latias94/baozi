@@ -6,14 +6,45 @@ rust-version = "1.97.1"
 license = "MIT OR Apache-2.0"
 homepage = "https://frankorz.com/baozi/"
 repository = "https://github.com/Latias94/baozi"
+documentation = "https://docs.rs/baozi-bevy"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 description = "Load Baozi 3D assets into Bevy scenes"
-publish = false
+readme = "README.md"
+keywords = ["3d", "bevy", "gltf", "fbx", "usd"]
+categories = ["game-development", "graphics", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [workspace]
 resolver = "3"
 
+[features]
+default = ["all-formats"]
+all-formats = [
+    "format-stl",
+    "format-obj",
+    "format-ply",
+    "format-gltf",
+    "format-vrm",
+    "format-3mf",
+    "format-fbx",
+    "format-collada",
+    "format-usd",
+]
+format-stl = ["baozi/format-stl"]
+format-obj = ["baozi/format-obj"]
+format-ply = ["baozi/format-ply"]
+format-gltf = ["baozi/format-gltf"]
+format-vrm = ["format-gltf", "baozi/format-vrm"]
+format-3mf = ["baozi/format-3mf"]
+format-fbx = ["baozi/format-fbx"]
+format-collada = ["baozi/format-collada"]
+format-usd = ["baozi/format-usd"]
+draco = ["format-gltf", "baozi/draco"]
+parallel = ["baozi/parallel"]
+
 [dependencies]
-baozi = { path = "../../crates/baozi", default-features = false, features = ["all-formats", "eval", "image-codec"] }
+baozi = { version = "0.1.0", path = "../../crates/baozi", default-features = false, features = ["eval", "image-codec"] }
 bevy = { version = "0.20", default-features = false, features = ["async_executor", "bevy_animation", "bevy_curve", "bevy_log", "bevy_pbr", "bevy_world_serialization", "morph_animation", "std"] }
 thiserror = "2"

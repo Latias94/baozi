@@ -57,7 +57,11 @@ fn check_uploads(shared: bool, format: PixelFormat) {
             AssetSourceId::Name("test".into()),
             AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
         )
-        .add_plugins((AssetPlugin::default(), TransformPlugin, crate::BaoziPlugin))
+        .add_plugins((
+            AssetPlugin::default(),
+            TransformPlugin,
+            crate::BaoziPlugin::default(),
+        ))
         .register_asset_loader(SceneLoader(Mutex::new(Some(source))));
     app.finish();
     app.cleanup();
