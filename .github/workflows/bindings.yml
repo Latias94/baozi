@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/bindings.yml"
+      - ".github/actions/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "deny.toml"
@@ -15,12 +16,24 @@ on:
       - "web/demo/app/public/samples/textured-robot/**"
   push:
     branches: [main]
+    paths:
+      - ".github/workflows/bindings.yml"
+      - ".github/actions/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "LICENSE-APACHE"
+      - "LICENSE-MIT"
+      - "crates/**"
+      - "fuzz/corpus/**"
+      - "bindings/**"
+      - "web/demo/app/public/samples/textured-robot/**"
   merge_group:
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -44,29 +57,24 @@ jobs:
       run:
         working-directory: bindings/baozi-wasm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: ${{ matrix.toolchain }}
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
-      - uses: actions/setup-node@v4
+          workspaces: bindings/baozi-wasm
+          cache-key: bindings-wasm
+          tools: wasm-pack,cargo-deny@0.20.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
-      - uses: actions/cache/restore@v4
+          node-version: "24"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.npm
           key: npm-bindings-${{ runner.os }}-${{ hashFiles('bindings/baozi-wasm/package-lock.json') }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: bindings/baozi-wasm
-          shared-key: bindings-wasm
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack,cargo-deny@0.20.2
       - run: cargo deny --locked --all-features --config ../../deny.toml check
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -97,39 +105,33 @@ jobs:
           '
 
   python:
-    name: Standalone Python package (Python ${{ matrix.python }}, Rust ${{ matrix.toolchain }})
+    name: Standalone Python package (Python ${{ matrix.entry.python }}, Rust ${{ matrix.entry.toolchain }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        python: ${{ fromJSON((github.event_name == 'pull_request' && '["3.13"]') || '["3.9", "3.13"]') }}
-        toolchain: ${{ fromJSON((github.event_name == 'pull_request' && '["stable"]') || '["1.95.0", "stable"]') }}
+        entry: ${{ fromJSON((github.event_name == 'pull_request' && '[{"python":"3.13","toolchain":"stable"}]') || '[{"python":"3.13","toolchain":"stable"},{"python":"3.9","toolchain":"1.95.0"}]') }}
     defaults:
       run:
         working-directory: bindings/baozi-python
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          toolchain: ${{ matrix.toolchain }}
+          python-version: ${{ matrix.entry.python }}
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ matrix.entry.toolchain }}
           components: rustfmt, clippy
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python }}
-      - uses: Swatinem/rust-cache@v2
-        with:
           workspaces: bindings/baozi-python
-          shared-key: bindings-python
-          env-vars: CARGO CC CFLAGS CXX CMAKE RUST PYO3
-          save-if: "false"
+          cache-key: bindings-python
+          cache-env-vars: CARGO CC CFLAGS CXX CMAKE RUST PYO3
+          tools: cargo-deny@0.20.2
         env:
-          PYO3_PYTHON: python${{ matrix.python }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.20.2
+          PYO3_PYTHON: python${{ matrix.entry.python }}
       - run: cargo deny --locked --all-features --config ../../deny.toml check
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -171,14 +173,14 @@ jobs:
           PY
       - name: Test the installed wheel
         env:
-          NUMPY_REQUIREMENT: ${{ matrix.python == '3.9' && 'numpy>=1.26,<2' || 'numpy>=2,<3' }}
+          NUMPY_REQUIREMENT: ${{ matrix.entry.python == '3.9' && 'numpy>=1.26,<2' || 'numpy>=2,<3' }}
         run: |
           python -m venv .venv
           source .venv/bin/activate
           python -m pip install "$NUMPY_REQUIREMENT" 'pytest>=8,<9' dist/*.whl
           python -m pytest
       - name: Verify the PEP 561 stubs
-        if: matrix.python == '3.13'
+        if: matrix.entry.python == '3.13'
         run: |
           source .venv/bin/activate
           python -m pip install 'mypy>=1.15,<2'

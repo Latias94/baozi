@@ -42,20 +42,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.95.0
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-msrv
-          save-if: "false"
+          cache-key: linux-msrv
       - name: Verify workspace hygiene and version alignment
         run: |
           python3 scripts/check_hygiene.py
@@ -76,19 +73,16 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.95.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-msrv
-          save-if: "false"
+          cache-key: linux-msrv
       - name: Check ref and release version
         id: meta
         env:
@@ -105,7 +99,7 @@ jobs:
       - name: Authenticate with crates.io via OIDC Trusted Publishing
         id: crates_auth
         if: ${{ !inputs.dry_run }}
-        uses: rust-lang/crates-io-auth-action@v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
       - name: Publish lockstep release train in dependency order
         env:
           DRY_RUN: ${{ inputs.dry_run }}
@@ -201,24 +195,19 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.97.1
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
           workspaces: integrations/baozi-bevy
-          shared-key: bevy-1.97.1
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          cache-key: bevy-1.97.1
+          tools: cargo-nextest
       - name: Verify repository hygiene
         working-directory: .
         run: python3 scripts/check_hygiene.py
@@ -253,20 +242,17 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.97.1
-      - uses: Swatinem/rust-cache@v2
-        with:
           workspaces: integrations/baozi-bevy
-          shared-key: bevy-1.97.1
-          save-if: "false"
+          cache-key: bevy-1.97.1
       - name: Resolve baozi-bevy version
         id: meta
         run: |
@@ -279,7 +265,7 @@ jobs:
       - name: Authenticate with crates.io via OIDC Trusted Publishing
         id: crates_auth
         if: ${{ !inputs.dry_run }}
-        uses: rust-lang/crates-io-auth-action@v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
       - name: Publish baozi-bevy
         env:
           DRY_RUN: ${{ inputs.dry_run }}

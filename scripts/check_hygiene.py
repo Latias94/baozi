@@ -165,6 +165,8 @@ def rust_source_errors(path: str, text: str, crate_root: bool, require_docs: boo
             yield f"{path}: missing #![deny(missing_docs)]"
     if python_source and re.search(r"\bunsafe\b", code):
         yield f"{path}: hand-written unsafe is forbidden in the Python binding"
+    if path.startswith("crates/baozi/examples/") and re.search(r"\bbaozi_[a-z0-9_]+\s*::", code):
+        yield f"{path}: facade examples must import via `baozi::` rather than internal `baozi_*` crates"
     if has_hidden_docs(code):
         yield f"{path}: hidden public APIs are not allowed"
     length = production_lines(code)

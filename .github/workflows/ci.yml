@@ -2,14 +2,36 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - ".github/workflows/publish-*.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/fuzz.yml"
+      - ".github/workflows/scale.yml"
+      - ".github/workflows/wild-corpus.yml"
+      - ".github/workflows/update-caches.yml"
+      - ".github/workflows/workflow-security.yml"
   merge_group:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - ".github/workflows/publish-*.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/fuzz.yml"
+      - ".github/workflows/scale.yml"
+      - ".github/workflows/wild-corpus.yml"
+      - ".github/workflows/update-caches.yml"
+      - ".github/workflows/workflow-security.yml"
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -25,27 +47,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
+          toolchain: stable
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-stable
-          save-if: "false"
-      - uses: actions/setup-python@v6
+          cache-key: linux-stable
+          tools: cargo-deny@0.20.2,actionlint@1.7.7
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.20.2
       - name: Lint GitHub Actions workflows
-        run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
+        run: actionlint .github/workflows/*.yml
       - run: cargo run --locked -p ci -- lints
       - run: cargo run --locked -p ci -- licenses
 
@@ -57,17 +73,14 @@ jobs:
       BAOZI_GPU_BACKEND: vulkan
       BAOZI_GPU_FALLBACK: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-rust
         with:
-          shared-key: linux-stable
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          toolchain: stable
+          cache-key: linux-stable
+          tools: cargo-nextest
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - run: cargo run --locked -p ci -- render
         env:
@@ -83,19 +96,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-stable
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          cache-key: linux-stable
+          tools: cargo-nextest
       - run: cargo run --locked -p ci -- compile
 
   corpus-fidelity:
@@ -103,25 +112,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.95.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-msrv
-          save-if: "false"
-      - uses: actions/setup-python@v6
+          cache-key: linux-msrv
+          tools: cargo-nextest
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          node-version: "24"
       - name: Install the Khronos glTF Validator
         run: |
           validator_dir=$(mktemp -d "$RUNNER_TEMP/baozi-gltf-validator.XXXXXX")
@@ -132,7 +136,7 @@ jobs:
           BAOZI_FIDELITY_REPORT_DIR: ${{ runner.temp }}/baozi-corpus-fidelity
       - name: Upload fidelity reports on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: corpus-fidelity-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/baozi-corpus-fidelity/report.*

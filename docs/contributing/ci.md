@@ -37,12 +37,15 @@ Useful environment overrides:
 
 | Tier | Workflow | Triggers | Purpose |
 | --- | --- | --- | --- |
-| Tier 1 (PR gate) | [CI](../../.github/workflows/ci.yml) | `pull_request`, `merge_group`, `push` (`main`), `workflow_dispatch` | Fast, high-signal feedback: `lints` (incl. `actionlint` and licenses), `test-linux` (Mesa Vulkan `minimal_wgpu` + workspace `nextest` + doctests), `compile-portable` (minimal crates, standalone formats, WASM), and `corpus-fidelity` with Khronos glTF Validator `2.0.0-dev.3.10`. |
-| Tier 2 (Merge Queue & full validation) | [Full Validation](../../.github/workflows/validation-jobs.yml) | `merge_group`, `push` (`main`), PR label `run-full-ci`, `workflow_dispatch` | Heavy cross-platform and exhaustive checks: Rust `1.95.0` MSRV + 22-crate packaging & consumer verification, Windows/macOS native test runs, 4-shard isolated facade features (all 39 profiles), 4-shard ASan fuzz smoke (all 16 targets), and canonical SemVer checks. |
-| Sidecar & binding gates | [Bindings](../../.github/workflows/bindings.yml), [Integrations](../../.github/workflows/integrations.yml), [Pages](../../.github/workflows/pages.yml) | Path-filtered `pull_request`, `merge_group`, `push` (`main`), `workflow_dispatch` | PRs run fast single-toolchain checks (stable + Python 3.13 for bindings; Rust 1.97.1 for Bevy; offline Pages build). Merge Queue and `main` run the full toolchain and Python version matrices and deploy Pages. |
-| Cache warmer | [Update CI Caches](../../.github/workflows/update-caches.yml) | `push` (`main`), weekly `schedule`, `workflow_dispatch` | Exclusively builds and saves shared `target/` caches on `main`. |
+| Tier 1 (PR gate) | [CI](../../.github/workflows/ci.yml) | Path-filtered `pull_request` / `push` (`main`), `merge_group`, `workflow_dispatch` | Fast, high-signal feedback: `lints` (incl. `actionlint` and licenses), `test-linux` (Mesa Vulkan `minimal_wgpu` + workspace `nextest` + doctests), `compile-portable` (minimal crates, standalone formats, WASM), and `corpus-fidelity` with Khronos glTF Validator `2.0.0-dev.3.10`. |
+| Tier 2 (Merge Queue & full validation) | [Full Validation](../../.github/workflows/validation-jobs.yml) | `merge_group`, path-filtered `push` (`main`), PR label `run-full-ci`, `workflow_dispatch` | Heavy cross-platform and exhaustive checks: Rust `1.95.0` MSRV + 22-crate packaging & consumer verification, Windows/macOS native test runs, 2-shard isolated facade features (all 39 profiles), 2-shard ASan fuzz smoke (all 16 targets), and canonical SemVer checks. |
+| Workflow security | [Workflow Security & Lint](../../.github/workflows/workflow-security.yml) | Path-filtered `pull_request` / `push` (`main`) on `.github/workflows/**` & `.github/actions/**`, `workflow_dispatch` | Runs prebuilt `actionlint` and `zizmor` static security audits whenever CI/release workflows change, without triggering full Rust builds. |
+| Sidecar & binding gates | [Bindings](../../.github/workflows/bindings.yml), [Integrations](../../.github/workflows/integrations.yml), [Pages](../../.github/workflows/pages.yml) | Path-filtered `pull_request` / `push` (`main`), `merge_group`, `workflow_dispatch` | PRs run fast single-toolchain checks (stable + Python 3.13 for bindings; Rust 1.97.1 for Bevy; offline Pages build). Merge Queue and `main` run the diagonal Python matrix (`3.13`/stable + `3.9`/`1.95.0`), WASM MSRV+stable, Bevy `1.97.1`+stable, and deploy Pages. |
+| Cache warmer | [Update CI Caches](../../.github/workflows/update-caches.yml) | Dependency-path-filtered `push` (`main`), weekly `schedule`, `workflow_dispatch` | Exclusively builds and saves shared `target/` caches on `main` when `Cargo.toml`, `Cargo.lock`, `package-lock.json`, or CI actions change. |
 | Scheduled campaigns | [Scheduled Fuzz](../../.github/workflows/fuzz.yml), [Scheduled Scale Profile](../../.github/workflows/scale.yml), [Wild Asset Corpus](../../.github/workflows/wild-corpus.yml) | `schedule` / `workflow_dispatch` | Extended nightly ASan fuzzing, million-triangle serial/parallel GLB parity, and wider fixture corpus sweeps. |
 
+All third-party GitHub Actions are pinned to 40-character commit SHAs, and Rust toolchain/cache/tool
+setup is centralized in [`.github/actions/setup-rust`](../../.github/actions/setup-rust/action.yml).
 To run the Tier-2 full validation suite on an open pull request before entering the Merge Queue,
 apply the `run-full-ci` label to the pull request.
 
@@ -51,11 +54,12 @@ apply the `run-full-ci` label to the pull request.
 GitHub Actions enforces a 10 GB per-repository cache limit with LRU eviction. Letting every pull
 request save its own Rust `target/` cache causes rapid thrashing across concurrent PRs.
 
-- **PRs and validation runs are read-only**: every `Swatinem/rust-cache@v2` step in `ci.yml`,
-  `validation-jobs.yml`, `bindings.yml`, `integrations.yml`, `pages.yml`, `fuzz.yml`, and
-  `scale.yml` sets `save-if: "false"` against an explicit `shared-key` (`linux-stable`,
-  `linux-msrv`, `native-windows-latest`, `native-macos-latest`, `fuzz-nightly`, `bindings-wasm`,
-  `bindings-python`, `bevy-1.97.1`, `pages-wasm`).
+- **PRs and validation runs are read-only**: every `Swatinem/rust-cache` step via
+  `.github/actions/setup-rust` in `ci.yml`, `validation-jobs.yml`, `bindings.yml`,
+  `integrations.yml`, `pages.yml`, `fuzz.yml`, and `scale.yml` sets `save-if: "false"` against an
+  explicit `shared-key` (`linux-stable`, `linux-msrv`, `native-windows-latest`,
+  `native-macos-latest`, `fuzz-nightly`, `bindings-wasm`, `bindings-python`, `bevy-1.97.1`,
+  `bevy-stable`, `pages-wasm`).
 - **Only `main` writes caches**: [`update-caches.yml`](../../.github/workflows/update-caches.yml)
   is the sole writer (`save-if: "true"`), keeping Cargo profiles aligned (`CARGO_PROFILE_DEV_DEBUG=0`,
   `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_INCREMENTAL=0`) so downstream jobs hit warm artifacts

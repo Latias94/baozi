@@ -1,0 +1,68 @@
+name: Setup Rust toolchain, cache, and Cargo tools
+description: Install a pinned Rust toolchain, optionally restore/save Swatinem/rust-cache, and optionally install prebuilt CLI tools via taiki-e/install-action.
+
+inputs:
+  toolchain:
+    description: "Rust toolchain to install (e.g. stable, 1.95.0, 1.97.1, nightly-YYYY-MM-DD)."
+    required: false
+    default: "stable"
+  components:
+    description: "Comma-separated rustup components (e.g. clippy, rustfmt)."
+    required: false
+    default: ""
+  targets:
+    description: "Comma-separated rustup targets (e.g. wasm32-unknown-unknown)."
+    required: false
+    default: ""
+  cache-key:
+    description: "Swatinem/rust-cache shared-key. Leave empty to skip caching."
+    required: false
+    default: ""
+  workspaces:
+    description: "Optional workspaces input for Swatinem/rust-cache."
+    required: false
+    default: ""
+  save-cache:
+    description: "Whether Swatinem/rust-cache should save on cache miss."
+    required: false
+    default: "false"
+  cache-env-vars:
+    description: "Optional env-vars input for Swatinem/rust-cache."
+    required: false
+    default: ""
+  tools:
+    description: "Comma-separated tools to install via taiki-e/install-action (e.g. cargo-nextest,cargo-deny@0.20.2)."
+    required: false
+    default: ""
+
+outputs:
+  cache-hit:
+    description: "Whether Swatinem/rust-cache reported an exact cache hit."
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Restore Rust cache
+      id: cache
+      if: ${{ inputs.cache-key != '' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        workspaces: ${{ inputs.workspaces }}
+        env-vars: ${{ inputs.cache-env-vars }}
+        save-if: ${{ inputs.save-cache }}
+        cache-on-failure: false
+
+    - name: Install prebuilt tools
+      if: ${{ inputs.tools != '' && (inputs.save-cache != 'true' || steps.cache.outputs.cache-hit != 'true') }}
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+      with:
+        tool: ${{ inputs.tools }}

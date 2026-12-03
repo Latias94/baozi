@@ -27,25 +27,16 @@ jobs:
       SCALE_ARTIFACT_ROOT: target/scale-artifacts/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.95
-        uses: dtolnay/rust-toolchain@master
+      - name: Setup Rust 1.95, cache, and cargo-nextest
+        uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.95.0
-
-      - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-msrv
-          save-if: "false"
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          cache-key: linux-msrv
+          tools: cargo-nextest
 
       - name: Fetch recent scale baselines
         env:
@@ -86,7 +77,7 @@ jobs:
 
       - name: Upload scale logs and measurements
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: baozi-scale-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.SCALE_ARTIFACT_ROOT }}/**

@@ -4,17 +4,24 @@ on:
   pull_request:
     paths:
       - ".github/workflows/integrations.yml"
+      - ".github/actions/**"
       - "Cargo.toml"
       - "crates/**"
       - "integrations/baozi-bevy/**"
   push:
     branches: [main]
+    paths:
+      - ".github/workflows/integrations.yml"
+      - ".github/actions/**"
+      - "Cargo.toml"
+      - "crates/**"
+      - "integrations/baozi-bevy/**"
   merge_group:
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -37,21 +44,16 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: ${{ matrix.toolchain }}
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
           workspaces: integrations/baozi-bevy
-          shared-key: bevy-1.97.1
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          cache-key: bevy-${{ matrix.toolchain }}
+          tools: cargo-nextest
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --lib --no-default-features -- -D warnings
       - run: cargo clippy --locked --lib --no-default-features --features format-fbx,format-usd -- -D warnings

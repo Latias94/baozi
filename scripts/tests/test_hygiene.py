@@ -314,6 +314,25 @@ class PackageLicenseTests(unittest.TestCase):
             self.assertTrue(any("OpenUSD-LICENSE.txt" in error for error in errors))
             self.assertTrue(any("OpenUSD-NOTICE.txt" in error for error in errors))
 
+    def test_facade_examples_reject_internal_baozi_crate_imports(self):
+        errors = list(hygiene.rust_source_errors(
+            "crates/baozi/examples/demo.rs",
+            "use baozi_core::Scene;\nfn main() {}\n",
+            False,
+            False,
+        ))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("internal `baozi_*` crates", errors[0])
+        self.assertEqual(
+            list(hygiene.rust_source_errors(
+                "crates/baozi/examples/demo.rs",
+                "// mentions baozi_core::Scene in a comment\nuse baozi::Scene;\nfn main() {}\n",
+                False,
+                False,
+            )),
+            [],
+        )
+
     def test_hygiene_forwards_a_local_placeholder_archive(self):
         archive = Path("local-baozi-0.0.1.crate")
         with (

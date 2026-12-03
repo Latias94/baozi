@@ -3,6 +3,12 @@ name: Update CI Caches
 on:
   push:
     branches: [main]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/package-lock.json"
+      - ".github/workflows/update-caches.yml"
+      - ".github/actions/**"
   schedule:
     - cron: "23 2 * * 0"
   workflow_dispatch:
@@ -26,25 +32,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
+          toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        id: cache
-        with:
-          shared-key: linux-stable
-          save-if: "true"
-          cache-on-failure: false
-      - uses: taiki-e/install-action@v2
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          tool: cargo-nextest
+          cache-key: linux-stable
+          save-cache: "true"
+          tools: cargo-nextest
       - name: Warm Clippy, test, and WASM dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo clippy --locked --workspace --all-targets --all-features
           cargo nextest run --no-run --locked --workspace --all-features
@@ -57,21 +58,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           toolchain: 1.95.0
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        id: cache
-        with:
-          shared-key: linux-msrv
-          save-if: "true"
-          cache-on-failure: false
+          cache-key: linux-msrv
+          save-cache: "true"
       - name: Warm workspace, fidelity, and CLI dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo check --locked --workspace --all-targets --all-features
           cargo check --locked -p baozi --no-default-features \
@@ -89,17 +87,16 @@ jobs:
       matrix:
         runner: [windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        id: cache
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
-          shared-key: native-${{ matrix.runner }}
-          save-if: "true"
-          cache-on-failure: false
-      - if: steps.cache.outputs.cache-hit != 'true'
+          toolchain: stable
+          cache-key: native-${{ matrix.runner }}
+          save-cache: "true"
+      - if: steps.rust.outputs.cache-hit != 'true'
         run: cargo check --locked --workspace --all-targets --all-features
 
   cache-fuzz:
@@ -111,20 +108,17 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "2"
       CARGO_INCREMENTAL: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           toolchain: nightly-2026-10-28
-      - uses: Swatinem/rust-cache@v2
-        id: cache
-        with:
           workspaces: fuzz
-          shared-key: fuzz-nightly
-          save-if: "true"
-          cache-on-failure: false
-      - if: steps.cache.outputs.cache-hit != 'true'
+          cache-key: fuzz-nightly
+          save-cache: "true"
+      - if: steps.rust.outputs.cache-hit != 'true'
         run: cargo test --no-run --locked --manifest-path fuzz/Cargo.toml
 
   cache-bindings-wasm:
@@ -141,22 +135,19 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           toolchain: ${{ matrix.toolchain }}
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        id: cache
-        with:
           workspaces: bindings/baozi-wasm
-          shared-key: bindings-wasm
-          save-if: "true"
-          cache-on-failure: false
+          cache-key: bindings-wasm
+          save-cache: "true"
       - name: Warm native and release WASM dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo test --no-run --locked
           cargo build --locked --release --target wasm32-unknown-unknown
@@ -168,35 +159,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.95.0", stable]
-        python: ["3.9", "3.13"]
+        include:
+          - python: "3.13"
+            toolchain: stable
+          - python: "3.9"
+            toolchain: "1.95.0"
     defaults:
       run:
         working-directory: bindings/baozi-python
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.toolchain }}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
-      - uses: Swatinem/rust-cache@v2
-        id: cache
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
+          toolchain: ${{ matrix.toolchain }}
           workspaces: bindings/baozi-python
-          shared-key: bindings-python
-          env-vars: CARGO CC CFLAGS CXX CMAKE RUST PYO3
-          save-if: "true"
-          cache-on-failure: false
+          cache-key: bindings-python
+          cache-env-vars: CARGO CC CFLAGS CXX CMAKE RUST PYO3
+          save-cache: "true"
         env:
           PYO3_PYTHON: python${{ matrix.python }}
       - name: Warm native test and extension dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo test --no-run --locked
           cargo build --locked --release --features extension-module
@@ -215,21 +206,22 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           toolchain: ${{ matrix.toolchain }}
-      - uses: Swatinem/rust-cache@v2
-        id: cache
-        with:
+          components: clippy
           workspaces: integrations/baozi-bevy
-          shared-key: bevy-1.97.1
-          save-if: "true"
-          cache-on-failure: false
-      - if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo test --no-run --locked --features bevy/debug_glam_assert
+          cache-key: bevy-${{ matrix.toolchain }}
+          save-cache: "true"
+      - name: Warm Bevy Clippy and test dependencies
+        if: steps.rust.outputs.cache-hit != 'true'
+        run: |
+          cargo clippy --locked --all-targets --all-features --features bevy/debug_glam_assert
+          cargo test --no-run --locked --all-targets --all-features --features bevy/debug_glam_assert
 
   cache-pages:
     if: github.ref == 'refs/heads/main'
@@ -239,21 +231,19 @@ jobs:
       run:
         working-directory: web/demo/wasm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        id: cache
-        with:
           workspaces: web/demo/wasm
-          shared-key: pages-wasm
-          save-if: "true"
-          cache-on-failure: false
+          cache-key: pages-wasm
+          save-cache: "true"
       - name: Warm native and release WASM dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo test --no-run --locked
           cargo build --locked --release --target wasm32-unknown-unknown
@@ -271,13 +261,13 @@ jobs:
           - key: npm-pages
             directory: web/demo/app
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
-      - uses: actions/cache@v4
+          node-version: "24"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: cache
         with:
           path: ~/.npm

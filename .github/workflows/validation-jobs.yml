@@ -4,13 +4,24 @@ on:
   merge_group:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - ".github/workflows/publish-*.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/fuzz.yml"
+      - ".github/workflows/scale.yml"
+      - ".github/workflows/wild-corpus.yml"
+      - ".github/workflows/update-caches.yml"
+      - ".github/workflows/workflow-security.yml"
   pull_request:
     types: [labeled]
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name || 'full' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -27,23 +38,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.95.0
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-msrv
-          save-if: "false"
-      - uses: actions/setup-python@v6
+          cache-key: linux-msrv
+          tools: cargo-nextest
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
       - run: cargo run --locked -p ci -- compile --msrv
       - run: cargo run --locked -p ci -- package --toolchain 1.95.0
 
@@ -57,17 +63,14 @@ jobs:
       matrix:
         runner: [windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-rust
         with:
-          shared-key: native-${{ matrix.runner }}
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          toolchain: stable
+          cache-key: native-${{ matrix.runner }}
+          tools: cargo-nextest
       - run: cargo run --locked -p ci -- native
 
   isolated-features:
@@ -78,19 +81,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        shard: ["1/2", "2/2"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-rust
         with:
-          shared-key: linux-stable
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          toolchain: stable
+          cache-key: linux-stable
+          tools: cargo-nextest
       - run: cargo run --locked -p ci -- features --shard ${{ matrix.shard }}
 
   fuzz-smoke:
@@ -105,26 +105,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        shard: ["1/2", "2/2"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: nightly-2026-10-28
-      - uses: Swatinem/rust-cache@v2
-        with:
           workspaces: fuzz
-          shared-key: fuzz-nightly
-          save-if: "false"
-      - uses: actions/setup-python@v6
-        if: matrix.shard == '1/4'
+          cache-key: fuzz-nightly
+          tools: cargo-fuzz@0.13.2
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: matrix.shard == '1/2'
         with:
           python-version: "3.13"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-fuzz@0.13.2
       - run: cargo run --locked -p ci -- fuzz --asan --shard ${{ matrix.shard }}
 
   semver:
@@ -133,25 +128,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
       - id: baseline
         run: python3 scripts/check_semver.py --baseline >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.baseline.outputs.version != ''
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-rust
         if: steps.baseline.outputs.version != ''
         with:
-          shared-key: linux-stable
-          save-if: "false"
-      - uses: taiki-e/install-action@v2
-        if: steps.baseline.outputs.version != ''
-        with:
-          tool: cargo-semver-checks@0.51.0
+          toolchain: stable
+          cache-key: linux-stable
+          tools: cargo-semver-checks@0.51.0
       - name: Check the published patch baseline and derive consumer
         if: steps.baseline.outputs.version != ''
         env:
