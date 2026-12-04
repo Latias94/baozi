@@ -154,7 +154,21 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
             raise SystemExit(f"Packaged CLI returned an unexpected {name} inspection: {report}")
         if path == fixture and ("features" not in report or report.get("quality", {}).get("surface_area") != 0.5):
             raise SystemExit(f"Packaged CLI did not report features and triangle quality: {report}")
-    print("Packaged CLI help, feature and quality inspection, and GLB/USDZ readback passed.")
+
+    recipe = directory / "box.recipe.json"
+    recipe.write_text(json.dumps({
+        "schema_version": 1,
+        "defs": {"body": {"op": "box", "size": [1, 1, 1]}},
+        "roots": [{"source": "body", "ground": True}],
+    }), encoding="utf-8")
+    built = directory / "box.glb"
+    subprocess.run([*cli_run, "build", str(recipe), "--out", str(built)], cwd=cli, check=True)
+    report = json.loads(subprocess.check_output(
+        [*cli_run, "inspect", str(built), "--json"], cwd=cli,
+    ))
+    if report.get("format") != "gltf" or report.get("counts", {}).get("triangles") != 12:
+        raise SystemExit(f"Packaged CLI returned an unexpected recipe build inspection: {report}")
+    print("Packaged CLI help, feature and quality inspection, GLB/USDZ readback, and recipe build passed.")
 
 
 def main() -> None:

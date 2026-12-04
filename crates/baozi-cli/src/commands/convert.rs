@@ -14,15 +14,75 @@ use baozi::postprocess::{
     NormalizeAnchor, NormalizeScene, PassContext, PostProcessError, PostProcessPass,
     PostProcessProgress,
 };
-use baozi::{CancellationToken, ImportLimits, Scene, SceneSpace, ThreadPoolBuilder};
+use baozi::{CancellationToken, ImportLimits, Pipeline, Scene, SceneSpace, ThreadPoolBuilder};
 use serde_json::{Value, json};
 
 use super::{animation_clip, importer, read, summary_counts};
-use crate::cli::{Buffer, Compression, ConvertArgs, Images, LossPolicy, Space, Unit};
+use crate::cli::{
+    Buffer, BuildArgs, Compression, ConvertArgs, Images, LossPolicy, NormalHandedness, Preset,
+    Space, Unit,
+};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 use presets::PresetOptions;
 
+pub(super) fn build_delivery(
+    args: &BuildArgs,
+    limits: ImportLimits,
+    context: &mut PassContext<'_>,
+) -> (Option<Pipeline>, GltfCompression, NormalHandedness) {
+    let delivery = ConvertArgs {
+        input: args.recipe.clone(),
+        output: args.out.clone(),
+        target: args.target,
+        normal_handedness: Some(args.normal_handedness),
+        space: None,
+        unit: None,
+        center: false,
+        ground: false,
+        normalize_extent: None,
+        preset: Preset::None,
+        flip_uvs: false,
+        optimize: None,
+        loss_policy: LossPolicy::Lenient,
+        scene: None,
+        compress: None,
+        texture_format: None,
+        mipmaps: None,
+        max_texture_size: None,
+        ktx2_supercompression: None,
+        jpeg_quality: None,
+        simplify: None,
+        bake_frame: None,
+        bake_clip: None,
+        gltf_buffer: Buffer::Embedded,
+        gltf_images: Images::Embedded,
+        stl_ascii: false,
+        ply_ascii: false,
+        overwrite: args.overwrite,
+        dry_run: args.dry_run,
+        threads: 1,
+        progress: false,
+        json: args.json,
+        import: Default::default(),
+    };
+    let options = PresetOptions::resolve(&delivery);
+    delivery.warn_target_profile(options.gltf_output, context);
+    (
+        options.pipeline(&delivery, limits),
+        options.compress.into(),
+        options.normal_handedness(&delivery),
+    )
+}
+
 impl ConvertArgs {
+    fn warn_target_profile(&self, gltf_output: bool, context: &mut PassContext<'_>) {
+        if gltf_output
+            && let Some((code, message)) = self.target.and_then(|target| target.gltf_profile())
+        {
+            context.warn_with_code("target", code, message);
+        }
+    }
+
     fn writes(&self, extension: &str) -> bool {
         self.output
             .file_name()
@@ -131,11 +191,7 @@ impl ConvertArgs {
                 OutputContext::progress("postprocess", event.pass, Some(event.fraction));
             };
             let mut context = PassContext::default().with_cancellation(cancellation.clone());
-            if options.gltf_output
-                && let Some((code, message)) = self.target.and_then(|target| target.gltf_profile())
-            {
-                context.warn_with_code("target", code, message);
-            }
+            self.warn_target_profile(options.gltf_output, &mut context);
             if let Some(pool) = pool.as_deref() {
                 context = context.with_thread_pool(pool);
             }

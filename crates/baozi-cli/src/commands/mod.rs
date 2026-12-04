@@ -1,5 +1,6 @@
 //! Dispatch commands and share import policy, scene selection, and reporting helpers.
 
+mod build;
 mod convert;
 mod diff;
 mod discovery;
@@ -7,6 +8,7 @@ mod formats;
 mod inspect;
 mod lint;
 mod packaging;
+mod paths;
 mod render;
 mod validate;
 
@@ -42,6 +44,7 @@ pub(crate) fn run(
         Command::Diff(args) => return diff::run(args, cancellation, output),
         Command::Lint(args) => return lint::run(args, cancellation, output),
         Command::Render(args) => render::run(args, cancellation, output)?,
+        Command::Build(args) => return build::run(args, cancellation, output),
         Command::Convert(args) => args.run(cancellation, output)?,
         Command::Formats { json } => formats::run(json, output)?,
         Command::Completions { shell } => packaging::completions(shell, output)?,

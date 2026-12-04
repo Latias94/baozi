@@ -259,14 +259,16 @@ impl PresetOptions {
         }
     }
 
-    fn normal_handedness(&self, args: &ConvertArgs) -> NormalHandedness {
-        args.normal_handedness.unwrap_or(
-            if args.target == Some(EngineTarget::Unreal) && !self.gltf_output {
-                NormalHandedness::Directx
-            } else {
-                NormalHandedness::Opengl
-            },
-        )
+    pub(super) fn normal_handedness(&self, args: &ConvertArgs) -> NormalHandedness {
+        args.normal_handedness
+            .filter(|&value| value != NormalHandedness::Auto)
+            .unwrap_or(
+                if args.target == Some(EngineTarget::Unreal) && !self.gltf_output {
+                    NormalHandedness::Directx
+                } else {
+                    NormalHandedness::Opengl
+                },
+            )
     }
 
     fn transcoder(&self, limits: DecodeLimits) -> Option<TextureTranscoder> {

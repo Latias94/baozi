@@ -17,8 +17,10 @@ pub(crate) enum EngineTarget {
     Web,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum NormalHandedness {
+    Auto,
     Opengl,
     Directx,
 }
@@ -58,6 +60,7 @@ impl ExportFormatArg {
 pub(crate) enum FailOn {
     Error,
     Warning,
+    Info,
 }
 
 #[derive(Args)]

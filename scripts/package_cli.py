@@ -41,6 +41,7 @@ COMPLETIONS = {
 }
 MAN_PAGES = {
     "baozi.1",
+    "baozi-build.1",
     "baozi-completions.1",
     "baozi-convert.1",
     "baozi-diff.1",

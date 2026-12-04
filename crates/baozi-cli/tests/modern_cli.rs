@@ -792,7 +792,7 @@ fn generators_cover_all_shells_and_manual_pages() {
         );
         let script = std::str::from_utf8(&output.stdout).unwrap();
         assert!(script.contains(signature), "{shell}: missing {signature}");
-        for subcommand in ["list-scenes", "formats", "lint", "render"] {
+        for subcommand in ["build", "list-scenes", "formats", "lint", "render"] {
             assert!(script.contains(subcommand), "{shell}: missing {subcommand}");
         }
     }
@@ -807,6 +807,7 @@ fn generators_cover_all_shells_and_manual_pages() {
         );
     }
     let pages = [
+        "baozi-build.1",
         "baozi-completions.1",
         "baozi-convert.1",
         "baozi-diff.1",

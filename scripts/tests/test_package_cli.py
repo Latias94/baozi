@@ -83,9 +83,9 @@ class NativeArchiveTests(unittest.TestCase):
         "powershell": "completions/_baozi.ps1",
     }
     pages = (
-        "baozi.1", "baozi-completions.1", "baozi-convert.1", "baozi-diff.1", "baozi-formats.1",
-        "baozi-inspect.1", "baozi-lint.1", "baozi-list-deps.1", "baozi-list-scenes.1", "baozi-man.1",
-        "baozi-render.1", "baozi-validate.1",
+        "baozi.1", "baozi-build.1", "baozi-completions.1", "baozi-convert.1", "baozi-diff.1",
+        "baozi-formats.1", "baozi-inspect.1", "baozi-lint.1", "baozi-list-deps.1",
+        "baozi-list-scenes.1", "baozi-man.1", "baozi-render.1", "baozi-validate.1",
     )
 
     def build_archives(self, folder, binary, targets=package_cli.TARGETS, *, pages=None):

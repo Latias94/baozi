@@ -94,8 +94,9 @@ pub(super) fn run(
         .map(|format| simulate_export(scene, format, cancellation, progress, &mut findings))
         .transpose()?;
     let summary = Summary::from_findings(&findings);
-    let passed =
-        summary.errors == 0 && (matches!(args.fail_on, FailOn::Error) || summary.warnings == 0);
+    let passed = !findings
+        .iter()
+        .any(|finding| args.fail_on.reached(finding.severity));
 
     if progress {
         OutputContext::progress("lint", "complete", Some(1.0));
@@ -181,7 +182,18 @@ impl From<EngineTarget> for AuditTarget {
     }
 }
 
-fn image_input(data: &ImageData) -> ImageAuditInput {
+impl FailOn {
+    pub(super) fn reached(self, severity: AuditSeverity) -> bool {
+        let threshold = match self {
+            Self::Error => AuditSeverity::Error,
+            Self::Warning => AuditSeverity::Warning,
+            Self::Info => AuditSeverity::Info,
+        };
+        severity >= threshold
+    }
+}
+
+pub(super) fn image_input(data: &ImageData) -> ImageAuditInput {
     let metadata = inspect_image_data(data);
     let mut input = ImageAuditInput::new(metadata.encoded_bytes)
         .with_format(metadata.format.as_str())
@@ -401,7 +413,7 @@ fn expected_loss(format: ExportFormatArg, code: &str, message: &str) -> bool {
         )
 }
 
-fn metrics_json(m: &AuditMetrics) -> Value {
+pub(super) fn metrics_json(m: &AuditMetrics) -> Value {
     json!({
         "stored_vertices": m.stored_vertices,
         "stored_triangles": m.stored_triangles,
@@ -430,7 +442,7 @@ fn metrics_json(m: &AuditMetrics) -> Value {
     })
 }
 
-fn image_json(image: &ImageAuditEntry) -> Value {
+pub(super) fn image_json(image: &ImageAuditEntry) -> Value {
     json!({
         "index": image.index,
         "name": image.name,

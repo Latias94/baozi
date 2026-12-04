@@ -1,15 +1,15 @@
 ---
 name: baozi
-description: Audit, render, inspect, validate, diff, bake, and condition 3D assets with the pure-Rust `baozi` CLI. Use for engine delivery, geometry previews, format conversion, and structured diagnostics.
+description: Build 3D assets from procedural Recipe v1 JSON. Audit, preview, compare, convert, and condition 3D assets for engine delivery with the `baozi` CLI.
 ---
 
 # Baozi 3D Asset CLI Skill
 
-Use `baozi` to diagnose and condition 3D assets from the command line. Read reports from stdout with `--json` and check the process status. Progress and operational errors go to stderr.
+Read `baozi` reports from stdout with `--json` and check the process status. Progress and operational errors go to stderr.
 
 ## Install or Locate `baozi`
 
-Check which formats and engine targets are available in this build (`lint`, `render`, `--target`, and `--normal-handedness` require `baozi >= 0.2.0` or a source build from this branch; `v0.1.1` includes `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`).
+Check which formats and engine targets are available. `build`, `lint`, `render`, `--target`, and `--normal-handedness` require `baozi >= 0.2.0` or a source build from this branch. `v0.1.1` includes `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
 
 ```sh
 baozi --version
@@ -22,6 +22,26 @@ Install the CLI using one of these channels.
 - Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later (prior to `v0.2.0`, install from a source checkout with `cargo install --locked --path crates/baozi-cli`).
 - Run `nix run --no-write-lock-file github:Latias94/baozi#baozi -- formats` through Nix.
 - For scripting, install the Python binding with `pip install baozi3d` or the TypeScript binding with `npm install @baozi3d/wasm`.
+
+## Build procedural geometry
+
+Save this Recipe v1 JSON as `box.recipe.json`. Each definition uses a snake_case `op` tag, and each root places a definition by `source`.
+
+```json
+{
+  "schema_version": 1,
+  "defs": {"body": {"op": "box", "size": [1, 1, 1]}},
+  "roots": [{"source": "body", "ground": true}]
+}
+```
+
+```sh
+baozi build box.recipe.json --out box.glb --lint --fail-on warning --dry-run --json
+```
+
+Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns an empty `written_files` list. Once the plan meets the delivery requirements, rerun without `--dry-run`, check each planned path in `written_files`, and inspect `box.glb` with `baozi inspect box.glb --json`.
+
+For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
 
 ## Core Agent Workflow
 

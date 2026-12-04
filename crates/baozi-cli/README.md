@@ -5,8 +5,9 @@
 [![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](https://github.com/Latias94/baozi/blob/main/Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
 
-`baozi` inspects, audits, renders, compares, and converts 3D assets. It reads STL, OBJ, PLY, 3MF, glTF,
-GLB, VRM, FBX, COLLADA, OpenUSD, BVH, URDF, and MJCF assets.
+`baozi` builds 3D assets from procedural recipes and inspects, audits, renders, compares, and
+converts existing assets. It reads STL, OBJ, PLY, 3MF, glTF, GLB, VRM, FBX, COLLADA, OpenUSD, BVH,
+URDF, and MJCF assets.
 
 ## Install
 
@@ -205,6 +206,57 @@ engine targets. `formats --json` writes `importers`, `exporters`, `presets`, `sp
 Format entries have `id`, `name`, and `extensions` and are sorted by `id`. Extension, preset, space,
 and target lists are sorted alphabetically.
 
+## Build from a recipe
+
+`build RECIPE --out OUTPUT` compiles a Recipe v1 JSON file. Save this as `box.recipe.json`.
+`defs` maps names to operations with snake_case `op` tags. `roots` places those definitions
+in the scene by `source`. The box is one meter per side, and `ground` places its base at `Y = 0`.
+
+```json
+{
+  "schema_version": 1,
+  "defs": {"body": {"op": "box", "size": [1, 1, 1]}},
+  "roots": [{"source": "body", "ground": true}]
+}
+```
+
+```sh
+baozi build box.recipe.json -o box.glb --target bevy --lint --fail-on warning \
+  --render preview.png --mode clay,normals --dry-run --json
+baozi build box.recipe.json -o box.glb --target bevy --lint --fail-on warning \
+  --render preview.png --mode clay,normals --json
+baozi inspect box.glb --json
+```
+
+- The output extension selects `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, or `.usdz`.
+  `--target unity|unreal|godot|bevy|web` applies an engine delivery profile.
+  Use `--normal-handedness auto|opengl|directx` to control normal-map handling and `--strict` for
+  strict import and export loss checks. `opengl` and `directx` require GLB, glTF, or `--target`.
+  [Engine delivery profiles](#engine-delivery-profiles)
+- `--engine auto|exact|robust` selects the boolean engine and defaults to `auto`. Use
+  `--check-overlap` for coarse sibling overlap diagnostics or `--no-f32-precision-check` to
+  disable the default precision check for GLB, glTF, STL, 3MF, PLY, and OBJ output.
+- `--asset-root DIR` sets the root for `external_part` and `external_solid` references. It defaults
+  to the recipe's parent directory. Both external assets and their nested resources must resolve
+  within that root.
+- `--lint` audits the final scene. Use `--fail-on error|warning|info` with `--lint` to stop before
+  publication when findings reach the threshold. The default threshold is `error`.
+- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets`
+  (default `clay`). With `--render`, choose at most one of `--layout quad|single` and
+  `--view iso|front|side|top`. Set `--size PX` or render an animated pose with `--pose-at SEC`
+  and optional `--clip INDEX`. The example produces `preview-clay.png` and `preview-normals.png`.
+- `--dry-run` compiles, runs requested checks, and encodes assets and previews in memory without
+  writing files. `--overwrite` allows replacing existing outputs. Input paths and collisions
+  between planned outputs are rejected even with `--overwrite`.
+
+`--json` writes one report with `recipe`, `recipe_digest`, `build_key`, `output`, `dry_run`,
+`counts`, `diagnostics`, `lint`, `renders`, `planned_files`, and `written_files`. The
+`recipe_digest` identifies the canonical recipe. The `build_key` also accounts for recursive
+external dependency contents, the kernel version, and effective engine and target options.
+`planned_files` lists the primary output, any sidecars, and any preview PNGs. `written_files`
+lists the files actually published and is empty on a dry run.
+An operational failure still writes the report, with `null` for digests that could not be computed.
+
 ## Convert
 
 `convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`,
@@ -329,7 +381,7 @@ stderr. Lint findings and render coverage warnings are part of their reports. Su
 `inspect --json` calls include import diagnostics in the JSON. If import fails, `inspect --json`
 reports the error on stderr and leaves stdout empty.
 
-Successful `validate`, `convert`, `lint`, and `render` with `--json` write one object to stdout.
+Successful `validate`, `build`, `convert`, `lint`, and `render` with `--json` write one object to stdout.
 Use `--progress` for stage updates on stderr. Single-file validation
 and conversion failures report plain text on stderr, leave stdout empty, and exit with status
 `1`. Batch validation with `--json` writes the batch report to stdout even when files fail.

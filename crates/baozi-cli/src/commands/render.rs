@@ -12,10 +12,11 @@ use baozi::eval::preview::{
     PreviewMode, PreviewReport, PreviewView, render_pose_preview, render_scene_preview,
 };
 use baozi::image_codec::encode_rgba8_png;
+use baozi::{Scene, eval::ScenePose};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{importer, read, sample_pose, with_import_progress};
+use super::{importer, paths::same_file_path, read, sample_pose, with_import_progress};
 use crate::cli::{RenderArgs, RenderLayout, RenderMode, RenderView};
 use crate::output::OutputContext;
 
@@ -48,12 +49,7 @@ pub(super) fn run(
         .transpose()?;
 
     let config = args.preview_config();
-    let mut modes = Vec::new();
-    for &mode in &args.modes {
-        if !modes.contains(&mode) {
-            modes.push(mode);
-        }
-    }
+    let modes = unique_modes(&args.modes);
     let mut planned = Vec::with_capacity(modes.len());
     let multiple = modes.len() > 1;
     for mode in modes {
@@ -75,22 +71,16 @@ pub(super) fn run(
         if progress {
             OutputContext::progress("render", mode_name, None);
         }
-        let rendered = match &pose {
-            Some(pose) => render_pose_preview(scene, pose, &config, Some(cancellation)),
-            None => render_scene_preview(scene, &config, Some(cancellation)),
-        }
-        .map_err(|error| format!("render {} ({mode_name}): {error}", args.input.display()))?;
-        let image = &rendered.image;
-        let bytes = encode_rgba8_png(image.width, image.height, &image.rgba)
-            .map_err(|error| format!("encode {}: {error}", path.display()))?;
+        let (bytes, report) = encode_preview(scene, pose.as_ref(), &config, cancellation)
+            .map_err(|error| format!("render {} ({mode_name}): {error}", args.input.display()))?;
         if cancellation.is_cancelled() {
             return Err(PreviewError::Cancelled.into());
         }
         write_png(&path, &bytes)?;
         if args.json {
-            outputs.push(output_json(mode_name, &path, bytes.len(), &rendered.report));
+            outputs.push(output_json(mode_name, &path, bytes.len(), &report));
         } else if !output.quiet() {
-            write_summary(output, &path, bytes.len(), &rendered.report)?;
+            write_summary(output, &path, bytes.len(), &report)?;
         }
     }
     if progress {
@@ -109,20 +99,7 @@ pub(super) fn run(
 
 impl RenderArgs {
     fn preview_config(&self) -> PreviewConfig {
-        let layout = self.layout.unwrap_or(if self.view.is_some() {
-            RenderLayout::Single
-        } else {
-            RenderLayout::Quad
-        });
-        let mut config = match layout {
-            RenderLayout::Quad => PreviewConfig::default(),
-            RenderLayout::Single => {
-                PreviewConfig::single(self.view.unwrap_or(RenderView::Iso).into())
-            }
-        };
-        if let Some(size) = self.size {
-            config = config.with_width(size).with_height(size);
-        }
+        let config = preview_config(self.layout, self.view, self.size);
         let defaults = PreviewBudget::default();
         let budget = defaults
             .with_max_triangles(self.max_triangles.unwrap_or(defaults.max_triangles))
@@ -144,8 +121,50 @@ impl RenderArgs {
     }
 }
 
+pub(super) fn preview_config(
+    layout: Option<RenderLayout>,
+    view: Option<RenderView>,
+    size: Option<u32>,
+) -> PreviewConfig {
+    let config =
+        if matches!(layout, Some(RenderLayout::Single)) || layout.is_none() && view.is_some() {
+            PreviewConfig::single(view.unwrap_or(RenderView::Iso).into())
+        } else {
+            PreviewConfig::default()
+        };
+    match size {
+        Some(size) => config.with_width(size).with_height(size),
+        None => config,
+    }
+}
+
+pub(super) fn unique_modes(requested: &[RenderMode]) -> Vec<RenderMode> {
+    let mut modes = Vec::new();
+    for &mode in requested {
+        if !modes.contains(&mode) {
+            modes.push(mode);
+        }
+    }
+    modes
+}
+
+pub(super) fn encode_preview(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    cancellation: &CancellationToken,
+) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
+    let rendered = match pose {
+        Some(pose) => render_pose_preview(scene, pose, config, Some(cancellation)),
+        None => render_scene_preview(scene, config, Some(cancellation)),
+    }?;
+    let image = &rendered.image;
+    let bytes = encode_rgba8_png(image.width, image.height, &image.rgba)?;
+    Ok((bytes, rendered.report))
+}
+
 impl RenderMode {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Clay => "clay",
             Self::Normals => "normals",
@@ -180,7 +199,11 @@ impl From<RenderView> for PreviewView {
     }
 }
 
-fn output_path(path: &Path, mode: &str, multiple: bool) -> Result<PathBuf, Box<dyn Error>> {
+pub(super) fn output_path(
+    path: &Path,
+    mode: &str,
+    multiple: bool,
+) -> Result<PathBuf, Box<dyn Error>> {
     if !multiple {
         return Ok(path.to_owned());
     }
@@ -210,39 +233,6 @@ fn output_path(path: &Path, mode: &str, multiple: bool) -> Result<PathBuf, Box<d
         .to_owned();
     name.push(format!("-{mode}.png"));
     Ok(path.with_file_name(name))
-}
-
-fn same_file_path(input: &Path, output: &Path) -> io::Result<bool> {
-    if input == output {
-        return Ok(true);
-    }
-    let input_canon = fs::canonicalize(input)?;
-    if let Ok(output_canon) = fs::canonicalize(output) {
-        if input_canon == output_canon {
-            return Ok(true);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let in_meta = fs::metadata(&input_canon)?;
-            let out_meta = fs::metadata(&output_canon)?;
-            if in_meta.dev() == out_meta.dev() && in_meta.ino() == out_meta.ino() {
-                return Ok(true);
-            }
-        }
-    } else if let (Some(parent), Some(file_name)) = (output.parent(), output.file_name()) {
-        let dir = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        if let Ok(parent_canon) = fs::canonicalize(dir)
-            && parent_canon.join(file_name) == input_canon
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn write_png(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
@@ -332,7 +322,7 @@ struct RenderReport<'a> {
     outputs: Vec<Value>,
 }
 
-fn output_json(mode: &str, path: &Path, bytes: usize, report: &PreviewReport) -> Value {
+pub(super) fn output_json(mode: &str, path: &Path, bytes: usize, report: &PreviewReport) -> Value {
     let layout = if report.layout == PreviewLayout::Quad {
         "quad"
     } else {

@@ -1,0 +1,153 @@
+//! Arguments for compiling and publishing procedural models.
+
+use std::path::PathBuf;
+
+use baozi::model::csg::CsgEngineKind;
+use clap::{Args, ValueEnum};
+
+use super::{
+    EngineTarget, FailOn, NormalHandedness, RenderLayout, RenderMode, RenderView, finite_seconds,
+};
+
+#[derive(Args)]
+pub(crate) struct BuildArgs {
+    /// Input Recipe v1 JSON file.
+    #[arg(value_name = "RECIPE")]
+    pub(crate) recipe: PathBuf,
+    /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, or .usdz).
+    #[arg(short, long, value_name = "OUTPUT")]
+    pub(crate) out: PathBuf,
+    /// Root for all kitbash assets and sidecars. Defaults to the recipe's canonical parent.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) asset_root: Option<PathBuf>,
+    /// Default Boolean engine for operations without an explicit engine.
+    #[arg(long, value_enum, default_value_t = Engine::Auto)]
+    engine: Engine,
+    /// Disable the single-precision export geometry check.
+    #[arg(long)]
+    pub(crate) no_f32_precision_check: bool,
+    /// Report coarse bounding-box overlap between siblings.
+    #[arg(long)]
+    pub(crate) check_overlap: bool,
+    /// Apply an engine delivery profile before linting, previewing, and exporting.
+    #[arg(long, value_enum)]
+    pub(crate) target: Option<EngineTarget>,
+    /// Select tangent-space normal Y. DirectX inverts the green channel.
+    #[arg(long, value_enum, default_value_t = NormalHandedness::Auto)]
+    pub(crate) normal_handedness: NormalHandedness,
+    /// Reject recoverable import problems and export losses.
+    #[arg(long)]
+    pub(crate) strict: bool,
+    /// Audit the final scene before publishing.
+    #[arg(long)]
+    pub(crate) lint: bool,
+    /// Stop publication when lint reaches this severity [default: error with --lint].
+    #[arg(long, value_enum)]
+    pub(crate) fail_on: Option<FailOn>,
+    /// PNG path for one mode, or a filename prefix or existing directory for multiple modes.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) render: Option<PathBuf>,
+    /// One or more comma-separated render modes.
+    #[arg(
+        long = "mode",
+        value_enum,
+        value_delimiter = ',',
+        default_value = "clay"
+    )]
+    pub(crate) modes: Vec<RenderMode>,
+    /// Arrange four panels (default), or one panel.
+    #[arg(long, value_enum)]
+    pub(crate) layout: Option<RenderLayout>,
+    /// Render a single view [default for single layout: iso].
+    #[arg(long, value_enum)]
+    view: Option<BuildView>,
+    /// Output width and height [default: 1024 for quad, 512 for single].
+    #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048))]
+    pub(crate) size: Option<u32>,
+    /// Render the evaluated pose at this time in seconds.
+    #[arg(long, value_name = "SECONDS", value_parser = finite_seconds, allow_negative_numbers = true)]
+    pub(crate) pose_at: Option<f64>,
+    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) clip: Option<usize>,
+    /// Encode and validate all outputs in memory without writing any files.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Replace existing output files. Input files are always protected.
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+    /// Write one build report to stdout as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+impl BuildArgs {
+    pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        if !self.lint && self.fail_on.is_some() {
+            return Err("--fail-on requires --lint.");
+        }
+        if self.layout.is_some() && self.view.is_some() {
+            return Err("--layout conflicts with --view.");
+        }
+        if self.render.is_none()
+            && (self.layout.is_some()
+                || self.view.is_some()
+                || self.size.is_some()
+                || self.pose_at.is_some()
+                || self.clip.is_some())
+        {
+            return Err("--layout, --view, --size, --pose-at and --clip require --render.");
+        }
+        if self.clip.is_some() && self.pose_at.is_none() {
+            return Err("--clip requires --pose-at.");
+        }
+        if self.normal_handedness != NormalHandedness::Auto
+            && self.target.is_none()
+            && !self.is_gltf_output()
+        {
+            return Err("--normal-handedness requires glTF/GLB output or --target.");
+        }
+        if self.modes.is_empty() {
+            return Err("--mode requires at least one render mode.");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_gltf_output(&self) -> bool {
+        self.out
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
+    }
+
+    pub(crate) fn engine(&self) -> CsgEngineKind {
+        match self.engine {
+            Engine::Auto => CsgEngineKind::Auto,
+            Engine::Exact => CsgEngineKind::Exact,
+            Engine::Robust => CsgEngineKind::Robust,
+        }
+    }
+
+    pub(crate) fn view(&self) -> Option<RenderView> {
+        self.view.map(|view| match view {
+            BuildView::Iso => RenderView::Iso,
+            BuildView::Front => RenderView::Front,
+            BuildView::Side => RenderView::Right,
+            BuildView::Top => RenderView::Top,
+        })
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Engine {
+    Auto,
+    Exact,
+    Robust,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BuildView {
+    Iso,
+    Front,
+    Side,
+    Top,
+}

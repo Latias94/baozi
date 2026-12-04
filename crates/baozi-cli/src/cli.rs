@@ -1,5 +1,6 @@
 //! Command-line arguments and help shared by the CLI, completions, and manuals.
 
+mod build;
 mod delivery;
 
 use std::path::PathBuf;
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 use baozi::ImportLimits;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+pub(crate) use build::BuildArgs;
 pub(crate) use delivery::{
     EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderArgs, RenderLayout,
     RenderMode, RenderView,
@@ -83,6 +85,8 @@ pub(crate) enum Command {
     /// Render clay, normals, wireframe, or meshlets in one or four orthographic views.
     /// JSON reports the geometry and pixel coverage for each output.
     Render(RenderArgs),
+    /// Compile a procedural Recipe v1 JSON file and export the resulting scene.
+    Build(BuildArgs),
     /// Import an asset, apply requested passes, and export by file extension.
     ///
     /// Conversions are lenient by default. Use --strict for import and
@@ -119,6 +123,7 @@ impl Command {
         match self {
             Self::Convert(args) => args.check_flags(),
             Self::Render(args) => args.check_flags(),
+            Self::Build(args) => args.check_flags(),
             _ => Ok(()),
         }
     }
@@ -131,6 +136,7 @@ impl Command {
             Self::Diff(args) => args.json,
             Self::Lint(args) => args.json,
             Self::Render(args) => args.json,
+            Self::Build(args) => args.json,
             Self::Convert(args) => args.json,
             Self::Formats { json } => *json,
             Self::Completions { .. } | Self::Man { .. } => false,
@@ -147,7 +153,7 @@ pub(crate) enum CompletionShell {
     Elvish,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub(crate) struct ImportArgs {
     /// Import using Baozi's strict mode.
     #[arg(long)]
@@ -156,7 +162,7 @@ pub(crate) struct ImportArgs {
     pub(crate) limits: LimitsArgs,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub(crate) struct LimitsArgs {
     /// Maximum bytes in one input, embedded resource, or encoded texture source.
     #[arg(long, value_name = "BYTES")]
