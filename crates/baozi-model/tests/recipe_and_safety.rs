@@ -445,3 +445,119 @@ fn boolean_feature_contract() {
         );
     }
 }
+
+#[test]
+fn chained_group_socket_attachment_and_ambiguity_rejection() {
+    let make_socket = |name: &str, origin: [f64; 3]| Socket {
+        name: name.into(),
+        origin,
+        up: [0.0, 1.0, 0.0],
+        forward: [1.0, 0.0, 0.0],
+    };
+    let deck = RecipeBuilder::new()
+        .box_part("deck_raw", [2.0, 0.2, 1.0])
+        .box_part("wheel_raw", [0.4, 0.4, 0.2])
+        .define(
+            "deck",
+            NodeDef::DefineSockets {
+                source: "deck_raw".into(),
+                sockets: vec![
+                    make_socket("front", [0.6, -0.1, 0.0]),
+                    make_socket("rear", [-0.6, -0.1, 0.0]),
+                ],
+            },
+        )
+        .define(
+            "wheel",
+            NodeDef::DefineSockets {
+                source: "wheel_raw".into(),
+                sockets: vec![make_socket("mount", [0.0, 0.2, 0.0])],
+            },
+        )
+        .define(
+            "with_front",
+            NodeDef::AttachSocket {
+                target: "deck".into(),
+                target_socket: SocketRef::Named("front".into()),
+                child: "wheel".into(),
+                child_socket: SocketRef::Named("mount".into()),
+            },
+        )
+        .define(
+            "with_both",
+            NodeDef::AttachSocket {
+                target: "with_front".into(),
+                target_socket: SocketRef::Named("rear".into()),
+                child: "wheel".into(),
+                child_socket: SocketRef::Named("mount".into()),
+            },
+        )
+        .root(InstanceNode::new("with_both").grounded())
+        .build()
+        .unwrap();
+    let compiled = compile(&deck);
+    compiled.scene.validate().unwrap();
+    assert_eq!(compiled.stats.mesh_count, 3);
+    assert_eq!(compiled.sockets.len(), 4);
+
+    // Both attached wheels define "mount"; targeting "mount" on `with_both` must fail as ambiguous.
+    let ambiguous = RecipeBuilder::new()
+        .box_part("deck_raw", [2.0, 0.2, 1.0])
+        .box_part("wheel_raw", [0.4, 0.4, 0.2])
+        .define(
+            "deck",
+            NodeDef::DefineSockets {
+                source: "deck_raw".into(),
+                sockets: vec![
+                    make_socket("front", [0.6, -0.1, 0.0]),
+                    make_socket("rear", [-0.6, -0.1, 0.0]),
+                ],
+            },
+        )
+        .define(
+            "wheel",
+            NodeDef::DefineSockets {
+                source: "wheel_raw".into(),
+                sockets: vec![make_socket("mount", [0.0, 0.2, 0.0])],
+            },
+        )
+        .define(
+            "with_front",
+            NodeDef::AttachSocket {
+                target: "deck".into(),
+                target_socket: SocketRef::Named("front".into()),
+                child: "wheel".into(),
+                child_socket: SocketRef::Named("mount".into()),
+            },
+        )
+        .define(
+            "with_both",
+            NodeDef::AttachSocket {
+                target: "with_front".into(),
+                target_socket: SocketRef::Named("rear".into()),
+                child: "wheel".into(),
+                child_socket: SocketRef::Named("mount".into()),
+            },
+        )
+        .define(
+            "ambiguous_attach",
+            NodeDef::AttachSocket {
+                target: "with_both".into(),
+                target_socket: SocketRef::Named("mount".into()),
+                child: "wheel".into(),
+                child_socket: SocketRef::Named("mount".into()),
+            },
+        )
+        .root(InstanceNode::new("ambiguous_attach"))
+        .build()
+        .unwrap();
+    let err = compile_recipe(
+        &ambiguous,
+        &ModelBudget::default(),
+        &CompileOptions::default(),
+        &mut NoopAssetResolver,
+        CsgControl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::DuplicateName);
+}

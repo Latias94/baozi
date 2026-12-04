@@ -394,17 +394,12 @@ fn group(children: Vec<Placement>) -> Evaluated {
 
 fn resolve_socket(value: &Evaluated, reference: &SocketRef) -> Result<SocketFrame, ModelError> {
     match reference {
-        SocketRef::Named(name) => value
-            .sockets
-            .get(name)
-            .ok_or_else(|| {
-                ModelError::new(
-                    ModelErrorKind::MissingSocket,
-                    format!("missing socket {name:?}"),
-                )
-            })?
-            .frame()?
-            .transform(&value.mat),
+        SocketRef::Named(name) => find_named_socket(value, name)?.ok_or_else(|| {
+            ModelError::new(
+                ModelErrorKind::MissingSocket,
+                format!("missing socket {name:?}"),
+            )
+        }),
         SocketRef::Anchor(anchor) => {
             let bounds = value.bounds().ok_or_else(|| {
                 ModelError::new(
@@ -419,6 +414,29 @@ fn resolve_socket(value: &Evaluated, reference: &SocketRef) -> Result<SocketFram
             )
         }
     }
+}
+
+fn find_named_socket(value: &Evaluated, name: &str) -> Result<Option<SocketFrame>, ModelError> {
+    if let Some(socket) = value.sockets.get(name) {
+        return Ok(Some(socket.frame()?.transform(&value.mat)?));
+    }
+    let Shape::Group(children) = &value.shape else {
+        return Ok(None);
+    };
+    let mut found: Option<SocketFrame> = None;
+    for child in children.iter() {
+        if let Some(frame) = find_named_socket(&child.value, name)? {
+            if found.is_some() {
+                return Err(ModelError::new(
+                    ModelErrorKind::DuplicateName,
+                    format!("ambiguous socket {name:?} across group children"),
+                ));
+            }
+            let placed = frame.transform(&child.mat)?;
+            found = Some(placed.transform(&value.mat)?);
+        }
+    }
+    Ok(found)
 }
 
 fn rotation_about([x, y, z]: Vec3D, angle: f64) -> Mat4D {
