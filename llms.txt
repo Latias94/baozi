@@ -1,0 +1,50 @@
+# Baozi
+
+> Pure-Rust, zero-`unsafe` 3D asset preprocessing, conditioning, evaluation, and diagnostics library, CLI, Python (`baozi3d`), WebAssembly (`@baozi3d/wasm`), and Bevy (`baozi-bevy`) ecosystem. Imports glTF/GLB/VRM, FBX, OpenUSD, OBJ, PLY, STL, 3MF, COLLADA, BVH, URDF, and MJCF into an owned `f64`-precision `Scene` IR and exports GLB/glTF, OpenUSD (USDA/USDC/USDZ), 3MF, OBJ/MTL, PLY, and STL with structured diagnostics.
+
+## Agent & CLI Entry Points
+
+- [SKILL.md](SKILL.md): Concise, reproducible agent workflow for `baozi` CLI (`inspect`, `validate`, `list-scenes`, `list-deps`, `diff`, `convert`, exit codes, presets, and caveats)
+- [crates/baozi-cli/README.md](crates/baozi-cli/README.md): Complete `baozi` CLI reference, JSON report schemas, install channels, completions, and man pages
+- [README.md](README.md): Project overview, pipeline architecture, multi-runtime quick start, and live WASM Workbench link
+
+## Core Documentation
+
+- [docs/formats/support-matrix.md](docs/formats/support-matrix.md): Authoritative input/output format support tiers and extension coverage
+- [docs/formats/standards-compliance.md](docs/formats/standards-compliance.md): Specification compliance details across supported 3D formats
+- [docs/model/scene-ir.md](docs/model/scene-ir.md): Owned `Scene` IR data model, typed arenas, and corner-domain attributes
+- [docs/model/coordinate-and-render-conventions.md](docs/model/coordinate-and-render-conventions.md): `SceneSpace`, handedness, up/front axes, units, winding, and UV origins
+- [docs/model/reading-scenes.md](docs/model/reading-scenes.md): Traversing scene hierarchy, placements, and instancing
+- [docs/model/reading-animation.md](docs/model/reading-animation.md): Evaluating transforms, skinning, morph targets, and visibility tracks
+- [docs/security/parser-threat-model.md](docs/security/parser-threat-model.md): Parser security model, `ImportLimits`, cooperative cancellation, and fuzzing guarantees
+
+## Runtime & Integration Guides
+
+- [crates/baozi/README.md](crates/baozi/README.md): Rust facade crate API, feature flags, and postprocessing pipelines
+- [bindings/baozi-python/README.md](bindings/baozi-python/README.md): Python `baozi3d` bindings (`abi3` wheels, NumPy views, GIL release)
+- [bindings/baozi-wasm/README.md](bindings/baozi-wasm/README.md): TypeScript/WASM `@baozi3d/wasm` bindings (bundler, browser, Node ESM)
+- [integrations/baozi-bevy/README.md](integrations/baozi-bevy/README.md): Standalone Bevy 0.20 asset loader (`WorldAsset`, `#Report`, `#AnimationGraph`)
+- [docs/guides/engine-integration.md](docs/guides/engine-integration.md): Integrating conditioned `Scene` outputs into GPU/game engines
+- [docs/guides/wasm-browser-viewer.md](docs/guides/wasm-browser-viewer.md): Running Baozi inside browser WebAssembly workers
+
+## Format Notes
+
+- [docs/formats/gltf.md](docs/formats/gltf.md): glTF 2.0, GLB, VRM 0.x/1.0, Meshopt, Draco 2.2, KTX2, WebP
+- [docs/formats/fbx.md](docs/formats/fbx.md): FBX 7.1-7.7 binary/ASCII import and `ufbx` oracle verification
+- [docs/formats/usd.md](docs/formats/usd.md): OpenUSD (USDA/USDC/USDZ) import and export
+- [docs/formats/obj.md](docs/formats/obj.md): Wavefront OBJ/MTL
+- [docs/formats/threemf.md](docs/formats/threemf.md): 3MF manufacturing interchange
+- [docs/formats/collada.md](docs/formats/collada.md): COLLADA (`.dae`)
+- [docs/formats/bvh.md](docs/formats/bvh.md): BVH skeletal motion capture
+- [docs/formats/urdf.md](docs/formats/urdf.md): URDF robot descriptions
+- [docs/formats/mjcf.md](docs/formats/mjcf.md): MuJoCo MJCF scenes
+- [docs/formats/ply.md](docs/formats/ply.md): Stanford PLY
+- [docs/formats/stl.md](docs/formats/stl.md): Binary and ASCII STL
+
+## Optional
+
+- [CHANGELOG.md](CHANGELOG.md): Release history and breaking/feature notes
+- [docs/testing/behavior-gates.md](docs/testing/behavior-gates.md): Quality and conformance verification gates
+- [docs/testing/benchmarks.md](docs/testing/benchmarks.md): Performance benchmark methodology and measurements
+- [https://frankorz.com/baozi/](https://frankorz.com/baozi/): Hosted documentation site
+- [https://frankorz.com/baozi/demo/](https://frankorz.com/baozi/demo/): Interactive pure-Rust WASM Browser Workbench

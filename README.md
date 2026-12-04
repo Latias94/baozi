@@ -25,6 +25,8 @@ with structured diagnostics explaining every conversion, approximation, and loss
 **[Open the Browser Workbench](https://frankorz.com/baozi/demo/)** |
 **[Documentation](https://frankorz.com/baozi/)** |
 **[Format Support Matrix](docs/formats/support-matrix.md)** |
+**[Agent Skill](SKILL.md)** |
+**[llms.txt](llms.txt)** |
 **[Changelog](CHANGELOG.md)**
 
 ---
