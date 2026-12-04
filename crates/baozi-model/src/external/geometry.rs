@@ -1,0 +1,475 @@
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+use baozi_core::{
+    AttributeDomain, FrontFaceWinding, Handedness, MeshInstance, NodeId, Primitive, Scene,
+    TexcoordValues, TopologyKind, ValidationError,
+};
+
+use super::{DEFAULT_MATERIAL_SLOT, asset_error, core_affine_to_row_major, scene_space_matrix};
+use crate::budget::{ModelLedger, overflow};
+use crate::csg::CsgControl;
+use crate::error::{ModelError, ModelErrorKind};
+use crate::material::{FaceMeta, MaterialSlotId, TagInterner};
+use crate::math::{
+    IDENTITY, Mat4D, Vec3D, canonical_float, det3, invert_affine, is_finite, mul, transform_point,
+};
+use crate::mesh::{Corner, Edge, EdgeId, Face, FaceId, HalfEdge, HalfEdgeId, PolyMesh, VertId};
+use crate::socket::Aabb64;
+
+/// Returns metric modeling-space bounds of all visible mesh placements, including open meshes.
+/// Returns `None` when there are no placed vertices.
+pub fn external_scene_bounds(
+    scene: &Scene,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Option<Aabb64>, ModelError> {
+    let mut bounds: Option<Aabb64> = None;
+    visit_primitives(scene, None, false, ledger, control, |source, ledger| {
+        ledger.charge_geometry(source.primitive.positions.len(), 0)?;
+        for vertex in 0..source.primitive.positions.len() {
+            if vertex.is_multiple_of(1024) {
+                control.check()?;
+            }
+            let point = source.point(vertex)?;
+            bounds
+                .get_or_insert_with(|| Aabb64::from_point(point))
+                .expand(point);
+        }
+        Ok(())
+    })?;
+    Ok(bounds)
+}
+
+/// Extracts a static closed solid from visible mesh placements in metric modeling space.
+///
+/// A node filter matches node names exactly. Triangle lists, strips, fans, and polygon
+/// faces retain authored UV0 values and base materials. Coincident placed vertices are
+/// welded exactly across primitive boundaries, including across material subsets.
+pub fn extract_closed_solid_from_scene(
+    scene: &Scene,
+    node_filter: Option<&str>,
+    material_override: Option<MaterialSlotId>,
+    ledger: &mut ModelLedger,
+) -> Result<PolyMesh, ModelError> {
+    extract_closed_solid_with_control(
+        scene,
+        node_filter,
+        material_override,
+        ledger,
+        CsgControl::default(),
+    )
+}
+
+pub(crate) fn extract_closed_solid_with_control(
+    scene: &Scene,
+    node_filter: Option<&str>,
+    material_override: Option<MaterialSlotId>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
+    let mut builder = SolidBuilder::default();
+    visit_primitives(
+        scene,
+        node_filter,
+        true,
+        ledger,
+        control,
+        |source, ledger| builder.append(source, material_override, ledger, control),
+    )?;
+    let result = builder.finish(scene);
+    control.check()?;
+    result
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    id: NodeId,
+    world_of_parent: Mat4D,
+    depth: usize,
+}
+
+struct PrimitiveSource<'a> {
+    node: NodeId,
+    node_name: &'a str,
+    primitive: &'a Primitive,
+    primitive_index: usize,
+    matrix: Mat4D,
+    reverse: bool,
+}
+
+impl PrimitiveSource<'_> {
+    fn point(&self, vertex: usize) -> Result<Vec3D, ModelError> {
+        let point = transform_point(&self.matrix, self.primitive.positions.get_f64(vertex));
+        if is_finite(point) {
+            Ok(point.map(canonical_float))
+        } else {
+            Err(self.context(ModelError::singular_transform(
+                "placement produced a non-finite position",
+            )))
+        }
+    }
+
+    fn context(&self, error: ModelError) -> ModelError {
+        primitive_context(error, self.node_name, self.primitive_index)
+    }
+}
+
+fn primitive_context(mut error: ModelError, node: &str, primitive: usize) -> ModelError {
+    error.message = format!("external primitive {primitive}: {}", error.message);
+    error.at_node(node)
+}
+
+fn visit_primitives(
+    scene: &Scene,
+    node_filter: Option<&str>,
+    require_solid: bool,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+    mut visit: impl FnMut(PrimitiveSource<'_>, &mut ModelLedger) -> Result<(), ModelError>,
+) -> Result<(), ModelError> {
+    control.check()?;
+    let space = scene_space_matrix(scene.space)?;
+    ledger.charge_buffer(scene.nodes.len(), size_of::<Pending>())?;
+    ledger.charge_buffer(scene.mesh_instances.len(), size_of::<bool>())?;
+    control
+        .cancel
+        .map_or_else(
+            || scene.validate(),
+            |token| scene.validate_with_policy(token, Scene::validate),
+        )
+        .map_err(|error| scene_validation(scene, error))?;
+    let change_winding = (scene.space.handedness == Some(Handedness::LeftHanded))
+        ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
+    let mut pending = Vec::new();
+    pending.extend(scene.roots.iter().rev().map(|&id| Pending {
+        id,
+        world_of_parent: IDENTITY,
+        depth: 1,
+    }));
+    let mut matched = node_filter.is_none();
+    while let Some(Pending {
+        id,
+        world_of_parent,
+        depth,
+    }) = pending.pop()
+    {
+        control.check()?;
+        let node = &scene[id];
+        if !node.visible {
+            continue;
+        }
+        ledger.check_depth(depth)?;
+        let world = mul(
+            &world_of_parent,
+            &core_affine_to_row_major(node.transform.to_matrix()),
+        );
+        pending.extend(node.children.iter().rev().map(|&id| Pending {
+            id,
+            world_of_parent: world,
+            depth: depth + 1,
+        }));
+        if node_filter.is_some() && node.name.as_deref() != node_filter {
+            continue;
+        }
+        matched = true;
+        let node_name = node_label(scene, id);
+        for &instance in &node.mesh_instances {
+            let instance = &scene[instance];
+            let placements = placement_matrices(instance, world);
+            ledger.charge_instances(placements.len())?;
+            for placed in placements {
+                control.check()?;
+                if require_solid {
+                    invert_affine(&placed).map_err(|error| error.at_node(node_name.as_ref()))?;
+                }
+                let matrix = mul(&space, &placed);
+                let reverse = change_winding ^ (det3(&placed) < 0.0);
+                for (primitive_index, primitive) in
+                    scene[instance.mesh].primitives.iter().enumerate()
+                {
+                    control.check()?;
+                    visit(
+                        PrimitiveSource {
+                            node: id,
+                            node_name: &node_name,
+                            primitive,
+                            primitive_index,
+                            matrix,
+                            reverse,
+                        },
+                        ledger,
+                    )?;
+                }
+            }
+        }
+    }
+    if !matched {
+        return Err(asset_error(format!(
+            "external node filter {node_filter:?} matches no active node"
+        )));
+    }
+    Ok(())
+}
+
+fn placement_matrices(
+    instance: &MeshInstance,
+    world: Mat4D,
+) -> impl ExactSizeIterator<Item = Mat4D> + '_ {
+    let count = instance.instance_transforms.as_ref().map_or(1, Vec::len);
+    (0..count).map(move |index| {
+        instance
+            .instance_transforms
+            .as_ref()
+            .map_or(world, |locals| {
+                mul(&world, &core_affine_to_row_major(locals[index].to_matrix()))
+            })
+    })
+}
+
+fn node_label(scene: &Scene, id: NodeId) -> Cow<'_, str> {
+    scene
+        .node(id)
+        .and_then(|node| node.name.as_deref())
+        .map_or_else(|| Cow::Owned(format!("node {id}")), Cow::Borrowed)
+}
+
+fn scene_validation(scene: &Scene, error: ValidationError) -> ModelError {
+    match error {
+        ValidationError::Cancelled => ModelError::new(ModelErrorKind::Cancelled, error.to_string()),
+        ValidationError::InvalidTransform(id) => {
+            ModelError::singular_transform(error.to_string()).at_node(node_label(scene, id))
+        }
+        ValidationError::InvalidInstanceTransform { instance, .. } => {
+            let model_error = ModelError::singular_transform(error.to_string());
+            if let Some(instance) = scene.mesh_instances.get(instance) {
+                model_error.at_node(node_label(scene, instance.node))
+            } else {
+                model_error
+            }
+        }
+        other => asset_error(format!("invalid external scene: {other}")),
+    }
+}
+
+#[derive(Default)]
+struct SolidBuilder {
+    positions: Vec<Vec3D>,
+    welded: BTreeMap<[u64; 3], VertId>,
+    faces: Vec<Face>,
+    sources: Vec<FaceSource>,
+}
+
+struct FaceSource {
+    first_face: usize,
+    node: NodeId,
+    primitive: usize,
+}
+
+impl SolidBuilder {
+    fn append(
+        &mut self,
+        source: PrimitiveSource<'_>,
+        material_override: Option<MaterialSlotId>,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<(), ModelError> {
+        let primitive = source.primitive;
+        let faces = primitive.face_count();
+        let corners = primitive.corner_count();
+        let triangles = match primitive.topology {
+            TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                faces
+            }
+            TopologyKind::Polygons => corners
+                .checked_sub(faces.checked_mul(2).ok_or_else(overflow)?)
+                .ok_or_else(overflow)?,
+            _ => {
+                return Err(source.context(non_manifold(
+                    "a solid requires polygonal surface primitives",
+                )));
+            }
+        };
+        if faces == 0 {
+            return Ok(());
+        }
+        let stored_corners = if primitive.topology == TopologyKind::Polygons {
+            corners
+        } else {
+            faces.checked_mul(3).ok_or_else(overflow)?
+        };
+        let vertices = primitive.positions.len();
+        ledger.charge_geometry(vertices, triangles)?;
+        ledger.charge_buffer(
+            vertices,
+            size_of::<Vec3D>() + size_of::<[u64; 3]>() + size_of::<VertId>() + 32,
+        )?;
+        ledger.charge_buffer(faces, size_of::<Face>())?;
+        ledger.charge_buffer(
+            stored_corners,
+            size_of::<Corner>()
+                + size_of::<HalfEdge>()
+                + size_of::<Edge>()
+                + 2 * size_of::<HalfEdgeId>()
+                + 32,
+        )?;
+        ledger.charge_buffer(1, size_of::<FaceSource>())?;
+        self.sources.push(FaceSource {
+            first_face: self.faces.len(),
+            node: source.node,
+            primitive: source.primitive_index,
+        });
+        let material = material_override.unwrap_or_else(|| {
+            primitive
+                .material
+                .map_or(DEFAULT_MATERIAL_SLOT, |id| MaterialSlotId(id.0))
+        });
+        let mut start = 0;
+        for face in 0..faces {
+            if face.is_multiple_of(1024) {
+                control.check()?;
+            }
+            let mut corners = if let Some(sizes) = &primitive.polygon_face_sizes {
+                let end = start + sizes[face] as usize;
+                let corners = self.face_corners(&source, start..end, face)?;
+                start = end;
+                corners
+            } else {
+                let indices = primitive.triangle_corners(face).ok_or_else(|| {
+                    source.context(non_manifold(format!("invalid topology for face {face}")))
+                })?;
+                self.face_corners(&source, indices, face)?
+            };
+            if source.reverse {
+                corners.reverse();
+            }
+            let smoothing_group = primitive
+                .smoothing_groups
+                .as_ref()
+                .map_or(0, |groups| groups[face]);
+            self.faces.push(Face {
+                corners,
+                meta: FaceMeta {
+                    material,
+                    smoothing_group,
+                    ..FaceMeta::default()
+                },
+            });
+        }
+        Ok(())
+    }
+
+    fn face_corners(
+        &mut self,
+        source: &PrimitiveSource<'_>,
+        indices: impl IntoIterator<Item = usize>,
+        face: usize,
+    ) -> Result<Vec<Corner>, ModelError> {
+        let corners = indices
+            .into_iter()
+            .map(|index| {
+                let vertex = source.primitive.vertex_index(index);
+                let point = source.point(vertex)?;
+                let key = point.map(f64::to_bits);
+                let id = match self.welded.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let id =
+                            VertId(u32::try_from(self.positions.len()).map_err(|_| overflow())?);
+                        entry.insert(id);
+                        self.positions.push(point);
+                        id
+                    }
+                    std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                };
+                let uv0 = uv0(source.primitive, index, vertex, face)
+                    .map_err(|error| source.context(error))?;
+                Ok(Corner { vertex: id, uv0 })
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        if !distinct_vertices(&corners) {
+            return Err(
+                source.context(non_manifold(format!("face {face} repeats a welded vertex")))
+            );
+        }
+        Ok(corners)
+    }
+
+    fn finish(self, scene: &Scene) -> Result<PolyMesh, ModelError> {
+        if self.faces.is_empty() {
+            return Err(non_manifold(
+                "external solid contains no active surface primitives",
+            ));
+        }
+        let mesh = PolyMesh::new(self.positions, self.faces, TagInterner::default())?;
+        mesh.validate_closed_manifold().map_err(|error| {
+            let face = first_invalid_face(&mesh);
+            let source_index = self
+                .sources
+                .partition_point(|source| source.first_face <= face)
+                - 1;
+            let source = &self.sources[source_index];
+            primitive_context(error, &node_label(scene, source.node), source.primitive)
+        })?;
+        Ok(mesh)
+    }
+}
+
+fn uv0(
+    primitive: &Primitive,
+    corner: usize,
+    vertex: usize,
+    face: usize,
+) -> Result<[f32; 2], ModelError> {
+    let Some(uv) = primitive.texcoord(0) else {
+        return Ok([0.0; 2]);
+    };
+    let index = match uv.domain {
+        AttributeDomain::Vertex => vertex,
+        AttributeDomain::Corner => corner,
+        AttributeDomain::Face => face,
+        _ => {
+            return Err(asset_error(
+                "external primitive uses an unsupported UV0 domain",
+            ));
+        }
+    };
+    match &uv.values {
+        TexcoordValues::Vec2(values) => Ok(values[index]),
+        TexcoordValues::Vec3(values) => {
+            let [u, v, _] = values[index];
+            Ok([u, v])
+        }
+        _ => Err(asset_error(
+            "external primitive uses an unsupported UV0 layout",
+        )),
+    }
+}
+
+fn distinct_vertices(corners: &[Corner]) -> bool {
+    if let [a, b, c] = corners {
+        return a.vertex != b.vertex && b.vertex != c.vertex && c.vertex != a.vertex;
+    }
+    let mut vertices = BTreeSet::new();
+    corners.iter().all(|corner| vertices.insert(corner.vertex))
+}
+
+fn first_invalid_face(mesh: &PolyMesh) -> usize {
+    for index in 0..mesh.faces.len() {
+        if mesh.face_area(FaceId(index as u32)).is_err() {
+            return index;
+        }
+    }
+    for (index, _) in mesh.edges().iter().enumerate() {
+        if let Some(&[id, ..]) = mesh.edge_half_edges(EdgeId(index as u32)) {
+            let half_edge = &mesh.half_edges()[id.0 as usize];
+            if half_edge.twin.is_none() {
+                return half_edge.face.0 as usize;
+            }
+        }
+    }
+    0
+}
+
+fn non_manifold(message: impl Into<String>) -> ModelError {
+    ModelError::new(ModelErrorKind::NonManifoldInput, message)
+}

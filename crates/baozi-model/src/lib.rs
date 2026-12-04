@@ -10,3 +10,25 @@ pub const RECIPE_SCHEMA_VERSION: u32 = 1;
 pub const fn has_csg_backend() -> bool {
     cfg!(feature = "csg")
 }
+
+pub mod budget;
+pub mod builder;
+pub mod compile;
+pub mod csg;
+pub mod error;
+pub mod external;
+pub mod lower;
+pub mod material;
+pub mod math;
+pub mod mesh;
+pub mod primitives;
+pub mod profile;
+pub mod recipe;
+pub mod selector;
+pub mod socket;
+
+pub use budget::{ModelBudget, ModelLedger};
+pub use builder::RecipeBuilder;
+pub use compile::{CompileOptions, CompileStats, CompiledModel, compile_recipe};
+pub use error::{DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind};
+pub use recipe::Recipe;

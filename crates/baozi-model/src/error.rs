@@ -1,0 +1,129 @@
+//! Structured modeling errors and non-fatal diagnostics.
+
+use thiserror::Error;
+
+/// Machine-readable reason a modeling operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ModelErrorKind {
+    /// The recipe is malformed or contains an invalid value.
+    #[error("invalid recipe")]
+    InvalidRecipe,
+    /// The recipe declares an unsupported schema version.
+    #[error("unsupported schema version")]
+    UnsupportedSchemaVersion,
+    /// An active definition references itself directly or indirectly.
+    #[error("cycle detected")]
+    CycleDetected,
+    /// A name is already in use in its scope.
+    #[error("duplicate name")]
+    DuplicateName,
+    /// A definition, material, or animation target could not be found.
+    #[error("unknown reference")]
+    UnknownReference,
+    /// A resource limit would be exceeded.
+    #[error("budget exceeded")]
+    BudgetExceeded,
+    /// A solid is open, degenerate, inverted, or non-manifold.
+    #[error("non-manifold input")]
+    NonManifoldInput,
+    /// A sketch profile has invalid geometry.
+    #[error("invalid profile")]
+    InvalidProfile,
+    /// A bevel has invalid dimensions or causes overlapping geometry.
+    #[error("invalid bevel")]
+    InvalidBevel,
+    /// An affine transform is non-finite or cannot be inverted reliably.
+    #[error("singular transform")]
+    SingularTransform,
+    /// An output triangle has no corresponding source triangle.
+    #[error("unknown provenance")]
+    UnknownProvenance,
+    /// The selector matched a different number of elements than asserted.
+    #[error("selector mismatch")]
+    SelectorMismatch,
+    /// A socket frame has invalid axes or an invalid origin.
+    #[error("invalid socket")]
+    InvalidSocket,
+    /// The requested socket was not found.
+    #[error("missing socket")]
+    MissingSocket,
+    /// An external asset could not be resolved or extracted.
+    #[error("external asset error")]
+    ExternalAssetError,
+    /// Quantization would change geometry or topology.
+    #[error("precision collapse")]
+    PrecisionCollapse,
+    /// The CSG backend reported a failure.
+    #[error("CSG error")]
+    CsgError,
+    /// The optional CSG backend is unavailable.
+    #[error("CSG backend unavailable")]
+    CsgBackendUnavailable,
+    /// Cancellation was requested during modeling.
+    #[error("cancelled")]
+    Cancelled,
+    /// The modeling deadline expired.
+    #[error("deadline exceeded")]
+    DeadlineExceeded,
+    /// The assembled scene failed core validation.
+    #[error("scene validation")]
+    SceneValidation,
+}
+
+/// A modeling failure with optional definition or instance context.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{kind}: {message}{context}", context = .node.as_ref().map(|n| format!(" (node: {n})")).unwrap_or_default())]
+pub struct ModelError {
+    /// Machine-readable failure reason.
+    pub kind: ModelErrorKind,
+    /// Context specific to the failed operation.
+    pub message: String,
+    /// Associated definition or instance name, when known.
+    pub node: Option<String>,
+}
+
+impl ModelError {
+    /// Creates a failure with the given reason and context.
+    pub fn new(kind: ModelErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            node: None,
+        }
+    }
+
+    /// Adds node context when the error has no more specific context already.
+    pub fn at_node(mut self, node: impl Into<String>) -> Self {
+        if self.node.is_none() {
+            self.node = Some(node.into());
+        }
+        self
+    }
+
+    /// Creates a failure for an unusable affine transform.
+    pub fn singular_transform(message: impl Into<String>) -> Self {
+        Self::new(ModelErrorKind::SingularTransform, message)
+    }
+}
+
+/// Severity of a non-fatal modeling diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticSeverity {
+    /// Informational observation.
+    Info,
+    /// A condition that may merit attention.
+    Warning,
+}
+
+/// Non-fatal observation emitted during a build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDiagnostic {
+    /// Stable identifier for the observation.
+    pub code: String,
+    /// Severity of the observation.
+    pub severity: DiagnosticSeverity,
+    /// Human-readable context.
+    pub message: String,
+    /// Node associated with the observation, when known.
+    pub node: Option<String>,
+}

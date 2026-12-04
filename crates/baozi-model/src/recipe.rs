@@ -1,0 +1,414 @@
+//! Recipe v1 authoring types and canonical JSON identity.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::budget::ModelBudget;
+use crate::csg::{BooleanOp, CsgEngineKind};
+use crate::error::ModelError;
+use crate::material::MaterialDef;
+use crate::profile::Profile2D;
+use crate::selector::{FaceSelector, SelectorAssertion};
+use crate::socket::{Socket, SocketRef};
+
+mod canonical;
+
+pub(crate) use canonical::charge_recipe_structure;
+pub use canonical::compute_build_key;
+
+/// The supported recipe schema version.
+pub use crate::RECIPE_SCHEMA_VERSION as SCHEMA_VERSION;
+
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    hex
+}
+
+/// A versioned procedural model with named definitions and ordered placements.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    /// Version of the JSON operation graph.
+    pub schema_version: u32,
+    /// Optional display name for the assembled model.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Named material definitions.
+    #[serde(default)]
+    pub materials: BTreeMap<String, MaterialDef>,
+    /// Reusable modeling operations keyed by definition name.
+    #[serde(default)]
+    pub defs: BTreeMap<String, NodeDef>,
+    /// Ordered scene root placements.
+    #[serde(default)]
+    pub roots: Vec<InstanceNode>,
+    /// Ordered tracks targeting named placements.
+    #[serde(default)]
+    pub animations: Vec<AnimationTrackDef>,
+}
+
+impl Default for Recipe {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            name: None,
+            materials: BTreeMap::new(),
+            defs: BTreeMap::new(),
+            roots: Vec::new(),
+            animations: Vec::new(),
+        }
+    }
+}
+
+impl Recipe {
+    pub(crate) fn normalized(&self) -> Result<Self, ModelError> {
+        canonical::normalize(self)
+    }
+
+    /// Decodes bounded v1 JSON, rejects duplicate keys, and normalizes signed zero.
+    pub fn from_json_bounded(bytes: &[u8], budget: &ModelBudget) -> Result<Self, ModelError> {
+        canonical::parse(bytes, budget)
+    }
+
+    /// Serializes v1 JSON with sorted keys, explicit defaults, and canonical floats.
+    pub fn to_canonical_json(&self) -> Result<String, ModelError> {
+        canonical::json(self)
+    }
+
+    /// Returns the lowercase SHA-256 hex digest of the canonical recipe JSON.
+    pub fn digest(&self) -> Result<String, ModelError> {
+        self.to_canonical_json()
+            .map(|json| canonical::sha256_hex(json.as_bytes()))
+    }
+}
+
+/// A local transform applied as scale, Euler rotation, then translation.
+///
+/// Euler angles use degrees and rotate about fixed axes in X, Y, Z order.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TransformDef {
+    /// Offset along the parent axes in meters.
+    pub translate: [f64; 3],
+    /// Rotation angles about X, Y, and Z in degrees.
+    pub rotate_deg: [f64; 3],
+    /// Local scale along the three coordinate axes.
+    pub scale: [f64; 3],
+}
+
+impl Default for TransformDef {
+    fn default() -> Self {
+        Self {
+            translate: [0.0; 3],
+            rotate_deg: [0.0; 3],
+            scale: [1.0; 3],
+        }
+    }
+}
+
+/// One placed use of a definition, optionally with its own named children.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceNode {
+    /// Name of the reusable definition being placed.
+    pub source: String,
+    /// Optional placement name, used by animation tracks.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Transform relative to the parent placement or scene root.
+    #[serde(default)]
+    pub transform: TransformDef,
+    /// Places the bottom of the transformed bounds on the parent's `Y = 0` plane.
+    #[serde(default)]
+    pub ground: bool,
+    /// Optional material applied to this placement.
+    #[serde(default)]
+    pub material: Option<String>,
+    /// Ordered placements relative to this placement's frame.
+    #[serde(default)]
+    pub children: Vec<InstanceNode>,
+}
+
+impl InstanceNode {
+    /// Places a named definition with the identity transform and no overrides.
+    pub fn new(source: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            name: None,
+            transform: TransformDef::default(),
+            ground: false,
+            material: None,
+            children: Vec::new(),
+        }
+    }
+}
+
+/// The local coordinate axis normal to a mirror plane through the origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MirrorAxis {
+    /// Reflect across the local YZ plane.
+    X,
+    /// Reflect across the local XZ plane.
+    Y,
+    /// Reflect across the local XY plane.
+    Z,
+}
+
+/// One reusable procedural modeling operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NodeDef {
+    /// An axis-aligned box centered at the origin.
+    Box {
+        /// Extents along X, Y, and Z in meters.
+        size: [f64; 3],
+    },
+    /// A centered box with flat bevels on all edges and corners.
+    ChamferedBox {
+        /// Extents along X, Y, and Z in meters.
+        size: [f64; 3],
+        /// Bevel inset in meters.
+        chamfer: f64,
+    },
+    /// A straight or tapered cylinder along Y.
+    Cylinder {
+        /// Radius at the bottom in meters.
+        radius_bottom: f64,
+        /// Radius at the top in meters.
+        radius_top: f64,
+        /// Distance between caps in meters.
+        height: f64,
+        /// Number of circumferential subdivisions.
+        segments: u32,
+    },
+    /// A cone along Y with the apex at the top.
+    Cone {
+        /// Base radius in meters.
+        radius: f64,
+        /// Base-to-apex distance in meters.
+        height: f64,
+        /// Number of circumferential subdivisions.
+        segments: u32,
+    },
+    /// A sphere centered at the origin.
+    Sphere {
+        /// Sphere radius in meters.
+        radius: f64,
+        /// Number of longitude subdivisions.
+        segments_u: u32,
+        /// Number of latitude subdivisions.
+        segments_v: u32,
+    },
+    /// A capsule with hemispherical ends and a cylindrical midsection along Y.
+    Capsule {
+        /// Radius of the cylinder and both ends in meters.
+        radius: f64,
+        /// Length of the straight section in meters.
+        cylinder_height: f64,
+        /// Number of circumferential subdivisions.
+        segments_u: u32,
+        /// Number of subdivisions used for the rounded ends.
+        segments_v: u32,
+    },
+    /// A centered torus around Y.
+    Torus {
+        /// Distance from the origin to the tube centerline in meters.
+        major_radius: f64,
+        /// Radius of the tube in meters.
+        minor_radius: f64,
+        /// Number of subdivisions along the centerline.
+        major_segments: u32,
+        /// Number of subdivisions around each tube cross-section.
+        minor_segments: u32,
+    },
+    /// A profile extruded along Y, optionally with beveled caps.
+    Extrude {
+        /// Profile outline and holes in the XZ sketch plane.
+        profile: Profile2D,
+        /// Distance between caps in meters.
+        height: f64,
+        /// Optional top cap bevel inset in meters.
+        #[serde(default)]
+        top_chamfer: Option<f64>,
+        /// Optional bottom cap bevel inset in meters.
+        #[serde(default)]
+        bottom_chamfer: Option<f64>,
+    },
+    /// A closed curve revolved around Y.
+    Revolve {
+        /// Ordered pairs of radius and height in meters.
+        points_rz: Vec<[f64; 2]>,
+        /// Number of circumferential subdivisions.
+        segments: u32,
+    },
+    /// Applies a local transform to a definition.
+    Transform {
+        /// Definition to transform.
+        source: String,
+        /// Translation, rotation, and scale.
+        transform: TransformDef,
+    },
+    /// Reflects a definition across a local coordinate plane.
+    Mirror {
+        /// Definition to reflect.
+        source: String,
+        /// Axis normal to the mirror plane.
+        axis: MirrorAxis,
+    },
+    /// Assigns a named material to selected logical faces.
+    PaintMaterial {
+        /// Definition whose faces are selected.
+        source: String,
+        /// Predicate evaluated on the logical faces.
+        selector: FaceSelector,
+        /// Name of the material to assign.
+        material: String,
+        /// Required number of matched faces, if specified.
+        #[serde(default)]
+        assertion: SelectorAssertion,
+    },
+    /// Adds a semantic tag to selected logical faces.
+    TagFaces {
+        /// Definition whose faces are selected.
+        source: String,
+        /// Predicate evaluated on the logical faces.
+        selector: FaceSelector,
+        /// Tag to add to each matching face.
+        tag: String,
+        /// Required number of matched faces, if specified.
+        #[serde(default)]
+        assertion: SelectorAssertion,
+    },
+    /// Repeats a definition along a vector, starting at its authored placement.
+    ArrayLinear {
+        /// Definition to repeat.
+        source: String,
+        /// Total number of placements, including the first one.
+        count: usize,
+        /// Offset between adjacent placements in meters.
+        step: [f64; 3],
+    },
+    /// Repeats a definition by rotation around an axis through the origin.
+    ArrayRadial {
+        /// Definition to repeat.
+        source: String,
+        /// Total number of placements, including the first one.
+        count: usize,
+        /// Direction of the rotation axis.
+        axis: [f64; 3],
+        /// Sweep in degrees, with the end of the sweep excluded.
+        angle_deg: f64,
+    },
+    /// Defines named local socket frames for a definition.
+    DefineSockets {
+        /// Definition receiving the sockets.
+        source: String,
+        /// Local sockets with unique names.
+        sockets: Vec<Socket>,
+    },
+    /// Combines two definitions with a solid boolean operation.
+    Boolean {
+        /// The ordered operation applied to the left and right operands.
+        #[serde(rename = "operation")]
+        op: BooleanOp,
+        /// Name of the left operand definition.
+        left: String,
+        /// Name of the right operand definition.
+        right: String,
+        /// Engine override. An omitted value uses the compile options.
+        #[serde(default)]
+        engine: Option<CsgEngineKind>,
+    },
+    /// Assembles ordered placements in a shared local frame.
+    Group {
+        /// Children relative to the group.
+        children: Vec<InstanceNode>,
+    },
+    /// Centers a child's bottom bounds over a target's top bounds.
+    PlaceOnTop {
+        /// Definition supplying the support bounds.
+        target: String,
+        /// Definition being placed on the support.
+        child: String,
+        /// Additional vertical separation in meters.
+        #[serde(default)]
+        gap: f64,
+    },
+    /// Places a child by aligning a child socket to a target socket.
+    AttachSocket {
+        /// Definition supplying the target frame.
+        target: String,
+        /// Named socket or bounding anchor on the target.
+        target_socket: SocketRef,
+        /// Definition being attached.
+        child: String,
+        /// Named socket or bounding anchor on the child.
+        child_socket: SocketRef,
+    },
+    /// Appends an external scene as an assembly, allowing open meshes.
+    ExternalPart {
+        /// Resolver-owned logical asset reference.
+        logical_ref: String,
+    },
+    /// Extracts a closed static solid from external scene geometry.
+    ExternalSolid {
+        /// Resolver-owned logical asset reference.
+        logical_ref: String,
+        /// Optional name of a node whose attached meshes should be extracted.
+        #[serde(default)]
+        node_filter: Option<String>,
+        /// Optional material overriding the imported material assignments.
+        #[serde(default)]
+        material: Option<String>,
+    },
+}
+
+/// An ordered track of local TRS samples on a named placement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationTrackDef {
+    /// Name of the clip receiving this track, or `None` for the default clip.
+    #[serde(default)]
+    pub clip: Option<String>,
+    /// Placement name driven by the track.
+    pub target: String,
+    /// Strictly increasing key times in seconds.
+    pub timestamps: Vec<f64>,
+    /// Sampling rule between adjacent keys.
+    #[serde(default)]
+    pub interpolation: TrackInterpolation,
+    /// One TRS property with one value per timestamp.
+    pub values: TrackValues,
+}
+
+/// Interpolation rule for recipe animation tracks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum TrackInterpolation {
+    /// Linearly interpolates consecutive values.
+    #[default]
+    Linear,
+    /// Holds the last value until the next timestamp.
+    Step,
+    /// Spherically interpolates quaternion rotations.
+    Slerp,
+}
+
+/// Sample values for the property targeted by a recipe animation track.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum TrackValues {
+    /// Parent-frame translations in meters.
+    Translation(Vec<[f32; 3]>),
+    /// Local quaternion rotations in XYZW component order.
+    Rotation(Vec<[f32; 4]>),
+    /// Local scale factors along X, Y, and Z.
+    Scale(Vec<[f32; 3]>),
+}
