@@ -8,7 +8,9 @@ mod control;
 mod error;
 mod export;
 mod mesh;
+mod model;
 mod options;
+mod profile;
 mod report;
 mod scene;
 
@@ -113,6 +115,8 @@ fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Node>()?;
     module.add_class::<Material>()?;
     module.add_class::<Animation>()?;
+    model::register(module)?;
+    module.add_class::<profile::Profile2D>()?;
     module.add_class::<Mesh>()?;
     module.add_class::<Primitive>()?;
     module.add_class::<TexcoordInfo>()?;
@@ -125,6 +129,43 @@ fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_python_model_api() {
+        Python::initialize();
+        Python::attach(|py| {
+            let module = PyModule::new(py, "_baozi3d").unwrap();
+            _baozi3d(&module).unwrap();
+            let sys = py.import("sys").unwrap();
+            sys.getattr("modules")
+                .unwrap()
+                .set_item("baozi3d._baozi3d", module)
+                .unwrap();
+            let path = sys.getattr("path").unwrap();
+            let root = env!("CARGO_MANIFEST_DIR");
+            for directory in ["python", "tests"] {
+                path.call_method1("insert", (0, format!("{root}/{directory}")))
+                    .unwrap();
+            }
+            let locals = PyDict::new(py);
+            let result = py.run(
+                cr"import sys
+sys.dont_write_bytecode = True
+import unittest
+import test_model
+suite = unittest.defaultTestLoader.loadTestsFromModule(test_model)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+assert result.wasSuccessful()
+",
+                None,
+                Some(&locals),
+            );
+            if let Err(err) = result {
+                err.print(py);
+                panic!("embedded model API tests failed");
+            }
+        });
+    }
 
     #[test]
     fn rlib_loads_an_asset_and_raises_the_structured_limit_error() {

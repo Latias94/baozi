@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
+build = "src/build.rs"
 license = "MIT OR Apache-2.0"
 homepage = "https://frankorz.com/baozi/"
 repository = "https://github.com/Latias94/baozi"
@@ -23,8 +24,12 @@ extension-module = ["pyo3/extension-module"]
 [dependencies]
 baozi = { version = "0.2.0", path = "../../crates/baozi", features = [
     "all-formats", "postprocess", "archive", "export", "eval", "image-codec", "draco", "parallel",
+    "model-csg",
 ] }
 pyo3 = { version = "0.30", features = ["abi3-py39"] }
+
+[build-dependencies]
+pyo3-build-config = "0.30"
 
 [profile.release]
 lto = "thin"

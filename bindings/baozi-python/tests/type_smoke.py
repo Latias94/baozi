@@ -160,3 +160,36 @@ def error_details(error: BaoziError) -> None:
     assert_type(error.code, str)
     assert_type(error.diagnostics, list[Diagnostic])
     assert_type(BaoziError("message").diagnostics, list[Diagnostic])
+
+
+def model_smoke(scene: Scene) -> None:
+    from baozi3d import BaoziModelError, model
+    from baozi3d._baozi3d import canonicalize_recipe_json, compile_recipe_json
+
+    profile = assert_type(model.Profile2D.rect(2, 3).fillet_corner(0, 0.1), model.Profile2D)
+    material = model.Material(base_color=(1, 0, 0, 1))
+    selector = model.FaceSelector.facing((0, 1, 0)) & ~model.FaceSelector.tag("hidden")
+    body = assert_type(model.Solid.extrude(profile, 1).paint(material, selector), model.Solid)
+    cutter = model.Solid.cylinder(0.25, 2)
+    result = assert_type(body - cutter, model.Solid)
+    assembly = model.Assembly("part").add(result, name="body")
+    recipe = assert_type(assembly.to_recipe_json(), str)
+    assert_type(assembly.digest(), str)
+    assert_type(canonicalize_recipe_json(recipe), tuple[str, str])
+    budget: model.ModelBudget = {"max_instances": 10}
+    compiled = assert_type(assembly.compile(budget=budget), model.CompiledModel)
+    assert_type(compile_recipe_json(recipe), model.CompiledModel)
+    assert_type(compiled.scene, Scene)
+    assert_type(compiled.recipe_digest, str)
+    assert_type(compiled.build_key, str)
+    assert_type(compiled.stats, dict[str, int])
+    assert_type(compiled.sockets, dict[str, dict[str, list[float]]])
+    for diagnostic in compiled.diagnostics:
+        assert_type(diagnostic, model.ModelDiagnostic)
+        assert_type(diagnostic.severity, Literal["info", "warning"])
+        assert_type(diagnostic.node, str | None)
+    assert_type(model.Solid.external_part("asset").compile(assets={"asset": scene}), model.CompiledModel)
+    error = BaoziModelError("failure")
+    assert_type(error.code, str)
+    assert_type(error.message, str)
+    assert_type(error.node, str | None)

@@ -1,11 +1,11 @@
 import builtins
 from os import PathLike
-from typing import Literal, NoReturn, TypedDict, final
+from typing import Literal, NoReturn, Sequence, TypedDict, final
 
 import numpy as np
 from numpy.typing import NDArray
 
-from ._typing import ImportLimits, PipelineOptions, _ProgressCallback
+from ._typing import ImportLimits, ModelBudget, PipelineOptions, _ProgressCallback
 
 __all__ = [
     "Animation",
@@ -15,6 +15,10 @@ __all__ = [
     "BaoziExportError",
     "BaoziImportError",
     "BaoziLimitExceededError",
+    "BaoziModelError",
+    "CompiledModel",
+    "ModelDiagnostic",
+    "Profile2D",
     "BaoziPostProcessError",
     "BaoziValidationError",
     "Bounds",
@@ -37,6 +41,9 @@ __all__ = [
     "TexcoordInfo",
     "load_bytes",
     "load_file",
+    "canonicalize_recipe_json",
+    "compile_recipe_json",
+    "_check_model_placements",
 ]
 
 _Mode = Literal["lenient", "strict"]
@@ -385,6 +392,8 @@ class ObservedAsset:
 class BaoziError(Exception):
     code: str
     diagnostics: list[Diagnostic]
+    message: str
+    node: str | None
     def __init__(self, /, *args: object) -> None: ...
 
 class BaoziImportError(BaoziError): ...
@@ -394,3 +403,68 @@ class BaoziEvalError(BaoziError): ...
 class BaoziExportError(BaoziError): ...
 class BaoziLimitExceededError(BaoziError): ...
 class BaoziCancelledError(BaoziError): ...
+class BaoziModelError(BaoziError): ...
+
+
+@final
+class CompiledModel:
+    def __new__(cls, _forbidden: NoReturn, /) -> CompiledModel: ...
+    @property
+    def scene(self) -> Scene: ...
+    @property
+    def recipe_digest(self) -> str: ...
+    @property
+    def build_key(self) -> str: ...
+    @property
+    def diagnostics(self) -> list[ModelDiagnostic]: ...
+    @property
+    def sockets(self) -> dict[str, dict[str, list[float]]]: ...
+    @property
+    def stats(self) -> dict[str, int]: ...
+
+@final
+class ModelDiagnostic:
+    def __new__(cls, _forbidden: NoReturn, /) -> ModelDiagnostic: ...
+    @property
+    def code(self) -> str: ...
+    @property
+    def severity(self) -> Literal["info", "warning"]: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def node(self) -> str | None: ...
+
+@final
+class Profile2D:
+    def __new__(cls, _forbidden: NoReturn, /) -> Profile2D: ...
+    @staticmethod
+    def rect(width: float, depth: float) -> Profile2D: ...
+    @staticmethod
+    def rounded_rect(width: float, depth: float, radius: float, segments: int = 8) -> Profile2D: ...
+    @staticmethod
+    def regular_polygon(radius: float, sides: int) -> Profile2D: ...
+    @staticmethod
+    def circle(radius: float, segments: int = 32) -> Profile2D: ...
+    @staticmethod
+    def from_loops(outer: Sequence[Sequence[float]], holes: Sequence[Sequence[Sequence[float]]] = ...) -> Profile2D: ...
+    @property
+    def outer(self) -> list[list[float]]: ...
+    @property
+    def holes(self) -> list[list[list[float]]]: ...
+    def chamfer_corner(self, index: int, dist: float) -> Profile2D: ...
+    def fillet_corner(self, index: int, radius: float, segments: int = 6) -> Profile2D: ...
+
+
+def canonicalize_recipe_json(recipe_json: str, *, budget: ModelBudget | None = None) -> tuple[str, str]: ...
+def compile_recipe_json(
+    recipe_json: str,
+    *,
+    budget: ModelBudget | None = None,
+    engine: Literal["auto", "exact", "robust"] = "auto",
+    validate_f32_precision: bool = False,
+    smooth_angle_deg: float = 45.0,
+    check_coarse_overlap: bool = False,
+    assets: dict[str, Scene] | None = None,
+    cancellation: CancellationToken | None = None,
+) -> CompiledModel: ...
+def _check_model_placements(count: int, *, budget: ModelBudget | None = None) -> None: ...

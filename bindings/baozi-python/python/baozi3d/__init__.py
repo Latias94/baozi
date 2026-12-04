@@ -8,6 +8,7 @@ from ._baozi3d import (
     BaoziExportError as BaoziExportError,
     BaoziImportError as BaoziImportError,
     BaoziLimitExceededError as BaoziLimitExceededError,
+    BaoziModelError as BaoziModelError,
     BaoziPostProcessError as BaoziPostProcessError,
     BaoziValidationError as BaoziValidationError,
     Bounds as Bounds,
@@ -30,6 +31,7 @@ from ._baozi3d import (
     load_bytes as load_bytes,
     load_file as load_file,
 )
+from . import model as model
 from ._typing import ImportLimits as ImportLimits, PipelineOptions as PipelineOptions
 
 __all__ = [
@@ -40,6 +42,7 @@ __all__ = [
     "BaoziExportError",
     "BaoziImportError",
     "BaoziLimitExceededError",
+    "BaoziModelError",
     "BaoziPostProcessError",
     "BaoziValidationError",
     "Bounds",
@@ -63,4 +66,5 @@ __all__ = [
     "TexcoordInfo",
     "load_bytes",
     "load_file",
+    "model",
 ]

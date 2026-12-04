@@ -38,6 +38,10 @@ impl Scene {
         Self::snapshot(Arc::new(scene), limits, diagnostics)
     }
 
+    pub(crate) fn shared_core(&self) -> Arc<CoreScene> {
+        Arc::clone(&self.inner)
+    }
+
     fn snapshot(
         scene: Arc<CoreScene>,
         limits: ImportLimits,
@@ -320,7 +324,7 @@ impl Scene {
         }
     }
 
-    /// Encodes a self-contained file selected by the name's extension and returns its diagnostics.
+    /// Encodes a self-contained file selected by the name's extension or the `glb` shorthand.
     #[pyo3(signature = (name, *, mode="lenient", compression=None, max_output_bytes=None, cancellation=None, on_progress=None))]
     #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
     fn export_bytes(
@@ -333,6 +337,11 @@ impl Scene {
         cancellation: Option<&Bound<'_, CancellationToken>>,
         on_progress: Option<Py<PyAny>>,
     ) -> PyResult<ExportBytesResult> {
+        let name = if name.eq_ignore_ascii_case("glb") {
+            "scene.glb"
+        } else {
+            &name
+        };
         let settings = ExportSettings::parse(
             mode,
             compression,
@@ -340,10 +349,10 @@ impl Scene {
             max_output_bytes,
         )?;
         let control = OperationControl::new(py, cancellation, on_progress)?;
-        let result = py.detach(|| settings.bytes(&name, &self.inner, &control));
+        let result = py.detach(|| settings.bytes(name, &self.inner, &control));
         control.check_callback(py)?;
         let (bytes, report) = result.map_err(|err| error::export(py, err))?;
-        ExportBytesResult::new(py, &name, &bytes, report)
+        ExportBytesResult::new(py, name, &bytes, report)
     }
 
     /// Writes a native file and any sidecars required by its format.

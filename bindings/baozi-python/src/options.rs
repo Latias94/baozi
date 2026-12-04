@@ -97,13 +97,13 @@ fn import_limits(config: Option<&Bound<'_, PyDict>>) -> PyResult<ImportLimits> {
     Ok(limits)
 }
 
-fn limit_value<'py, T: for<'a> FromPyObject<'a, 'py>>(
+pub(crate) fn limit_value<'py, T: for<'a> FromPyObject<'a, 'py>>(
     key: &str,
     value: &Bound<'py, PyAny>,
 ) -> PyResult<T> {
     if value.is_instance_of::<PyBool>() {
         return Err(PyTypeError::new_err(format!(
-            "import limit {key:?} must be an integer, not bool"
+            "resource limit {key:?} must be an integer, not bool"
         )));
     }
     value.extract().map_err(Into::into)

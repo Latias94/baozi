@@ -1,3 +1,4 @@
+use baozi::model::{ModelError, ModelErrorKind};
 use baozi::scene::ValidationError;
 use baozi::{
     EvalError, ExportError, ExportErrorKind, ImportError, ImportErrorKind, PostProcessError,
@@ -48,6 +49,12 @@ create_exception!(
 );
 create_exception!(
     baozi3d,
+    BaoziModelError,
+    BaoziError,
+    "A procedural modeling operation failed."
+);
+create_exception!(
+    baozi3d,
     BaoziLimitExceededError,
     BaoziError,
     "A configured resource limit was exceeded."
@@ -68,6 +75,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Exception.__init__(self, *args)
     self.code = ''
     self.diagnostics = []
+    self.message = str(self)
+    self.node = None
 ",
         Some(&scope),
         None,
@@ -85,6 +94,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.add("BaoziEvalError", py.get_type::<BaoziEvalError>())?;
     module.add("BaoziExportError", py.get_type::<BaoziExportError>())?;
+    module.add("BaoziModelError", py.get_type::<BaoziModelError>())?;
     module.add(
         "BaoziLimitExceededError",
         py.get_type::<BaoziLimitExceededError>(),
@@ -100,6 +110,48 @@ fn details(py: Python<'_>, error: PyErr, code: &str, rows: Vec<Py<Diagnostic>>) 
         .and_then(|()| value.setattr("diagnostics", diagnostic_list(py, &rows)?))
     {
         Ok(()) => error,
+        Err(error) => error,
+    }
+}
+
+pub(crate) fn model(py: Python<'_>, error: ModelError) -> PyErr {
+    use ModelErrorKind::*;
+    let code = match error.kind {
+        InvalidRecipe => "model.invalid_recipe",
+        UnsupportedSchemaVersion => "model.unsupported_schema_version",
+        CycleDetected => "model.cycle_detected",
+        DuplicateName => "model.duplicate_name",
+        UnknownReference => "model.unknown_reference",
+        BudgetExceeded => "model.budget_exceeded",
+        NonManifoldInput => "model.non_manifold_input",
+        InvalidProfile => "model.invalid_profile",
+        InvalidBevel => "model.invalid_bevel",
+        SingularTransform => "model.singular_transform",
+        UnknownProvenance => "model.unknown_provenance",
+        SelectorMismatch => "model.selector_mismatch",
+        InvalidSocket => "model.invalid_socket",
+        MissingSocket => "model.missing_socket",
+        ExternalAssetError => "model.external_asset_error",
+        PrecisionCollapse => "model.precision_collapse",
+        CsgError => "model.csg_error",
+        CsgBackendUnavailable => "model.csg_backend_unavailable",
+        Cancelled => "model.cancelled",
+        DeadlineExceeded => "model.deadline_exceeded",
+        SceneValidation => "model.scene_validation",
+    };
+    let display = error.to_string();
+    let exception = match error.kind {
+        BudgetExceeded => BaoziLimitExceededError::new_err(display),
+        Cancelled => BaoziCancelledError::new_err(display),
+        _ => BaoziModelError::new_err(display),
+    };
+    let value = exception.value(py);
+    match value
+        .setattr("code", code)
+        .and_then(|()| value.setattr("message", error.message))
+        .and_then(|()| value.setattr("node", error.node))
+    {
+        Ok(()) => exception,
         Err(error) => error,
     }
 }

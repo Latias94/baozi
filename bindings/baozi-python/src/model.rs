@@ -1,0 +1,303 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fmt::{self, Write};
+use std::sync::Arc;
+
+use baozi::model::csg::{CsgControl, CsgEngineKind};
+use baozi::model::external::{
+    ExternalAssetRequest, ExternalAssetResolver, MemoryAssetResolver, ResolvedExternalAsset,
+};
+use baozi::model::socket::Socket;
+use baozi::model::{
+    CompileOptions, CompileStats, CompiledModel as CoreModel, DiagnosticSeverity, ModelBudget,
+    ModelError, ModelLedger, Recipe, compile_recipe,
+};
+use baozi::{ImportLimits, Scene as CoreScene};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use crate::{control::CancellationToken, error, options::limit_value, scene::Scene};
+
+/// A compiled scene and its recipe identity, diagnostics, and resource usage.
+#[pyclass(frozen, module = "baozi3d._baozi3d")]
+pub(crate) struct CompiledModel {
+    scene: Py<Scene>,
+    #[pyo3(get)]
+    recipe_digest: String,
+    #[pyo3(get)]
+    build_key: String,
+    diagnostics: Vec<Py<ModelDiagnostic>>,
+    sockets: BTreeMap<String, Socket>,
+    stats: CompileStats,
+}
+
+impl CompiledModel {
+    fn new(py: Python<'_>, built: CoreModel) -> PyResult<Self> {
+        let diagnostics = built
+            .diagnostics
+            .into_iter()
+            .map(|row| Py::new(py, ModelDiagnostic::from(row)))
+            .collect::<PyResult<_>>()?;
+        Ok(Self {
+            scene: Py::new(
+                py,
+                Scene::new(built.scene, ImportLimits::default(), Vec::new()),
+            )?,
+            recipe_digest: built.recipe_digest,
+            build_key: built.build_key,
+            diagnostics,
+            sockets: built.sockets,
+            stats: built.stats,
+        })
+    }
+}
+
+#[pymethods]
+impl CompiledModel {
+    #[getter]
+    fn scene(&self, py: Python<'_>) -> Py<Scene> {
+        self.scene.clone_ref(py)
+    }
+
+    #[getter]
+    fn diagnostics(&self, py: Python<'_>) -> Vec<Py<ModelDiagnostic>> {
+        self.diagnostics
+            .iter()
+            .map(|row| row.clone_ref(py))
+            .collect()
+    }
+
+    #[getter]
+    fn sockets<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let sockets = PyDict::new(py);
+        for (name, socket) in &self.sockets {
+            let frame = PyDict::new(py);
+            frame.set_item("origin", socket.origin)?;
+            frame.set_item("up", socket.up)?;
+            frame.set_item("forward", socket.forward)?;
+            sockets.set_item(name, frame)?;
+        }
+        Ok(sockets)
+    }
+
+    #[getter]
+    fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let usage = self.stats.usage;
+        let stats = PyDict::new(py);
+        for (key, value) in [
+            ("node_count", self.stats.node_count),
+            ("mesh_count", self.stats.mesh_count),
+            (
+                "boolean_seam_edge_count",
+                self.stats.boolean_seam_edge_count,
+            ),
+            ("vertices", usage.vertices),
+            ("triangles", usage.triangles),
+            ("instances", usage.instances),
+            ("csg_ops", usage.csg_ops),
+            ("memory_bytes", usage.memory_bytes),
+        ] {
+            stats.set_item(key, value)?;
+        }
+        Ok(stats)
+    }
+}
+
+/// One non-fatal observation emitted during model compilation.
+#[pyclass(frozen, get_all, module = "baozi3d._baozi3d")]
+pub(crate) struct ModelDiagnostic {
+    code: String,
+    severity: &'static str,
+    message: String,
+    node: Option<String>,
+}
+
+impl From<baozi::model::ModelDiagnostic> for ModelDiagnostic {
+    fn from(row: baozi::model::ModelDiagnostic) -> Self {
+        Self {
+            code: row.code,
+            severity: match row.severity {
+                DiagnosticSeverity::Info => "info",
+                DiagnosticSeverity::Warning => "warning",
+            },
+            message: row.message,
+            node: row.node,
+        }
+    }
+}
+
+fn model_budget(config: Option<&Bound<'_, PyDict>>) -> PyResult<ModelBudget> {
+    let mut budget = ModelBudget::default();
+    if let Some(config) = config {
+        for (key, value) in config.copy()?.iter() {
+            let key = key.extract::<Cow<'_, str>>()?;
+            match key.as_ref() {
+                "max_recipe_bytes" => budget.max_recipe_bytes = limit_value(&key, &value)?,
+                "max_nodes" => budget.max_nodes = limit_value(&key, &value)?,
+                "max_depth" => budget.max_depth = limit_value(&key, &value)?,
+                "max_profile_points" => budget.max_profile_points = limit_value(&key, &value)?,
+                "max_segments" => budget.max_segments = limit_value(&key, &value)?,
+                "max_instances" => budget.max_instances = limit_value(&key, &value)?,
+                "max_vertices" => budget.max_vertices = limit_value(&key, &value)?,
+                "max_triangles" => budget.max_triangles = limit_value(&key, &value)?,
+                "max_csg_ops" => budget.max_csg_ops = limit_value(&key, &value)?,
+                "max_memory_bytes" => budget.max_memory_bytes = limit_value(&key, &value)?,
+                key => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown model budget key {key:?}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(budget)
+}
+
+/// Checks the v1 placement count before Python materializes a radial group.
+#[pyfunction]
+#[pyo3(signature = (count, *, budget=None))]
+fn _check_model_placements(
+    py: Python<'_>,
+    count: usize,
+    budget: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    let mut ledger = ModelLedger::new(&model_budget(budget)?);
+    ledger
+        .charge_nodes(count)
+        .and_then(|()| ledger.charge_instances(count))
+        .map_err(|err| error::model(py, err))
+}
+
+/// Returns canonical v1 recipe JSON and its SHA-256 digest.
+#[pyfunction]
+#[pyo3(signature = (recipe_json, *, budget=None))]
+fn canonicalize_recipe_json(
+    py: Python<'_>,
+    recipe_json: &str,
+    budget: Option<&Bound<'_, PyDict>>,
+) -> PyResult<(String, String)> {
+    let budget = model_budget(budget)?;
+    py.detach(|| {
+        let recipe = Recipe::from_json_bounded(recipe_json.as_bytes(), &budget)?;
+        Ok((recipe.to_canonical_json()?, recipe.digest()?))
+    })
+    .map_err(|err| error::model(py, err))
+}
+
+/// Compiles bounded v1 recipe JSON using assets supplied by the caller.
+#[pyfunction]
+#[pyo3(signature = (recipe_json, *, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, assets=None, cancellation=None))]
+#[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
+fn compile_recipe_json(
+    py: Python<'_>,
+    recipe_json: &str,
+    budget: Option<&Bound<'_, PyDict>>,
+    engine: &str,
+    validate_f32_precision: bool,
+    smooth_angle_deg: f64,
+    check_coarse_overlap: bool,
+    assets: Option<&Bound<'_, PyDict>>,
+    cancellation: Option<&Bound<'_, CancellationToken>>,
+) -> PyResult<CompiledModel> {
+    let cancellation = cancellation.map(|token| token.get().0.clone());
+    let control = CsgControl {
+        cancel: cancellation.as_ref(),
+        deadline: None,
+    };
+    control.check().map_err(|err| error::model(py, err))?;
+    let budget = model_budget(budget)?;
+    let default_engine = match engine {
+        "auto" => CsgEngineKind::Auto,
+        "exact" => CsgEngineKind::Exact,
+        "robust" => CsgEngineKind::Robust,
+        _ => {
+            return Err(PyValueError::new_err(
+                "engine must be 'auto', 'exact', or 'robust'",
+            ));
+        }
+    };
+    let options = CompileOptions {
+        default_engine,
+        validate_f32_export_precision: validate_f32_precision,
+        smooth_angle_deg,
+        check_coarse_overlap,
+    };
+    let mut resolver = PythonAssets::new(assets)?;
+    let built = py
+        .detach(|| {
+            control.check()?;
+            let recipe = Recipe::from_json_bounded(recipe_json.as_bytes(), &budget)?;
+            compile_recipe(&recipe, &budget, &options, &mut resolver, control)
+        })
+        .map_err(|err| error::model(py, err))?;
+    CompiledModel::new(py, built)
+}
+
+/// Shares caller snapshots until the compiler actually references an asset.
+#[derive(Default)]
+struct PythonAssets {
+    pending: BTreeMap<String, Arc<CoreScene>>,
+    resolved: MemoryAssetResolver,
+}
+
+impl PythonAssets {
+    fn new(assets: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let mut resolver = Self::default();
+        if let Some(assets) = assets {
+            for (name, scene) in assets.copy()?.iter() {
+                let scene = scene.cast::<Scene>()?;
+                resolver
+                    .pending
+                    .insert(name.extract()?, scene.get().shared_core());
+            }
+        }
+        Ok(resolver)
+    }
+}
+
+impl ExternalAssetResolver for PythonAssets {
+    fn resolve(
+        &mut self,
+        request: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedExternalAsset, ModelError> {
+        if let Some(scene) = self.pending.remove(&request.logical_ref) {
+            // Use the same streaming size estimate as MemoryAssetResolver before cloning
+            // into its owned cache. The resolver bills copies returned to the compiler.
+            let mut writer = AssetCharge {
+                ledger,
+                error: None,
+            };
+            if write!(writer, "{scene:?}").is_err() {
+                return Err(writer.error.expect("asset charge failed"));
+            }
+            self.resolved
+                .insert(request.logical_ref.clone(), Arc::unwrap_or_clone(scene));
+        }
+        self.resolved.resolve(request, ledger)
+    }
+}
+
+struct AssetCharge<'a> {
+    ledger: &'a mut ModelLedger,
+    error: Option<ModelError>,
+}
+
+impl Write for AssetCharge<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.ledger.charge_memory(text.len()).map_err(|err| {
+            self.error = Some(err);
+            fmt::Error
+        })
+    }
+}
+
+pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<CompiledModel>()?;
+    module.add_class::<ModelDiagnostic>()?;
+    module.add_function(wrap_pyfunction!(canonicalize_recipe_json, module)?)?;
+    module.add_function(wrap_pyfunction!(compile_recipe_json, module)?)?;
+    module.add_function(wrap_pyfunction!(_check_model_placements, module)?)?;
+    Ok(())
+}

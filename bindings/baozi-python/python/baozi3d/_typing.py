@@ -36,3 +36,18 @@ class PipelineOptions(TypedDict, total=False):
     unify_vertices: bool
     generate_bounds: bool
     optimize_vertex_cache: bool
+
+
+class ModelBudget(TypedDict, total=False):
+    """Override individual native modeling resource ceilings."""
+
+    max_recipe_bytes: int
+    max_nodes: int
+    max_depth: int
+    max_profile_points: int
+    max_segments: int
+    max_instances: int
+    max_vertices: int
+    max_triangles: int
+    max_csg_ops: int
+    max_memory_bytes: int
