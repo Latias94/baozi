@@ -6,6 +6,7 @@
 extern crate self as baozi_eval;
 
 mod animation;
+pub mod audit;
 mod bake;
 #[cfg(feature = "vrm")]
 mod constraints;
