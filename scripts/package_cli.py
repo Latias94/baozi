@@ -20,7 +20,12 @@ from check_semver import version_tuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc")
+TARGETS = (
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+)
 TEXT_FILES = {
     "README.md": ROOT / "crates/baozi-cli/README.md",
     "LICENSE-APACHE": ROOT / "LICENSE-APACHE",
@@ -41,9 +46,11 @@ MAN_PAGES = {
     "baozi-diff.1",
     "baozi-formats.1",
     "baozi-inspect.1",
+    "baozi-lint.1",
     "baozi-list-deps.1",
     "baozi-list-scenes.1",
     "baozi-man.1",
+    "baozi-render.1",
     "baozi-validate.1",
 }
 SUPPORT_DIRS = ("completions", "man")

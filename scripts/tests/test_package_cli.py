@@ -80,7 +80,8 @@ class NativeArchiveTests(unittest.TestCase):
     }
     pages = (
         "baozi.1", "baozi-completions.1", "baozi-convert.1", "baozi-diff.1", "baozi-formats.1",
-        "baozi-inspect.1", "baozi-list-deps.1", "baozi-list-scenes.1", "baozi-man.1", "baozi-validate.1",
+        "baozi-inspect.1", "baozi-lint.1", "baozi-list-deps.1", "baozi-list-scenes.1", "baozi-man.1",
+        "baozi-render.1", "baozi-validate.1",
     )
 
     def build_archives(self, folder, binary, targets=package_cli.TARGETS, *, pages=None):
@@ -200,7 +201,7 @@ class NativeArchiveTests(unittest.TestCase):
             folder = Path(temporary)
             binary = folder / "input"
             binary.write_bytes(b"baozi")
-            targets = package_cli.TARGETS[1:]
+            targets = package_cli.TARGETS
             os.utime(binary, (1_500_000_001, 1_500_000_001))
             self.build_archives(folder / "first", binary, targets)
             os.utime(binary, (1_600_000_001, 1_600_000_001))
@@ -235,7 +236,10 @@ class NativeArchiveTests(unittest.TestCase):
                                 self.assertEqual(member.mode, 0o755 if executable else 0o644)
 
     def test_verification_rejects_checksums_for_unreadable_or_incomplete_archives(self):
-        for target, damage in zip(package_cli.TARGETS[1:], ("gzip trailer", "missing notice")):
+        for target, damage in (
+            ("x86_64-unknown-linux-musl", "gzip trailer"),
+            ("x86_64-pc-windows-msvc", "missing notice"),
+        ):
             with self.subTest(damage=damage), tempfile.TemporaryDirectory() as temporary:
                 folder = Path(temporary)
                 binary = folder / "input"

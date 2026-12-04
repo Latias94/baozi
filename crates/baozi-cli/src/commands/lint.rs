@@ -1,0 +1,435 @@
+//! Audit scene delivery and include losses from a lenient, in-memory export.
+
+use std::error::Error;
+use std::io::Write;
+
+use baozi::eval::EvalError;
+use baozi::eval::audit::{
+    AuditConfig, AuditMetrics, AuditSeverity, AuditTarget, ImageAuditEntry, ImageAuditInput,
+    audit_scene, audit_scene_at_pose,
+};
+use baozi::export::{ExportErrorKind, ExportMode, Exporter};
+use baozi::image_codec::inspect_image_data;
+use baozi::import::Severity;
+use baozi::scene::ImageData;
+use baozi::{CancellationToken, Scene};
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
+
+use super::{Outcome, importer, read, sample_pose, with_import_progress};
+use crate::cli::{EngineTarget, ExportFormatArg, FailOn, LintArgs};
+use crate::output::OutputContext;
+
+pub(super) fn run(
+    args: LintArgs,
+    cancellation: &CancellationToken,
+    output: &mut OutputContext,
+) -> Result<Outcome, Box<dyn Error>> {
+    let progress = args.progress && !output.quiet();
+    let importer = with_import_progress(
+        importer(
+            args.import.strict,
+            (&args.import.limits).into(),
+            args.scene,
+            cancellation,
+        ),
+        progress,
+    );
+    let imported = read(&importer, &args.input, args.scene, !args.json, output)?;
+    let scene = &imported.scene;
+    if progress {
+        OutputContext::progress("lint", "audit", None);
+    }
+    let config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into))
+        .with_max_texture_dimension(args.max_texture_size);
+    let mut image_inputs = Vec::new();
+    image_inputs.try_reserve_exact(scene.images.len())?;
+    for image in &scene.images {
+        if cancellation.is_cancelled() {
+            return Err(EvalError::Cancelled.into());
+        }
+        image_inputs.push(image_input(&image.data));
+    }
+    let audited = if let Some(seconds) = args.pose_at {
+        let pose = sample_pose(scene, seconds, args.clip, cancellation)
+            .map_err(|error| format!("sample {} at {seconds}s: {error}", args.input.display()))?;
+        audit_scene_at_pose(
+            scene,
+            &pose,
+            &config,
+            Some(&image_inputs),
+            Some(cancellation),
+        )
+    } else {
+        audit_scene(scene, &config, Some(&image_inputs), Some(cancellation))
+    }
+    .map_err(|error| format!("audit {}: {error}", args.input.display()))?;
+
+    let mut findings: Vec<_> = imported
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| Finding {
+            severity: match diagnostic.severity {
+                Severity::Error => AuditSeverity::Error,
+                Severity::Warning => AuditSeverity::Warning,
+                Severity::Info => AuditSeverity::Info,
+            },
+            code: diagnostic.code,
+            message: diagnostic.message,
+            metric: None,
+            hint: None,
+        })
+        .collect();
+    let import_count = findings.len();
+    findings.extend(audited.findings.into_iter().map(|finding| Finding {
+        severity: finding.severity,
+        code: finding.code,
+        message: finding.message,
+        metric: finding.metric,
+        hint: finding.hint,
+    }));
+    let simulation = args
+        .for_export
+        .map(|format| simulate_export(scene, format, cancellation, progress, &mut findings))
+        .transpose()?;
+    let summary = Summary::from_findings(&findings);
+    let passed =
+        summary.errors == 0 && (matches!(args.fail_on, FailOn::Error) || summary.warnings == 0);
+
+    if progress {
+        OutputContext::progress("lint", "complete", Some(1.0));
+    }
+    if args.json {
+        output.json(&LintReport {
+            input: args.input.to_string_lossy(),
+            format: imported.format.id,
+            target: audited.target.as_str(),
+            pose_at: args.pose_at,
+            fail_on: args.fail_on,
+            passed,
+            summary,
+            metrics: metrics_json(&audited.metrics),
+            images: audited.images.iter().map(image_json).collect(),
+            findings,
+            export_simulation: simulation,
+        })?;
+    } else if output.quiet() {
+        for finding in &findings[import_count..] {
+            if finding.severity == AuditSeverity::Error {
+                output.error(format_args!("lint[{}]: {}", finding.code, finding.message));
+            }
+        }
+    } else {
+        let status = if passed { "Passed" } else { "Failed" };
+        output.heading(
+            status,
+            format_args!(
+                " {} ({}, target {})",
+                args.input.display(),
+                imported.format.id,
+                audited.target.as_str()
+            ),
+        )?;
+        writeln!(
+            output.stdout(),
+            "  {} error(s), {} warning(s), {} info(s)",
+            summary.errors,
+            summary.warnings,
+            summary.infos
+        )?;
+        if let Some(simulation) = simulation {
+            writeln!(
+                output.stdout(),
+                "  {} export: {} bytes, {} sidecar(s), {} diagnostic(s), {} unexpected",
+                simulation.format,
+                simulation.output_bytes,
+                simulation.sidecar_count,
+                simulation.total_diagnostics,
+                simulation.unexpected_loss_count
+            )?;
+        }
+        for finding in &findings[import_count..] {
+            writeln!(
+                output.stdout(),
+                "{}[{}]: {}",
+                finding.severity.as_str(),
+                finding.code,
+                finding.message
+            )?;
+            if let Some(hint) = &finding.hint {
+                writeln!(output.stdout(), "  {hint}")?;
+            }
+        }
+    }
+    Ok(if passed {
+        Outcome::Success
+    } else {
+        Outcome::Failed
+    })
+}
+
+impl From<EngineTarget> for AuditTarget {
+    fn from(target: EngineTarget) -> Self {
+        match target {
+            EngineTarget::Unity => Self::Unity,
+            EngineTarget::Unreal => Self::Unreal,
+            EngineTarget::Godot => Self::Godot,
+            EngineTarget::Bevy => Self::Bevy,
+            EngineTarget::Web => Self::Web,
+        }
+    }
+}
+
+fn image_input(data: &ImageData) -> ImageAuditInput {
+    let metadata = inspect_image_data(data);
+    let mut input = ImageAuditInput::new(metadata.encoded_bytes)
+        .with_format(metadata.format.as_str())
+        .with_external_uri(metadata.is_external_uri)
+        .with_ktx2(metadata.is_ktx2);
+    if let Some((width, height)) = metadata.width.zip(metadata.height) {
+        input = input.with_dimensions(width, height);
+    }
+    input
+}
+
+#[derive(Serialize)]
+struct LintReport<'a> {
+    input: std::borrow::Cow<'a, str>,
+    format: &'static str,
+    target: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pose_at: Option<f64>,
+    fail_on: FailOn,
+    passed: bool,
+    summary: Summary,
+    metrics: Value,
+    images: Vec<Value>,
+    findings: Vec<Finding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    export_simulation: Option<ExportSimulation>,
+}
+
+#[derive(Serialize)]
+struct Finding {
+    #[serde(serialize_with = "severity_json")]
+    severity: AuditSeverity,
+    code: &'static str,
+    message: String,
+    metric: Option<f64>,
+    hint: Option<String>,
+}
+
+fn severity_json<S: Serializer>(value: &AuditSeverity, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(value.as_str())
+}
+
+#[derive(Default, Serialize)]
+struct Summary {
+    errors: usize,
+    warnings: usize,
+    infos: usize,
+}
+
+impl Summary {
+    fn from_findings(findings: &[Finding]) -> Self {
+        let mut summary = Self::default();
+        for finding in findings {
+            match finding.severity {
+                AuditSeverity::Error => summary.errors += 1,
+                AuditSeverity::Warning => summary.warnings += 1,
+                _ => summary.infos += 1,
+            }
+        }
+        summary
+    }
+}
+
+#[derive(Serialize)]
+struct ExportSimulation {
+    format: &'static str,
+    output_bytes: usize,
+    sidecar_count: usize,
+    total_diagnostics: usize,
+    unexpected_loss_count: usize,
+    diagnostics: Vec<ExportDiagnostic>,
+}
+
+#[derive(Serialize)]
+struct ExportDiagnostic {
+    code: &'static str,
+    message: String,
+    expected: bool,
+}
+
+fn simulate_export(
+    scene: &Scene,
+    format: ExportFormatArg,
+    cancellation: &CancellationToken,
+    progress: bool,
+    findings: &mut Vec<Finding>,
+) -> Result<ExportSimulation, Box<dyn Error>> {
+    let ext = format.extension();
+    let mut exporter = Exporter::default()
+        .with_cancellation(cancellation.clone())
+        .with_mode(ExportMode::Lenient)
+        .with_max_diagnostics(usize::MAX);
+    if progress {
+        exporter = exporter.with_progress(|event| {
+            OutputContext::progress("export", event.stage, event.fraction);
+        });
+    }
+    let (output_bytes, sidecar_count, diagnostics) =
+        match exporter.export_to_memory(&format!("lint.{ext}"), scene) {
+            Ok((assets, report)) => {
+                let diagnostics = report
+                    .diagnostics
+                    .into_iter()
+                    .map(|diagnostic| {
+                        let expected = expected_loss(format, diagnostic.code);
+                        let (severity, code) = if expected {
+                            (AuditSeverity::Info, "export.expected_loss")
+                        } else {
+                            (AuditSeverity::Warning, "export.unexpected_loss")
+                        };
+                        findings.push(Finding {
+                            severity,
+                            code,
+                            message: format!("{}: {}", diagnostic.code, diagnostic.message),
+                            metric: None,
+                            hint: None,
+                        });
+                        ExportDiagnostic {
+                            code: diagnostic.code,
+                            message: diagnostic.message,
+                            expected,
+                        }
+                    })
+                    .collect();
+                (assets.primary.len(), assets.sidecars.len(), diagnostics)
+            }
+            Err(error) if matches!(error.kind(), ExportErrorKind::Cancelled) => {
+                return Err(error.into());
+            }
+            Err(error) => {
+                let code = error.code();
+                let message = error.to_string();
+                findings.push(Finding {
+                    severity: AuditSeverity::Error,
+                    code: "export.simulation_failed",
+                    message: format!("{code}: {message}"),
+                    metric: None,
+                    hint: None,
+                });
+                (
+                    0,
+                    0,
+                    vec![ExportDiagnostic {
+                        code,
+                        message,
+                        expected: false,
+                    }],
+                )
+            }
+        };
+    Ok(ExportSimulation {
+        format: ext,
+        output_bytes,
+        sidecar_count,
+        total_diagnostics: diagnostics.len(),
+        unexpected_loss_count: diagnostics
+            .iter()
+            .filter(|diagnostic| !diagnostic.expected)
+            .count(),
+        diagnostics,
+    })
+}
+
+fn expected_loss(format: ExportFormatArg, code: &str) -> bool {
+    use ExportFormatArg::{Ply, Stl, ThreeMf};
+
+    // Only known representation limits are expected. Geometry losses and new codes stay visible.
+    matches!(format, Stl | Ply | ThreeMf)
+        && matches!(
+            code,
+            "export.attachments"
+                | "export.deformation"
+                | "export.variants"
+                | "stl.materials"
+                | "stl.attributes"
+                | "stl.normals"
+                | "stl.space"
+                | "stl.hierarchy"
+                | "stl.names"
+                | "ply.materials"
+                | "ply.names"
+                | "ply.space"
+                | "ply.tangents"
+                | "ply.smoothing_groups"
+                | "3mf.animations"
+                | "3mf.skins"
+                | "3mf.morph_targets"
+                | "3mf.cameras"
+                | "3mf.lights"
+                | "3mf.material_variants"
+                | "3mf.material_lobes"
+                | "3mf.material_name"
+                | "3mf.double_sided"
+                | "3mf.alpha_mode"
+                | "3mf.property_layers"
+                | "3mf.mixed_properties"
+                | "3mf.unused_resources"
+                | "3mf.texture_binding"
+                | "3mf.texture_transform"
+                | "3mf.texture_name"
+                | "3mf.uv_channels"
+                | "3mf.unknown_uv_origin"
+                | "3mf.image"
+                | "3mf.image_name"
+                | "3mf.sampler"
+                | "3mf.sampler_metadata"
+        )
+}
+
+fn metrics_json(m: &AuditMetrics) -> Value {
+    json!({
+        "stored_vertices": m.stored_vertices,
+        "stored_triangles": m.stored_triangles,
+        "evaluated_vertices": m.evaluated_vertices,
+        "evaluated_triangles": m.evaluated_triangles,
+        "mesh_count": m.mesh_count,
+        "instance_count": m.instance_count,
+        "material_count": m.material_count,
+        "image_count": m.image_count,
+        "total_image_bytes": m.total_image_bytes,
+        "is_watertight": m.is_watertight,
+        "boundary_edges": m.boundary_edges,
+        "non_manifold_edges": m.non_manifold_edges,
+        "non_manifold_vertices": m.non_manifold_vertices,
+        "inconsistent_winding_edges": m.inconsistent_winding_edges,
+        "degenerate_triangles": m.degenerate_triangles,
+        "duplicate_triangles": m.duplicate_triangles,
+        "surface_area": m.surface_area,
+        "signed_volume": m.signed_volume,
+        "unit_scale_to_meters": m.unit_scale_to_meters,
+        "bounds_min_meters": m.bounds_min_meters,
+        "bounds_max_meters": m.bounds_max_meters,
+        "extents_meters": m.extents_meters,
+        "min_up_meters": m.min_up_meters,
+        "max_extent_meters": m.max_extent_meters,
+    })
+}
+
+fn image_json(image: &ImageAuditEntry) -> Value {
+    json!({
+        "index": image.index,
+        "name": image.name,
+        "format": image.format,
+        "width": image.width,
+        "height": image.height,
+        "encoded_bytes": image.encoded_bytes,
+        "is_external_uri": image.is_external_uri,
+        "is_ktx2": image.is_ktx2,
+        "is_power_of_two": image.is_power_of_two,
+        "usages": image.usages,
+    })
+}

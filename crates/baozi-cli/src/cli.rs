@@ -1,19 +1,26 @@
 //! Command-line arguments and help shared by the CLI, completions, and manuals.
 
+mod delivery;
+
 use std::path::PathBuf;
 
 use baozi::ImportLimits;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+pub(crate) use delivery::{
+    EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderArgs, RenderLayout,
+    RenderMode, RenderView,
+};
+
 #[derive(Parser)]
 #[command(
     name = "baozi",
     version,
-    about = "Inspect, compare, condition, and convert 3D assets",
-    long_about = "Inspect, compare, condition, and convert 3D assets on disk. Use \
+    about = "Inspect, audit, render, and convert 3D assets",
+    long_about = "Inspect, compare, audit, preview, and convert 3D assets on disk. Use \
         `baozi formats` to see the formats this build can read and write.",
-    after_help = "EXAMPLES:\n  baozi inspect model.glb --json\n  baozi diff before.glb after.glb --pose-at 0.5\n  baozi convert model.obj model.glb --preset web\n\n\
-        EXIT STATUS:\n  0  Success (or matching scenes)\n  1  Operation failed\n  2  Invalid command-line usage\n  3  Scenes differ\n  130  Interrupted"
+    after_help = "EXAMPLES:\n  baozi lint model.glb --target web --json\n  baozi render model.glb preview.png --mode clay,normals\n  baozi convert model.obj model.glb --target bevy\n\n\
+        EXIT STATUS:\n  0  Success (or matching scenes)\n  1  Lint threshold reached or operation failed\n  2  Invalid command-line usage\n  3  Scenes differ\n  130  Interrupted"
 )]
 pub(crate) struct Cli {
     /// Color human output on a terminal. Never colors piped or JSON output.
@@ -66,15 +73,25 @@ pub(crate) enum Command {
     /// both scenes at a given time. Numeric comparisons use an absolute tolerance.
     #[command(after_help = "Use --pose-at with --clip to sample a clip other than the first.")]
     Diff(DiffArgs),
+    /// Audit an asset's geometry, physical bounds, textures, and export losses.
+    ///
+    /// Findings include stable diagnostic codes and suggested fixes when available.
+    /// The report is written even when findings meet the --fail-on threshold.
+    Lint(LintArgs),
+    /// Render diagnostic PNGs of an asset's geometry on the CPU.
+    ///
+    /// Render clay, normals, wireframe, or meshlets in one or four orthographic views.
+    /// JSON reports the geometry and pixel coverage for each output.
+    Render(RenderArgs),
     /// Import an asset, apply requested passes, and export by file extension.
     ///
     /// Conversions are lenient by default. Use --strict for import and
     /// --loss-policy strict to reject export losses independently.
     #[command(
-        after_help = "Use `baozi formats` to list the output formats and presets in this build."
+        after_help = "Use `baozi formats` to list the output formats, presets, and engine targets."
     )]
     Convert(ConvertArgs),
-    /// Show supported input and output formats, presets, and coordinate spaces.
+    /// Show supported input and output formats, presets, spaces, and engine targets.
     ///
     /// Lists the formats registered by this build, with their IDs and file
     /// extensions.
@@ -98,12 +115,22 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Convert(args) => args.check_flags(),
+            Self::Render(args) => args.check_flags(),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn is_json(&self) -> bool {
         match self {
             Self::Inspect(args) => args.json,
             Self::Validate(args) => args.json,
             Self::ListScenes(args) | Self::ListDeps(args) => args.json,
             Self::Diff(args) => args.json,
+            Self::Lint(args) => args.json,
+            Self::Render(args) => args.json,
             Self::Convert(args) => args.json,
             Self::Formats { json } => *json,
             Self::Completions { .. } | Self::Man { .. } => false,
@@ -137,9 +164,9 @@ pub(crate) struct LimitsArgs {
     /// Maximum cumulative import bytes and ceiling for per-image texture decoding.
     #[arg(long, value_name = "BYTES")]
     max_total_bytes: Option<u64>,
-    /// Maximum number of vertices in the imported or baked scene.
+    /// Maximum number of vertices in the imported, baked, or expanded preview geometry.
     #[arg(long, value_name = "COUNT")]
-    max_vertices: Option<usize>,
+    pub(crate) max_vertices: Option<usize>,
     /// Maximum number of explicit indices in the imported or baked scene.
     #[arg(long, value_name = "COUNT")]
     max_indices: Option<usize>,
@@ -267,6 +294,12 @@ pub(crate) struct ConvertArgs {
     /// Geometry and texture processing preset.
     #[arg(long, value_enum, default_value_t = Preset::None)]
     pub(crate) preset: Preset,
+    /// Apply the engine's delivery profile, including geometry and texture conditioning.
+    #[arg(long, value_enum)]
+    pub(crate) target: Option<EngineTarget>,
+    /// Select tangent-space normal Y. DirectX inverts the green channel.
+    #[arg(long, value_enum)]
+    pub(crate) normal_handedness: Option<NormalHandedness>,
     /// Reflect V when postprocessing does not set a target UV origin.
     #[arg(long)]
     pub(crate) flip_uvs: bool,

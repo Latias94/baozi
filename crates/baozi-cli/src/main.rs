@@ -11,15 +11,13 @@ use std::process::ExitCode;
 use baozi::CancellationToken;
 use clap::{CommandFactory, Parser, error::ErrorKind};
 
-use crate::cli::{Cli, Command};
+use crate::cli::Cli;
 use crate::commands::Outcome;
 use crate::output::OutputContext;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Command::Convert(args) = &cli.command
-        && let Err(conflict) = args.check_flags()
-    {
+    if let Err(conflict) = cli.command.check_flags() {
         Cli::command()
             .error(ErrorKind::ArgumentConflict, conflict)
             .exit();

@@ -4,7 +4,12 @@
 
 ## Agent & CLI Entry Points
 
-- [SKILL.md](SKILL.md): Concise, reproducible agent workflow for `baozi` CLI (`inspect`, `validate`, `list-scenes`, `list-deps`, `diff`, `convert`, exit codes, presets, and caveats)
+Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then use
+`baozi render INPUT preview.png --layout quad --mode clay,normals --json` for CPU geometry previews.
+`baozi convert IN OUT --target ENGINE` selects Unity, Unreal, Godot, Bevy, or web defaults.
+Use `--normal-handedness directx` to flip normal-map green or `opengl` to keep OpenGL `+Y`.
+
+- [SKILL.md](SKILL.md): Agent workflow for linting, rendering, dry-run conversion, and delivery verification
 - [crates/baozi-cli/README.md](crates/baozi-cli/README.md): Complete `baozi` CLI reference, JSON report schemas, install channels, completions, and man pages
 - [README.md](README.md): Project overview, pipeline architecture, multi-runtime quick start, and live WASM Workbench link
 

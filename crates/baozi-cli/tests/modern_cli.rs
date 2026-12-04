@@ -746,12 +746,19 @@ fn formats_uses_the_runtime_registries_and_sorted_cli_values() {
             "exporters": sorted_formats(export_records),
             "presets": ["fast", "gpu", "max", "none", "quality", "web"],
             "spaces": ["blender", "directx", "gltf", "opengl", "unity", "unreal", "vulkan", "wgpu"],
+            "targets": ["bevy", "godot", "unity", "unreal", "web"],
         })
     );
     let human = run(dir.path(), &["formats"]);
     assert!(human.status.success(), "{human:?}");
     let text = std::str::from_utf8(&human.stdout).unwrap();
-    for heading in ["Import formats", "Export formats", "Presets:", "Spaces:"] {
+    for heading in [
+        "Import formats",
+        "Export formats",
+        "Presets:",
+        "Spaces:",
+        "Targets:",
+    ] {
         assert!(text.contains(heading), "{text}");
     }
 }
@@ -785,10 +792,9 @@ fn generators_cover_all_shells_and_manual_pages() {
         );
         let script = std::str::from_utf8(&output.stdout).unwrap();
         assert!(script.contains(signature), "{shell}: missing {signature}");
-        assert!(
-            script.contains("list-scenes") && script.contains("formats"),
-            "{shell}"
-        );
+        for subcommand in ["list-scenes", "formats", "lint", "render"] {
+            assert!(script.contains(subcommand), "{shell}: missing {subcommand}");
+        }
     }
 
     let stdout = run(dir.path(), &["man"]);
@@ -806,9 +812,11 @@ fn generators_cover_all_shells_and_manual_pages() {
         "baozi-diff.1",
         "baozi-formats.1",
         "baozi-inspect.1",
+        "baozi-lint.1",
         "baozi-list-deps.1",
         "baozi-list-scenes.1",
         "baozi-man.1",
+        "baozi-render.1",
         "baozi-validate.1",
         "baozi.1",
     ];

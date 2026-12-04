@@ -5,7 +5,7 @@
 [![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](https://github.com/Latias94/baozi/blob/main/Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
 
-`baozi` inspects, validates, compares, and converts 3D assets. It reads STL, OBJ, PLY, 3MF, glTF,
+`baozi` inspects, audits, renders, compares, and converts 3D assets. It reads STL, OBJ, PLY, 3MF, glTF,
 GLB, VRM, FBX, COLLADA, OpenUSD, BVH, URDF, and MJCF assets.
 
 ## Install
@@ -15,7 +15,8 @@ GLB, VRM, FBX, COLLADA, OpenUSD, BVH, URDF, and MJCF assets.
 - **Cargo Binstall.** With `cargo-binstall` installed, run `cargo binstall baozi-cli` once the
   crate and matching GitHub Release archives are available.
 - **GitHub Releases.** When assets are available, download the prebuilt archive for your system.
-  The targets are x86-64 Linux and Apple Silicon macOS (`.tar.gz`) and x86-64 Windows (`.zip`).
+  The `.tar.gz` archives cover x86-64 glibc Linux, statically linked x86-64 musl Linux,
+  and Apple Silicon macOS. The `.zip` archive covers x86-64 Windows.
   Verify the archive's SHA-256 digest against `SHA256SUMS`, then extract it and put `baozi` or
   `baozi.exe` on your `PATH`. The archive includes Bash, Zsh, Fish, and PowerShell scripts
   under `completions/` and section 1 manual pages under `man/`.
@@ -34,6 +35,9 @@ GLB, VRM, FBX, COLLADA, OpenUSD, BVH, URDF, and MJCF assets.
 
 ```sh
 baozi formats --json
+baozi lint model.glb --target bevy --json
+baozi render model.glb preview.png --layout quad --mode clay,normals --json
+baozi convert model.glb conditioned.glb --target bevy --ground --normalize-extent 1.0 --dry-run --json
 baozi inspect "assets/Part A.obj" --tree
 baozi inspect part.3mf --quality --json
 baozi validate "assets/Part A.obj" --strict --json
@@ -56,8 +60,8 @@ baozi convert model.gltf model.glb --scene 1 --optimize --compress meshopt --thr
 
 ## Import options
 
-`inspect`, `validate`, `diff`, and `convert` accept `--strict` to enable stricter importer checks
-and let you override these import limits. `diff` applies the limits independently to each input.
+`inspect`, `validate`, `diff`, `lint`, `render`, and `convert` accept `--strict` to enable stricter
+importer checks and let you override these limits. `diff` applies the limits independently to each input.
 
 | Option | Import limit |
 | --- | --- |
@@ -67,7 +71,7 @@ and let you override these import limits. `diff` applies the limits independentl
 | `--max-indices COUNT` | Explicit indices in the imported scene. |
 | `--max-meshes COUNT` | Meshes in the imported scene. |
 
-`inspect`, `validate`, and `convert` accept `--scene INDEX` for glTF, GLB, and VRM inputs only.
+`inspect`, `validate`, `lint`, `render`, and `convert` accept `--scene INDEX` for glTF, GLB, and VRM inputs only.
 The source scene index is zero-based. Use `baozi list-scenes INPUT` to find it.
 
 Native builds include the pure-Rust decoder for the supported Draco 2.2 mesh profile in
@@ -139,12 +143,67 @@ uses its rest pose.
 Reports include up to 64 entries and count further differences in `omitted_differences` when
 present. `diff --json` continues to report import diagnostics on stderr, subject to `--quiet`.
 
+## Lint
+
+`lint INPUT` audits delivery concerns including topology, winding, physical scale, grounding,
+and texture budgets. It reads image headers for dimensions and format without decoding pixels.
+Use `--target unity|unreal|godot|bevy|web` for a delivery profile and `--max-texture-size PIXELS`
+to override its dimension limit. `--pose-at SEC` samples animated bounds and grounding. Select
+a zero-based clip with `--clip INDEX`, which defaults to the first clip when available.
+
+```sh
+baozi lint asset.glb --target unreal --for-export usdz --fail-on warning --json
+```
+
+`--for-export glb|gltf|usdz|usda|usdc|3mf|obj|stl|ply` simulates a lenient export in memory.
+Known format limitations such as STL omitting materials are informational. Unexpected losses such
+as OpenUSD dropping sheen factors or STL omitting point geometry are warnings. Each loss preserves
+its exporter code and message. A failed simulation is an error finding.
+
+`--fail-on error` (default) returns status `1` for errors. `--fail-on warning` also gates on
+warnings. After a successful import and audit, `--json` still writes the complete report when the
+threshold is reached. Use `--progress` to see stage progress on stderr.
+
+| Fields | Contents |
+| --- | --- |
+| `input`, `format`, `target`, `pose_at` | Input path, importer ID, and audit target (`none` for the general profile). `pose_at` appears when supplied. |
+| `fail_on`, `passed`, `summary` | Threshold, pass status, and `errors`, `warnings`, and `infos` counts. |
+| `metrics` | Stored and evaluated geometry counts, resource counts, topology and surface measurements, and physical bounds in meters. |
+| `images` | Image index and name, format, dimensions, payload bytes, usage roles, and external URI, KTX2, and power-of-two flags. |
+| `findings` | Entries with `severity`, `code`, `message`, `metric`, and `hint`. Lenient import diagnostics retain their original codes. |
+| `export_simulation` | Present with `--for-export`. Includes `format` (extension), `output_bytes` (primary), `sidecar_count`, `total_diagnostics`, `unexpected_loss_count`, and the complete `diagnostics` array of `{code, message, expected}`. |
+
+## Render
+
+`render INPUT OUTPUT` writes CPU-only orthographic PNG previews for inspecting silhouette,
+orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets` selects any subset
+in the order requested. The default mode is `clay`. `--layout quad` shows front, right, top, and
+isometric views at 1024×1024 by default. `--layout single` defaults to isometric at 512×512.
+`--view iso|front|back|left|right|top|bottom` selects a single view and implies `single` when
+`--layout` is omitted. Set `--size PIXELS` from 2 to 2048. Use `--no-grid`, `--no-overlay`, or
+`--no-backface-highlight` to hide individual guides or tinting.
+
+One unique mode writes directly to `OUTPUT`. Multiple modes write `preview-clay.png`,
+`preview-normals.png`, and so on for `OUTPUT=preview.png`. An existing directory receives
+`clay.png`, `normals.png`, and so on. Other paths are filename prefixes. Missing parent directories
+are created as needed. For animated inputs use `--pose-at SEC` and optional `--clip INDEX`.
+
+`--max-triangles`, `--max-vertices`, and `--max-instances` cap geometry expanded across placements.
+`--max-vertices` also caps imported vertices. `--max-memory-mb` sets the preview working memory
+budget in MiB. Use `--progress` for import and render stage progress on stderr.
+
+`--json` writes `input`, `format`, optional `pose_at`, and an ordered `outputs` array. Each
+entry includes `mode`, `path`, `width`, `height`, `bytes`, `layout`, aggregate `coverage`, and
+`panels` with view names, pixel rectangles, and per-view coverage counts. Coverage records bounds,
+drawn triangles and instances, backfacing pixels, and unrendered point and line geometry. Use a DCC
+tool or engine for full PBR textured look development and raytracing.
+
 ## Formats
 
-`formats` lists the registered input and output formats, conversion presets, and coordinate
-spaces. `formats --json` writes an object with the sorted arrays `importers`, `exporters`,
-`presets`, and `spaces`. Format entries have `id`, `name`, and `extensions`. The format arrays
-are sorted by `id`, and extension, preset, and space lists are sorted alphabetically.
+`formats` lists registered input and output formats, conversion presets, coordinate spaces, and
+engine targets. `formats --json` writes `importers`, `exporters`, `presets`, `spaces`, and `targets`.
+Format entries have `id`, `name`, and `extensions` and are sorted by `id`. Extension, preset, space,
+and target lists are sorted alphabetically.
 
 ## Convert
 
@@ -157,16 +216,18 @@ new companions and restore replaced ones.
 
 - `--space wgpu|vulkan|opengl|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
 - `--unit mm|cm|m|in` overrides the target length unit, including the unit selected by `--space`. An asset with unknown source units is labeled without rescaling its coordinates. Use `--unit m` or omit the option for glTF and GLB, which always store lengths in meters.
-- `--center` moves the base-pose bounds center to the origin. `--ground` centers the bounds across the ground plane and places the lowest side on it using the scene's signed up axis. The fallback is `+Y`. 3MF output defaults to its native `+Z` up. Choose one anchor.
-- `--normalize-extent EXTENT` resizes the longest side of the base-pose bounds to a finite, positive extent after coordinate and unit conversion. Without an anchor it scales about the origin. The extent is in meters for glTF and GLB and in scene units for other formats. Use `--unit` to select a supported 3MF unit if the source uses a unit that 3MF cannot represent.
+- `--center` moves the base-pose bounds center to the origin. `--ground` centers the bounds across the ground plane and places the lowest side on it using the scene's signed up axis. The fallback is `+Y`, or native `+Z` for 3MF without an explicit space or engine target. Choose one anchor.
+- `--normalize-extent EXTENT` resizes the longest side of the base-pose bounds to a finite, positive extent after coordinate and unit conversion. Without an anchor it scales about the origin. The extent is in meters for glTF and GLB and in scene units for other formats. The operation scales geometry and preserves meters-per-unit metadata. Use `--unit` to select a supported 3MF unit if the source uses a unit that 3MF cannot represent.
 - `--preset none|fast|quality|max|gpu|web` selects a postprocessing preset. `none` is the default. `fast`, `quality`, and `max` use the corresponding real-time and maximum-quality pipelines. `gpu` uses `Pipeline::for_gpu`, including position narrowing, vertex-domain attributes, a four-weight skin limit, and metallic-roughness material fitting. `web` uses the `quality` pipeline with space conversion, optimization, and a 2048-pixel texture cap. For glTF and GLB it defaults to Meshopt and the `web` texture format. For other outputs it defaults to `preserve` and leaves geometry compression off. Both `gpu` and `web` default to glTF axes for glTF, GLB, and OpenUSD, native axes for 3MF, and wgpu space for other outputs. Explicit `--space` and `--unit` override the default where supported. The export loss policy applies after conditioning.
-- `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF. Use `--optimize=false` to disable these optimization passes for a preset.
+- `--target unity|unreal|godot|bevy|web` applies an engine delivery profile as described below.
+- `--normal-handedness opengl|directx` selects the convention for tangent-space normals. `directx` inverts green on supported normal maps, including for glTF and GLB. `opengl` preserves green.
+- `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF. Use `--optimize=false` to disable these optimization passes for a preset or engine target.
 - `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence.
-- `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. It defaults to `meshopt` with the `web` preset and to `none` otherwise.
-- `--texture-format preserve|png|jpeg|webp|web|ktx2` transcodes supported textures after geometry processing. `preserve` is the default outside the `web` preset's glTF and GLB outputs. It leaves images within the size cap unchanged. Resized JPEG and WebP images keep their encoding, and other resized images become PNG. `png` converts supported images to PNG, `jpeg` encodes opaque color maps, and `web` selects JPEG for opaque color maps and lossless WebP for other maps. The `web`, `webp`, and KTX2 UASTC targets require `.gltf` or `.glb` output.
-- `--max-texture-size PIXELS` caps the longest texture side while preserving its aspect ratio within pixel rounding. The minimum is 1 pixel. KTX2 requires at least 4 pixels and aligns resized images to 4×4 blocks. Outside the `web` preset, resizing is opt-in.
+- `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. The `web` preset and target default to `meshopt`. Other presets and targets default to `none`.
+- `--texture-format preserve|png|jpeg|webp|web|ktx2` transcodes supported textures after geometry processing. `preserve` leaves images within the size cap unchanged. Resized JPEG and WebP images keep their encoding, and other resized images become PNG. `png` converts supported images to PNG, `jpeg` encodes opaque color maps, and `web` selects JPEG for opaque color maps and lossless WebP for other maps. Selecting `web`, `webp`, or `ktx2` explicitly requires `.gltf` or `.glb` output.
+- `--max-texture-size PIXELS` caps the longest texture side while preserving its aspect ratio within pixel rounding. The minimum is 1 pixel. KTX2 requires at least 4 pixels and aligns resized images to 4×4 blocks. The `web` preset and target default to 2048 pixels.
 - `--ktx2-supercompression none|zstd` selects KTX2 supercompression and defaults to `zstd` for KTX2.
-- `--mipmaps` generates a full KTX2 mip chain down to 1×1. The `web` preset enables mipmaps when you select `--texture-format ktx2`. Use `--mipmaps=false` to write only the base level, which is the default for KTX2 with other presets.
+- `--mipmaps` generates a full KTX2 mip chain down to 1×1. The `web` preset and target enable mipmaps when you select `--texture-format ktx2`. Use `--mipmaps=false` to write only the base level, which is the default for KTX2 with other presets and targets.
 - `--jpeg-quality QUALITY` sets the JPEG quality for the `jpeg` and `web` texture formats, and for JPEGs resized in `preserve` mode. The range is 1 to 100 and the default is 85.
 - `--simplify RATIO` triangulates surfaces and targets that fraction of each indexed triangle list. `0` requests maximum simplification. Boundary, seam, and topology constraints can retain more triangles than requested.
 - `--bake-frame SEC` exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. Select a zero-based clip with `--bake-clip INDEX`, which requires `--bake-frame`. The default is the first clip, with the rest pose used when there are no animations. Baking deforms authored face and corner normals by splitting vertices along attribute seams where needed. VRM SpringBone metadata is retained.
@@ -199,6 +260,28 @@ viewers that lack the selected texture extension.
 
 The glTF and GLB exporters always normalize to glTF coordinates and top-left UVs. When the source UV origin is known, export normalization can yield the same file-space UVs with or without `--flip-uvs`. Other outputs follow their encoders' conventions. OBJ writes bottom-left UVs and counterclockwise winding, STL writes facets without UVs, and PLY writes supported numeric UV data without a UV-origin declaration.
 
+### Engine delivery profiles
+
+With `--target` and the default `--preset none`, conversion starts from the `quality` pipeline.
+Targets add triangulation, normal and MikkTSpace tangent generation where supported, and GPU
+vertex cache, overdraw, and fetch optimization by default. A named `--preset` selects the base
+pipeline. Explicit `--optimize`, `--space`, `--unit`, `--compress`, `--texture-format`, and
+`--max-texture-size` override the corresponding defaults. `--ground`, `--center`,
+`--normalize-extent`, and `--simplify` apply when requested.
+
+| Target | Space, channel packing, and normal-map defaults |
+| --- | --- |
+| `bevy`, `godot` | glTF space, ORM (`R=occlusion`, `G=roughness`, `B=metallic`), and OpenGL `+Y` normals. |
+| `unreal` | ORM for all outputs. Non-glTF outputs use Unreal space (left-handed, `+Z` up, centimeters) and DirectX `-Y` normals. glTF and GLB use glTF axes, meters, and OpenGL `+Y` for Unreal's glTF importer to convert on import. |
+| `unity` | OpenGL `+Y` normals. Non-glTF outputs use Unity space (left-handed, `+Y` up, meters) and Metallic + Smoothness (`R=metallic`, `A=255−roughness`) with separate AO. glTF and GLB use glTF space and standard ORM for Unity glTFast and UnityGLTF. |
+| `web` | glTF space, ORM (keeping glTF-compatible encoded occlusion and metallic-roughness maps when repacking into lossless ORM PNG would not save bytes), OpenGL `+Y`, and Meshopt on glTF and GLB. Uses the `web` texture encoder and caps dimensions at 2048 pixels. When resizing is unnecessary, it keeps a compatible PNG, JPEG, or WebP source if re-encoding would produce an equal or larger payload. |
+
+Packing and green-channel conversion run before resizing and transcoding. Formats store the
+material roles and image encodings their exporters support. Use `--texture-format png` with
+the web target when the destination requires PNG or JPEG, such as OpenUSD or 3MF.
+glTF conversions for Unreal and Unity report `target.unreal_gltf_profile` and
+`target.unity_gltf_profile`, respectively, in postprocess diagnostics.
+
 ### Conversion report
 
 `convert IN OUT --json` writes one report on successful export.
@@ -207,6 +290,7 @@ The glTF and GLB exporters always normalize to glTF coordinates and top-left UVs
 | --- | --- |
 | `input`, `output` | Input and output paths. |
 | `input_format`, `output_format` | Registry IDs for the importer and exporter. For example, `.glb` and `.gltf` both use `gltf` as the exporter ID. |
+| `target` | Selected engine target when supplied. |
 | `input_space`, `output_space` | Imported scene space and the space of the processed scene handed to the exporter, respectively. For glTF and GLB, `output_space` reports standard glTF conventions. Both objects use the fields from `inspect`'s `scene_space`. |
 | `counts_before`, `counts_after` | Counts after import and after baking and postprocessing, respectively. Both objects use the same keys and counting rules as `inspect`'s `counts`. |
 | `diagnostics` | An object with `import`, `postprocess`, and `export` arrays. Entries use the same `severity`, `code`, `message`, and `location` fields as `inspect`. Unavailable fields are `null`, including the `location` of postprocess and export diagnostics. |
@@ -240,16 +324,16 @@ and the completion files under the shell's vendor completion directory. The Nix 
 
 ## Output and exit status
 
-Text summaries and success messages go to stdout. Diagnostics and errors go to stderr and
-identify the import, validation, baking, postprocessing, or export stage. Successful
+Text summaries and success messages go to stdout. Stage diagnostics and operational errors go to
+stderr. Lint findings and render coverage warnings are part of their reports. Successful
 `inspect --json` calls include import diagnostics in the JSON. If import fails, `inspect --json`
 reports the error on stderr and leaves stdout empty.
 
-Successful `validate --json` and `convert --json` write one object to stdout and leave stderr
-empty, apart from explicitly requested `convert --progress` output. Single-file validation
+Successful `validate`, `convert`, `lint`, and `render` with `--json` write one object to stdout.
+Use `--progress` for stage updates on stderr. Single-file validation
 and conversion failures report plain text on stderr, leave stdout empty, and exit with status
 `1`. Batch validation with `--json` writes the batch report to stdout even when files fail.
 
-Exit status `0` indicates success, `1` indicates an operation failure, `2` indicates invalid
+Exit status `0` indicates success, `1` indicates a lint threshold or operation failure, `2` indicates invalid
 command-line arguments, `3` indicates a completed `diff` with differences, and `130` indicates
 an operation interrupted by Ctrl-C.

@@ -6,7 +6,7 @@ use baozi::{Exporter, Importer};
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::cli::{Preset, Space};
+use crate::cli::{EngineTarget, Preset, Space};
 use crate::output::OutputContext;
 
 #[derive(Serialize)]
@@ -34,6 +34,7 @@ struct Capabilities {
     exporters: Vec<Format>,
     presets: Vec<String>,
     spaces: Vec<String>,
+    targets: Vec<String>,
 }
 
 pub(super) fn run(json: bool, output: &mut OutputContext) -> io::Result<()> {
@@ -57,6 +58,7 @@ pub(super) fn run(json: bool, output: &mut OutputContext) -> io::Result<()> {
         exporters,
         presets: values::<Preset>(),
         spaces: values::<Space>(),
+        targets: values::<EngineTarget>(),
     };
     if json {
         output.json(&capabilities)
@@ -74,6 +76,10 @@ pub(super) fn run(json: bool, output: &mut OutputContext) -> io::Result<()> {
         output.heading(
             "Spaces:",
             format_args!(" {}", capabilities.spaces.join(", ")),
+        )?;
+        output.heading(
+            "Targets:",
+            format_args!(" {}", capabilities.targets.join(", ")),
         )
     }
 }

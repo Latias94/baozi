@@ -5,12 +5,15 @@ mod diff;
 mod discovery;
 mod formats;
 mod inspect;
+mod lint;
 mod packaging;
+mod render;
 mod validate;
 
 use std::error::Error;
 use std::path::Path;
 
+use baozi::eval::{EvalError, SceneEvaluator, ScenePose};
 use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
 use baozi::scene::{AnimationClipId, Primitive, TopologyKind};
 use baozi::{
@@ -37,6 +40,8 @@ pub(crate) fn run(
         Command::ListScenes(args) => discovery::list_scenes(args, cancellation, output)?,
         Command::ListDeps(args) => discovery::list_dependencies(args, cancellation, output)?,
         Command::Diff(args) => return diff::run(args, cancellation, output),
+        Command::Lint(args) => return lint::run(args, cancellation, output),
+        Command::Render(args) => render::run(args, cancellation, output)?,
         Command::Convert(args) => args.run(cancellation, output)?,
         Command::Formats { json } => formats::run(json, output)?,
         Command::Completions { shell } => packaging::completions(shell, output)?,
@@ -130,6 +135,29 @@ fn animation_clip(scene: &Scene, index: usize) -> Result<Option<AnimationClipId>
             "animation clip index {index} is out of range ({count} clips)"
         ))
     }
+}
+
+fn sample_pose(
+    scene: &Scene,
+    seconds: f64,
+    clip: Option<usize>,
+    cancellation: &CancellationToken,
+) -> Result<ScenePose, Box<dyn Error>> {
+    if cancellation.is_cancelled() {
+        return Err(EvalError::Cancelled.into());
+    }
+    // The public pose evaluator accepts no token. Audit and preview poll it after sampling.
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::default();
+    if let Some(clip) = animation_clip(scene, clip.unwrap_or(0))? {
+        evaluator.evaluate_clip(scene, clip, seconds, &mut pose)?;
+    } else {
+        evaluator.evaluate_rest(scene, &mut pose)?;
+    }
+    if cancellation.is_cancelled() {
+        return Err(EvalError::Cancelled.into());
+    }
+    Ok(pose)
 }
 
 fn summary_counts(scene: &Scene) -> [(&'static str, usize); 10] {

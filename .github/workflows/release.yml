@@ -24,6 +24,9 @@ jobs:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             binary: baozi
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            binary: baozi
           - runner: macos-15
             target: aarch64-apple-darwin
             binary: baozi
@@ -73,7 +76,7 @@ jobs:
           pattern: cli-*
           merge-multiple: true
           path: dist
-      - name: Verify the three archives
+      - name: Verify native CLI archives
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: python scripts/package_cli.py --tag "$TAG" verify dist

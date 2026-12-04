@@ -1,107 +1,87 @@
 ---
 name: baozi
-description: Inspect, validate, diff, condition, bake, and convert 3D assets (GLB/glTF/VRM, FBX, OpenUSD, OBJ, PLY, STL, 3MF, COLLADA, BVH, URDF, MJCF) using the pure-Rust `baozi` CLI with structured JSON diagnostics and deterministic exit codes.
+description: Audit, render, inspect, validate, diff, bake, and condition 3D assets with the pure-Rust `baozi` CLI. Use for engine delivery, geometry previews, format conversion, and structured diagnostics.
 ---
 
 # Baozi 3D Asset CLI Skill
 
-Use `baozi` to audit, repair, normalize, bake, transcode, and convert 3D assets from the command line without launching a heavy DCC GUI. All machine-facing subcommands emit clean JSON on `stdout` (`--json`), route human diagnostics/errors to `stderr`, and never emit ANSI escape codes when piped or in JSON mode.
+Use `baozi` to diagnose and condition 3D assets from the command line. Read reports from stdout with `--json` and check the process status. Progress and operational errors go to stderr.
 
 ## Install or Locate `baozi`
 
-Check availability first:
+Check which formats and engine targets are available in this build.
 
 ```sh
 baozi --version
 baozi formats --json
 ```
 
-If not installed:
+Install the CLI using one of these channels.
 
-- **Prebuilt binaries (fastest):** download the platform archive from [GitHub Releases](https://github.com/Latias94/baozi/releases) and verify `SHA256SUMS`.
-- **Cargo Binstall:** `cargo binstall baozi-cli`
-- **Cargo (Rust 1.95+):** `cargo install --locked baozi-cli`
-- **Nix:** `nix run --no-write-lock-file github:Latias94/baozi#baozi -- formats`
-- **Bindings (if scripting instead of CLI):** Python `pip install baozi3d` / TypeScript `npm install @baozi3d/wasm`.
+- Download a platform archive and verify it against `SHA256SUMS`. [GitHub Releases](https://github.com/Latias94/baozi/releases)
+- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later.
+- Run `nix run --no-write-lock-file github:Latias94/baozi#baozi -- formats` through Nix.
+- For scripting, install the Python binding with `pip install baozi3d` or the TypeScript binding with `npm install @baozi3d/wasm`.
 
-## Core Agent Workflow (Inspect -> Validate -> Dry-Run -> Convert -> Verify)
+## Core Agent Workflow
 
-Follow this deterministic loop when conditioning any incoming 3D asset (including neural-generated or DCC-exported GLB/FBX/OBJ files):
+Choose a delivery target from `unity`, `unreal`, `godot`, `bevy`, or `web`. The examples use `web`.
 
-### 1. Discover scenes and external dependencies (no geometry decode)
+### 1. Audit the input
 
 ```sh
-baozi list-scenes input.glb --json
-baozi list-deps input.gltf --json
+baozi lint input.glb --target web --json
 ```
 
-Use `--scene INDEX` (zero-based) on `inspect`, `validate`, and `convert` when a glTF/GLB/VRM contains multiple scenes.
+Read `findings[].code` and `hint`, then check `metrics` for signed volume, `min_up_meters`, and physical extents. Use `images` for header-level texture dimensions, usages, and external references. Add `--for-export usdz` or another output extension to see exact export loss codes. Use `--fail-on warning` to gate delivery on warnings and errors. Lint writes its report even when findings make it exit `1`.
 
-### 2. Inspect topology, bounds, conventions, and defects
+### 2. Render geometry previews
 
 ```sh
-baozi inspect input.glb --quality --features --tree --json
+baozi render input.glb preview.png --layout quad --mode clay,normals --json
 ```
 
-Key fields to check in the JSON report:
+Open `preview-clay.png` and `preview-normals.png` to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. Read `outputs[].coverage` for rendered triangles, backfacing pixels, and unrendered points or lines. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. All four modes run on the CPU. Use a DCC tool or engine for full PBR textured look development and raytracing.
 
-- `scene_space`: `handedness`, `up_axis`, `front_axis`, `unit_scale_to_meters`, `front_face_winding`, `uv_origin`.
-- `bounds`: base-pose world AABB (`min` / `max`). Check whether the asset is off-origin, floating (`min[1] != 0` in `+Y` up), or scaled abnormally (e.g. millimeters imported as meters).
-- `counts` vs `quality`: `counts.triangles` counts each stored primitive once; `quality.triangle_count` counts evaluated base-pose placements (instanced meshes appear multiplied in `quality`).
-- `quality`: `is_watertight`, `boundary_edges`, `non_manifold_edges`, `non_manifold_vertices`, `inconsistent_winding_edges`, `degenerate_triangles`, `duplicate_triangles`, `signed_volume` (negative on closed meshes indicates inverted winding).
-- `diagnostics`: structured `{severity, code, message, location}` records from import.
+Use `--pose-at SEC --clip INDEX` on both `lint` and `render` to check the same animated pose. Clip indices are zero-based.
 
-### 3. Strict validation (single file or batch)
+### 3. Simulate conversion, write, and verify
 
 ```sh
-baozi validate input.glb --strict --json
-baozi validate a.glb b.fbx c.obj --strict --json
+baozi convert input.glb out.glb --target web --ground --normalize-extent 1.0 --dry-run --json
 ```
 
-- Single input exits `0` with `{"valid": true, ...}` on `stdout`, or exits `1` with plain text on `stderr` (and empty `stdout`).
-- Multiple inputs always write a single batch JSON summary (`valid`, `total`, `passed`, `failed`, `files[]`) to `stdout` and exit `1` if any file fails.
-
-### 4. Preview conversion and export losses with `--dry-run`
-
-Always test conversions in memory first to inspect encoded size, sidecar count, and representation losses before touching disk:
+Check `output_bytes`, `sidecar_count`, and `diagnostics.{import,postprocess,export}`. Choose `--loss-policy strict` if any export loss should block delivery. When the result meets the delivery requirements, repeat the conversion without `--dry-run` and check the written asset.
 
 ```sh
-baozi convert input.glb out.glb \
-  --preset web \
-  --ground \
-  --normalize-extent 1.0 \
-  --dry-run \
-  --json
-```
-
-Inspect `output_bytes`, `sidecar_count`, and `diagnostics.{import,postprocess,export}`:
-
-- **Texture size caveat:** `--preset web` routes opaque color textures to JPEG and other textures (normal, metallic-roughness, occlusion, alpha) to **lossless WebP**, which can inflate assets whose source maps were lossy JPEG. Override explicitly when needed, e.g. `--texture-format preserve`, `--texture-format jpeg --jpeg-quality 85`, `--texture-format png`, or `--texture-format ktx2`.
-- **Viewer compatibility caveat:** `--compress meshopt`, `--texture-format webp`, and `--texture-format ktx2` require `EXT_meshopt_compression`, `EXT_texture_webp`, and `KHR_texture_basisu` in downstream viewers (no fallback copies are written). For universal compatibility, pass `--compress none --texture-format png` (or `jpeg`).
-- **Loss enforcement:** default `--loss-policy lenient` reports representation losses as warnings in `diagnostics.export` (for example, `usd.material_factors` when exporting `KHR_materials_sheen` to USDZ). Pass `--loss-policy strict` to fail on any export loss.
-
-### 5. Write output and verify round-trip
-
-```sh
-baozi convert input.glb out.glb \
-  --preset web \
-  --ground \
-  --normalize-extent 1.0 \
-  --threads 0 \
-  --json
-
+baozi convert input.glb out.glb --target web --ground --normalize-extent 1.0 --json
+baozi lint out.glb --target web --json
+baozi render out.glb conditioned.png --layout quad --mode clay,normals --json
 baozi validate out.glb --strict --json
-baozi inspect out.glb --quality --json
 ```
 
-Compare two versions (topology, materials, bounds, and optionally animated world-space pose at time `SEC`):
+Check that the output findings and PNGs show the intended corrections. For the grounding and scale example, look for `metrics.min_up_meters` near zero and `metrics.max_extent_meters` near 1.0.
 
-```sh
-baozi diff before.glb after.glb --json
-baozi diff before.glb after.glb --pose-at 0.5 --clip 0 --tolerance 0.001 --json
-```
+## Engine targets
 
-Note: `baozi diff` exits with status **`3`** when scenes differ (not `1`).
+Targets default to the `quality` pipeline, triangulation, normals, MikkTSpace tangents where UVs support them, and GPU vertex cache, overdraw, and fetch optimization. A named `--preset` selects the base pipeline. Use `--optimize=false` to disable optimization or set `--simplify RATIO` explicitly. `--space` and `--unit` override target conventions where supported. glTF and GLB always use standard glTF axes and meters.
+
+- **Bevy and Godot.** glTF space, OpenGL `+Y` normal maps, and ORM packing (`R=AO`, `G=roughness`, `B=metallic`).
+- **Unreal.** ORM in every format. Non-glTF output defaults to left-handed `+Z` up, centimeters, and DirectX `-Y` normals. glTF and GLB keep OpenGL `+Y` normals for Unreal's glTF importer to convert on import and report `target.unreal_gltf_profile`.
+- **Unity.** Non-glTF output defaults to left-handed `+Y` up, meters, and Metallic + Smoothness (`R=metallic`, `A=255−roughness`) with separate AO. glTF and GLB use standard ORM for Unity glTFast and UnityGLTF and report `target.unity_gltf_profile`. Both default to OpenGL `+Y` normals.
+- **Web.** glTF space, ORM (keeping already glTF-compatible encoded occlusion and metallic-roughness sources when lossless ORM PNG repacking would be larger), OpenGL `+Y` normals, and Meshopt for glTF and GLB. The `web` texture encoder uses JPEG for opaque color maps and lossless WebP for other maps, keeping compatible source bytes when no resize is needed and the re-encode would be as large or larger. The default texture cap is 2048 pixels. Set `--compress`, `--texture-format`, or `--max-texture-size` to override the corresponding default. glTF viewers need the extensions used by the output. Use `--compress none --texture-format png` for core glTF encodings.
+
+`--normal-handedness directx` inverts green in supported normal maps for any target or output. Use `--normal-handedness opengl` to preserve OpenGL `+Y`, including on Unreal's non-glTF outputs. Packing and normal conversion run before texture transcoding. Format-specific representation losses appear in the export diagnostics.
+
+## Additional checks
+
+- `baozi list-scenes input.glb --json` lists source scenes. Use `--scene INDEX` on `lint`, `render`, `inspect`, `validate`, or `convert` to select a glTF, GLB, or VRM scene.
+- `baozi list-deps input.gltf --json` lists authored external dependencies without importing geometry.
+- `baozi inspect input.glb --quality --features --tree --json` expands topology metrics, coordinate conventions, and scene attachments.
+- `baozi validate a.glb b.fbx c.obj --strict --json` writes one batch report with each file's result and exits `1` if any file fails.
+- `baozi diff before.glb after.glb --pose-at 0.5 --clip 0 --tolerance 0.001 --json` compares two scenes and sampled poses. Status `3` means differences were found.
+
+Find flag defaults, JSON fields, and encoder details in the CLI reference. [Baozi CLI README](crates/baozi-cli/README.md)
 
 ## Common Recipes
 
@@ -111,23 +91,21 @@ Note: `baozi diff` exits with status **`3`** when scenes differ (not `1`).
 | Simplify mesh to ~25% triangles (preserves UV/material seams) | `baozi convert in.glb out.glb --simplify 0.25 --optimize --json` |
 | Convert FBX/OBJ/USD to GPU-conditioned GLB | `baozi convert in.fbx out.glb --preset gpu --threads 0 --json` |
 | Bake an animated pose at `t = 0.5s` to static GLB/STL | `baozi convert anim.glb pose.glb --bake-frame 0.5 --bake-clip 0 --json` |
-| Convert to Unity/Unreal/Blender coordinate conventions (non-glTF outputs) | `baozi convert in.glb out.obj --space unity --json` |
-| Export USDZ and inspect Preview Surface losses | `baozi convert in.glb out.usdz --dry-run --json` |
+| Prepare OBJ for Unity | `baozi convert in.glb out.obj --target unity --json` |
+| Audit OpenUSD Preview Surface losses | `baozi lint in.glb --for-export usdz --json` |
 | Enforce strict DoS limits on untrusted inputs | `baozi validate untrusted.glb --strict --max-file-bytes 52428800 --max-vertices 500000 --json` |
 
 ## Important Constraints and Caveats
 
-- **glTF/GLB space and units:** glTF and GLB always use standard glTF axes (`+Y` up, `+Z` front, right-handed, CCW, top-left UV) and meters; `--space` only accepts `gltf` and `--unit` only accepts `m` for `.gltf`/`.glb` outputs.
-- **Anchor mutual exclusion:** choose either `--center` or `--ground` (they conflict).
-- **Sidecar safety:** OBJ, USDA, and USDC may emit sibling files; conflicting regular sidecars error unless `-f` / `--overwrite` is passed.
-- **What `baozi` currently does not perform:** `baozi` is a geometry/scene/texture conditioning and diagnostics engine, not a viewport renderer or interactive CAD modeler. It verifies numeric bounds, topology, winding, animations, and export fidelity, but cannot visually inspect silhouette orientation or lighting appearance on its own.
+- Choose one anchor, `--center` or `--ground`.
+- OBJ, USDA, and USDC may emit sibling files. Use `--overwrite` to replace conflicting regular sidecars intentionally.
 
 ## Exit Codes
 
 | Code | Meaning |
 | :--- | :--- |
 | `0` | Success (or `diff` matched) |
-| `1` | Operation failed (import, validation, bake, postprocess, or export error) |
+| `1` | Lint threshold reached or operation failed |
 | `2` | Invalid command-line arguments |
 | `3` | `diff` completed and found differences |
 | `130` | Interrupted (`Ctrl-C`) |

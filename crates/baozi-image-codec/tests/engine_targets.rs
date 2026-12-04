@@ -718,3 +718,82 @@ fn encode_rgba8_png_roundtrips_pixels_and_rejects_bad_lengths() {
         assert!(encode_rgba8_png(width, height, bytes).is_err());
     }
 }
+
+#[test]
+fn pack_pbr_orm_keep_smaller_source_avoids_inflating_compact_gltf_jpegs() {
+    let mut rgb = Vec::with_capacity(64 * 64 * 3);
+    for row in 0..64u32 {
+        for column in 0..64u32 {
+            let hash = row.wrapping_mul(73_856_093) ^ column.wrapping_mul(19_349_663);
+            rgb.extend_from_slice(&[
+                (hash & 0xff) as u8,
+                ((hash >> 8) & 0xff) as u8,
+                ((hash >> 16) & 0xff) as u8,
+            ]);
+        }
+    }
+    let mut mr_jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut mr_jpeg, 20)
+        .encode(&rgb, 64, 64, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let ao_jpeg = mr_jpeg.clone();
+
+    let mut scene = Scene::new();
+    let mr_image = scene.add_image(Image::new(encoded(
+        mr_jpeg.clone(),
+        Some("image/jpeg"),
+        None,
+    )));
+    let ao_image = scene.add_image(Image::new(encoded(
+        ao_jpeg.clone(),
+        Some("image/jpeg"),
+        None,
+    )));
+    let mr_tex = scene.add_texture(Texture::new(mr_image));
+    let ao_tex = scene.add_texture(Texture::new(ao_image));
+    let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+    material
+        .bindings
+        .push(TextureBinding::new(TextureRole::MetallicRoughness, mr_tex));
+    material
+        .bindings
+        .push(TextureBinding::new(TextureRole::Occlusion, ao_tex));
+    scene.add_material(material);
+
+    let mut guarded = scene.clone();
+    PackPbrChannels::orm()
+        .with_keep_smaller_source(true)
+        .run(&mut guarded, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(guarded.images.len(), 2);
+    assert_eq!(
+        guarded.materials[0]
+            .binding(TextureRole::MetallicRoughness)
+            .unwrap()
+            .texture,
+        mr_tex
+    );
+    assert_eq!(
+        guarded.materials[0]
+            .binding(TextureRole::Occlusion)
+            .unwrap()
+            .texture,
+        ao_tex
+    );
+
+    let mut forced = scene;
+    PackPbrChannels::orm()
+        .run(&mut forced, &mut PassContext::default())
+        .unwrap();
+    assert_eq!(forced.images.len(), 3);
+    assert_eq!(
+        forced.materials[0]
+            .binding(TextureRole::MetallicRoughness)
+            .unwrap()
+            .texture,
+        forced.materials[0]
+            .binding(TextureRole::Occlusion)
+            .unwrap()
+            .texture
+    );
+}

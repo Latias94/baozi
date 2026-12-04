@@ -50,6 +50,7 @@ pub struct PackPbrChannels {
     layout: PbrChannelLayout,
     limits: DecodeLimits,
     max_output_bytes: usize,
+    keep_smaller_source: bool,
 }
 
 impl PackPbrChannels {
@@ -59,6 +60,7 @@ impl PackPbrChannels {
             layout,
             limits: DecodeLimits::default(),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            keep_smaller_source: false,
         }
     }
 
@@ -83,6 +85,14 @@ impl PackPbrChannels {
     #[must_use]
     pub fn with_max_output_bytes(mut self, max_output_bytes: usize) -> Self {
         self.max_output_bytes = max_output_bytes;
+        self
+    }
+
+    /// Keeps already glTF-compatible encoded ORM source images when repacking into lossless PNG
+    /// would not reduce their combined encoded byte size.
+    #[must_use]
+    pub fn with_keep_smaller_source(mut self, enabled: bool) -> Self {
+        self.keep_smaller_source = enabled;
         self
     }
 
@@ -283,6 +293,7 @@ impl PostProcessPass for PackPbrChannels {
             let image = if let Some(&image) = packed_images.get(&key) {
                 image
             } else {
+                let budget_before = remaining;
                 let Some(bytes) = self.pack_png(scene, key, &mut remaining, context)? else {
                     context.warn_with_code(
                         self.name(),
@@ -293,6 +304,14 @@ impl PostProcessPass for PackPbrChannels {
                     );
                     continue;
                 };
+                if self.keep_smaller_source
+                    && self.layout == PbrChannelLayout::Orm
+                    && let Some(source_bytes) = key.gltf_compatible_source_bytes(scene)
+                    && bytes.len() >= source_bytes
+                {
+                    remaining = budget_before;
+                    continue;
+                }
                 let id = ImageId::try_from(scene.images.len() + images.len()).map_err(|_| {
                     PostProcessError::invalid("packed image ID exceeds the scene arena")
                 })?;
@@ -361,6 +380,45 @@ impl PackKey {
         };
         mr.swizzle == Swizzle::BLUE_GREEN
             && occlusion.is_none_or(|ao| ao.image == mr.image && ao.swizzle == Swizzle::RED)
+    }
+
+    fn gltf_compatible_source_bytes(self, scene: &Scene) -> Option<usize> {
+        let [Some(mr), None, None, occlusion] = self.sources else {
+            return None;
+        };
+        if mr.swizzle != Swizzle::BLUE_GREEN
+            || occlusion.is_some_and(|ao| ao.swizzle != Swizzle::RED)
+        {
+            return None;
+        }
+        let mut total = 0usize;
+        let mut seen = Vec::new();
+        for input in [Some(mr), occlusion].into_iter().flatten() {
+            if seen.contains(&input.image) {
+                continue;
+            }
+            seen.push(input.image);
+            let ImageData::Encoded {
+                bytes,
+                media_type,
+                uri,
+            } = &scene[input.image].data
+            else {
+                return None;
+            };
+            let format =
+                crate::raster::Format::detect(bytes, media_type.as_deref(), uri.as_deref())?;
+            if !matches!(
+                format,
+                crate::raster::Format::Png
+                    | crate::raster::Format::Jpeg
+                    | crate::raster::Format::WebP
+            ) {
+                return None;
+            }
+            total = total.checked_add(bytes.len())?;
+        }
+        Some(total)
     }
 }
 

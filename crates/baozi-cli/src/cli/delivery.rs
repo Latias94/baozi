@@ -1,0 +1,191 @@
+//! Arguments for asset audits, geometry previews, and engine delivery profiles.
+
+use std::path::PathBuf;
+
+use clap::{Args, ValueEnum};
+use serde::Serialize;
+
+use super::{ImportArgs, finite_seconds};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum EngineTarget {
+    Unity,
+    Unreal,
+    Godot,
+    Bevy,
+    Web,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum NormalHandedness {
+    Opengl,
+    Directx,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum ExportFormatArg {
+    Glb,
+    Gltf,
+    Usdz,
+    Usda,
+    Usdc,
+    #[value(name = "3mf")]
+    ThreeMf,
+    Obj,
+    Stl,
+    Ply,
+}
+
+impl ExportFormatArg {
+    pub(crate) const fn extension(self) -> &'static str {
+        match self {
+            Self::Glb => "glb",
+            Self::Gltf => "gltf",
+            Self::Usdz => "usdz",
+            Self::Usda => "usda",
+            Self::Usdc => "usdc",
+            Self::ThreeMf => "3mf",
+            Self::Obj => "obj",
+            Self::Stl => "stl",
+            Self::Ply => "ply",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FailOn {
+    Error,
+    Warning,
+}
+
+#[derive(Args)]
+pub(crate) struct LintArgs {
+    pub(crate) input: PathBuf,
+    /// Write a structured audit report to stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// Select the engine's audit rules and texture budgets.
+    #[arg(long, value_enum)]
+    pub(crate) target: Option<EngineTarget>,
+    /// Simulate export in memory and include its representation losses.
+    #[arg(long, value_enum)]
+    pub(crate) for_export: Option<ExportFormatArg>,
+    /// Audit the evaluated bounds and grounding at this time in seconds.
+    #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true)]
+    pub(crate) pose_at: Option<f64>,
+    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
+    #[arg(long, value_name = "INDEX", requires = "pose_at")]
+    pub(crate) clip: Option<usize>,
+    /// Return status 1 if a finding reaches this severity.
+    #[arg(long, value_enum, default_value_t = FailOn::Error)]
+    pub(crate) fail_on: FailOn,
+    /// Override the maximum recommended texture width or height.
+    #[arg(long, value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(1..))]
+    pub(crate) max_texture_size: Option<u32>,
+    /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) scene: Option<usize>,
+    /// Report stage progress to stderr.
+    #[arg(long)]
+    pub(crate) progress: bool,
+    #[command(flatten)]
+    pub(crate) import: ImportArgs,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum RenderLayout {
+    Quad,
+    Single,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum RenderView {
+    Iso,
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RenderMode {
+    Clay,
+    Normals,
+    Wireframe,
+    Meshlets,
+}
+
+#[derive(Args)]
+pub(crate) struct RenderArgs {
+    pub(crate) input: PathBuf,
+    /// PNG path for one mode, or a filename prefix or existing directory for multiple modes.
+    pub(crate) output: PathBuf,
+    /// Arrange four panels (default), or one panel when --view is given.
+    #[arg(long, value_enum)]
+    pub(crate) layout: Option<RenderLayout>,
+    /// View for the single layout [default: iso].
+    #[arg(long, value_enum)]
+    pub(crate) view: Option<RenderView>,
+    /// One or more comma-separated render modes.
+    #[arg(
+        long = "mode",
+        value_enum,
+        value_delimiter = ',',
+        default_value = "clay"
+    )]
+    pub(crate) modes: Vec<RenderMode>,
+    /// Output width and height [default: 1024 for quad, 512 for single].
+    #[arg(long, value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(2..=2048))]
+    pub(crate) size: Option<u32>,
+    /// Hide the ground grid.
+    #[arg(long)]
+    pub(crate) no_grid: bool,
+    /// Hide panel labels and orientation axes.
+    #[arg(long)]
+    pub(crate) no_overlay: bool,
+    /// Disable crimson tinting of backfaces.
+    #[arg(long)]
+    pub(crate) no_backface_highlight: bool,
+    /// Render the evaluated pose at this time in seconds.
+    #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true)]
+    pub(crate) pose_at: Option<f64>,
+    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
+    #[arg(long, value_name = "INDEX", requires = "pose_at")]
+    pub(crate) clip: Option<usize>,
+    /// Maximum candidate triangles across all placements.
+    #[arg(long, value_name = "COUNT")]
+    pub(crate) max_triangles: Option<usize>,
+    /// Maximum visible mesh placements.
+    #[arg(long, value_name = "COUNT")]
+    pub(crate) max_instances: Option<usize>,
+    /// Maximum estimated preview working memory in MiB.
+    #[arg(long, value_name = "MB")]
+    pub(crate) max_memory_mb: Option<usize>,
+    /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) scene: Option<usize>,
+    /// Report stage progress to stderr.
+    #[arg(long)]
+    pub(crate) progress: bool,
+    /// Write a structured preview and coverage report to stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
+    #[command(flatten)]
+    pub(crate) import: ImportArgs,
+}
+
+impl RenderArgs {
+    pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        if matches!(self.layout, Some(RenderLayout::Quad)) && self.view.is_some() {
+            return Err("--view requires a single view. Omit --layout or use --layout single.");
+        }
+        if self.modes.is_empty() {
+            return Err("--mode requires at least one render mode.");
+        }
+        Ok(())
+    }
+}

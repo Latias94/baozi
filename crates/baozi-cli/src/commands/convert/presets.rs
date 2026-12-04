@@ -1,11 +1,16 @@
 //! Resolve conversion presets, target conventions, and post-processing passes.
 
 use baozi::export::formats::gltf::GltfCompression;
-use baozi::image_codec::{DecodeLimits, Ktx2Supercompression, TextureTranscoder};
+use baozi::image_codec::{
+    DecodeLimits, FlipNormalGreen, Ktx2Supercompression, PackPbrChannels, TextureTranscoder,
+};
 use baozi::postprocess::{PassStage, SimplifyMesh};
 use baozi::{ImportLimits, Pipeline, PostProcessFlags as Flags, SceneSpace};
 
-use crate::cli::{Compression, ConvertArgs, Preset, Supercompression, TextureFormat};
+use crate::cli::{
+    Compression, ConvertArgs, EngineTarget, NormalHandedness, Preset, Supercompression,
+    TextureFormat,
+};
 
 impl From<Compression> for GltfCompression {
     fn from(compression: Compression) -> Self {
@@ -35,37 +40,47 @@ impl From<Supercompression> for Ktx2Supercompression {
 pub(super) struct PresetOptions {
     pub(super) gltf_output: bool,
     pub(super) compress: Compression,
-    pub(super) texture_format: TextureFormat,
+    texture_format: TextureFormat,
     optimize: Option<bool>,
     mipmaps: bool,
     max_texture_size: Option<u32>,
     ktx2_supercompression: Option<Supercompression>,
     jpeg_quality: Option<u8>,
+    keep_smaller_source: bool,
 }
 
 impl PresetOptions {
     pub(super) fn resolve(args: &ConvertArgs) -> Self {
         let gltf_output = args.is_gltf_output();
-        let web = matches!(args.preset, Preset::Web);
-        let (compression, texture_format) = if web && gltf_output {
-            (Compression::Meshopt, TextureFormat::Web)
+        let web_target = args.target == Some(EngineTarget::Web);
+        let web = web_target || matches!(args.preset, Preset::Web);
+        let compression = if web && gltf_output {
+            Compression::Meshopt
         } else {
-            (Compression::None, TextureFormat::Preserve)
+            Compression::None
         };
-        let texture_format = args.texture_format.unwrap_or(texture_format);
+        let texture_default = if web_target || web && gltf_output {
+            TextureFormat::Web
+        } else {
+            TextureFormat::Preserve
+        };
+        let texture_format = args.texture_format.unwrap_or(texture_default);
         let ktx2 = matches!(texture_format, TextureFormat::Ktx2);
 
         Self {
             gltf_output,
             compress: args.compress.unwrap_or(compression),
             texture_format,
-            optimize: args.optimize.or(web.then_some(true)),
+            optimize: args
+                .optimize
+                .or((web || args.target.is_some()).then_some(true)),
             mipmaps: args.mipmaps.unwrap_or(web && ktx2),
             max_texture_size: args.max_texture_size.or(web.then_some(2048)),
             ktx2_supercompression: args
                 .ktx2_supercompression
                 .or(ktx2.then_some(Supercompression::Zstd)),
             jpeg_quality: args.jpeg_quality,
+            keep_smaller_source: web_target && args.texture_format.is_none(),
         }
     }
 
@@ -101,7 +116,8 @@ impl PresetOptions {
         let mut target_space = args
             .space
             .filter(|_| !self.gltf_output)
-            .map(SceneSpace::from);
+            .map(SceneSpace::from)
+            .or_else(|| args.target.map(|_| default_space));
         if !self.gltf_output
             && let Some(unit) = args.unit
         {
@@ -113,11 +129,12 @@ impl PresetOptions {
                 .get_or_insert(default_space)
                 .unit_scale_to_meters = SceneSpace::GLTF.unit_scale_to_meters;
         }
-        if args.ground && args.space.is_none() && args.writes("3mf") {
+        if args.ground && args.space.is_none() && args.target.is_none() && args.writes("3mf") {
             target_space.get_or_insert(default_space).up_axis = SceneSpace::BLENDER.up_axis;
         }
         let mut flags = Flags::empty();
         flags.set(Flags::FLIP_UVS, args.flip_uvs);
+        flags.set(Flags::GENERATE_TANGENTS, args.target.is_some());
         let optimize = self.optimize == Some(true);
         if optimize {
             flags.insert(
@@ -132,16 +149,21 @@ impl PresetOptions {
         flags.set(
             Flags::TRIANGULATE,
             args.simplify.is_some()
+                || args.target.is_some()
                 || optimize && (self.gltf_output || args.writes("stl") || args.writes("3mf")),
         );
 
-        let transcoder = self.transcoder(limits);
+        let decode_limits = DecodeLimits::from_import_limits(limits);
+        let transcoder = self.transcoder(decode_limits);
+        let flip_green = self.normal_handedness(args) == NormalHandedness::Directx;
         let mut pipeline = match args.preset {
+            Preset::None if args.target.is_some() => Pipeline::realtime_quality(),
             Preset::None
                 if flags.is_empty()
                     && target_space.is_none()
                     && transcoder.is_none()
-                    && normalization.is_none() =>
+                    && normalization.is_none()
+                    && !flip_green =>
             {
                 return None;
             }
@@ -173,17 +195,46 @@ impl PresetOptions {
         if let Some(normalization) = normalization {
             pipeline = pipeline.with_stage(PassStage::SpaceAndTransform, normalization);
         }
+        const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
+        let output_cap = usize::try_from(limits.max_total_bytes)
+            .unwrap_or(usize::MAX)
+            .min(DEFAULT_MAX_OUTPUT_BYTES);
+        if let Some(target) = args.target {
+            let mut pack = if target == EngineTarget::Unity && !self.gltf_output {
+                PackPbrChannels::unity_metallic_smoothness()
+            } else {
+                PackPbrChannels::orm()
+            };
+            if self.keep_smaller_source {
+                pack = pack.with_keep_smaller_source(true);
+            }
+            pipeline = pipeline.insert_before(
+                Flags::REMOVE_REDUNDANT_MATERIALS,
+                pack.with_limits(decode_limits)
+                    .with_max_output_bytes(output_cap),
+            );
+        }
+        if flip_green {
+            pipeline = pipeline.with(
+                FlipNormalGreen::new()
+                    .with_limits(decode_limits)
+                    .with_max_output_bytes(output_cap),
+            );
+        }
         if let Some(transcoder) = transcoder {
-            const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
-            let output_cap = usize::try_from(limits.max_total_bytes)
-                .unwrap_or(usize::MAX)
-                .min(DEFAULT_MAX_OUTPUT_BYTES);
             pipeline = pipeline.with(transcoder.into_pass().with_max_output_bytes(output_cap));
         }
         Some(pipeline)
     }
 
     fn default_space(&self, args: &ConvertArgs) -> SceneSpace {
+        if let Some(target) = args.target {
+            return match (self.gltf_output, target) {
+                (false, EngineTarget::Unreal) => SceneSpace::UNREAL,
+                (false, EngineTarget::Unity) => SceneSpace::UNITY,
+                _ => SceneSpace::GLTF,
+            };
+        }
         if !matches!(args.preset, Preset::Gpu | Preset::Web) {
             SceneSpace::UNKNOWN
         } else if self.gltf_output || ["usda", "usdc", "usdz"].iter().any(|ext| args.writes(ext)) {
@@ -195,18 +246,30 @@ impl PresetOptions {
         }
     }
 
-    fn transcoder(&self, limits: ImportLimits) -> Option<TextureTranscoder> {
+    fn normal_handedness(&self, args: &ConvertArgs) -> NormalHandedness {
+        args.normal_handedness.unwrap_or(
+            if args.target == Some(EngineTarget::Unreal) && !self.gltf_output {
+                NormalHandedness::Directx
+            } else {
+                NormalHandedness::Opengl
+            },
+        )
+    }
+
+    fn transcoder(&self, limits: DecodeLimits) -> Option<TextureTranscoder> {
         let mut transcoder = match self.texture_format {
             TextureFormat::Preserve if self.max_texture_size.is_none() => return None,
             TextureFormat::Preserve => TextureTranscoder::preserve(),
             TextureFormat::Png => TextureTranscoder::png().with_native_passthrough(false),
             TextureFormat::Jpeg => TextureTranscoder::jpeg(),
             TextureFormat::Webp => TextureTranscoder::webp(),
-            TextureFormat::Web => TextureTranscoder::web(),
+            TextureFormat::Web => {
+                TextureTranscoder::web().with_keep_smaller_source(self.keep_smaller_source)
+            }
             TextureFormat::Ktx2 => TextureTranscoder::ktx2_uastc().with_mipmaps(self.mipmaps),
         }
         .with_max_dimension(self.max_texture_size)
-        .with_limits(DecodeLimits::from_import_limits(limits));
+        .with_limits(limits);
         if let Some(compression) = self.ktx2_supercompression {
             transcoder = transcoder.with_ktx2_supercompression(compression.into());
         }
@@ -214,5 +277,21 @@ impl PresetOptions {
             transcoder = transcoder.with_jpeg_quality(quality);
         }
         Some(transcoder)
+    }
+}
+
+impl EngineTarget {
+    pub(super) const fn gltf_profile(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Unreal => Some((
+                "target.unreal_gltf_profile",
+                "glTF and GLB keep glTF axes and meters. OpenGL +Y normals are the default for Unreal's glTF importer. Use --normal-handedness directx to force DirectX -Y normals by flipping green.",
+            )),
+            Self::Unity => Some((
+                "target.unity_gltf_profile",
+                "glTF and GLB use glTF space and standard ORM for Unity glTFast and UnityGLTF. Other outputs use Unity space and Metallic + Smoothness packing by default.",
+            )),
+            _ => None,
+        }
     }
 }

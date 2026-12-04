@@ -65,7 +65,10 @@ impl ConvertArgs {
             if self.writes("glb") && matches!(self.gltf_buffer, Buffer::Separate) {
                 return Err("A separate glTF buffer requires .gltf output.");
             }
-        } else if options.texture_format.requires_gltf() {
+        } else if self
+            .texture_format
+            .is_some_and(|format| format.requires_gltf())
+        {
             return Err("Web, WebP, and KTX2 texture formats require .gltf or .glb output.");
         } else if !matches!(options.compress, Compression::None)
             || !matches!(self.gltf_buffer, Buffer::Embedded)
@@ -131,6 +134,11 @@ impl ConvertArgs {
                 OutputContext::progress("postprocess", event.pass, Some(event.fraction));
             };
             let mut context = PassContext::default().with_cancellation(cancellation.clone());
+            if options.gltf_output
+                && let Some((code, message)) = self.target.and_then(|target| target.gltf_profile())
+            {
+                context.warn_with_code("target", code, message);
+            }
             if let Some(pool) = pool.as_deref() {
                 context = context.with_thread_pool(pool);
             }
@@ -211,6 +219,9 @@ impl ConvertArgs {
                     "export": export_diagnostics,
                 },
             });
+            if let Some(target) = self.target {
+                summary["target"] = json!(target);
+            }
             if let Some(dry_run) = dry_run {
                 summary["dry_run"] = json!(true);
                 summary["output_bytes"] = json!(dry_run.output_bytes);
