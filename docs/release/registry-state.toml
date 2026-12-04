@@ -1,8 +1,8 @@
 schema_version = 1
 status = "draft"
 registry = "crates-io"
-version = "0.1.1"
-tag = "v0.1.1"
+version = "0.2.0"
+tag = "v0.2.0"
 source_commit = ""
 
 [placeholder]
@@ -217,6 +217,14 @@ max_token_ttl_hours = 24
 trusted_publishers = [
   { repository_owner = "Latias94", repository = "baozi", workflow = "publish-crates.yml", environment = "crates-io" },
 ]
+
+[[packages]]
+name = "baozi-model"
+expected_presence = "absent"
+expected_owners = []
+credential_route = "publish-new"
+max_token_ttl_hours = 24
+trusted_publishers = []
 
 [[packages]]
 name = "baozi"

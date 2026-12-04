@@ -1,0 +1,115 @@
+---
+status: accepted
+date: 2026-12-05
+authors:
+  - Antigravity
+  - Codex
+decision_type: architecture
+depends_on:
+  - docs/adr/0006-public-api-versioning-and-crate-stability-policy.md
+  - docs/adr/0014-parser-security-unsafe-ffi-and-panic-boundary-policy.md
+  - docs/adr/0030-logical-mesh-primitive-and-attribute-domain.md
+  - docs/adr/0034-supported-targets-and-portability.md
+  - docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md
+  - docs/adr/0050-ecosystem-extensibility-and-api-stability-contract.md
+related:
+  - docs/adr/0002-runtime-concurrency-observability.md
+  - docs/adr/0005-testing-fuzzing-and-differential-oracle-strategy.md
+---
+
+# ADR 0052: Headless Procedural 3D Modeling Kernel
+
+Baozi's existing crates import, inspect, postprocess, preview, and export 3D scenes, but lack a deterministic, pure-Rust procedural modeling and semantic assembly kernel that compiles structured geometry recipes directly into `baozi_core::Scene` without external GUI DCCs, C++ FFI, or async runtimes.
+
+## Decision
+
+Introduce a new publishable lockstep crate `baozi-model` positioned strictly upstream of `baozi` (depending on `baozi-core`, never on `baozi`, `baozi-import`, `baozi-export`, or `baozi-image-codec`) and expose it through three synchronized authoring surfaces sharing one canonical versioned operation graph (`Recipe` v1):
+
+1. **Rust Core API (`crates/baozi-model`)**: single source of truth for the bounded op-graph (`Recipe` v1), arena half-edge polygonal kernel (`PolyMesh`), 2D sketch profiles (`Profile2D`), named coordinate sockets, semantic selectors, deterministic `baozi_core::Scene` lowering, and optional manifold CSG (`csg` feature).
+2. **Canonical Declarative JSON Recipe IR (`baozi build`)**: stateless serialized `Recipe` v1 compiled by `baozi-cli` directly to game-ready assets with optional `--target`, `--lint`, `--render`, and `--dry-run`.
+3. **Stateless Algebraic Python API (`bindings/baozi-python`, `baozi3d.model`)**: immutable value-returning wrappers constructing the exact same `Recipe` v1 graph so `to_recipe_json()` is lossless and budget limits apply before any geometry is allocated.
+
+### Architecture Flow
+
+```mermaid
+flowchart LR
+    Rust["Rust Builder API"] --> Recipe["Canonical Recipe v1 Op-Graph"]
+    JSON["JSON Recipe (baozi build)"] --> Recipe
+    Py["Python baozi3d.model"] --> Recipe
+    Recipe --> Ledger["Shared ModelLedger (Pre-Allocation Budgets + Cycle Check)"]
+    Ledger --> TrackA["Track A: PolyMesh (Arena Half-Edge, f64, Analytical UVs, Tags)"]
+    Ledger --> Resolver["ExternalAssetResolver (Pinned AssetIo + ExternalRefPolicy)"]
+    TrackA -->|One-Way Lowering| TrackB["Track B: ManifoldSolid (MeshGL64 f64 + Leaf ProvenanceTable)"]
+    Resolver -->|ExternalSolid Extraction| TrackB
+    Resolver -->|ExternalPart Assembly| Lower["Scene Lowering (Positions::F64 + Corner Normals/UVs)"]
+    TrackA --> Lower
+    TrackB --> Lower
+    Lower --> Scene["baozi_core::Scene -> postprocess / eval / export"]
+```
+
+## Normative Contracts
+
+### 1. Crate Graph, Feature Defaults, and Licensing
+
+- `baozi-model` compiles with `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`, no `#[doc(hidden)]`, Rust `1.95` MSRV, and `docs.rs` `all-features = true`.
+- `baozi-model` has `default = []`: its default build includes `PolyMesh`, `Profile2D` with `earcut` hole triangulation, analytical primitives and `ChamferedBox`, sockets, selectors, `Recipe` v1 JSON serialization, and `baozi_core::Scene` lowering with zero CSG dependencies.
+- Optional feature `csg` enables `manifold-rust` (`default-features = false`, keeping `rayon` disabled so `deny.toml`'s rayon wrapper ban and `wasm32-unknown-unknown` portability remain intact) strictly behind an isolated `CsgEngine` backend adapter.
+- `baozi` facade exposes `model = ["dep:baozi-model"]` (with `default-features = false`) and `model-csg = ["model", "baozi-model/csg"]`. `baozi-cli` enables `baozi/model-csg`. `baozi-wasm` does not enable `model` or `model-csg` by default.
+- `deny.toml` scopes `BSL-1.0` exclusively to `clipper2-rust`. Any transitive crates.io dependency omitting a packaged license file is covered by checksum-pinned upstream notice verification in `scripts/bundle_cli_licenses.py`.
+- Adding `baozi-model` to the lockstep train bumps all six Cargo workspaces and language bindings cleanly to `0.2.0` (`PUBLISH_ORDER` places `baozi-model` after `baozi-image-codec` and before `baozi` and `baozi-cli`). First crates.io publication of the new crate name requires owner bootstrap authorization outside the existing OIDC update workflow.
+
+### 2. Dual-Track One-Way Lowering & Leaf Provenance Preservation
+
+- **Track A (`PolyMesh`)**: Contiguous arena half-edge storage with `f64` vertex positions, per-corner UV0, and per-face `FaceMeta` (`material: MaterialSlotId`, `smoothing_group: u32`, interned `TagId`s, optional source-local `PlanarUvBasis`, and `UvScaleMode`). Closed manifold validation checks finite coordinates, positive face areas, exact opposite half-edge pairing, **single vertex umbrella per vertex** (rejecting pinch vertices), and positive enclosed volume.
+- **2D Profiles (`Profile2D`)**: Explicit CCW outer loop and optional CW inner hole loops; verifies simplicity, hole containment, exact per-corner miter setback (`d_i + d_{i+1} < edge_len * (1 - eps)`), and `earcut` triangulation area and boundary edge coverage with real hole offsets.
+- **Bounded Safe Bevel Contract**: Slice 1 provides analytical 2D profile fillet/chamfer, analytical `ChamferedBox` (`0 < w < min(x, y, z) / 2 - eps`, 6 faces + 12 strips + 8 corners with analytical UVs and normals), and verified safe convex-cap extruded bevels. Arbitrary topology-mutating 3D edge-selection bevel on general N-gon or concave meshes is explicitly excluded until global offset-collision detection is implemented.
+- **Track B (`ManifoldSolid` + `ProvenanceTable`)**: Strictly one-way lowering from validated closed `PolyMesh` (or extracted closed `ExternalSolid`) into `manifold-rust` via **`MeshGL64`** (`f64` positions, checked `u32` indices and `face_id`).
+  - **Leaf `OriginalId` Invariant**: Allocate `OriginalId` via `Manifold::reserve_ids(1)` only when importing a leaf solid or an overridden/transformed instance leaf. Never call `as_original()` on intermediate boolean outputs. Multi-level CSG merges leaf provenance tables so nested `(A - B) | C` preserves every leaf's exact source identity.
+  - **Exact Export Reconstruction**: Iterate `run_index` index spans (divided by 3 for triangles), skip empty runs, and fail loudly on any unregistered `(run_original_id, face_id)` key. Inverse-transform output vertices into source leaf local space using the run's inverse affine transform (rejecting singular transforms). Reproject planar faces via source-local `PlanarUvBasis` and interpolate curved faces via exact barycentric coordinates inside the exact `SourceTriangle` keyed by `face_id` (preventing `0/1` UV wrap-seam tearing). Never double-flip winding already flipped by `manifold-rust` for reflection or subtraction backside; reconstruct smooth normals per connected smooth fan broken across differing `(OriginalId, smoothing_group)` boundaries, flat faces (`smoothing_group == 0`), or dihedral thresholds.
+  - **Precision Guard**: Emit `Positions::F64` into `baozi_core::Scene`. Never delete thin post-CSG triangles in isolation (which opens holes in closed shells); validate `f32` quantization safety at export boundaries and return `ModelError::PrecisionCollapse` when a target precision collapses geometry or breaks manifold edge pairing.
+
+### 3. Selectors, Named Sockets, and Spatial Algebra
+
+- `FaceSelector` evaluates on logical `PolyMesh` faces (`FaceId`); `EdgeSelector` evaluates on logical `PolyMesh` manifold edges (`EdgeId`, never triangulation diagonals) with explicit `AdjacentFaceMatch::Any | Both`. Assertions (`expect_count`, `expect_non_empty`) fail with structured diagnostics.
+- Every `Socket` defines a local-space metric frame `(origin, up, forward)` with finite, non-zero, non-collinear axes orthonormalized via Gram-Schmidt, unique names per definition, explicit built-in bounding anchors (`BottomCenter`, `TopCenter`, `Center`, `MinX`..`MaxZ`), deterministic reflection chirality, and explicit errors on missing names. AABB overlap diagnostics are explicitly labeled coarse bounds checks.
+
+### 4. Resource Budgets, Cancellation, External Assets, and `baozi build` Safety
+
+- **Shared `ModelLedger`**: Created before parsing a `Recipe` and charged via checked arithmetic for recipe bytes, node/profile/segment/depth limits, DAG cycle detection, expanded instances, vertices, triangles, CSG operations, provenance tables, and estimated memory bytes. Reusable definitions share immutable payloads while every instantiation or recomputation is billed.
+- **Cooperative Cancellation**: CSG calls invoke `manifold-rust`'s token-aware engine API, always check `Manifold::status()`, and distinguish `ValidEmpty`, `InvalidInput`/`NotManifold`, `Cancelled`, and `DeadlineExceeded`. In-process execution guarantees accounted bounds and cooperative cancellation at backend checkpoints; hard preemptive timeouts or hard OS RSS limits for untrusted inputs require an out-of-process worker.
+- **Canonical Digest vs. Build Key**: Canonical Recipe JSON fixes `schema_version = 1`, sorted keys, explicit defaults, finite floats (`-0.0` normalized to `0.0`), and semantic operand/instance order for `recipe_digest`. A compiled artifact cache `build_key` separately incorporates authorized recursive external dependency content digests, kernel version, and effective engine/target options.
+- **External Asset Isolation**: `baozi-model` defines a typed `ExternalAssetResolver` trait accepting logical asset references, declaring asset identity, and the active ledger. `ExternalPart` preserves full assembly hierarchy and open shells; `ExternalSolid` normalizes `SceneSpace` to `+Y`-up meters, applies placement transforms with reflection winding correction, welds geometric vertices across material subsets, remaps materials, and reports node/primitive errors on open or singular geometry. `baozi-cli` pins a single asset root when opening a recipe and routes the primary external asset and all nested buffers/textures hop-by-hop through the same `AssetIo` and `ExternalRefPolicy`, blocking root-escaping symlinks and traversal. Memory, Python, and WASM hosts permit only caller-supplied asset maps.
+- **Atomic Publish & Input Overwrite Protection**: `baozi build` enumerates the primary asset, all exporter companion files, and all expanded `--render` PNG paths before writing anything, rejecting any output-hits-input (recipe or resolved external asset/buffer/texture) or output-hits-output collision even when `--overwrite` is set. Compilation, target transforms, `--lint` thresholds, asset encoding, and optional PNG encoding complete before atomic publication. `--dry-run` executes bounded checks in memory with zero filesystem writes; `--json` emits exactly one JSON object on stdout.
+
+## Alternatives Considered
+
+1. **Wrap Headless Blender (`bpy`) or OpenCascade (`OCCT`) via Subprocess / C++ FFI**:
+   - Rejected because it violates Baozi's single-binary pure-Rust portability, introduces GPL/LGPL licensing friction, adds 400 MB+ external runtime dependencies, and breaks WASM and sandboxed CI execution. Headless Blender remains an optional offline escape hatch outside Baozi's core loop.
+2. **Build a Pure-Triangle OpenSCAD-Style CSG Kernel Without a Polygonal Frontend**:
+   - Rejected because immediate triangulation destroys clean quad loops, analytical 2D/3D bevels, logical face/edge selection, and clean author-level UVs before CSG ever runs.
+3. **Eagerly Mutate Opaque `PolyMesh`/`ManifoldSolid` Objects in Rust/Python Without a Shared Op-Graph**:
+   - Rejected because eager mutation cannot losslessly emit `to_recipe_json()`, cannot enforce `ModelBudget` before Python/Rust geometry allocation, and risks subtle evaluation drift between Rust, CLI JSON, and Python.
+
+## Risks and Mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| Multi-level CSG loses leaf material/UV provenance or calls `as_original()` | Allocate leaf `OriginalId` once via `Manifold::reserve_ids`, merge `ProvenanceTable` across ops, test 5-level nested CSG with GLB readback assertions. |
+| Curved UV seams tear or mirrored cutters invert normals/UVs | Key source triangles by `face_id` for local-space barycentric UV interpolation, inverse-transform via run matrix, never double-flip backend reflection winding, test cylinder/sphere seams and mirrored cutters. |
+| Recipe Kitbash escapes directory root or overwrites source assets | Pin single `AssetIo` + `ExternalRefPolicy` root for all nested hops; pre-check all planned outputs against all inputs and sibling outputs before writing even under `--overwrite`. |
+| Upstream `manifold-rust` transitive crate lacks packaged license text | Verify `cargo deny check`, `scripts/bundle_cli_licenses.py --target ... --check`, and `--binding python --check` against real resolved lockfiles. |
+| Lockstep `0.2.0` misses excluded workspaces or CI shard counts | Update all 6 Cargo workspaces, language manifests, `PUBLISH_ORDER`, `registry-state.toml`, `tools/ci/src/matrix.rs`, and run `scripts/check_hygiene.py` plus packaged consumer checks. |
+
+## Permanent Non-Goals
+
+- Interactive GUI viewport, mouse picking, or undo history.
+- General-purpose analytic NURBS / STEP CAD tolerance modeling.
+- Arbitrary topology-mutating 3D edge bevel on general concave or N-gon meshes in Slice 1.
+- Organic sculpting, voxel retopology, cloth/fluid simulation, or character skin-weight painting.
+
+## Success Criteria
+
+- `cargo nextest run`, `cargo +1.95.0 check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check`, `python3 scripts/check_hygiene.py`, and `scripts/bundle_cli_licenses.py --check` all pass with zero warnings.
+- Exported GLB readback tests prove exact cavity material slots, curved/planar UV seam integrity, outward normal orientation, crisp hard edges at boolean seams, 5-level nested CSG provenance survival, mirrored cutter accuracy, watertight closed-manifold edge pairing, budget pre-allocation rejection, precision-collapse rejection, symlink/path-traversal rejection, and input-overwrite protection.
+- `bindings/baozi-wasm` default `wasm32-unknown-unknown` normal dependency tree remains free of `baozi-model`, `manifold-rust`, and `baozi-image-codec`.
+- End-to-end `baozi build` + `baozi lint --fail-on warning` + `baozi render --layout quad --mode clay,normals,wireframe` passes visual inspection on multi-part hard-surface assemblies.

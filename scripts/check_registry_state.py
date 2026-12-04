@@ -23,7 +23,7 @@ PUBLISH_ORDER = (
     "baozi-format-fbx", "baozi-format-collada", "baozi-format-usd", "baozi-format-bvh",
     "baozi-format-robotics", "baozi-export",
     "baozi-export-gltf", "baozi-export-usd", "baozi-export-3mf",
-    "baozi-image-codec", "baozi", "baozi-cli",
+    "baozi-image-codec", "baozi-model", "baozi", "baozi-cli",
 )
 TOP_LEVEL_FIELDS = {
     "schema_version",

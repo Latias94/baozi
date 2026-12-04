@@ -1,0 +1,30 @@
+[package]
+name = "baozi-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-model"
+authors.workspace = true
+description = "Headless pure-Rust procedural 3D modeling kernel and Recipe v1 compiler for Baozi scenes"
+readme = "README.md"
+keywords = ["3d", "modeling", "procedural", "csg", "mesh"]
+categories = ["graphics", "game-development", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+csg = ["dep:manifold-rust"]
+
+[dependencies]
+baozi-core.workspace = true
+earcut.workspace = true
+manifold-rust = { version = "0.19.6", default-features = false, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { version = "0.11", default-features = false }
+thiserror.workspace = true

@@ -38,6 +38,14 @@ OBJC_MIT_REVISION = "757cd841d0293341dbefd9b99d7548dec244ffde"
 OBJC_MIT_SHA256 = "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
 MUSL_COPYRIGHT_PATH = ROOT / "scripts" / "licenses" / "musl" / "COPYRIGHT"
 MUSL_COPYRIGHT_SHA256 = "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+DASHU_LICENSE_DIR = ROOT / "scripts" / "licenses" / "dashu"
+DASHU_REVISION = "95575b987e3b9c77c250e2f908ee7b100e0d5155"
+DASHU_CRATES = {
+    ("dashu-base", "0.5.1"),
+    ("dashu-int", "0.5.1"),
+    ("dashu-ratio", "0.5.1"),
+}
+DASHU_MIT_SHA256 = "d37bf20752fdde8a74dfeee8cdbedef6b168fede0a4c7a9bd132db191367ef5c"
 BCDEC_RS_LICENSE = """MIT License
 
 Copyright (c) 2023 SMG
@@ -150,6 +158,19 @@ def unpackaged_notices(name: str, version: str) -> list[str]:
         return [
             "\nCargo package omits LICENSE. The Apache-2.0 terms for the Rust crate follow.\n",
             notice_section(f"LICENSE ({url})", read_notice(ROOT, "LICENSE-APACHE")),
+        ]
+
+    if (name, version) in DASHU_CRATES:
+        mit_path = DASHU_LICENSE_DIR / "LICENSE-MIT"
+        mit_data = mit_path.read_bytes()
+        if hashlib.sha256(mit_data).hexdigest() != DASHU_MIT_SHA256:
+            raise ValueError(f"checksum mismatch for vendored notice {mit_path}")
+        mit_url = f"https://raw.githubusercontent.com/cmpute/dashu/{DASHU_REVISION}/LICENSE-MIT"
+        apache_url = f"https://raw.githubusercontent.com/cmpute/dashu/{DASHU_REVISION}/LICENSE-APACHE"
+        return [
+            "\nCargo package omits the workspace license files. The MIT and Apache-2.0 terms follow.\n",
+            notice_section(f"LICENSE-MIT ({mit_url})", mit_data.decode("utf-8")),
+            notice_section(f"LICENSE-APACHE ({apache_url})", read_notice(ROOT, "LICENSE-APACHE")),
         ]
 
     revision = OBJC_REVISIONS.get((name, version))

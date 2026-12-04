@@ -12,6 +12,7 @@ exceptions = [
     { allow = ["MIT-0"], crate = "borrow-or-share" },
     { allow = ["ISC"], crate = "libloading" },
     { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+    { allow = ["BSL-1.0"], crate = "clipper2-rust" },
 ]
 
 [advisories]

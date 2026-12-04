@@ -19,6 +19,8 @@ pub use baozi_eval as eval;
 pub use baozi_eval::EvalError;
 #[cfg(feature = "image-codec")]
 pub use baozi_image_codec as image_codec;
+#[cfg(feature = "model")]
+pub use baozi_model as model;
 pub use baozi_import as import;
 #[cfg(feature = "archive")]
 pub use baozi_import::ZipAssetIo;
