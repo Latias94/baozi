@@ -13,23 +13,33 @@
 //!
 #![doc = include_str!("../README.md")]
 
-use baozi_core::ImageData;
+use baozi_core::TextureChannel;
 use baozi_import::ImportLimits;
 use baozi_postprocess::{
-    ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PostProcessError, TranscodeImages,
-    TranscodedImage,
+    ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, PostProcessError,
+    PostProcessErrorKind, TranscodeImages, TranscodedImage,
 };
 use std::borrow::Cow;
 
 mod dds;
 mod decode;
+pub mod inspect;
 mod ktx2;
+pub mod normal_flip;
 mod output;
+pub mod pbr_pack;
 mod pixels;
+pub mod png_encode;
 mod raster;
 mod resize;
 
 pub use decode::{DecodeImagesToRaw, DecodedImage, decode_image_rgba8};
+pub use inspect::{ImageContainerFormat, ImageMetadata, inspect_image_data};
+pub use normal_flip::FlipNormalGreen;
+pub use pbr_pack::{PackPbrChannels, PbrChannelLayout};
+pub use png_encode::encode_rgba8_png;
+
+const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
 
 /// Per-image limits for recognized input formats and tightly packed pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +241,7 @@ pub struct TextureTranscoder {
     target: TextureTarget,
     limits: DecodeLimits,
     native_passthrough: bool,
+    keep_smaller_source: bool,
     mipmaps: bool,
     max_dimension: Option<u32>,
     jpeg_quality: u8,
@@ -244,6 +255,7 @@ impl TextureTranscoder {
             target,
             limits: DecodeLimits::default(),
             native_passthrough: true,
+            keep_smaller_source: false,
             mipmaps: false,
             max_dimension: None,
             jpeg_quality: 85,
@@ -328,6 +340,15 @@ impl TextureTranscoder {
         self
     }
 
+    /// Keeps compatible encoded sources when transcoding without resizing would take at least
+    /// as many bytes. The default is disabled. Web accepts PNG, JPEG, and WebP sources, PNG
+    /// accepts PNG and JPEG, and WebP accepts WebP.
+    #[must_use]
+    pub fn with_keep_smaller_source(mut self, enabled: bool) -> Self {
+        self.keep_smaller_source = enabled;
+        self
+    }
+
     /// Enables generation of a full KTX2 mip chain. Has no effect on other targets.
     #[must_use]
     pub fn with_mipmaps(mut self, enabled: bool) -> Self {
@@ -349,6 +370,21 @@ impl TextureTranscoder {
                 maximum: self.max_dimension.unwrap_or(u32::MAX),
             },
             _ => raster::Passthrough::None,
+        }
+    }
+
+    /// Returns the largest strictly smaller payload the caller's budget can distinguish.
+    fn smaller_source_cutoff(&self, request: ImageTranscodeRequest<'_>) -> Option<usize> {
+        use raster::Format::{Jpeg, Png, WebP};
+
+        let (format, len) = inspect::raster_source(request.source)?;
+        match (self.target, format) {
+            (TextureTarget::Web, Png | Jpeg | WebP)
+            | (TextureTarget::Png, Png | Jpeg)
+            | (TextureTarget::Webp, WebP) => len
+                .checked_sub(1)
+                .filter(|&cutoff| cutoff <= request.max_output_bytes),
+            _ => None,
         }
     }
 
@@ -411,7 +447,7 @@ impl ImageTranscoder for TextureTranscoder {
 
     fn transcode(
         &self,
-        request: ImageTranscodeRequest<'_>,
+        mut request: ImageTranscodeRequest<'_>,
     ) -> Result<Option<TranscodedImage>, PostProcessError> {
         request.check_cancelled()?;
         self.validate_max_dimension()?;
@@ -472,32 +508,48 @@ impl ImageTranscoder for TextureTranscoder {
             rgba
         };
         request.check_cancelled()?;
-        let encoded = match self.target {
-            TextureTarget::Png => output::png(request, rgba),
-            TextureTarget::Webp => output::webp(request, self.limits, rgba),
-            TextureTarget::Jpeg => output::jpeg(request, self.limits, rgba, self.jpeg_quality),
-            TextureTarget::Web if opaque_color => {
-                output::jpeg(request, self.limits, rgba, self.jpeg_quality)
-            }
-            TextureTarget::Web => output::webp(request, self.limits, rgba),
-            TextureTarget::Preserve => match request.source {
-                ImageData::Encoded {
-                    bytes,
-                    media_type,
-                    uri,
-                } => match raster::Format::detect(bytes, media_type.as_deref(), uri.as_deref()) {
-                    Some(raster::Format::Jpeg) => {
-                        output::jpeg(request, self.limits, rgba, self.jpeg_quality)
-                    }
-                    Some(raster::Format::WebP) => output::webp(request, self.limits, rgba),
-                    _ => output::png(request, rgba),
-                },
-                _ => output::png(request, rgba),
-            },
-            TextureTarget::Ktx2Uastc => unreachable!("KTX2 handled above"),
+        let source_cutoff = if self.keep_smaller_source && resized.is_none() {
+            self.smaller_source_cutoff(request)
+        } else {
+            None
         };
+        if let Some(cutoff) = source_cutoff {
+            request.max_output_bytes = cutoff;
+        }
+        let target = match self.target {
+            TextureTarget::Web if opaque_color => TextureTarget::Jpeg,
+            TextureTarget::Web => TextureTarget::Webp,
+            TextureTarget::Preserve => match inspect::raster_source(request.source) {
+                Some((raster::Format::Jpeg, _)) => TextureTarget::Jpeg,
+                Some((raster::Format::WebP, _)) => TextureTarget::Webp,
+                _ => TextureTarget::Png,
+            },
+            target => target,
+        };
+        let (format, encoded) = match target {
+            TextureTarget::Png => ("PNG", output::png(request, rgba)),
+            TextureTarget::Webp => ("WebP", output::webp(request, self.limits, rgba)),
+            TextureTarget::Jpeg => (
+                "JPEG",
+                output::jpeg(request, self.limits, rgba, self.jpeg_quality),
+            ),
+            _ => unreachable!("expected a raster encoder"),
+        };
+        if let Some(cutoff) = source_cutoff
+            && let Err(error) = &encoded
+            && reached_source_cutoff(error, format, cutoff)
+        {
+            request.check_cancelled()?;
+            return Ok(None);
+        }
         encoded.map(Some)
     }
+}
+
+/// The raster encoders report the bounded writer's limit as an invalid-data error.
+fn reached_source_cutoff(error: &PostProcessError, format: &str, cutoff: usize) -> bool {
+    matches!(error.kind(), PostProcessErrorKind::Invalid(message)
+        if *message == format!("{format} exceeds the remaining output budget of {cutoff} bytes"))
 }
 
 impl Rgba<'_> {
@@ -509,6 +561,16 @@ impl Rgba<'_> {
             }
         }
         Ok(true)
+    }
+}
+
+fn channel_index(channel: TextureChannel) -> Option<usize> {
+    match channel {
+        TextureChannel::Red => Some(0),
+        TextureChannel::Green => Some(1),
+        TextureChannel::Blue => Some(2),
+        TextureChannel::Alpha => Some(3),
+        TextureChannel::Zero | TextureChannel::One => None,
     }
 }
 
