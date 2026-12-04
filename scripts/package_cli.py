@@ -179,6 +179,7 @@ def check_members(path: Path, version: str, target: str) -> None:
             if damaged:
                 raise ValueError(f"cannot read {damaged!r}")
     else:
+        license_member = f"{wrapper}/{LICENSE_BUNDLE}"
         with gzip.open(path, "rb") as stream, tarfile.open(fileobj=stream, mode="r|") as packed:
             for member in packed:
                 if member.name == binary_member and (member.mode & 0o111) == 0:
@@ -189,6 +190,11 @@ def check_members(path: Path, version: str, target: str) -> None:
                 if (not valid_size or member.mode != permissions or member.mtime != 0
                         or member.uid != 0 or member.gid != 0 or member.uname or member.gname):
                     raise ValueError(f"invalid file or directory: {member.name!r}")
+                if target.endswith("-musl") and member.name == license_member:
+                    extracted = packed.extractfile(member)
+                    notices = extracted.read().decode("utf-8") if extracted is not None else ""
+                    if "musl libc" not in notices or "Rich Felker" not in notices:
+                        raise ValueError("musl archive license bundle is missing musl libc COPYRIGHT notice")
                 names.append(member.name + "/" if is_dir else member.name)
             while stream.read(64 * 1024):
                 pass

@@ -8,6 +8,7 @@ Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then
 `baozi render INPUT preview.png --layout quad --mode clay,normals --json` for CPU geometry previews.
 `baozi convert IN OUT --target ENGINE` selects Unity, Unreal, Godot, Bevy, or web defaults.
 Use `--normal-handedness directx` to flip normal-map green or `opengl` to keep OpenGL `+Y`.
+(`lint`, `render`, `--target`, and `--normal-handedness` ship starting in `v0.2.0` or from a source build of this repository; `v0.1.1` provides `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.)
 
 - [SKILL.md](SKILL.md): Agent workflow for linting, rendering, dry-run conversion, and delivery verification
 - [crates/baozi-cli/README.md](crates/baozi-cli/README.md): Complete `baozi` CLI reference, JSON report schemas, install channels, completions, and man pages

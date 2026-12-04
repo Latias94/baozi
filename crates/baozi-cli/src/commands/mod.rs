@@ -146,6 +146,11 @@ fn sample_pose(
     if cancellation.is_cancelled() {
         return Err(EvalError::Cancelled.into());
     }
+    if let Some(index) = clip
+        && scene.animations.is_empty()
+    {
+        return Err(format!("animation clip index {index} is out of range (0 clips)").into());
+    }
     // The public pose evaluator accepts no token. Audit and preview poll it after sampling.
     let evaluator = SceneEvaluator::new();
     let mut pose = ScenePose::default();

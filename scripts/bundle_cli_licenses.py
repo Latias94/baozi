@@ -36,6 +36,8 @@ OBJC_REVISIONS = {
 OBJC_NOTICE_SHA256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
 OBJC_MIT_REVISION = "757cd841d0293341dbefd9b99d7548dec244ffde"
 OBJC_MIT_SHA256 = "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+MUSL_COPYRIGHT_PATH = ROOT / "scripts" / "licenses" / "musl" / "COPYRIGHT"
+MUSL_COPYRIGHT_SHA256 = "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
 BCDEC_RS_LICENSE = """MIT License
 
 Copyright (c) 2023 SMG
@@ -224,9 +226,20 @@ def dependency_notices(packages: Iterable[dict]) -> Iterator[str]:
             raise ValueError(f"{package['name']} {package['version']}: {error}") from error
 
 
+def musl_runtime_notice() -> str:
+    text = read_notice(MUSL_COPYRIGHT_PATH.parent, MUSL_COPYRIGHT_PATH.name)
+    actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if actual != MUSL_COPYRIGHT_SHA256:
+        raise ValueError(f"unexpected musl COPYRIGHT SHA-256: {actual}")
+    return f"musl libc (statically linked runtime)\nSPDX: MIT\n{notice_section('COPYRIGHT', text)}"
+
+
 def cli_license_notices(target: str, root: Path = ROOT) -> str:
     heading = f"Baozi CLI dependency licenses and notices\nTarget: {target}\n"
-    return "\n".join([heading, *dependency_notices(selected_dependencies(root, target))])
+    sections = [heading, *dependency_notices(selected_dependencies(root, target))]
+    if target.endswith("-musl"):
+        sections.append(musl_runtime_notice())
+    return "\n".join(sections)
 
 
 def markdown_crate_notices(packages: Iterable[dict]) -> Iterator[str]:

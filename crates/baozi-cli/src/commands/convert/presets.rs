@@ -4,7 +4,7 @@ use baozi::export::formats::gltf::GltfCompression;
 use baozi::image_codec::{
     DecodeLimits, FlipNormalGreen, Ktx2Supercompression, PackPbrChannels, TextureTranscoder,
 };
-use baozi::postprocess::{PassStage, SimplifyMesh};
+use baozi::postprocess::{GenerateBakedTextureTangents, PassStage, SimplifyMesh};
 use baozi::{ImportLimits, Pipeline, PostProcessFlags as Flags, SceneSpace};
 
 use crate::cli::{
@@ -40,7 +40,7 @@ impl From<Supercompression> for Ktx2Supercompression {
 pub(super) struct PresetOptions {
     pub(super) gltf_output: bool,
     pub(super) compress: Compression,
-    texture_format: TextureFormat,
+    pub(super) texture_format: TextureFormat,
     optimize: Option<bool>,
     mipmaps: bool,
     max_texture_size: Option<u32>,
@@ -59,7 +59,7 @@ impl PresetOptions {
         } else {
             Compression::None
         };
-        let texture_default = if web_target || web && gltf_output {
+        let texture_default = if web && gltf_output {
             TextureFormat::Web
         } else {
             TextureFormat::Preserve
@@ -134,7 +134,8 @@ impl PresetOptions {
         }
         let mut flags = Flags::empty();
         flags.set(Flags::FLIP_UVS, args.flip_uvs);
-        flags.set(Flags::GENERATE_TANGENTS, args.target.is_some());
+        let use_material_tangents =
+            args.target.is_some() && matches!(args.preset, Preset::None | Preset::Fast);
         let optimize = self.optimize == Some(true);
         if optimize {
             flags.insert(
@@ -157,7 +158,15 @@ impl PresetOptions {
         let transcoder = self.transcoder(decode_limits);
         let flip_green = self.normal_handedness(args) == NormalHandedness::Directx;
         let mut pipeline = match args.preset {
-            Preset::None if args.target.is_some() => Pipeline::realtime_quality(),
+            Preset::None if args.target.is_some() => Pipeline::from_flags(
+                Flags::TRIANGULATE
+                    | Flags::GENERATE_NORMALS
+                    | Flags::UNIFY_AND_JOIN_VERTICES
+                    | Flags::REMOVE_DEGENERATES
+                    | Flags::SANITIZE_INVALID_DATA
+                    | Flags::LIMIT_BONE_WEIGHTS
+                    | Flags::GENERATE_BOUNDS,
+            ),
             Preset::None
                 if flags.is_empty()
                     && target_space.is_none()
@@ -182,6 +191,10 @@ impl PresetOptions {
                 .with_target_space(target_space.take().unwrap_or(default_space)),
         }
         .with_flags(flags);
+        if use_material_tangents {
+            pipeline =
+                pipeline.insert_after(Flags::GENERATE_TANGENTS, GenerateBakedTextureTangents);
+        }
         if let Some(ratio) = args.simplify {
             pipeline = if ratio == 0.0 {
                 pipeline.with_simplify(SimplifyMesh::default().with_target_triangles(Some(0)))

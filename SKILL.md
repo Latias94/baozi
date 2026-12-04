@@ -9,7 +9,7 @@ Use `baozi` to diagnose and condition 3D assets from the command line. Read repo
 
 ## Install or Locate `baozi`
 
-Check which formats and engine targets are available in this build.
+Check which formats and engine targets are available in this build (`lint`, `render`, `--target`, and `--normal-handedness` require `baozi >= 0.2.0` or a source build from this branch; `v0.1.1` includes `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`).
 
 ```sh
 baozi --version
@@ -19,7 +19,7 @@ baozi formats --json
 Install the CLI using one of these channels.
 
 - Download a platform archive and verify it against `SHA256SUMS`. [GitHub Releases](https://github.com/Latias94/baozi/releases)
-- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later.
+- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later (prior to `v0.2.0`, install from a source checkout with `cargo install --locked --path crates/baozi-cli`).
 - Run `nix run --no-write-lock-file github:Latias94/baozi#baozi -- formats` through Nix.
 - For scripting, install the Python binding with `pip install baozi3d` or the TypeScript binding with `npm install @baozi3d/wasm`.
 
@@ -41,7 +41,7 @@ Read `findings[].code` and `hint`, then check `metrics` for signed volume, `min_
 baozi render input.glb preview.png --layout quad --mode clay,normals --json
 ```
 
-Open `preview-clay.png` and `preview-normals.png` to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. Read `outputs[].coverage` for rendered triangles, backfacing pixels, and unrendered points or lines. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. All four modes run on the CPU. Use a DCC tool or engine for full PBR textured look development and raytracing.
+Open `preview-clay.png` and `preview-normals.png` to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. Read `outputs[].coverage` for rendered triangles, backfacing pixels, and unrendered points or lines. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. All four modes run on the CPU with zero GPU dependencies. Pair with a lightweight viewer such as F3D or a DCC/engine when you also need shaded PBR textured look development or raytracing.
 
 Use `--pose-at SEC --clip INDEX` on both `lint` and `render` to check the same animated pose. Clip indices are zero-based.
 

@@ -71,7 +71,11 @@ class LicenseCommandTests(unittest.TestCase):
 
 class NativeArchiveTests(unittest.TestCase):
     version = "0.1.0"
-    licenses = b"Example dependency 1.2.3\nSPDX: MIT\nFull license terms\n"
+    licenses = (
+        b"Example dependency 1.2.3\nSPDX: MIT\nFull license terms\n\n"
+        b"musl libc (statically linked runtime)\nSPDX: MIT\n"
+        b"Copyright \xc2\xa9 2005-2020 Rich Felker, et al.\n"
+    )
     completions = {
         "bash": "completions/baozi.bash",
         "zsh": "completions/_baozi",
@@ -438,7 +442,11 @@ other = ["dep:workspace-only"]
         from bundle_cli_licenses import cli_license_notices
 
         linux = cli_license_notices("x86_64-unknown-linux-gnu", self.workspace)
+        musl = cli_license_notices("x86_64-unknown-linux-musl", self.workspace)
         windows = cli_license_notices("x86_64-pc-windows-msvc", self.workspace)
+        self.assertNotIn("musl libc", linux)
+        self.assertIn("musl libc (statically linked runtime)", musl)
+        self.assertIn("Copyright © 2005-2020 Rich Felker, et al.", musl)
         self.assertNotIn("encoding_rs 1.0.0", linux)
         self.assertIn("encoding_rs 1.0.0\nSPDX: MIT AND BSD-3-Clause", windows)
         self.assertIn("Full WHATWG notice\nWith copyright.\n", windows)

@@ -8,6 +8,7 @@ use baozi::eval::audit::{
     AuditConfig, AuditMetrics, AuditSeverity, AuditTarget, ImageAuditEntry, ImageAuditInput,
     audit_scene, audit_scene_at_pose,
 };
+use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportErrorKind, ExportMode, Exporter};
 use baozi::image_codec::inspect_image_data;
 use baozi::import::Severity;
@@ -272,7 +273,9 @@ fn simulate_export(
     let mut exporter = Exporter::default()
         .with_cancellation(cancellation.clone())
         .with_mode(ExportMode::Lenient)
-        .with_max_diagnostics(usize::MAX);
+        .with_max_diagnostics(usize::MAX)
+        .with_option(GltfBufferLayout::Embedded)
+        .with_option(GltfImageLayout::EmbeddedInBuffer);
     if progress {
         exporter = exporter.with_progress(|event| {
             OutputContext::progress("export", event.stage, event.fraction);
@@ -285,7 +288,7 @@ fn simulate_export(
                     .diagnostics
                     .into_iter()
                     .map(|diagnostic| {
-                        let expected = expected_loss(format, diagnostic.code);
+                        let expected = expected_loss(format, diagnostic.code, &diagnostic.message);
                         let (severity, code) = if expected {
                             (AuditSeverity::Info, "export.expected_loss")
                         } else {
@@ -344,9 +347,18 @@ fn simulate_export(
     })
 }
 
-fn expected_loss(format: ExportFormatArg, code: &str) -> bool {
-    use ExportFormatArg::{Ply, Stl, ThreeMf};
+fn expected_loss(format: ExportFormatArg, code: &str, message: &str) -> bool {
+    use ExportFormatArg::{Obj, Ply, Stl, ThreeMf};
 
+    if matches!(format, Obj) {
+        return matches!(
+            code,
+            "export.attachments" | "export.deformation" | "export.variants"
+        );
+    }
+    if matches!(format, ThreeMf) && code == "3mf.uv_channels" {
+        return !message.contains("has no matching UV channel");
+    }
     // Only known representation limits are expected. Geometry losses and new codes stay visible.
     matches!(format, Stl | Ply | ThreeMf)
         && matches!(
@@ -381,7 +393,6 @@ fn expected_loss(format: ExportFormatArg, code: &str) -> bool {
                 | "3mf.texture_binding"
                 | "3mf.texture_transform"
                 | "3mf.texture_name"
-                | "3mf.uv_channels"
                 | "3mf.unknown_uv_origin"
                 | "3mf.image"
                 | "3mf.image_name"

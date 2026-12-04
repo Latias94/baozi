@@ -1,9 +1,10 @@
 //! Render CPU geometry previews and write their coverage reports.
 
 use std::error::Error;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi::CancellationToken;
 use baozi::eval::preview::{
@@ -53,11 +54,23 @@ pub(super) fn run(
             modes.push(mode);
         }
     }
-    let mut outputs = Vec::new();
+    let mut planned = Vec::with_capacity(modes.len());
     let multiple = modes.len() > 1;
     for mode in modes {
         let mode_name = mode.as_str();
         let path = output_path(&args.output, mode_name, multiple)?;
+        if same_file_path(&args.input, &path)? {
+            return Err(format!(
+                "refusing to overwrite input asset {} with rendered PNG {}",
+                args.input.display(),
+                path.display()
+            )
+            .into());
+        }
+        planned.push((mode, mode_name, path));
+    }
+    let mut outputs = Vec::new();
+    for (mode, mode_name, path) in planned {
         let config = config.with_mode(mode.into());
         if progress {
             OutputContext::progress("render", mode_name, None);
@@ -171,6 +184,9 @@ fn output_path(path: &Path, mode: &str, multiple: bool) -> Result<PathBuf, Box<d
     if !multiple {
         return Ok(path.to_owned());
     }
+    if path.is_dir() {
+        return Ok(path.join(format!("{mode}.png")));
+    }
     if let Some(extension) = path
         .extension()
         .filter(|ext| ext.eq_ignore_ascii_case("png"))
@@ -182,9 +198,6 @@ fn output_path(path: &Path, mode: &str, multiple: bool) -> Result<PathBuf, Box<d
         name.push(format!("-{mode}."));
         name.push(extension);
         return Ok(path.with_file_name(name));
-    }
-    if path.is_dir() {
-        return Ok(path.join(format!("{mode}.png")));
     }
     let mut name = path
         .file_name()
@@ -199,15 +212,77 @@ fn output_path(path: &Path, mode: &str, multiple: bool) -> Result<PathBuf, Box<d
     Ok(path.with_file_name(name))
 }
 
+fn same_file_path(input: &Path, output: &Path) -> io::Result<bool> {
+    if input == output {
+        return Ok(true);
+    }
+    let input_canon = fs::canonicalize(input)?;
+    if let Ok(output_canon) = fs::canonicalize(output) {
+        if input_canon == output_canon {
+            return Ok(true);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let in_meta = fs::metadata(&input_canon)?;
+            let out_meta = fs::metadata(&output_canon)?;
+            if in_meta.dev() == out_meta.dev() && in_meta.ino() == out_meta.ino() {
+                return Ok(true);
+            }
+        }
+    } else if let (Some(parent), Some(file_name)) = (output.parent(), output.file_name()) {
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(parent_canon) = fs::canonicalize(dir)
+            && parent_canon.join(file_name) == input_canon
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn write_png(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
-    if let Some(parent) = path
+    static NEXT_TMP: AtomicUsize = AtomicUsize::new(0);
+    let parent = path
         .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
+        .filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent {
         fs::create_dir_all(parent)
             .map_err(|error| format!("create output directory {}: {error}", parent.display()))?;
     }
-    fs::write(path, bytes).map_err(|error| format!("write PNG {}: {error}", path.display()))?;
+    let dir = parent.unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    let (mut file, tmp_path) = loop {
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".baozi-render-{pid}-{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (file, candidate),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(
+                    format!("create temporary PNG {}: {error}", candidate.display()).into(),
+                );
+            }
+        }
+    };
+    let write_result = file.write_all(bytes).and_then(|()| file.flush());
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write PNG {}: {error}", path.display()).into());
+    }
+    if let Err(error) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("replace PNG {}: {error}", path.display()).into());
+    }
     Ok(())
 }
 

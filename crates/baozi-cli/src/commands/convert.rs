@@ -65,10 +65,7 @@ impl ConvertArgs {
             if self.writes("glb") && matches!(self.gltf_buffer, Buffer::Separate) {
                 return Err("A separate glTF buffer requires .gltf output.");
             }
-        } else if self
-            .texture_format
-            .is_some_and(|format| format.requires_gltf())
-        {
+        } else if options.texture_format.requires_gltf() {
             return Err("Web, WebP, and KTX2 texture formats require .gltf or .glb output.");
         } else if !matches!(options.compress, Compression::None)
             || !matches!(self.gltf_buffer, Buffer::Embedded)
