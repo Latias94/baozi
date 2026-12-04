@@ -14,6 +14,7 @@ mod error;
 pub mod meshlets;
 pub mod pack;
 mod pose;
+pub mod preview;
 pub mod quality;
 mod spatial;
 #[cfg(feature = "vrm")]

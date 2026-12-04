@@ -1,0 +1,265 @@
+use baozi_core::{
+    AttributeDomain, CancellationToken, LogicalMesh, MeshInstance, MeshInstanceId, NodeId,
+    Primitive, Scene, Vec3,
+};
+
+use crate::deform::{InstancePose, deform};
+use crate::{
+    EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled, checkpoint,
+};
+
+use super::{CoverageReport, PreviewError};
+
+pub(super) struct SceneInput<'a> {
+    pub(super) scene: &'a Scene,
+    pub(super) pose: Option<&'a ScenePose>,
+    pub(super) cancellation: Option<&'a CancellationToken>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MeshSource<'a> {
+    pub(super) mesh: &'a LogicalMesh,
+    instance: Option<(MeshInstanceId, &'a MeshInstance)>,
+}
+
+impl<'a> SceneInput<'a> {
+    pub(super) fn visit_meshes(
+        &self,
+        mut visit: impl FnMut(MeshSource<'a>) -> Result<(), PreviewError>,
+    ) -> Result<[usize; 2], PreviewError> {
+        let mut visible = 0;
+        let mut hidden = 0;
+        if self.scene.mesh_instances.is_empty() {
+            for (index, mesh) in self.scene.meshes.iter().enumerate() {
+                checkpoint(self.cancellation, index)?;
+                visit(MeshSource {
+                    mesh,
+                    instance: None,
+                })?;
+            }
+        } else {
+            for (id, instance) in self.scene.mesh_instances_iter() {
+                checkpoint(self.cancellation, id.index())?;
+                if self.is_visible(instance.node)? {
+                    visible += 1;
+                    let mesh = self
+                        .scene
+                        .mesh(instance.mesh)
+                        .ok_or(EvalError::InvalidData(
+                            "mesh instance references an unknown mesh",
+                        ))?;
+                    visit(MeshSource {
+                        mesh,
+                        instance: Some((id, instance)),
+                    })?;
+                } else {
+                    hidden += 1;
+                }
+            }
+        }
+        Ok([visible, hidden])
+    }
+
+    fn is_visible(&self, owner: NodeId) -> Result<bool, EvalError> {
+        let mut next = Some(owner);
+        let mut depth = 0;
+        while let Some(id) = next {
+            if depth == self.scene.nodes.len() {
+                return Err(EvalError::InvalidData("cyclic preview node ancestry"));
+            }
+            checkpoint(self.cancellation, depth)?;
+            let node = self.scene.node(id).ok_or(EvalError::InvalidData(
+                "preview node ancestry references an unknown node",
+            ))?;
+            if !self
+                .pose
+                .map_or(node.visible, |pose| pose.local_visibility()[id.index()])
+            {
+                return Ok(false);
+            }
+            next = node.parent;
+            depth += 1;
+        }
+        Ok(true)
+    }
+
+    fn sampled_pose(&self) -> Result<&'a ScenePose, EvalError> {
+        self.pose
+            .ok_or(EvalError::InvalidData("preview is missing a sampled pose"))
+    }
+}
+
+impl<'a> MeshSource<'a> {
+    pub(super) fn placement_count(self) -> usize {
+        self.instance
+            .and_then(|(_, instance)| instance.instance_transforms.as_ref())
+            .map_or(1, Vec::len)
+    }
+
+    pub(super) fn is_unplaced(self) -> bool {
+        self.instance.is_none()
+    }
+
+    pub(super) fn primitives(
+        self,
+        placement: usize,
+    ) -> impl Iterator<Item = PrimitivePlacement<'a>> {
+        self.mesh
+            .primitives
+            .iter()
+            .enumerate()
+            .map(move |(index, primitive)| PrimitivePlacement {
+                primitive,
+                index,
+                instance: self.instance.map(|(id, source)| (id, source, placement)),
+            })
+    }
+}
+
+pub(super) struct PrimitivePlacement<'a> {
+    pub(super) primitive: &'a Primitive,
+    index: usize,
+    instance: Option<(MeshInstanceId, &'a MeshInstance, usize)>,
+}
+
+impl PrimitivePlacement<'_> {
+    pub(super) fn positions<'a>(
+        &'a self,
+        input: &SceneInput<'_>,
+        evaluator: &SceneEvaluator,
+        scratch: &'a mut EvaluatedPrimitive,
+    ) -> Result<impl Iterator<Item = [f64; 3]> + 'a, EvalError> {
+        check_cancelled(input.cancellation)?;
+        let evaluated = if let Some((id, _, placement)) = self.instance {
+            evaluator.deform_positions_f64_at(
+                input.scene,
+                input.sampled_pose()?,
+                id,
+                placement,
+                self.index,
+                scratch,
+            )?;
+            check_cancelled(input.cancellation)?;
+            Some(scratch.positions_f64())
+        } else {
+            None
+        };
+        let source = &self.primitive.positions;
+        Ok((0..source.len())
+            .map(move |i| evaluated.map_or_else(|| source.get_f64(i), |rows| rows[i])))
+    }
+
+    pub(super) fn is_face_reflected(&self, scratch: &EvaluatedPrimitive, face: usize) -> bool {
+        self.instance.is_some() && scratch.is_face_reflected(face)
+    }
+
+    pub(super) fn normals<'a>(
+        &'a self,
+        input: &SceneInput<'_>,
+        scratch: &'a mut EvaluatedPrimitive,
+    ) -> Result<Option<&'a [[f32; 3]]>, EvalError> {
+        let primitive = self.primitive;
+        let Some(normals) = primitive.normals.as_ref().filter(|attribute| {
+            attribute.domain == AttributeDomain::Vertex
+                && attribute.values.len() == primitive.positions.len()
+        }) else {
+            return Ok(None);
+        };
+        let Some((id, source, placement)) = self.instance else {
+            return Ok(Some(&normals.values));
+        };
+        let sampled = InstancePose::new(
+            input.scene,
+            input.sampled_pose()?,
+            id,
+            source,
+            input.cancellation,
+        )?;
+        let local = source
+            .instance_transforms
+            .as_ref()
+            .map(|locals| locals[placement]);
+        // Frame-only deformation avoids narrowing the world positions a second time.
+        match deform(
+            primitive,
+            sampled.place(primitive, local)?,
+            sampled.morphs(primitive)?,
+            (false, true),
+            scratch,
+        ) {
+            Ok(()) => Ok(scratch.normals()),
+            Err(error @ (EvalError::Cancelled | EvalError::Allocation)) => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+/// Bounds and normalization are kept wide until each vertex has been recentered.
+pub(super) struct Recenter {
+    pub(super) center: [f64; 3],
+    pub(super) radius: f64,
+    pub(super) min: Vec3,
+    pub(super) max: Vec3,
+}
+
+impl Recenter {
+    pub(super) fn measure(
+        input: &SceneInput<'_>,
+        evaluator: &SceneEvaluator,
+        scratch: &mut EvaluatedPrimitive,
+        coverage: &mut CoverageReport,
+    ) -> Result<Self, PreviewError> {
+        let mut bounds: Option<([f64; 3], [f64; 3])> = None;
+        input.visit_meshes(|source| {
+            for placement in 0..source.placement_count() {
+                checkpoint(input.cancellation, placement)?;
+                for primitive in source.primitives(placement) {
+                    for (index, point) in
+                        primitive.positions(input, evaluator, scratch)?.enumerate()
+                    {
+                        checkpoint(input.cancellation, index)?;
+                        if !point.into_iter().all(f64::is_finite) {
+                            return Err(EvalError::NonFinite("preview position").into());
+                        }
+                        let (min, max) = bounds.get_or_insert((point, point));
+                        for (axis, value) in point.into_iter().enumerate() {
+                            min[axis] = min[axis].min(value);
+                            max[axis] = max[axis].max(value);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        let Some((min, max)) = bounds else {
+            return Ok(Self {
+                center: [0.0; 3],
+                radius: 1.0,
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+            });
+        };
+        let center = std::array::from_fn(|axis| min[axis].midpoint(max[axis]));
+        let radius = (0..3)
+            .map(|axis| (center[axis] - min[axis]).max(max[axis] - center[axis]))
+            .fold(0.0, f64::max);
+        let mut frame = Self {
+            center,
+            radius: if radius > 0.0 { radius } else { 1.0 },
+            min: Vec3::ZERO,
+            max: Vec3::ZERO,
+        };
+        frame.min = frame.position(min);
+        frame.max = frame.position(max);
+        coverage.bounds_min = Some(min);
+        coverage.bounds_max = Some(max);
+        coverage.recenter_offset_world = center;
+        Ok(frame)
+    }
+
+    pub(super) fn position(&self, point: [f64; 3]) -> Vec3 {
+        Vec3::from_array(std::array::from_fn(|axis| {
+            ((point[axis] - self.center[axis]) / self.radius) as f32
+        }))
+    }
+}

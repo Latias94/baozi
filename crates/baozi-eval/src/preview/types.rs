@@ -1,0 +1,408 @@
+use std::{error, fmt};
+
+use crate::EvalError;
+
+/// Surface coloring used by the diagnostic renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum PreviewMode {
+    /// Neutral clay lit by warm key, cool fill, and rim lighting.
+    #[default]
+    Clay,
+    /// World-space surface normals encoded as RGB.
+    Normals,
+    /// Bright triangle edges on a dark, depth-tested fill.
+    Wireframe,
+    /// Distinct colors for meshlet partitions, modulated by clay lighting.
+    Meshlets,
+}
+
+/// Direction from which an orthographic panel views the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PreviewView {
+    /// Looks toward the asset from its declared front axis.
+    Front,
+    /// Looks toward the asset from its rear.
+    Back,
+    /// Looks toward the asset from its left.
+    Left,
+    /// Looks toward the asset from its right.
+    Right,
+    /// Looks down along the declared up axis.
+    Top,
+    /// Looks up from beneath the asset.
+    Bottom,
+    /// Looks from above the front-right corner.
+    Iso,
+}
+
+impl PreviewView {
+    /// Returns the uppercase panel label for this view.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Front => "FRONT",
+            Self::Back => "BACK",
+            Self::Left => "LEFT",
+            Self::Right => "RIGHT",
+            Self::Top => "TOP",
+            Self::Bottom => "BOTTOM",
+            Self::Iso => "ISO",
+        }
+    }
+}
+
+/// Arrangement of the orthographic panels in a preview image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum PreviewLayout {
+    /// Front and right across the top, top and isometric across the bottom.
+    #[default]
+    Quad,
+    /// One view occupying the whole image.
+    Single(PreviewView),
+}
+
+/// Limits checked before allocating image buffers or expanding placements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PreviewBudget {
+    /// Maximum output width in pixels.
+    pub max_width: u32,
+    /// Maximum output height in pixels.
+    pub max_height: u32,
+    /// Maximum estimated bytes for image, depth, and working geometry buffers.
+    pub max_memory_bytes: usize,
+    /// Maximum candidate triangle count across all placements, before degeneracy checks.
+    pub max_triangles: usize,
+    /// Maximum vertex count across all placements, including points and lines.
+    pub max_vertices: usize,
+    /// Maximum number of visible placements, including unplaced mesh fallbacks.
+    pub max_instances: usize,
+}
+
+impl PreviewBudget {
+    /// Sets the maximum output width in pixels.
+    #[must_use]
+    pub const fn with_max_width(mut self, value: u32) -> Self {
+        self.max_width = value;
+        self
+    }
+
+    /// Sets the maximum output height in pixels.
+    #[must_use]
+    pub const fn with_max_height(mut self, value: u32) -> Self {
+        self.max_height = value;
+        self
+    }
+
+    /// Sets the working memory limit in bytes.
+    #[must_use]
+    pub const fn with_max_memory_bytes(mut self, value: usize) -> Self {
+        self.max_memory_bytes = value;
+        self
+    }
+
+    /// Sets the maximum candidate triangle count.
+    #[must_use]
+    pub const fn with_max_triangles(mut self, value: usize) -> Self {
+        self.max_triangles = value;
+        self
+    }
+
+    /// Sets the maximum expanded vertex count.
+    #[must_use]
+    pub const fn with_max_vertices(mut self, value: usize) -> Self {
+        self.max_vertices = value;
+        self
+    }
+
+    /// Sets the maximum visible placement count.
+    #[must_use]
+    pub const fn with_max_instances(mut self, value: usize) -> Self {
+        self.max_instances = value;
+        self
+    }
+}
+
+impl Default for PreviewBudget {
+    fn default() -> Self {
+        Self {
+            max_width: 2048,
+            max_height: 2048,
+            max_memory_bytes: 64 * 1024 * 1024,
+            max_triangles: 2_000_000,
+            max_vertices: 2_000_000,
+            max_instances: 10_000,
+        }
+    }
+}
+
+/// Output dimensions, visual options, and resource limits for a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PreviewConfig {
+    /// Output width in pixels.
+    pub width: u32,
+    /// Output height in pixels.
+    pub height: u32,
+    /// Arrangement of the orthographic views.
+    pub layout: PreviewLayout,
+    /// Surface coloring used in every panel.
+    pub mode: PreviewMode,
+    /// Draws a depth-tested grid when the world ground plane is near the geometry.
+    pub show_grid: bool,
+    /// Draws the view label and projected world axes when the panel has room.
+    pub show_overlay: bool,
+    /// Tints visible backfaces without changing which surfaces are counted.
+    pub highlight_backfaces: bool,
+    /// Limits checked before allocating render buffers.
+    pub budget: PreviewBudget,
+}
+
+impl PreviewConfig {
+    /// Creates a 512×512 single-view preview with the default visual options and budget.
+    #[must_use]
+    pub fn single(view: PreviewView) -> Self {
+        Self::default()
+            .with_layout(PreviewLayout::Single(view))
+            .with_width(512)
+            .with_height(512)
+    }
+
+    /// Sets the output width in pixels.
+    #[must_use]
+    pub const fn with_width(mut self, value: u32) -> Self {
+        self.width = value;
+        self
+    }
+
+    /// Sets the output height in pixels.
+    #[must_use]
+    pub const fn with_height(mut self, value: u32) -> Self {
+        self.height = value;
+        self
+    }
+
+    /// Sets the arrangement of orthographic views.
+    #[must_use]
+    pub const fn with_layout(mut self, value: PreviewLayout) -> Self {
+        self.layout = value;
+        self
+    }
+
+    /// Sets the coloring of surface fragments.
+    #[must_use]
+    pub const fn with_mode(mut self, value: PreviewMode) -> Self {
+        self.mode = value;
+        self
+    }
+
+    /// Sets the resource limits.
+    #[must_use]
+    pub const fn with_budget(mut self, value: PreviewBudget) -> Self {
+        self.budget = value;
+        self
+    }
+
+    /// Sets whether to draw the ground grid.
+    #[must_use]
+    pub const fn with_show_grid(mut self, value: bool) -> Self {
+        self.show_grid = value;
+        self
+    }
+
+    /// Sets whether to draw view labels and the orientation triads.
+    #[must_use]
+    pub const fn with_show_overlay(mut self, value: bool) -> Self {
+        self.show_overlay = value;
+        self
+    }
+
+    /// Sets whether to tint visible backfaces.
+    #[must_use]
+    pub const fn with_highlight_backfaces(mut self, value: bool) -> Self {
+        self.highlight_backfaces = value;
+        self
+    }
+}
+
+impl Default for PreviewConfig {
+    fn default() -> Self {
+        Self {
+            width: 1024,
+            height: 1024,
+            layout: PreviewLayout::Quad,
+            mode: PreviewMode::Clay,
+            show_grid: true,
+            show_overlay: true,
+            highlight_backfaces: true,
+            budget: PreviewBudget::default(),
+        }
+    }
+}
+
+/// A preview could not be produced.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PreviewError {
+    /// Scene data or a sampled pose could not be evaluated.
+    Eval(EvalError),
+    /// The requested dimensions are too small for the layout.
+    InvalidConfig(String),
+    /// Rendering would exceed a resource limit.
+    BudgetExceeded {
+        /// Name of the dimension, placement, geometry, or memory resource.
+        resource: &'static str,
+        /// Required amount, saturated at `usize::MAX` on arithmetic overflow.
+        requested: usize,
+        /// Configured limit for the resource.
+        limit: usize,
+    },
+    /// An operation observed a cancellation request.
+    Cancelled,
+}
+
+impl From<EvalError> for PreviewError {
+    fn from(error: EvalError) -> Self {
+        match error {
+            EvalError::Cancelled => Self::Cancelled,
+            other => Self::Eval(other),
+        }
+    }
+}
+
+impl fmt::Display for PreviewError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Eval(error) => error.fmt(formatter),
+            Self::InvalidConfig(message) => write!(formatter, "invalid preview config: {message}"),
+            Self::BudgetExceeded {
+                resource,
+                requested,
+                limit,
+            } => {
+                write!(
+                    formatter,
+                    "preview {resource} budget exceeded: requested {requested}, limit {limit}"
+                )
+            }
+            Self::Cancelled => formatter.write_str("preview rendering cancelled"),
+        }
+    }
+}
+
+impl error::Error for PreviewError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Self::Eval(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Opaque pixels in tightly packed, top-to-bottom RGBA8 row order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PreviewImage {
+    /// Number of pixels per row.
+    pub width: u32,
+    /// Number of rows.
+    pub height: u32,
+    /// Row-major red, green, blue, and alpha bytes with no row padding.
+    pub rgba: Vec<u8>,
+}
+
+/// Viewport and depth-tested surface coverage for one panel.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PanelReport {
+    /// Viewing direction.
+    pub view: PreviewView,
+    /// Uppercase label for the viewing direction.
+    pub label: &'static str,
+    /// Left edge in output pixels.
+    pub x: u32,
+    /// Top edge in output pixels.
+    pub y: u32,
+    /// Viewport width excluding dividers.
+    pub width: u32,
+    /// Viewport height excluding dividers.
+    pub height: u32,
+    /// Number of pixels with a visible surface fragment, before drawing guides.
+    pub covered_pixels: usize,
+    /// Number of covered pixels whose visible face points away from the camera.
+    pub backfacing_pixels: usize,
+}
+
+/// Geometry and pixel counts before adding visual guides or labels.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct CoverageReport {
+    /// Whether there are zero primitives across visible placements and the unplaced fallback.
+    pub is_empty_scene: bool,
+    /// Nondegenerate triangles submitted across placements, counted once for all views.
+    pub rendered_triangles: usize,
+    /// Mesh instance placements that submitted at least one triangle.
+    pub rendered_instances: usize,
+    /// Mesh instance records with visible owners, including batches with zero placements.
+    pub visible_mesh_instances: usize,
+    /// Mesh instance records with a hidden owner or ancestor in the sampled pose.
+    pub hidden_instances: usize,
+    /// Unplaced meshes that submitted triangles when the scene had no mesh instance records.
+    pub unplaced_meshes_rendered: usize,
+    /// Visible point primitives counted across placements.
+    pub unrendered_point_primitives: usize,
+    /// Point elements in those primitives, counted in corner order.
+    pub unrendered_points: usize,
+    /// Visible line primitives counted across placements.
+    pub unrendered_line_primitives: usize,
+    /// Segments in those primitives, including closing segments in loops.
+    pub unrendered_line_segments: usize,
+    /// Triangles discarded because their corners span zero area in render coordinates.
+    pub skipped_degenerate_triangles: usize,
+    /// Polygon faces discarded because their topology or geometry could not form a valid fan.
+    pub skipped_polygon_faces: usize,
+    /// Source surface faces submitted with reflected winding, counted once per placement.
+    pub reflected_faces: usize,
+    /// World-space center subtracted from evaluated vertices before narrowing to `f32`.
+    pub recenter_offset_world: [f64; 3],
+    /// Number of pixels with a visible surface fragment across all panels.
+    pub covered_pixel_count: usize,
+    /// Number of output pixels, including dividers, guides, and background.
+    pub total_pixel_count: usize,
+    /// Number of covered pixels whose visible face points away from its panel camera.
+    pub backfacing_pixel_count: usize,
+    /// World-space minimum over visible vertices, including points and lines.
+    pub bounds_min: Option<[f64; 3]>,
+    /// World-space maximum over visible vertices, including points and lines.
+    pub bounds_max: Option<[f64; 3]>,
+}
+
+/// The selected preview settings and observed geometry and pixel coverage.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PreviewReport {
+    /// Output width in pixels.
+    pub width: u32,
+    /// Output height in pixels.
+    pub height: u32,
+    /// Surface coloring used for the render.
+    pub mode: PreviewMode,
+    /// Arrangement of the rendered views.
+    pub layout: PreviewLayout,
+    /// Aggregate geometry and pixel coverage across panels.
+    pub coverage: CoverageReport,
+    /// Panels in reading order, from left to right and top to bottom.
+    pub panels: Vec<PanelReport>,
+}
+
+/// Rendered pixels and their corresponding diagnostic report.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PreviewOutput {
+    /// Preview pixels ready for display or encoding by a caller.
+    pub image: PreviewImage,
+    /// Diagnostic coverage for the rendered views.
+    pub report: PreviewReport,
+}

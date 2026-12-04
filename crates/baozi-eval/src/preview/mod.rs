@@ -1,0 +1,143 @@
+//! CPU-only orthographic diagnostic previews of a scene's geometry.
+//!
+//! Rendering produces an RGBA8 buffer and a coverage report. Each panel uses the visible
+//! scene's evaluated bounds and tests occlusion before adding the grid and orientation guides.
+
+use baozi_core::{CancellationToken, Scene};
+
+use crate::{EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled};
+
+mod budget;
+mod camera;
+mod geometry;
+mod grid;
+mod overlay;
+mod raster;
+mod scene;
+mod shading;
+mod topology;
+mod types;
+
+pub use types::{
+    CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
+    PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewView,
+};
+
+use budget::{Admission, image_pixels, reserve};
+use camera::{Basis, Camera, Viewports};
+use geometry::Geometry;
+use raster::Frame;
+use scene::{Recenter, SceneInput};
+
+const AXIS_COLORS: [[u8; 3]; 3] = [[241, 104, 111], [108, 216, 145], [108, 166, 255]];
+
+/// Renders a scene in its authored rest pose.
+///
+/// Checks budgets and cancellation before constructing the rest pose. Returns the same
+/// diagnostic output as [`render_pose_preview`] using a pose from [`ScenePose::from_rest`].
+pub fn render_scene_preview(
+    scene: &Scene,
+    config: &PreviewConfig,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    check_cancelled(cancellation)?;
+    let pixels = image_pixels(config)?;
+    Admission::scan(
+        &SceneInput {
+            scene,
+            pose: None,
+            cancellation,
+        },
+        config,
+        pixels,
+    )?;
+    let pose = ScenePose::from_rest(scene)?;
+    render_pose_preview(scene, &pose, config, cancellation)
+}
+
+/// Renders the visible geometry of a scene using a pose sampled from that scene.
+///
+/// Mesh instances inherit node visibility. When the scene has no mesh instance records,
+/// its authored meshes are rendered in mesh-local coordinates. Triangles are drawn on both
+/// sides, and points and lines contribute to bounds and coverage reporting.
+///
+/// Returns an error for incompatible scene or pose data, invalid dimensions, a resource limit
+/// exceeded during admission, or cooperative cancellation. The position evaluator and meshlet
+/// builder are polled for cancellation at primitive boundaries.
+pub fn render_pose_preview(
+    scene: &Scene,
+    pose: &ScenePose,
+    config: &PreviewConfig,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    check_cancelled(cancellation)?;
+    let pixels = image_pixels(config)?;
+    pose.check_scene_match(scene)?;
+    let input = SceneInput {
+        scene,
+        pose: Some(pose),
+        cancellation,
+    };
+    let mut admission = Admission::scan(&input, config, pixels)?;
+    let basis = Basis::new(scene.space)?;
+    let evaluator = SceneEvaluator::new();
+    let mut scratch = EvaluatedPrimitive::default();
+    let center = Recenter::measure(&input, &evaluator, &mut scratch, &mut admission.coverage)?;
+    let geometry = Geometry::build(
+        &input,
+        &center,
+        &mut admission,
+        basis.flip_winding,
+        config.mode,
+        &evaluator,
+        &mut scratch,
+    )?;
+    drop(scratch);
+
+    let viewports = Viewports::new(config.width as usize, config.height as usize, config.layout);
+    let mut frame = Frame::new(config, pixels, &viewports, cancellation)?;
+    let mut projected = Vec::new();
+    reserve(&mut projected, geometry.vertices.len())?;
+    let mut panels = Vec::new();
+    reserve(&mut panels, viewports.panels.iter().flatten().count())?;
+    let mut coverage = admission.coverage;
+    for (view, rect) in viewports.panels.into_iter().flatten() {
+        check_cancelled(cancellation)?;
+        let camera = Camera::new(view, rect, &basis, &center);
+        frame.draw(
+            &camera,
+            &basis,
+            config,
+            &geometry,
+            &mut projected,
+            cancellation,
+        )?;
+        let panel = frame.report_panel(view, &camera, config.mode, cancellation)?;
+        coverage.covered_pixel_count += panel.covered_pixels;
+        coverage.backfacing_pixel_count += panel.backfacing_pixels;
+        if config.show_grid && coverage.bounds_min.is_some() {
+            grid::draw(&mut frame, &camera, &basis, &center, cancellation)?;
+        }
+        if config.show_overlay {
+            overlay::draw(&mut frame, view, &camera);
+        }
+        panels.push(panel);
+    }
+    check_cancelled(cancellation)?;
+    let (width, height) = (config.width, config.height);
+    Ok(PreviewOutput {
+        image: PreviewImage {
+            width,
+            height,
+            rgba: frame.rgba,
+        },
+        report: PreviewReport {
+            width,
+            height,
+            mode: config.mode,
+            layout: config.layout,
+            coverage,
+            panels,
+        },
+    })
+}
