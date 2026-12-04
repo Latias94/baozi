@@ -1,19 +1,18 @@
 //! Confine external imports to a single root and fingerprint the files they observed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use baozi::import::{SharedByteBudget, io::AssetHandle};
-use baozi::model::csg::CsgControl;
 use baozi::model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
 use baozi::model::recipe::compute_build_key;
 use baozi::model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
 use baozi::{
     AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, ExternalRefPolicy,
-    FsAssetIo, ImportLimits, IoError,
+    FsAssetIo, ImportLimits, IoError, SharedBytes,
 };
 
 use crate::commands::{importer, paths::canonical_destination};
@@ -39,7 +38,7 @@ fn recipe_io_error(error: io::Error) -> ModelError {
 }
 
 pub(super) struct Resolver<'a> {
-    io: PinnedIo,
+    io: SnapshotIo<'a>,
     pub(super) resolved_inputs: Vec<PathBuf>,
     pub(super) diagnostics: Vec<Diagnostic>,
     strict: bool,
@@ -60,10 +59,12 @@ impl<'a> Resolver<'a> {
             )));
         }
         Ok(Self {
-            io: PinnedIo {
+            io: SnapshotIo {
                 fs: FsAssetIo::new(&root).with_policy(ExternalRefPolicy::SameRoot),
                 root,
                 refusal: Mutex::default(),
+                cache: Mutex::default(),
+                cancellation,
             },
             resolved_inputs: vec![recipe],
             diagnostics: Vec::new(),
@@ -76,8 +77,6 @@ impl<'a> Resolver<'a> {
         &mut self,
         path: &AssetPath,
         status: AssetObservation,
-        ledger: &mut ModelLedger,
-        max_file: u64,
     ) -> Result<String, ModelError> {
         let file = self.io.root.join(path.as_str());
         // Retain the logical path as well as the physical input for alias checks.
@@ -85,34 +84,20 @@ impl<'a> Resolver<'a> {
         if let Ok(canonical) = fs::canonicalize(&file) {
             self.resolved_inputs.push(canonical);
         }
-        let handle = match self.io.open(path) {
-            Ok(handle) => handle,
-            Err(IoError::Io(error))
-                if error.kind() == io::ErrorKind::NotFound
-                    && status == AssetObservation::Missing =>
+        let cache = self.io.cache.get_mut().expect("asset cache mutex");
+        match (cache.files.get(path), status) {
+            (Some(Some(file)), AssetObservation::Loaded { byte_len, .. })
+                if file.bytes.len() as u64 == byte_len =>
             {
-                return Ok("missing".into());
+                Ok(file.digest.clone())
             }
-            Err(error) => return Err(asset_error(path, error)),
-        };
-        let max_bytes = (ledger.budget().max_memory_bytes - ledger.usage().memory_bytes) as u64;
-        let (digest, len) = match handle {
-            AssetHandle::Bytes(bytes) => {
-                digest_reader(bytes.as_ref(), max_file.min(max_bytes), self.cancellation)
-            }
-            AssetHandle::Stream(stream) => {
-                digest_reader(stream, max_file.min(max_bytes), self.cancellation)
-            }
-        }?;
-        match status {
-            AssetObservation::Loaded { byte_len, .. } if len == byte_len => {}
-            AssetObservation::Missing | AssetObservation::Loaded { .. } => {
-                return Err(asset_error(path, "file changed during compilation"));
-            }
-            _ => {}
+            (Some(Some(file)), AssetObservation::Failed) => Ok(file.digest.clone()),
+            (Some(None), AssetObservation::Missing) => Ok("missing".into()),
+            _ => Err(asset_error(
+                path,
+                "import observation has no matching asset snapshot",
+            )),
         }
-        ledger.charge_memory(len as usize)?;
-        Ok(digest)
     }
 }
 
@@ -139,20 +124,20 @@ impl ExternalAssetResolver for Resolver<'_> {
             )
             .with_max_nodes(defaults.max_nodes.min(budget.max_nodes))
             .with_max_depth(defaults.max_depth.min(budget.max_depth));
+        let cache = self.io.cache.get_mut().expect("asset cache mutex");
+        cache.max_file = limits.max_file_bytes;
+        cache.remaining = limits.max_total_bytes;
         let result =
             importer(self.strict, limits, None, self.cancellation).read_asset(&self.io, &path);
         if let Some(refusal) = self.io.refusal.get_mut().expect("asset IO mutex").take() {
             return Err(asset_error(&path, refusal));
         }
         let report = result.map_err(|error| asset_error(&path, error))?;
+        let cache = self.io.cache.get_mut().expect("asset cache mutex");
+        ledger.charge_memory((limits.max_total_bytes - cache.remaining) as usize)?;
         let mut digests = BTreeMap::new();
         for observed in report.observed_assets {
-            let digest = self.fingerprint(
-                &observed.path,
-                observed.status,
-                ledger,
-                limits.max_file_bytes,
-            )?;
+            let digest = self.fingerprint(&observed.path, observed.status)?;
             digests.insert(observed.path.as_str().to_owned(), digest);
         }
         self.diagnostics.extend(report.diagnostics);
@@ -171,59 +156,51 @@ fn asset_error(path: impl std::fmt::Display, error: impl std::fmt::Display) -> M
     )
 }
 
-// Reuse the kernel's framed SHA-256 function on bounded, fixed-size hex blocks.
-// Feeding each result into the next block covers arbitrary binary input with constant storage.
-fn digest_reader(
-    reader: impl Read,
-    max_bytes: u64,
-    cancellation: &CancellationToken,
-) -> Result<(String, u64), ModelError> {
+// Keep the existing framed SHA-256 fingerprint for arbitrary binary assets.
+fn digest_bytes(bytes: &[u8], cancellation: &CancellationToken) -> Result<String, IoError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut buffer = Vec::with_capacity(8192);
     let mut hex = [0; 16384];
-    let mut len = 0u64;
-    let mut digest = compute_build_key("", &BTreeMap::new(), "kitbash file v1");
-    let control = CsgControl {
-        cancel: Some(cancellation),
-        deadline: None,
-    };
-    let mut reader = reader.take(max_bytes + 1);
-    loop {
-        control.check()?;
-        buffer.clear();
-        let count = (&mut reader)
-            .take(8192)
-            .read_to_end(&mut buffer)
-            .map_err(|error| asset_error("fingerprint", error))?;
-        len += count as u64;
-        if len > max_bytes {
-            return Err(ModelError::new(
-                ModelErrorKind::BudgetExceeded,
-                "external asset exceeds byte budget",
-            ));
-        }
-        if count == 0 {
-            return Ok((digest, len));
+    let empty = BTreeMap::new();
+    let mut digest = compute_build_key("", &empty, "kitbash file v1");
+    for chunk in bytes.chunks(hex.len() / 2) {
+        if cancellation.is_cancelled() {
+            return Err(IoError::Cancelled);
         }
         let (pairs, _) = hex.as_chunks_mut::<2>();
-        for (byte, pair) in buffer.iter().zip(pairs) {
+        for (byte, pair) in chunk.iter().zip(pairs) {
             pair[0] = HEX[usize::from(byte >> 4)];
             pair[1] = HEX[usize::from(byte & 0x0f)];
         }
-        let block = std::str::from_utf8(&hex[..count * 2]).expect("hex is ASCII");
-        digest = compute_build_key(&digest, &BTreeMap::new(), block);
+        let block = std::str::from_utf8(&hex[..chunk.len() * 2]).expect("hex is ASCII");
+        digest = compute_build_key(&digest, &empty, block);
     }
+    Ok(digest)
 }
 
-struct PinnedIo {
+struct AssetSnapshot {
+    bytes: SharedBytes,
+    digest: String,
+}
+
+#[derive(Default)]
+struct SnapshotCache {
+    // A missing dependency also stays missing for the remainder of this build.
+    files: HashMap<AssetPath, Option<AssetSnapshot>>,
+    max_file: u64,
+    remaining: u64,
+}
+
+struct SnapshotIo<'a> {
     fs: FsAssetIo,
     root: PathBuf,
+    cache: Mutex<SnapshotCache>,
+    cancellation: &'a CancellationToken,
     // Some importers recover from sidecar errors in lenient mode. A path policy
     // violation must still fail the entire recipe.
     refusal: Mutex<Option<String>>,
 }
 
-impl PinnedIo {
+impl SnapshotIo<'_> {
     fn check_path(&self, path: &AssetPath) -> Result<(), IoError> {
         self.fs.check_resolved_reference(path, path)?;
         let destination = canonical_destination(&self.root.join(path.as_str()))?;
@@ -248,14 +225,63 @@ impl PinnedIo {
         }
         result
     }
+
+    fn snapshot(&self, path: &AssetPath, max_bytes: u64) -> Result<AssetSnapshot, IoError> {
+        self.check_path(path)?;
+        let handle = self.fs.open(path)?;
+        let bytes = match handle {
+            AssetHandle::Bytes(bytes) => {
+                check_snapshot_limit(bytes.len() as u64, max_bytes)?;
+                bytes
+            }
+            AssetHandle::Stream(mut stream) => {
+                let len = stream.seek(SeekFrom::End(0))?;
+                check_snapshot_limit(len, max_bytes)?;
+                stream.rewind()?;
+                let len = usize::try_from(len).map_err(io::Error::other)?;
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(len).map_err(io::Error::other)?;
+                bytes.resize(len, 0);
+                for chunk in bytes.chunks_mut(64 * 1024) {
+                    if self.cancellation.is_cancelled() {
+                        return Err(IoError::Cancelled);
+                    }
+                    stream.read_exact(chunk)?;
+                }
+                if stream.read(&mut [0])? != 0 {
+                    return Err(io::Error::other("file grew while capturing asset snapshot").into());
+                }
+                bytes.into()
+            }
+        };
+        let digest = digest_bytes(&bytes, self.cancellation)?;
+        Ok(AssetSnapshot { bytes, digest })
+    }
 }
 
-impl AssetIo for PinnedIo {
+impl AssetIo for SnapshotIo<'_> {
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
-        self.enforce(
-            path.as_str(),
-            self.check_path(path).and_then(|()| self.fs.open(path)),
-        )
+        if self.cancellation.is_cancelled() {
+            return Err(IoError::Cancelled);
+        }
+        let mut cache = self.cache.lock().expect("asset cache mutex");
+        if let Some(file) = cache.files.get(path) {
+            return snapshot_handle(file.as_ref());
+        }
+        let overhead =
+            (size_of::<(AssetPath, Option<AssetSnapshot>)>() + path.as_str().len() + 64) as u64;
+        check_snapshot_limit(overhead, cache.remaining)?;
+        let max_bytes = cache.max_file.min(cache.remaining - overhead);
+        let file = match self.enforce(path.as_str(), self.snapshot(path, max_bytes)) {
+            Ok(file) => Some(file),
+            Err(IoError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        cache.files.try_reserve(1).map_err(io::Error::other)?;
+        cache.remaining -= overhead + file.as_ref().map_or(0, |file| file.bytes.len() as u64);
+        let handle = snapshot_handle(file.as_ref());
+        cache.files.insert(path.clone(), file);
+        handle
     }
 
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
@@ -300,6 +326,22 @@ impl AssetIo for PinnedIo {
     }
 }
 
+fn check_snapshot_limit(actual: u64, maximum: u64) -> Result<(), IoError> {
+    if actual > maximum {
+        return Err(IoError::LimitExceeded {
+            resource: "asset snapshot bytes",
+            maximum,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+fn snapshot_handle(file: Option<&AssetSnapshot>) -> Result<AssetHandle, IoError> {
+    file.map(|file| AssetHandle::Bytes(file.bytes.clone()))
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into())
+}
+
 fn reject_parent_segments(reference: &str) -> Result<(), IoError> {
     if reference
         .split(['/', '\\'])
@@ -308,5 +350,49 @@ fn reject_parent_segments(reference: &str) -> Result<(), IoError> {
         Err(IoError::OutsideRoot)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprints_and_reopens_the_bytes_imported_before_a_same_length_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let path = AssetPath::new("triangle.obj").unwrap();
+        let file = root.join(path.as_str());
+        let original = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        let edited = b"v 0 0 0\nv 2 0 0\nv 0 1 0\nf 1 2 3\n";
+        fs::write(&file, original).unwrap();
+        let cancellation = CancellationToken::new();
+        let mut resolver = Resolver::new(root, file.clone(), false, &cancellation).unwrap();
+        let limits = ImportLimits::default();
+        let cache = resolver.io.cache.get_mut().unwrap();
+        cache.max_file = original.len() as u64 - 1;
+        cache.remaining = 4096;
+        assert!(matches!(
+            resolver.io.open(&path),
+            Err(IoError::LimitExceeded { .. })
+        ));
+        resolver.io.cache.get_mut().unwrap().max_file = limits.max_file_bytes;
+        let report = importer(false, limits, None, &cancellation)
+            .read_asset(&resolver.io, &path)
+            .unwrap();
+        let observed = &report.observed_assets[0];
+        fs::write(file, edited).unwrap();
+
+        assert_eq!(observed.path, path);
+        assert_eq!(
+            resolver.fingerprint(&path, observed.status).unwrap(),
+            digest_bytes(original, &cancellation).unwrap()
+        );
+        let AssetHandle::Bytes(bytes) = resolver.io.open(&path).unwrap() else {
+            panic!("asset must be backed by shared bytes");
+        };
+        assert_eq!(bytes.as_ref(), original);
+        let cache = resolver.io.cache.get_mut().unwrap();
+        assert!(bytes.ptr_eq(&cache.files[&path].as_ref().unwrap().bytes));
     }
 }

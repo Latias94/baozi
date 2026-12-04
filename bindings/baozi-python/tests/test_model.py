@@ -137,6 +137,37 @@ class ModelTests(unittest.TestCase):
             solid.compile(cancellation=token)
         self.assertEqual(cancelled.exception.code, "model.cancelled")
 
+    def test_fixed_radial_arrays_share_the_encoding_budget(self):
+        solid = model.Solid.box((1, 1, 1))
+        first = solid.array_radial(3, radius=2, rotate_items=False)
+        second = solid.array_radial(3, radius=4, rotate_items=False)
+        assembly = model.Assembly().add(first).add(second)
+        with self.assertRaises(BaoziLimitExceededError) as limited:
+            assembly._recipe_json({"max_instances": 5})
+        self.assertEqual(limited.exception.code, "model.budget_exceeded")
+        self.assertIn("instances", limited.exception.message)
+        with self.assertRaises(BaoziLimitExceededError):
+            assembly.compile(budget={"max_instances": 5})
+        with self.assertRaises(BaoziLimitExceededError) as limited:
+            assembly._recipe_json({"max_nodes": 10})
+        self.assertIn("nodes", limited.exception.message)
+        assembly._recipe_json({"max_nodes": 11, "max_instances": 8})
+        assembly.compile(budget={"max_nodes": 11, "max_instances": 16})
+
+        duplicate = solid.array_radial(3, radius=2, rotate_items=False)
+        shared = model.Assembly().add(first).add(duplicate)
+        encoded = json.loads(shared._recipe_json({"max_nodes": 7, "max_instances": 5}))
+        self.assertEqual(encoded["roots"][0]["source"], encoded["roots"][1]["source"])
+
+    def test_recipe_encoder_checks_the_serialized_byte_count(self):
+        assembly = model.Assembly(name="é").add(model.Solid.box((1, 1, 1)))
+        encoded = assembly._recipe_json()
+        length = len(encoded.encode("utf-8"))
+        self.assertEqual(assembly._recipe_json({"max_recipe_bytes": length}), encoded)
+        with self.assertRaises(BaoziLimitExceededError) as limited:
+            assembly._recipe_json({"max_recipe_bytes": length - 1})
+        self.assertIn("recipe bytes", limited.exception.message)
+
     def test_profiles_selectors_sockets_and_animation(self):
         profile = model.Profile2D.rect(4, 3)
         beveled = profile.chamfer_corner(0, 0.2).fillet_corner(2, 0.2)

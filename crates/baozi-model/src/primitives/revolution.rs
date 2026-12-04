@@ -19,7 +19,23 @@ pub fn make_cylinder(
     height: f64,
     segments: u32,
 ) -> Result<PolyMesh, ModelError> {
-    let count = segments_count(segments, 3)?;
+    make_cylinder_with_budget(
+        radius_bottom,
+        radius_top,
+        height,
+        segments,
+        &ModelBudget::default(),
+    )
+}
+
+pub(crate) fn make_cylinder_with_budget(
+    radius_bottom: f64,
+    radius_top: f64,
+    height: f64,
+    segments: u32,
+    budget: &ModelBudget,
+) -> Result<PolyMesh, ModelError> {
+    let count = segments_count(segments, 3, budget)?;
     if !positive_finite(height)
         || !valid_radius(radius_bottom)
         || !valid_radius(radius_top)
@@ -52,8 +68,17 @@ pub fn make_cylinder(
 ///
 /// `segments_u` counts longitudes and `segments_v` counts latitude intervals.
 pub fn make_sphere(radius: f64, segments_u: u32, segments_v: u32) -> Result<PolyMesh, ModelError> {
-    let count = segments_count(segments_u, 3)?;
-    let latitudes = segments_count(segments_v, 2)?;
+    make_sphere_with_budget(radius, segments_u, segments_v, &ModelBudget::default())
+}
+
+pub(crate) fn make_sphere_with_budget(
+    radius: f64,
+    segments_u: u32,
+    segments_v: u32,
+    budget: &ModelBudget,
+) -> Result<PolyMesh, ModelError> {
+    let count = segments_count(segments_u, 3, budget)?;
+    let latitudes = segments_count(segments_v, 2, budget)?;
     if !positive_finite(radius) {
         return Err(invalid_primitive(
             "sphere radius must be finite and positive",
@@ -66,7 +91,7 @@ pub fn make_sphere(radius: f64, segments_u: u32, segments_v: u32) -> Result<Poly
         points.push([radius * angle.cos(), radius * angle.sin()]);
     }
     points.push([0.0, radius]);
-    build_surface(&points, count, false, false)
+    build_surface(&points, count, false, false, budget)
 }
 
 /// Creates a centered Y-axis capsule with spherical ends.
@@ -79,8 +104,24 @@ pub fn make_capsule(
     segments_u: u32,
     segments_v: u32,
 ) -> Result<PolyMesh, ModelError> {
-    let count = segments_count(segments_u, 3)?;
-    let latitudes = segments_count(segments_v, 1)?;
+    make_capsule_with_budget(
+        radius,
+        cylinder_height,
+        segments_u,
+        segments_v,
+        &ModelBudget::default(),
+    )
+}
+
+pub(crate) fn make_capsule_with_budget(
+    radius: f64,
+    cylinder_height: f64,
+    segments_u: u32,
+    segments_v: u32,
+    budget: &ModelBudget,
+) -> Result<PolyMesh, ModelError> {
+    let count = segments_count(segments_u, 3, budget)?;
+    let latitudes = segments_count(segments_v, 1, budget)?;
     if !positive_finite(radius) || !valid_radius(cylinder_height) {
         return Err(invalid_primitive(
             "invalid capsule radius or straight-section height",
@@ -102,7 +143,7 @@ pub fn make_capsule(
         points.push([radius * angle.cos(), half + radius * angle.sin()]);
     }
     points.push([0.0, half + radius]);
-    build_surface(&points, count, false, false)
+    build_surface(&points, count, false, false, budget)
 }
 
 /// Creates a centered Y-axis ring torus with a nonzero central hole.
@@ -112,8 +153,24 @@ pub fn make_torus(
     major_segments: u32,
     minor_segments: u32,
 ) -> Result<PolyMesh, ModelError> {
-    let count = segments_count(major_segments, 3)?;
-    let tube_count = segments_count(minor_segments, 3)?;
+    make_torus_with_budget(
+        major_radius,
+        minor_radius,
+        major_segments,
+        minor_segments,
+        &ModelBudget::default(),
+    )
+}
+
+pub(crate) fn make_torus_with_budget(
+    major_radius: f64,
+    minor_radius: f64,
+    major_segments: u32,
+    minor_segments: u32,
+    budget: &ModelBudget,
+) -> Result<PolyMesh, ModelError> {
+    let count = segments_count(major_segments, 3, budget)?;
+    let tube_count = segments_count(minor_segments, 3, budget)?;
     if !positive_finite(minor_radius) || !major_radius.is_finite() || major_radius <= minor_radius {
         return Err(invalid_primitive(
             "torus major radius must exceed its positive minor radius",
@@ -128,7 +185,7 @@ pub fn make_torus(
             ]
         })
         .collect();
-    build_surface(&points, count, true, false)
+    build_surface(&points, count, true, false, budget)
 }
 
 /// Revolves a closed meridian polygon around Y, preserving the supplied heights.
@@ -138,8 +195,15 @@ pub fn make_torus(
 /// point is accepted. Either winding direction is accepted. Boundary segments
 /// on the axis produce no surface, and axis-touching ends use single pole vertices.
 pub fn revolve_profile(points_rz: &[[f64; 2]], segments: u32) -> Result<PolyMesh, ModelError> {
-    let count = segments_count(segments, 3)?;
-    let budget = ModelBudget::default();
+    revolve_profile_with_budget(points_rz, segments, &ModelBudget::default())
+}
+
+pub(crate) fn revolve_profile_with_budget(
+    points_rz: &[[f64; 2]],
+    segments: u32,
+    budget: &ModelBudget,
+) -> Result<PolyMesh, ModelError> {
+    let count = segments_count(segments, 3, budget)?;
     let points = if points_rz.len() > 1 && points_rz.first() == points_rz.last() {
         &points_rz[..points_rz.len() - 1]
     } else {
@@ -176,7 +240,7 @@ pub fn revolve_profile(points_rz: &[[f64; 2]], segments: u32) -> Result<PolyMesh
     if signed_area < 0.0 {
         profile.outer.reverse();
     }
-    profile.validate(&budget)?;
+    profile.validate(budget)?;
 
     let points = &profile.outer;
     let meridian: Vec<_> = points
@@ -188,15 +252,15 @@ pub fn revolve_profile(points_rz: &[[f64; 2]], segments: u32) -> Result<PolyMesh
             (point[0] != 0.0 || previous[0] != 0.0 || next[0] != 0.0).then_some(point)
         })
         .collect();
-    build_surface(&meridian, count, true, true)
+    build_surface(&meridian, count, true, true, budget)
 }
 
 fn valid_radius(value: f64) -> bool {
     value.is_finite() && value >= 0.0
 }
 
-fn segments_count(value: u32, minimum: u32) -> Result<usize, ModelError> {
-    ModelLedger::new(&ModelBudget::default()).check_segments(value)?;
+fn segments_count(value: u32, minimum: u32, budget: &ModelBudget) -> Result<usize, ModelError> {
+    ModelLedger::new(budget).check_segments(value)?;
     if value < minimum {
         return Err(invalid_primitive("too few surface subdivisions"));
     }
@@ -208,6 +272,7 @@ fn build_surface(
     count: usize,
     closed: bool,
     planar_caps: bool,
+    budget: &ModelBudget,
 ) -> Result<PolyMesh, ModelError> {
     let bands = points.len() - usize::from(!closed);
     let vertices = points.iter().try_fold(0_usize, |total, point| {
@@ -216,7 +281,7 @@ fn build_surface(
             .ok_or_else(overflow)
     })?;
     let triangles = product(product(bands, count)?, 2)?;
-    ModelLedger::new(&ModelBudget::default()).charge_geometry(vertices, triangles)?;
+    ModelLedger::new(budget).charge_geometry(vertices, triangles)?;
     let mut mesh = MeshBuilder::new(vertices, product(bands, count)?);
     let rings: Vec<_> = points
         .iter()

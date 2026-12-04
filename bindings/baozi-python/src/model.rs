@@ -154,18 +154,21 @@ fn model_budget(config: Option<&Bound<'_, PyDict>>) -> PyResult<ModelBudget> {
     Ok(budget)
 }
 
-/// Checks the v1 placement count before Python materializes a radial group.
+/// Checks the cumulative work of one Python recipe encoder.
 #[pyfunction]
-#[pyo3(signature = (count, *, budget=None))]
-fn _check_model_placements(
+#[pyo3(signature = (nodes, placements, recipe_bytes=0, *, budget=None))]
+fn _check_model_encoding(
     py: Python<'_>,
-    count: usize,
+    nodes: usize,
+    placements: usize,
+    recipe_bytes: usize,
     budget: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
     let mut ledger = ModelLedger::new(&model_budget(budget)?);
     ledger
-        .charge_nodes(count)
-        .and_then(|()| ledger.charge_instances(count))
+        .charge_nodes(nodes)
+        .and_then(|()| ledger.charge_instances(placements))
+        .and_then(|()| ledger.charge_recipe_bytes(recipe_bytes))
         .map_err(|err| error::model(py, err))
 }
 
@@ -298,6 +301,6 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ModelDiagnostic>()?;
     module.add_function(wrap_pyfunction!(canonicalize_recipe_json, module)?)?;
     module.add_function(wrap_pyfunction!(compile_recipe_json, module)?)?;
-    module.add_function(wrap_pyfunction!(_check_model_placements, module)?)?;
+    module.add_function(wrap_pyfunction!(_check_model_encoding, module)?)?;
     Ok(())
 }

@@ -2,10 +2,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_core::{
-    AttributeDomain, FrontFaceWinding, Handedness, MeshInstance, NodeId, Primitive, Scene,
-    TexcoordValues, TopologyKind, ValidationError,
+    AttributeDomain, FrontFaceWinding, MeshInstance, NodeId, Primitive, Scene, TexcoordValues,
+    TopologyKind, ValidationError,
 };
 
+use super::uv::{external_uvs_need_flip, flip_uv};
 use super::{DEFAULT_MATERIAL_SLOT, asset_error, core_affine_to_row_major, scene_space_matrix};
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
@@ -24,8 +25,21 @@ pub fn external_scene_bounds(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Option<Aabb64>, ModelError> {
+    transformed_external_scene_bounds(scene, &IDENTITY, ledger, control)
+}
+
+pub(crate) fn transformed_external_scene_bounds(
+    scene: &Scene,
+    parent: &Mat4D,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Option<Aabb64>, ModelError> {
     let mut bounds: Option<Aabb64> = None;
-    visit_primitives(scene, None, false, ledger, control, |source, ledger| {
+    let apply_parent = *parent != IDENTITY;
+    visit_primitives(scene, None, false, ledger, control, |mut source, ledger| {
+        if apply_parent {
+            source.matrix = mul(parent, &source.matrix);
+        }
         ledger.charge_geometry(source.primitive.positions.len(), 0)?;
         for vertex in 0..source.primitive.positions.len() {
             if vertex.is_multiple_of(1024) {
@@ -44,8 +58,9 @@ pub fn external_scene_bounds(
 /// Extracts a static closed solid from visible mesh placements in metric modeling space.
 ///
 /// A node filter matches node names exactly. Triangle lists, strips, fans, and polygon
-/// faces retain authored UV0 values and base materials. Coincident placed vertices are
-/// welded exactly across primitive boundaries, including across material subsets.
+/// faces retain base materials and convert authored UV0 to the modeling UV origin.
+/// Coincident placed vertices are welded exactly across primitive boundaries, including
+/// across material subsets.
 pub fn extract_closed_solid_from_scene(
     scene: &Scene,
     node_filter: Option<&str>,
@@ -69,13 +84,14 @@ pub(crate) fn extract_closed_solid_with_control(
     control: CsgControl<'_>,
 ) -> Result<PolyMesh, ModelError> {
     let mut builder = SolidBuilder::default();
+    let flip = external_uvs_need_flip(scene.space);
     visit_primitives(
         scene,
         node_filter,
         true,
         ledger,
         control,
-        |source, ledger| builder.append(source, material_override, ledger, control),
+        |source, ledger| builder.append(source, material_override, flip, ledger, control),
     )?;
     let result = builder.finish(scene);
     control.check()?;
@@ -139,8 +155,7 @@ fn visit_primitives(
             |token| scene.validate_with_policy(token, Scene::validate),
         )
         .map_err(|error| scene_validation(scene, error))?;
-    let change_winding = (scene.space.handedness == Some(Handedness::LeftHanded))
-        ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
+    let change_winding = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
     let mut pending = Vec::new();
     pending.extend(scene.roots.iter().rev().map(|&id| Pending {
         id,
@@ -271,6 +286,7 @@ impl SolidBuilder {
         &mut self,
         source: PrimitiveSource<'_>,
         material_override: Option<MaterialSlotId>,
+        flip: bool,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<(), ModelError> {
@@ -331,14 +347,14 @@ impl SolidBuilder {
             }
             let mut corners = if let Some(sizes) = &primitive.polygon_face_sizes {
                 let end = start + sizes[face] as usize;
-                let corners = self.face_corners(&source, start..end, face)?;
+                let corners = self.face_corners(&source, start..end, face, flip)?;
                 start = end;
                 corners
             } else {
                 let indices = primitive.triangle_corners(face).ok_or_else(|| {
                     source.context(non_manifold(format!("invalid topology for face {face}")))
                 })?;
-                self.face_corners(&source, indices, face)?
+                self.face_corners(&source, indices, face, flip)?
             };
             if source.reverse {
                 corners.reverse();
@@ -364,6 +380,7 @@ impl SolidBuilder {
         source: &PrimitiveSource<'_>,
         indices: impl IntoIterator<Item = usize>,
         face: usize,
+        flip: bool,
     ) -> Result<Vec<Corner>, ModelError> {
         let corners = indices
             .into_iter()
@@ -381,7 +398,7 @@ impl SolidBuilder {
                     }
                     std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
                 };
-                let uv0 = uv0(source.primitive, index, vertex, face)
+                let uv0 = uv0(source.primitive, index, vertex, face, flip)
                     .map_err(|error| source.context(error))?;
                 Ok(Corner { vertex: id, uv0 })
             })
@@ -419,6 +436,7 @@ fn uv0(
     corner: usize,
     vertex: usize,
     face: usize,
+    flip: bool,
 ) -> Result<[f32; 2], ModelError> {
     let Some(uv) = primitive.texcoord(0) else {
         return Ok([0.0; 2]);
@@ -433,16 +451,19 @@ fn uv0(
             ));
         }
     };
-    match &uv.values {
-        TexcoordValues::Vec2(values) => Ok(values[index]),
+    let uv = match &uv.values {
+        TexcoordValues::Vec2(values) => values[index],
         TexcoordValues::Vec3(values) => {
             let [u, v, _] = values[index];
-            Ok([u, v])
+            [u, v]
         }
-        _ => Err(asset_error(
-            "external primitive uses an unsupported UV0 layout",
-        )),
-    }
+        _ => {
+            return Err(asset_error(
+                "external primitive uses an unsupported UV0 layout",
+            ));
+        }
+    };
+    Ok(if flip { flip_uv(uv) } else { uv })
 }
 
 fn distinct_vertices(corners: &[Corner]) -> bool {

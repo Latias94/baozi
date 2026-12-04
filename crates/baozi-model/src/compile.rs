@@ -17,8 +17,11 @@ use crate::mesh::PolyMesh;
 use crate::recipe::{InstanceNode, Recipe, TransformDef, compute_build_key};
 use crate::socket::{Aabb64, Socket};
 
+mod bounds;
 mod evaluate;
+mod graph;
 mod primitive_budget;
+mod sockets;
 
 /// Options affecting compilation or the resulting asset's cache identity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,6 +132,7 @@ struct Evaluator<'a, 'control> {
     resolver: &'a mut dyn ExternalAssetResolver,
     control: CsgControl<'control>,
     memo: BTreeMap<String, Arc<Evaluated>>,
+    socket_memo: BTreeMap<String, BTreeMap<usize, sockets::SocketMemoEntry>>,
     materials: BTreeMap<String, MaterialSlotId>,
     dependencies: BTreeMap<String, String>,
     diagnostics: Vec<ModelDiagnostic>,
@@ -152,6 +156,7 @@ pub fn compile_recipe(
     }
     let mut ledger = ModelLedger::new(budget);
     crate::recipe::charge_recipe_structure(recipe, &mut ledger)?;
+    graph::validate(recipe, &mut ledger, control)?;
     ledger.charge_instances(recipe.roots.len())?;
     ledger.charge_buffer(recipe.roots.len(), size_of::<Placement>())?;
     let json = recipe.to_canonical_json()?;
@@ -187,6 +192,7 @@ pub fn compile_recipe(
         resolver,
         control,
         memo: BTreeMap::new(),
+        socket_memo: BTreeMap::new(),
         materials,
         dependencies: BTreeMap::new(),
         diagnostics: Vec::new(),
@@ -269,13 +275,15 @@ impl Evaluator<'_, '_> {
                     .chain(children.iter().filter_map(|child| child.bounds)),
             );
             if instance.ground {
-                let bounds = local_bounds.ok_or_else(|| {
-                    ModelError::new(
-                        ModelErrorKind::InvalidRecipe,
-                        "cannot ground a placement without bounds",
-                    )
-                })?;
-                authored.translate[1] -= bounds.transform(&mat).min[1];
+                let bounds = self
+                    .placed_bounds(&value, &children, &mat, depth)?
+                    .ok_or_else(|| {
+                        ModelError::new(
+                            ModelErrorKind::InvalidRecipe,
+                            "cannot ground a placement without bounds",
+                        )
+                    })?;
+                authored.translate[1] -= bounds.min[1];
                 mat = matrix(authored);
             }
             let material = instance

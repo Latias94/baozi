@@ -10,14 +10,15 @@ use crate::budget::overflow;
 use crate::csg::{CsgEngineKind, ManifoldSolid};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::{
-    ExternalAssetRequest, external_scene_bounds, extract_closed_solid_with_control,
+    ExternalAssetRequest, convert_external_material_uvs, external_scene_bounds,
+    extract_closed_solid_with_control,
 };
 use crate::lower::scene_error;
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, Vec3D, mul, mul_scalar, normalize, scale, sub, translate};
 use crate::mesh::PolyMesh;
 use crate::recipe::{MirrorAxis, NodeDef};
-use crate::socket::{BuiltInAnchor, SocketFrame, SocketRef, align_child_to_target};
+use crate::socket::{BuiltInAnchor, align_child_to_target};
 
 impl Evaluator<'_, '_> {
     pub(super) fn eval(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
@@ -151,11 +152,14 @@ impl Evaluator<'_, '_> {
             NodeDef::PlaceOnTop { target, child, gap } => {
                 let target = self.eval(target)?;
                 let child = self.eval(child)?;
-                let top =
-                    resolve_socket(&target, &SocketRef::Anchor(BuiltInAnchor::TopCenter))?.origin();
-                let bottom =
-                    resolve_socket(&child, &SocketRef::Anchor(BuiltInAnchor::BottomCenter))?
-                        .origin();
+                let top = self
+                    .placed_bounds(&target, &[], &IDENTITY, 1)?
+                    .ok_or_else(|| empty_bounds(BuiltInAnchor::TopCenter))?
+                    .anchor_point(BuiltInAnchor::TopCenter);
+                let bottom = self
+                    .placed_bounds(&child, &[], &IDENTITY, 1)?
+                    .ok_or_else(|| empty_bounds(BuiltInAnchor::BottomCenter))?
+                    .anchor_point(BuiltInAnchor::BottomCenter);
                 let mut offset = sub(top, bottom);
                 offset[1] += gap;
                 self.assemble_pair(target, child, translate(offset))
@@ -168,8 +172,8 @@ impl Evaluator<'_, '_> {
             } => {
                 let target = self.eval(target)?;
                 let child = self.eval(child)?;
-                let target_frame = resolve_socket(&target, target_socket)?;
-                let child_frame = resolve_socket(&child, child_socket)?;
+                let target_frame = self.resolve_socket(&target, target_socket)?;
+                let child_frame = self.resolve_socket(&child, child_socket)?;
                 self.assemble_pair(
                     target,
                     child,
@@ -265,6 +269,7 @@ impl Evaluator<'_, '_> {
     }
 
     fn import_materials(&mut self, mut source: Scene) -> Result<u32, ModelError> {
+        convert_external_material_uvs(source.space, &mut source.materials, self.control)?;
         let mut library = Scene::new();
         library.space = self.scene.space;
         std::mem::swap(&mut library.materials, &mut source.materials);
@@ -392,51 +397,11 @@ fn group(children: Vec<Placement>) -> Evaluated {
     Evaluated::new(Shape::Group(children.into()), bounds)
 }
 
-fn resolve_socket(value: &Evaluated, reference: &SocketRef) -> Result<SocketFrame, ModelError> {
-    match reference {
-        SocketRef::Named(name) => find_named_socket(value, name)?.ok_or_else(|| {
-            ModelError::new(
-                ModelErrorKind::MissingSocket,
-                format!("missing socket {name:?}"),
-            )
-        }),
-        SocketRef::Anchor(anchor) => {
-            let bounds = value.bounds().ok_or_else(|| {
-                ModelError::new(
-                    ModelErrorKind::MissingSocket,
-                    format!("cannot resolve {anchor:?} on empty bounds"),
-                )
-            })?;
-            SocketFrame::new(
-                bounds.anchor_point(*anchor),
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            )
-        }
-    }
-}
-
-fn find_named_socket(value: &Evaluated, name: &str) -> Result<Option<SocketFrame>, ModelError> {
-    if let Some(socket) = value.sockets.get(name) {
-        return Ok(Some(socket.frame()?.transform(&value.mat)?));
-    }
-    let Shape::Group(children) = &value.shape else {
-        return Ok(None);
-    };
-    let mut found: Option<SocketFrame> = None;
-    for child in children.iter() {
-        if let Some(frame) = find_named_socket(&child.value, name)? {
-            if found.is_some() {
-                return Err(ModelError::new(
-                    ModelErrorKind::DuplicateName,
-                    format!("ambiguous socket {name:?} across group children"),
-                ));
-            }
-            let placed = frame.transform(&child.mat)?;
-            found = Some(placed.transform(&value.mat)?);
-        }
-    }
-    Ok(found)
+fn empty_bounds(anchor: BuiltInAnchor) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::MissingSocket,
+        format!("cannot resolve {anchor:?} on empty bounds"),
+    )
 }
 
 fn rotation_about([x, y, z]: Vec3D, angle: f64) -> Mat4D {

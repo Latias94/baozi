@@ -12,7 +12,7 @@ use manifold_rust::types::{BooleanEngine, Error, MeshGLP, OpType};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
-use crate::math::{IDENTITY, Mat4D, det3, invert_affine, is_finite, mul};
+use crate::math::{IDENTITY, Mat4D, det3, invert_affine, is_finite, mul, transform_point};
 use crate::mesh::{FaceId, PolyMesh};
 use crate::socket::Aabb64;
 
@@ -113,8 +113,7 @@ impl ManifoldSolid {
             ));
         }
         control.check()?;
-        let original_id = Manifold::reserve_ids(1);
-        backend_index(original_id as usize)?;
+        let original_id = reserve_original_id()?;
         input.run_index = vec![0, run_end];
         input.run_original_id = vec![original_id];
         let manifold = Manifold::from_mesh_glp(&input);
@@ -218,6 +217,36 @@ impl ManifoldSolid {
         self.bounds
     }
 
+    /// Computes the bounds of the solid's vertices after an additional placement.
+    pub(crate) fn transformed_bounds(
+        &self,
+        mat: &Mat4D,
+        control: CsgControl<'_>,
+    ) -> Result<Option<Aabb64>, ModelError> {
+        control.check()?;
+        if *mat == IDENTITY || self.is_empty() {
+            return Ok(self.bounds);
+        }
+        let mut bounds = None;
+        for (index, vertex) in self.manifold.as_impl().vert_pos.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                control.check()?;
+            }
+            let point = transform_point(mat, [vertex.x, vertex.y, vertex.z]);
+            if !is_finite(point) {
+                return Err(ModelError::new(
+                    ModelErrorKind::CsgError,
+                    "solid bounds are not finite",
+                ));
+            }
+            bounds
+                .get_or_insert_with(|| Aabb64::from_point(point))
+                .expand(point);
+        }
+        control.check()?;
+        Ok(bounds)
+    }
+
     /// Returns whether this is a valid empty solid.
     pub fn is_empty(&self) -> bool {
         self.manifold.is_empty()
@@ -287,12 +316,9 @@ impl ManifoldSolid {
         right: &'a Self,
     ) -> Result<(Cow<'a, Manifold>, ProvenanceTable), ModelError> {
         let mut aliases = BTreeMap::new();
-        let mut available = (1..=i32::MAX as u32).rev().filter(|id| {
-            !self.provenance.runs.contains_key(id) && !right.provenance.runs.contains_key(id)
-        });
         for &id in right.provenance.runs.keys() {
             if self.provenance.runs.contains_key(&id) {
-                aliases.insert(id, available.next().ok_or_else(overflow)?);
+                aliases.insert(id, reserve_original_id()?);
             }
         }
         if aliases.is_empty() {
@@ -367,6 +393,10 @@ fn backend_index(index: usize) -> Result<u32, ModelError> {
     i32::try_from(index)
         .map(|index| index as u32)
         .map_err(|_| overflow())
+}
+
+fn reserve_original_id() -> Result<u32, ModelError> {
+    backend_index(Manifold::reserve_ids(1) as usize)
 }
 
 fn charge_run_records(ledger: &mut ModelLedger, count: usize) -> Result<(), ModelError> {

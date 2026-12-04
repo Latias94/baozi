@@ -13,9 +13,13 @@ use crate::math::{Mat4D, cross, mul_scalar};
 use crate::recipe::hex_digest;
 
 mod geometry;
+mod uv;
+mod winding;
 
-pub(crate) use geometry::extract_closed_solid_with_control;
 pub use geometry::{external_scene_bounds, extract_closed_solid_from_scene};
+pub(crate) use geometry::{extract_closed_solid_with_control, transformed_external_scene_bounds};
+pub(crate) use uv::{convert_external_material_uvs, convert_external_primitive_uvs};
+pub(crate) use winding::reverse_external_winding;
 
 /// Reserved slot for an imported primitive with no material assignment.
 /// All other imported slots are zero-based indices into the external scene's material arena.

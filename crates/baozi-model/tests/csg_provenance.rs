@@ -448,6 +448,45 @@ fn transformed_boolean_subtree_remaps_only_the_colliding_runs() {
 }
 
 #[test]
+fn independent_boolean_subtrees_keep_disjoint_original_ids() {
+    let mut ledger = ledger();
+    let mesh = textured_box([2.0; 3], 10);
+    let [left, right] = [IDENTITY, translate([5.0, 0.0, 0.0])].map(|placement| {
+        let stock = import(&mesh, &placement, None, &mut ledger);
+        let cutter = stock.transform(&translate([0.6, 0.7, 0.8])).unwrap();
+        boolean(&stock, &cutter, BooleanOp::Difference, &mut ledger)
+    });
+    let [left_ids, right_ids] = [&left, &right].map(|subtree| {
+        subtree
+            .provenance()
+            .runs
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>()
+    });
+    assert_eq!(left_ids.len(), 2);
+    assert_eq!(right_ids.len(), 2);
+    assert!(left_ids.is_disjoint(&right_ids));
+
+    let expected_ids: BTreeSet<_> = left_ids.union(&right_ids).copied().collect();
+    let result = boolean(&left, &right, BooleanOp::Union, &mut ledger);
+    let result_ids: BTreeSet<_> = result.provenance().runs.keys().copied().collect();
+    assert_eq!(result_ids, expected_ids);
+    let surface = result.reconstruct_surface(45.0).unwrap();
+    let visible_ids: BTreeSet<_> = surface
+        .triangles
+        .iter()
+        .map(|triangle| triangle.run_original_id)
+        .collect();
+    assert_eq!(visible_ids, expected_ids);
+    near(
+        assert_watertight(&surface),
+        2.0 * (8.0 - 1.4 * 1.3 * 1.2),
+        1e-8,
+    );
+}
+
+#[test]
 fn coplanar_two_material_union_is_repeatable_in_each_engine() {
     let mut ledger = ledger();
     let left = import(&textured_box([2.0; 3], 10), &IDENTITY, None, &mut ledger);

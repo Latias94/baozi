@@ -115,18 +115,22 @@ fn linear_rows(mat: &Mat4D) -> [Vec3D; 3] {
     std::array::from_fn(|i| [mat[i][0], mat[i][1], mat[i][2]])
 }
 
-/// Computes the affine inverse, rejecting non-affine matrices and small determinants.
+/// Computes the affine inverse, rejecting non-affine and nearly singular matrices.
 pub fn invert_affine(mat: &Mat4D) -> Result<Mat4D, ModelError> {
     let [a, b, c] = linear_rows(mat);
     let columns = [cross(b, c), cross(c, a), cross(a, b)];
     let det = dot(a, columns[0]);
+    // The determinant relative to the product of the column lengths measures
+    // how close the transformed axes are to being linearly dependent.
+    let relative_det = (0..3).fold(det.abs(), |value, i| value / length([a[i], b[i], c[i]]));
     if mat[3] != IDENTITY[3]
         || !mat.iter().flatten().copied().all(f64::is_finite)
         || !det.is_finite()
-        || det.abs() <= 1e-12
+        || det == 0.0
+        || relative_det <= 1e-12
     {
         return Err(ModelError::singular_transform(
-            "expected finite affine matrix with |determinant| > 1e-12",
+            "expected finite affine matrix with a nondegenerate linear part",
         ));
     }
     let mut inverse = IDENTITY;

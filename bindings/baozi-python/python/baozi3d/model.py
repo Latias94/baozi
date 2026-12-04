@@ -144,10 +144,9 @@ class _FixedRadial:
     axis: str
     radius: float
 
-    def placements(self, solid: Solid, budget: ModelBudget | None) -> list[_Placement]:
-        _native._check_model_placements(self.count, budget=budget)
+    def placements(self, solid: Solid, recipe: _RecipeEncoder) -> list[dict[str, object]]:
         return [
-            _Placement(solid, translate=_radial_offset(self.axis, self.radius, math.tau * i / self.count))
+            _Placement(solid, translate=_radial_offset(self.axis, self.radius, math.tau * i / self.count)).encode(recipe)
             for i in range(self.count)
         ]
 
@@ -356,16 +355,19 @@ class Assembly:
         return replace(self, _animations=self._animations + (track,))
 
     def _recipe_json(self, budget: ModelBudget | None = None) -> str:
-        encoder = _RecipeEncoder(budget)
+        encoder = _RecipeEncoder(budget, len(self._roots))
         roots = [placement.encode(encoder) for placement in self._roots]
-        return json.dumps({
+        encoded = json.dumps({
             "schema_version": 1,
             "name": self.name,
             "defs": encoder.defs,
             "materials": {name: asdict(value) for name, value in encoder.materials.items()},
             "roots": roots,
             "animations": [json.loads(track) for track in self._animations],
-        }, allow_nan=False)
+        }, allow_nan=False, ensure_ascii=True)
+        # ASCII JSON has one UTF-8 byte per character, including escaped names.
+        encoder.check_budget(recipe_bytes=len(encoded))
+        return encoded
 
     def to_recipe_json(self) -> str:
         return _native.canonicalize_recipe_json(self._recipe_json())[0]
@@ -392,12 +394,21 @@ class Assembly:
 class _RecipeEncoder:
     """Deterministic postorder names and structural sharing for each serialization."""
 
-    def __init__(self, budget: ModelBudget | None) -> None:
+    def __init__(self, budget: ModelBudget | None, roots: int) -> None:
         self.budget = budget
+        self._placements = roots
         self.defs: dict[str, dict[str, object]] = {}
         self.materials: dict[str, Material] = {}
         self._seen: dict[Solid, str] = {}
         self._definitions: dict[str, str] = {}
+        self._radials: dict[tuple[str, _FixedRadial], str] = {}
+        self.check_budget()
+
+    def check_budget(self, *, new_defs: int = 0, new_placements: int = 0, recipe_bytes: int = 0) -> None:
+        placements = self._placements + new_placements
+        _native._check_model_encoding(
+            len(self.defs) + new_defs + placements, placements, recipe_bytes, budget=self.budget,
+        )
 
     def material(self, ref: _MaterialRef | None) -> str | None:
         if ref is None:
@@ -427,17 +438,31 @@ class _RecipeEncoder:
                 stack.extend((source, False) for _, source in reversed(node._sources))
                 continue
             fields: dict[str, object] = json.loads(node._json)
-            if node._radial is not None:
-                placements = node._radial.placements(node._sources[0][1], self.budget)
-                fields["children"] = [placement.encode(self) for placement in placements]
+            radial = node._radial
+            if radial is not None:
+                source = node._sources[0][1]
+                radial_key = (self._seen[source], radial)
+                if radial_key in self._radials:
+                    self._seen[node] = self._radials[radial_key]
+                    continue
+                if radial.count < 0:
+                    raise OverflowError("radial array count must be nonnegative")
+                self.check_budget(new_defs=1, new_placements=radial.count)
+                fields["children"] = radial.placements(source, self)
             else:
                 fields.update((key, self._seen[source]) for key, source in node._sources)
             if node._material is not None:
                 fields["material"] = self.material(node._material)
             key = json.dumps(fields, sort_keys=True, allow_nan=False)
             if key not in self._definitions:
+                if radial is None:
+                    self.check_budget(new_defs=1)
+                else:
+                    self._placements += radial.count
                 name = f"def_{len(self.defs)}"
                 self.defs[name] = fields
                 self._definitions[key] = name
             self._seen[node] = self._definitions[key]
+            if radial is not None:
+                self._radials[radial_key] = self._seen[node]
         return self._seen[solid]

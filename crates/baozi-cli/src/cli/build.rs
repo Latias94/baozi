@@ -17,7 +17,9 @@ pub(crate) struct BuildArgs {
     /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, or .usdz).
     #[arg(short, long, value_name = "OUTPUT")]
     pub(crate) out: PathBuf,
-    /// Root for all kitbash assets and sidecars. Defaults to the recipe's canonical parent.
+    /// Root for kitbash assets and sidecars [default: recipe's canonical parent].
+    ///
+    /// FsAssetIo requires a stable directory tree during the build.
     #[arg(long, value_name = "DIR")]
     pub(crate) asset_root: Option<PathBuf>,
     /// Default Boolean engine for operations without an explicit engine.
@@ -47,14 +49,9 @@ pub(crate) struct BuildArgs {
     /// PNG path for one mode, or a filename prefix or existing directory for multiple modes.
     #[arg(long, value_name = "PATH")]
     pub(crate) render: Option<PathBuf>,
-    /// One or more comma-separated render modes.
-    #[arg(
-        long = "mode",
-        value_enum,
-        value_delimiter = ',',
-        default_value = "clay"
-    )]
-    pub(crate) modes: Vec<RenderMode>,
+    /// One or more comma-separated modes [default with --render: clay].
+    #[arg(long = "mode", value_enum, value_delimiter = ',')]
+    pub(crate) modes: Option<Vec<RenderMode>>,
     /// Arrange four panels (default), or one panel.
     #[arg(long, value_enum)]
     pub(crate) layout: Option<RenderLayout>,
@@ -89,6 +86,9 @@ impl BuildArgs {
         if self.layout.is_some() && self.view.is_some() {
             return Err("--layout conflicts with --view.");
         }
+        if self.render.is_none() && self.modes.is_some() {
+            return Err("--mode requires --render.");
+        }
         if self.render.is_none()
             && (self.layout.is_some()
                 || self.view.is_some()
@@ -106,9 +106,6 @@ impl BuildArgs {
             && !self.is_gltf_output()
         {
             return Err("--normal-handedness requires glTF/GLB output or --target.");
-        }
-        if self.modes.is_empty() {
-            return Err("--mode requires at least one render mode.");
         }
         Ok(())
     }

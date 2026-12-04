@@ -195,9 +195,17 @@ impl PolyMesh {
         }
         self.validate_vertex_fans()?;
         let signed_volume = self.signed_volume();
-        if !signed_volume.is_finite() || signed_volume <= 1e-12 {
+        let extent = self.aabb().map_or(0.0, |bounds| {
+            sub(bounds.max, bounds.min).into_iter().fold(0.0, f64::max)
+        });
+        // Divide by each length in turn to avoid overflowing the cubed extent.
+        if !signed_volume.is_finite()
+            || signed_volume <= 0.0
+            || extent <= 0.0
+            || signed_volume / extent / extent / extent <= 1e-12
+        {
             return Err(non_manifold(format!(
-                "mesh must have positive enclosed volume; found {signed_volume}"
+                "mesh must have positive enclosed volume significant relative to its extent; found {signed_volume}"
             )));
         }
         Ok(ManifoldSummary {

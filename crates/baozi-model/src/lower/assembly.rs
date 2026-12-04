@@ -1,12 +1,19 @@
-use baozi_core::{MaterialId, MetadataValue, Node, NodeId, Positions, Scene};
+use baozi_core::{
+    FrontFaceWinding, Handedness, MaterialId, MetadataValue, Node, NodeId, Positions, Scene,
+};
 
 use super::{SceneLowerer, core_matrix, scene_error};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
 use crate::error::ModelError;
-use crate::external::scene_space_matrix;
+use crate::external::{
+    convert_external_material_uvs, convert_external_primitive_uvs, reverse_external_winding,
+    scene_space_matrix,
+};
 use crate::material::MaterialSlotId;
 use crate::math::{Mat4D, mul};
+
+mod accounting;
 
 impl SceneLowerer<'_> {
     pub(super) fn external(
@@ -19,7 +26,12 @@ impl SceneLowerer<'_> {
         bill_external(source, &mut self.ledger, self.control)?;
         let mut source = source.clone();
         let mat = mul(residual, &scene_space_matrix(source.space)?);
-        source.space = self.scene.space;
+        let space = source.space;
+        // Normalize the mesh's local winding for glTF. The basis conversion stays on
+        // the wrapper node, so glTF's mirrored-node rule handles its reflection and
+        // any additional reflections in the placement hierarchy.
+        let reverse = (space.handedness == Some(Handedness::LeftHanded))
+            ^ (space.front_face_winding == Some(FrontFaceWinding::Clockwise));
         let mut placement = Node::new();
         placement.name = source.name.take();
         placement.transform = core_matrix(&mat)?;
@@ -32,12 +44,19 @@ impl SceneLowerer<'_> {
         }
         for mesh in &mut source.meshes {
             for primitive in &mut mesh.primitives {
+                self.control.check()?;
+                if reverse {
+                    reverse_external_winding(primitive, &mut self.ledger, self.control)?;
+                }
+                convert_external_primitive_uvs(space, primitive, self.control)?;
                 if matches!(primitive.positions, Positions::F32(_)) {
                     primitive.positions =
                         Positions::F64(std::mem::take(&mut primitive.positions).into_f64_vec());
                 }
             }
         }
+        convert_external_material_uvs(space, &mut source.materials, self.control)?;
+        source.space = self.scene.space;
         let roots = source.roots.clone();
         let placement_id = self
             .scene
@@ -69,14 +88,17 @@ fn bill_external(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
+    accounting::bill_scene_clone(scene, ledger, control)?;
     ledger.charge_instances(scene.nodes.len().checked_add(1).ok_or_else(overflow)?)?;
-    ledger.charge_buffer(scene.nodes.len(), size_of::<Node>())?;
+    ledger.charge_buffer(1, size_of::<Node>())?;
+    ledger.charge_buffer(scene.roots.len(), size_of::<NodeId>())?;
     for mesh in &scene.meshes {
         control.check()?;
         for primitive in &mesh.primitives {
             ledger.charge_geometry(primitive.positions.len(), primitive.face_count())?;
-            ledger.charge_buffer(primitive.positions.len(), 96)?;
-            ledger.charge_buffer(primitive.corner_count(), 96)?;
+            if let Positions::F32(positions) = &primitive.positions {
+                ledger.charge_buffer(positions.len(), size_of::<[f64; 3]>())?;
+            }
         }
     }
     for instance in &scene.mesh_instances {

@@ -49,6 +49,14 @@ impl ManifoldSolid {
         None
     }
 
+    pub(crate) fn transformed_bounds(
+        &self,
+        _mat: &Mat4D,
+        _control: CsgControl<'_>,
+    ) -> Result<Option<Aabb64>, ModelError> {
+        Err(unavailable())
+    }
+
     /// Returns whether the solid has no triangles.
     pub fn is_empty(&self) -> bool {
         true

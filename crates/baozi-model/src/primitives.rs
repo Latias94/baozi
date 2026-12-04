@@ -4,7 +4,12 @@ mod extrusion;
 mod revolution;
 
 pub use extrusion::extrude_profile;
+pub(crate) use extrusion::extrude_profile_with_budget;
 pub use revolution::{make_capsule, make_cylinder, make_sphere, make_torus, revolve_profile};
+pub(crate) use revolution::{
+    make_capsule_with_budget, make_cylinder_with_budget, make_sphere_with_budget,
+    make_torus_with_budget, revolve_profile_with_budget,
+};
 
 use crate::budget::overflow;
 use crate::error::{ModelError, ModelErrorKind};

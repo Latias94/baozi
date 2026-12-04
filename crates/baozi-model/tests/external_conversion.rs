@@ -1,0 +1,308 @@
+use baozi_core::{
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AttributeDomain, AuthoredTransform, FrontFaceWinding, Handedness, Image, ImageData,
+    LogicalMesh, Material, MetadataValue, Node, Primitive, Scene, SceneSpace, TexcoordChannel,
+    TexcoordValues, Texture, TextureBinding, TextureRole, TextureTransform, TopologyKind, UvOrigin,
+    Vec2, Vec3,
+};
+use baozi_model::csg::CsgControl;
+use baozi_model::external::{MemoryAssetResolver, extract_closed_solid_from_scene};
+use baozi_model::math::{cross, dot};
+use baozi_model::recipe::{InstanceNode, NodeDef};
+use baozi_model::{
+    CompileOptions, CompiledModel, ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe,
+    RecipeBuilder, compile_recipe,
+};
+
+fn scene_with_primitive(primitive: Primitive) -> Scene {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+    scene
+}
+
+fn tetrahedron() -> Scene {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f32; 3],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+        .into(),
+    );
+    primitive.indices = Some(vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]);
+    scene_with_primitive(primitive)
+}
+
+fn external_recipe(solid: bool, placements: usize) -> Recipe {
+    let node = if solid {
+        NodeDef::ExternalSolid {
+            logical_ref: "asset".into(),
+            node_filter: None,
+            material: None,
+        }
+    } else {
+        NodeDef::ExternalPart {
+            logical_ref: "asset".into(),
+        }
+    };
+    let mut recipe = RecipeBuilder::new().define("part", node);
+    for _ in 0..placements {
+        recipe = recipe.root(InstanceNode::new("part"));
+    }
+    recipe.build().unwrap()
+}
+
+fn build(scene: Scene, recipe: &Recipe, budget: &ModelBudget) -> Result<CompiledModel, ModelError> {
+    let mut resolver = MemoryAssetResolver::new();
+    resolver.insert("asset", scene);
+    compile_recipe(
+        recipe,
+        budget,
+        &CompileOptions::default(),
+        &mut resolver,
+        CsgControl::default(),
+    )
+}
+
+#[test]
+fn external_winding_corrects_authored_order_and_reflections() {
+    for (handedness, winding, authored_reverse) in [
+        (Handedness::RightHanded, FrontFaceWinding::Clockwise, true),
+        (Handedness::LeftHanded, FrontFaceWinding::Clockwise, false),
+        (
+            Handedness::LeftHanded,
+            FrontFaceWinding::CounterClockwise,
+            true,
+        ),
+    ] {
+        for x_scale in [1.0, -1.0] {
+            let mut scene = tetrahedron();
+            scene.space.handedness = Some(handedness);
+            scene.space.front_face_winding = Some(winding);
+            scene.nodes[0].transform = AuthoredTransform::Trs {
+                translation: Vec3::ZERO,
+                rotation: Default::default(),
+                scale: Vec3::new(x_scale, 1.0, 1.0),
+            };
+            if authored_reverse {
+                for face in scene.meshes[0].primitives[0]
+                    .indices
+                    .as_mut()
+                    .unwrap()
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                {
+                    face.swap(1, 2);
+                }
+            }
+            let mesh = extract_closed_solid_from_scene(
+                &scene,
+                None,
+                None,
+                &mut ModelLedger::new(&ModelBudget::default()),
+            )
+            .unwrap();
+            let volume = mesh.validate_closed_manifold().unwrap().signed_volume;
+            assert!((volume - 1.0 / 6.0).abs() < 1e-12);
+
+            let model = build(scene, &external_recipe(false, 1), &ModelBudget::default()).unwrap();
+            let scene = &model.scene;
+            let worlds = scene.compute_world_transforms();
+            let placement = scene.placements(&worlds).next().unwrap();
+            let primitive = &scene[placement.mesh].primitives[0];
+            let mut volume = 0.0;
+            for face in 0..primitive.face_count() {
+                let [a, b, c] = primitive.triangle_corners(face).unwrap().map(|corner| {
+                    let point = primitive.positions.get_f64(primitive.vertex_index(corner));
+                    placement.transform.transform_point3_f64(point)
+                });
+                volume += dot(a, cross(b, c)) / 6.0;
+            }
+            // A glTF renderer toggles front-face winding when the node is mirrored.
+            volume *= placement.transform.determinant3x3_f64().signum();
+            assert!((volume - 1.0 / 6.0).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn part_corrects_clockwise_strip_winding_and_remaps_corner_attributes() {
+    let mut primitive = Primitive::new(
+        TopologyKind::TriangleStrip,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ]
+        .into(),
+    );
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Corner,
+        TexcoordValues::Vec3(vec![
+            [0.0, 0.25, 1.0],
+            [0.0, 0.75, 2.0],
+            [1.0, 0.25, 3.0],
+            [1.0, 0.75, 4.0],
+        ]),
+    ));
+    primitive.smoothing_groups = Some(vec![3, 9]);
+    let mut scene = scene_with_primitive(primitive);
+    scene.space.front_face_winding = Some(FrontFaceWinding::Clockwise);
+    scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+    let model = build(scene, &external_recipe(false, 1), &ModelBudget::default()).unwrap();
+    let primitive = &model.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.topology, TopologyKind::Triangles);
+    assert_eq!(
+        primitive.indices.as_deref(),
+        Some([0, 2, 1, 2, 3, 1].as_slice())
+    );
+    assert_eq!(
+        primitive.smoothing_groups.as_deref(),
+        Some([3, 9].as_slice())
+    );
+    let TexcoordValues::Vec3(rows) = &primitive.texcoords[0].values else {
+        panic!("expected vec3 UVs")
+    };
+    assert_eq!(
+        rows,
+        &[
+            [0.0, 0.75, 1.0],
+            [1.0, 0.75, 3.0],
+            [0.0, 0.25, 2.0],
+            [1.0, 0.75, 3.0],
+            [1.0, 0.25, 4.0],
+            [0.0, 0.25, 2.0],
+        ]
+    );
+}
+
+#[test]
+fn part_and_solid_preserve_texture_sampling_when_rebasing_uvs() {
+    for origin in [None, Some(UvOrigin::TopLeft), Some(UvOrigin::BottomLeft)] {
+        for pivot in [Vec2::ZERO, Vec2::new(0.3, 0.7)] {
+            let mut source = tetrahedron();
+            source.space.uv_origin = origin;
+            let image = source.add_image(Image::new(ImageData::Pixels {
+                width: 1,
+                height: 1,
+                format: baozi_core::PixelFormat::Rgba8,
+                bytes: [255; 4].into(),
+            }));
+            let texture = source.add_texture(Texture::new(image));
+            let mut material = Material::default();
+            let mut binding = TextureBinding::new(TextureRole::BaseColor, texture);
+            binding.transform = TextureTransform {
+                offset: Vec2::new(0.2, -0.4),
+                rotation: 0.37,
+                scale: Vec2::new(1.75, 0.5),
+                pivot,
+            };
+            let authored_transform = binding.transform;
+            material.bindings.push(binding);
+            let material = source.add_material(material);
+            let primitive = &mut source.meshes[0].primitives[0];
+            primitive.material = Some(material);
+            let authored_uv = [0.125, 0.25];
+            primitive.texcoords.push(TexcoordChannel::new(
+                AttributeDomain::Vertex,
+                TexcoordValues::Vec2(vec![authored_uv; 4]),
+            ));
+            for solid in [false, true] {
+                let model = build(
+                    source.clone(),
+                    &external_recipe(solid, 1),
+                    &ModelBudget::default(),
+                )
+                .unwrap();
+                assert_eq!(model.scene.space.uv_origin, Some(UvOrigin::TopLeft));
+                let primitive = &model.scene.meshes[0].primitives[0];
+                let transform = model.scene[primitive.material.unwrap()].bindings[0].transform;
+                let TexcoordValues::Vec2(rows) = &primitive.texcoords[0].values else {
+                    panic!("expected vec2 UVs")
+                };
+                let [u, v] = authored_transform.apply(authored_uv.into()).to_array();
+                let (expected_uv, expected_sample) = if origin == Some(UvOrigin::BottomLeft) {
+                    ([0.125, 0.75], [u, 1.0 - v])
+                } else {
+                    (authored_uv, [u, v])
+                };
+                assert!(!rows.is_empty());
+                for &uv in rows {
+                    assert_eq!(uv, expected_uv);
+                    for (actual, expected) in transform
+                        .apply(uv.into())
+                        .to_array()
+                        .into_iter()
+                        .zip(expected_sample)
+                    {
+                        assert!((actual - expected).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_part_placement_bills_owned_payloads_and_shares_image_bytes() {
+    let make_scene = |image_size, metadata_size, keys: usize| {
+        let mut scene = tetrahedron();
+        scene.add_image(Image::new(ImageData::Encoded {
+            bytes: vec![255; image_size].into(),
+            media_type: Some("image/png".into()),
+            uri: None,
+        }));
+        scene.nodes[0].metadata.insert(
+            "payload".into(),
+            MetadataValue::Array(vec![MetadataValue::Bytes(vec![0; metadata_size])]),
+        );
+        scene.animations.push(AnimationClip::new(
+            keys as f64,
+            vec![AnimationChannel::new(
+                AnimationTarget::NodeTranslation(scene.roots[0]),
+                AnimationInterpolation::Linear,
+                (0..keys).map(|key| key as f64).collect(),
+                AnimationValues::Vec3(vec![[0.0; 3]; keys]),
+            )],
+        ));
+        scene
+    };
+    let once = external_recipe(false, 1);
+    let twice = external_recipe(false, 2);
+    let budget = ModelBudget::default();
+    let placement_cost = |scene: Scene| {
+        let one = build(scene.clone(), &once, &budget).unwrap();
+        let two = build(scene, &twice, &budget).unwrap();
+        let delta = two.stats.usage.memory_bytes - one.stats.usage.memory_bytes;
+        let bytes = |image: &Image| image.data.clone().into_bytes().unwrap();
+        assert!(bytes(&two.scene.images[0]).ptr_eq(&bytes(&two.scene.images[1])));
+        (delta, two.stats.usage.memory_bytes)
+    };
+    let (base, _) = placement_cost(make_scene(1, 0, 1));
+    const PAYLOAD_SIZE: usize = 8192;
+    const KEYS: usize = 512;
+    let (image_only, _) = placement_cost(make_scene(PAYLOAD_SIZE, 0, 1));
+    assert_eq!(image_only, base);
+    let (owned, total) = placement_cost(make_scene(PAYLOAD_SIZE, PAYLOAD_SIZE, KEYS));
+    assert_eq!(
+        owned,
+        base + PAYLOAD_SIZE + (KEYS - 1) * (size_of::<f64>() + size_of::<[f32; 3]>())
+    );
+
+    let budget = ModelBudget {
+        max_memory_bytes: total - PAYLOAD_SIZE / 2,
+        ..budget
+    };
+    let scene = make_scene(PAYLOAD_SIZE, PAYLOAD_SIZE, KEYS);
+    build(scene.clone(), &once, &budget).unwrap();
+    let err = build(scene, &twice, &budget).unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::BudgetExceeded);
+    assert!(err.message.contains("memory bytes"));
+}

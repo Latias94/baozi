@@ -25,21 +25,29 @@ pub(super) fn build(
         } => {
             let count = segments_checked(ledger, *segments)?;
             let vertices = if *radius_bottom == 0.0 || *radius_top == 0.0 {
-                count + 1
+                count.checked_add(1).ok_or_else(overflow)?
             } else {
                 product(count, 2)?
             };
             reserve(ledger, vertices, triangle_estimate(vertices, 4)?)?;
-            make_cylinder(*radius_bottom, *radius_top, *height, *segments)
+            make_cylinder_with_budget(
+                *radius_bottom,
+                *radius_top,
+                *height,
+                *segments,
+                ledger.budget(),
+            )
         }
         NodeDef::Cone {
             radius,
             height,
             segments,
         } => {
-            let count = segments_checked(ledger, *segments)?;
-            reserve(ledger, count + 1, triangle_estimate(count + 1, 4)?)?;
-            make_cylinder(*radius, 0.0, *height, *segments)
+            let vertices = segments_checked(ledger, *segments)?
+                .checked_add(1)
+                .ok_or_else(overflow)?;
+            reserve(ledger, vertices, triangle_estimate(vertices, 4)?)?;
+            make_cylinder_with_budget(*radius, 0.0, *height, *segments, ledger.budget())
         }
         NodeDef::Sphere {
             radius,
@@ -52,7 +60,7 @@ pub(super) fn build(
                 .checked_add(2)
                 .ok_or_else(overflow)?;
             reserve(ledger, vertices, triangle_estimate(vertices, 4)?)?;
-            make_sphere(*radius, *segments_u, *segments_v)
+            make_sphere_with_budget(*radius, *segments_u, *segments_v, ledger.budget())
         }
         NodeDef::Capsule {
             radius,
@@ -67,7 +75,13 @@ pub(super) fn build(
                 .checked_add(2)
                 .ok_or_else(overflow)?;
             reserve(ledger, vertices, triangle_estimate(vertices, 4)?)?;
-            make_capsule(*radius, *cylinder_height, *segments_u, *segments_v)
+            make_capsule_with_budget(
+                *radius,
+                *cylinder_height,
+                *segments_u,
+                *segments_v,
+                ledger.budget(),
+            )
         }
         NodeDef::Torus {
             major_radius,
@@ -79,11 +93,12 @@ pub(super) fn build(
             let minor = segments_checked(ledger, *minor_segments)?;
             let vertices = product(major, minor)?;
             reserve(ledger, vertices, product(vertices, 2)?)?;
-            make_torus(
+            make_torus_with_budget(
                 *major_radius,
                 *minor_radius,
                 *major_segments,
                 *minor_segments,
+                ledger.budget(),
             )
         }
         NodeDef::Extrude {
@@ -107,7 +122,13 @@ pub(super) fn build(
                 .checked_add(product(profile.holes.len(), 4)?)
                 .ok_or_else(overflow)?;
             reserve(ledger, vertices, triangles)?;
-            extrude_profile(profile, *height, *top_chamfer, *bottom_chamfer)
+            extrude_profile_with_budget(
+                profile,
+                *height,
+                *top_chamfer,
+                *bottom_chamfer,
+                ledger.budget(),
+            )
         }
         NodeDef::Revolve {
             points_rz,
@@ -120,7 +141,7 @@ pub(super) fn build(
                     .ok_or_else(overflow)
             })?;
             reserve(ledger, vertices, product(vertices, 2)?)?;
-            revolve_profile(points_rz, *segments)
+            revolve_profile_with_budget(points_rz, *segments, ledger.budget())
         }
         _ => return Ok(None),
     }?;

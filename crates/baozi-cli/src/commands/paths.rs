@@ -14,6 +14,7 @@ pub(super) enum FileKey {
 pub(super) struct FileIdentity {
     pub(super) path: PathBuf,
     pub(super) metadata: Option<Metadata>,
+    canonical_alias: Option<PathBuf>,
 }
 
 impl FileIdentity {
@@ -24,7 +25,58 @@ impl FileIdentity {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        Ok(Self { path, metadata })
+        Ok(Self {
+            path,
+            metadata,
+            canonical_alias: None,
+        })
+    }
+
+    pub(super) fn read_output(path: &Path) -> io::Result<Self> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(io::Error::other(format!(
+                    "output is a symlink: {}",
+                    path.display()
+                )));
+            }
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("missing output filename"))?;
+        if path
+            .as_os_str()
+            .as_encoded_bytes()
+            .rsplit(|&byte| std::path::is_separator(char::from(byte)))
+            .next()
+            != Some(name.as_encoded_bytes())
+        {
+            return Err(io::Error::other(
+                "expected an output filename without a trailing separator or dot component",
+            ));
+        }
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        // Resolve directory aliases without ever following a symlink at the output leaf.
+        let destination =
+            canonical_destination(parent.unwrap_or_else(|| Path::new(".")))?.join(name);
+        // Existing leaf aliases (such as Windows short names) also need a key.
+        // Use this resolution only for comparisons, never as the write destination.
+        let canonical_alias = if metadata.is_some() {
+            let canonical = path_key(&fs::canonicalize(path)?);
+            (canonical != path_key(&destination)).then_some(canonical)
+        } else {
+            None
+        };
+        Ok(Self {
+            path: destination,
+            metadata,
+            canonical_alias,
+        })
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = FileKey> + '_ {
@@ -35,16 +87,19 @@ impl FileIdentity {
         });
         #[cfg(not(unix))]
         let inode = None;
-        std::iter::once(FileKey::Path(path_key(&self.path))).chain(inode)
+        std::iter::once(FileKey::Path(path_key(&self.path)))
+            .chain(self.canonical_alias.iter().cloned().map(FileKey::Path))
+            .chain(inode)
+    }
+
+    pub(super) fn aliases(&self, other: &Self) -> bool {
+        self.keys()
+            .any(|key| other.keys().any(|other| key == other))
     }
 }
 
 pub(super) fn same_file_path(left: &Path, right: &Path) -> io::Result<bool> {
-    let left = FileIdentity::read(left)?;
-    let right = FileIdentity::read(right)?;
-    Ok(left
-        .keys()
-        .any(|key| right.keys().any(|other| key == other)))
+    Ok(FileIdentity::read(left)?.aliases(&FileIdentity::read(right)?))
 }
 
 pub(super) fn path_key(path: &Path) -> PathBuf {

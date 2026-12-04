@@ -133,7 +133,16 @@ impl<'control> SceneLowerer<'control> {
             .charge_buffer(placement.value.sockets.len(), size_of::<Socket>())?;
         for (name, socket) in placement.value.sockets.iter() {
             let socket = socket.transform(&geometry_exact)?;
-            self.sockets.insert(format!("{path}/{name}"), socket);
+            let socket_path = format!("{path}/{name}");
+            match self.sockets.entry(socket_path) {
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(socket),
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    return Err(ModelError::new(
+                        ModelErrorKind::DuplicateName,
+                        format!("duplicate socket path {:?}", entry.key()),
+                    ));
+                }
+            };
         }
         match &placement.value.shape {
             Shape::Polygon(mesh, counts) => {
@@ -162,41 +171,34 @@ impl<'control> SceneLowerer<'control> {
                     self.add_mesh(id, geometry::surface_mesh(surface, material)?)?;
                 }
             }
-            Shape::Group(children) => self.children(
-                children,
-                id,
-                geometry_exact,
-                actual,
-                material,
-                &path,
-                context.depth,
-            )?,
+            Shape::Group(_) => {}
             Shape::External(scene) => self.external(scene, id, &residual, material)?,
         }
-        self.children(
-            &placement.children,
-            id,
-            exact,
-            actual,
-            material,
-            &path,
-            context.depth,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn children(
-        &mut self,
-        children: &[Placement],
-        id: NodeId,
-        exact: Mat4D,
-        actual: Mat4D,
-        material: Option<MaterialSlotId>,
-        path: &str,
-        depth: usize,
-    ) -> Result<(), ModelError> {
-        for (index, child) in children.iter().enumerate() {
-            let path = format!("{path}/@{index}");
+        let group_children = match &placement.value.shape {
+            Shape::Group(children) => children.as_ref(),
+            _ => &[],
+        };
+        let children = group_children
+            .iter()
+            .enumerate()
+            .map(|(index, child)| (index, child, geometry_exact))
+            .chain(
+                placement
+                    .children
+                    .iter()
+                    .enumerate()
+                    .map(|(index, child)| (index, child, exact)),
+            );
+        let mut anonymous_index = 0;
+        for (index, child, exact) in children {
+            let index = if child.name.is_none() {
+                let next = anonymous_index;
+                anonymous_index += 1;
+                next
+            } else {
+                index
+            };
+            let child_path = format!("{path}/@{index}");
             self.placement(
                 child,
                 &Context {
@@ -204,8 +206,8 @@ impl<'control> SceneLowerer<'control> {
                     exact,
                     actual,
                     inherited_material: material,
-                    path: &path,
-                    depth: depth + 1,
+                    path: &child_path,
+                    depth: context.depth + 1,
                 },
             )?;
         }

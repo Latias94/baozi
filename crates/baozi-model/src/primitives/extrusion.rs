@@ -22,13 +22,28 @@ pub fn extrude_profile(
     top_chamfer: Option<f64>,
     bottom_chamfer: Option<f64>,
 ) -> Result<PolyMesh, ModelError> {
+    extrude_profile_with_budget(
+        profile,
+        height,
+        top_chamfer,
+        bottom_chamfer,
+        &ModelBudget::default(),
+    )
+}
+
+pub(crate) fn extrude_profile_with_budget(
+    profile: &Profile2D,
+    height: f64,
+    top_chamfer: Option<f64>,
+    bottom_chamfer: Option<f64>,
+    budget: &ModelBudget,
+) -> Result<PolyMesh, ModelError> {
     if !positive_finite(height) {
         return Err(invalid_primitive(
             "extrusion height must be finite and positive",
         ));
     }
-    let budget = ModelBudget::default();
-    profile.validate(&budget)?;
+    profile.validate(budget)?;
     let top = top_chamfer.unwrap_or(0.0);
     let bottom = bottom_chamfer.unwrap_or(0.0);
     if top_chamfer.or(bottom_chamfer).is_some() {
@@ -65,15 +80,15 @@ pub fn extrude_profile(
         .checked_add(product(wall_faces, 2)?)
         .ok_or_else(overflow)?;
     let vertices = product(count, beveled + 2)?;
-    ModelLedger::new(&budget).charge_geometry(vertices, triangles)?;
+    ModelLedger::new(budget).charge_geometry(vertices, triangles)?;
 
     let low = -height / 2.0;
     let high = height / 2.0;
     let bottom_inset = bottom_chamfer
-        .map(|distance| inset(source, distance, &budget))
+        .map(|distance| inset(source, distance, budget))
         .transpose()?;
     let top_inset = top_chamfer
-        .map(|distance| inset(source, distance, &budget))
+        .map(|distance| inset(source, distance, budget))
         .transpose()?;
     if (bottom_inset.is_some() && low + bottom <= low)
         || (top_inset.is_some() && high - top >= high)

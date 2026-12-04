@@ -48,6 +48,62 @@ fn glb_roundtrip(name: &str, recipe: &Recipe) -> Scene {
     scene
 }
 
+#[cfg(feature = "format-obj")]
+#[test]
+fn external_obj_uvs_match_direct_glb_conversion() {
+    use baozi::model::external::MemoryAssetResolver;
+    use baozi::scene::UvOrigin;
+
+    let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n\
+                vt 0.25 0.125\n\
+                f 1/1 3/1 2/1\nf 1/1 2/1 4/1\nf 1/1 4/1 3/1\nf 2/1 3/1 4/1\n";
+    let source = baozi::load_bytes("tetrahedron.obj", obj).unwrap().scene;
+    assert_eq!(source.space.uv_origin, Some(UvOrigin::BottomLeft));
+
+    let coordinates = |scene: &Scene| {
+        let (bytes, _) = baozi::export_bytes("tetrahedron.glb", scene).unwrap();
+        let scene = baozi::load_bytes("tetrahedron.glb", &bytes).unwrap().scene;
+        assert_eq!(scene.space.uv_origin, Some(UvOrigin::TopLeft));
+        let mut uvs = Vec::new();
+        for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+            let TexcoordValues::Vec2(rows) = &primitive.texcoord(0).unwrap().values else {
+                panic!("expected two-component GLB UVs");
+            };
+            uvs.extend(rows.iter().copied());
+        }
+        assert!(!uvs.is_empty());
+        assert!(uvs.iter().all(|&uv| uv == [0.25, 0.875]));
+    };
+    coordinates(&source);
+    let mut resolver = MemoryAssetResolver::new();
+    resolver.insert("tetrahedron.obj", source);
+    for node in [
+        NodeDef::ExternalPart {
+            logical_ref: "tetrahedron.obj".into(),
+        },
+        NodeDef::ExternalSolid {
+            logical_ref: "tetrahedron.obj".into(),
+            node_filter: None,
+            material: None,
+        },
+    ] {
+        let recipe = RecipeBuilder::new()
+            .define("tetrahedron", node)
+            .root(InstanceNode::new("tetrahedron"))
+            .build()
+            .unwrap();
+        let model = compile_recipe(
+            &recipe,
+            &ModelBudget::default(),
+            &CompileOptions::default(),
+            &mut resolver,
+            CsgControl::default(),
+        )
+        .unwrap();
+        coordinates(&model.scene);
+    }
+}
+
 fn paint(source: &str, material: &str, selector: FaceSelector) -> NodeDef {
     NodeDef::PaintMaterial {
         source: source.into(),

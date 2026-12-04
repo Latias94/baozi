@@ -12,14 +12,15 @@ use baozi::eval::audit::{AuditConfig, AuditTarget, audit_scene};
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportMode, Exporter};
 use baozi::model::csg::CsgControl;
+use baozi::model::lower::validate_f32_quantization_safety;
 use baozi::model::recipe::compute_build_key;
 use baozi::model::{CompileOptions, DiagnosticSeverity, ModelBudget, compile_recipe};
 use baozi::{CancellationToken, ImportLimits, PassContext, Scene, Severity};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Outcome, convert, lint, paths::same_file_path, render, sample_pose, summary_counts};
-use crate::cli::{BuildArgs, FailOn};
+use super::{Outcome, convert, lint, paths::FileIdentity, render, sample_pose, summary_counts};
+use crate::cli::{BuildArgs, FailOn, RenderMode};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 
 #[derive(Serialize)]
@@ -78,9 +79,10 @@ fn build(
     output: &mut OutputContext,
     report: &mut BuildReport,
 ) -> Result<Outcome, Box<dyn Error>> {
+    let (filename, extension) = output_format(args)?;
     let recipe_path = fs::canonicalize(&args.recipe)
         .map_err(|error| format!("open recipe {}: {error}", args.recipe.display()))?;
-    if same_file_path(&recipe_path, &args.out)? {
+    if FileIdentity::read(&recipe_path)?.aliases(&FileIdentity::read_output(&args.out)?) {
         return Err(format!(
             "refusing to overwrite input recipe {}",
             args.recipe.display()
@@ -99,14 +101,13 @@ fn build(
     let recipe = assets::read_recipe(&recipe_path, &budget)
         .map_err(|error| format!("read recipe {}: {error}", args.recipe.display()))?;
     let mut resolver = assets::Resolver::new(asset_root, recipe_path, args.strict, cancellation)?;
-    let (filename, extension) = output_format(args)?;
     let control = CsgControl {
         cancel: Some(cancellation),
         deadline: None,
     };
     let options = CompileOptions {
         default_engine: args.engine(),
-        validate_f32_export_precision: !args.no_f32_precision_check && extension != "usdz",
+        validate_f32_export_precision: !args.no_f32_precision_check,
         check_coarse_overlap: args.check_overlap,
         ..CompileOptions::default()
     };
@@ -116,18 +117,25 @@ fn build(
         convert::build_delivery(args, ImportLimits::default(), &mut context);
     if let Some(pipeline) = pipeline {
         pipeline.run_with(&mut compiled.scene, &mut context)?;
+        if options.validate_f32_export_precision {
+            control.check()?;
+            validate_f32_quantization_safety(&compiled.scene)?;
+        }
     }
     let scene = &compiled.scene;
+    let mut key_options = json!({
+        "format": extension,
+        "target": args.target,
+        "normal_handedness": normal_handedness,
+        "strict": args.strict,
+    });
+    if matches!(extension.as_str(), "gltf" | "obj") {
+        key_options["filename"] = json!(filename);
+    }
     report.build_key = Some(compute_build_key(
         &compiled.build_key,
         &BTreeMap::new(),
-        &json!({
-            "format": extension,
-            "target": args.target,
-            "normal_handedness": normal_handedness,
-            "strict": args.strict,
-        })
-        .to_string(),
+        &key_options.to_string(),
     ));
     report.recipe_digest = Some(compiled.recipe_digest);
     report.counts = summary_counts(scene).into();
@@ -223,16 +231,6 @@ fn output_format(args: &BuildArgs) -> Result<(&str, String), Box<dyn Error>> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("expected a UTF-8 output filename")?;
-    let raw = args.out.as_os_str().as_encoded_bytes();
-    if raw
-        .rsplit(|&byte| std::path::is_separator(char::from(byte)))
-        .next()
-        != Some(filename.as_bytes())
-    {
-        return Err(
-            "expected an output filename without a trailing separator or dot component".into(),
-        );
-    }
     let extension = args
         .out
         .extension()
@@ -318,7 +316,7 @@ fn plan_previews(
         .map(|seconds| sample_pose(scene, seconds, args.clip, cancellation))
         .transpose()?;
     let config = render::preview_config(args.layout, args.view(), args.size);
-    let modes = render::unique_modes(&args.modes);
+    let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderMode::Clay]));
     let multiple = modes.len() > 1;
     for mode in modes {
         let path = render::output_path(prefix, mode.as_str(), multiple)?;

@@ -43,7 +43,7 @@ __all__ = [
     "load_file",
     "canonicalize_recipe_json",
     "compile_recipe_json",
-    "_check_model_placements",
+    "_check_model_encoding",
 ]
 
 _Mode = Literal["lenient", "strict"]
@@ -467,4 +467,6 @@ def compile_recipe_json(
     assets: dict[str, Scene] | None = None,
     cancellation: CancellationToken | None = None,
 ) -> CompiledModel: ...
-def _check_model_placements(count: int, *, budget: ModelBudget | None = None) -> None: ...
+def _check_model_encoding(
+    nodes: int, placements: int, recipe_bytes: int = 0, *, budget: ModelBudget | None = None,
+) -> None: ...

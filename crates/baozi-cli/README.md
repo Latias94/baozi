@@ -235,10 +235,12 @@ baozi inspect box.glb --json
   [Engine delivery profiles](#engine-delivery-profiles)
 - `--engine auto|exact|robust` selects the boolean engine and defaults to `auto`. Use
   `--check-overlap` for coarse sibling overlap diagnostics or `--no-f32-precision-check` to
-  disable the default precision check for GLB, glTF, STL, 3MF, PLY, and OBJ output.
+  disable the default single-precision geometry check. The check covers every build output format,
+  including USDZ, and runs again after target conditioning.
 - `--asset-root DIR` sets the root for `external_part` and `external_solid` references. It defaults
   to the recipe's parent directory. Both external assets and their nested resources must resolve
-  within that root.
+  within that root. `FsAssetIo` relies on a stable directory tree throughout the build. Keep
+  directories and symlinks in the asset tree in place until the build finishes.
 - `--lint` audits the final scene. Use `--fail-on error|warning|info` with `--lint` to stop before
   publication when findings reach the threshold. The default threshold is `error`.
 - `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets`
@@ -246,13 +248,24 @@ baozi inspect box.glb --json
   `--view iso|front|side|top`. Set `--size PX` or render an animated pose with `--pose-at SEC`
   and optional `--clip INDEX`. The example produces `preview-clay.png` and `preview-normals.png`.
 - `--dry-run` compiles, runs requested checks, and encodes assets and previews in memory without
-  writing files. `--overwrite` allows replacing existing outputs. Input paths and collisions
-  between planned outputs are rejected even with `--overwrite`.
+  writing files. `--overwrite` allows replacing existing regular output files. Output symlinks,
+  input paths, and collisions between planned outputs are rejected even with `--overwrite`.
+
+Single-file outputs (`.glb`, `.stl`, `.ply`, `.3mf`, `.usdz`) stage the asset in the output
+directory and publish it atomically by rename where supported. For new files, the CLI uses a
+no-replace operation. If the filesystem lacks atomic no-replace publication, the CLI falls back
+to exclusive creation and readers may see a partial file while the write is in progress.
+Multi-file outputs (`.gltf` with `.bin`, `.obj` with `.mtl`, or a build with previews) commit
+companions before the primary file and roll back committed changes on error. A concurrent reader
+can see sidecars from different builds during replacement. For concurrent readers, use `.glb`
+with atomic publication or publish into a fresh directory and expose it after the build succeeds.
 
 `--json` writes one report with `recipe`, `recipe_digest`, `build_key`, `output`, `dry_run`,
 `counts`, `diagnostics`, `lint`, `renders`, `planned_files`, and `written_files`. The
 `recipe_digest` identifies the canonical recipe. The `build_key` also accounts for recursive
 external dependency contents, the kernel version, and effective engine and target options.
+For glTF and OBJ, the output basename also contributes to the key because it can appear in
+sidecar references. The parent directory is excluded.
 `planned_files` lists the primary output, any sidecars, and any preview PNGs. `written_files`
 lists the files actually published and is empty on a dry run.
 An operational failure still writes the report, with `null` for digests that could not be computed.
