@@ -1,0 +1,191 @@
+use std::ops::Range;
+
+use baozi_core::{CancellationToken, Primitive, TopologyKind, Vec3};
+
+use crate::{EvalError, checkpoint};
+
+use super::geometry::{Geometry, Triangle, Vertex};
+use super::{CoverageReport, PreviewError};
+
+pub(super) fn visit_polygon_faces(
+    primitive: &Primitive,
+    cancellation: Option<&CancellationToken>,
+    mut visit: impl FnMut(usize, Option<Range<usize>>) -> Result<(), PreviewError>,
+) -> Result<(), PreviewError> {
+    let Some(sizes) = &primitive.polygon_face_sizes else {
+        return visit(0, None);
+    };
+    let limit = primitive.corner_count();
+    let mut start = 0_usize;
+    for (face, &size) in sizes.iter().enumerate() {
+        checkpoint(cancellation, face)?;
+        let end = start.saturating_add(size as usize);
+        visit(face, (size >= 3 && end <= limit).then_some(start..end))?;
+        start = end;
+    }
+    if start < limit {
+        visit(sizes.len(), None)?;
+    }
+    Ok(())
+}
+
+pub(super) fn assemble(
+    primitive: &Primitive,
+    base: usize,
+    geometry: &mut Geometry,
+    coverage: &mut CoverageReport,
+    flip_scene_winding: bool,
+    is_reflected: impl Fn(usize) -> bool,
+    cancellation: Option<&CancellationToken>,
+) -> Result<(), PreviewError> {
+    let mut faces = Faces {
+        primitive,
+        base,
+        coverage,
+        vertices: &geometry.vertices,
+        triangles: &mut geometry.triangles,
+    };
+    if primitive.topology == TopologyKind::Polygons {
+        visit_polygon_faces(primitive, cancellation, |face, corners| {
+            let reflected = is_reflected(face);
+            let added = match corners {
+                Some(corners) => {
+                    faces.polygon(corners, flip_scene_winding ^ reflected, cancellation)?
+                }
+                None => false,
+            };
+            faces.coverage.skipped_polygon_faces += usize::from(!added);
+            faces.coverage.reflected_faces += usize::from(added && reflected);
+            Ok(())
+        })?;
+    } else {
+        for face in 0..primitive.face_count() {
+            checkpoint(cancellation, face)?;
+            let corners = primitive
+                .triangle_corners(face)
+                .ok_or(EvalError::InvalidData("invalid preview triangle"))?;
+            let reflected = is_reflected(face);
+            let added = faces.triangle(corners, flip_scene_winding ^ reflected)?;
+            faces.coverage.reflected_faces += usize::from(added && reflected);
+        }
+    }
+    Ok(())
+}
+
+struct Faces<'a> {
+    primitive: &'a Primitive,
+    base: usize,
+    vertices: &'a [Vertex],
+    triangles: &'a mut Vec<Triangle>,
+    coverage: &'a mut CoverageReport,
+}
+
+impl Faces<'_> {
+    fn triangle(&mut self, corners: [usize; 3], reverse: bool) -> Result<bool, EvalError> {
+        let mut indices = [0; 3];
+        for (index, corner) in indices.iter_mut().zip(corners) {
+            *index = self.base
+                + self
+                    .primitive
+                    .try_vertex_index(corner)
+                    .ok_or(EvalError::InvalidData(
+                        "preview triangle references an unknown vertex",
+                    ))?;
+        }
+        if reverse {
+            indices.swap(1, 2);
+        }
+        let points = indices.map(|index| self.vertices[index].position);
+        let Some(normal) = geometric_normal(points) else {
+            self.coverage.skipped_degenerate_triangles += 1;
+            return Ok(false);
+        };
+        self.triangles.push(Triangle {
+            indices,
+            normal,
+            color: [0; 3],
+        });
+        Ok(true)
+    }
+
+    fn polygon(
+        &mut self,
+        corners: Range<usize>,
+        reverse: bool,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<bool, EvalError> {
+        for (index, corner) in corners.clone().enumerate() {
+            checkpoint(cancellation, index)?;
+            if self.primitive.try_vertex_index(corner).is_none() {
+                return Ok(false);
+            }
+        }
+        if !self.convex_planar(corners.clone(), cancellation)? {
+            return Ok(false);
+        }
+        let mut added = false;
+        for corner in corners.start + 2..corners.end {
+            checkpoint(cancellation, corner)?;
+            added |= self.triangle([corners.start, corner - 1, corner], reverse)?;
+        }
+        Ok(added)
+    }
+
+    fn convex_planar(
+        &self,
+        corners: Range<usize>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<bool, EvalError> {
+        let point =
+            |corner| self.vertices[self.base + self.primitive.vertex_index(corner)].position;
+        let anchor = point(corners.start);
+        let mut plane = None;
+        for corner in corners.start + 2..corners.end {
+            checkpoint(cancellation, corner)?;
+            plane = geometric_normal([anchor, point(corner - 1), point(corner)]);
+            if plane.is_some() {
+                break;
+            }
+        }
+        let Some(plane) = plane else {
+            // Let the fan count its zero-area triangles.
+            return Ok(true);
+        };
+        for corner in corners.clone() {
+            checkpoint(cancellation, corner)?;
+            let p = point(corner);
+            let offset = p - anchor;
+            let previous = if corner == corners.start {
+                corners.end - 1
+            } else {
+                corner - 1
+            };
+            let next = if corner + 1 == corners.end {
+                corners.start
+            } else {
+                corner + 1
+            };
+            let turn = geometric_normal([point(previous), p, point(next)]);
+            if plane.dot(offset).abs() > 1e-5 * offset.length()
+                || turn.is_some_and(|normal| plane.dot(normal) < 0.0)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub(super) fn geometric_normal([a, b, c]: [Vec3; 3]) -> Option<Vec3> {
+    let [a, b, c] = [a, b, c].map(|point| point.to_array().map(f64::from));
+    let [u, v, w] = std::array::from_fn(|axis| b[axis] - a[axis]);
+    let [x, y, z] = std::array::from_fn(|axis| c[axis] - a[axis]);
+    let normal = [v * z - w * y, w * x - u * z, u * y - v * x];
+    let length_squared: f64 = normal.into_iter().map(|value| value * value).sum();
+    if length_squared == 0.0 {
+        return None;
+    }
+    Some(Vec3::from_array(
+        normal.map(|value| (value / length_squared.sqrt()) as f32),
+    ))
+}

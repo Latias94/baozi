@@ -1,0 +1,292 @@
+use std::mem::size_of;
+
+use baozi_core::{AttributeDomain, CancellationToken, Primitive, TopologyKind};
+
+use crate::{EvalError, check_cancelled, checkpoint};
+
+use super::camera::Projected;
+use super::geometry::{Triangle, Vertex};
+use super::scene::SceneInput;
+use super::topology::visit_polygon_faces;
+use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewMode};
+
+const BYTES_PER_PIXEL: usize = size_of::<[u8; 4]>() + size_of::<f32>();
+
+pub(super) fn image_pixels(config: &PreviewConfig) -> Result<usize, PreviewError> {
+    let min = if config.layout == PreviewLayout::Quad {
+        2
+    } else {
+        1
+    };
+    if config.width < min || config.height < min {
+        return Err(PreviewError::InvalidConfig(format!(
+            "width and height must each be at least {min} for this layout"
+        )));
+    }
+    let budget = &config.budget;
+    within(
+        "width",
+        Some(config.width as usize),
+        budget.max_width as usize,
+    )?;
+    within(
+        "height",
+        Some(config.height as usize),
+        budget.max_height as usize,
+    )?;
+    let bytes = within(
+        "memory_bytes",
+        (config.width as usize)
+            .checked_mul(config.height as usize)
+            .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL)),
+        budget.max_memory_bytes,
+    )?;
+    Ok(bytes / BYTES_PER_PIXEL)
+}
+
+pub(super) fn reserve<T>(buffer: &mut Vec<T>, count: usize) -> Result<(), PreviewError> {
+    buffer.try_reserve_exact(count).map_err(EvalError::from)?;
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Admission {
+    pub(super) vertices: usize,
+    pub(super) triangles: usize,
+    pub(super) coverage: CoverageReport,
+}
+
+impl Admission {
+    pub(super) fn scan(
+        input: &SceneInput<'_>,
+        config: &PreviewConfig,
+        pixels: usize,
+    ) -> Result<Self, PreviewError> {
+        let mut admission = Self {
+            coverage: CoverageReport {
+                is_empty_scene: true,
+                total_pixel_count: pixels,
+                ..CoverageReport::default()
+            },
+            ..Self::default()
+        };
+        let budget = config.budget;
+        let (mut placements, mut expanded_vertices) = (0, 0);
+        let mut scratch = Scratch::default();
+        let [visible, hidden] = input.visit_meshes(|source| {
+            let count = source.placement_count();
+            if count == 0 {
+                return Ok(());
+            }
+            placements = add("instances", placements, count, 1, budget.max_instances)?;
+            admission.coverage.is_empty_scene &= source.mesh.primitives.is_empty();
+            for (index, primitive) in source.mesh.primitives.iter().enumerate() {
+                checkpoint(input.cancellation, index)?;
+                let vertices = primitive.positions.len();
+                expanded_vertices = add(
+                    "vertices",
+                    expanded_vertices,
+                    count,
+                    vertices,
+                    budget.max_vertices,
+                )?;
+                let triangles = candidate_triangles(primitive, input.cancellation)?;
+                admission.triangles = add(
+                    "triangles",
+                    admission.triangles,
+                    count,
+                    triangles,
+                    budget.max_triangles,
+                )?;
+                if triangles != 0 || primitive.topology == TopologyKind::Polygons {
+                    admission.vertices = add(
+                        "vertices",
+                        admission.vertices,
+                        count,
+                        vertices,
+                        budget.max_vertices,
+                    )?;
+                }
+                if !source.is_unplaced() {
+                    scratch.account_evaluation(
+                        primitive,
+                        triangles != 0 && config.mode != PreviewMode::Wireframe,
+                    );
+                }
+                if config.mode == PreviewMode::Meshlets && triangles != 0 {
+                    scratch.meshlets = scratch.meshlets.max(meshlet_bytes(vertices, triangles));
+                }
+                within(
+                    "memory_bytes",
+                    working_bytes(pixels, &admission, &scratch),
+                    budget.max_memory_bytes,
+                )?;
+                count_unrendered(primitive, count, &mut admission.coverage)?;
+            }
+            Ok(())
+        })?;
+        check_cancelled(input.cancellation)?;
+        admission.coverage.visible_mesh_instances = visible;
+        admission.coverage.hidden_instances = hidden;
+        Ok(admission)
+    }
+}
+
+fn candidate_triangles(
+    primitive: &Primitive,
+    cancellation: Option<&CancellationToken>,
+) -> Result<usize, PreviewError> {
+    use baozi_core::TopologyKind::{Polygons, TriangleFan, TriangleStrip, Triangles};
+    match primitive.topology {
+        Triangles | TriangleStrip | TriangleFan => Ok(primitive.face_count()),
+        Polygons => {
+            let mut triangles = 0;
+            visit_polygon_faces(primitive, cancellation, |_, corners| {
+                triangles += corners.map_or(0, |range| range.len() - 2);
+                Ok(())
+            })?;
+            Ok(triangles)
+        }
+        _ => Ok(0),
+    }
+}
+
+fn count_unrendered(
+    primitive: &Primitive,
+    placements: usize,
+    coverage: &mut CoverageReport,
+) -> Result<(), EvalError> {
+    let (primitives, elements) = match primitive.topology {
+        TopologyKind::Points => (
+            &mut coverage.unrendered_point_primitives,
+            &mut coverage.unrendered_points,
+        ),
+        TopologyKind::Lines | TopologyKind::LineLoop | TopologyKind::LineStrip => (
+            &mut coverage.unrendered_line_primitives,
+            &mut coverage.unrendered_line_segments,
+        ),
+        _ => return Ok(()),
+    };
+    *primitives = primitives
+        .checked_add(placements)
+        .ok_or(EvalError::LimitExceeded("unrendered preview element count"))?;
+    *elements = primitive
+        .face_count()
+        .checked_mul(placements)
+        .and_then(|count| elements.checked_add(count))
+        .ok_or(EvalError::LimitExceeded("unrendered preview element count"))?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Scratch {
+    wide: usize,
+    narrow: usize,
+    normals: usize,
+    tangents: usize,
+    skin_vertices: usize,
+    skin_faces: usize,
+    morph_blends: usize,
+    meshlets: usize,
+}
+
+impl Scratch {
+    fn account_evaluation(&mut self, primitive: &Primitive, sample_normals: bool) {
+        let vertices = primitive.positions.len();
+        self.wide = self.wide.max(vertices);
+        if primitive.positions.as_f32().is_some() {
+            self.narrow = self.narrow.max(vertices);
+        }
+        if sample_normals
+            && primitive.normals.as_ref().is_some_and(|normals| {
+                normals.domain == AttributeDomain::Vertex && normals.values.len() == vertices
+            })
+        {
+            self.normals = self.normals.max(vertices);
+            if primitive.tangents.is_some() {
+                self.tangents = self.tangents.max(vertices);
+            }
+        }
+        if primitive
+            .influences
+            .as_ref()
+            .is_some_and(|rows| !rows.weights.is_empty())
+        {
+            self.skin_vertices = self.skin_vertices.max(vertices);
+            self.skin_faces = self.skin_faces.max(primitive.face_count());
+        }
+        if !primitive.morph_deltas.is_empty() {
+            self.morph_blends = self.morph_blends.max(vertices);
+        }
+    }
+}
+
+fn working_bytes(pixels: usize, admission: &Admission, scratch: &Scratch) -> Option<usize> {
+    // The evaluator retains streams between primitives. Allow for their independent capacities
+    // and for amortized growth of its position and attribute vectors.
+    let streams = [
+        (scratch.wide, 2 * size_of::<[f64; 3]>()),
+        (scratch.narrow, 2 * size_of::<[f32; 3]>()),
+        (scratch.normals, 2 * size_of::<[f32; 3]>()),
+        (scratch.tangents, 2 * size_of::<[f32; 4]>()),
+        (scratch.skin_vertices, size_of::<Option<bool>>()),
+        (scratch.skin_faces, size_of::<bool>()),
+        (scratch.morph_blends, size_of::<(Option<f64>, [f64; 3])>()),
+        (scratch.meshlets, 1),
+    ];
+    let evaluation = streams
+        .into_iter()
+        .try_fold(0_usize, |total, (count, row)| {
+            total.checked_add(count.checked_mul(row)?)
+        })?;
+    let raster = pixels
+        .checked_mul(BYTES_PER_PIXEL)?
+        .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?;
+    // Evaluation scratch is dropped before the framebuffer and projection stream are allocated.
+    admission
+        .vertices
+        .checked_mul(size_of::<Vertex>())?
+        .checked_add(admission.triangles.checked_mul(size_of::<Triangle>())?)?
+        .checked_add(evaluation.max(raster))
+}
+
+fn meshlet_bytes(vertices: usize, triangles: usize) -> usize {
+    // Bound a single meshlet build, including its temporary triangle primitive, face
+    // adjacency, hash table, growing output streams, and per-cluster clipping planes.
+    vertices
+        .saturating_mul(96)
+        .saturating_add(triangles.saturating_mul(336))
+        .saturating_add(triangles.min(124).saturating_mul(128))
+}
+
+fn add(
+    resource: &'static str,
+    total: usize,
+    count: usize,
+    rows: usize,
+    limit: usize,
+) -> Result<usize, PreviewError> {
+    within(
+        resource,
+        count
+            .checked_mul(rows)
+            .and_then(|amount| total.checked_add(amount)),
+        limit,
+    )
+}
+
+fn within(
+    resource: &'static str,
+    requested: Option<usize>,
+    limit: usize,
+) -> Result<usize, PreviewError> {
+    if let Some(amount) = requested.filter(|&amount| amount <= limit) {
+        Ok(amount)
+    } else {
+        Err(PreviewError::BudgetExceeded {
+            resource,
+            requested: requested.unwrap_or(usize::MAX),
+            limit,
+        })
+    }
+}
