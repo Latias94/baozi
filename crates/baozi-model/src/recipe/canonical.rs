@@ -8,7 +8,9 @@ use std::io::{self, Write};
 use super::{InstanceNode, NodeDef, Recipe, SCHEMA_VERSION, TrackValues, TransformDef};
 use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::selector::FaceSelector;
+use crate::ops::DeformKind;
+use crate::profile::Profile2D;
+use crate::selector::{EdgeSelector, FaceSelector};
 
 pub(super) fn parse_raw(
     bytes: &[u8],
@@ -36,7 +38,7 @@ pub(super) fn finish(value: Value, ledger: &mut ModelLedger) -> Result<Recipe, M
     }
     let recipe: Recipe = serde_json::from_value(value).map_err(invalid_json)?;
     charge_recipe_structure(&recipe, ledger)?;
-    normalize(&recipe)
+    normalize(recipe)
 }
 
 pub(crate) fn charge_recipe_structure(
@@ -251,7 +253,8 @@ fn parse_number(token: &str) -> Result<Number, ModelError> {
 }
 
 pub(super) fn json(recipe: &Recipe) -> Result<String, ModelError> {
-    let mut value = normalized_value(recipe)?;
+    let normalized = normalize(recipe.clone())?;
+    let mut value = serde_json::to_value(normalized).map_err(invalid_json)?;
     value.sort_all_objects();
     serde_json::to_string(&value).map_err(invalid_json)
 }
@@ -260,7 +263,6 @@ pub(super) fn json_bounded(
     recipe: &Recipe,
     ledger: &mut ModelLedger,
 ) -> Result<String, ModelError> {
-    validate(recipe)?;
     // Key ordering does not affect compact JSON length. Match the canonical
     // Value representation of floating-point numbers during a counting pass.
     let remaining = ledger
@@ -323,28 +325,6 @@ fn bounded_json_error(error: serde_json::Error) -> ModelError {
     }
 }
 
-pub(super) fn normalize(recipe: &Recipe) -> Result<Recipe, ModelError> {
-    serde_json::from_value(normalized_value(recipe)?).map_err(invalid_json)
-}
-
-fn normalized_value(recipe: &Recipe) -> Result<Value, ModelError> {
-    validate(recipe)?;
-    let mut value = serde_json::to_value(recipe).map_err(invalid_json)?;
-    normalize_json_zeros(&mut value);
-    Ok(value)
-}
-
-fn normalize_json_zeros(value: &mut Value) {
-    match value {
-        Value::Number(number) if number.is_f64() && number.as_f64() == Some(0.0) => {
-            *value = Value::from(0.0);
-        }
-        Value::Object(object) => object.values_mut().for_each(normalize_json_zeros),
-        Value::Array(array) => array.iter_mut().for_each(normalize_json_zeros),
-        _ => {}
-    }
-}
-
 fn nonfinite() -> ModelError {
     ModelError::new(
         ModelErrorKind::InvalidRecipe,
@@ -352,128 +332,211 @@ fn nonfinite() -> ModelError {
     )
 }
 
-fn finite(values: impl IntoIterator<Item = f64>) -> Result<(), ModelError> {
-    if values.into_iter().all(f64::is_finite) {
-        Ok(())
-    } else {
-        Err(nonfinite())
-    }
-}
-
-fn validate(recipe: &Recipe) -> Result<(), ModelError> {
-    check_version(u64::from(recipe.schema_version))?;
-    for (name, material) in &recipe.materials {
-        material.validate().map_err(|error| error.at_node(name))?;
-    }
-    for (name, node) in &recipe.defs {
-        validate_node(node).map_err(|error| error.at_node(name))?;
-    }
-    validate_placements(&recipe.roots)?;
-    for track in &recipe.animations {
-        finite(track.timestamps.iter().copied())?;
-        match &track.values {
-            TrackValues::Translation(values) | TrackValues::Scale(values) => {
-                finite(values.iter().flatten().copied().map(f64::from))?;
-            }
-            TrackValues::Rotation(values) => {
-                finite(values.iter().flatten().copied().map(f64::from))?;
-            }
+// Visit the typed numbers before serde_json can encode a non-finite Option as null.
+fn normalize_numbers<'a, T: 'a + Copy + Into<f64> + From<f32>>(
+    values: impl IntoIterator<Item = &'a mut T>,
+) -> Result<(), ModelError> {
+    for value in values {
+        let n = (*value).into();
+        if !n.is_finite() {
+            return Err(nonfinite());
+        }
+        if n == 0.0 {
+            *value = T::from(0.0);
         }
     }
     Ok(())
 }
 
-fn validate_transform(transform: TransformDef) -> Result<(), ModelError> {
-    finite(
+pub(super) fn normalize(mut recipe: Recipe) -> Result<Recipe, ModelError> {
+    check_version(u64::from(recipe.schema_version))?;
+    for (name, material) in &mut recipe.materials {
+        material.validate().map_err(|error| error.at_node(name))?;
+        normalize_numbers(
+            material
+                .base_color
+                .iter_mut()
+                .chain(&mut material.emissive)
+                .chain([&mut material.metallic, &mut material.roughness]),
+        )?;
+    }
+    for (name, node) in &mut recipe.defs {
+        normalize_node(node).map_err(|error| error.at_node(name))?;
+    }
+    normalize_placements(&mut recipe.roots)?;
+    for track in &mut recipe.animations {
+        normalize_numbers(&mut track.timestamps)?;
+        match &mut track.values {
+            TrackValues::Translation(values) | TrackValues::Scale(values) => {
+                normalize_numbers(values.iter_mut().flatten())?
+            }
+            TrackValues::Rotation(values) => normalize_numbers(values.iter_mut().flatten())?,
+        }
+    }
+    Ok(recipe)
+}
+
+fn normalize_transform(transform: &mut TransformDef) -> Result<(), ModelError> {
+    normalize_numbers(
         transform
             .translate
-            .into_iter()
-            .chain(transform.rotate_deg)
-            .chain(transform.scale),
+            .iter_mut()
+            .chain(&mut transform.rotate_deg)
+            .chain(&mut transform.scale),
     )
 }
 
-fn validate_placements(placements: &[InstanceNode]) -> Result<(), ModelError> {
+fn normalize_placements(placements: &mut [InstanceNode]) -> Result<(), ModelError> {
     for placement in placements {
-        validate_transform(placement.transform)?;
-        validate_placements(&placement.children)?;
+        normalize_transform(&mut placement.transform)?;
+        normalize_placements(&mut placement.children)?;
     }
     Ok(())
 }
 
-fn validate_selector(selector: &FaceSelector) -> Result<(), ModelError> {
+fn normalize_selector(selector: &mut FaceSelector) -> Result<(), ModelError> {
     match selector {
         FaceSelector::Facing { dir, angle_tol_deg } => {
-            finite(dir.iter().copied().chain([*angle_tol_deg]))
+            normalize_numbers(dir.iter_mut().chain([angle_tol_deg]))
         }
-        FaceSelector::InBox { min, max } => finite(min.iter().chain(max).copied()),
-        FaceSelector::AreaGt(area) => finite([*area]),
+        FaceSelector::InBox { min, max } => normalize_numbers(min.iter_mut().chain(max)),
+        FaceSelector::AreaGt(area) => normalize_numbers([area]),
         FaceSelector::And(selectors) | FaceSelector::Or(selectors) => {
-            selectors.iter().try_for_each(validate_selector)
+            selectors.iter_mut().try_for_each(normalize_selector)
         }
-        FaceSelector::Not(selector) => validate_selector(selector),
+        FaceSelector::Not(selector) => normalize_selector(selector),
         FaceSelector::All | FaceSelector::Tag(_) | FaceSelector::Material(_) => Ok(()),
     }
 }
 
-fn validate_node(node: &NodeDef) -> Result<(), ModelError> {
+fn normalize_edge_selector(selector: &mut EdgeSelector) -> Result<(), ModelError> {
+    match selector {
+        EdgeSelector::DihedralAngleGt(angle) => normalize_numbers([angle]),
+        EdgeSelector::And(selectors) | EdgeSelector::Or(selectors) => {
+            selectors.iter_mut().try_for_each(normalize_edge_selector)
+        }
+        EdgeSelector::Not(inner) => normalize_edge_selector(inner),
+        EdgeSelector::All
+        | EdgeSelector::Convex
+        | EdgeSelector::Concave
+        | EdgeSelector::FaceTag { .. } => Ok(()),
+    }
+}
+
+fn normalize_profile(profile: &mut Profile2D) -> Result<(), ModelError> {
+    normalize_numbers(
+        profile
+            .outer
+            .iter_mut()
+            .chain(profile.holes.iter_mut().flatten())
+            .flatten(),
+    )
+}
+
+fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
     match node {
-        NodeDef::Box { size } => finite(*size),
-        NodeDef::ChamferedBox { size, chamfer } => finite(size.iter().copied().chain([*chamfer])),
+        NodeDef::Box { size } => normalize_numbers(size),
+        NodeDef::ChamferedBox { size, chamfer } => {
+            normalize_numbers(size.iter_mut().chain([chamfer]))
+        }
         NodeDef::Cylinder {
             radius_bottom,
             radius_top,
             height,
             ..
-        } => finite([*radius_bottom, *radius_top, *height]),
-        NodeDef::Cone { radius, height, .. } => finite([*radius, *height]),
-        NodeDef::Sphere { radius, .. } => finite([*radius]),
+        } => normalize_numbers([radius_bottom, radius_top, height]),
+        NodeDef::Cone { radius, height, .. } => normalize_numbers([radius, height]),
+        NodeDef::Sphere { radius, .. } => normalize_numbers([radius]),
         NodeDef::Capsule {
             radius,
             cylinder_height,
             ..
-        } => finite([*radius, *cylinder_height]),
+        } => normalize_numbers([radius, cylinder_height]),
         NodeDef::Torus {
             major_radius,
             minor_radius,
             ..
-        } => finite([*major_radius, *minor_radius]),
+        } => normalize_numbers([major_radius, minor_radius]),
         NodeDef::Extrude {
             profile,
             height,
             top_chamfer,
             bottom_chamfer,
-        } => finite(
-            profile
-                .outer
-                .iter()
-                .chain(profile.holes.iter().flatten())
-                .flatten()
-                .copied()
-                .chain([*height])
-                .chain(*top_chamfer)
-                .chain(*bottom_chamfer),
-        ),
-        NodeDef::Revolve { points_rz, .. } => finite(points_rz.iter().flatten().copied()),
-        NodeDef::Transform { transform, .. } => validate_transform(*transform),
-        NodeDef::PaintMaterial { selector, .. } | NodeDef::TagFaces { selector, .. } => {
-            validate_selector(selector)
+        } => {
+            normalize_profile(profile)?;
+            normalize_numbers(
+                [height]
+                    .into_iter()
+                    .chain(top_chamfer)
+                    .chain(bottom_chamfer),
+            )
         }
-        NodeDef::ArrayLinear { step, .. } => finite(*step),
+        NodeDef::Sweep {
+            profile,
+            path,
+            scale_end,
+        } => {
+            normalize_profile(profile)?;
+            normalize_numbers(
+                path.points
+                    .iter_mut()
+                    .chain(&mut path.up_hint)
+                    .flatten()
+                    .chain([&mut path.twist_deg])
+                    .chain(scale_end),
+            )
+        }
+        NodeDef::Loft { sections, .. } => sections.iter_mut().try_for_each(|section| {
+            normalize_profile(&mut section.profile)?;
+            normalize_transform(&mut section.transform)
+        }),
+        NodeDef::Shell {
+            thickness,
+            open_faces,
+            ..
+        } => {
+            normalize_numbers([thickness])?;
+            if let Some(selector) = open_faces {
+                normalize_selector(selector)?;
+            }
+            Ok(())
+        }
+        NodeDef::Deform { deform, .. } => match deform {
+            DeformKind::Bend { angle_deg, .. } | DeformKind::Twist { angle_deg, .. } => {
+                normalize_numbers([angle_deg])
+            }
+            DeformKind::Taper {
+                scale_start,
+                scale_end,
+                ..
+            } => normalize_numbers(scale_start.iter_mut().chain(scale_end)),
+        },
+        NodeDef::BevelEdges {
+            selector, width, ..
+        } => {
+            normalize_numbers([width])?;
+            normalize_edge_selector(selector)
+        }
+        NodeDef::Revolve { points_rz, .. } => normalize_numbers(points_rz.iter_mut().flatten()),
+        NodeDef::Transform { transform, .. } => normalize_transform(transform),
+        NodeDef::PaintMaterial { selector, .. } | NodeDef::TagFaces { selector, .. } => {
+            normalize_selector(selector)
+        }
+        NodeDef::ArrayLinear { step, .. } => normalize_numbers(step),
         NodeDef::ArrayRadial {
             axis, angle_deg, ..
-        } => finite(axis.iter().copied().chain([*angle_deg])),
-        NodeDef::DefineSockets { sockets, .. } => sockets.iter().try_for_each(|socket| {
-            finite(
+        } => normalize_numbers(axis.iter_mut().chain([angle_deg])),
+        NodeDef::DefineSockets { sockets, .. } => sockets.iter_mut().try_for_each(|socket| {
+            normalize_numbers(
                 socket
                     .origin
-                    .into_iter()
-                    .chain(socket.up)
-                    .chain(socket.forward),
+                    .iter_mut()
+                    .chain(&mut socket.up)
+                    .chain(&mut socket.forward),
             )
         }),
-        NodeDef::Group { children } => validate_placements(children),
-        NodeDef::PlaceOnTop { gap, .. } => finite([*gap]),
+        NodeDef::Group { children } => normalize_placements(children),
+        NodeDef::PlaceOnTop { gap, .. } => normalize_numbers([gap]),
         NodeDef::Mirror { .. }
         | NodeDef::Boolean { .. }
         | NodeDef::AttachSocket { .. }

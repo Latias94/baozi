@@ -18,6 +18,7 @@ pub(super) enum Shape {
     Record(fn(&str) -> Shape),
     Node,
     Selector,
+    EdgeSelector,
     Assertion,
     SocketRef,
     Literal,
@@ -85,6 +86,40 @@ fn profile(key: &str) -> Shape {
     }
 }
 
+fn path(key: &str) -> Shape {
+    match key {
+        "points" => POINTS,
+        "up_hint" => VECTOR,
+        "twist_deg" => F64,
+        "closed" => Leaf(Bool),
+        _ => Literal,
+    }
+}
+
+fn section(key: &str) -> Shape {
+    match key {
+        "profile" => Record(profile),
+        "transform" => Record(transform),
+        "seam_index" => Leaf(Usize),
+        _ => Literal,
+    }
+}
+
+fn deform(key: &str) -> Shape {
+    match key {
+        "angle_deg" => F64,
+        "scale_start" | "scale_end" => VECTOR,
+        _ => Literal,
+    }
+}
+
+fn face_tag(key: &str) -> Shape {
+    match key {
+        "tag" | "match_mode" => Leaf(Text),
+        _ => Literal,
+    }
+}
+
 fn socket(key: &str) -> Shape {
     match key {
         "name" => Leaf(Text),
@@ -120,6 +155,7 @@ fn selector_fields(key: &str) -> Shape {
 pub(super) struct NodeFields {
     allowed: &'static [&'static str],
     mirror: bool,
+    edge_selector: bool,
 }
 
 impl NodeFields {
@@ -138,6 +174,17 @@ impl NodeFields {
                 "minor_segments",
             ],
             "extrude" => &["profile", "height", "top_chamfer", "bottom_chamfer"],
+            "sweep" => &["profile", "path", "scale_end"],
+            "loft" => &["sections", "closed", "resample_segments"],
+            "shell" => &[
+                "source",
+                "thickness",
+                "direction",
+                "open_faces",
+                "assertion",
+            ],
+            "deform" => &["source", "deform", "segments"],
+            "bevel_edges" => &["source", "selector", "width", "segments", "assertion"],
             "revolve" => &["points_rz", "segments"],
             "transform" => &["source", "transform"],
             "mirror" => &["source", "axis"],
@@ -157,6 +204,7 @@ impl NodeFields {
         Self {
             allowed,
             mirror: op == "mirror",
+            edge_selector: op == "bevel_edges",
         }
     }
 
@@ -177,10 +225,17 @@ impl NodeFields {
             "count" => Leaf(Usize),
             "source" | "material" | "tag" | "operation" | "left" | "right" | "engine"
             | "target" | "child" | "logical_ref" | "node_filter" => Leaf(Text),
+            "path" => Record(path),
+            "deform" => Record(deform),
+            "sections" => Array(&Record(section)),
+            "closed" => Leaf(Bool),
+            "width" | "thickness" | "scale_end" => F64,
+            "resample_segments" => Leaf(U32),
             "profile" => Record(profile),
             "points_rz" => POINTS,
             "transform" => Record(transform),
-            "selector" => Shape::Selector,
+            "selector" if self.edge_selector => Shape::EdgeSelector,
+            "selector" | "open_faces" => Shape::Selector,
             "assertion" => Shape::Assertion,
             "sockets" => Array(&SOCKET),
             "children" => Array(&PLACEMENT),
@@ -204,6 +259,13 @@ impl Shape {
                 "not" => Self::Selector,
                 _ => Literal,
             },
+            Self::EdgeSelector => match key {
+                "dihedral_angle_gt" => F64,
+                "face_tag" => Record(face_tag),
+                "and" | "or" => Array(&Self::EdgeSelector),
+                "not" => Self::EdgeSelector,
+                _ => Literal,
+            },
             Self::Assertion if key == "exact_count" => Leaf(Usize),
             Self::SocketRef if matches!(key, "named" | "anchor") => Leaf(Text),
             _ => Literal,
@@ -215,7 +277,7 @@ impl Shape {
             Self::Scalar(scalar) => Some(scalar),
             // Externally tagged enums may have scalar unit variants. Their tag objects
             // remain structural unless they contain a template directive.
-            Self::Selector | Self::Assertion
+            Self::Selector | Self::EdgeSelector | Self::Assertion
                 if value
                     .as_object()
                     .is_some_and(|o| o.keys().any(|k| k.starts_with('$'))) =>

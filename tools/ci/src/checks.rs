@@ -189,6 +189,7 @@ impl Plan<'_> {
         for (package, features) in [
             ("baozi", None),
             ("baozi-core", None),
+            ("baozi-model", None),
             ("baozi-image-codec", None),
             ("baozi-draco", None),
             ("baozi-import", None),
@@ -238,6 +239,16 @@ impl Plan<'_> {
                     "--workspace",
                     "--all-targets",
                     "--all-features",
+                ],
+            );
+            self.cargo_on(
+                Some(MSRV),
+                &[
+                    "check",
+                    "--locked",
+                    "--manifest-path",
+                    "fuzz/Cargo.toml",
+                    "--all-targets",
                 ],
             );
             for (package, features) in [
@@ -559,4 +570,53 @@ fn fuzz_build_target() -> String {
         _ => "x86_64-unknown-linux-gnu",
     }
     .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_and_wasm_default_dependency_boundaries() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (manifest, target, forbidden) in [
+            (
+                "crates/baozi-model/Cargo.toml",
+                None,
+                &["manifold-rust"][..],
+            ),
+            (
+                "bindings/baozi-wasm/Cargo.toml",
+                Some(WASM),
+                &["baozi-model", "manifold-rust", "baozi-image-codec"][..],
+            ),
+        ] {
+            let mut cargo = Command::new(env!("CARGO"));
+            cargo.current_dir(&root).args([
+                "tree",
+                "--locked",
+                "--manifest-path",
+                manifest,
+                "--edges",
+                "normal",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ]);
+            if let Some(target) = target {
+                cargo.args(["--target", target]);
+            }
+            let output = cargo.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for line in String::from_utf8(output.stdout).unwrap().lines() {
+                let name = line.split_whitespace().next().unwrap();
+                assert!(!forbidden.contains(&name), "{manifest} includes {name}");
+            }
+        }
+    }
 }

@@ -8,9 +8,11 @@ use crate::budget::ModelBudget;
 use crate::csg::{BooleanOp, CsgEngineKind};
 use crate::error::ModelError;
 use crate::material::MaterialDef;
+use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
-use crate::selector::{FaceSelector, SelectorAssertion};
+use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::socket::{Socket, SocketRef};
+use crate::{LoftSection, Path3D};
 
 mod canonical;
 pub mod params;
@@ -70,7 +72,7 @@ impl Default for Recipe {
 }
 
 impl Recipe {
-    pub(crate) fn normalized(&self) -> Result<Self, ModelError> {
+    pub(crate) fn normalized(self) -> Result<Self, ModelError> {
         canonical::normalize(self)
     }
 
@@ -219,6 +221,10 @@ pub enum MirrorAxis {
     Z,
 }
 
+fn default_bevel_segments() -> u32 {
+    1
+}
+
 /// One reusable procedural modeling operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -305,6 +311,68 @@ pub enum NodeDef {
         points_rz: Vec<[f64; 2]>,
         /// Number of circumferential subdivisions.
         segments: u32,
+    },
+    /// Sweeps a 2D profile along a 3D path using rotation-minimizing frames.
+    Sweep {
+        /// Profile outline and optional holes.
+        profile: Profile2D,
+        /// Sampled path and frame settings.
+        path: Path3D,
+        /// Optional final profile scale.
+        #[serde(default)]
+        scale_end: Option<f64>,
+    },
+    /// Lofts an ordered list of placed 2D profiles into a closed solid.
+    Loft {
+        /// Ordered profiles with their placements and seam indices.
+        sections: Vec<LoftSection>,
+        /// Connect the last section back to the first.
+        #[serde(default)]
+        closed: bool,
+        /// Optional common number of boundary segments per section.
+        #[serde(default)]
+        resample_segments: Option<u32>,
+    },
+    /// Offsets a convex planar solid into a closed or open-faced wall shell.
+    Shell {
+        /// Polygon definition to offset.
+        source: String,
+        /// Wall thickness in meters in the transformed source space.
+        thickness: f64,
+        /// Which side of the source surface to offset.
+        #[serde(default)]
+        direction: ShellDirection,
+        /// Faces to remove and join at the rim.
+        #[serde(default)]
+        open_faces: Option<FaceSelector>,
+        /// Required number of open faces.
+        #[serde(default)]
+        assertion: SelectorAssertion,
+    },
+    /// Applies a bounded bend, twist, or taper to a polygon solid.
+    Deform {
+        /// Polygon definition to deform.
+        source: String,
+        /// Spatial mapping in the transformed source space.
+        deform: DeformKind,
+        /// Optional number of longitudinal slabs to insert before deformation.
+        #[serde(default)]
+        segments: Option<u32>,
+    },
+    /// Applies a flat chamfer to selected convex logical edges.
+    BevelEdges {
+        /// Polygon definition to chamfer.
+        source: String,
+        /// Predicate evaluated on logical edges.
+        selector: EdgeSelector,
+        /// Setback on each incident face in meters.
+        width: f64,
+        /// Number of bevel segments. Only one is supported.
+        #[serde(default = "default_bevel_segments")]
+        segments: u32,
+        /// Required number of selected edges.
+        #[serde(default)]
+        assertion: SelectorAssertion,
     },
     /// Applies a local transform to a definition.
     Transform {

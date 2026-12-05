@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "params": {"wall": {"type": "float", "default": 0.25}},
+  "defs": {
+    "block": {"op": "box", "size": [2, 3, 4]},
+    "tray": {"op": "shell", "source": "block", "thickness": {"$param": "wall"}, "open_faces": {"facing": {"dir": [0, 1, 0], "angle_tol_deg": 1}}, "assertion": {"exact_count": 1}},
+    "cut": {"op": "bevel_edges", "source": "block", "selector": "all", "width": {"$expr": "wall / 2"}}
+  },
+  "roots": [{"source": "tray"}, {"source": "cut"}]
+}

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use baozi::eval::{
@@ -12,8 +13,8 @@ use baozi::eval::{
 };
 use baozi::import::ImportErrorKind;
 use baozi::model::{
-    CompileOptions, ModelBudget, ModelError, Recipe, compile_recipe, csg::CsgControl,
-    external::NoopAssetResolver,
+    CompileOptions, CompiledModel, ModelBudget, ModelError, ModelErrorKind, Recipe, compile_recipe,
+    csg::CsgControl, external::NoopAssetResolver, recipe::ParamValue,
 };
 use baozi::scene::{LogicalMesh, TopologyKind};
 use baozi::{ImportError, Importer, Scene};
@@ -41,15 +42,25 @@ const MAX_INSTANCES: usize = 128;
 type Previews = [Result<PreviewOutput, PreviewError>; 2];
 
 pub fn fuzz_model_recipe_compile(data: &[u8]) {
-    let _ = compile_and_audit(data);
+    if let Ok(recipe) = Recipe::from_json_bounded(data, &RECIPE_BUDGET) {
+        let _ = compile_and_audit(&recipe);
+    }
+    let overrides = BTreeMap::from([("wall".into(), ParamValue::Float(0.125))]);
+    if let Ok(resolved) = Recipe::from_json_with_params(data, &overrides, &RECIPE_BUDGET) {
+        let _ = compile_and_audit(&resolved.recipe);
+    }
 }
 
-fn compile_and_audit(data: &[u8]) -> Result<(), ModelError> {
-    let recipe = Recipe::from_json_bounded(data, &RECIPE_BUDGET)?;
-    recipe.to_canonical_json()?;
-    recipe.digest()?;
+fn compile_and_audit(recipe: &Recipe) -> Result<CompiledModel, ModelError> {
+    let canonical = recipe.to_canonical_json().unwrap();
+    let digest = recipe.digest().unwrap();
+    match Recipe::from_json_bounded(canonical.as_bytes(), &RECIPE_BUDGET) {
+        Ok(roundtrip) => assert_eq!(roundtrip.digest().unwrap(), digest),
+        // Making defaults explicit can push an otherwise valid input over the byte limit.
+        Err(error) => assert_eq!(error.kind, ModelErrorKind::BudgetExceeded),
+    }
     let compiled = compile_recipe(
-        &recipe,
+        recipe,
         &RECIPE_BUDGET,
         &CompileOptions {
             validate_f32_export_precision: true,
@@ -60,8 +71,11 @@ fn compile_and_audit(data: &[u8]) -> Result<(), ModelError> {
         CsgControl::default(),
     )?;
     compiled.scene.validate().unwrap();
-    let _ = audit_scene(&compiled.scene, &AuditConfig::default(), None, None);
-    Ok(())
+    assert_eq!(compiled.recipe_digest, digest);
+    if audit_workload(&compiled.scene).is_some() {
+        let _ = audit_scene(&compiled.scene, &AuditConfig::default(), None, None);
+    }
+    Ok(compiled)
 }
 
 pub fn fuzz_eval_audit_preview(data: &[u8]) {
@@ -173,7 +187,34 @@ mod tests {
             include_bytes!("../corpus/model_recipe_compile/csg_crate.json").as_slice(),
             include_bytes!("../corpus/model_recipe_compile/extrude_hole.json").as_slice(),
         ] {
-            compile_and_audit(seed).unwrap();
+            let recipe = Recipe::from_json_bounded(seed, &RECIPE_BUDGET).unwrap();
+            compile_and_audit(&recipe).unwrap();
+        }
+    }
+
+    #[test]
+    fn m2_seeds_roundtrip_through_glb() {
+        let parameterized =
+            include_bytes!("../corpus/model_recipe_compile/m2_param_shell_bevel.json");
+        let sections = include_bytes!("../corpus/model_recipe_compile/m2_sweep_loft_deform.json");
+        let overrides = BTreeMap::from([("wall".into(), ParamValue::Float(0.125))]);
+        for recipe in [
+            Recipe::from_json_bounded(parameterized, &RECIPE_BUDGET).unwrap(),
+            Recipe::from_json_with_params(parameterized, &overrides, &RECIPE_BUDGET)
+                .unwrap()
+                .recipe,
+            Recipe::from_json_bounded(sections, &RECIPE_BUDGET).unwrap(),
+        ] {
+            let scene = compile_and_audit(&recipe).unwrap().scene;
+            let (bytes, _) = baozi::Exporter::default()
+                .export_to_bytes("model.glb", &scene)
+                .unwrap();
+            let imported = Importer::default()
+                .read_bytes("model.glb", &bytes)
+                .unwrap()
+                .scene;
+            imported.validate().unwrap();
+            assert_eq!(imported.mesh_instances.len(), recipe.roots.len());
         }
     }
 

@@ -17,8 +17,11 @@ use crate::lower::scene_error;
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, Vec3D, mul, mul_scalar, normalize, scale, sub, translate};
 use crate::mesh::PolyMesh;
+use crate::ops::{self, DeformKind};
 use crate::recipe::{MirrorAxis, NodeDef};
-use crate::socket::{BuiltInAnchor, align_child_to_target};
+use crate::socket::{BuiltInAnchor, Socket, align_child_to_target};
+
+type NamedSockets = Arc<BTreeMap<String, Socket>>;
 
 impl Evaluator<'_, '_> {
     pub(super) fn eval(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
@@ -40,7 +43,7 @@ impl Evaluator<'_, '_> {
             .defs
             .get(name)
             .ok_or_else(|| unknown("definition", name))?;
-        if let Some(mesh) = primitive_budget::build(op, &mut self.ledger)? {
+        if let Some(mesh) = primitive_budget::build(op, &mut self.ledger, self.control)? {
             return Ok(polygon(mesh));
         }
         match op {
@@ -55,6 +58,68 @@ impl Evaluator<'_, '_> {
                     MirrorAxis::Z => 2,
                 }] = -1.0;
                 self.transformed(source, scale(factors))
+            }
+            NodeDef::Shell {
+                source,
+                thickness,
+                direction,
+                open_faces,
+                assertion,
+            } => {
+                let (mesh, sockets) = self.modifier_input(source, None)?;
+                let mesh = ops::make_shell(
+                    &mesh,
+                    *thickness,
+                    *direction,
+                    open_faces.as_ref(),
+                    assertion,
+                    &mut self.ledger,
+                    self.control.cancel,
+                )?;
+                Ok(Evaluated {
+                    sockets,
+                    ..polygon(mesh)
+                })
+            }
+            NodeDef::Deform {
+                source,
+                deform,
+                segments,
+            } => {
+                let (mesh, sockets) = self.modifier_input(source, Some(*deform))?;
+                let mesh = ops::make_deform(
+                    &mesh,
+                    *deform,
+                    *segments,
+                    &mut self.ledger,
+                    self.control.cancel,
+                )?;
+                Ok(Evaluated {
+                    sockets,
+                    ..polygon(mesh)
+                })
+            }
+            NodeDef::BevelEdges {
+                source,
+                selector,
+                width,
+                segments,
+                assertion,
+            } => {
+                let (mesh, sockets) = self.modifier_input(source, None)?;
+                let mesh = ops::make_bevel_edges(
+                    &mesh,
+                    selector,
+                    *width,
+                    *segments,
+                    assertion,
+                    &mut self.ledger,
+                    self.control.cancel,
+                )?;
+                Ok(Evaluated {
+                    sockets,
+                    ..polygon(mesh)
+                })
             }
             NodeDef::PaintMaterial {
                 source,
@@ -243,6 +308,60 @@ impl Evaluator<'_, '_> {
             }
             _ => unreachable!("primitive operations are handled before graph operations"),
         }
+    }
+
+    fn modifier_input(
+        &mut self,
+        source: &str,
+        deform: Option<DeformKind>,
+    ) -> Result<(Arc<PolyMesh>, NamedSockets), ModelError> {
+        let source = self.eval(source)?;
+        let Shape::Polygon(mesh, counts) = &source.shape else {
+            return Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                "modifier requires a Track A polygon solid",
+            ));
+        };
+        let mut mesh = Arc::clone(mesh);
+        if source.mat != IDENTITY {
+            bill_mesh_copy(&mut self.ledger, *counts)?;
+            // transform stages a second set of faces and may rebuild reflected adjacency.
+            let corners = mesh.half_edges().len();
+            self.ledger.charge_buffer(corners, 192)?;
+            self.ledger.charge_work(crate::budget::product(
+                corners,
+                1 + corners.checked_ilog2().unwrap_or(0) as usize,
+            )?)?;
+            for face in &mesh.faces {
+                self.ledger.charge_buffer(face.meta.tags.len(), 8)?;
+            }
+            for name in mesh.tags.names() {
+                self.ledger.charge_buffer(name.len(), 2)?;
+            }
+            Arc::make_mut(&mut mesh).transform(&source.mat)?;
+            self.control.check()?;
+        }
+        if source.sockets.is_empty() || (source.mat == IDENTITY && deform.is_none()) {
+            return Ok((mesh, Arc::clone(&source.sockets)));
+        }
+        let count = source.sockets.len();
+        self.ledger.charge_work(count)?;
+        self.ledger
+            .charge_buffer(count, size_of::<Socket>() * 3 + size_of::<String>())?;
+        let mut sockets = Vec::with_capacity(count);
+        for socket in source.sockets.values() {
+            self.control.check()?;
+            self.ledger.charge_buffer(socket.name.len(), 3)?;
+            sockets.push(socket.transform(&source.mat)?);
+        }
+        if let Some(deform) = deform {
+            let bounds = mesh.aabb().ok_or_else(|| {
+                ModelError::new(ModelErrorKind::InvalidRecipe, "empty deform source")
+            })?;
+            sockets = ops::deform_sockets(&sockets, bounds, deform)?;
+        }
+        let sockets = sockets.into_iter().map(|s| (s.name.clone(), s)).collect();
+        Ok((mesh, Arc::new(sockets)))
     }
 
     fn external(&mut self, logical_ref: &str) -> Result<Scene, ModelError> {

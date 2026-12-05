@@ -140,6 +140,7 @@ struct Evaluator<'a, 'control> {
 }
 
 /// Compiles a v1 recipe into a validated scene, charging shared resource limits.
+/// For parameterized JSON, pass the recipe returned by [`Recipe::from_json_with_params`].
 pub fn compile_recipe(
     recipe: &Recipe,
     budget: &ModelBudget,

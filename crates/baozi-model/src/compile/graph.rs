@@ -54,6 +54,9 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         match node {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
+            | NodeDef::Shell { source, .. }
+            | NodeDef::Deform { source, .. }
+            | NodeDef::BevelEdges { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
             | NodeDef::ArrayLinear { source, .. }
@@ -81,6 +84,8 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             | NodeDef::Sphere { .. }
             | NodeDef::Capsule { .. }
             | NodeDef::Torus { .. }
+            | NodeDef::Sweep { .. }
+            | NodeDef::Loft { .. }
             | NodeDef::Extrude { .. }
             | NodeDef::Revolve { .. }
             | NodeDef::ExternalPart { .. }

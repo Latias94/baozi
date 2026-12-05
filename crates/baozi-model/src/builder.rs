@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialDef;
+use crate::ops::{DeformKind, ShellDirection};
+use crate::profile::Profile2D;
 use crate::recipe::{AnimationTrackDef, InstanceNode, NodeDef, Recipe, TransformDef};
+use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
+use crate::{LoftSection, Path3D};
 
 /// Builds a Recipe v1 while preserving authored placement and animation order.
 /// Duplicate definitions and materials are reported by [`Self::build`].
@@ -35,6 +39,104 @@ impl RecipeBuilder {
     /// Defines a box centered at its local origin.
     pub fn box_part(self, name: impl Into<String>, size: [f64; 3]) -> Self {
         self.define(name, NodeDef::Box { size })
+    }
+
+    /// Sweeps a 2D profile along a 3D path using rotation-minimizing frames.
+    pub fn sweep(
+        self,
+        name: impl Into<String>,
+        profile: Profile2D,
+        path: Path3D,
+        scale_end: Option<f64>,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::Sweep {
+                profile,
+                path,
+                scale_end,
+            },
+        )
+    }
+
+    /// Lofts an ordered list of placed 2D profiles into a closed solid.
+    pub fn loft(
+        self,
+        name: impl Into<String>,
+        sections: Vec<LoftSection>,
+        closed: bool,
+        resample_segments: Option<u32>,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::Loft {
+                sections,
+                closed,
+                resample_segments,
+            },
+        )
+    }
+
+    /// Offsets a convex planar solid into a closed or open-faced wall shell.
+    pub fn shell(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        thickness: f64,
+        direction: ShellDirection,
+        open_faces: Option<FaceSelector>,
+        assertion: SelectorAssertion,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::Shell {
+                source: source.into(),
+                thickness,
+                direction,
+                open_faces,
+                assertion,
+            },
+        )
+    }
+
+    /// Applies a bounded bend, twist, or taper to a polygon solid.
+    pub fn deform(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        deform: DeformKind,
+        segments: Option<u32>,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::Deform {
+                source: source.into(),
+                deform,
+                segments,
+            },
+        )
+    }
+
+    /// Applies a flat chamfer to selected convex logical edges.
+    pub fn bevel_edges(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        selector: EdgeSelector,
+        width: f64,
+        segments: u32,
+        assertion: SelectorAssertion,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::BevelEdges {
+                source: source.into(),
+                selector,
+                width,
+                segments,
+                assertion,
+            },
+        )
     }
 
     /// Registers a reusable material.

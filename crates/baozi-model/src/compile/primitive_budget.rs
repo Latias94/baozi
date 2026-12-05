@@ -1,5 +1,7 @@
 use crate::budget::{ModelLedger, overflow, product};
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
+use crate::material::MaterialSlotId;
 use crate::mesh::PolyMesh;
 use crate::primitives::*;
 use crate::recipe::NodeDef;
@@ -7,6 +9,7 @@ use crate::recipe::NodeDef;
 pub(super) fn build(
     op: &NodeDef,
     ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
 ) -> Result<Option<PolyMesh>, ModelError> {
     let mesh = match op {
         NodeDef::Box { size } => {
@@ -101,6 +104,30 @@ pub(super) fn build(
                 ledger.budget(),
             )
         }
+        NodeDef::Sweep {
+            profile,
+            path,
+            scale_end,
+        } => make_sweep(
+            profile,
+            path,
+            *scale_end,
+            MaterialSlotId(0),
+            ledger,
+            control.cancel,
+        ),
+        NodeDef::Loft {
+            sections,
+            closed,
+            resample_segments,
+        } => make_loft(
+            sections,
+            *closed,
+            *resample_segments,
+            MaterialSlotId(0),
+            ledger,
+            control.cancel,
+        ),
         NodeDef::Extrude {
             profile,
             height,
