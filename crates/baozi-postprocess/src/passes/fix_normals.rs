@@ -10,7 +10,10 @@ use super::topology::{checked_vertex, checkpoint, collinear, finite_position, va
 use super::vertex_map::{Rows, VertexMap, filled, index32, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
-/// Corrects winding and authored normals independently on orientable closed shells.
+mod nesting;
+
+/// Corrects winding and authored normals on orientable closed shells, preserving
+/// the winding of nested cavities and ambiguous nested solids.
 /// Triangle primitives within each logical mesh can contribute faces to the same shell.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FixInfacingNormals;
@@ -128,6 +131,7 @@ impl SignedSum {
 }
 
 struct Shell {
+    bounds: nesting::Bounds,
     frame: PositionFrame,
     volume: SignedSum,
 }
@@ -186,11 +190,7 @@ fn shell_repairs<Id: RowIndex>(
             }
         }
     }
-    let mut decisions = reserved(shells.len())?;
-    for (index, shell) in shells.into_iter().enumerate() {
-        checkpoint(Some(ctx), index)?;
-        decisions.push(shell.volume.negative());
-    }
+    let decisions = nesting::decisions(&shells, primitives, &face_shells, ctx)?;
     let mut repairs = reserved(face_shells.len())?;
     for (face, shell) in face_shells.into_iter().enumerate() {
         checkpoint(Some(ctx), face)?;
@@ -322,6 +322,7 @@ fn closed_shells<Id: RowIndex>(
         let origin = std::array::from_fn(|axis| min[axis].midpoint(max[axis]));
         let scale = max_abs(sub(max, origin)).max(max_abs(sub(origin, min)));
         shells.push(Shell {
+            bounds: nesting::Bounds { min, max },
             frame: PositionFrame {
                 origin,
                 scale: if scale > 0.0 { scale } else { 1.0 },
