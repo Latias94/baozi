@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "textures": {
+    "albedo": {"kind": "checker", "width": 2, "height": 2, "tiles": [2, 2],
+               "color_a": [1, 0.25, 0, 1], "color_b": [0, 0.5, 1, 1]},
+    "emission": {"kind": "checker", "width": 2, "height": 1, "tiles": [2, 1],
+                 "color_a": [0, 1, 0, 1], "color_b": [1, 0, 0, 1]},
+    "normal": {"kind": "normal_map", "width": 1, "height": 4, "strength": 0.5,
+               "height_source": {"kind": "sine", "cycles": [0, 1]}},
+    "orm": {"kind": "metallic_roughness", "width": 1, "height": 1,
+            "occlusion": 0.2, "roughness": 0.4, "metallic": 0.8}
+  },
+  "materials": {
+    "Coated": {"base_color": [0.75, 0.5, 0.25, 1], "metallic": 0.5, "roughness": 0.75,
+               "base_color_texture": {"texture": "albedo"},
+               "metallic_roughness_texture": {"texture": "orm"},
+               "occlusion_texture": {"texture": "orm"}, "normal_texture": {"texture": "normal"},
+               "emissive_texture": {"texture": "emission"}, "emissive": [0.25, 0.5, 0.125],
+               "emissive_strength": 3, "transmission": 0.25, "ior": 1.375,
+               "clearcoat": 0.5, "clearcoat_roughness": 0.25},
+    "Blade": {"base_color": [0.125, 0.75, 1, 1]},
+    "Sleeve": {"base_color": [1, 0.25, 0.125, 1]},
+    "Beacon": {"base_color": [0.25, 1, 0.25, 1]}
+  },
+  "defs": {
+    "stock": {"op": "box", "size": [2, 2, 2]},
+    "creased": {"op": "subdivide", "source": "stock", "scheme": "catmull_clark", "levels": 1,
+                "creases": [{"selector": {"face_tag": {"tag": "cap_top", "match_mode": "any"}},
+                             "weight": 1, "assertion": {"exact_count": 4}}]},
+    "painted": {"op": "paint_material", "source": "creased", "selector": "all", "material": "Coated"},
+    "housing": {"op": "define_sockets", "source": "painted", "sockets": [
+      {"name": "front", "origin": [0, 0, 2], "up": [0, 1, 0], "forward": [0, 0, 1]}
+    ]},
+    "blade": {"op": "box", "size": [2, 0.5, 0.5]},
+    "rotor": {"op": "define_sockets", "source": "blade", "sockets": [
+      {"name": "hub", "origin": [-1, 0, 0], "up": [0, 1, 0], "forward": [0, 0, 1]}
+    ]},
+    "arm": {"op": "box", "size": [2, 0.5, 0.5]},
+    "orbiter": {"op": "box", "size": [0.5, 0.5, 0.5]}
+  },
+  "skeletons": {
+    "hinge": {"joints": [
+      {"name": "Base"},
+      {"name": "Elbow", "parent": "Base", "transform": {"translate": [0.25, 0, 0]}}
+    ]}
+  },
+  "roots": [
+    {"name": "Housing", "source": "housing", "children": [
+      {"name": "Rotor", "source": "rotor", "material": "Blade", "attach": {
+        "kind": "socket", "parent_socket": {"named": "front"}, "child_socket": {"named": "hub"}
+      }}
+    ]},
+    {"name": "Arm", "source": "arm", "material": "Sleeve", "transform": {"translate": [-3, 0, 0]},
+     "skin": {"skeleton": "hinge", "weights": {"kind": "axis_gradient", "axis": [1, 0, 0], "stops": [
+       {"coord": -1, "joint": "Base"}, {"coord": 3, "joint": "Elbow"}
+     ]}}},
+    {"name": "Orbiter", "source": "orbiter", "material": "Beacon", "transform": {"translate": [3, 0, 0]}}
+  ],
+  "motions": [
+    {"kind": "spin", "clip": "Showcase", "target": "Rotor", "axis": [0, 0, 1],
+     "start_time": 0, "duration": 1, "start_angle_deg": 0, "angle_deg": -360},
+    {"kind": "oscillate", "clip": "Showcase", "target": "Arm/Elbow",
+     "channel": {"kind": "rotate", "axis": [0, 0, 1]}, "start_time": 0, "duration": 1,
+     "amplitude": 60, "cycles": 1, "phase_deg": 0, "samples_per_cycle": 16},
+    {"kind": "orbit", "clip": "Showcase", "target": "Orbiter", "center": [2, 0, 0], "axis": [0, 1, 0],
+     "start_time": 0, "duration": 1, "angle_deg": 90, "orient_to_tangent": false, "samples": 16}
+  ],
+  "animations": [
+    {"clip": "Showcase", "target": "Arm/Elbow", "timestamps": [0, 0.25, 0.5, 0.75, 1],
+     "values": {"scale": [[1, 1, 1], [1.25, 1.25, 1.25], [1, 1, 1], [1.25, 1.25, 1.25], [1, 1, 1]]}}
+  ]
+}

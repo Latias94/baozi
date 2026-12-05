@@ -1,6 +1,6 @@
 {
   "asset": {"version": "2.0"},
-  "extensionsUsed": ["KHR_texture_transform"],
+  "extensionsUsed": ["KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_clearcoat"],
   "scene": 0,
   "scenes": [{"nodes": [0, 4]}],
   "nodes": [
@@ -24,6 +24,13 @@
     "alphaMode": "MASK",
     "alphaCutoff": 0.35,
     "doubleSided": true,
+    "emissiveFactor": [0.75, 0.5, 0.25],
+    "extensions": {
+      "KHR_materials_emissive_strength": {"emissiveStrength": 2},
+      "KHR_materials_ior": {"ior": 1.25},
+      "KHR_materials_transmission": {"transmissionFactor": 0.375},
+      "KHR_materials_clearcoat": {"clearcoatFactor": 0.625, "clearcoatRoughnessFactor": 0.25}
+    },
     "pbrMetallicRoughness": {
       "baseColorFactor": [0.25, 0.5, 0.75, 0.8],
       "metallicFactor": 0.6,

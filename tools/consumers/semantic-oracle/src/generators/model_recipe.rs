@@ -1,6 +1,8 @@
 mod atlas;
 pub use atlas::collapsed_or_flipped_uv_triangle;
 mod graph;
+mod m4;
+pub use m4::{M4Profile, m4_scene};
 
 use std::collections::BTreeMap;
 

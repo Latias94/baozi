@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "name": "Offset Rotor and Arm",
+  "defs": {
+    "stock": {"op": "box", "size": [2, 2, 2]},
+    "creased": {
+      "op": "subdivide", "source": "stock", "scheme": "catmull_clark", "levels": 1,
+      "creases": [{
+        "selector": {"face_tag": {"tag": "cap_top", "match_mode": "any"}},
+        "weight": 1, "assertion": {"exact_count": 4}
+      }]
+    },
+    "painted_housing": {"op": "paint_material", "source": "creased", "selector": "all", "material": "Coated"},
+    "housing": {"op": "define_sockets", "source": "painted_housing", "sockets": [
+      {"name": "bearing", "origin": [0.5, 0.25, 1.25], "up": [0, 1, 0], "forward": [0, 0, 1]}
+    ]},
+    "blade": {"op": "box", "size": [2.5, 0.5, 0.25]},
+    "painted_blade": {"op": "paint_material", "source": "blade", "selector": "all", "material": "Blade"},
+    "rotor": {"op": "define_sockets", "source": "painted_blade", "sockets": [
+      {"name": "bore", "origin": [-0.75, -0.125, 0], "up": [0, 1, 0], "forward": [0, 0, 1]}
+    ]},
+    "arm": {"op": "box", "size": [4, 0.5, 0.5]}
+  },
+  "roots": [{
+    "source": "housing", "name": "Housing", "transform": {"translate": [3, 1, 2]},
+    "children": [
+      {"source": "rotor", "name": "Rotor", "attach": {
+        "kind": "socket", "parent_socket": {"named": "bearing"}, "child_socket": {"named": "bore"}
+      }},
+      {"source": "arm", "name": "Arm", "material": "Sleeve", "transform": {"translate": [-4, 2, -0.5]},
+        "skin": {"skeleton": "hinge", "weights": {"kind": "axis_gradient", "axis": [1, 0, 0], "stops": [
+          {"coord": -2, "joint": "Base"}, {"coord": 14, "joint": "Elbow"}
+        ]}}
+      }
+    ]
+  }],
+  "skeletons": {"hinge": {"joints": [
+    {"name": "Base"}, {"name": "Elbow", "parent": "Base", "transform": {"translate": [0.5, 0, 0]}}
+  ]}},
+  "motions": [
+    {"kind": "spin", "clip": "Cycle", "target": "Rotor", "axis": [0, 0, 1],
+      "start_time": 0, "duration": 1, "start_angle_deg": 0, "angle_deg": 360, "max_step_deg": 45},
+    {"kind": "oscillate", "clip": "Cycle", "target": "Arm/Elbow", "channel": {"kind": "rotate", "axis": [0, 0, 1]},
+      "start_time": 0, "duration": 1, "amplitude": 90, "cycles": 1, "phase_deg": 0, "samples_per_cycle": 16}
+  ],
+  "materials": {
+    "Coated": {
+      "base_color": [0.25, 0.5, 0.75, 1], "metallic": 0.625, "roughness": 0.375,
+      "emissive": [0.125, 0.25, 0.5], "emissive_strength": 3,
+      "ior": 1.25, "transmission": 0.375, "clearcoat": 0.75, "clearcoat_roughness": 0.125,
+      "base_color_texture": {"texture": "paint", "offset": [0.125, 0.25], "scale": [0.5, 0.75]},
+      "normal_texture": {"texture": "normal", "offset": [0.125, 0.25], "scale": [0.5, 0.75]},
+      "metallic_roughness_texture": {"texture": "orm", "offset": [0.125, 0.25], "scale": [0.5, 0.75]},
+      "occlusion_texture": {"texture": "orm", "offset": [0.125, 0.25], "scale": [0.5, 0.75]},
+      "emissive_texture": {"texture": "glow", "offset": [0.125, 0.25], "scale": [0.5, 0.75]},
+      "normal_scale": 1, "occlusion_strength": 1
+    },
+    "Blade": {"base_color": [1, 0.125, 0.25, 1]},
+    "Sleeve": {"base_color": [0.125, 0.75, 0.5, 1]}
+  },
+  "textures": {
+    "paint": {"kind": "checker", "width": 2, "height": 2, "tiles": [2, 2],
+      "color_a": [1, 0.25, 0.5, 1], "color_b": [0.125, 1, 0, 0.5]},
+    "normal": {"kind": "normal_map", "width": 4, "height": 1, "height_source": {"kind": "sine", "cycles": [1, 0]}},
+    "orm": {"kind": "metallic_roughness", "width": 1, "height": 1, "occlusion": 0.2, "roughness": 0.6, "metallic": 0.4},
+    "glow": {"kind": "stripes", "width": 2, "height": 1, "count": 2,
+      "color_a": [0, 0.5, 1, 1], "color_b": [1, 0, 0.25, 1]}
+  }
+}

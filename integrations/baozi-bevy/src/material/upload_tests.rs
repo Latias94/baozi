@@ -5,16 +5,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baozi::scene::{LogicalMesh, Node, Primitive, Texture, TextureId, TopologyKind};
+use baozi::{
+    ImportLimits, Scene, SharedBytes,
+    scene::{
+        Image as BaoziImage, ImageData, ImageId, LogicalMesh, Material, MaterialId, Node,
+        PixelFormat, Primitive, Sampler, SamplerId, Texture, TextureAddressMode, TextureBinding,
+        TextureChannelSwizzle, TextureId, TextureRole, TopologyKind,
+    },
+};
 use bevy::{
     asset::{
-        AssetApp, AssetLoader, AssetPlugin, LoadState,
+        AssetApp, AssetLoader, AssetPlugin, LoadContext, LoadState,
         io::{AssetSourceBuilder, AssetSourceId, Reader, memory::Dir, memory::MemoryAssetReader},
     },
+    image::{ImageAddressMode, ImageSampler},
+    prelude::*,
     reflect::TypePath,
+    render::render_resource::TextureFormat,
 };
 
-use super::*;
+use crate::BaoziLoadError;
 
 const TEXEL: [u8; 4] = [64, 128, 192, 224];
 

@@ -6,9 +6,6 @@
 ))]
 
 use std::collections::HashSet;
-use std::path::Path;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use baozi::model::csg::{BooleanOp, CsgControl};
 use baozi::model::external::NoopAssetResolver;
@@ -24,26 +21,14 @@ use baozi::postprocess::{
     NarrowPositionsToF32, PackUvs, PassContext, PostProcessPass, UvPackDestination,
 };
 use baozi::{AssetPath, ExportMode, Exporter, Importer, MemoryAssetIo, Scene};
-use baozi_bevy::BaoziPlugin;
-use bevy::animation::AnimationPlugin;
-use bevy::asset::{
-    AssetPlugin, LoadState, RecursiveDependencyLoadState,
-    io::{AssetSourceBuilder, AssetSourceId, memory::Dir, memory::MemoryAssetReader},
-};
-use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::VisibilityPlugin;
-use bevy::gltf::{
-    Gltf, GltfAssetLabel, GltfExtras, GltfMaterial, GltfMaterialExtras, GltfMaterialName, GltfMesh,
-    GltfMeshExtras, GltfMeshName, GltfPlugin, GltfSceneExtras, GltfSceneName,
-};
-use bevy::image::ImagePlugin;
-use bevy::mesh::{MeshPlugin, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
-use bevy::pbr::PbrPlugin;
+use bevy::gltf::{Gltf, GltfAssetLabel, GltfMaterial, GltfMesh};
+use bevy::mesh::{MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use bevy::shader::{Shader, ShaderLoader};
-use bevy::transform::components::TransformTreeChanged;
-use bevy::world_serialization::{WorldInstance, WorldSerializationPlugin};
+
+mod support;
+
+use support::{headless_baozi, headless_native_gltf, load_asset, spawn_world};
 
 const USDA: &[u8] = br#"#usda 1.0
 (
@@ -101,9 +86,9 @@ const TEXTURED_OBJ_PRIMITIVES: &[ExpectedPrimitive] = &[
 #[test]
 fn baozi_asset_server_spawns_fresh_downstream_exports() {
     let cases = [procedural(), z_up_centimeters(), textured_obj()];
-    let mut app = headless_baozi(&cases);
+    let mut app = headless_baozi(cases.iter().map(Case::asset));
     for case in &cases {
-        let scene = load_world(&mut app, format!("smoke://{}", case.name));
+        let scene = load_asset(&mut app, format!("smoke://{}", case.name));
         let root = spawn_world(&mut app, scene);
         verify_baozi_draws(app.world(), root, case);
     }
@@ -112,7 +97,7 @@ fn baozi_asset_server_spawns_fresh_downstream_exports() {
 #[test]
 fn bevy_native_gltf_plugin_spawns_fresh_downstream_exports() {
     let cases = [procedural(), z_up_centimeters(), textured_obj()];
-    let mut app = headless_native_gltf(&cases);
+    let mut app = headless_native_gltf(cases.iter().map(Case::asset));
     for case in &cases {
         let (root, gltf_handle) = spawn_native_gltf(&mut app, case);
         verify_native_gltf_draws(app.world(), root, &gltf_handle, case);
@@ -123,8 +108,8 @@ fn bevy_native_gltf_plugin_spawns_fresh_downstream_exports() {
 #[should_panic(expected = "material binding")]
 fn baozi_asset_server_rejects_swapped_primitive_materials() {
     let case = textured_obj();
-    let mut app = headless_baozi(std::slice::from_ref(&case));
-    let scene = load_world(&mut app, format!("smoke://{}", case.name));
+    let mut app = headless_baozi([case.asset()]);
+    let scene = load_asset(&mut app, format!("smoke://{}", case.name));
     let root = spawn_world(&mut app, scene);
     swap_draw_materials(app.world_mut());
     verify_baozi_draws(app.world(), root, &case);
@@ -134,7 +119,7 @@ fn baozi_asset_server_rejects_swapped_primitive_materials() {
 #[should_panic(expected = "material binding")]
 fn bevy_native_gltf_plugin_rejects_swapped_primitive_materials() {
     let case = textured_obj();
-    let mut app = headless_native_gltf(std::slice::from_ref(&case));
+    let mut app = headless_native_gltf([case.asset()]);
     let (root, gltf_handle) = spawn_native_gltf(&mut app, &case);
     swap_draw_materials(app.world_mut());
     verify_native_gltf_draws(app.world(), root, &gltf_handle, &case);
@@ -149,6 +134,12 @@ struct Case {
     uv1: bool,
     textured_draws: usize,
     expected_primitives: &'static [ExpectedPrimitive],
+}
+
+impl Case {
+    fn asset(&self) -> (&str, &[u8]) {
+        (self.name, &self.glb)
+    }
 }
 
 fn procedural() -> Case {
@@ -298,101 +289,11 @@ fn export_glb(scene: &Scene, mode: ExportMode) -> Vec<u8> {
     glb
 }
 
-fn headless(cases: &[Case]) -> App {
-    let dir = Dir::default();
-    for case in cases {
-        dir.insert_asset(Path::new(case.name), case.glb.clone());
-    }
-    let mut app = App::new();
-    app.add_plugins(MinimalPlugins)
-        .register_asset_source(
-            AssetSourceId::Name("smoke".into()),
-            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
-        )
-        .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin));
-    app
-}
-
-fn headless_baozi(cases: &[Case]) -> App {
-    let mut app = headless(cases);
-    app.add_plugins(BaoziPlugin::default());
-    app.finish();
-    app.cleanup();
-    app
-}
-
-fn headless_native_gltf(cases: &[Case]) -> App {
-    let mut app = headless(cases);
-    // PBR registers Bevy's glTF material handler without a render sub-app.
-    app.init_asset::<Shader>()
-        .init_asset_loader::<ShaderLoader>()
-        .add_plugins((
-            WorldSerializationPlugin,
-            AnimationPlugin,
-            ImagePlugin::default(),
-            MeshPlugin,
-            GltfPlugin::default(),
-            PbrPlugin::default(),
-        ))
-        .register_type::<Name>()
-        .register_type::<Transform>()
-        .register_type::<GlobalTransform>()
-        .register_type::<TransformTreeChanged>()
-        .register_type::<ChildOf>()
-        .register_type::<Children>()
-        .register_type::<Visibility>()
-        .register_type::<InheritedVisibility>()
-        .register_type::<ViewVisibility>()
-        .register_type::<Aabb>()
-        .register_type::<Mesh3d>()
-        .register_type::<GltfSceneName>()
-        .register_type::<GltfMeshName>()
-        .register_type::<GltfMaterialName>()
-        .register_type::<GltfExtras>()
-        .register_type::<GltfSceneExtras>()
-        .register_type::<GltfMeshExtras>()
-        .register_type::<GltfMaterialExtras>();
-    app.finish();
-    app.cleanup();
-    app
-}
-
-fn load_world(app: &mut App, path: String) -> Handle<WorldAsset> {
-    load_asset::<WorldAsset>(app, path)
-}
-
-fn load_asset<A: Asset>(app: &mut App, path: String) -> Handle<A> {
-    let server = app.world().resource::<AssetServer>().clone();
-    let asset = server.load::<A>(path.clone());
-    advance(app, &path, |_| {
-        if let LoadState::Failed(error) = server.load_state(asset.id()) {
-            panic!("{path}: {error}");
-        }
-        match server.recursive_dependency_load_state(asset.id()) {
-            RecursiveDependencyLoadState::Failed(error) => panic!("{path}: {error}"),
-            _ => server.is_loaded_with_dependencies(asset.id()),
-        }
-    });
-    asset
-}
-
-fn spawn_world(app: &mut App, scene: Handle<WorldAsset>) -> Entity {
-    let root = app.world_mut().spawn(WorldAssetRoot(scene)).id();
-    advance(app, "spawned WorldAsset", |world| {
-        world.get::<WorldInstance>(root).is_some_and(|instance| {
-            world
-                .resource::<WorldInstanceSpawner>()
-                .instance_is_ready(**instance)
-        })
-    });
-    root
-}
-
 fn spawn_native_gltf(app: &mut App, case: &Case) -> (Entity, Handle<Gltf>) {
     let asset_path = format!("smoke://{}", case.name);
     let gltf = load_asset::<Gltf>(app, asset_path.clone());
     let scene_path = GltfAssetLabel::Scene(0).from_asset(asset_path).to_string();
-    let scene = load_world(app, scene_path);
+    let scene = load_asset(app, scene_path);
     (spawn_world(app, scene), gltf)
 }
 
@@ -408,21 +309,6 @@ fn swap_draw_materials(world: &mut World) {
     assert_ne!(first_material, second_material);
     world.entity_mut(*first).insert(second_material.clone());
     world.entity_mut(*second).insert(first_material.clone());
-}
-
-fn advance(app: &mut App, operation: &str, ready: impl Fn(&World) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        app.update();
-        if ready(app.world()) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {operation}"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
 }
 
 fn verify_baozi_draws(world: &World, root: Entity, case: &Case) {
