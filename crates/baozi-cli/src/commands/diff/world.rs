@@ -25,7 +25,7 @@ pub(super) fn sample_pair(
         if cancellation.is_cancelled() {
             return Err(Box::<dyn Error>::from(EvalError::Cancelled));
         }
-        let evaluator = SceneEvaluator::with_vrm_constraints(scene)
+        let evaluator = pose::constrained_evaluator(scene, cancellation)
             .map_err(|error| format!("prepare {side} pose constraints: {error}"))?;
         let selected = if scene.animations.is_empty() {
             &PoseRequest::Rest

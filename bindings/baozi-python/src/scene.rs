@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList};
 
-use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption};
+use crate::audit::{self, AuditOptions, AuditReport, MatingSource};
 use crate::control::{CancellationToken, OperationControl};
 use crate::export::ExportSettings;
 use crate::mesh::Mesh;
@@ -137,7 +137,7 @@ impl Scene {
         contact_tolerance: Option<f64>,
         near_gap: Option<f64>,
         warn_on_near_gap: bool,
-        mating_exemptions: Option<Vec<Py<ContactMatingExemption>>>,
+        mating_exemptions: Option<&Bound<'_, PyAny>>,
         cancellation: Option<&Bound<'_, CancellationToken>>,
     ) -> PyResult<AuditReport> {
         audit::run(
@@ -151,9 +151,7 @@ impl Scene {
                 contact_tolerance,
                 near_gap,
                 warn_on_near_gap,
-                mating_exemptions: mating_exemptions
-                    .filter(|_| check_contacts)
-                    .map(|items| items.iter().map(|item| item.get().0.clone()).collect()),
+                mating_exemptions: mating_exemptions.map(MatingSource::Explicit),
                 cancellation,
             },
         )

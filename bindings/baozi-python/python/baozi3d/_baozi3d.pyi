@@ -11,6 +11,7 @@ from ._typing import (
     ContactUnknownReason,
     ImportLimits,
     ModelBudget,
+    ParamValue,
     PackUvsOptions,
     PipelineOptions,
     _ProgressCallback,
@@ -764,11 +765,11 @@ def _path_cubic_bezier(p0: Sequence[float], p1: Sequence[float], p2: Sequence[fl
 def _path_catmull_rom(control_points: Sequence[Sequence[float]], closed: bool,
                       segments_per_span: int) -> tuple[list[list[float]], bool]: ...
 
-def canonicalize_recipe_json(recipe_json: str, *, params: Mapping[str, float | int | bool | str] | None = None, budget: ModelBudget | None = None) -> tuple[str, str]: ...
+def canonicalize_recipe_json(recipe_json: str, *, params: Mapping[str, ParamValue] | None = None, budget: ModelBudget | None = None) -> tuple[str, str]: ...
 def compile_recipe_json(
     recipe_json: str,
     *,
-    params: Mapping[str, float | int | bool | str] | None = None,
+    params: Mapping[str, ParamValue] | None = None,
     budget: ModelBudget | None = None,
     engine: Literal["auto", "exact", "robust"] = "auto",
     validate_f32_precision: bool = False,

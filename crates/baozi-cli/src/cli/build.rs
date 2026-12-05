@@ -93,10 +93,10 @@ impl BuildArgs {
         if !self.lint && self.fail_on.is_some() {
             return Err("--fail-on requires --lint.");
         }
-        if !self.lint && self.contacts.specified() {
-            return Err("Contact audit flags require --lint.");
+        if !self.lint && self.contacts.check_contacts {
+            return Err("--check-contacts requires --lint.");
         }
-        self.contacts.check_flags()?;
+        self.contacts.check_flags(self.contact_preview())?;
         if self.layout.is_some() && self.view.is_some() {
             return Err("--layout conflicts with --view.");
         }
@@ -127,6 +127,14 @@ impl BuildArgs {
         self.out
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
+    }
+
+    pub(crate) fn contact_preview(&self) -> bool {
+        self.render.is_some()
+            && self
+                .modes
+                .as_deref()
+                .is_some_and(|modes| modes.contains(&RenderMode::Contact))
     }
 
     pub(crate) fn engine(&self) -> CsgEngineKind {

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use baozi::eval::{
     ContactAuditReport as CoreContactReport, ContactBody as CoreBody, ContactClassification,
     ContactDiagnostics as CoreDiagnostics, ContactMatingExemption as CoreExemption,
@@ -5,6 +7,7 @@ use baozi::eval::{
 };
 use baozi::model::MatingRelation;
 use baozi::scene::NodeId;
+use baozi::{CancellationToken, EvalError};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
@@ -13,11 +16,11 @@ const METADATA_MATING_BAND_METERS: f64 = 0.0002;
 /// A bounded mating declaration in one scene's node ID space.
 #[derive(Clone)]
 #[pyclass(frozen, module = "baozi3d._baozi3d")]
-pub(crate) struct ContactMatingExemption(pub(crate) CoreExemption);
+pub(crate) struct ContactMatingExemption(Arc<CoreExemption>);
 
 impl From<MatingRelation> for ContactMatingExemption {
     fn from(relation: MatingRelation) -> Self {
-        Self(CoreExemption {
+        Self(Arc::new(CoreExemption {
             target_leaf_nodes: relation.target_leaf_nodes,
             child_leaf_nodes: relation.child_leaf_nodes,
             reference_node: relation.reference_node,
@@ -30,7 +33,7 @@ impl From<MatingRelation> for ContactMatingExemption {
             expected_gap_meters: relation.expected_gap_meters,
             band_tolerance_meters: METADATA_MATING_BAND_METERS,
             label: Some(relation.label),
-        })
+        }))
     }
 }
 
@@ -56,7 +59,7 @@ impl ContactMatingExemption {
         band_tolerance_meters: f64,
         label: Option<String>,
     ) -> Self {
-        Self(CoreExemption {
+        Self(Arc::new(CoreExemption {
             target_leaf_nodes: target_leaf_nodes.into_iter().map(NodeId::new).collect(),
             child_leaf_nodes: child_leaf_nodes.into_iter().map(NodeId::new).collect(),
             reference_node: NodeId::new(reference_node),
@@ -69,7 +72,7 @@ impl ContactMatingExemption {
             expected_gap_meters,
             band_tolerance_meters,
             label,
-        })
+        }))
     }
 
     #[getter]
@@ -131,6 +134,76 @@ impl ContactMatingExemption {
     fn label(&self) -> Option<&str> {
         self.0.label.as_deref()
     }
+}
+
+/// Copies borrowed declarations only after detaching, within the contact memory allowance.
+pub(super) fn copy_exemptions(
+    items: &[ContactMatingExemption],
+    max_memory_bytes: usize,
+    cancellation: Option<&CancellationToken>,
+) -> Result<Vec<CoreExemption>, EvalError> {
+    super::check_cancelled(cancellation)?;
+    let mut remaining = max_memory_bytes;
+    charge(&mut remaining, items.len(), size_of::<CoreExemption>())?;
+    let mut exemptions = Vec::new();
+    exemptions.try_reserve_exact(items.len())?;
+    for item in items {
+        super::check_cancelled(cancellation)?;
+        let source = item.0.as_ref();
+        let target_leaf_nodes =
+            copy_nodes(&source.target_leaf_nodes, &mut remaining, cancellation)?;
+        let child_leaf_nodes = copy_nodes(&source.child_leaf_nodes, &mut remaining, cancellation)?;
+        let label = source
+            .label
+            .as_ref()
+            .map(|label| {
+                charge(&mut remaining, label.len(), 1)?;
+                let mut copied = String::new();
+                copied.try_reserve_exact(label.len())?;
+                copied.push_str(label);
+                Ok::<_, EvalError>(copied)
+            })
+            .transpose()?;
+        exemptions.push(CoreExemption {
+            target_leaf_nodes,
+            child_leaf_nodes,
+            reference_node: source.reference_node,
+            plane_point_local: source.plane_point_local,
+            plane_normal_local: source.plane_normal_local,
+            u_axis_local: source.u_axis_local,
+            v_axis_local: source.v_axis_local,
+            footprint_min_uv: source.footprint_min_uv,
+            footprint_max_uv: source.footprint_max_uv,
+            expected_gap_meters: source.expected_gap_meters,
+            band_tolerance_meters: source.band_tolerance_meters,
+            label,
+        });
+    }
+    super::check_cancelled(cancellation)?;
+    Ok(exemptions)
+}
+
+fn charge(remaining: &mut usize, count: usize, bytes_per_item: usize) -> Result<(), EvalError> {
+    *remaining = count
+        .checked_mul(bytes_per_item)
+        .and_then(|bytes| remaining.checked_sub(bytes))
+        .ok_or(EvalError::LimitExceeded("contact mating exemptions"))?;
+    Ok(())
+}
+
+fn copy_nodes(
+    source: &[NodeId],
+    remaining: &mut usize,
+    cancellation: Option<&CancellationToken>,
+) -> Result<Vec<NodeId>, EvalError> {
+    charge(remaining, source.len(), size_of::<NodeId>())?;
+    let mut nodes = Vec::new();
+    nodes.try_reserve_exact(source.len())?;
+    for chunk in source.chunks(1024) {
+        super::check_cancelled(cancellation)?;
+        nodes.extend_from_slice(chunk);
+    }
+    Ok(nodes)
 }
 
 /// Physical contact classifications and bounded evidence from one audit.

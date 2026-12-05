@@ -18,7 +18,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyMapping, PyString, PyTuple};
 
-use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption};
+use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption, MatingSource};
 use crate::{control::CancellationToken, error, options::limit_value, scene::Scene};
 
 /// A compiled scene and its recipe identity, diagnostics, and resource usage.
@@ -36,7 +36,27 @@ pub(crate) struct CompiledModel {
 }
 
 impl CompiledModel {
-    fn new(py: Python<'_>, built: CoreModel) -> PyResult<Self> {
+    fn new(py: Python<'_>, mut built: CoreModel, control: CsgControl<'_>) -> PyResult<Self> {
+        let mating_relations = py
+            .detach(|| {
+                control.check()?;
+                let mut relations = Vec::new();
+                relations
+                    .try_reserve_exact(built.mating_relations.len())
+                    .map_err(|_| {
+                        ModelError::new(
+                            ModelErrorKind::BudgetExceeded,
+                            "could not allocate compiled mating declarations",
+                        )
+                    })?;
+                for relation in std::mem::take(&mut built.mating_relations) {
+                    control.check()?;
+                    relations.push(relation.into());
+                }
+                control.check()?;
+                Ok::<_, ModelError>(relations)
+            })
+            .map_err(|err| error::model(py, err))?;
         let diagnostics = built
             .diagnostics
             .into_iter()
@@ -52,7 +72,7 @@ impl CompiledModel {
             diagnostics,
             sockets: built.sockets,
             stats: built.stats,
-            mating_relations: built.mating_relations.into_iter().map(Into::into).collect(),
+            mating_relations,
         })
     }
 }
@@ -139,12 +159,7 @@ impl CompiledModel {
                 contact_tolerance,
                 near_gap,
                 warn_on_near_gap,
-                mating_exemptions: check_contacts.then(|| {
-                    self.mating_relations
-                        .iter()
-                        .map(|item| item.0.clone())
-                        .collect()
-                }),
+                mating_exemptions: Some(MatingSource::Compiled(&self.mating_relations)),
                 cancellation,
             },
         )
@@ -266,7 +281,16 @@ fn param_values(params: Option<&Bound<'_, PyMapping>>) -> PyResult<BTreeMap<Stri
         let (value, bytes) = if value.is_instance_of::<PyBool>() {
             (ParamValue::Bool(value.extract()?), 1)
         } else if value.is_instance_of::<PyInt>() {
-            (ParamValue::Int(value.extract()?), 8)
+            // Preserve signed integers and allow the upper half of u64. The recipe resolver
+            // normalizes nonnegative Int values for Uint declarations and validates the kind.
+            let integer = match value.extract::<i64>() {
+                Ok(value) => ParamValue::Int(value),
+                Err(error) => match value.extract::<u64>() {
+                    Ok(value) => ParamValue::Uint(value),
+                    Err(_) => return Err(error),
+                },
+            };
+            (integer, 8)
         } else if value.is_instance_of::<PyFloat>() {
             (ParamValue::Float(value.extract()?), 8)
         } else if let Ok(value) = value.cast::<PyString>() {
@@ -354,7 +378,7 @@ fn compile_recipe_json(
             compile_recipe(&recipe, &budget, &options, &mut resolver, control)
         })
         .map_err(|err| error::model(py, err))?;
-    CompiledModel::new(py, built)
+    CompiledModel::new(py, built, control)
 }
 
 /// Shares caller snapshots until the compiler actually references an asset.

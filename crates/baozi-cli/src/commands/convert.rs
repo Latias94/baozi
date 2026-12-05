@@ -17,7 +17,7 @@ use baozi::postprocess::{
 use baozi::{CancellationToken, ImportLimits, Pipeline, Scene, SceneSpace, ThreadPoolBuilder};
 use serde_json::{Value, json};
 
-use super::{importer, pose, read, summary_counts};
+use super::{importer, mating, pose, read, summary_counts};
 use crate::cli::{
     Buffer, BuildArgs, Compression, ConvertArgs, Images, LossPolicy, NormalHandedness, Preset,
     Space, Unit,
@@ -172,6 +172,13 @@ impl ConvertArgs {
         let counts_before = self
             .json
             .then(|| Value::from_iter(summary_counts(&imported.scene)));
+        let pipeline = options.pipeline(&self, limits);
+        let conditions_scene = pipeline.is_some() || self.bake_frame.is_some();
+        let (mut relations, mut dropped_mating) = if conditions_scene {
+            mating::read_metadata(&imported.scene, imported.format.id == "gltf", cancellation)?
+        } else {
+            (Vec::new(), 0)
+        };
 
         if let Some(seconds) = self.bake_frame {
             if progress {
@@ -181,13 +188,16 @@ impl ConvertArgs {
                 .map_err(|error| format!("bake {}: {error}", self.input.display()))?;
             bake::bake(&mut imported.scene, &request, limits, cancellation)
                 .map_err(|error| format!("bake {}: {error}", self.input.display()))?;
+            // Baking rebuilds placements and their local frames without an arena remap.
+            dropped_mating += relations.len();
+            relations.clear();
             if progress {
                 OutputContext::progress("bake", "complete", Some(1.0));
             }
         }
 
         let mut postprocess_diagnostics: Vec<Value> = Vec::new();
-        if let Some(pipeline) = options.pipeline(&self, limits) {
+        if conditions_scene {
             let report = |event: PostProcessProgress<'_>| {
                 OutputContext::progress("postprocess", event.pass, Some(event.fraction));
             };
@@ -199,7 +209,27 @@ impl ConvertArgs {
             if progress {
                 context = context.with_progress(&report);
             }
-            let result = pipeline.run_with(&mut imported.scene, &mut context);
+            let result = (|| -> Result<(), Box<dyn Error>> {
+                if let Some(pipeline) = pipeline {
+                    dropped_mating += mating::run_pipeline(
+                        &pipeline,
+                        &mut imported.scene,
+                        &mut context,
+                        &mut relations,
+                        cancellation,
+                    )?;
+                }
+                if self.normalize_extent.is_some() {
+                    // A physical size fit can change the declared world-meter gap.
+                    dropped_mating += relations.len();
+                    relations.clear();
+                }
+                mating::update_metadata(&mut imported.scene, &relations);
+                if let Some(message) = mating::unmapped_message(dropped_mating) {
+                    context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
+                }
+                Ok(())
+            })();
             if self.json && result.is_ok() {
                 postprocess_diagnostics.extend(context.diagnostics().iter().map(|diagnostic| {
                     diagnostic_json(

@@ -8,6 +8,7 @@ mod discovery;
 mod formats;
 mod inspect;
 mod lint;
+mod mating;
 mod packaging;
 mod paths;
 mod pose;

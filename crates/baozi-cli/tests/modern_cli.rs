@@ -832,18 +832,10 @@ fn generators_cover_all_shells_and_manual_pages() {
         let generated = fs::read_to_string(folder.join(page)).unwrap();
         assert!(generated.contains(&format!(".TH {} 1", page.trim_end_matches(".1"))));
         let flags: &[&str] = match page {
-            "baozi-render.1" => &[
-                "--mode",
-                "shaded",
-                "contact",
-                "--pose-at",
-                "--clip",
-                "name:",
-            ],
+            "baozi-render.1" => &["--pose-at", "--clip", "name:"],
             "baozi-lint.1" => &[
                 "--clip",
                 "name:",
-                "--check-contacts",
                 "--contact-tolerance",
                 "--near-gap",
                 "--warn-on-near-gap",
@@ -852,13 +844,10 @@ fn generators_cover_all_shells_and_manual_pages() {
                 "--clip",
                 "name:",
                 "--pose-at",
-                "--check-contacts",
                 "--contact-tolerance",
                 "--near-gap",
                 "--warn-on-near-gap",
                 "--embed-mating-metadata",
-                "shaded",
-                "contact",
             ],
             "baozi-diff.1" => &["--pose-at", "--clip", "name:"],
             "baozi-convert.1" => &["--bake-frame", "--bake-clip", "name:"],
@@ -867,6 +856,30 @@ fn generators_cover_all_shells_and_manual_pages() {
         let unescaped = generated.replace("\\-", "-");
         for flag in flags {
             assert!(unescaped.contains(flag), "{page}: missing {flag}");
+        }
+        let option_section = |flag: &str| {
+            let heading = format!("\\fB{flag}\\fR");
+            unescaped
+                .split("\n.TP\n")
+                .find(|section| section.starts_with(&heading))
+                .unwrap_or_else(|| panic!("{page}: missing option section for {flag}"))
+        };
+        if matches!(page, "baozi-render.1" | "baozi-build.1") {
+            let modes = option_section("--mode");
+            assert!(modes.contains("Possible values:"), "{page}: {modes}");
+            for mode in ["shaded", "contact"] {
+                assert!(
+                    modes.lines().any(|line| line == mode),
+                    "{page}: missing mode {mode}"
+                );
+            }
+        }
+        if matches!(page, "baozi-lint.1" | "baozi-build.1") {
+            let contacts = option_section("--check-contacts");
+            assert!(
+                contacts.contains("Audit physical contact, penetration, and clearance"),
+                "{page}: {contacts}"
+            );
         }
         assert_eq!(
             generated,

@@ -582,6 +582,9 @@ fn sampled_pose_includes_vrm_node_constraints() {
         write_animated_points(dir.path(), stem, 0.25, 0.5, 2.0);
         let path = dir.path().join(format!("{stem}.gltf"));
         let mut gltf: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        // Draw the first three points as a visible triangle for the preview checks.
+        gltf["meshes"][0]["primitives"][0]["mode"] = json!(4);
+        gltf["accessors"][0]["count"] = json!(3);
         gltf["nodes"]
             .as_array_mut()
             .unwrap()
@@ -606,17 +609,93 @@ fn sampled_pose_includes_vrm_node_constraints() {
         "right.gltf",
         &["--json", "--pose-at", "0"],
     );
-    assert!(
-        report(sampled, 3)["differences"]
-            .as_array()
+    let sampled = report(sampled, 3);
+    let vertex = sampled["differences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| {
+            entry["path"] == "pose.mesh_instances[0].placements[0].primitives[0].positions[1]"
+        })
+        .expect("constrained world vertex differs");
+    assert_coordinates(&vertex["left"], [3.0, 3.0, 0.0]);
+    assert_coordinates(&vertex["right"], [2.0, 3.0, -1.0]);
+
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_baozi"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
             .unwrap()
-            .iter()
-            .any(|entry| {
-                entry["path"]
-                    .as_str()
-                    .is_some_and(|path| path.starts_with("pose.") && path.contains("positions"))
-            })
+    };
+    let baked = cli(&[
+        "convert",
+        "right.gltf",
+        "baked.glb",
+        "--bake-frame",
+        "0",
+        "--bake-clip",
+        "0",
+        "--json",
+    ]);
+    assert!(baked.status.success(), "{baked:?}");
+    let baked_scene = baozi::Importer::default()
+        .read_file(dir.path().join("baked.glb"))
+        .unwrap()
+        .scene;
+    let bounds = baked_scene.compute_bounds_f64().unwrap();
+    assert_coordinates(&json!(bounds.0), [2.0, 3.0, -1.0]);
+    assert_coordinates(&json!(bounds.1), [2.0, 4.0, 0.0]);
+
+    for (asset, pose) in [
+        ("right.gltf", &["--pose-at", "0"][..]),
+        ("baked.glb", &[][..]),
+    ] {
+        let lint = report(cli(&[&["lint", asset, "--json"][..], pose].concat()), 0);
+        assert_coordinates(&lint["metrics"]["bounds_min_meters"], [2.0, 3.0, -1.0]);
+        assert_coordinates(&lint["metrics"]["bounds_max_meters"], [2.0, 4.0, 0.0]);
+        let render = report(
+            cli(&[
+                &[
+                    "render", asset, "pose.png", "--view", "iso", "--size", "64", "--json",
+                ][..],
+                pose,
+            ]
+            .concat()),
+            0,
+        );
+        let coverage = &render["outputs"][0]["coverage"];
+        assert_eq!(coverage["rendered_triangles"], 1);
+        assert_coordinates(&coverage["bounds_min"], [2.0, 3.0, -1.0]);
+        assert_coordinates(&coverage["bounds_max"], [2.0, 4.0, 0.0]);
+    }
+    let compared = run(
+        dir.path(),
+        "right.gltf",
+        "baked.glb",
+        &[
+            "--visual-only",
+            "--pose-at",
+            "0",
+            "--visual-mode",
+            "clay",
+            "--visual-size",
+            "64",
+            "--json",
+        ],
     );
+    assert_eq!(report(compared, 0)["visual"]["verdict"], "match");
+}
+
+fn assert_coordinates(value: &Value, expected: [f64; 3]) {
+    let actual = value.as_array().expect("three coordinates");
+    assert_eq!(actual.len(), 3);
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert!(
+            (actual.as_f64().unwrap() - expected).abs() < 1e-6,
+            "{value} differs"
+        );
+    }
 }
 
 fn write_indexed_triangle(dir: &Path, stem: &str, indices: [u16; 3], reflected: bool) {

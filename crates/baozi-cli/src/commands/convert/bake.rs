@@ -3,13 +3,12 @@
 use std::error::Error;
 use std::sync::Mutex;
 
-use baozi::eval::{
-    BakeErrorDetail, BakeOptions, ClipSelector, EvalError, PoseRequest, SceneEvaluator, ScenePose,
-    evaluate_pose_request,
-};
+use baozi::eval::{BakeErrorDetail, BakeOptions, ClipSelector, EvalError, PoseRequest};
 use baozi::postprocess::{PassContext, PostProcessErrorKind, UnifyAndJoinVertices};
 use baozi::scene::Primitive;
 use baozi::{CancellationToken, ImportLimits, Scene};
+
+use super::pose;
 
 pub(super) fn bake(
     scene: &mut Scene,
@@ -21,7 +20,7 @@ pub(super) fn bake(
         return Err(EvalError::Cancelled.into());
     }
     scene.validate()?;
-    let evaluator = SceneEvaluator::with_vrm_constraints(scene)
+    let evaluator = pose::constrained_evaluator(scene, cancellation)
         .map_err(|error| format!("could not prepare VRM node constraints: {error}"))?;
     let selected = if scene.animations.is_empty()
         && matches!(
@@ -35,8 +34,7 @@ pub(super) fn bake(
     } else {
         request
     };
-    let mut pose = ScenePose::default();
-    evaluate_pose_request(&evaluator, scene, selected, &mut pose, Some(cancellation))?;
+    let sample = pose::evaluate(&evaluator, scene, selected, cancellation)?;
 
     let details = Mutex::new((None, Vec::new()));
     let report = |detail: BakeErrorDetail<'_>| {
@@ -71,7 +69,7 @@ pub(super) fn bake(
     options.cancellation = Some(cancellation.clone());
 
     *scene = evaluator
-        .bake_pose_with(scene, &pose, &options)
+        .bake_pose_with(scene, &sample.pose, &options)
         .map_err(|error| {
             let (message, mut locations) = details.into_inner().expect("bake error details lock");
             locations.reverse();

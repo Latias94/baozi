@@ -18,6 +18,9 @@ use baozi::{
 
 #[path = "../src/commands/convert/bake.rs"]
 mod bake;
+#[path = "../src/commands/pose.rs"]
+#[allow(dead_code, reason = "only the bake-facing pose helpers are used here")]
+mod pose;
 
 #[test]
 fn bakes_the_first_clip_and_keeps_sampled_camera_and_light_placements() {

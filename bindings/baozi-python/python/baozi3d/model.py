@@ -10,6 +10,7 @@ import builtins
 import hashlib
 import json
 import math
+import struct
 from collections import abc
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
@@ -25,12 +26,13 @@ from ._baozi3d import (
     Scene,
 )
 from ._typing import ModelBudget as ModelBudget
+from ._typing import ParamKind as ParamKind, ParamValue as _Value
 
 __all__ = [
-    "Path3D", "LoftSection", "EdgeSelector", "DeformKind", "Param", "ParamDecl", "ParamRef", "ParamExpr",
+    "Path3D", "LoftSection", "EdgeSelector", "DeformKind", "Param", "ParamDecl", "ParamKind", "ParamRef", "ParamExpr",
     "min_", "max_", "abs_", "clamp", "floor", "ceil", "round",
     "Assembly", "BaoziModelError", "CompiledModel", "FaceSelector", "Material",
-    "ModelBudget", "ModelDiagnostic", "Profile2D", "Socket", "Solid",
+    "ModelBudget", "ModelDiagnostic", "Profile2D", "Socket", "SocketRef", "Solid",
     "AlphaMode", "Attach", "CreaseRule", "Joint", "Motion", "ScalarPattern", "Skeleton",
     "SkinBind", "Texture", "TextureSlot",
 ]
@@ -84,7 +86,6 @@ class ParamExpr(_Symbol):
 
 _Number = Union[float, _Symbol]
 _Count = Union[int, _Symbol]
-_Value = Union[float, int, bool, str]
 _Params = abc.Mapping[str, _Value]
 _Axis = Union[Literal["x"], Literal["y"], Literal["z"]]
 _Name = Union[str, ParamRef]
@@ -165,18 +166,18 @@ def round(value: _Number) -> ParamExpr:
 
 @dataclass(frozen=True)
 class ParamDecl:
-    type: Literal["float", "int", "bool", "string"]
+    type: ParamKind
     default: _Value
-    min: float | None = None
-    max: float | None = None
+    min: float | int | None = None
+    max: float | int | None = None
     description: str | None = None
 
     def __post_init__(self) -> None:
-        value_types = {"float": (int, float), "int": (int,), "bool": (bool,), "string": (str,)}
+        value_types = {"float": (int, float), "int": (int,), "uint": (int,), "bool": (bool,), "string": (str,)}
         expected = value_types.get(self.type)
         if expected is None:
             raise TypeError(f"unknown parameter type {self.type!r}")
-        numeric = self.type in ("float", "int")
+        numeric = self.type in ("float", "int", "uint")
         for name, value in (("default", self.default), ("min", self.min), ("max", self.max)):
             if name != "default":
                 if value is None:
@@ -185,6 +186,8 @@ class ParamDecl:
                     raise TypeError("only numeric parameters may have bounds")
             if not isinstance(value, expected) or (numeric and isinstance(value, bool)):
                 raise TypeError(f"expected {self.type} parameter {name}")
+            if self.type == "uint" and isinstance(value, int) and not 0 <= value <= 2**64 - 1:
+                raise ValueError(f"uint parameter {name} must fit in an unsigned 64-bit integer")
 
     def _identity(self) -> tuple[object, ...]:
         values = tuple((type(value) is bool, value) for value in (self.default, self.min, self.max))
@@ -203,6 +206,12 @@ class Param:
     def int(default: builtins.int, *, min: builtins.int | None = None, max: builtins.int | None = None,
             description: builtins.str | None = None) -> ParamDecl:
         return ParamDecl("int", default, min, max, description)
+
+    @staticmethod
+    def uint(default: builtins.int, *, min: builtins.int | None = None, max: builtins.int | None = None,
+             description: builtins.str | None = None) -> ParamDecl:
+        """Declare an unsigned 64-bit integer, such as a procedural texture seed."""
+        return ParamDecl("uint", default, min, max, description)
 
     @staticmethod
     def bool(default: builtins.bool, *, description: builtins.str | None = None) -> ParamDecl:
@@ -491,6 +500,13 @@ class _MaterialValues:
         resolved = self.number(value)
         return resolved if isinstance(resolved, _Symbol) else int(resolved)
 
+    def f32(self, value: _Number) -> _Number:
+        resolved = self.number(value)
+        if isinstance(resolved, _Symbol):
+            return resolved
+        # Use the wire precision for M4 fields, preserving the legacy material hash inputs.
+        return cast(float, struct.unpack("<f", struct.pack("<f", resolved))[0]) or 0.0
+
 
 @dataclass(frozen=True)
 class TextureSlot:
@@ -511,9 +527,9 @@ class TextureSlot:
         slot: dict[str, object] = {"texture": values.reference(self.texture)}
         for key, resolved, default in (
             ("uv_set", values.count(self.uv_set), 0),
-            ("offset", tuple(map(values.number, self.offset)), (0.0, 0.0)),
-            ("rotation_deg", values.number(self.rotation_deg), 0.0),
-            ("scale", tuple(map(values.number, self.scale)), (1.0, 1.0)),
+            ("offset", tuple(map(values.f32, self.offset)), (0.0, 0.0)),
+            ("rotation_deg", values.f32(self.rotation_deg), 0.0),
+            ("scale", tuple(map(values.f32, self.scale)), (1.0, 1.0)),
         ):
             if resolved != default:
                 slot[key] = resolved
@@ -539,7 +555,7 @@ class AlphaMode:
 
     def _encode(self, values: _MaterialValues = _MaterialValues()) -> dict[str, object]:
         encoded: dict[str, object] = {"mode": self.mode}
-        if self.mode == "mask" and (cutoff := values.number(self.cutoff)) != 0.5:
+        if self.mode == "mask" and (cutoff := values.f32(self.cutoff)) != 0.5:
             encoded["cutoff"] = cutoff
         return encoded
 
@@ -595,7 +611,7 @@ class Material:
         }
         for key, default in _MATERIAL_FACTOR_DEFAULTS:
             factor: _Number | None = getattr(self, key)
-            if factor is not None and (resolved := values.number(factor)) != default:
+            if factor is not None and (resolved := values.f32(factor)) != default:
                 encoded[key] = resolved
         if self.unlit is not None and (unlit := values.reference(self.unlit)) is not False:
             encoded["unlit"] = unlit
@@ -624,6 +640,24 @@ class Socket:
 
 
 @dataclass(frozen=True)
+class SocketRef:
+    """An explicitly selected bounds anchor or named socket, including parameter references."""
+
+    kind: Literal["anchor", "named"]
+    name: _Name
+
+    @staticmethod
+    def anchor(name: _Name) -> SocketRef:
+        """Select a built-in bounds anchor such as top_center or min_x."""
+        return SocketRef("anchor", name)
+
+    @staticmethod
+    def named(name: _Name) -> SocketRef:
+        """Select an authored socket, even when its name matches a built-in anchor."""
+        return SocketRef("named", name)
+
+
+@dataclass(frozen=True)
 class Attach:
     """Mate a child to its parent's source geometry before applying the child's transform."""
 
@@ -634,7 +668,8 @@ class Attach:
         return Attach(_json({"kind": "on_top", "gap": gap}))
 
     @staticmethod
-    def socket(parent_socket: _Name, child_socket: _Name, gap: _Number = 0.0) -> Attach:
+    def socket(parent_socket: str | SocketRef, child_socket: str | SocketRef, gap: _Number = 0.0) -> Attach:
+        """Align sockets or anchors. Use SocketRef.anchor() or SocketRef.named() for parameters."""
         return Attach(_json({"kind": "socket", "parent_socket": _socket_ref(parent_socket),
                              "child_socket": _socket_ref(child_socket), "gap": gap}))
 
@@ -833,9 +868,11 @@ def _radial_offset(axis: str, radius: float, angle: float) -> tuple[float, float
     return {"x": (0.0, c, s), "y": (c, 0.0, -s), "z": (c, s, 0.0)}[axis]
 
 
-def _socket_ref(name: _Name) -> dict[str, _Name]:
-    if isinstance(name, ParamRef):
-        return {"named": name}
+def _socket_ref(name: str | SocketRef) -> dict[str, _Name]:
+    if isinstance(name, SocketRef):
+        return {name.kind: name.name}
+    if not isinstance(name, str):
+        raise TypeError("parameterized socket selections require SocketRef.anchor(...) or SocketRef.named(...)")
     # Explicit named references remain available even for names matching anchors.
     if name.startswith("named:"):
         return {"named": name[6:]}
@@ -1039,9 +1076,9 @@ class Solid:
         names = _mating_names(target_name, child_name)
         return replace(Solid._op("place_on_top", gap=y, **names), _sources=(("target", self), ("child", top)))
 
-    def attach(self, base_socket: _Name, child: Solid, child_socket: _Name, *,
+    def attach(self, base_socket: str | SocketRef, child: Solid, child_socket: str | SocketRef, *,
                target_name: _Name | None = None, child_name: _Name | None = None) -> Solid:
-        """Align named sockets or built-in anchors such as 'top_center'."""
+        """Align sockets or anchors. Use SocketRef for parameterized selections."""
         return replace(Solid._op("attach_socket", target_socket=_socket_ref(base_socket),
                                  child_socket=_socket_ref(child_socket), **_mating_names(target_name, child_name)),
                        _sources=(("target", self), ("child", child)))
@@ -1103,11 +1140,17 @@ class Assembly:
 
     def add(self, solid: Solid, *, name: str | ParamRef | None = None, translate: abc.Sequence[_Number] = _ZERO,
             rotate_deg: abc.Sequence[_Number] = _ZERO, scale: abc.Sequence[_Number] = _ONE, ground: bool | ParamRef = False,
-            material: Material | None = None, parent: _Name | None = None, attach: Attach | None = None,
+            material: Material | None = None, parent: str | None = None, attach: Attach | None = None,
             skin: SkinBind | None = None) -> Assembly:
-        """Place a root or add a child to one previously registered, uniquely named placement."""
+        """Place a root or add a child using a previously registered literal placement name.
+
+        The parent is selected when add() is called. Parameterized placement names
+        cannot be used as parent identifiers.
+        """
         parent_index = None
         if parent is not None:
+            if not isinstance(parent, str):
+                raise TypeError("parent must be a literal registered placement name")
             matches = [index for index, placement in enumerate(self._placements) if placement.name == parent]
             if not matches:
                 raise ValueError(f"unknown parent placement {parent!r}")

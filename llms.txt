@@ -4,21 +4,27 @@
 
 ## Agent & CLI Entry Points
 
+`build`, `lint`, `render`, `--target`, and `--normal-handedness` are on the unreleased `0.2.0`
+development train. Contact audits, mating metadata, shaded and contact previews, and the shared
+pose and clip flags require an M4 checkout or a release containing M4. Check `baozi --version` and
+`baozi <command> --help` to confirm support in the installed binary.
+`v0.1.1` provides `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
+
 Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then use
 `baozi render INPUT preview.png --layout quad --mode clay,normals --json` for CPU geometry previews.
 Both `render` and `build --render` support `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact`.
 `albedo` previews material and vertex colors, available base-color or diffuse textures, and alpha cutouts.
 Use `--mode shaded` for PBR or `--mode contact` for a physical contact heatmap.
-`lint` and `build --lint` accept `--check-contacts`, `--contact-tolerance METERS`,
-`--near-gap METERS`, and `--warn-on-near-gap`. Use `build --embed-mating-metadata` to
-preserve mating declarations for standalone GLB/glTF audits.
+`lint` and `build --lint` accept `--check-contacts` with `--contact-tolerance METERS`,
+`--near-gap METERS`, and `--warn-on-near-gap`. The distance thresholds also work with
+`build --render PATH --mode contact`. Use `build --embed-mating-metadata` to preserve mating
+declarations for standalone GLB/glTF audits. Conversion reports `contact.mating_unmapped`
+when it removes declarations whose body identities or frames cannot be mapped.
 Use `--pose-at SEC --clip <NAME|INDEX>` with `render`, `diff`, `lint`, or `build --lint`
 to sample a pose. `0` is an index and `name:0` selects the exact name. `convert --bake-clip`
 uses the same syntax with `--bake-frame`.
 `baozi convert IN OUT --target ENGINE` selects Unity, Unreal, Godot, Bevy, or web defaults.
 Use `--normal-handedness directx` to flip normal-map green or `opengl` to keep OpenGL `+Y`.
-`build`, `lint`, `render`, `--target`, and `--normal-handedness` require `v0.2.0` or a source build
-of this repository. `v0.1.1` provides `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
 
 For procedural geometry, save this Recipe v1 JSON as `box.recipe.json`.
 

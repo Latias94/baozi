@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi::CancellationToken;
+use baozi::eval::ContactAuditConfig;
+use baozi::eval::audit::{ContactAnalysis, analyze_scene_contacts};
 use baozi::eval::preview::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewLayout,
-    PreviewMode, PreviewReport, PreviewView, render_pose_contact_preview,
-    render_pose_preview_with_textures, render_scene_preview_with_textures,
+    PreviewMode, PreviewReport, PreviewView, render_contact_preview_with_analysis,
+    render_pose_contact_preview, render_pose_preview_with_textures, render_scene_preview,
+    render_scene_preview_with_textures,
 };
-use baozi::eval::{ContactAuditConfig, PoseRequest, SceneEvaluator};
 use baozi::image_codec::encode_rgba8_png;
 use baozi::{Scene, eval::ScenePose};
 use serde::Serialize;
@@ -76,8 +78,10 @@ pub(super) fn run(
         if progress {
             OutputContext::progress("render", mode_name, None);
         }
-        let (bytes, report) = encode_preview(scene, pose.as_ref(), &config, None, cancellation)
-            .map_err(|error| format!("render {} ({mode_name}): {error}", args.input.display()))?;
+        let (bytes, report) =
+            encode_preview(scene, pose.as_ref(), &config, None, None, cancellation).map_err(
+                |error| format!("render {} ({mode_name}): {error}", args.input.display()),
+            )?;
         if cancellation.is_cancelled() {
             return Err(PreviewError::Cancelled.into());
         }
@@ -158,24 +162,45 @@ pub(super) fn encode_preview(
     pose: Option<&ScenePose>,
     config: &PreviewConfig,
     contacts: Option<&ContactAuditConfig>,
+    analysis: Option<ContactAnalysis>,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
-    let rendered = if let Some(contacts) = contacts.filter(|_| config.mode == PreviewMode::Contact)
-    {
-        let rest;
-        let pose = match pose {
-            Some(pose) => pose,
-            None => {
-                rest = pose::evaluate(
-                    &SceneEvaluator::new(),
+    let rendered = if config.mode == PreviewMode::Contact {
+        match (analysis, pose, contacts) {
+            (Some(analysis), _, _) => render_contact_preview_with_analysis(
+                scene,
+                pose,
+                config,
+                analysis,
+                Some(cancellation),
+            ),
+            (None, Some(pose), contacts) => {
+                let mut defaults = ContactAuditConfig::default();
+                defaults.max_memory_bytes = defaults
+                    .max_memory_bytes
+                    .min(config.budget.max_memory_bytes);
+                render_pose_contact_preview(
                     scene,
-                    &PoseRequest::Rest,
-                    cancellation,
-                )?;
-                &rest.pose
+                    pose,
+                    config,
+                    contacts.unwrap_or(&defaults),
+                    Some(cancellation),
+                )
             }
-        };
-        render_pose_contact_preview(scene, pose, config, contacts, Some(cancellation))
+            (None, None, Some(contacts)) => {
+                let analysis = analyze_scene_contacts(scene, contacts, Some(cancellation))?;
+                render_contact_preview_with_analysis(
+                    scene,
+                    None,
+                    config,
+                    analysis,
+                    Some(cancellation),
+                )
+            }
+            // The evaluator admits rest inputs and caps the default contact analysis with
+            // the preview memory limit before allocating either phase's working buffers.
+            (None, None, None) => render_scene_preview(scene, config, Some(cancellation)),
+        }
     } else {
         let mut remaining = config.budget.max_memory_bytes;
         let textures = textures::decode_with_remaining(
