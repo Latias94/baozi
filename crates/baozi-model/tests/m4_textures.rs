@@ -471,10 +471,12 @@ fn checker_samples_pixel_centers_and_brush_seed_is_stable_across_builds() {
     let brush = decode_png(encoded(&first, "brush")).unwrap();
     for (row, gray) in brush
         .pixels
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .zip([244, 198, 154, 198, 227, 241, 203, 199])
     {
-        assert_eq!(row, [gray, gray, gray, 255].repeat(3));
+        assert_eq!(row.as_slice(), [gray, gray, gray, 255].repeat(3).as_slice());
     }
     assert_eq!(
         decode_png(encoded(&first, "height")).unwrap().pixels,

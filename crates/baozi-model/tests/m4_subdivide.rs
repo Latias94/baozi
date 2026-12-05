@@ -516,7 +516,9 @@ fn corner_stream(
     mesh.primitives.iter().flat_map(|primitive| {
         let normals = &primitive.normals.as_ref().unwrap().values;
         normals
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .enumerate()
             .map(move |(triangle, normals)| {
                 let points = std::array::from_fn(|corner| {
@@ -524,7 +526,7 @@ fn corner_stream(
                         .positions
                         .get_f64(primitive.vertex_index(3 * triangle + corner))
                 });
-                (points, normals.try_into().unwrap())
+                (points, *normals)
             })
     })
 }
