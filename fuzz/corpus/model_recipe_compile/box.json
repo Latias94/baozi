@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "defs": {"box": {"op": "box", "size": [1, 2, 3]}},
+  "roots": [{"source": "box", "ground": true}]
+}

@@ -31,6 +31,11 @@ XML_HEADER_BYTES = 64 * 1024
 MAX_LABELS = 64
 PANIC = re.compile(rb"(?m)^(?:thread ['\"].* panicked at\b|fatal runtime error: .*panic)")
 REJECTION = re.compile(rb"(?m)^error: (import|postprocess|export) ")
+EXTENDED_REJECTION = re.compile(rb"(?m)^error: (import|postprocess|export|lint|audit|render|convert|build)(?:[ :]|$)")
+BUILD_REJECTION = re.compile(
+    rb"(?m)^error: (?:(?:external asset error|precision collapse|budget exceeded):"
+    rb"|missing socket: cannot resolve BottomCenter on empty bounds\b)"
+)
 DIAGNOSTIC = re.compile(
     rb"(?m)^(?:import|postprocess|export): (?:info|warning|error)\[([a-zA-Z0-9_.-]{1,80})\]:"
 )
@@ -43,6 +48,11 @@ OUTPUT_MIN_FIELDS = {f"output_min_{label}": label for label in (
 MODES = ("lenient", "strict")
 OUTPUTS = {"glb": b"glTF", "usdz": b"PK\x03\x04"}
 STEPS = tuple(f"{step}_{mode}" for mode in MODES for step in ("inspect", *OUTPUTS))
+DELIVERY_TARGETS = ("bevy", "unity", "web")
+EXTENDED_STEPS = ("lint", "render", *(f"target_{target}" for target in DELIVERY_TARGETS), "kitbash_part")
+PREVIEW_MODES = ("clay", "normals")
+PREVIEW_COUNTS = ("covered_pixel_count", "backfacing_pixel_count", "skipped_degenerate_triangles")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 FAILURES = ("panic", "crash", "timeout", "output_limit", "error")
 STATUSES = ("ok", "rejected", *FAILURES, "skipped")
 FIDELITY_SCHEMA = "baozi-corpus-fidelity/v1"
@@ -440,9 +450,10 @@ def inspect_file(baozi, path, directory, limits, *flags):
     return result
 
 
-def valid_export(path, signature):
+def valid_export(path, signature, *, require_payload=False):
     try:
-        if stat.S_ISREG(path.lstat().st_mode):
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and (not require_payload or info.st_size > len(signature)):
             with path.open("rb") as stream:
                 return stream.read(len(signature)) == signature
     except OSError:
@@ -480,7 +491,116 @@ def validate_export(output, validator, limits):
     return result
 
 
-def run_asset(baozi, asset, limits, *, validator=None, expectation=None):
+def reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def lint_summary(stdout):
+    data = json.loads(stdout, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
+    counts = {name: data["summary"][name] for name in ("errors", "warnings")}
+    watertight = data["metrics"]["is_watertight"]
+    passed = data["passed"]
+    if not all(map(is_count, counts.values())) or type(watertight) is not bool or type(passed) is not bool:
+        raise ValueError("invalid lint summary")
+    return counts | {"is_watertight": watertight}, passed
+
+
+def render_summary(stdout):
+    data = json.loads(stdout, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
+    outputs = data["outputs"]
+    if not isinstance(outputs, list) or len(outputs) != len(PREVIEW_MODES):
+        raise ValueError("unexpected render outputs")
+    modes = {}
+    for output in outputs:
+        mode = output["mode"]
+        counts = {name: output["coverage"][name] for name in PREVIEW_COUNTS}
+        if mode not in PREVIEW_MODES or mode in modes or not all(map(is_count, counts.values())):
+            raise ValueError("invalid render coverage")
+        modes[mode] = counts
+    return modes
+
+
+def run_extended_command(baozi, operation, flags, paths, directory, limits):
+    command = [baozi, operation, *flags, "--json", "--", *map(str, paths)]
+    result, stdout, stderr = run_command(command, directory, *limits)
+    if result.get("reason") == "unexpected_exit" and result["exit_code"] == 1:
+        if match := EXTENDED_REJECTION.search(stderr):
+            result = dict(status="rejected", exit_code=1, stage=match[1].decode("ascii"))
+        elif operation == "build" and BUILD_REJECTION.search(stderr):
+            result = dict(status="rejected", exit_code=1, stage="build")
+    return result, stdout
+
+
+def run_extended_glb(baozi, operation, flags, paths, output, limits):
+    result, _ = run_extended_command(baozi, operation, flags, paths, output.parent, limits)
+    if result["status"] == "ok" and not valid_export(output, OUTPUTS["glb"]):
+        result.update(status="error", reason="invalid_export_output")
+    return result
+
+
+def run_extended_steps(baozi, asset, directory, limits):
+    lint, stdout = run_extended_command(baozi, "lint", [], [asset], directory, limits)
+    threshold_exit = lint.get("reason") == "unexpected_exit" and lint["exit_code"] == 1
+    if lint["status"] == "ok" or threshold_exit:
+        try:
+            summary, passed = lint_summary(stdout)
+            if passed != (lint["status"] == "ok"):
+                raise ValueError("lint report does not match its exit code")
+        except (KeyError, RecursionError, TypeError, ValueError):
+            if not threshold_exit:
+                lint.update(status="error", reason="invalid_lint_json")
+        else:
+            lint.update(summary)
+            if threshold_exit:
+                lint.pop("reason")
+                lint.update(status="rejected", stage="lint")
+
+    preview = directory / "preview.png"
+    render, stdout = run_extended_command(
+        baozi, "render", ["--mode", ",".join(PREVIEW_MODES), "--size", "256"], [asset, preview], directory, limits,
+    )
+    if render["status"] == "ok":
+        try:
+            render["coverage"] = render_summary(stdout)
+        except (KeyError, RecursionError, TypeError, ValueError):
+            render.update(status="error", reason="invalid_render_json")
+        else:
+            if not all(valid_export(preview.with_stem(f"{preview.stem}-{mode}"), PNG_SIGNATURE, require_payload=True)
+                       for mode in PREVIEW_MODES):
+                render.update(status="error", reason="invalid_render_output")
+
+    steps = {"lint": lint, "render": render}
+    for target in DELIVERY_TARGETS:
+        output = directory / f"{target}.glb"
+        steps[f"target_{target}"] = run_extended_glb(
+            baozi, "convert", ["--target", target], [asset, output], output, limits,
+        )
+    steps["kitbash_part"] = run_kitbash(baozi, asset, directory, limits)
+    return steps
+
+
+def run_kitbash(baozi, asset, directory, limits):
+    recipe = directory / "kitbash.json"
+    output = directory / "kitbash.glb"
+    data = {
+        "schema_version": 1,
+        "defs": {
+            "pedestal": {"op": "box", "size": [1, 0.25, 1]},
+            "part": {"op": "external_part", "logical_ref": asset.name},
+            "assembly": {"op": "place_on_top", "target": "pedestal", "child": "part"},
+        },
+        "roots": [{"source": "assembly", "ground": True}],
+    }
+    try:
+        recipe.write_text(json.dumps(data), encoding="utf-8")
+    except OSError:
+        return {"status": "error", "reason": "recipe_io"}
+    return run_extended_glb(
+        baozi, "build", ["--asset-root", str(asset.parent), "--out", str(output)], [recipe], output, limits,
+    )
+
+
+def run_asset(baozi, asset, limits, *, validator=None, expectation=None, extended=False):
     glb_preset = expectation.glb_preset if expectation else "gpu"
     steps = {}
     with tempfile.TemporaryDirectory(prefix="baozi-wild-") as temporary:
@@ -512,6 +632,8 @@ def run_asset(baozi, asset, limits, *, validator=None, expectation=None):
                         if validator is not None:
                             export.update(validate_export(output, validator, limits))
                 steps[step] = export
+        if extended:
+            steps.update(run_extended_steps(baozi, asset.path, directory, limits))
     return {"root": asset.root, "path": asset.name, "size_bytes": asset.size_bytes, "steps": steps}
 
 
@@ -629,13 +751,20 @@ def markdown(report):
         "| Outcome | Steps |", "| --- | ---: |",
     ]
     lines.extend(f"| {status} | {report['totals'][status]} |" for status in STATUSES)
-    columns = ("Root", "Path", *(step.replace("_", " ") for step in STEPS))
+    steps = STEPS
+    if (extended := report.get("extended_totals")) is not None:
+        steps += EXTENDED_STEPS
+        lines.extend(("", "## Extended steps", "", "| Step | " + " | ".join(STATUSES) + " |",
+                      "| --- |" + " ---: |" * len(STATUSES)))
+        for step, counts in extended.items():
+            lines.append(f"| {step} | " + " | ".join(str(counts[status]) for status in STATUSES) + " |")
+    columns = ("Root", "Path", *(step.replace("_", " ") for step in steps))
     lines.extend(("", "| " + " | ".join(columns) + " |", "| " + " | ".join(
         "---" for _ in columns
     ) + " |"))
     for asset in report["assets"]:
         values = (str(asset["root"]), markdown_code(asset["path"]),
-                  *(markdown_step(asset["steps"][step]) for step in STEPS))
+                  *(markdown_step(asset["steps"][step]) for step in steps))
         lines.append("| " + " | ".join(values) + " |")
     if (fidelity := report.get("fidelity")) is not None:
         gate = "PASS" if fidelity["passed"] else "FAIL"
@@ -646,6 +775,37 @@ def markdown(report):
             status = "pass" if asset["passed"] else "fail"
             details = "<br>".join(map(markdown_issue, asset["issues"]))
             lines.append(f"| {root} | {markdown_code(asset['path'])} | {status} | {details} |")
+    return "\n".join(lines) + "\n"
+
+
+def extended_html(report):
+    def cells(tag, values):
+        return "".join(f"<{tag}>{html.escape(str(value))}</{tag}>" for value in values)
+
+    gate = "PASS" if report["passed"] else "FAIL"
+    lines = [
+        "<!doctype html>", '<html lang="en">', '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<style>",
+        "body { font: 1rem system-ui, sans-serif; margin: 1.5rem; }",
+        ".table-scroll { overflow-x: auto; }",
+        "table { border-collapse: collapse; }",
+        "th, td { border-bottom: 1px solid #d1d5db; padding: .4rem .75rem; text-align: left; }",
+        ".counts td { font-variant-numeric: tabular-nums; text-align: right; }",
+        "</style>",
+        "<title>Baozi wild corpus</title>", "<h1>Baozi wild corpus</h1>",
+        f"<p>Gate <strong>{gate}</strong>. Checked {len(report['assets'])} asset(s).</p>",
+        "<h2>Extended steps</h2>", '<div class="table-scroll"><table class="counts">',
+        "<thead><tr>" + cells("th", ("Step", *STATUSES)) + "</tr></thead>", "<tbody>",
+    ]
+    for step, counts in report["extended_totals"].items():
+        lines.append(f'<tr><th scope="row">{step}</th>' + cells("td", (counts[s] for s in STATUSES)) + "</tr>")
+    lines.extend(("</tbody></table></div>", "<h2>Assets</h2>", '<div class="table-scroll"><table>',
+                  "<thead><tr>" + cells("th", ("Root", "Path", *EXTENDED_STEPS)) + "</tr></thead>", "<tbody>"))
+    for asset in report["assets"]:
+        values = (asset["root"], asset["path"], *(asset["steps"][step]["status"] for step in EXTENDED_STEPS))
+        lines.append("<tr>" + cells("td", values) + "</tr>")
+    lines.extend(("</tbody></table></div>", "</html>"))
     return "\n".join(lines) + "\n"
 
 
@@ -672,6 +832,8 @@ def main(argv=None):
                         help="seconds allowed per command (default: 30)")
     parser.add_argument("--expect", type=Path, help="assert fidelity expectations from a JSON manifest")
     parser.add_argument("--fidelity-only", action="store_true", help="check only assets listed in --expect")
+    parser.add_argument("--extended", action="store_true",
+                        help="run lint, render, engine delivery, and kitbash checks and write report.html")
     parser.add_argument("--gltf-validator", help="Node validator module (default: BAOZI_GLTF_VALIDATOR)")
     parser.add_argument("--require-gltf-validator", action="store_true",
                         help="fail unless --gltf-validator or BAOZI_GLTF_VALIDATOR is configured")
@@ -718,7 +880,7 @@ def main(argv=None):
     limits = args.timeout, args.max_stdout_bytes, args.max_stderr_bytes
     for asset in assets:
         expectation = expected_by_identity.get(asset.identity)
-        row = run_asset(executable, asset, limits, validator=validator, expectation=expectation)
+        row = run_asset(executable, asset, limits, validator=validator, expectation=expectation, extended=args.extended)
         if expectation is not None:
             checked[asset.identity] = (asset, check_fidelity(expectation, row["steps"]))
         bound_summaries(row)
@@ -735,6 +897,11 @@ def main(argv=None):
         "totals": {status: totals[status] for status in STATUSES},
         "assets": rows,
     }
+    if args.extended:
+        report["extended_totals"] = {}
+        for step in EXTENDED_STEPS:
+            counts = Counter(row["steps"][step]["status"] for row in rows)
+            report["extended_totals"][step] = {status: counts[status] for status in STATUSES}
     if expectations:
         fidelity = fidelity_report(
             expectations, matches, selector_counts, checked, args.max_file_bytes, scope["asset_limit_reached"],
@@ -742,6 +909,8 @@ def main(argv=None):
         report.update(passed=passed and fidelity["passed"], fidelity=fidelity)
     (args.report_dir / "report.json").write_bytes((json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     (args.report_dir / "report.md").write_bytes(markdown(report).encode("utf-8"))
+    if args.extended:
+        (args.report_dir / "report.html").write_bytes(extended_html(report).encode("utf-8"))
     print(f"Checked {len(rows)} asset(s). Gate {'passed' if report['passed'] else 'failed'}.")
     return 0 if report["passed"] else 1
 

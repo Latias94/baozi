@@ -1,5 +1,7 @@
 //! The release train, feature profiles, and evenly distributed CI shards.
 
+#![forbid(unsafe_code)]
+
 use std::str::FromStr;
 
 pub const LOCKSTEP_CRATES: &[&str] = &[
@@ -89,6 +91,8 @@ pub const FUZZ_TARGETS: &[&str] = &[
     "export_roundtrip",
     "draco_decode",
     "image_codec_transcode",
+    "model_recipe_compile",
+    "eval_audit_preview",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -182,7 +186,7 @@ mod tests {
 
     #[test]
     fn four_fuzz_shards_cover_every_executable_in_the_fuzz_manifest() {
-        assert_four_shards(FUZZ_TARGETS, 16, [4; 4]);
+        assert_four_shards(FUZZ_TARGETS, 18, [5, 5, 4, 4]);
         let manifest = include_str!("../../../fuzz/Cargo.toml");
         let targets: Vec<_> = manifest
             .split("[[bin]]")

@@ -30,6 +30,75 @@ source, *outputs = map(Path, arguments[separator + 1:])
 assert source.is_absolute() and source.is_file()
 strict = "--strict" in flags
 
+if operation in {"lint", "render", "build"} or "--target" in flags:
+    assert "--json" in flags
+    asset = source
+    if operation == "build":
+        assert not outputs and source.parent == Path.cwd()
+        recipe = json.loads(source.read_bytes())
+        assert recipe["schema_version"] == 1
+        placement, = recipe["roots"]
+        assembly = recipe["defs"][placement["source"]]
+        assert assembly["op"] == "place_on_top" and placement["ground"]
+        assert recipe["defs"][assembly["target"]]["op"] == "box"
+        part = recipe["defs"][assembly["child"]]
+        assert part["op"] == "external_part"
+        root = Path(flags[flags.index("--asset-root") + 1])
+        asset = root / part["logical_ref"]
+        assert asset.is_file() and asset.parent == root and root != Path.cwd()
+        outputs = [Path(flags[flags.index("--out") + 1])]
+    kind = asset.read_text()
+    if kind == "panic":
+        if operation == "lint":
+            raise SystemExit(101)
+        print("thread 'main' panicked at protected path", file=sys.stderr)
+        sys.exit(f"error: {operation} protected rejection")
+    if kind == "crash":
+        import os, signal
+        os.kill(os.getpid(), signal.SIGTERM)
+    if kind == "timeout":
+        import time
+        time.sleep(10)
+    if kind == "rejected":
+        stage = {"web": "import", "bevy": "convert", "unity": "export"}[flags[1]] if "--target" in flags else operation
+        sys.exit(f"error: {stage} protected rejection")
+    if kind == "precision" and operation == "build":
+        sys.exit("error: precision collapse: protected details")
+    if kind == "external-error" and operation == "build":
+        sys.exit("error: external asset error: protected details")
+    if kind == "empty-bounds" and operation == "build":
+        sys.exit("error: missing socket: cannot resolve BottomCenter on empty bounds (node: assembly)")
+    if operation == "lint":
+        assert flags == ["--json"] and not outputs
+        if kind == "bad-report":
+            print("{}")
+            sys.exit()
+        failed = kind == "lint-threshold"
+        print(json.dumps({"passed": not failed, "summary": {"errors": int(failed), "warnings": 2},
+                          "metrics": {"is_watertight": False}, "input": str(asset)}))
+        sys.exit(int(failed))
+    destination, = outputs
+    assert destination.parent == Path.cwd() and destination.parent != asset.parent
+    if operation == "render":
+        assert flags == ["--mode", "clay,normals", "--size", "256", "--json"]
+        rows = []
+        for mode in ("clay", "normals"):
+            path = destination.with_stem(f"{destination.stem}-{mode}")
+            if mode != "normals" or kind != "bad-output":
+                path.write_bytes(b"\x89PNG\r\n\x1a\npreview")
+            rows.append({"mode": mode, "path": str(path), "coverage": {
+                "covered_pixel_count": 7 if mode == "clay" else 9,
+                "backfacing_pixel_count": 3, "skipped_degenerate_triangles": 1,
+            }})
+        print(json.dumps({"outputs": rows if kind != "bad-report" else rows[:1]}))
+    else:
+        if operation == "convert":
+            assert flags[0] == "--target" and flags[1] in {"bevy", "unity", "web"}
+        assert destination.suffix == ".glb"
+        destination.write_bytes(b"wrong" if kind == "bad-output" else b"glTFasset")
+        print(json.dumps({"output": str(destination)}))
+    sys.exit()
+
 if operation == "inspect" and source.parent == Path.cwd() and source.suffix == ".glb":
     assert set(flags) == {"--json", "--strict"} and not outputs
     payload = source.read_bytes()
@@ -141,7 +210,7 @@ class WildCorpusTests(unittest.TestCase):
         run_command = corpus.run_command
 
         def run_fake(command, directory, timeout, *limits):
-            if command[1] in {"inspect", "convert"}:
+            if command[1] in {"inspect", "convert", "lint", "render", "build"}:
                 command = [sys.executable, "-B", str(self.fake), *command[1:]]
             return run_command(command, directory, timeout, *limits)
 
@@ -229,6 +298,83 @@ exports.validateBytes = async (bytes) => {
         self.assertEqual([row["path"] for row in report["assets"]], ["b-ok.OBJ"])
         self.assertTrue(report["selection"]["asset_limit_reached"])
         self.assertEqual(report["selection"]["oversized"], 1)
+
+    def test_extended_steps_report_metrics_and_keep_legacy_results(self):
+        self.asset("nested/mesh & model.obj", b"ok")
+        spec = self.manifest({"path": "nested/mesh & model.obj", "format": "gltf", "steps": ["inspect_lenient"]})
+        _, legacy, _ = self.run_harness("--expect", spec, "--fidelity-only")
+        self.assertFalse((self.reports / "report.html").exists())
+        status, report, markdown = self.run_harness("--extended", "--expect", spec, "--fidelity-only")
+
+        self.assertEqual(status, 0)
+        self.assertEqual(report["fidelity"], legacy["fidelity"])
+        steps = report["assets"][0]["steps"]
+        self.assertEqual({step: steps[step] for step in corpus.STEPS}, legacy["assets"][0]["steps"])
+        self.assertEqual(steps["lint"], dict(status="ok", exit_code=0, errors=0, warnings=2, is_watertight=False))
+        self.assertEqual(steps["render"]["coverage"], {
+            "clay": dict(covered_pixel_count=7, backfacing_pixel_count=3, skipped_degenerate_triangles=1),
+            "normals": dict(covered_pixel_count=9, backfacing_pixel_count=3, skipped_degenerate_triangles=1),
+        })
+        html_report = (self.reports / "report.html").read_text(encoding="utf-8")
+        self.assertIn("nested/mesh &amp; model.obj", html_report)
+        self.assertNotIn(str(self.base), html_report)
+        self.assertNotIn(os.fsencode(self.base), (self.reports / "report.json").read_bytes())
+        for step in ("lint", "render", "target_bevy", "target_unity", "target_web", "kitbash_part"):
+            self.assertEqual(steps[step]["status"], "ok", step)
+            self.assertEqual(report["extended_totals"][step]["ok"], 1)
+            self.assertIn(f"| {step} | 1 |", markdown)
+            self.assertIn(f"<th scope=\"row\">{step}</th><td>1</td>", html_report)
+
+    def test_extended_structured_rejections_pass_and_keep_lint_metrics(self):
+        for name in ("rejected", "lint-threshold", "precision", "external-error", "empty-bounds"):
+            self.asset(f"{name}.obj", name.encode())
+        status, report, _ = self.run_harness("--extended")
+
+        self.assertEqual(status, 0)
+        by_path = {row["path"]: row["steps"] for row in report["assets"]}
+        for step, stage in dict(lint="lint", render="render", target_bevy="convert", target_unity="export",
+                                target_web="import", kitbash_part="build").items():
+            self.assertEqual(by_path["rejected.obj"][step], dict(status="rejected", exit_code=1, stage=stage))
+        self.assertEqual(by_path["lint-threshold.obj"]["lint"], dict(
+            status="rejected", exit_code=1, stage="lint", errors=1, warnings=2, is_watertight=False,
+        ))
+        for name in ("precision", "external-error", "empty-bounds"):
+            self.assertEqual(by_path[f"{name}.obj"]["kitbash_part"], dict(status="rejected", exit_code=1, stage="build"))
+        self.assertEqual(report["totals"]["rejected"], 10)
+
+    def test_extended_panics_fail_even_with_structured_stderr(self):
+        self.asset("extended-panic.obj", b"panic")
+        status, report, _ = self.run_harness("--extended")
+
+        self.assertEqual(status, 1)
+        self.assertEqual(report["totals"]["panic"], 6)
+        for step, counts in report["extended_totals"].items():
+            self.assertEqual(counts["panic"], 1, step)
+            self.assertEqual(counts["rejected"], 0, step)
+
+    def test_extended_rejects_incomplete_reports_and_invalid_artifacts(self):
+        self.asset("incomplete.obj", b"bad-report")
+        self.asset("unwritten.obj", b"bad-output")
+        status, report, _ = self.run_harness("--extended")
+
+        self.assertEqual(status, 1)
+        incomplete, unwritten = (row["steps"] for row in report["assets"])
+        self.assertEqual(incomplete["lint"]["reason"], "invalid_lint_json")
+        self.assertEqual(incomplete["render"]["reason"], "invalid_render_json")
+        self.assertEqual(unwritten["render"]["reason"], "invalid_render_output")
+        for step in ("target_bevy", "target_unity", "target_web", "kitbash_part"):
+            self.assertEqual(unwritten[step]["reason"], "invalid_export_output")
+
+    def test_extended_timeouts_and_crashes_fail(self):
+        self.asset("extended-timeout.obj", b"timeout")
+        if os.name == "posix":
+            self.asset("extended-crash.obj", b"crash")
+        status, report, _ = self.run_harness("--extended", "--timeout", "1")
+
+        self.assertEqual(status, 1)
+        self.assertEqual(report["totals"]["timeout"], 6)
+        if os.name == "posix":
+            self.assertEqual(report["totals"]["crash"], 6)
 
     def test_empty_selection_cannot_pass_and_explicit_files_are_deduplicated(self):
         status, report, _ = self.run_harness()

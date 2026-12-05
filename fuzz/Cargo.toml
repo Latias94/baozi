@@ -13,7 +13,7 @@ cargo-fuzz = true
 fuzzing = ["dep:libfuzzer-sys", "dep:rawzip", "dep:ruzstd"]
 
 [dependencies]
-baozi = { path = "../crates/baozi", version = "0.2.0", default-features = false, features = ["all-formats", "archive", "postprocess", "export", "eval", "image-codec"] }
+baozi = { path = "../crates/baozi", version = "0.2.0", default-features = false, features = ["all-formats", "archive", "postprocess", "export", "eval", "image-codec", "model-csg"] }
 baozi-draco = { path = "../crates/baozi-draco", version = "0.2.0" }
 libfuzzer-sys = { version = "0.4", optional = true }
 rawzip = { version = "0.5.3", optional = true }
@@ -146,6 +146,22 @@ bench = false
 [[bin]]
 name = "image_codec_transcode"
 path = "fuzz_targets/image_codec_transcode.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_recipe_compile"
+path = "fuzz_targets/model_recipe_compile.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eval_audit_preview"
+path = "fuzz_targets/eval_audit_preview.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

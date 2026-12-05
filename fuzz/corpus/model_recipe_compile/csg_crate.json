@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "defs": {
+    "stock": {"op": "box", "size": [2, 2, 2]},
+    "cutter": {"op": "box", "size": [1.5, 2, 1.5]},
+    "offset_cutter": {"op": "transform", "source": "cutter", "transform": {"translate": [0, 0.5, 0]}},
+    "crate": {"op": "boolean", "operation": "difference", "left": "stock", "right": "offset_cutter", "engine": "exact"}
+  },
+  "roots": [{"source": "crate", "ground": true}]
+}

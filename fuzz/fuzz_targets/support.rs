@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::OnceLock;
 
 use baozi::{
@@ -9,6 +11,11 @@ use baozi::{
     },
     import::{AssetHandle, FormatImporter, FormatRegistry, IoError, PathError},
 };
+
+#[path = "model_eval_support.rs"]
+mod model_eval_support;
+
+pub use model_eval_support::{fuzz_eval_audit_preview, fuzz_model_recipe_compile};
 
 pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024;
 pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits::new()

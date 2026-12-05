@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "defs": {
+    "ring": {
+      "op": "extrude",
+      "height": 0.5,
+      "profile": {
+        "outer": [[-2, -2], [2, -2], [2, 2], [-2, 2]],
+        "holes": [[[-1, -1], [-1, 1], [1, 1], [1, -1]]]
+      }
+    }
+  },
+  "roots": [{"source": "ring"}]
+}
