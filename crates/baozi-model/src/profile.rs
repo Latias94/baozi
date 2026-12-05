@@ -1,6 +1,6 @@
 //! Metric planar profiles, corner bevels, and constrained triangulation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use earcut::Earcut;
@@ -469,8 +469,35 @@ pub(crate) fn triangulate_loops(
     if triangles.is_empty() || !remainder.is_empty() {
         return Err("no complete triangulation returned");
     }
+    let boundaries =
+        || ranges().flat_map(|(start, end)| (start..end).zip((start + 1..end).chain([start])));
+    let (mut oriented, mut directed) = oriented_triangles(points, triangles, expected)?;
+    if boundaries().any(|edge| !directed.contains(&edge)) {
+        // Earcut can bridge aligned holes by spanning several collinear edges.
+        // Split those edges at the original vertices before checking the mesh.
+        let refined = split_unpaired_edges(points, &oriented, &directed, &boundaries().collect());
+        (oriented, directed) = oriented_triangles(points, &refined, expected)?;
+    }
+    for (a, b) in boundaries() {
+        if !directed.remove(&(a, b)) || directed.contains(&(b, a)) {
+            return Err("triangulation does not preserve a directed boundary edge");
+        }
+    }
+    if directed.iter().any(|&(a, b)| !directed.contains(&(b, a))) {
+        return Err("triangulation contains an unpaired interior edge");
+    }
+    Ok(oriented)
+}
+
+type DirectedEdges = BTreeSet<(usize, usize)>;
+
+fn oriented_triangles(
+    points: &[Point],
+    triangles: &[[usize; 3]],
+    expected: f64,
+) -> Result<(Vec<[usize; 3]>, DirectedEdges), &'static str> {
     let mut oriented = Vec::with_capacity(triangles.len());
-    let mut directed = BTreeSet::new();
+    let mut directed = DirectedEdges::new();
     let mut covered = 0.0;
     for &indices in triangles {
         let [a, b, c] = indices;
@@ -488,16 +515,61 @@ pub(crate) fn triangulate_loops(
     if !covered.is_finite() || (covered - expected).abs() > expected * 1e-8 {
         return Err("triangles do not cover the signed polygon area");
     }
-    for (start, end) in ranges() {
-        for a in start..end {
-            let b = if a + 1 == end { start } else { a + 1 };
-            if !directed.remove(&(a, b)) || directed.contains(&(b, a)) {
-                return Err("triangulation does not preserve a directed boundary edge");
+    Ok((oriented, directed))
+}
+
+fn split_unpaired_edges(
+    points: &[Point],
+    triangles: &[[usize; 3]],
+    directed: &DirectedEdges,
+    boundaries: &DirectedEdges,
+) -> Vec<[usize; 3]> {
+    let mut splits = BTreeMap::new();
+    for &(a, b) in directed.difference(boundaries) {
+        if directed.contains(&(b, a)) {
+            continue;
+        }
+        let [from, to] = [points[a], points[b]];
+        let [dx, dy] = delta(to, from);
+        let axis = usize::from(dy.abs() > dx.abs());
+        let min = from[axis].min(to[axis]);
+        let max = from[axis].max(to[axis]);
+        let mut middle: Vec<_> = points
+            .iter()
+            .enumerate()
+            .filter(|&(_, point)| {
+                min < point[axis] && point[axis] < max && turn(from, to, *point) == 0.0
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if middle.is_empty() {
+            continue;
+        }
+        middle.sort_unstable_by(|&left, &right| points[left][axis].total_cmp(&points[right][axis]));
+        if from[axis] > to[axis] {
+            middle.reverse();
+        }
+        splits.insert((a, b), middle);
+    }
+    let mut refined = Vec::with_capacity(triangles.len());
+    let mut pending = Vec::new();
+    for &triangle in triangles {
+        pending.push(triangle);
+        while let Some(triangle) = pending.pop() {
+            if let Some((a, b, c, middle)) = (0..3).find_map(|i| {
+                let [a, b, c] = [triangle[i], triangle[(i + 1) % 3], triangle[(i + 2) % 3]];
+                splits.get(&(a, b)).map(|middle| (a, b, c, middle))
+            }) {
+                pending.extend(
+                    std::iter::once(a)
+                        .chain(middle.iter().copied())
+                        .zip(middle.iter().copied().chain([b]))
+                        .map(|(start, end)| [start, end, c]),
+                );
+            } else {
+                refined.push(triangle);
             }
         }
     }
-    if directed.iter().any(|&(a, b)| !directed.contains(&(b, a))) {
-        return Err("triangulation contains an unpaired interior edge");
-    }
-    Ok(oriented)
+    refined
 }

@@ -154,7 +154,7 @@ fn visit_primitives(
             || scene.validate(),
             |token| scene.validate_with_policy(token, Scene::validate),
         )
-        .map_err(|error| scene_validation(scene, error))?;
+        .map_err(|error| scene_validation(scene, error, control))?;
     let change_winding = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
     let mut pending = Vec::new();
     pending.extend(scene.roots.iter().rev().map(|&id| Pending {
@@ -249,7 +249,7 @@ fn node_label(scene: &Scene, id: NodeId) -> Cow<'_, str> {
         .map_or_else(|| Cow::Owned(format!("node {id}")), Cow::Borrowed)
 }
 
-fn scene_validation(scene: &Scene, error: ValidationError) -> ModelError {
+fn scene_validation(scene: &Scene, error: ValidationError, control: CsgControl<'_>) -> ModelError {
     match error {
         ValidationError::Cancelled => ModelError::new(ModelErrorKind::Cancelled, error.to_string()),
         ValidationError::InvalidTransform(id) => {
@@ -263,8 +263,52 @@ fn scene_validation(scene: &Scene, error: ValidationError) -> ModelError {
                 model_error
             }
         }
+        ValidationError::NonFiniteValue(field @ ("positions" | "texture coordinates")) => {
+            let model_error = asset_error(format!("invalid external scene: {error}"));
+            match non_finite_primitive(scene, field, control) {
+                Ok(Some((mesh, primitive))) => {
+                    if let Some(instance) =
+                        scene.mesh_instances.iter().find(|i| i.mesh.index() == mesh)
+                    {
+                        primitive_context(model_error, &node_label(scene, instance.node), primitive)
+                    } else {
+                        asset_error(format!(
+                            "external mesh {mesh} primitive {primitive}: {error}"
+                        ))
+                    }
+                }
+                Ok(None) => model_error,
+                Err(interrupted) => interrupted,
+            }
+        }
         other => asset_error(format!("invalid external scene: {other}")),
     }
+}
+
+fn non_finite_primitive(
+    scene: &Scene,
+    field: &str,
+    control: CsgControl<'_>,
+) -> Result<Option<(usize, usize)>, ModelError> {
+    // Core validation reports the attribute kind without identifying its mesh.
+    for (mesh_index, mesh) in scene.meshes.iter().enumerate() {
+        for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
+            control.check()?;
+            let non_finite = if field == "positions" {
+                (0..primitive.positions.len()).any(|i| !is_finite(primitive.positions.get_f64(i)))
+            } else {
+                primitive.texcoords.iter().any(|uv| match &uv.values {
+                    TexcoordValues::Vec2(rows) => rows.iter().flatten().any(|v| !v.is_finite()),
+                    TexcoordValues::Vec3(rows) => rows.iter().flatten().any(|v| !v.is_finite()),
+                    _ => false,
+                })
+            };
+            if non_finite {
+                return Ok(Some((mesh_index, primitive_index)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Default)]

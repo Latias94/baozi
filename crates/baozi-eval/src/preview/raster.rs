@@ -134,7 +134,15 @@ impl Frame {
                     (weights[0] * a.depth + weights[1] * b.depth + weights[2] * c.depth) as f32;
                 let index = y * self.width + x;
                 let depth = surface_depth(depth);
-                if depth.total_cmp(&surface_depth(self.depth[index])).is_lt() {
+                let stored = self.depth[index];
+                let stored_depth = surface_depth(stored);
+                let stored_backface = (stored.to_bits() & BACKFACE) != 0;
+                let closer = match depth.total_cmp(&stored_depth) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Equal => !triangle.backface && stored_backface,
+                    std::cmp::Ordering::Greater => false,
+                };
+                if closer {
                     shaded = true;
                     let Some(rgb) = triangle.painter.color(weights, edges) else {
                         continue;

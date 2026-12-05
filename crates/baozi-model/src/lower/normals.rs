@@ -76,7 +76,12 @@ pub(crate) fn smooth_corner_normals(
         .map(|(triangle, &normal)| {
             std::array::from_fn(|corner| {
                 let root = find(&mut sets, 3 * triangle + corner);
-                normalize(sums[root]).unwrap_or(normal).map(|v| v as f32)
+                // A chain of shallow edges can span a fan wide enough for its
+                // average to point behind one of the incident faces.
+                normalize(sums[root])
+                    .filter(|&smoothed| dot(smoothed, normal) > 0.0)
+                    .unwrap_or(normal)
+                    .map(|v| v as f32)
             })
         })
         .collect())
