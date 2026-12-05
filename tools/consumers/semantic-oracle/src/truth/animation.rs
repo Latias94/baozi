@@ -53,7 +53,7 @@ pub(super) fn verify(scene: &Scene, probes: &[AnimationProbeTruth]) -> Result<()
             // A USD skin can have a second, skeleton-only branch with the
             // same label. Resolve the branch containing the actual skin draw.
             if probe.skinned_vertex.is_some()
-                && !sole_mesh_attachment(scene, *id).is_some_and(|mesh| scene[mesh].skin.is_some())
+                && sole_mesh_attachment(scene, *id).is_none_or(|mesh| scene[mesh].skin.is_none())
             {
                 return false;
             }
