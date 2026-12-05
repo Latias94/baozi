@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,10 +32,40 @@ XML_HEADER_BYTES = 64 * 1024
 MAX_LABELS = 64
 PANIC = re.compile(rb"(?m)^(?:thread ['\"].* panicked at\b|fatal runtime error: .*panic)")
 REJECTION = re.compile(rb"(?m)^error: (import|postprocess|export) ")
-EXTENDED_REJECTION = re.compile(rb"(?m)^error: (import|postprocess|export|lint|audit|render|convert|build)(?:[ :]|$)")
+CLI_ERROR = re.compile(rb"(?m)^error: ")
+INPUT_REJECTION = re.compile(
+    rb"(?:invalid\b|unsupported\b|non-finite evaluated |no registered format recognized "
+    rb"|no importer registered for format ID |more than one format matched: "
+    rb"|asset path (?:is empty|contains a NUL byte|traverses above its root|has an incomplete root prefix)"
+    rb"|asset is outside the filesystem root|path is unsupported by this asset backend"
+    rb"|OBJ (?:contains no geometry|element has (?:too few vertices|a partial \w+ channel)))",
+    re.IGNORECASE,
+)
+LIMIT_REJECTION = re.compile(rb"[\w ._-]+ limit exceeded(?: \(\d+ > \d+\))?(?: \(node: .*\))?\Z")
+IMPORT_LIMIT_REJECTION = re.compile(
+    rb"could not (?:open or read|resolve) .+: [\w ._-]+ limit exceeded \(\d+ > \d+\)(?: \(node: .*\))?\Z"
+)
+PREVIEW_REJECTION = re.compile(rb"preview \w+ budget exceeded: requested \d+, limit \d+\Z")
 BUILD_REJECTION = re.compile(
-    rb"(?m)^error: (?:(?:external asset error|precision collapse|budget exceeded):"
+    rb"(?:(?:invalid recipe|unsupported schema version|precision collapse|budget exceeded|non-manifold input"
+    rb"|singular transform|scene validation): |unsupported build output format: "
     rb"|missing socket: cannot resolve BottomCenter on empty bounds\b)"
+)
+EXPORT_REJECTION = re.compile(rb"(?:no registered exporter matches |.* \[(?:gltf|export)\.[\w.-]+\]\Z)")
+IMPORT_INTERNAL_ERROR = re.compile(
+    rb"(?:format ID .+ is already registered|the primary stream has already been taken)\Z"
+)
+POSTPROCESS_IMAGE_REJECTION = re.compile(rb"(?:PNG|JPEG|WebP|TGA|BMP|DDS): ")
+EXTERNAL_SCENE_REJECTION = re.compile(
+    rb"(?:invalid external scene: |external mesh \d+ primitive \d+: |external scene (?:unit scale|up and front axes) must )"
+)
+RUNTIME_FAILURE = re.compile(
+    rb"(?:^|: )(?:encode|write|read|open) |"
+    rb"\b(?:allocation (?:failed|error)|memory allocation|out of memory|not enough memory"
+    rb"|(?:could not|cannot|failed to|unable to) (?:allocate|reserve|encode|write|open|read)\b"
+    rb"|(?:encod(?:er|ing)|writ(?:er|ing)) (?:failed|error)|I/O error|permission denied"
+    rb"|os error \d+|cancelled)\b",
+    re.IGNORECASE,
 )
 DIAGNOSTIC = re.compile(
     rb"(?m)^(?:import|postprocess|export): (?:info|warning|error)\[([a-zA-Z0-9_.-]{1,80})\]:"
@@ -53,6 +84,7 @@ EXTENDED_STEPS = ("lint", "render", *(f"target_{target}" for target in DELIVERY_
 PREVIEW_MODES = ("clay", "normals")
 PREVIEW_COUNTS = ("covered_pixel_count", "backfacing_pixel_count", "skipped_degenerate_triangles")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+GLB_HEADER = struct.Struct("<4sIII4s")
 FAILURES = ("panic", "crash", "timeout", "output_limit", "error")
 STATUSES = ("ok", "rejected", *FAILURES, "skipped")
 FIDELITY_SCHEMA = "baozi-corpus-fidelity/v1"
@@ -455,6 +487,13 @@ def valid_export(path, signature, *, require_payload=False):
         info = path.lstat()
         if stat.S_ISREG(info.st_mode) and (not require_payload or info.st_size > len(signature)):
             with path.open("rb") as stream:
+                if signature == OUTPUTS["glb"]:
+                    header = stream.read(GLB_HEADER.size)
+                    if len(header) != GLB_HEADER.size:
+                        return False
+                    magic, version, length, chunk_length, chunk_type = GLB_HEADER.unpack(header)
+                    return (magic == signature and version == 2 and length == info.st_size
+                            and chunk_type == b"JSON" and 0 < chunk_length <= length - GLB_HEADER.size)
                 return stream.read(len(signature)) == signature
     except OSError:
         pass
@@ -520,19 +559,84 @@ def render_summary(stdout):
     return modes
 
 
-def run_extended_command(baozi, operation, flags, paths, directory, limits):
+def cli_path(path):
+    return os.fsencode(path).decode("utf-8", "replace").encode("utf-8")
+
+
+def input_rejection(detail):
+    return INPUT_REJECTION.match(detail) or LIMIT_REJECTION.fullmatch(detail)
+
+
+def import_rejection(detail):
+    if IMPORT_LIMIT_REJECTION.fullmatch(detail):
+        return True
+    return (
+        bool(detail)
+        and not detail.startswith(b"could not open or read ")
+        and not RUNTIME_FAILURE.search(detail)
+        and not IMPORT_INTERNAL_ERROR.fullmatch(detail)
+    )
+
+
+def extended_rejection(operation, source, output, message):
+    # The CLI puts both typed failures and runtime errors behind the same stage labels.
+    # Match the actual command paths before interpreting the failure text.
+    source = cli_path(source)
+    contexts = {}
+    if operation != "build":
+        contexts[b"import " + source + b": "] = "import"
+    if output is not None:
+        contexts[b"export " + cli_path(output) + b": "] = "export"
+    if operation == "lint":
+        contexts[b"audit " + source + b": "] = "audit"
+    elif operation == "render":
+        contexts.update({b"render " + source + b" (" + mode.encode("ascii") + b"): ": "render"
+                         for mode in PREVIEW_MODES})
+    elif operation == "convert":
+        contexts[b"postprocess " + source + b": "] = "postprocess"
+
+    for prefix, stage in contexts.items():
+        if message.startswith(prefix):
+            detail = message[len(prefix):]
+            if stage == "import":
+                return stage if import_rejection(detail) else None
+            if not RUNTIME_FAILURE.search(detail) and (
+                input_rejection(detail)
+                or (stage == "postprocess" and POSTPROCESS_IMAGE_REJECTION.match(detail))
+                or (stage == "render" and PREVIEW_REJECTION.fullmatch(detail))
+                or (stage == "export" and EXPORT_REJECTION.match(detail))
+            ):
+                return stage
+            return None
+
+    if operation == "build":
+        if BUILD_REJECTION.match(message) and not RUNTIME_FAILURE.search(message):
+            return "build"
+        if message.startswith(b"external asset error: "):
+            detail = message.removeprefix(b"external asset error: ")
+            _, _, cause = detail.partition(b": ")
+            if EXTERNAL_SCENE_REJECTION.match(detail) and not RUNTIME_FAILURE.search(detail):
+                return "build"
+            if import_rejection(cause):
+                return "build"
+    return None
+
+
+def run_extended_command(baozi, operation, flags, paths, directory, limits, *, output=None):
     command = [baozi, operation, *flags, "--json", "--", *map(str, paths)]
     result, stdout, stderr = run_command(command, directory, *limits)
-    if result.get("reason") == "unexpected_exit" and result["exit_code"] == 1:
-        if match := EXTENDED_REJECTION.search(stderr):
-            result = dict(status="rejected", exit_code=1, stage=match[1].decode("ascii"))
-        elif operation == "build" and BUILD_REJECTION.search(stderr):
-            result = dict(status="rejected", exit_code=1, stage="build")
+    if result.get("exit_code") == 1 and result["status"] in {"error", "rejected"}:
+        if error := CLI_ERROR.search(stderr):
+            message = stderr[error.end():].rstrip(b"\r\n")
+            if stage := extended_rejection(operation, paths[0], output, message):
+                result = dict(status="rejected", exit_code=1, stage=stage)
+            else:
+                result = dict(status="error", exit_code=1, reason="cli_error")
     return result, stdout
 
 
 def run_extended_glb(baozi, operation, flags, paths, output, limits):
-    result, _ = run_extended_command(baozi, operation, flags, paths, output.parent, limits)
+    result, _ = run_extended_command(baozi, operation, flags, paths, output.parent, limits, output=output)
     if result["status"] == "ok" and not valid_export(output, OUTPUTS["glb"]):
         result.update(status="error", reason="invalid_export_output")
     return result
@@ -580,13 +684,17 @@ def run_extended_steps(baozi, asset, directory, limits):
 
 
 def run_kitbash(baozi, asset, directory, limits):
+    name = asset.name
+    if (name in {"", ".", ".."} or any(char in name for char in "\\/:\0")
+            or printable_text(name) != name):
+        return {"status": "rejected", "stage": "path", "reason": "invalid_asset_basename"}
     recipe = directory / "kitbash.json"
     output = directory / "kitbash.glb"
     data = {
         "schema_version": 1,
         "defs": {
             "pedestal": {"op": "box", "size": [1, 0.25, 1]},
-            "part": {"op": "external_part", "logical_ref": asset.name},
+            "part": {"op": "external_part", "logical_ref": name},
             "assembly": {"op": "place_on_top", "target": "pedestal", "child": "part"},
         },
         "roots": [{"source": "assembly", "ground": True}],
@@ -778,9 +886,13 @@ def markdown(report):
     return "\n".join(lines) + "\n"
 
 
+def printable_text(value):
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def extended_html(report):
     def cells(tag, values):
-        return "".join(f"<{tag}>{html.escape(str(value))}</{tag}>" for value in values)
+        return "".join(f"<{tag}>{html.escape(printable_text(str(value)))}</{tag}>" for value in values)
 
     gate = "PASS" if report["passed"] else "FAIL"
     lines = [

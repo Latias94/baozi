@@ -3,9 +3,10 @@ from concurrent import futures
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -21,7 +22,13 @@ import run_wild_corpus as corpus
 FAKE_BAOZI = r"""
 import json
 from pathlib import Path
+import struct
 import sys
+
+def glb(**fields):
+    body = json.dumps({"asset": {"version": "2.0"}, **fields}).encode()
+    body += b" " * (-len(body) % 4)
+    return struct.pack("<4sIII4s", b"glTF", 2, 20 + len(body), len(body), b"JSON") + body
 
 operation, *arguments = sys.argv[1:]
 separator = arguments.index("--")
@@ -60,14 +67,39 @@ if operation in {"lint", "render", "build"} or "--target" in flags:
         import time
         time.sleep(10)
     if kind == "rejected":
-        stage = {"web": "import", "bevy": "convert", "unity": "export"}[flags[1]] if "--target" in flags else operation
-        sys.exit(f"error: {stage} protected rejection")
+        if operation == "lint":
+            sys.exit(f"error: audit {asset}: invalid evaluation data: invalid surface corner count")
+        if operation == "render":
+            sys.exit(f"error: render {asset} (clay): preview vertices budget exceeded: requested 2000001, limit 2000000")
+        if operation == "build":
+            sys.exit(f"error: external asset error: {asset.name}: OBJ contains no geometry (node: part)")
+        if flags[1] == "bevy":
+            sys.exit(f"error: postprocess {asset}: unsupported position encoding")
+        if flags[1] == "unity":
+            sys.exit(f"error: export {outputs[0]}: converted double-precision coordinates to the glTF 32-bit float range [gltf.position_precision]")
+        sys.exit(f"error: import {asset}: no registered format recognized {asset}")
     if kind == "precision" and operation == "build":
-        sys.exit("error: precision collapse: protected details")
+        sys.exit("error: precision collapse: primitive 0, vertex 2: local position exceeds f32 range")
     if kind == "external-error" and operation == "build":
-        sys.exit("error: external asset error: protected details")
+        sys.exit("error: external asset error: invalid external scene: non-finite value in positions")
     if kind == "empty-bounds" and operation == "build":
         sys.exit("error: missing socket: cannot resolve BottomCenter on empty bounds (node: assembly)")
+    if kind == "import-budget":
+        if operation == "build":
+            sys.exit(f"error: external asset error: {asset.name}: could not open or read {asset.name}: asset snapshot bytes limit exceeded (202 > 200) (node: part)")
+        sys.exit(f"error: import {asset}: could not open or read {asset}: file bytes limit exceeded (202 > 200)")
+    if kind == "runtime-error":
+        if operation == "lint":
+            sys.exit(f"error: audit {asset}: could not allocate an evaluation buffer")
+        if operation == "render":
+            sys.exit(f"error: render {asset} (clay): cannot encode PNG: I/O error: out of memory")
+        if operation == "build":
+            sys.exit(f"error: external asset error: {asset.name}: could not open or read {asset.name}: Permission denied (os error 13) (node: part)")
+        if flags[1] == "bevy":
+            sys.exit(f"error: postprocess {asset}: could not reserve post-processing memory: memory allocation failed because the memory allocator returned an error")
+        if flags[1] == "unity":
+            sys.exit(f'error: export {outputs[0]}: could not write "unity.glb": Permission denied (os error 13)')
+        sys.exit(f"error: import {asset}: could not reserve 24 additional elements for glTF accessors")
     if operation == "lint":
         assert flags == ["--json"] and not outputs
         if kind == "bad-report":
@@ -95,7 +127,7 @@ if operation in {"lint", "render", "build"} or "--target" in flags:
         if operation == "convert":
             assert flags[0] == "--target" and flags[1] in {"bevy", "unity", "web"}
         assert destination.suffix == ".glb"
-        destination.write_bytes(b"wrong" if kind == "bad-output" else b"glTFasset")
+        destination.write_bytes(b"glTF" if kind == "bad-output" else glb())
         print(json.dumps({"output": str(destination)}))
     sys.exit()
 
@@ -103,15 +135,15 @@ if operation == "inspect" and source.parent == Path.cwd() and source.suffix == "
     assert set(flags) == {"--json", "--strict"} and not outputs
     payload = source.read_bytes()
     counts = dict(meshes=2, triangles=2, vertices=6, skins=1, animations=1, materials=1)
-    if payload.startswith(b"glTF\x02"):
-        assert len(payload) == 120 and not json.loads(payload[20:]).get("nodes")
+    fields = json.loads(payload[20:])
+    if "scenes" in fields:
         counts = dict.fromkeys(counts, 0)
-    elif payload.endswith(b"-thin"):
+    elif fields.get("test_case") == "thin-output" and source.stem == "strict":
         counts.update(meshes=1, triangles=1, skins=0, animations=0, materials=0)
-    elif payload.endswith(b"-reject"):
+    elif fields.get("test_case") == "rejected-output":
         sys.exit("error: import " + str(source) + ": GLB reimport rejected")
     else:
-        assert payload == b"glTF" + source.stem.encode()
+        assert fields["mode"] == source.stem
     print(json.dumps({"format": "gltf", "counts": counts, "diagnostics": []}))
     sys.exit()
 
@@ -167,16 +199,14 @@ else:
     if source.stem == "precision" and destination.suffix == ".glb" and preset == "none":
         print("export: warning[gltf.position_precision]: protected export message", file=sys.stderr)
     if source.stem != "missing-output":
-        payload = ({".glb": b"glTF", ".usdz": b"PK\x03\x04"}[destination.suffix]
-                   + (b"strict" if strict else b"lenient"))
+        mode = "strict" if strict else "lenient"
         if destination.suffix == ".glb":
             if source.stem == "empty-output":
-                payload = (b"glTF\x02\0\0\0\x78\0\0\0\x64\0\0\0JSON"
-                           + b'{"asset":{"version":"2.0"},"scene":0,"scenes":[{}]}'.ljust(100))
-            elif source.stem == "thin-output" and strict:
-                payload += b"-thin"
-            elif source.stem == "rejected-output":
-                payload += b"-reject"
+                payload = glb(scene=0, scenes=[{}])
+            else:
+                payload = glb(mode=mode, test_case=source.stem)
+        else:
+            payload = b"PK\x03\x04" + mode.encode()
         destination.write_bytes(payload)
 """
 
@@ -238,7 +268,8 @@ class WildCorpusTests(unittest.TestCase):
             """const fs = require('node:fs');
 exports.validateBytes = async (bytes) => {
     const mode = fs.existsSync('strict.glb') ? 'strict' : 'lenient';
-    if (!(bytes instanceof Uint8Array) || Buffer.from(bytes).toString() !== 'glTF' + mode) {
+    if (!(bytes instanceof Uint8Array) || Buffer.from(bytes).subarray(0, 4).toString() !== 'glTF' ||
+        JSON.parse(Buffer.from(bytes).subarray(20).toString()).mode !== mode) {
         throw new Error('wrong payload or working directory');
     }
 """ + body + "\n};\n",
@@ -332,7 +363,7 @@ exports.validateBytes = async (bytes) => {
 
         self.assertEqual(status, 0)
         by_path = {row["path"]: row["steps"] for row in report["assets"]}
-        for step, stage in dict(lint="lint", render="render", target_bevy="convert", target_unity="export",
+        for step, stage in dict(lint="audit", render="render", target_bevy="postprocess", target_unity="export",
                                 target_web="import", kitbash_part="build").items():
             self.assertEqual(by_path["rejected.obj"][step], dict(status="rejected", exit_code=1, stage=stage))
         self.assertEqual(by_path["lint-threshold.obj"]["lint"], dict(
@@ -341,6 +372,72 @@ exports.validateBytes = async (bytes) => {
         for name in ("precision", "external-error", "empty-bounds"):
             self.assertEqual(by_path[f"{name}.obj"]["kitbash_part"], dict(status="rejected", exit_code=1, stage="build"))
         self.assertEqual(report["totals"]["rejected"], 10)
+
+    def test_extended_runtime_errors_fail_the_gate(self):
+        self.asset("runtime.obj", b"runtime-error")
+        status, report, _ = self.run_harness("--extended")
+
+        self.assertEqual(status, 1)
+        steps = report["assets"][0]["steps"]
+        for step in corpus.EXTENDED_STEPS:
+            with self.subTest(step=step):
+                self.assertEqual(steps[step]["status"], "error")
+                self.assertEqual(steps[step]["exit_code"], 1)
+
+    def test_extended_rejection_classifies_parser_and_corrupt_image_errors_without_masking_runtime_bugs(self):
+        source = Path("fixtures/bad.stl")
+        out = Path("out.glb")
+        for op, msg, expected in (
+            ("lint", b"import fixtures/bad.stl: STL contains no facets", "import"),
+            ("lint", b"import fixtures/bad.stl: COLLADA: duplicate XML ID at bad.dae (bytes 10..10)", "import"),
+            ("lint", b"import fixtures/bad.stl: glTF node hierarchy contains a cycle", "import"),
+            ("lint", b"import fixtures/bad.stl: missing PLY vertex element", "import"),
+            ("convert", b"postprocess fixtures/bad.stl: PNG: CRC error: expected 0x1 have 0x2", "postprocess"),
+            ("build", b"external asset error: bad.stl: STL contains no facets (node: part)", "build"),
+            # Runtime, internal, and postprocess validation bugs must stay errors (None).
+            ("lint", b"import fixtures/bad.stl: could not open or read bad.stl: No such file or directory (os error 2)", None),
+            ("lint", b"import fixtures/bad.stl: format ID \"stl\" is already registered", None),
+            ("lint", b"import fixtures/bad.stl: the primary stream has already been taken", None),
+            ("convert", b"postprocess fixtures/bad.stl: post-processing produced an invalid scene: bad index", None),
+            ("convert", b"postprocess fixtures/bad.stl: PNG: I/O error: failed to fill whole buffer", None),
+            ("build", b"external asset error: bad.stl: could not reserve 12 additional elements for vertices", None),
+        ):
+            with self.subTest(op=op, msg=msg):
+                self.assertEqual(corpus.extended_rejection(op, source, out, msg), expected)
+
+    def test_extended_import_budget_exits_are_rejections(self):
+        self.asset("large.obj", b"import-budget")
+        status, report, _ = self.run_harness("--extended")
+
+        self.assertEqual(status, 0)
+        steps = report["assets"][0]["steps"]
+        for step in corpus.EXTENDED_STEPS:
+            self.assertEqual(steps[step]["status"], "rejected", step)
+
+    def test_kitbash_rejects_backslash_basename_before_creating_a_recipe(self):
+        self.reports.mkdir()
+        with patch.object(corpus, "run_extended_glb") as run_glb:
+            result = corpus.run_kitbash(sys.executable, PurePosixPath(r"/assets/a\b.obj"), self.reports, (1,))
+
+        self.assertEqual(result, {"status": "rejected", "stage": "path", "reason": "invalid_asset_basename"})
+        run_glb.assert_not_called()
+        self.assertFalse((self.reports / "kitbash.json").exists())
+
+    def test_extended_html_escapes_surrogate_filenames_and_preserves_unicode(self):
+        self.asset("model.obj")
+        name = "模型 & \udcff.obj"
+        candidate = corpus.asset_candidate
+
+        def with_surrogate_name(*args):
+            asset = candidate(*args)
+            return asset._replace(name=name) if asset is not None else None
+
+        with patch.object(corpus, "asset_candidate", side_effect=with_surrogate_name):
+            status, report, _ = self.run_harness("--extended")
+
+        self.assertEqual(status, 0)
+        self.assertEqual(report["assets"][0]["path"], name)
+        self.assertIn(r"模型 &amp; \udcff.obj", (self.reports / "report.html").read_text(encoding="utf-8"))
 
     def test_extended_panics_fail_even_with_structured_stderr(self):
         self.asset("extended-panic.obj", b"panic")
@@ -363,7 +460,21 @@ exports.validateBytes = async (bytes) => {
         self.assertEqual(incomplete["render"]["reason"], "invalid_render_json")
         self.assertEqual(unwritten["render"]["reason"], "invalid_render_output")
         for step in ("target_bevy", "target_unity", "target_web", "kitbash_part"):
-            self.assertEqual(unwritten[step]["reason"], "invalid_export_output")
+            self.assertEqual(unwritten[step], {"status": "error", "exit_code": 0, "reason": "invalid_export_output"})
+
+    def test_glb_header_requires_version_length_and_nonempty_json_chunk(self):
+        file = self.base / "header.glb"
+        for label, version, length, chunk_length, chunk_type in (
+            ("valid", 2, 24, 4, b"JSON"),
+            ("version", 1, 24, 4, b"JSON"),
+            ("declared length", 2, 20, 4, b"JSON"),
+            ("chunk type", 2, 24, 4, b"BIN\0"),
+            ("empty chunk", 2, 24, 0, b"JSON"),
+            ("oversized chunk", 2, 24, 8, b"JSON"),
+        ):
+            with self.subTest(label=label):
+                file.write_bytes(struct.pack("<4sIII4s", b"glTF", version, length, chunk_length, chunk_type) + b"{}  ")
+                self.assertEqual(corpus.valid_export(file, b"glTF"), label == "valid")
 
     def test_extended_timeouts_and_crashes_fail(self):
         self.asset("extended-timeout.obj", b"timeout")

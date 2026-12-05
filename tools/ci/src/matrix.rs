@@ -201,6 +201,20 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_fuzz_targets_match_ci_matrix() {
+        let workflow = include_str!("../../../.github/workflows/fuzz.yml");
+        let (_, matrix) = workflow
+            .split_once("      matrix:\n        target:\n")
+            .unwrap();
+        let (targets, _) = matrix.split_once("        include:\n").unwrap();
+        let targets: Vec<_> = targets
+            .lines()
+            .map(|line| line.trim().strip_prefix("- ").unwrap())
+            .collect();
+        assert_eq!(targets, FUZZ_TARGETS);
+    }
+
+    #[test]
     fn package_train_matches_the_registry_script_in_order() {
         let source = include_str!("../../../scripts/check_registry_state.py");
         let (_, order) = source.split_once("PUBLISH_ORDER = (").unwrap();

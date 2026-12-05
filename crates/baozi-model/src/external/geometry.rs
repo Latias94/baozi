@@ -295,20 +295,53 @@ fn non_finite_primitive(
         for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
             control.check()?;
             let non_finite = if field == "positions" {
-                (0..primitive.positions.len()).any(|i| !is_finite(primitive.positions.get_f64(i)))
+                scan_non_finite(
+                    (0..primitive.positions.len())
+                        .map(|i| is_finite(primitive.positions.get_f64(i))),
+                    control,
+                )?
             } else {
-                primitive.texcoords.iter().any(|uv| match &uv.values {
-                    TexcoordValues::Vec2(rows) => rows.iter().flatten().any(|v| !v.is_finite()),
-                    TexcoordValues::Vec3(rows) => rows.iter().flatten().any(|v| !v.is_finite()),
-                    _ => false,
-                })
+                let mut found = false;
+                for uv in &primitive.texcoords {
+                    found = match &uv.values {
+                        TexcoordValues::Vec2(rows) => scan_non_finite(
+                            rows.iter().map(|row| row.iter().all(|v| v.is_finite())),
+                            control,
+                        )?,
+                        TexcoordValues::Vec3(rows) => scan_non_finite(
+                            rows.iter().map(|row| row.iter().all(|v| v.is_finite())),
+                            control,
+                        )?,
+                        _ => false,
+                    };
+                    if found {
+                        break;
+                    }
+                }
+                found
             };
             if non_finite {
                 return Ok(Some((mesh_index, primitive_index)));
             }
         }
     }
+    control.check()?;
     Ok(None)
+}
+
+fn scan_non_finite(
+    finite_rows: impl Iterator<Item = bool>,
+    control: CsgControl<'_>,
+) -> Result<bool, ModelError> {
+    for (index, finite) in finite_rows.enumerate() {
+        if index.is_multiple_of(256) || !finite {
+            control.check()?;
+        }
+        if !finite {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Default)]
@@ -537,4 +570,32 @@ fn first_invalid_face(mesh: &PolyMesh) -> usize {
 
 fn non_manifold(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::NonManifoldInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::CancellationToken;
+
+    use super::*;
+
+    #[test]
+    fn non_finite_scan_observes_cancellation_before_reaching_the_bad_row() {
+        let token = CancellationToken::new();
+        let control = CsgControl {
+            cancel: Some(&token),
+            ..CsgControl::default()
+        };
+        let mut scanned = 0;
+        let finite = (0..1024).map(|index| {
+            scanned += 1;
+            if index == 1 {
+                token.cancel();
+            }
+            index < 1023
+        });
+
+        let error = scan_non_finite(finite, control).unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::Cancelled);
+        assert!(scanned <= 257);
+    }
 }

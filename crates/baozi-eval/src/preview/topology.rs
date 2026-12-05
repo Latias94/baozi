@@ -58,7 +58,7 @@ pub(super) fn assemble<'scene>(
             let reflected = is_reflected(face);
             let added = match corners {
                 Some(corners) => {
-                    faces.polygon(corners, flip_scene_winding ^ reflected, cancellation)?
+                    faces.polygon(face, corners, flip_scene_winding ^ reflected, cancellation)?
                 }
                 None => false,
             };
@@ -73,7 +73,7 @@ pub(super) fn assemble<'scene>(
                 .triangle_corners(face)
                 .ok_or(EvalError::InvalidData("invalid preview triangle"))?;
             let reflected = is_reflected(face);
-            let added = faces.triangle(corners, flip_scene_winding ^ reflected)?;
+            let added = faces.triangle(face, corners, flip_scene_winding ^ reflected)?;
             faces.coverage.reflected_faces += usize::from(added && reflected);
         }
     }
@@ -90,7 +90,12 @@ struct Faces<'a, 'scene> {
 }
 
 impl Faces<'_, '_> {
-    fn triangle(&mut self, mut corners: [usize; 3], reverse: bool) -> Result<bool, EvalError> {
+    fn triangle(
+        &mut self,
+        face_index: usize,
+        mut corners: [usize; 3],
+        reverse: bool,
+    ) -> Result<bool, EvalError> {
         let mut indices = [0; 3];
         for (index, corner) in indices.iter_mut().zip(corners) {
             *index = self.base
@@ -117,6 +122,7 @@ impl Faces<'_, '_> {
         });
         if let Some((source, output)) = &mut self.albedo {
             output.push(source.triangle(
+                face_index,
                 corners,
                 indices.map(|index| index - self.base),
                 self.coverage,
@@ -127,6 +133,7 @@ impl Faces<'_, '_> {
 
     fn polygon(
         &mut self,
+        face_index: usize,
         corners: Range<usize>,
         reverse: bool,
         cancellation: Option<&CancellationToken>,
@@ -143,7 +150,7 @@ impl Faces<'_, '_> {
         let mut added = false;
         for corner in corners.start + 2..corners.end {
             checkpoint(cancellation, corner)?;
-            added |= self.triangle([corners.start, corner - 1, corner], reverse)?;
+            added |= self.triangle(face_index, [corners.start, corner - 1, corner], reverse)?;
         }
         Ok(added)
     }

@@ -7,10 +7,10 @@ use std::process::{Command, Output};
 use baozi::export::formats::gltf::GltfImageLayout;
 use baozi::image_codec::{DecodeLimits, decode_image_rgba8, encode_rgba8_png};
 use baozi::scene::{
-    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
-    AttributeDomain, Image, ImageData, LogicalMesh, Material, MaterialVariant, Node, Primitive,
-    SheenFactors, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole,
-    TopologyKind,
+    AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AttributeDomain, Image, ImageData, LogicalMesh, Material, MaterialVariant,
+    Node, PbrMetallicRoughness, PbrSpecularGlossiness, Primitive, ShadingModel, SheenFactors,
+    TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind,
 };
 use baozi::{CancellationToken, Exporter, Pipeline, Scene, SceneSpace};
 use serde_json::{Value, json};
@@ -456,6 +456,63 @@ fn render_albedo_samples_an_embedded_png_and_reports_budget_fallback() {
         coverage["rendered_triangles"]
     );
     assert!(coverage["covered_pixel_count"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn render_albedo_uses_the_glb_specular_glossiness_diffuse_texture() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut scene = cube(1.0, [0.0; 3], false);
+    let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+        base_color: [1.0, 0.0, 0.0, 0.25],
+        ..Default::default()
+    });
+    material.shading_model = ShadingModel::PbrSpecularGlossiness;
+    material.pbr_specular_glossiness = Some(PbrSpecularGlossiness {
+        diffuse: [0.0, 0.0, 1.0, 0.75],
+        ..Default::default()
+    });
+    material.alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+    add_map(
+        &mut scene,
+        &mut material,
+        TextureRole::BaseColor,
+        png(1, 1, [255, 0, 0, 255]),
+    );
+    add_map(
+        &mut scene,
+        &mut material,
+        TextureRole::Diffuse,
+        png(1, 1, [0, 0, 128, 192]),
+    );
+    assign_material(&mut scene, material);
+    write_scene(dir, "in.glb", &scene);
+
+    let rendered = render(
+        dir,
+        "in.glb",
+        "albedo.png",
+        &[
+            "--mode",
+            "albedo",
+            "--view",
+            "front",
+            "--size",
+            "96",
+            "--no-grid",
+            "--no-overlay",
+        ],
+    );
+    let coverage = &rendered["outputs"][0]["coverage"];
+    assert!(coverage["textured_triangles"].as_u64().unwrap() > 0);
+    assert_eq!(coverage["fallback_texture_triangles"], 0);
+    let image = encoded(fs::read(dir.join("albedo.png")).unwrap(), "image/png");
+    let decoded =
+        decode_image_rgba8(&image, DecodeLimits::default(), &CancellationToken::new()).unwrap();
+    assert_eq!(
+        decoded.bytes.as_chunks::<4>().0[48 * 96 + 48],
+        [0, 0, 118, 255]
+    );
 }
 
 #[test]

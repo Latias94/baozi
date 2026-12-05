@@ -79,9 +79,12 @@ pub(crate) fn smooth_corner_normals(
                 // A chain of shallow edges can span a fan wide enough for its
                 // average to point behind one of the incident faces.
                 normalize(sums[root])
-                    .filter(|&smoothed| dot(smoothed, normal) > 0.0)
-                    .unwrap_or(normal)
-                    .map(|v| v as f32)
+                    .map(|smoothed| smoothed.map(|v| v as f32))
+                    .filter(|&stored| {
+                        let alignment = dot(stored.map(f64::from), normal);
+                        alignment.is_finite() && alignment > 0.0
+                    })
+                    .unwrap_or_else(|| normal.map(|v| v as f32))
             })
         })
         .collect())
@@ -99,4 +102,38 @@ fn unite(sets: &mut [usize], a: usize, b: usize) {
     let a = find(sets, a);
     let b = find(sets, b);
     sets[a.max(b)] = a.min(b);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_smooth_normal_must_remain_in_the_face_hemisphere() {
+        let face_normal = [1., -1., 0.];
+        let candidate = [1. + 1e-9, 1., 0.];
+        // These triangles share the Z edge. Their area vectors add up to candidate.
+        let positions = [
+            [0., 0., 0.],
+            [0., 0., 1.],
+            [-1., -1., 0.],
+            [
+                face_normal[1] - candidate[1],
+                candidate[0] - face_normal[0],
+                0.,
+            ],
+        ];
+        let normals =
+            smooth_corner_normals(&positions, &[[0, 1, 2], [1, 0, 3]], &[(0, 1); 2], 180.).unwrap();
+        let expected = normalize(face_normal)
+            .unwrap()
+            .map(|component| component as f32);
+        assert_eq!(normals[0], [expected; 3]);
+        assert_eq!(
+            normals[1][0],
+            normalize(candidate)
+                .unwrap()
+                .map(|component| component as f32)
+        );
+    }
 }

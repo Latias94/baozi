@@ -92,8 +92,8 @@ impl Frame {
             if let Some(triangle) =
                 RasterTriangle::new(points, normals, triangle, &shading, albedo.as_deref())
             {
-                let shaded = self.draw_triangle(camera.rect, &triangle, cancellation)?;
-                if shaded && let Some(albedo) = albedo {
+                let sampled = self.draw_triangle(camera.rect, &triangle, cancellation)?;
+                if sampled && let Some(albedo) = albedo {
                     textured_triangles += usize::from(albedo.record_sample());
                 }
             }
@@ -109,7 +109,7 @@ impl Frame {
     ) -> Result<bool, PreviewError> {
         let [left, right] = pixel_range(triangle.points.map(|p| p.x), rect.x, rect.right());
         let [top, bottom] = pixel_range(triangle.points.map(|p| p.y), rect.y, rect.bottom());
-        let mut shaded = false;
+        let mut sampled = false;
         for y in top..bottom {
             checkpoint(cancellation, y)?;
             for x in left..right {
@@ -143,8 +143,7 @@ impl Frame {
                     std::cmp::Ordering::Greater => false,
                 };
                 if closer {
-                    shaded = true;
-                    let Some(rgb) = triangle.painter.color(weights, edges) else {
+                    let Some(rgb) = triangle.painter.color(weights, edges, &mut sampled) else {
                         continue;
                     };
                     self.depth[index] =
@@ -153,7 +152,7 @@ impl Frame {
                 }
             }
         }
-        Ok(shaded)
+        Ok(sampled)
     }
 
     pub(super) fn report_panel(
@@ -211,7 +210,8 @@ impl Frame {
 }
 
 fn surface_depth(sample: f32) -> f32 {
-    f32::from_bits(sample.to_bits() & !BACKFACE)
+    let depth = f32::from_bits(sample.to_bits() & !BACKFACE);
+    if depth == 0.0 { 0.0 } else { depth }
 }
 
 struct RasterTriangle<'a> {

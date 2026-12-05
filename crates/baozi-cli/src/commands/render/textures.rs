@@ -1,31 +1,24 @@
-use baozi::eval::preview::{PreviewError, PreviewTexture, PreviewTextures};
+use baozi::eval::{
+    ScenePose,
+    preview::{PreviewError, PreviewTexture, PreviewTextures},
+};
 use baozi::image_codec::{
     DecodeLimits, ImageContainerFormat, decode_image_rgba8, inspect_image_data,
 };
-use baozi::scene::{Image, ImageData, TextureRole};
+use baozi::scene::{Image, ImageData};
 use baozi::{CancellationToken, Scene};
 
 pub(super) fn decode_preview_textures(
     scene: &Scene,
+    pose: Option<&ScenePose>,
     max_bytes: usize,
     cancellation: &CancellationToken,
 ) -> Result<PreviewTextures, PreviewError> {
     let mut textures = PreviewTextures::default();
     let mut remaining = max_bytes;
     let defaults = DecodeLimits::default();
-    for material in &scene.materials {
+    for id in PreviewTextures::required_image_ids(scene, pose, Some(cancellation))? {
         check_cancelled(cancellation)?;
-        let Some(texture) = material
-            .binding(TextureRole::BaseColor)
-            .or_else(|| material.binding(TextureRole::Diffuse))
-            .and_then(|binding| scene.texture(binding.texture))
-        else {
-            continue;
-        };
-        let id = texture.image;
-        if textures.images.contains_key(&id) || textures.unsupported_images.contains(&id) {
-            continue;
-        }
         let limits = defaults.with_max_pixel_bytes(remaining.min(defaults.max_pixel_bytes));
         let decoded = scene
             .image(id)
@@ -86,4 +79,114 @@ fn check_cancelled(cancellation: &CancellationToken) -> Result<(), PreviewError>
         return Err(PreviewError::Cancelled);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi::eval::SceneEvaluator;
+    use baozi::eval::preview::{PreviewConfig, PreviewMode, PreviewView};
+    use baozi::image_codec::encode_rgba8_png;
+    use baozi::scene::{
+        AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+        AttributeDomain, LogicalMesh, Material, Node, PbrMetallicRoughness, Primitive,
+        TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind,
+    };
+
+    use super::*;
+    use crate::commands::render::encode_preview;
+
+    fn textured_triangle(scene: &mut Scene, size: u32, color: [u8; 4]) -> Primitive {
+        let image = scene.add_image(png(size, color));
+        let texture = scene.add_texture(Texture::new(image));
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+        material
+            .bindings
+            .push(TextureBinding::new(TextureRole::BaseColor, texture));
+        let mut triangle = Primitive::new(
+            TopologyKind::Triangles,
+            vec![[-1.0_f32, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]].into(),
+        );
+        triangle.material = Some(scene.add_material(material));
+        triangle.texcoords.push(TexcoordChannel::new(
+            AttributeDomain::Vertex,
+            TexcoordValues::Vec2(vec![[0.5; 2]; 3]),
+        ));
+        triangle
+    }
+
+    fn png(size: u32, color: [u8; 4]) -> Image {
+        let rgba = color.repeat((size * size) as usize);
+        let bytes = encode_rgba8_png(size, size, &rgba).unwrap();
+        encoded_png(bytes)
+    }
+
+    fn encoded_png(bytes: Vec<u8>) -> Image {
+        Image::new(ImageData::Encoded {
+            bytes: bytes.into(),
+            media_type: Some("image/png".into()),
+            uri: None,
+        })
+    }
+
+    #[test]
+    fn unused_encoded_images_do_not_starve_the_visible_png() {
+        let mut scene = Scene::new();
+        let unused = textured_triangle(&mut scene, 512, [255, 0, 0, 255]);
+        let visible = textured_triangle(&mut scene, 1, [0, 255, 0, 255]);
+        let visible = scene.add_mesh(LogicalMesh::new(vec![visible]));
+        let config = PreviewConfig::single(PreviewView::Front)
+            .with_mode(PreviewMode::Albedo)
+            .with_width(32)
+            .with_height(32)
+            .with_show_grid(false)
+            .with_show_overlay(false);
+        let config = config.with_budget(config.budget.with_max_memory_bytes(512 * 512 * 4));
+        let cancellation = CancellationToken::new();
+        let check = |scene: &Scene, pose: Option<&ScenePose>| {
+            let (bytes, report) = encode_preview(scene, pose, &config, &cancellation).unwrap();
+            assert_eq!(report.coverage.fallback_texture_triangles, 0);
+            assert_eq!(report.coverage.textured_triangles, 1);
+            let decoded =
+                decode_image_rgba8(&encoded_png(bytes), DecodeLimits::default(), &cancellation)
+                    .unwrap();
+            assert_eq!(
+                decoded.bytes.as_chunks::<4>().0[16 * 32 + 16],
+                [0, 237, 0, 255]
+            );
+        };
+        check(&scene, None);
+
+        let unused = scene.add_mesh(LogicalMesh::new(vec![unused]));
+        let owner = scene.add_root_node(Node::new());
+        scene.add_mesh_instance(owner, visible).unwrap();
+        check(&scene, None);
+
+        let empty = scene.add_mesh_instance(owner, unused).unwrap();
+        scene[empty].instance_transforms = Some(Vec::new());
+        let mut hidden = Node::new();
+        hidden.visible = false;
+        let hidden = scene.add_root_node(hidden);
+        let child = scene.add_child_node(hidden, Node::new()).unwrap();
+        scene.add_mesh_instance(child, unused).unwrap();
+        check(&scene, None);
+
+        scene[hidden].visible = true;
+        let clip = scene.add_animation(AnimationClip::new(
+            1.0,
+            vec![AnimationChannel::new(
+                AnimationTarget::Pointer(format!(
+                    "/nodes/{}/extensions/KHR_node_visibility/visible",
+                    hidden.index(),
+                )),
+                AnimationInterpolation::Step,
+                vec![0.0, 1.0],
+                AnimationValues::Bool(vec![true, false]),
+            )],
+        ));
+        let mut pose = ScenePose::default();
+        SceneEvaluator::new()
+            .evaluate_clip(&scene, clip, 1.0, &mut pose)
+            .unwrap();
+        check(&scene, Some(&pose));
+    }
 }

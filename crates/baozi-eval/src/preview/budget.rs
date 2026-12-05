@@ -133,7 +133,7 @@ impl Admission {
     }
 }
 
-fn candidate_triangles(
+pub(super) fn candidate_triangles(
     primitive: &Primitive,
     cancellation: Option<&CancellationToken>,
 ) -> Result<usize, PreviewError> {

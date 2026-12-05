@@ -41,6 +41,23 @@ fn profile_hole_triangulation_covers_area_and_all_directed_boundaries() {
 }
 
 #[test]
+fn three_aligned_holes_pair_interior_bridge_edges() {
+    let profile = Profile2D::from_loops(
+        vec![[0., 0.], [30., 0.], [30., 30.], [0., 30.], [1., 13.]],
+        vec![
+            vec![[3., 15.], [7., 19.], [7., 16.], [3., 13.]],
+            vec![[11., 13.], [11., 15.], [12., 13.], [12., 12.]],
+            vec![[22., 12.], [22., 13.], [26., 11.], [24., 8.]],
+        ],
+    )
+    .unwrap();
+    // Earcut keeps the contour edges but leaves a bridge along y = 13 unpaired.
+    let mesh = extrude_profile(&profile, 2., None, None).unwrap();
+    let summary = mesh.validate_closed_manifold().unwrap();
+    assert!((summary.signed_volume - 1729.).abs() < 1e-10);
+}
+
+#[test]
 fn invalid_profiles_and_overlapping_corner_setbacks_are_rejected() {
     let crossed = Profile2D::from_loops(vec![[0., 0.], [2., 2.], [0., 2.], [2., 0.]], vec![]);
     assert_eq!(crossed.unwrap_err().kind, ModelErrorKind::InvalidProfile);

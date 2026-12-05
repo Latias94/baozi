@@ -1392,17 +1392,92 @@ fn obj_tetrahedron_glb_preview_has_no_backfacing_pixels() {
     assert_eq!(coverage.backfacing_pixel_count, 0, "{coverage:?}");
 }
 
-#[path = "../../baozi-model/tests/adversarial_csg.rs"]
-mod adversarial_csg;
+const CSG_MATERIALS: [&str; 2] = ["steel", "copper"];
+
+fn randomized_csg_recipe(seed: u64) -> baozi_model::Recipe {
+    use baozi_model::csg::BooleanOp;
+    use baozi_model::material::MaterialDef;
+    use baozi_model::recipe::TransformDef;
+    use baozi_model::selector::FaceSelector;
+
+    let mut state = seed ^ 0x3d18_146c_b517_2d09;
+    let mut sample = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        f64::from((state >> 32) as u32) / f64::from(u32::MAX)
+    };
+    let [x, y, z] = std::array::from_fn(|_| 1.2 + 0.6 * sample());
+    let tool = match (seed / 3) % 3 {
+        0 => NodeDef::Box { size: [x, y, z] },
+        1 => NodeDef::ChamferedBox {
+            size: [x, y, z],
+            chamfer: 0.15,
+        },
+        _ => NodeDef::Cylinder {
+            radius_bottom: x / 2.,
+            radius_top: z / 2.,
+            height: y,
+            segments: 12,
+        },
+    };
+    let paint = |source: &str, material: &str| NodeDef::PaintMaterial {
+        source: source.into(),
+        material: material.into(),
+        selector: FaceSelector::All,
+        assertion: Default::default(),
+    };
+    let op = [
+        BooleanOp::Union,
+        BooleanOp::Difference,
+        BooleanOp::Intersection,
+    ][(seed % 3) as usize];
+    let mut builder = RecipeBuilder::new().named(format!("csg-{seed}"));
+    for (name, base_color) in CSG_MATERIALS
+        .into_iter()
+        .zip([[0.3, 0.4, 0.6, 1.], [0.7, 0.24, 0.1, 1.]])
+    {
+        builder = builder.material(
+            name,
+            MaterialDef {
+                base_color,
+                ..MaterialDef::default()
+            },
+        );
+    }
+    builder
+        .box_part("stock-geometry", [4.; 3])
+        .define("stock", paint("stock-geometry", CSG_MATERIALS[0]))
+        .define("tool-geometry", tool)
+        .define("tool", paint("tool-geometry", CSG_MATERIALS[1]))
+        .define(
+            "placed-tool",
+            NodeDef::Transform {
+                source: "tool".into(),
+                transform: TransformDef {
+                    translate: [1.8 + 0.4 * sample(), sample() - 0.5, sample() - 0.5],
+                    ..TransformDef::default()
+                },
+            },
+        )
+        .define(
+            "result",
+            NodeDef::Boolean {
+                op,
+                left: "stock".into(),
+                right: "placed-tool".into(),
+                engine: None,
+            },
+        )
+        .root(InstanceNode::new("result"))
+        .build()
+        .unwrap()
+}
 
 fn assert_csg_glb_roundtrip(seed: u64) {
     use std::collections::BTreeSet;
 
-    use adversarial_csg::csg_recipes::{MATERIALS, randomized_recipe};
-
     let case = format!("CSG seed {seed}");
     let compiled = compile_recipe(
-        &randomized_recipe(seed),
+        &randomized_csg_recipe(seed),
         &ModelBudget::default(),
         &CompileOptions::default(),
         &mut NoopAssetResolver,
@@ -1429,7 +1504,7 @@ fn assert_csg_glb_roundtrip(seed: u64) {
                     .as_deref()
                     .unwrap_or_else(|| panic!("{case}: unnamed material"));
                 assert!(
-                    MATERIALS.contains(&name),
+                    CSG_MATERIALS.contains(&name),
                     "{case}: unexpected material {name}"
                 );
                 name.to_owned()

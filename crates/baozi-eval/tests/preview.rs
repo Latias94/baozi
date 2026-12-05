@@ -484,6 +484,39 @@ fn thin_shell_keeps_the_nearer_face() {
 }
 
 #[test]
+fn signed_zero_depth_prefers_the_frontface_in_either_order() {
+    let triangle = |z, reverse| {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            vec![[-3.0_f32, -3.0, z], [-1.0, -3.0, z], [-2.0, -1.0, z]].into(),
+        );
+        if reverse {
+            primitive.indices = Some(vec![0, 2, 1]);
+        }
+        primitive
+    };
+    let back = triangle(0.0, true);
+    let front = triangle(-0.0, false);
+    for [first, second] in [[&back, &front], [&front, &back]] {
+        let mut scene = Scene::new();
+        // Center at the origin so both zero signs survive recentering and projection.
+        let bounds = Primitive::new(
+            TopologyKind::Points,
+            vec![[3.0_f32, 3.0, -1.0], [3.0, 3.0, 1.0]].into(),
+        );
+        scene.add_mesh(LogicalMesh::new(vec![
+            first.clone(),
+            second.clone(),
+            bounds,
+        ]));
+        let coverage = render(&scene, bare(PreviewView::Front)).report.coverage;
+        assert_eq!(coverage.rendered_triangles, 2);
+        assert!(coverage.covered_pixel_count > 300);
+        assert_eq!(coverage.backfacing_pixel_count, 0);
+    }
+}
+
+#[test]
 fn mixed_skin_reflections_are_resolved_per_face() {
     let points = [[1.0_f32, -1.0, 0.0], [3.0, -1.0, 0.0], [2.0, 1.0, 0.0]];
     let mut primitive = Primitive::new(TopologyKind::Triangles, points.repeat(2).into());
@@ -550,9 +583,9 @@ fn meshlet_mode_colors_partitions_within_one_primitive() {
 mod albedo {
     use super::*;
     use baozi_core::{
-        AlphaMode, ColorChannel, ColorInterpretation, Image, ImageData, ImageId, Sampler,
-        TexcoordChannel, TexcoordValues, TexelFilter, Texture, TextureAddressMode, TextureBinding,
-        TextureRole, UvOrigin, Vec2,
+        AlphaMode, ColorChannel, ColorInterpretation, Image, ImageData, ImageId, LegacyMaterial,
+        PbrSpecularGlossiness, Sampler, ShadingModel, TexcoordChannel, TexcoordValues, TexelFilter,
+        Texture, TextureAddressMode, TextureBinding, TextureRole, UvOrigin, Vec2,
     };
     use baozi_eval::preview::{
         PreviewTexture, PreviewTextures, render_pose_preview_with_textures,
@@ -641,6 +674,213 @@ mod albedo {
     const GREEN: [bool; 3] = [false, true, false];
     const BLUE: [bool; 3] = [false, false, true];
     const YELLOW: [bool; 3] = [true, true, false];
+
+    #[test]
+    fn specular_glossiness_uses_its_diffuse_factor_binding_and_alpha() {
+        let (mut scene, mut textures, diffuse) = checkerboard();
+        textures.images.insert(
+            diffuse,
+            PreviewTexture::new(1, 1, vec![0, 0, 128, 192]).unwrap(),
+        );
+        let base = scene.add_image(scene[diffuse].clone());
+        let base_texture = scene.add_texture(Texture::new(base));
+        textures.images.insert(
+            base,
+            PreviewTexture::new(1, 1, vec![255, 0, 0, 255]).unwrap(),
+        );
+        let material = &mut scene.materials[0];
+        material.shading_model = ShadingModel::PbrSpecularGlossiness;
+        material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
+            base_color: [1.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        material.pbr_specular_glossiness = Some(PbrSpecularGlossiness {
+            diffuse: [0.0, 0.0, 1.0, 0.75],
+            ..Default::default()
+        });
+        material
+            .bindings
+            .push(TextureBinding::new(TextureRole::BaseColor, base_texture));
+        material.alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+        let blue = textured(&scene, &textures);
+        assert_eq!(pixel(&blue, 56, 48), &[0, 0, 118, 255]);
+        assert_eq!(blue.report.coverage.textured_triangles, 2);
+        assert_eq!(blue.report.coverage.fallback_texture_triangles, 0);
+
+        scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.6 };
+        assert_eq!(
+            textured(&scene, &textures)
+                .report
+                .coverage
+                .covered_pixel_count,
+            0
+        );
+
+        scene.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+        assert_eq!(quadrants(&textured(&scene, &textures)), [RED; 4]);
+    }
+
+    #[test]
+    fn legacy_uses_diffuse_and_opacity_with_base_color_fallbacks() {
+        let (mut scene, textures, _) = checkerboard();
+        let material = &mut scene.materials[0];
+        material.shading_model = ShadingModel::LegacyPhong;
+        material.legacy = Some(LegacyMaterial {
+            diffuse: [0.0, 0.0, 1.0],
+            opacity: 0.75,
+            ..Default::default()
+        });
+        material.alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+        material.bindings.push(TextureBinding::new(
+            TextureRole::BaseColor,
+            material.bindings[0].texture,
+        ));
+        let blue = textured(&scene, &textures);
+        assert_eq!(pixel(&blue, 32, 72), &[0, 0, 237, 255]);
+
+        scene.materials[0].legacy.as_mut().unwrap().opacity = 0.25;
+        assert_eq!(
+            textured(&scene, &textures)
+                .report
+                .coverage
+                .covered_pixel_count,
+            0
+        );
+
+        scene.materials[0].legacy = None;
+        scene.materials[0].bindings.remove(0);
+        assert_eq!(quadrants(&textured(&scene, &textures)), [RED; 4]);
+    }
+
+    #[test]
+    fn triangles_use_their_own_face_colors() {
+        let mut scene = Scene::new();
+        let mut front = quad(0.0);
+        front.material = Some(scene.add_material(Material::pbr_metallic_roughness(
+            PbrMetallicRoughness::default(),
+        )));
+        front.colors.push(ColorChannel::new(
+            AttributeDomain::Face,
+            ColorInterpretation::LinearColor,
+            vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+        ));
+        scene.add_mesh(LogicalMesh::new(vec![front]));
+        let output = render(&scene, config(PreviewView::Front));
+        assert_eq!(pixel(&output, 80, 72), &[237, 0, 0, 255]);
+        assert_eq!(pixel(&output, 32, 24), &[0, 0, 237, 255]);
+    }
+
+    #[test]
+    fn face_uvs_follow_logical_faces_through_triangulation() {
+        for topology in [TopologyKind::Triangles, TopologyKind::Polygons] {
+            let (mut scene, textures, _) = checkerboard();
+            let mut surface = Primitive::new(
+                topology,
+                vec![
+                    [-1.0_f32, -1.0, 0.0],
+                    [0.0, -1.0, 0.0],
+                    [1.0, -1.0, 0.0],
+                    [-1.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                ]
+                .into(),
+            );
+            let left = [0.25, 0.25];
+            let right = [0.75, 0.25];
+            let uvs = if topology == TopologyKind::Polygons {
+                surface.polygon_face_sizes = Some(vec![4, 4]);
+                surface.indices = Some(vec![0, 1, 4, 3, 1, 2, 5, 4]);
+                vec![left, right]
+            } else {
+                surface.indices = Some(vec![0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]);
+                vec![left, left, right, right]
+            };
+            surface.texcoords.push(TexcoordChannel::new(
+                AttributeDomain::Face,
+                TexcoordValues::Vec2(uvs),
+            ));
+            surface.material = scene.meshes[0].primitives[0].material;
+            scene.meshes[0].primitives[0] = surface;
+            scene.materials[0].bindings[0].uv_set = 0;
+            let output = textured(&scene, &textures);
+            assert_eq!(output.report.coverage.textured_triangles, 4, "{topology:?}");
+            assert_eq!(
+                output.report.coverage.fallback_texture_triangles, 0,
+                "{topology:?}"
+            );
+            for y in [24, 72] {
+                assert_eq!(pixel(&output, 32, y), &[237, 0, 0, 255]);
+                assert_eq!(pixel(&output, 80, y), &[0, 237, 0, 255]);
+            }
+        }
+    }
+
+    #[test]
+    fn texture_strength_scales_linear_rgb_and_preserves_mask_alpha() {
+        let (mut scene, mut textures, image) = checkerboard();
+        textures.images.insert(
+            image,
+            PreviewTexture::new(1, 1, vec![128, 128, 128, 160]).unwrap(),
+        );
+        scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+        for (strength, gray) in [(0.0, 0), (0.5, 85), (1.0, 118)] {
+            scene.materials[0].bindings[0].strength = strength;
+            let output = textured(&scene, &textures);
+            assert_eq!(pixel(&output, 56, 48), &[gray, gray, gray, 255]);
+            assert_eq!(output.report.coverage.textured_triangles, 2);
+        }
+    }
+
+    fn sample_at(scene: &mut Scene, textures: &PreviewTextures, uv: [f32; 2]) -> PreviewOutput {
+        scene.materials[0].bindings[0].transform.offset = Vec2::from_array(uv);
+        textured(scene, textures)
+    }
+
+    #[test]
+    fn decal_disables_sampling_outside_the_transformed_uv_interval() {
+        let (mut scene, textures, _) = checkerboard();
+        scene.samplers[0].address_u = TextureAddressMode::Decal;
+        scene.samplers[0].address_v = TextureAddressMode::Decal;
+        scene.materials[0].bindings[0].uv_set = 0;
+        scene.materials[0].bindings[0].strength = 0.5;
+        scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+        let material = render(&scene, config(PreviewView::Front));
+        for uv in [[-0.1, 0.25], [1.1, 0.25], [0.25, -0.1], [0.25, 1.1]] {
+            let output = sample_at(&mut scene, &textures, uv);
+            assert_eq!(pixel(&output, 56, 48), pixel(&material, 56, 48), "{uv:?}");
+            assert_eq!(output.report.coverage.textured_triangles, 0);
+        }
+        scene.samplers[0].magnification = TexelFilter::Linear;
+        let edge = sample_at(&mut scene, &textures, [0.0, 0.25]);
+        assert_eq!(pixel(&edge, 56, 48), &[174, 0, 0, 255]);
+    }
+
+    #[test]
+    fn clamp_to_border_uses_transparent_black_for_outside_texels() {
+        let (mut scene, mut textures, image) = checkerboard();
+        textures.images.insert(
+            image,
+            PreviewTexture::new(1, 1, vec![255, 0, 0, 255]).unwrap(),
+        );
+        scene.samplers[0].address_u = TextureAddressMode::ClampToBorder;
+        scene.samplers[0].address_v = TextureAddressMode::ClampToBorder;
+        scene.materials[0].bindings[0].uv_set = 0;
+        for uv in [[-0.25, 0.5], [1.25, 0.5], [0.5, -0.25], [0.5, 1.25]] {
+            let output = sample_at(&mut scene, &textures, uv);
+            assert_eq!(pixel(&output, 56, 48), &[0, 0, 0, 255], "{uv:?}");
+        }
+        scene.samplers[0].magnification = TexelFilter::Linear;
+        for (uv, red) in [([0.0, 0.5], 174), ([-0.25, 0.5], 127), ([1.0, 1.0], 127)] {
+            let output = sample_at(&mut scene, &textures, uv);
+            assert_eq!(pixel(&output, 56, 48), &[red, 0, 0, 255], "{uv:?}");
+        }
+        scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.3 };
+        let corner = sample_at(&mut scene, &textures, [0.0, 0.0]);
+        assert_eq!(corner.report.coverage.covered_pixel_count, 0);
+        let edge = sample_at(&mut scene, &textures, [0.0, 0.5]);
+        assert!(edge.report.coverage.covered_pixel_count > 0);
+    }
 
     #[test]
     fn checkerboard_respects_uv_origin_transform_and_addressing() {

@@ -158,7 +158,12 @@ pub(super) fn encode_preview(
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
     let textures = if config.mode == PreviewMode::Albedo {
-        textures::decode_preview_textures(scene, config.budget.max_memory_bytes, cancellation)?
+        textures::decode_preview_textures(
+            scene,
+            pose,
+            config.budget.max_memory_bytes,
+            cancellation,
+        )?
     } else {
         PreviewTextures::default()
     };

@@ -35,8 +35,8 @@ jobs:
         target:
           - stl_import
           - obj_import
-          - ply_import
           - gltf_import
+          - ply_import
           - threemf_import
           - fbx_import
           - collada_import
@@ -49,6 +49,8 @@ jobs:
           - export_roundtrip
           - draco_decode
           - image_codec_transcode
+          - model_recipe_compile
+          - eval_audit_preview
         include:
           - target: fbx_import
             seconds: 600

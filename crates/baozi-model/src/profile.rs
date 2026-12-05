@@ -469,16 +469,21 @@ pub(crate) fn triangulate_loops(
     if triangles.is_empty() || !remainder.is_empty() {
         return Err("no complete triangulation returned");
     }
-    let boundaries =
-        || ranges().flat_map(|(start, end)| (start..end).zip((start + 1..end).chain([start])));
+    let boundaries: DirectedEdges = ranges()
+        .flat_map(|(start, end)| (start..end).zip((start + 1..end).chain([start])))
+        .collect();
     let (mut oriented, mut directed) = oriented_triangles(points, triangles, expected)?;
-    if boundaries().any(|edge| !directed.contains(&edge)) {
+    if !boundaries.is_subset(&directed)
+        || directed
+            .difference(&boundaries)
+            .any(|&(a, b)| !directed.contains(&(b, a)))
+    {
         // Earcut can bridge aligned holes by spanning several collinear edges.
         // Split those edges at the original vertices before checking the mesh.
-        let refined = split_unpaired_edges(points, &oriented, &directed, &boundaries().collect());
+        let refined = split_unpaired_edges(points, &oriented, &directed, &boundaries);
         (oriented, directed) = oriented_triangles(points, &refined, expected)?;
     }
-    for (a, b) in boundaries() {
+    for (a, b) in boundaries {
         if !directed.remove(&(a, b)) || directed.contains(&(b, a)) {
             return Err("triangulation does not preserve a directed boundary edge");
         }

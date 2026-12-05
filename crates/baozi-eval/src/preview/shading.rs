@@ -105,7 +105,12 @@ pub(super) enum Painter<'a> {
 }
 
 impl Painter<'_> {
-    pub(super) fn color(&self, mut weights: [f64; 3], edges: [f64; 3]) -> Option<[u8; 3]> {
+    pub(super) fn color(
+        &self,
+        mut weights: [f64; 3],
+        edges: [f64; 3],
+        sampled: &mut bool,
+    ) -> Option<[u8; 3]> {
         Some(match *self {
             Self::Flat(rgb) => rgb,
             Self::Smooth {
@@ -126,7 +131,7 @@ impl Painter<'_> {
                 if reverse {
                     weights.swap(1, 2);
                 }
-                let color = triangle.color(weights)?;
+                let color = triangle.color(weights, sampled)?;
                 surface.albedo(color, normal, triangle.double_sided)
             }
             Self::Wire {

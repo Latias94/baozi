@@ -3,7 +3,8 @@
 use std::sync::OnceLock;
 
 use baozi::eval::{
-    audit::{AuditConfig, audit_scene},
+    EvalError,
+    audit::{AuditConfig, AuditReport, audit_scene},
     preview::{
         PreviewBudget, PreviewConfig, PreviewError, PreviewMode, PreviewOutput,
         render_scene_preview,
@@ -14,7 +15,8 @@ use baozi::model::{
     CompileOptions, ModelBudget, ModelError, Recipe, compile_recipe, csg::CsgControl,
     external::NoopAssetResolver,
 };
-use baozi::{ImportError, Importer};
+use baozi::scene::{LogicalMesh, TopologyKind};
+use baozi::{ImportError, Importer, Scene};
 
 use super::PARSER_LIMITS;
 
@@ -30,6 +32,13 @@ const RECIPE_BUDGET: ModelBudget = ModelBudget {
     max_csg_ops: 6,
     max_memory_bytes: 4 * 1024 * 1024,
 };
+
+const MAX_VERTICES: usize = 4_096;
+const MAX_TRIANGLES: usize = 2_048;
+const MAX_CORNERS: usize = 3 * MAX_TRIANGLES;
+const MAX_INSTANCES: usize = 128;
+
+type Previews = [Result<PreviewOutput, PreviewError>; 2];
 
 pub fn fuzz_model_recipe_compile(data: &[u8]) {
     let _ = compile_and_audit(data);
@@ -59,9 +68,7 @@ pub fn fuzz_eval_audit_preview(data: &[u8]) {
     let _ = import_and_preview(data);
 }
 
-fn import_and_preview(
-    data: &[u8],
-) -> Result<[Result<PreviewOutput, PreviewError>; 2], ImportError> {
+fn import_and_preview(data: &[u8]) -> Result<Previews, ImportError> {
     const NAMES: [&str; 8] = [
         "fuzz.glb",
         "fuzz.obj",
@@ -83,22 +90,76 @@ fn import_and_preview(
             Err(error)
         }
     })?;
-    let scene = &report.scene;
-    let _ = audit_scene(scene, &AuditConfig::default(), None, None);
+    Ok(audit_and_preview(&report.scene).1)
+}
+
+fn audit_workload(scene: &Scene) -> Option<()> {
+    let (mut instances, mut vertices, mut corners) = (0usize, 0usize, 0usize);
+    let mut add_mesh = |mesh: &LogicalMesh, placements: usize| {
+        if placements == 0 {
+            return Some(());
+        }
+        instances = instances.checked_add(placements)?;
+        if instances > MAX_INSTANCES {
+            return None;
+        }
+        for primitive in &mesh.primitives {
+            let stored_corners = primitive.corner_count();
+            let triangles = match primitive.topology {
+                TopologyKind::Triangles
+                | TopologyKind::TriangleStrip
+                | TopologyKind::TriangleFan => primitive.face_count(),
+                TopologyKind::Polygons => {
+                    stored_corners.checked_sub(primitive.face_count().checked_mul(2)?)?
+                }
+                _ => 0,
+            };
+            let face_corners = stored_corners.max(triangles.checked_mul(3)?);
+            vertices = vertices.checked_add(primitive.positions.len().checked_mul(placements)?)?;
+            corners = corners.checked_add(face_corners.checked_mul(placements)?)?;
+            if vertices > MAX_VERTICES || corners > MAX_CORNERS {
+                return None;
+            }
+        }
+        Some(())
+    };
+
+    // The audit's quality pass includes hidden placements and unreferenced meshes.
+    let mut referenced = vec![false; scene.meshes.len()];
+    for instance in &scene.mesh_instances {
+        let mesh = scene.mesh(instance.mesh)?;
+        referenced[instance.mesh.index()] = true;
+        add_mesh(
+            mesh,
+            instance.instance_transforms.as_ref().map_or(1, Vec::len),
+        )?;
+    }
+    for (mesh, referenced) in scene.meshes.iter().zip(referenced) {
+        if !referenced {
+            add_mesh(mesh, 1)?;
+        }
+    }
+    Some(())
+}
+
+fn audit_and_preview(scene: &Scene) -> (Option<Result<AuditReport, EvalError>>, Previews) {
+    let audit =
+        audit_workload(scene).map(|()| audit_scene(scene, &AuditConfig::default(), None, None));
 
     let budget = PreviewBudget::default()
         .with_max_width(64)
         .with_max_height(64)
         .with_max_memory_bytes(4 * 1024 * 1024)
-        .with_max_triangles(2_048)
-        .with_max_vertices(4_096)
-        .with_max_instances(128);
+        .with_max_triangles(MAX_TRIANGLES)
+        .with_max_vertices(MAX_VERTICES)
+        .with_max_instances(MAX_INSTANCES);
     let config = PreviewConfig::default()
         .with_width(64)
         .with_height(64)
         .with_budget(budget);
-    Ok([PreviewMode::Clay, PreviewMode::Normals]
-        .map(|mode| render_scene_preview(scene, &config.with_mode(mode), None)))
+    let previews = [PreviewMode::Clay, PreviewMode::Normals]
+        .map(|mode| render_scene_preview(scene, &config.with_mode(mode), None));
+    (audit, previews)
 }
 
 #[cfg(test)]
@@ -125,6 +186,52 @@ mod tests {
             for preview in import_and_preview(seed).unwrap() {
                 let preview = preview.unwrap();
                 assert!(preview.report.coverage.covered_pixel_count > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn expanded_placements_skip_audit_and_reach_preview_budget_checks() {
+        use baozi::scene::{AuthoredTransform, Node, Primitive};
+
+        let mut scene = Scene::new();
+        let node = scene.add_root_node(Node::new());
+        let primitive = Primitive::new(
+            TopologyKind::Triangles,
+            vec![[0_f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+        );
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+        let instance = scene.add_mesh_instance(node, mesh).unwrap();
+        assert!(audit_and_preview(&scene).0.unwrap().is_ok());
+
+        for (resource, placements, expected_limit) in [
+            ("instances", MAX_INSTANCES + 1, MAX_INSTANCES),
+            ("vertices", 2, MAX_VERTICES),
+            ("triangles", 2, MAX_TRIANGLES),
+        ] {
+            let primitive = &mut scene[mesh].primitives[0];
+            if resource == "vertices" {
+                primitive.indices = Some(vec![0, 1, 2]);
+                primitive.positions = vec![[0_f32; 3]; MAX_VERTICES / 2 + 1].into();
+            } else if resource == "triangles" {
+                primitive.topology = TopologyKind::TriangleStrip;
+                primitive.indices = None;
+                primitive.positions = vec![[0_f32; 3]; MAX_TRIANGLES / 2 + 3].into();
+            }
+            scene[instance].instance_transforms =
+                Some(vec![AuthoredTransform::default(); placements]);
+            scene.validate().unwrap();
+            let (audit, previews) = audit_and_preview(&scene);
+            assert!(audit.is_none(), "{resource}");
+            for preview in previews {
+                assert!(
+                    matches!(
+                        preview.unwrap_err(),
+                        PreviewError::BudgetExceeded { resource: actual, limit, requested }
+                            if actual == resource && limit == expected_limit && requested > limit
+                    ),
+                    "{resource}"
+                );
             }
         }
     }

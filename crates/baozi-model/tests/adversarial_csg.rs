@@ -1,21 +1,15 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-#![allow(unexpected_cfgs)]
 //! Deterministic stress cases for the recipe compiler and profile geometry.
 
 #[cfg(feature = "csg")]
-extern crate baozi_model;
-
-// The facade's integration test includes this file to run the same CSG recipes
-// through the exporters. Its feature name for the backend is `model-csg`.
-#[cfg(any(feature = "csg", feature = "model-csg"))]
-pub(crate) mod csg_recipes {
-    use crate::baozi_model::csg::BooleanOp;
-    use crate::baozi_model::material::MaterialDef;
-    use crate::baozi_model::profile::Profile2D;
-    use crate::baozi_model::recipe::{InstanceNode, MirrorAxis, NodeDef, TransformDef};
-    use crate::baozi_model::selector::FaceSelector;
-    use crate::baozi_model::{Recipe, RecipeBuilder};
+mod csg_recipes {
+    use baozi_model::csg::BooleanOp;
+    use baozi_model::material::MaterialDef;
+    use baozi_model::profile::Profile2D;
+    use baozi_model::recipe::{InstanceNode, MirrorAxis, NodeDef, TransformDef};
+    use baozi_model::selector::FaceSelector;
+    use baozi_model::{Recipe, RecipeBuilder};
 
     use super::{Random, rectangle};
 
@@ -298,7 +292,6 @@ fn rectangle([x, y]: [f64; 2], [w, h]: [f64; 2]) -> Vec<[f64; 2]> {
     ]
 }
 
-#[cfg(not(feature = "model-csg"))]
 mod properties {
     use std::f64::consts::TAU;
 

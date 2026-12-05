@@ -1,6 +1,6 @@
 use baozi_core::{
     AlphaMode, AttributeDomain, ColorChannel, ColorInterpretation, Material, Primitive,
-    TexcoordChannel, TexcoordValues, TexelFilter, TextureAddressMode, TextureBinding,
+    ShadingModel, TexcoordChannel, TexcoordValues, TexelFilter, TextureAddressMode, TextureBinding,
     TextureChannel, TextureChannelSwizzle, TextureRole, UvOrigin,
 };
 
@@ -21,11 +21,7 @@ pub(super) struct PrimitiveAlbedo<'a> {
 impl<'a> PrimitiveAlbedo<'a> {
     pub(super) fn new(input: &SceneInput<'a>, primitive: &'a Primitive) -> Self {
         let material = primitive.material.and_then(|id| input.scene.material(id));
-        let binding = material.and_then(|material| {
-            material
-                .binding(TextureRole::BaseColor)
-                .or_else(|| material.binding(TextureRole::Diffuse))
-        });
+        let binding = material.and_then(albedo_texture_binding);
         Self {
             factor: material.map_or(NEUTRAL, base_color).map(unit),
             cutoff: match material.map(|material| material.alpha_mode) {
@@ -41,6 +37,7 @@ impl<'a> PrimitiveAlbedo<'a> {
 
     pub(super) fn triangle(
         &self,
+        face_index: usize,
         corners: [usize; 3],
         vertices: [usize; 3],
         coverage: &mut CoverageReport,
@@ -49,7 +46,8 @@ impl<'a> PrimitiveAlbedo<'a> {
             let color = self
                 .colors
                 .and_then(|channel| {
-                    let index = attribute_index(channel.domain, corners[i], vertices[i])?;
+                    let index =
+                        attribute_index(channel.domain, face_index, corners[i], vertices[i])?;
                     let rgba = channel.values.get(index)?.map(unit);
                     Some(to_linear(rgba, channel.color_space))
                 })
@@ -57,7 +55,7 @@ impl<'a> PrimitiveAlbedo<'a> {
             std::array::from_fn(|channel| self.factor[channel] * color[channel])
         });
         let texture = self.texture.as_ref().and_then(|source| {
-            let [a, b, c] = std::array::from_fn(|i| source.uv(corners[i], vertices[i]));
+            let [a, b, c] = std::array::from_fn(|i| source.uv(face_index, corners[i], vertices[i]));
             Some(TriangleTexture {
                 uv: [a?, b?, c?],
                 sampling: source.sampling,
@@ -74,17 +72,33 @@ impl<'a> PrimitiveAlbedo<'a> {
     }
 }
 
+pub(super) fn albedo_texture_binding(material: &Material) -> Option<&TextureBinding> {
+    let roles = match material.shading_model {
+        ShadingModel::PbrSpecularGlossiness | ShadingModel::LegacyPhong => {
+            [TextureRole::Diffuse, TextureRole::BaseColor]
+        }
+        _ => [TextureRole::BaseColor, TextureRole::Diffuse],
+    };
+    roles.into_iter().find_map(|role| material.binding(role))
+}
+
 fn base_color(material: &Material) -> [f32; 4] {
-    if let Some(factors) = material.pbr_metallic_roughness {
-        factors.base_color
-    } else if let Some(factors) = material.pbr_specular_glossiness {
-        factors.diffuse
-    } else if let Some(legacy) = material.legacy {
+    let metallic = material
+        .pbr_metallic_roughness
+        .map(|factors| factors.base_color);
+    let diffuse = material
+        .pbr_specular_glossiness
+        .map(|factors| factors.diffuse);
+    let legacy = material.legacy.map(|legacy| {
         let [r, g, b] = legacy.diffuse;
         [r, g, b, legacy.opacity]
-    } else {
-        NEUTRAL
+    });
+    match material.shading_model {
+        ShadingModel::PbrSpecularGlossiness => diffuse.or(metallic),
+        ShadingModel::LegacyPhong => legacy.or(metallic),
+        _ => metallic.or(diffuse).or(legacy),
     }
+    .unwrap_or(NEUTRAL)
 }
 
 fn unit(value: f32) -> f32 {
@@ -104,8 +118,14 @@ fn to_linear([r, g, b, a]: [f32; 4], interpretation: ColorInterpretation) -> [f3
     [r, g, b, a]
 }
 
-fn attribute_index(domain: AttributeDomain, corner: usize, vertex: usize) -> Option<usize> {
+fn attribute_index(
+    domain: AttributeDomain,
+    face_index: usize,
+    corner: usize,
+    vertex: usize,
+) -> Option<usize> {
     match domain {
+        AttributeDomain::Face => Some(face_index),
         AttributeDomain::Corner => Some(corner),
         AttributeDomain::Vertex => Some(vertex),
         _ => None,
@@ -149,12 +169,17 @@ impl<'a> PrimitiveTexture<'a> {
                 nearest: sampler.is_some_and(|s| s.magnification == TexelFilter::Nearest),
                 interpretation: binding.color_interpretation,
                 swizzle: binding.swizzle,
+                strength: if binding.strength.is_finite() {
+                    unit(binding.strength)
+                } else {
+                    1.0
+                },
             },
         })
     }
 
-    fn uv(&self, corner: usize, vertex: usize) -> Option<[f64; 2]> {
-        let index = attribute_index(self.channel.domain, corner, vertex)?;
+    fn uv(&self, face_index: usize, corner: usize, vertex: usize) -> Option<[f64; 2]> {
+        let index = attribute_index(self.channel.domain, face_index, corner, vertex)?;
         let [u, v] = match &self.channel.values {
             TexcoordValues::Vec2(values) => *values.get(index)?,
             TexcoordValues::Vec3(values) => {
@@ -181,15 +206,20 @@ pub(super) struct AlbedoTriangle<'a> {
 }
 
 impl AlbedoTriangle<'_> {
-    pub(super) fn color(&self, [_, b, c]: [f64; 3]) -> Option<[f32; 3]> {
+    pub(super) fn color(&self, [_, b, c]: [f64; 3], sampled: &mut bool) -> Option<[f32; 3]> {
         let [r, g, b_color, alpha] = interpolate(self.colors, b as f32, c as f32);
-        let [tr, tg, tb, ta] = self.texture.as_ref().map_or([1.0; 4], |texture| {
+        let sample = self.texture.as_ref().and_then(|texture| {
             let [a_uv, b_uv, c_uv] = texture.uv;
             let uv = std::array::from_fn(|i| {
                 a_uv[i] + (b_uv[i] - a_uv[i]) * b + (c_uv[i] - a_uv[i]) * c
             });
-            texture.sampling.sample(uv)
+            let [r, g, b, a] = texture.sampling.sample(uv)?;
+            // ADR 0012 applies binding strength to linear RGB only.
+            let strength = texture.sampling.strength;
+            Some([r * strength, g * strength, b * strength, a])
         });
+        *sampled |= sample.is_some();
+        let [tr, tg, tb, ta] = sample.unwrap_or([1.0; 4]);
         if self.cutoff.is_some_and(|cutoff| alpha * ta < cutoff) {
             return None;
         }
@@ -197,11 +227,7 @@ impl AlbedoTriangle<'_> {
     }
 
     pub(super) fn record_sample(&mut self) -> bool {
-        if self.texture.is_some() && !self.sampled {
-            self.sampled = true;
-            return true;
-        }
-        false
+        !std::mem::replace(&mut self.sampled, true)
     }
 }
 
@@ -221,19 +247,23 @@ struct TextureSampling<'a> {
     nearest: bool,
     interpretation: ColorInterpretation,
     swizzle: TextureChannelSwizzle,
+    strength: f32,
 }
 
 impl TextureSampling<'_> {
-    fn sample(self, [u, v]: [f64; 2]) -> [f32; 4] {
+    fn sample(self, [u, v]: [f64; 2]) -> Option<[f32; 4]> {
         let [wrap_u, wrap_v] = self.address;
+        if outside_decal(u, wrap_u) || outside_decal(v, wrap_v) {
+            return None;
+        }
         let [width, height] = [self.image.width, self.image.height];
         let x = texel_position(u, width, wrap_u);
         let y = texel_position(v, height, wrap_v);
         if self.nearest {
-            return self.texel(
+            return Some(self.texel(
                 texel_index(x.floor() as i64, width, wrap_u),
                 texel_index(y.floor() as i64, height, wrap_v),
-            );
+            ));
         }
         let (x, y) = (x - 0.5, y - 0.5);
         let (left, top) = (x.floor(), y.floor());
@@ -244,14 +274,17 @@ impl TextureSampling<'_> {
         let top_right = self.texel(x1, y0);
         let bottom_left = self.texel(x0, y1);
         let bottom_right = self.texel(x1, y1);
-        std::array::from_fn(|i| {
+        Some(std::array::from_fn(|i| {
             let top = top_left[i] + tx * (top_right[i] - top_left[i]);
             let bottom = bottom_left[i] + tx * (bottom_right[i] - bottom_left[i]);
             top + ty * (bottom - top)
-        })
+        }))
     }
 
-    fn texel(self, x: usize, y: usize) -> [f32; 4] {
+    fn texel(self, x: Option<usize>, y: Option<usize>) -> [f32; 4] {
+        let (Some(x), Some(y)) = (x, y) else {
+            return [0.0; 4];
+        };
         let start = (y * self.image.width as usize + x) * 4;
         let rgba = &self.image.rgba[start..start + 4];
         let mut color = [1.0; 4];
@@ -270,20 +303,28 @@ impl TextureSampling<'_> {
     }
 }
 
+fn outside_decal(uv: f64, address: TextureAddressMode) -> bool {
+    address == TextureAddressMode::Decal && !(0.0..=1.0).contains(&uv)
+}
+
 fn texel_position(uv: f64, size: u32, address: TextureAddressMode) -> f64 {
+    let size = f64::from(size);
     let uv = match address {
         TextureAddressMode::Repeat => uv.rem_euclid(1.0),
         TextureAddressMode::MirroredRepeat => 1.0 - (uv.rem_euclid(2.0) - 1.0).abs(),
+        // One texel past either edge is enough for a fully outside footprint.
+        TextureAddressMode::ClampToBorder => return (uv * size).clamp(-1.0, size + 1.0),
         _ => uv.clamp(0.0, 1.0),
     };
-    uv * f64::from(size)
+    uv * size
 }
 
-fn texel_index(index: i64, size: u32, address: TextureAddressMode) -> usize {
+fn texel_index(index: i64, size: u32, address: TextureAddressMode) -> Option<usize> {
     let size = i64::from(size);
-    (if address == TextureAddressMode::Repeat {
-        index.rem_euclid(size)
-    } else {
-        index.clamp(0, size - 1)
-    }) as usize
+    let index = match address {
+        TextureAddressMode::Repeat => index.rem_euclid(size),
+        TextureAddressMode::ClampToBorder if !(0..size).contains(&index) => return None,
+        _ => index.clamp(0, size - 1),
+    };
+    Some(index as usize)
 }

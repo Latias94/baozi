@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+
 use baozi_core::{
-    AttributeDomain, CancellationToken, LogicalMesh, MeshInstance, MeshInstanceId, NodeId,
+    AttributeDomain, CancellationToken, ImageId, LogicalMesh, MeshInstance, MeshInstanceId, NodeId,
     Primitive, Scene, Vec3,
 };
 
@@ -8,7 +10,55 @@ use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled, checkpoint,
 };
 
+use super::albedo::albedo_texture_binding;
+use super::budget::candidate_triangles;
 use super::{CoverageReport, PreviewError, PreviewTextures};
+
+impl PreviewTextures {
+    /// Collects the albedo image IDs referenced by visible surface primitives in image-ID order.
+    ///
+    /// Uses sampled visibility when a pose is supplied and authored visibility otherwise.
+    /// When there are no mesh instances, collects from unplaced meshes.
+    pub fn required_image_ids(
+        scene: &Scene,
+        pose: Option<&ScenePose>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<BTreeSet<ImageId>, PreviewError> {
+        check_cancelled(cancellation)?;
+        if let Some(pose) = pose {
+            pose.check_scene_match(scene)?;
+        }
+        let textures = Self::default();
+        let input = SceneInput {
+            scene,
+            pose,
+            textures: &textures,
+            cancellation,
+        };
+        let mut images = BTreeSet::new();
+        input.visit_meshes(|source| {
+            if source.placement_count() == 0 {
+                return Ok(());
+            }
+            for (index, primitive) in source.mesh.primitives.iter().enumerate() {
+                checkpoint(cancellation, index)?;
+                if let Some(texture) = primitive
+                    .material
+                    .and_then(|id| scene.material(id))
+                    .and_then(albedo_texture_binding)
+                    .and_then(|binding| scene.texture(binding.texture))
+                    && !images.contains(&texture.image)
+                    && candidate_triangles(primitive, cancellation)? > 0
+                {
+                    images.insert(texture.image);
+                }
+            }
+            Ok(())
+        })?;
+        check_cancelled(cancellation)?;
+        Ok(images)
+    }
+}
 
 pub(super) struct SceneInput<'a> {
     pub(super) scene: &'a Scene,
