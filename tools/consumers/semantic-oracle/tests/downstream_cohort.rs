@@ -8,20 +8,22 @@ use baozi::{AssetPath, ExportReport, ExportedAssets, ImportMode, Importer, Memor
 use semantic_oracle::cohort::{GltfLayout, build_downstream_cohort};
 use semantic_oracle::{OracleCheck, SemanticGroundTruth};
 
-const IDS: [&str; 6] = [
+const IDS: [&str; 8] = [
     "m2_procedural_packed",
     "textured_glb_asset",
     "obj_mtl_multi_material",
     "threemf_reflected_mm",
     "usda_instanced",
     "skinned_animated_gltf",
+    "m4_strict_universal",
+    "m4_full_showcase",
 ];
 
 #[test]
 fn usd_cells_have_stable_metadata_and_reimport() {
     let cohort = build_downstream_cohort();
     assert_eq!(cohort.sources.each_ref().map(|source| source.case_id), IDS);
-    assert_eq!(cohort.usd_cells().count(), 18);
+    assert_eq!(cohort.usd_cells().count(), IDS.len() * 3);
     let mut ids = BTreeSet::new();
     for (source, cell) in cohort.usd_cells() {
         assert!(ids.insert(&cell.case_id));

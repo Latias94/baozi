@@ -575,6 +575,16 @@ fn gltf_preserves_material_factors_uvs_samplers_and_color_interpretation() {
     );
     assert_eq!(material.metallic, 0.6);
     assert_eq!(material.perceptual_roughness, 0.3);
+    assert_eq!(material.emissive, LinearRgba::rgb(1.5, 1.0, 0.5));
+    assert_eq!(material.ior, 1.25);
+    assert_eq!(
+        (
+            material.specular_transmission,
+            material.clearcoat,
+            material.clearcoat_perceptual_roughness,
+        ),
+        (0.375, 0.625, 0.25)
+    );
     assert_eq!(material.alpha_mode, AlphaMode::Mask(0.35));
     assert!(material.cull_mode.is_none());
     assert_eq!(material.base_color_channel, UvChannel::Uv1);

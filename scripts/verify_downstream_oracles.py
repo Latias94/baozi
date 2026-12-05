@@ -11,8 +11,9 @@ identifies `mesh` and `primitive` indices, its `triangles` count, mesh-local
 `uv_probes` (position and UVs in channel order), and `texture_bindings` by glTF
 slot (image index and channel). The independent `images` list gives MIME type,
 size, and row-major RGBA8 pixels for PNG or RGB8 pixels and per-channel tolerance
-for JPEG. Cached `visual_diff` rows map both compared case IDs to SHA-256 hashes
-under `assets`.
+for JPEG. Animated cases can additionally specify the named clip, rotor track,
+marker and skin probes under `expected.animation`, and material factors per draw.
+Cached `visual_diff` rows map both compared case IDs to SHA-256 hashes under `assets`.
 """
 
 import argparse
@@ -427,6 +428,78 @@ def plate_expectation(*, textured=False):
     return expected([[2, 3, 4], [4, 4, 4]], plate, images=images)
 
 
+def m4_expectation():
+    orange, blue = [255, 137, 0, 255], [0, 188, 255, 255]
+
+    def png(width, height, rgba):
+        return dict(mime="image/png", width=width, height=height, rgba=rgba)
+
+    images = [
+        png(2, 2, orange + blue + blue + orange),
+        png(2, 1, [0, 255, 0, 255, 255, 0, 0, 255]),
+        png(1, 4, [128, 170, 248, 255] + [128, 85, 248, 255] * 2 + [128, 170, 248, 255]),
+        png(1, 1, [51, 102, 204, 255]),
+    ]
+    bindings = {slot: {"image": index, "channel": 0} for slot, index in (
+        ("baseColorTexture", 0), ("emissiveTexture", 1), ("normalTexture", 2),
+        ("metallicRoughnessTexture", 3), ("occlusionTexture", 3),
+    )}
+    tip = [1, 0.25, 0.25]
+    primitives = [
+        dict(primitive_expectation(0, 48, ([0, 0, 1], [1, 1]), bindings=bindings), factors={
+            "color": [0.75, 0.5, 0.25], "metalness": 0.5, "roughness": 0.75,
+            "emissive": [0.25, 0.5, 0.125], "emissiveIntensity": 3, "transmission": 0.25,
+            "ior": 1.375, "clearcoat": 0.5, "clearcoatRoughness": 0.25,
+        }),
+        dict(primitive_expectation(0, 12, (tip, [2, 0.5])), mesh=1),
+        dict(primitive_expectation(0, 12, (tip, [2, 0.5])), mesh=2),
+        dict(primitive_expectation(0, 12, ([0.25, 0.25, 0.25], [0.5, 0.5])), mesh=3),
+    ]
+    truth = expected([[-4, -1, -1], [3.25, 1, 2.25]], *primitives, images=images)
+    truth["animation"] = {
+        "clip": "Showcase", "rotor": "Rotor", "key_times": [step / 8 for step in range(9)],
+        "sample_times": [0, 0.25, 0.5, 0.75],
+        "marker": {"draw": "1:0", "vertex": tip, "world": [
+            [2, 0.25, 2.25], [0.25, -2, 2.25], [-2, -0.25, 2.25], [-0.25, 2, 2.25],
+        ]},
+        "skin": {"draw": "2:0", "joints": ["Base", "Elbow"], "vertex": tip,
+                 "world": [[-2, 0.25, 0.25], m4_bent_tip(1), [-2, 0.25, 0.25], m4_bent_tip(-1)]},
+    }
+    return truth
+
+
+def m4_bent_tip(direction):
+    sin60 = direction * math.sqrt(3) / 2
+    return [-2.375 + 0.625 * (0.375 - 0.25 * sin60),
+            0.125 + 0.625 * (0.75 * sin60 + 0.125), 0.28125]
+
+
+def export_m4(root, baozi, timeout):
+    fixture = REPO / "tools/consumers/semantic-oracle/fixtures/m4-showcase.json"
+    recipe = root / "inputs/m4-showcase.json"
+    shutil.copyfile(fixture, recipe)
+    folder = root / "m4"
+    folder.mkdir()
+    for extension, losses in (
+        ("glb", ["gltf.position_precision"]),
+        ("usdz", ["usd.clearcoat_normal", "usd.material_factors",
+                  "usd.position_precision", "usd.tangent_frame"]),
+    ):
+        file = folder / ("showcase." + extension)
+        result = command([baozi, "build", recipe, "--out", file, "--json"], timeout)
+        observed = sorted(row["code"] for row in json.loads(result.stdout)["diagnostics"])
+        if observed != losses:
+            raise OracleError(f"m4/{extension}: expected loss codes {losses}, got {observed}")
+        row = {"id": "m4/" + extension, "path": file.relative_to(root).as_posix(),
+               "loss_codes": losses}
+        if extension == "glb":
+            row.update({"class": "textured", "expected": m4_expectation(),
+                        "allowed_gltf_warnings": ["NODE_SKINNED_MESH_NON_ROOT"]})
+        else:
+            row["arkit_eligible"] = True
+        yield row
+
+
 def file_sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as file:
@@ -500,6 +573,7 @@ def export_cohort(root, baozi, timeout):
     write_draco_case(draco)
     cases.append({"id": "draco/glb", "path": draco.name, "class": "draco-required",
                   "expected": plate_expectation()})
+    cases.extend(export_m4(root, baozi, timeout))
     manifest = {"schema_version": 1, "cases": cases, "required_cells": [case["id"] for case in cases],
                 "visual_diff": visual_diff}
     (root / MANIFEST).write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -545,7 +619,7 @@ def glb_image_bytes(stream, document, image, binary_start, binary_length):
     return match[1], base64.b64decode(match[2], validate=True)
 
 
-def glb_images(path):
+def glb_images(path, *, decode_pixels=True):
     images = []
     with path.open("rb") as stream:
         document = read_glb_document(stream)
@@ -557,7 +631,7 @@ def glb_images(path):
             if mime not in ("image/png", "image/jpeg"):
                 raise OracleError(f"unsupported embedded image MIME type: {mime}")
             result = {"mime": mime, "key": mime + ":" + hashlib.sha256(data).hexdigest()}
-            if mime == "image/png":
+            if mime == "image/png" and decode_pixels:
                 width, height, rgba = decode_png(data)
                 result.update(width=width, height=height, rgba=base64.b64encode(rgba).decode("ascii"))
             images.append(result)
@@ -674,23 +748,25 @@ def check_case(tool, tools, case, timeout, scratch):
     if tool == "usdchecker":
         checker, cat, supports_arkit = tools
         command([cat, "--loadOnly", file], timeout)
-        if case.get("arkit_eligible") and supports_arkit:
-            command([checker, "--arkit", "--strict", file], timeout)
-            return {"checks": ["loadOnly", "strict", "arkit"]}
         command([checker, "--strict", file], timeout)
         result = {"checks": ["loadOnly", "strict"]}
-        if case.get("arkit_eligible"):
+        if case.get("arkit_eligible") and supports_arkit:
+            command([checker, "--arkit", "--strict", file], timeout)
+            result["checks"].append("arkit")
+        elif case.get("arkit_eligible"):
             result["arkit_skipped"] = "usdchecker does not support --arkit"
         return result
     if tool == "threejs":
         node, module = tools
-        evidence = {"expected": case["expected"], "images": glb_images(file)}
+        truth = case["expected"]
+        evidence = {"expected": truth, "images": glb_images(file, decode_pixels="animation" not in truth)}
         result = command([node, "--input-type=module", "-e", THREE_JS, module, file,
                           case["class"]], timeout, input_text=json.dumps(evidence))
         return json.loads(result.stdout)
     if tool == "gltf-validator":
         node, module = tools
-        result = command([node, "-e", KHRONOS_JS, module, file], timeout)
+        allowed = json.dumps(case.get("allowed_gltf_warnings"))
+        result = command([node, "-e", KHRONOS_JS, module, file, allowed], timeout)
         return json.loads(result.stdout)
     exe, = tools
     return check_import(tool, exe, file, timeout, scratch)
@@ -699,7 +775,8 @@ def check_case(tool, tools, case, timeout, scratch):
 KHRONOS_JS = r"""
 const fs = require('node:fs');
 const path = require('node:path');
-const [moduleDir, file] = process.argv.slice(1);
+const [moduleDir, file, allowedJson] = process.argv.slice(1);
+const allowed = JSON.parse(allowedJson ?? 'null');
 const root = fs.realpathSync(path.dirname(file));
 const external = new Set();
 function relative(file) {
@@ -728,7 +805,18 @@ require(moduleDir).validateBytes(new Uint8Array(fs.readFileSync(file)), {
   if (numErrors !== 0 || messages.some(issue => issue.code === 'IO_ERROR')) {
     throw new Error(JSON.stringify(report.issues));
   }
-  console.log(JSON.stringify({num_errors: numErrors, num_warnings: numWarnings, external: [...external].sort()}));
+  const result = {num_errors: numErrors, num_warnings: numWarnings, external: [...external].sort()};
+  if (allowed !== null) {
+    const remaining = [...allowed];
+    const warnings = messages.filter(issue => issue.severity === 1).map(issue => issue.code);
+    for (const code of warnings) {
+      const index = remaining.indexOf(code);
+      if (index < 0) throw new Error(`Unexpected glTF validator warning ${code}`);
+      remaining.splice(index, 1);
+    }
+    result.warning_codes = warnings;
+  }
+  console.log(JSON.stringify(result));
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """
 
@@ -742,14 +830,70 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import * as zlib from 'node:zlib';
 
 const [moduleDir, file, kind] = process.argv.slice(1);
 const {expected, images} = JSON.parse(readFileSync(0, 'utf8'));
 const dracoExtension = 'KHR_draco_mesh_compression';
 const moduleUrl = path => pathToFileURL(join(moduleDir, path)).href;
 globalThis.self = globalThis;
-const { Box3 } = await import(moduleUrl('build/three.module.js'));
+const { AnimationMixer, Box3, LoopOnce, Quaternion, QuaternionKeyframeTrack, Vector3 } =
+  await import(moduleUrl('build/three.module.js'));
 const { GLTFLoader } = await import(moduleUrl('examples/jsm/loaders/GLTFLoader.js'));
+
+function decodeProceduralPng(bytes) {
+  assert.ok(bytes.length >= 33 && bytes.subarray(0, 16).equals(
+    Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')), 'Invalid procedural PNG IHDR');
+  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+  const channels = bytes[25] === 2 ? 3 : bytes[25] === 6 ? 4 : 0;
+  assert.ok(width > 0 && height > 0 && width * height <= 32 * 1024 * 1024 && channels &&
+            bytes[24] === 8 && bytes[26] === 0 && bytes[27] === 0 && bytes[28] === 0,
+            'Expected non-interlaced 8-bit RGB(A) procedural PNG');
+  const parts = [];
+  let ended = false;
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset);
+    const end = offset + 8 + length;
+    assert.ok(end + 4 <= bytes.length, 'Truncated PNG chunk');
+    if (zlib.crc32) {
+      assert.equal(zlib.crc32(bytes.subarray(offset + 4, end)), bytes.readUInt32BE(end), 'PNG CRC');
+    }
+    const type = bytes.toString('ascii', offset + 4, offset + 8);
+    if (type === 'IDAT') parts.push(bytes.subarray(offset + 8, end));
+    offset = end + 4;
+    if (type === 'IEND') {
+      ended = length === 0 && offset === bytes.length;
+      break;
+    }
+  }
+  assert.ok(ended && parts.length > 0, 'Missing PNG IDAT or IEND');
+  const stride = 1 + channels * width;
+  const scanlines = zlib.inflateSync(Buffer.concat(parts), {maxOutputLength: stride * height});
+  assert.equal(scanlines.length, stride * height, 'PNG scanline length');
+  const data = Buffer.alloc(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const start = row * stride;
+    const filter = scanlines[start];
+    assert.ok(filter <= 4, 'Invalid PNG filter');
+    for (let byte = 1; byte < stride; byte++) {
+      const offset = start + byte;
+      const left = byte > channels ? scanlines[offset - channels] : 0;
+      const above = row ? scanlines[offset - stride] : 0;
+      const corner = row && byte > channels ? scanlines[offset - stride - channels] : 0;
+      const pa = Math.abs(above - corner), pb = Math.abs(left - corner);
+      const pc = Math.abs(left + above - 2 * corner);
+      const paeth = pa <= pb && pa <= pc ? left : pb <= pc ? above : corner;
+      scanlines[offset] += [0, left, above, (left + above) >> 1, paeth][filter];
+    }
+    for (let col = 0; col < width; col++) {
+      const offset = start + 1 + col * channels;
+      const target = (row * width + col) * 4;
+      scanlines.copy(data, target, offset, offset + channels);
+      if (channels === 3) data[target + 3] = 255;
+    }
+  }
+  return {width, height, data};
+}
 
 async function decodeJpeg(bytes) {
   assert.ok(bytes.length >= 8 && bytes.readUInt16BE(0) === 0xffd8 &&
@@ -798,10 +942,14 @@ globalThis.createImageBitmap = async blob => {
   const image = imagesByDigest.get(key);
   assert.ok(image, 'GLTFLoader requested an unexpected image');
   if (!decoded.has(key)) {
-    // PNG decoding is shared with the F3D check. Only return pixels for the actual Blob digest.
-    const pixels = blob.type === 'image/png'
-      ? { width: image.width, height: image.height, data: Buffer.from(image.rgba, 'base64') }
-      : await decodeJpeg(bytes);
+    let pixels;
+    if (blob.type === 'image/jpeg') {
+      pixels = await decodeJpeg(bytes);
+    } else if (expected.animation) {
+      pixels = decodeProceduralPng(bytes);
+    } else {
+      pixels = {width: image.width, height: image.height, data: Buffer.from(image.rgba, 'base64')};
+    }
     decoded.set(key, { ...pixels, key });
   }
   return decoded.get(key);
@@ -956,6 +1104,66 @@ function verifyImages() {
   });
 }
 
+function assertNear(actual, reference, label) {
+  assert.ok(actual.length === reference.length && actual.every((value, axis) =>
+    Number.isFinite(value) && Math.abs(value - reference[axis]) <= 1e-5),
+    `${label}: ${actual} != ${reference}`);
+}
+
+function drawnVertex(mesh, probe) {
+  const attribute = mesh.geometry.getAttribute('position');
+  for (let index = 0; index < attribute.count; index++) {
+    if (matchesAttribute(attribute, index, probe.vertex, 3)) return index;
+  }
+  assert.fail(`${mesh.name}: no authored probe vertex ${probe.vertex}`);
+}
+
+function verifyAnimation(gltf, draws, truth) {
+  assert.deepEqual(gltf.animations.map(clip => clip.name), [truth.clip], 'Loaded animation clips');
+  const [clip] = gltf.animations;
+  assert.equal(clip.duration, 1, 'Animation duration');
+  const rotor = gltf.scene.getObjectByName(truth.rotor);
+  const track = clip.tracks.find(track => track.name === `${truth.rotor}.quaternion`);
+  assert.ok(rotor && track instanceof QuaternionKeyframeTrack, 'Missing rotor quaternion track');
+  assert.deepEqual(Array.from(track.times), truth.key_times, 'Rotor f32 key times');
+  let previous;
+  for (let index = 0; index < track.times.length; index++) {
+    const rotation = new Quaternion().fromArray(track.values, index * 4);
+    assert.ok(Math.abs(rotation.lengthSq() - 1) <= 1e-5, 'Non-unit rotor key');
+    if (previous) {
+      const dot = previous.dot(rotation);
+      assert.ok(dot > 0 && dot < 0.999, 'Collapsed or sign-discontinuous rotor keys');
+    }
+    previous = rotation;
+  }
+
+  const blade = draws.get(truth.marker.draw);
+  assert.ok(blade && rotor.getObjectById(blade.id) === blade, 'Draw is not under the rotor pivot');
+  const arm = draws.get(truth.skin.draw);
+  assert.ok(arm?.isSkinnedMesh, 'Missing SkinnedMesh');
+  const {bones, boneInverses} = arm.skeleton;
+  assert.deepEqual(bones.map(bone => bone.name), truth.skin.joints, 'Skeleton palette');
+  assert.equal(boneInverses.length, bones.length, 'Inverse bind palette length');
+  assert.ok(boneInverses.every(matrix => matrix.elements.every(Number.isFinite) &&
+                                        Math.abs(matrix.determinant()) > 1e-8),
+            'Non-finite or singular inverse bind matrix');
+
+  const bladeIndex = drawnVertex(blade, truth.marker);
+  const armIndex = drawnVertex(arm, truth.skin);
+  const mixer = new AnimationMixer(gltf.scene);
+  mixer.clipAction(clip).setLoop(LoopOnce, 1).play();
+  const frames = truth.sample_times.map((time, index) => {
+    mixer.setTime(time);
+    gltf.scene.updateMatrixWorld(true);
+    const marker = blade.localToWorld(blade.getVertexPosition(bladeIndex, new Vector3())).toArray();
+    const skinned = arm.localToWorld(arm.getVertexPosition(armIndex, new Vector3())).toArray();
+    assertNear(marker, truth.marker.world[index], `Signed rotor marker at ${time}s`);
+    assertNear(skinned, truth.skin.world[index], `Skinned vertex at ${time}s`);
+    return {time, marker, skinned};
+  });
+  return {clip: clip.name, rotor_keys: track.times.length, joints: bones.length, frames};
+}
+
 async function verify() {
   const bytes = await readFile(file);
   const document = JSON.parse(bytes.toString('utf8', 20, 20 + bytes.readUInt32LE(12)));
@@ -1002,6 +1210,7 @@ async function verify() {
     const boundImages = new Set();
     const activeDracoViews = new Set();
     const seenPrimitives = new Set();
+    const draws = new Map();
     let meshes = 0, triangles = 0, textureBindings = 0;
     result.scene.traverse(mesh => {
       if (!mesh.isMesh) return;
@@ -1016,9 +1225,15 @@ async function verify() {
       const truth = primitives.get(id);
       assert.ok(primitive && truth, `${mesh.name}: unexpected glTF primitive ${id}`);
       seenPrimitives.add(id);
+      draws.set(id, mesh);
       triangles += verifyTriangles(mesh, truth);
       textureBindings += verifyBindings(mesh, document.materials?.[primitive.material], truth.texture_bindings,
                                         textures, boundImages);
+      for (const [field, value] of Object.entries(truth.factors ?? {})) {
+        const actual = mesh.material[field];
+        if (Array.isArray(value)) assertNear(actual?.toArray() ?? [], value, `${mesh.name}: ${field}`);
+        else assertNear([actual], [value], `${mesh.name}: ${field}`);
+      }
       const compression = primitive.extensions?.[dracoExtension];
       if (compression) {
         const view = document.bufferViews?.[compression.bufferView];
@@ -1048,8 +1263,9 @@ async function verify() {
     assert.ok(bounds.every((point, side) => point.every((value, axis) =>
       Number.isFinite(value) && Math.abs(value - expected.bounds_m[side][axis]) <= 1e-5)),
       `World bounds ${JSON.stringify(bounds)} differ from ${JSON.stringify(expected.bounds_m)}`);
+    const animation = expected.animation ? verifyAnimation(result, draws, expected.animation) : undefined;
     return {meshes, materials: materials.size, uv0: expected.uv0, uv1: expected.uv1, bounds_m: bounds, triangles,
-            textures: dimensions, texture_bindings: textureBindings, draco_decodes: dracoDecodes};
+            textures: dimensions, texture_bindings: textureBindings, draco_decodes: dracoDecodes, animation};
   } finally {
     draco?.dispose();
   }
@@ -1136,6 +1352,8 @@ def tool_report(tool, args, cases, scratch):
         row = {"id": case["id"], "path": case["path"], "status": "passed"}
         if "class" in case:
             row["class"] = case["class"]
+        if "loss_codes" in case:
+            row["loss_codes"] = case["loss_codes"]
         report["executed"] += 1
         try:
             row.update(check_case(tool, settings, case, args.timeout, scratch))

@@ -28,7 +28,8 @@ fn openusd_validates_the_complete_cohort() {
             (cell, assets)
         })
         .collect();
-    assert_eq!(cells.len(), 18);
+    let count = cells.len();
+    let arkit_eligible = cells.iter().filter(|(cell, _)| cell.arkit_eligible).count();
 
     let checker = executable("BAOZI_USDCHECKER", "usdchecker");
     let cat = executable("BAOZI_USDCAT", "usdcat");
@@ -82,14 +83,21 @@ fn openusd_validates_the_complete_cohort() {
             packages += 1;
         }
     }
-    assert_eq!((arkit, packages), (if supports_arkit { 5 } else { 0 }, 6));
+    assert_eq!(packages, cohort.sources.len());
+    if supports_arkit {
+        assert_eq!(arkit, arkit_eligible);
+        eprintln!("USDZ ARKit strict: {arkit}/{arkit_eligible}");
+    } else {
+        assert_eq!(arkit, 0);
+        eprintln!("USDZ ARKit strict: skipped {arkit_eligible} packages (--arkit unavailable)");
+    }
     let failures: Vec<_> = results
         .iter()
         .filter(|(_, output)| !output.status.success())
         .map(|(case, output)| format!("{case}: {}", output_text(output)))
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    eprintln!("USD: 18/18 loads, 18/18 strict, {arkit}/5 ARKit, {packages}/6 USDZ, 1 negative");
+    eprintln!("USD: {count}/{count} loads and strict, {packages} USDZ, 1 negative");
 }
 
 fn verify_usdz(
@@ -172,11 +180,9 @@ fn khronos_validates_all_three_gltf_layouts() {
                 .collect();
             names.sort_unstable();
             assert_eq!(names, expected, "{case}: exported sidecars");
-            cells.push((case, assets, expected));
+            cells.push((source.case_id, case, assets, expected));
         }
     }
-    assert_eq!(cells.len(), 18);
-
     let node = executable("BAOZI_NODE", "node");
     let module = validator_module();
     let (Some(node), Some(module)) = (node, module) else {
@@ -190,14 +196,30 @@ fn khronos_validates_all_three_gltf_layouts() {
     let scratch = Scratch::new();
     let count = cells.len();
     let mut version = None;
-    for (case, assets, expected) in cells {
+    for (source, case, assets, expected) in cells {
         let file = write_assets(&scratch.0.join(&case), &assets);
         let report = khronos_report(&scratch, &node, &module, &file);
-        check_khronos_issues(&report["issues"]).unwrap_or_else(|error| panic!("{case}: {error}"));
+        let issues = &report["issues"];
+        check_khronos_issues(issues).unwrap_or_else(|error| panic!("{case}: {error}"));
+        if matches!(source, "m4_strict_universal" | "m4_full_showcase") {
+            let warnings: Vec<_> = issues["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|issue| issue["severity"] == 1)
+                .collect();
+            assert!(
+                warnings.len() <= 1
+                    && warnings
+                        .iter()
+                        .all(|issue| issue["code"] == "NODE_SKINNED_MESH_NON_ROOT"),
+                "{case}: unexpected validator warnings {warnings:?}"
+            );
+        }
         assert_eq!(report["external"], serde_json::json!(expected), "{case}");
         version = report["version"].as_str().map(str::to_owned);
     }
-    eprintln!("gltf-validator {}: {count}/18", version.unwrap());
+    eprintln!("gltf-validator {}: {count}/{count}", version.unwrap());
 }
 
 fn khronos_report(scratch: &Scratch, node: &Path, module: &Path, file: &Path) -> Value {
