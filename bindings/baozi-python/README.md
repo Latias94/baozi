@@ -74,6 +74,20 @@ Pass `cancellation=baozi3d.CancellationToken()` to those operations or to `scene
 
 Conditioning, normalization, and baking return independent scene snapshots. Existing mesh and primitive objects remain valid. `Scene.diagnostics` contains diagnostics from the operation that produced a conditioned or normalized scene. For load-time diagnostics, use `ImportReport.diagnostics`. Baozi releases the GIL during native import, scene processing, and export work.
 
+## Model parameters and attachments
+
+In the M4 development API, use `model.Param.uint(default, min=0, max=2**64 - 1)` for an
+unsigned 64-bit parameter such as a texture seed. The declaration and its overrides use Python
+`int` values in the inclusive range `0` to `2**64 - 1`. `model.Param.int` declares a signed
+64-bit integer.
+
+`model.Attach.socket` and `Solid.attach` accept literal socket names and built-in anchor names.
+For a parameterized socket, pass `model.SocketRef.anchor(model.ParamRef("anchor"))` to select a
+bounds anchor, or `model.SocketRef.named(model.ParamRef("socket"))` to select an authored socket.
+The explicit selection also works with literal names, including authored sockets named after
+built-in anchors. `Assembly.add(..., parent="base")` selects a previously registered placement
+by its literal name when the method is called.
+
 ## Export scenes
 
 `Scene.export_bytes(name, *, mode="lenient")` returns an `ExportBytesResult` with read-only `bytes`, `format`, and `diagnostics` properties. Use `result.bytes` or `bytes(result)` to get the self-contained payload. `Scene.export_file(path, *, mode="lenient")` returns an `ExportReport` with `format`, `diagnostics`, and `written_sidecars`.

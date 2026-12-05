@@ -126,7 +126,7 @@ impl Command {
             Self::Convert(args) => args.check_flags(),
             Self::Render(args) => args.check_flags(),
             Self::Build(args) => args.check_flags(),
-            Self::Lint(args) => args.contacts.check_flags(),
+            Self::Lint(args) => args.contacts.check_flags(false),
             _ => Ok(()),
         }
     }

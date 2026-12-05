@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use baozi::scene::{LogicalMesh, Node, Primitive, TopologyKind};
+use baozi::{Exporter, Scene, SceneSpace};
 use serde_json::{Value, json};
 
 fn run(dir: &Path, args: &[&str]) -> Output {
@@ -130,13 +132,17 @@ fn build_audits_the_sampled_pose_and_does_not_publish_on_failure() {
         &["--lint", "--clip", "spin"],
         &["--pose-at", "0.5"],
         &["--check-contacts"],
+        &["--lint", "--warn-on-near-gap"],
+        &["--lint", "--contact-tolerance", "0.001"],
+        &["--lint", "--near-gap", "0.002"],
+        &["--render", "no.png", "--near-gap", "0.002"],
         &[
+            "--lint",
             "--render",
             "no.png",
             "--mode",
             "contact",
-            "--contact-tolerance",
-            "0.001",
+            "--warn-on-near-gap",
         ],
         &[
             "--lint",
@@ -150,6 +156,38 @@ fn build_audits_the_sampled_pose_and_does_not_publish_on_failure() {
         assert_exit(&build(dir, "bad-flags.glb", flags), 2);
     }
     assert!(!dir.join("bad-flags.glb").exists());
+
+    for flags in [
+        &["--warn-on-near-gap"][..],
+        &["--contact-tolerance", "0.001"],
+        &["--near-gap", "0.002"],
+    ] {
+        assert_exit(&run(dir, &[&["lint", "rest.glb"][..], flags].concat()), 2);
+    }
+    let preview_only = report(
+        &build(
+            dir,
+            "preview-only.glb",
+            &[
+                "--render",
+                "contact.png",
+                "--mode",
+                "contact",
+                "--size",
+                "64",
+                "--contact-tolerance",
+                "0.001",
+                "--near-gap",
+                "0.002",
+            ],
+        ),
+        0,
+    );
+    assert!(preview_only["lint"].is_null());
+    assert_eq!(
+        preview_only["renders"][0]["contacts"]["status_counts"]["disjoint"],
+        1
+    );
 }
 
 #[test]
@@ -293,7 +331,7 @@ fn mating_boxes(gap: f64, protrudes: bool) -> Value {
         "schema_version": 1,
         "defs": {
             "base": {"op": "box", "size": [2, 1, 2]},
-            "pin": {"op": "box", "size": [0.5, 1, 0.5]}
+            "pin": {"op": "box", "size": [2, 0.5, 2]}
         },
         "roots": [{
             "source": "base", "name": "base", "ground": true,
@@ -332,6 +370,39 @@ fn mating_only_exempts_physical_contacts_and_round_trips_through_glb() {
         0,
     );
     assert_eq!(lint["contacts"]["pairs"][0]["exempted_mating"], true);
+
+    // The full near-gap region of a smaller pin extends beyond its mating footprint.
+    let mut smaller = mating_boxes(0.001, false);
+    smaller["defs"]["pin"]["size"] = json!([0.5, 1, 0.5]);
+    recipe(dir, &smaller);
+    let outside = report(
+        &build(dir, "smaller.glb", &["--lint", "--check-contacts"]),
+        0,
+    );
+    assert_eq!(
+        outside["lint"]["contacts"]["pairs"][0]["classification"],
+        "near_gap"
+    );
+    assert_eq!(
+        outside["lint"]["contacts"]["pairs"][0]["exempted_mating"],
+        false
+    );
+    let warned = report(
+        &build(
+            dir,
+            "warning.glb",
+            &[
+                "--lint",
+                "--check-contacts",
+                "--warn-on-near-gap",
+                "--fail-on",
+                "warning",
+            ],
+        ),
+        1,
+    );
+    assert_eq!(warned["lint"]["passed"], false);
+    assert!(!dir.join("warning.glb").exists());
 
     recipe(dir, &mating_boxes(0.0, true));
     let bad = report(&build(dir, "pin.glb", &["--lint", "--check-contacts"]), 1);
@@ -411,6 +482,286 @@ fn target_conversion_transforms_mating_frames_and_drops_unmapped_nodes() {
 }
 
 #[test]
+fn convert_target_removes_or_remaps_embedded_mating_relations() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let key = "baozi_mating_relations_v1";
+    let mut model = mating_boxes(0.001, false);
+    recipe(dir, &model);
+    assert_exit(&build(dir, "static.glb", &["--embed-mating-metadata"]), 0);
+    let before = report(
+        &run(dir, &["lint", "static.glb", "--check-contacts", "--json"]),
+        0,
+    );
+    assert_eq!(before["contacts"]["pairs"][0]["exempted_mating"], true);
+
+    let converted = report(
+        &run(
+            dir,
+            &[
+                "convert",
+                "static.glb",
+                "static.gltf",
+                "--target",
+                "bevy",
+                "--json",
+            ],
+        ),
+        0,
+    );
+    assert!(
+        converted["diagnostics"]["postprocess"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["code"] == "contact.mating_unmapped" })
+    );
+    let document: Value =
+        serde_json::from_slice(&fs::read(dir.join("static.gltf")).unwrap()).unwrap();
+    assert!(document["extras"].get(key).is_none());
+    let after = report(
+        &run(dir, &["lint", "static.gltf", "--check-contacts", "--json"]),
+        0,
+    );
+    assert_eq!(after["contacts"]["pairs"][0]["classification"], "near_gap");
+    assert_eq!(after["contacts"]["pairs"][0]["exempted_mating"], false);
+    assert_eq!(
+        after["contacts"]["diagnostics"]["invalid_mating_exemptions"],
+        0
+    );
+
+    // The preceding static subtree is compacted while the animated assembly survives.
+    model["defs"]["other"] = json!({"op": "box", "size": [0.1, 0.1, 0.1]});
+    model["roots"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "source": "other", "name": "separate", "transform": {"translate": [10, 0, 0]},
+            "children": [{"source": "other", "transform": {"translate": [0, 3, 0]}}]
+        }),
+    );
+    model["animations"] = json!([{
+        "clip": "hold", "target": "pin", "timestamps": [0, 1],
+        "values": {"translation": [[0, 0, 0], [0, 0, 0]]}
+    }]);
+    recipe(dir, &model);
+    assert_exit(
+        &build(dir, "animated.gltf", &["--embed-mating-metadata"]),
+        0,
+    );
+    let mut authored: Value =
+        serde_json::from_slice(&fs::read(dir.join("animated.gltf")).unwrap()).unwrap();
+    authored["extras"]["custom"] = json!("keep me");
+    authored["extras"][key][0]["band_tolerance_meters"] = json!(0.0003);
+    fs::write(
+        dir.join("animated.gltf"),
+        serde_json::to_vec(&authored).unwrap(),
+    )
+    .unwrap();
+    let converted = report(
+        &run(
+            dir,
+            &[
+                "convert",
+                "animated.gltf",
+                "remapped.gltf",
+                "--target",
+                "bevy",
+                "--json",
+            ],
+        ),
+        0,
+    );
+    assert!(
+        !converted["diagnostics"]["postprocess"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["code"] == "contact.mating_unmapped" })
+    );
+    let remapped: Value =
+        serde_json::from_slice(&fs::read(dir.join("remapped.gltf")).unwrap()).unwrap();
+    assert_ne!(
+        remapped["extras"][key][0]["reference_node"],
+        authored["extras"][key][0]["reference_node"]
+    );
+    assert_eq!(remapped["extras"]["custom"], "keep me");
+    assert_eq!(remapped["extras"][key][0]["band_tolerance_meters"], 0.0003);
+    let after = report(
+        &run(
+            dir,
+            &[
+                "lint",
+                "remapped.gltf",
+                "--check-contacts",
+                "--pose-at",
+                "0.5",
+                "--json",
+            ],
+        ),
+        0,
+    );
+    assert_eq!(after["contacts"]["pairs"][0]["classification"], "near_gap");
+    assert_eq!(after["contacts"]["pairs"][0]["exempted_mating"], true);
+    assert_eq!(
+        after["contacts"]["diagnostics"]["invalid_mating_exemptions"],
+        0
+    );
+
+    // Selecting a glTF scene compacts the imported node IDs before the target pipeline.
+    let roots = authored["scenes"][0]["nodes"].as_array().unwrap();
+    assert_eq!(roots.len(), 2);
+    let excluded = roots[0].clone();
+    let selected = roots[1].clone();
+    authored["scenes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"nodes": [selected]}));
+    let mut invalid = authored["extras"][key][0].clone();
+    invalid["reference_node"] = excluded;
+    authored["extras"][key]
+        .as_array_mut()
+        .unwrap()
+        .push(invalid);
+    fs::write(
+        dir.join("animated.gltf"),
+        serde_json::to_vec(&authored).unwrap(),
+    )
+    .unwrap();
+    let converted = report(
+        &run(
+            dir,
+            &[
+                "convert",
+                "animated.gltf",
+                "selected.gltf",
+                "--scene",
+                "1",
+                "--target",
+                "bevy",
+                "--json",
+            ],
+        ),
+        0,
+    );
+    assert!(
+        converted["diagnostics"]["postprocess"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["code"] == "contact.mating_unmapped" })
+    );
+    let selected: Value =
+        serde_json::from_slice(&fs::read(dir.join("selected.gltf")).unwrap()).unwrap();
+    assert_eq!(selected["extras"][key].as_array().unwrap().len(), 1);
+    let after = report(
+        &run(
+            dir,
+            &[
+                "lint",
+                "selected.gltf",
+                "--check-contacts",
+                "--pose-at",
+                "0.5",
+                "--json",
+            ],
+        ),
+        0,
+    );
+    assert_eq!(after["contacts"]["pairs"][0]["exempted_mating"], true);
+    assert_eq!(
+        after["contacts"]["diagnostics"]["invalid_mating_exemptions"],
+        0
+    );
+}
+
+#[test]
+fn standalone_contact_preview_respects_the_analysis_memory_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    for (count, z) in [(4_000, 0.0), (1, 0.002)] {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            vec![[0.0_f32, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]].into(),
+        );
+        primitive.indices = Some([0, 1, 2].repeat(count));
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+        let node = scene.add_root_node(Node::new());
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    Exporter::default()
+        .export_to_file(dir.join("triangles.glb"), &scene)
+        .unwrap();
+
+    for pose in [&[][..], &["--pose-at", "0"]] {
+        let render = |mode, memory| {
+            report(
+                &run(
+                    dir,
+                    &[
+                        &[
+                            "render",
+                            "triangles.glb",
+                            "triangles.png",
+                            "--mode",
+                            mode,
+                            "--size",
+                            "16",
+                            "--max-memory-mb",
+                            memory,
+                            "--json",
+                        ][..],
+                        pose,
+                    ]
+                    .concat(),
+                ),
+                0,
+            )
+        };
+        assert_eq!(
+            render("clay", "1")["outputs"][0]["coverage"]["rendered_triangles"],
+            4_001
+        );
+        let roomy = render("contact", "8");
+        assert_eq!(
+            roomy["outputs"][0]["contacts"]["status_counts"]["near_gap"],
+            1
+        );
+        let tight = render("contact", "1");
+        let contacts = &tight["outputs"][0]["contacts"];
+        assert_eq!(contacts["status_counts"]["unknown"], 1);
+        assert_eq!(contacts["incomplete"], true);
+        assert_eq!(contacts["pairs"][0]["unknown_reason"], "budget_exceeded");
+    }
+
+    // Larger geometry also fails the preview allocation gate on the same small canvas.
+    scene.meshes[0].primitives[0].indices = Some([0, 1, 2].repeat(50_000));
+    Exporter::default()
+        .export_to_file(dir.join("too-large.glb"), &scene)
+        .unwrap();
+    let rejected = run(
+        dir,
+        &[
+            "render",
+            "too-large.glb",
+            "rejected.png",
+            "--mode",
+            "contact",
+            "--size",
+            "16",
+            "--max-memory-mb",
+            "1",
+        ],
+    );
+    assert_exit(&rejected, 1);
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("preview memory_bytes budget exceeded")
+    );
+    assert!(!dir.join("rejected.png").exists());
+}
+
+#[test]
 fn renders_shaded_and_contact_pngs_for_build_and_standalone_assets() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -460,6 +811,7 @@ fn renders_shaded_and_contact_pngs_for_build_and_standalone_assets() {
         built["renders"][1]["contacts"]["pairs"][0]["exempted_mating"],
         true
     );
+    assert_eq!(built["lint"]["contacts"], built["renders"][1]["contacts"]);
     let narrow = report(
         &build(
             dir,
@@ -475,6 +827,8 @@ fn renders_shaded_and_contact_pngs_for_build_and_standalone_assets() {
                 "96",
                 "--near-gap",
                 "0.0005",
+                "--pose-at",
+                "0.5",
                 "--dry-run",
             ],
         ),
@@ -485,6 +839,7 @@ fn renders_shaded_and_contact_pngs_for_build_and_standalone_assets() {
         narrow["renders"][0]["contacts"]["status_counts"]["disjoint"],
         1
     );
+    assert_eq!(narrow["lint"]["contacts"], narrow["renders"][0]["contacts"]);
 
     let rendered = report(
         &run(

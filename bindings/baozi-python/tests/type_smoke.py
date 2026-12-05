@@ -280,6 +280,22 @@ def m4_smoke() -> None:
     heights = assert_type(model.ScalarPattern.sine((1, count)), model.ScalarPattern)
     normal = assert_type(model.Texture.normal_map(16, 16, heights), model.Texture)
     orm = model.Texture.metallic_roughness(16, 16, .8, .4, .2)
+    seed = assert_type(model.Param.uint(7, max=2**64 - 1), model.ParamDecl)
+    assert_type(seed.type, model.ParamKind)
+    brushed = model.Texture.brushed_metal(16, 16, (0, 0, 0, 1), (1, 1, 1, 1), 4,
+                                         seed=model.ParamRef("seed"))
+    anchor = assert_type(model.SocketRef.anchor(model.ParamRef("anchor")), model.SocketRef)
+    socket = assert_type(model.SocketRef.named(model.ParamRef("socket")), model.SocketRef)
+    assert_type(model.Attach.socket(anchor, socket), model.Attach)
+    assert_type(body.attach(anchor, body, socket), model.Solid)
+    block = model.Solid.box((1, 1, 1))
+    assert_type(model.Assembly(params={"seed": seed}).add_texture("brushed", brushed)
+                .add(block, name="base", material=model.Material(base_color_texture="brushed"))
+                .add(block, parent="base", attach=model.Attach.on_top()).compile(params={"seed": 2**64 - 1}),
+                model.CompiledModel)
+    if TYPE_CHECKING:
+        model.Attach.socket(model.ParamRef("anchor"), "bottom_center")  # type: ignore[arg-type]
+        model.Assembly().add(body, parent=model.ParamRef("parent"))  # type: ignore[arg-type]
     data_slot = model.TextureSlot("orm", offset=(0.25, 0), rotation_deg=90)
     paint = model.Material(transmission=.2, clearcoat=.8, clearcoat_roughness=.3,
                            ior=1.25, emissive_strength=2, alpha_mode=model.AlphaMode.mask(.4),

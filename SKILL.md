@@ -9,17 +9,20 @@ Read `baozi` reports from stdout with `--json` and check the process status. Pro
 
 ## Install or Locate `baozi`
 
-Check which formats and engine targets are available. `build`, `lint`, `render`, `--target`, and `--normal-handedness` require `baozi >= 0.2.0` or a source build from this branch. `v0.1.1` includes `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
+Check which formats and engine targets are available. `build`, `lint`, `render`, `--target`, and `--normal-handedness` are on the unreleased `0.2.0` development train. The M4 features in this guide require a checkout containing M4 or a release that includes it. These include contact audits, mating metadata, shaded and contact previews, and the shared pose and clip flags. Use each command's `--help` to check the installed binary before using these features. `v0.1.1` includes `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
 
 ```sh
 baozi --version
 baozi formats --json
+baozi build --help
+baozi lint --help
+baozi render --help
 ```
 
 Install the CLI using one of these channels.
 
 - Download a platform archive and verify it against `SHA256SUMS`. [GitHub Releases](https://github.com/Latias94/baozi/releases)
-- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later (prior to `v0.2.0`, install from a source checkout with `cargo install --locked --path crates/baozi-cli`).
+- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later for a published version. To use the M4 development features, install from the M4 source checkout with `cargo install --locked --path crates/baozi-cli`.
 - Run `nix run --no-write-lock-file github:Latias94/baozi#baozi -- formats` through Nix.
 - For scripting, install the Python binding with `pip install baozi3d` or the TypeScript binding with `npm install @baozi3d/wasm`.
 
@@ -48,7 +51,7 @@ Recipe v1 also supports crease-aware `subdivide`, nested `children` with `on_top
 
 `build` and `convert` both accept `--pack-uvs`. The default appends an unbound atlas from UV0. Use `--uv-destination replace:0` to pack untextured procedural UV0 in place. Adjust `--uv-padding`, `--uv-resolution`, or `--uv-scope` with packing enabled.
 
-Audit an animated assembly before publishing it with `baozi build machine.recipe.json -o machine.glb --lint --check-contacts --pose-at 0.5 --clip spin --json`. This checks one sample, not the whole motion. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
+On an M4 build, audit an animated assembly before publishing it with `baozi build machine.recipe.json -o machine.glb --lint --check-contacts --pose-at 0.5 --clip spin --json`. This checks one sample, not the whole motion. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
 
 For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
 
@@ -64,7 +67,7 @@ baozi lint input.glb --target web --json
 
 Read `findings[].code` and `hint`, then check `metrics` for signed volume, `min_up_meters`, and physical extents. Use `images` for header-level texture dimensions, usages, and external references. Add `--for-export usdz` or another output extension to see exact export loss codes. Use `--fail-on warning` to gate delivery on warnings and errors. Lint writes its report even when findings make it exit `1`.
 
-Add `--check-contacts` for narrow-phase penetration, touch, and clearance checks. Inspect `contacts.status_counts` and `contacts.pairs` (under `lint` for builds). Set `--contact-tolerance METERS` and `--near-gap METERS` to tune the thresholds, or add `--warn-on-near-gap` to raise non-exempted near gaps to warnings. A mating exemption never hides a penetration.
+Add `--check-contacts` for narrow-phase penetration, touch, and clearance checks. Inspect `contacts.status_counts` and `contacts.pairs` (under `lint` for builds). Set `--contact-tolerance METERS` and `--near-gap METERS` to tune the thresholds, or add `--warn-on-near-gap` to raise non-exempted near gaps to warnings. The warning flag requires `--check-contacts`. The distance thresholds also work with `build --render PATH --mode contact`. A mating exemption never hides a penetration.
 
 ### 2. Render geometry previews
 
@@ -83,6 +86,8 @@ baozi convert input.glb out.glb --target web --ground --normalize-extent 1.0 --d
 ```
 
 Check `output_bytes`, `sidecar_count`, and `diagnostics.{import,postprocess,export}`. Choose `--loss-policy strict` if any export loss should block delivery. When the result meets the delivery requirements, repeat the conversion without `--dry-run` and check the written asset.
+
+Conversion remaps embedded mating declarations when conditioning preserves their body identities and frames. The diagnostic `contact.mating_unmapped` reports declarations removed when those mappings cannot be established.
 
 ```sh
 baozi convert input.glb out.glb --target web --ground --normalize-extent 1.0 --json

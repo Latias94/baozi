@@ -3,6 +3,8 @@
 mod contact;
 mod report;
 
+use std::borrow::Cow;
+
 use baozi::eval::audit::{
     AuditConfig, AuditTarget, ImageAuditInput, audit_scene, audit_scene_at_pose,
 };
@@ -21,6 +23,11 @@ use crate::{control::CancellationToken, error};
 pub(crate) use contact::ContactMatingExemption;
 pub(crate) use report::AuditReport;
 
+pub(crate) enum MatingSource<'a, 'py> {
+    Compiled(&'a [ContactMatingExemption]),
+    Explicit(&'a Bound<'py, PyAny>),
+}
+
 pub(crate) struct AuditOptions<'a, 'py> {
     pub target: Option<&'a str>,
     pub pose_at: Option<f64>,
@@ -29,7 +36,7 @@ pub(crate) struct AuditOptions<'a, 'py> {
     pub contact_tolerance: Option<f64>,
     pub near_gap: Option<f64>,
     pub warn_on_near_gap: bool,
-    pub mating_exemptions: Option<Vec<CoreExemption>>,
+    pub mating_exemptions: Option<MatingSource<'a, 'py>>,
     pub cancellation: Option<&'a Bound<'py, CancellationToken>>,
 }
 
@@ -40,25 +47,52 @@ pub(crate) fn run(
 ) -> PyResult<AuditReport> {
     let cancellation = options.cancellation.map(|token| &token.get().0);
     check_cancelled(cancellation).map_err(|err| error::eval(py, err))?;
+    if options.pose_at.is_some_and(|seconds| !seconds.is_finite()) {
+        return Err(error::eval(py, EvalError::NonFinite("animation time")));
+    }
     let request = pose_request(options.pose_at, options.clip)?;
     let mut config = AuditConfig::for_target(audit_target(options.target)?);
     let contacts = &mut config.contacts;
     contacts.enabled = options.check_contacts;
-    if contacts.enabled {
-        if let Some(tolerance) = options.contact_tolerance {
-            contacts.contact_tolerance_meters = tolerance;
-        }
-        if let Some(threshold) = options.near_gap {
-            contacts.near_gap_threshold_meters = threshold;
-        }
-        contacts.warn_on_near_gap = options.warn_on_near_gap;
-        if let Some(exemptions) = options.mating_exemptions {
-            contacts.read_scene_metadata_exemptions = false;
-            contacts.mating_exemptions = exemptions;
-        }
+    if let Some(tolerance) = options.contact_tolerance {
+        contacts.contact_tolerance_meters = tolerance;
     }
+    if let Some(threshold) = options.near_gap {
+        contacts.near_gap_threshold_meters = threshold;
+    }
+    let tolerance = contacts.contact_tolerance_meters;
+    let gap = contacts.near_gap_threshold_meters;
+    if !tolerance.is_finite() || !gap.is_finite() || tolerance < 0.0 || gap < tolerance {
+        return Err(error::eval(
+            py,
+            EvalError::InvalidData("contact thresholds require finite 0 <= contact <= near gap"),
+        ));
+    }
+    contacts.warn_on_near_gap = options.warn_on_near_gap;
+    let exemptions = if contacts.enabled {
+        match options.mating_exemptions {
+            Some(MatingSource::Compiled(items)) => Some(Cow::Borrowed(items)),
+            Some(MatingSource::Explicit(items)) => Some(Cow::Owned(collect_handles(
+                py,
+                items,
+                contacts.max_memory_bytes,
+                cancellation,
+            )?)),
+            None => None,
+        }
+    } else {
+        None
+    };
     let (report, resolved_clip) = py
-        .detach(|| {
+        .detach(move || {
+            if let Some(items) = &exemptions {
+                config.contacts.read_scene_metadata_exemptions = false;
+                config.contacts.mating_exemptions = contact::copy_exemptions(
+                    items,
+                    config.contacts.max_memory_bytes,
+                    cancellation,
+                )?;
+            }
             let mut inputs = Vec::new();
             inputs.try_reserve_exact(scene.images.len())?;
             for image in &scene.images {
@@ -95,6 +129,31 @@ pub(crate) fn run(
         resolved_clip.map(|clip| clip.0),
         clip_name,
     )
+}
+
+fn collect_handles(
+    py: Python<'_>,
+    items: &Bound<'_, PyAny>,
+    max_memory_bytes: usize,
+    cancellation: Option<&CoreToken>,
+) -> PyResult<Vec<ContactMatingExemption>> {
+    check_cancelled(cancellation).map_err(|err| error::eval(py, err))?;
+    let limit = max_memory_bytes / size_of::<CoreExemption>();
+    let mut handles = Vec::new();
+    for item in items.try_iter()? {
+        check_cancelled(cancellation).map_err(|err| error::eval(py, err))?;
+        if handles.len() == limit {
+            return Err(error::eval(
+                py,
+                EvalError::LimitExceeded("contact mating exemptions"),
+            ));
+        }
+        handles
+            .try_reserve(1)
+            .map_err(|err| error::eval(py, err.into()))?;
+        handles.push(item?.cast::<ContactMatingExemption>()?.get().clone());
+    }
+    Ok(handles)
 }
 
 fn check_cancelled(token: Option<&CoreToken>) -> Result<(), EvalError> {

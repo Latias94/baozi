@@ -22,6 +22,16 @@ pub(super) struct Sample {
     pub(super) clip: Option<AnimationClipId>,
 }
 
+pub(super) fn constrained_evaluator(
+    scene: &Scene,
+    cancellation: &CancellationToken,
+) -> Result<SceneEvaluator, EvalError> {
+    if cancellation.is_cancelled() {
+        return Err(EvalError::Cancelled);
+    }
+    SceneEvaluator::with_vrm_constraints(scene)
+}
+
 pub(super) fn evaluate(
     evaluator: &SceneEvaluator,
     scene: &Scene,
@@ -40,7 +50,7 @@ pub(super) fn sample(
     cancellation: &CancellationToken,
 ) -> Result<Sample, EvalError> {
     evaluate(
-        &SceneEvaluator::new(),
+        &constrained_evaluator(scene, cancellation)?,
         scene,
         &request(seconds, clip)?,
         cancellation,

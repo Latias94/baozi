@@ -186,6 +186,36 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             model.Param.float(1, min=False)
 
+    def test_unsigned_seed_parameters_keep_all_64_bits(self):
+        seed = model.ParamRef("seed")
+        dark, light = (0, 0, 0, 1), (1, 1, 1, 1)
+
+        def assembly(value, declarations):
+            return (model.Assembly(params=declarations)
+                    .add_texture("brush", model.Texture.brushed_metal(8, 8, dark, light, 4, seed=value))
+                    .add(model.Solid.box((1, 1, 1)), material=model.Material(base_color_texture="brush")))
+
+        template = assembly(seed, {"seed": model.ParamDecl("uint", 7, min=0, max=2**64-1)})
+        self.assertEqual(model.Param.uint(7, min=0, max=2**64-1), template.params["seed"])
+        for value in (0, 7, 2**63-1, 2**63, 2**64-1):
+            with self.subTest(value=value):
+                literal = assembly(value, {})
+                canonical, digest = _baozi3d.canonicalize_recipe_json(template.to_template_json(), params={"seed": value})
+                self.assertEqual(json.loads(canonical)["textures"]["brush"]["seed"], value)
+                self.assertEqual(digest, literal.digest())
+                self.assertEqual(template.compile(params={"seed": value}).build_key, literal.compile().build_key)
+        for value in (-1, 2**64, True, 7.0, "7"):
+            with self.subTest(value=value), self.assertRaises((model.BaoziModelError, OverflowError)):
+                _baozi3d.compile_recipe_json(template.to_template_json(), params={"seed": value})
+        for value in (-1, 2**64):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                model.ParamDecl("uint", value)
+        signed = model.Solid.box((1, 1, 1)).with_params(seed=model.Param.int(-7))
+        for value in (-2**63, -7, 2**63-1):
+            signed.compile(params={"seed": value})
+        with self.assertRaises((model.BaoziModelError, OverflowError)):
+            signed.compile(params={"seed": 2**63})
+
     def test_duplicate_parameter_declarations_must_agree(self):
         box = model.Solid.box((1, 1, 1))
         numeric = model.Param.int(1)
@@ -246,6 +276,31 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(set(template["materials"][expected]),
                              {"base_color", "metallic", "roughness", "emissive", "double_sided"})
             self.assertEqual([root["material"] for root in template["roots"]], [expected, expected])
+
+    def test_m4_material_names_use_wire_f32_precision(self):
+        box = model.Solid.box((1, 1, 1))
+        delta = 2**-30
+        default = model.Assembly().add(box, material=model.Material())
+        almost_default = model.Assembly().add(box, material=model.Material(
+            ior=1.5 + delta, emissive_strength=1 + delta, normal_scale=1 + delta,
+            occlusion_strength=1 + delta, transmission=2**-160, clearcoat_roughness=2**-160,
+        ))
+        self.assertEqual(default.to_template_json(), almost_default.to_template_json())
+        self.assertEqual(default.digest(), almost_default.digest())
+
+        def colored(amount, cutoff, offset, scale, rotation, declarations):
+            return (model.Assembly(params=declarations)
+                    .add_texture("paint", model.Texture.checker(4, 4, (0, 0, 0, 1), (1, 1, 1, 1), (2, 2)))
+                    .add(box, material=model.Material(clearcoat=amount, alpha_mode=model.AlphaMode.mask(cutoff),
+                        base_color_texture=model.TextureSlot("paint", offset=(offset, 0),
+                            rotation_deg=rotation, scale=(scale, 1)))))
+
+        exact = colored(.5, .5, .25, 1, 12, {})
+        rounded = colored(.5 + delta, .5 + delta, .25 + delta, 1 + delta, 12 + delta, {})
+        self.assertEqual(exact.to_template_json(), rounded.to_template_json())
+        self.assertEqual(exact.compile().build_key, rounded.compile().build_key)
+        symbolic = colored(model.ParamRef("factor"), .5, .25, 1, 12, {"factor": model.Param.float(.5)})
+        self.assertEqual(symbolic.compile(params={"factor": .5 + delta}).build_key, exact.compile().build_key)
 
     def test_parameterized_m4_material_preserves_values_and_identity(self):
         transmission = model.ParamRef("transmission")
@@ -566,6 +621,30 @@ class ModelTests(unittest.TestCase):
             with self.subTest(budget=budget), self.assertRaises(BaoziLimitExceededError):
                 assembly.compile(budget=budget)
 
+    def test_parameterized_socket_selections_have_an_explicit_kind(self):
+        base = model.Solid.box((2, 1, 2)).with_socket("top_center", (.5, .5, 0))
+        pin = model.Solid.box((.5, .5, .5))
+        ref = model.SocketRef
+        root = model.Assembly(params={"socket": model.Param.str("top_center")}).add(base, name="base")
+        anchor = model.Attach.socket(ref.anchor(model.ParamRef("socket")), "bottom_center")
+        named = model.Attach.socket(ref.named(model.ParamRef("socket")), "bottom_center")
+        for attachment, literal, expected in [
+            (anchor, model.Attach.socket("top_center", "bottom_center"), (0, .5, 0)),
+            (named, model.Attach.socket("named:top_center", "bottom_center"), (.5, .5, 0)),
+        ]:
+            param = root.add(pin, name="pin", parent="base", attach=attachment)
+            plain = root.add(pin, name="pin", parent="base", attach=literal)
+            self.assertEqual(param.to_recipe_json(), plain.to_recipe_json())
+            self.assertEqual(param.compile().mating_relations[0].plane_point_local, expected)
+        with self.assertRaisesRegex(TypeError, "SocketRef"):
+            model.Attach.socket(model.ParamRef("socket"), "bottom_center")
+        with self.assertRaisesRegex(TypeError, "literal"):
+            root.add(pin, parent=model.ParamRef("socket"))
+        templated_root = model.Assembly(params={"parent": model.Param.str("base")}).add(
+            base, name=model.ParamRef("parent"))
+        with self.assertRaisesRegex(ValueError, "unknown parent"):
+            templated_root.add(pin, parent="base")
+
     def test_skeleton_weight_strategies_and_named_rotation_tracks(self):
         body = model.Solid.box((2, 2, 2)).tag("top", model.FaceSelector.facing((0, 1, 0)))
         joints = [model.Joint("tip", "root", translate=(0, 1, 0)), model.Joint("root")]
@@ -641,7 +720,8 @@ class ModelTests(unittest.TestCase):
 
     def test_contact_audit_uses_compiled_explicit_or_embedded_exemptions(self):
         base = model.Solid.box((2, 1, 2))
-        hub = model.Solid.box((.5, .5, .5))
+        # The declared patch covers the full common face, including nearby points.
+        hub = model.Solid.box((2, .5, 2))
         assembly = (model.Assembly().add(base, name="base", ground=True)
                     .add(hub, name="hub", parent="base", attach=model.Attach.on_top(.002))
                     .add_animation("hub", "dip", "translation", [(0, (0, 0, 0)), (.5, (0, -.125, 0)), (1, (0, 0, 0))])
@@ -713,6 +793,20 @@ class ModelTests(unittest.TestCase):
             with self.assertRaises(BaoziCancelledError) as cancelled:
                 snapshot.audit(pose_at=.5, check_contacts=True, cancellation=token)
             self.assertEqual(cancelled.exception.code, "eval.cancelled")
+            for options in ({"near_gap": float("nan")}, {"contact_tolerance": float("inf")},
+                            {"near_gap": -1.0}, {"contact_tolerance": -.001},
+                            {"contact_tolerance": .002, "near_gap": .001}):
+                for enabled in (False, True):
+                    with self.subTest(options=options, enabled=enabled), self.assertRaises(BaoziEvalError):
+                        snapshot.audit(check_contacts=enabled, **options)
+
+        class UnreadableRelations(list):
+            def __iter__(self):
+                raise AssertionError("cancelled audit must not iterate exemptions")
+
+        with self.assertRaises(BaoziCancelledError) as cancelled:
+            scene.audit(check_contacts=True, mating_exemptions=UnreadableRelations([relation]), cancellation=token)
+        self.assertEqual(cancelled.exception.code, "eval.cancelled")
 
 
 if __name__ == "__main__":

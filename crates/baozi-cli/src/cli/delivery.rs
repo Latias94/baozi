@@ -127,27 +127,28 @@ pub(crate) enum FailOn {
 pub(crate) struct ContactArgs {
     /// Audit physical contact, penetration, and clearance between visible bodies.
     #[arg(long)]
-    check_contacts: bool,
+    pub(crate) check_contacts: bool,
     /// Maximum surface distance counted as contact [default: 0.0001 m].
     #[arg(long, value_name = "METERS", value_parser = nonnegative_meters)]
     contact_tolerance: Option<f64>,
     /// Maximum distance counted as a near gap [default: 0.005 m].
     #[arg(long, value_name = "METERS", value_parser = nonnegative_meters)]
     near_gap: Option<f64>,
-    /// Raise non-exempted near gaps from info to warnings.
-    #[arg(long)]
+    /// Raise non-exempted near gaps from info to warnings (requires --check-contacts).
+    #[arg(long, requires = "check_contacts")]
     warn_on_near_gap: bool,
 }
 
 impl ContactArgs {
-    pub(crate) fn specified(&self) -> bool {
-        self.check_contacts
-            || self.contact_tolerance.is_some()
-            || self.near_gap.is_some()
-            || self.warn_on_near_gap
-    }
-
-    pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+    pub(crate) fn check_flags(&self, contact_preview: bool) -> Result<(), &'static str> {
+        if !self.check_contacts
+            && !contact_preview
+            && (self.contact_tolerance.is_some() || self.near_gap.is_some())
+        {
+            return Err(
+                "--contact-tolerance and --near-gap require --check-contacts or a contact preview with --render --mode contact.",
+            );
+        }
         let config = self.config();
         if config.contact_tolerance_meters > config.near_gap_threshold_meters {
             return Err("--contact-tolerance must not exceed --near-gap.");

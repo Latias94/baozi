@@ -206,6 +206,7 @@ its exporter code and message. A failed simulation is an error finding.
 Use `--check-contacts` to audit visible bodies for contact, near gaps, and penetration at the
 requested pose. `--contact-tolerance METERS` defaults to `0.0001` and `--near-gap METERS`
 defaults to `0.005`. Near gaps are informational unless raised with `--warn-on-near-gap`.
+All three options require `--check-contacts` on `lint`.
 Intersections and results the audit cannot certify are errors. Mating declarations found in the
 asset can exempt contact and near gaps, but never intersections.
 
@@ -249,8 +250,9 @@ are created as needed. For animated inputs use `--pose-at SEC` and optional `--c
 
 `--max-triangles`, `--max-vertices`, and `--max-instances` cap geometry expanded across placements.
 `--max-vertices` also caps imported vertices. `--max-memory-mb` sets the preview working memory
-budget in MiB and also caps the total decoded texture bytes for albedo or shaded. Use `--progress` for
-import and render stage progress on stderr.
+budget in MiB, including the contact analysis, and caps the total decoded texture bytes for albedo
+or shaded. Contact analysis that exhausts its budget reports incomplete results. Use `--progress`
+for import and render stage progress on stderr.
 
 `--json` writes `input`, `format`, optional `pose_at`, and an ordered `outputs` array. Each
 entry includes `mode`, `path`, `width`, `height`, `bytes`, `layout`, aggregate `coverage`, and
@@ -294,7 +296,7 @@ baozi inspect box.glb --json
 to hollow a convex solid, `deform` to bend, twist, or taper it, and `bevel_edges` to apply a
 single-segment chamfer to selected convex edges.
 
-- Declare `float`, `int`, `bool`, or `string` values in `params`. Reference a value with
+- Declare `float`, `int`, `uint`, `bool`, or `string` values in `params`. Reference a value with
   `{"$param":"width"}` or compute a numeric field with `{"$expr":"width / 2"}`.
   Repeat `--param KEY=VALUE` once per overridden key. Omitted keys use their declared defaults.
 - `--pack-uvs` uses the same atlas settings as `convert`. Use `--uv-destination replace:0`
@@ -313,10 +315,13 @@ single-segment chamfer to selected convex edges.
   within that root. `FsAssetIo` relies on a stable directory tree throughout the build. Keep
   directories and symlinks in the asset tree in place until the build finishes.
 - `--lint` audits the final scene. Use `--fail-on error|warning|info` with `--lint` to stop before
-  publication when findings reach the threshold. The default threshold is `error`. The contact
-  audit flags require `--lint`. Both lint and contact previews use the compiled mating declarations
+  publication when findings reach the threshold. The default threshold is `error`. Use
+  `--check-contacts` with `--lint` to enable contact auditing and optionally `--warn-on-near-gap`.
+  `--contact-tolerance` and `--near-gap` require contact auditing or `--render` with contact mode.
+  Both lint and contact previews use the compiled mating declarations
   that still map to the delivered geometry. Add `--embed-mating-metadata` to preserve those
-  declarations in GLB/glTF extras for standalone `lint` and `render`.
+  declarations in GLB/glTF extras for standalone `lint` and `render`. Conversion remaps surviving
+  declarations and reports `contact.mating_unmapped` for those it removes.
 - `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact`
   (default `clay`). With `--render`, choose at most one of `--layout quad|single` and
   `--view iso|front|side|top` and set `--size PX` to choose the resolution.

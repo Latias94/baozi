@@ -1,7 +1,6 @@
 //! Compile recipes, condition the final scene, and publish the complete build.
 
 mod assets;
-mod mating;
 mod publish;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +9,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use baozi::eval::audit::{
-    AuditConfig, AuditSeverity, AuditTarget, audit_scene, audit_scene_at_pose,
+    AuditConfig, AuditSeverity, AuditTarget, ContactAnalysis, analyze_pose_contacts,
+    analyze_scene_contacts, audit_scene, audit_scene_at_pose, audit_scene_with_contact_report,
 };
 use baozi::eval::{ContactAuditConfig, ScenePose};
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
@@ -24,9 +24,13 @@ use baozi::{CancellationToken, ImportLimits, PassContext, Scene, Severity};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Outcome, contact, convert, lint, paths::FileIdentity, pose, render, summary_counts};
+use super::{
+    Outcome, contact, convert, lint, mating, paths::FileIdentity, pose, render, summary_counts,
+};
 use crate::cli::{BuildArgs, FailOn, RenderMode};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
+
+type PlannedFile = (PathBuf, Vec<u8>);
 
 #[derive(Serialize)]
 struct BuildReport {
@@ -150,60 +154,37 @@ fn build(
     ));
     report.recipe_digest = Some(compiled.recipe_digest);
     let mut contacts = args.contacts.config();
-    let needs_mating = contacts.enabled
-        || args.embed_mating_metadata
-        || args
-            .modes
-            .as_deref()
-            .is_some_and(|modes| modes.contains(&RenderMode::Contact));
-    let mut dropped_mating = None;
-    if let Some(pipeline) = pipeline {
-        let capture = if needs_mating && !compiled.mating_relations.is_empty() {
-            context = context.with_arena_remap(&compiled.scene);
-            Some(mating::Capture::new(
-                &compiled.scene,
-                &compiled.mating_relations,
-                cancellation,
-            )?)
-        } else {
-            None
-        };
-        pipeline.run_with(&mut compiled.scene, &mut context)?;
-        if let Some(capture) = capture {
-            let dropped = capture.reconcile(
-                &compiled.scene,
-                context
-                    .arena_remap()
-                    .expect("delivery arena remap was captured"),
-                &mut compiled.mating_relations,
-                cancellation,
-            )?;
-            if args.embed_mating_metadata {
-                mating::update_metadata(&mut compiled.scene, &compiled.mating_relations);
-            }
-            if dropped > 0 {
-                let message = format!(
-                    "Delivery conditioning invalidated the body or frame IDs of {dropped} mating declarations"
-                );
-                if contacts.enabled {
-                    dropped_mating = Some(message);
-                } else {
-                    context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
-                }
-            }
-        }
-        if options.validate_f32_export_precision {
-            control.check()?;
-            validate_f32_quantization_safety(&compiled.scene)?;
-        }
-    }
-    if needs_mating {
+    if contacts.enabled || args.embed_mating_metadata || args.contact_preview() {
         contacts.mating_exemptions = compiled
             .mating_relations
             .into_iter()
             .map(mating::exemption)
             .collect();
         contacts.read_scene_metadata_exemptions = false;
+    }
+    let mut dropped_mating = None;
+    if let Some(pipeline) = pipeline {
+        let dropped = mating::run_pipeline(
+            &pipeline,
+            &mut compiled.scene,
+            &mut context,
+            &mut contacts.mating_exemptions,
+            cancellation,
+        )?;
+        if args.embed_mating_metadata {
+            mating::update_metadata(&mut compiled.scene, &contacts.mating_exemptions);
+        }
+        if let Some(message) = mating::unmapped_message(dropped) {
+            if contacts.enabled {
+                dropped_mating = Some(message);
+            } else {
+                context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
+            }
+        }
+        if options.validate_f32_export_precision {
+            control.check()?;
+            validate_f32_quantization_safety(&compiled.scene)?;
+        }
     }
     let scene = &compiled.scene;
     report.counts = summary_counts(scene).into();
@@ -249,8 +230,9 @@ fn build(
             "name": scene.animations[clip.index()].name,
         }));
     }
+    let mut contact_analysis = None;
     if args.lint {
-        let (passed, audit) = audit(
+        let (passed, audit, analysis) = audit(
             args,
             scene,
             pose,
@@ -264,6 +246,7 @@ fn build(
             output.error("lint threshold reached");
             return Ok(Outcome::Failed);
         }
+        contact_analysis = analysis;
     }
 
     let mode = if args.strict {
@@ -289,20 +272,20 @@ fn build(
             None,
         ));
     }
-    let mut planned: Vec<_> = exported
+    let mut planned: Vec<PlannedFile> = exported
         .sidecars
         .into_iter()
         .map(|(name, bytes)| (args.out.with_file_name(name), bytes))
         .collect();
-    plan_previews(
+    planned.extend(plan_previews(
         args,
         scene,
         pose,
         &contacts,
+        contact_analysis,
         cancellation,
-        &mut planned,
         &mut report.renders,
-    )?;
+    )?);
     // Publish the asset last so it only becomes visible once its companions exist.
     planned.push((args.out.clone(), exported.primary));
     report.planned_files = planned
@@ -399,7 +382,7 @@ fn audit(
     dropped_mating: Option<String>,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
-) -> Result<(bool, Value), Box<dyn Error>> {
+) -> Result<(bool, Value, Option<ContactAnalysis>), Box<dyn Error>> {
     let mut config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into));
     config.contacts = contacts.clone();
     let images = scene
@@ -407,9 +390,27 @@ fn audit(
         .iter()
         .map(|image| lint::image_input(&image.data))
         .collect::<Vec<_>>();
-    let audited = match pose {
-        Some(pose) => audit_scene_at_pose(scene, pose, &config, Some(&images), Some(cancellation)),
-        None => audit_scene(scene, &config, Some(&images), Some(cancellation)),
+    let analysis = if contacts.enabled && args.contact_preview() {
+        Some(match pose {
+            Some(pose) => analyze_pose_contacts(scene, pose, contacts, Some(cancellation)),
+            None => analyze_scene_contacts(scene, contacts, Some(cancellation)),
+        }?)
+    } else {
+        None
+    };
+    let audited = match (&analysis, pose) {
+        (Some(analysis), _) => audit_scene_with_contact_report(
+            scene,
+            pose,
+            &config,
+            Some(&images),
+            &analysis.report,
+            Some(cancellation),
+        ),
+        (None, Some(pose)) => {
+            audit_scene_at_pose(scene, pose, &config, Some(&images), Some(cancellation))
+        }
+        (None, None) => audit_scene(scene, &config, Some(&images), Some(cancellation)),
     }?;
     let mut findings: Vec<_> = audited
         .findings
@@ -458,7 +459,7 @@ fn audit(
     if let Some(contacts) = &audited.contacts {
         audit["contacts"] = contact::report_json(contacts);
     }
-    Ok((passed, audit))
+    Ok((passed, audit, analysis))
 }
 
 fn plan_previews(
@@ -466,12 +467,13 @@ fn plan_previews(
     scene: &Scene,
     pose: Option<&ScenePose>,
     contacts: &ContactAuditConfig,
+    mut analysis: Option<ContactAnalysis>,
     cancellation: &CancellationToken,
-    planned: &mut Vec<(PathBuf, Vec<u8>)>,
     reports: &mut Vec<Value>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Vec<PlannedFile>, Box<dyn Error>> {
+    let mut planned = Vec::new();
     let Some(prefix) = &args.render else {
-        return Ok(());
+        return Ok(planned);
     };
     let config = render::preview_config(args.layout, args.view(), args.size);
     let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderMode::Clay]));
@@ -479,8 +481,13 @@ fn plan_previews(
     for mode in modes {
         let path = render::output_path(prefix, mode.as_str(), multiple)?;
         let config = config.with_mode(mode.into());
+        let analysis = if mode == RenderMode::Contact {
+            analysis.take()
+        } else {
+            None
+        };
         let (bytes, report) =
-            render::encode_preview(scene, pose, &config, Some(contacts), cancellation)
+            render::encode_preview(scene, pose, &config, Some(contacts), analysis, cancellation)
                 .map_err(|error| format!("render {}: {error}", path.display()))?;
         reports.push(render::output_json(
             mode.as_str(),
@@ -490,7 +497,7 @@ fn plan_previews(
         ));
         planned.push((path, bytes));
     }
-    Ok(())
+    Ok(planned)
 }
 
 impl BuildReport {

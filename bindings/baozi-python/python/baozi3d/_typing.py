@@ -19,6 +19,10 @@ ContactUnknownReason = Union[
     Literal["numeric_indeterminate"], Literal["unsupported_primitive"]
 ]
 
+# Both signed and unsigned recipe integers are represented by Python int.
+ParamKind = Union[Literal["float"], Literal["int"], Literal["uint"], Literal["bool"], Literal["string"]]
+ParamValue = Union[float, int, bool, str]
+
 
 class ImportLimits(typing.TypedDict, total=False):
     """Override individual import limits, leaving omitted limits at their defaults."""
