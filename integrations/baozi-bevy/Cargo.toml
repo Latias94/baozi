@@ -50,6 +50,7 @@ bevy = { version = "0.20", default-features = false, features = ["async_executor
 thiserror = "2"
 
 [dev-dependencies]
+baozi = { version = "0.2.0", path = "../../crates/baozi", default-features = false, features = ["model-csg", "export-gltf", "format-usd", "format-obj", "format-3mf", "postprocess"] }
 bevy = { version = "0.20", default-features = false, features = ["bevy_winit", "x11"] }
 
 [[example]]

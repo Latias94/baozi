@@ -6,7 +6,7 @@ on:
       - ".github/workflows/integrations.yml"
       - ".github/actions/**"
       - "Cargo.toml"
-      - "crates/**"
+      - "crates/**" # Covers model, glTF export, and postprocess inputs to the smoke test.
       - "integrations/baozi-bevy/**"
   push:
     branches: [main]
@@ -61,7 +61,8 @@ jobs:
       - run: cargo check --locked --examples --all-features
       - run: cargo nextest run --locked --lib --no-default-features
       - run: cargo nextest run --locked --lib --no-default-features --features format-fbx,format-usd
-      - run: cargo nextest run --locked --all-features --features bevy/debug_glam_assert
+      - name: Test the integration and downstream GLB loading
+        run: cargo nextest run --locked --all-features --features bevy/debug_glam_assert
       - run: cargo doc --locked --no-deps --all-features
         env:
           RUSTDOCFLAGS: "-D warnings"

@@ -1,0 +1,410 @@
+#![forbid(unsafe_code)]
+#![cfg(all(
+    feature = "format-gltf",
+    feature = "format-obj",
+    feature = "format-usd"
+))]
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use baozi::model::csg::{BooleanOp, CsgControl};
+use baozi::model::external::NoopAssetResolver;
+use baozi::model::material::MaterialDef;
+use baozi::model::ops::{Axis, DeformKind, ShellDirection};
+use baozi::model::profile::Profile2D;
+use baozi::model::recipe::{InstanceNode, NodeDef, TransformDef};
+use baozi::model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
+use baozi::model::{
+    CompileOptions, LoftSection, ModelBudget, Path3D, RecipeBuilder, compile_recipe,
+};
+use baozi::postprocess::{
+    NarrowPositionsToF32, PackUvs, PassContext, PostProcessPass, UvPackDestination,
+};
+use baozi::{AssetPath, ExportMode, Exporter, Importer, MemoryAssetIo, Scene};
+use baozi_bevy::BaoziPlugin;
+use bevy::asset::{
+    AssetPlugin, LoadState, RecursiveDependencyLoadState,
+    io::{AssetSourceBuilder, AssetSourceId, memory::Dir, memory::MemoryAssetReader},
+};
+use bevy::camera::visibility::VisibilityPlugin;
+use bevy::mesh::{MeshVertexAttribute, VertexAttributeValues};
+use bevy::prelude::*;
+use bevy::world_serialization::WorldInstance;
+
+const USDA: &[u8] = br#"#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 0.01
+    upAxis = "Z"
+)
+def Xform "Root" {
+    double3 xformOp:translate = (100, 200, 300)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    def Mesh "Plate" {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (200, 0, 0), (200, 100, 50), (0, 100, 50)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+}
+"#;
+
+const OBJ: &[u8] = b"mtllib plate.mtl\no Plate\n\
+    v -2 1 -1\nv 2 1 -1\nv 2 3 0\nv -2 3 0\n\
+    vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+    usemtl paint\nf 1/1 2/2 3/3\nusemtl trim\nf 1/1 3/3 4/4\n";
+const MTL: &[u8] = b"newmtl paint\nKd 1 1 1\nmap_Kd paint.png\nnewmtl trim\nKd 0 0 1\n";
+const PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 112, 104, 56, 240, 31, 0, 5,
+    4, 2, 128, 60, 158, 3, 128, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[test]
+fn baozi_asset_server_spawns_fresh_downstream_exports() {
+    let cases = [procedural(), z_up_centimeters(), textured_obj()];
+    let mut app = headless(&cases);
+    app.add_plugins(BaoziPlugin::default());
+    app.finish();
+    app.cleanup();
+    for case in &cases {
+        let scene = load_world(&mut app, format!("smoke://{}", case.name));
+        let root = spawn_world(&mut app, scene);
+        // The default Baozi loader maps glTF's +Z front to Bevy's -Z front.
+        let (min, max) = case.bounds;
+        let bounds = ([-max[0], min[1], -max[2]], [-min[0], max[1], -min[2]]);
+        verify_draws(app.world(), root, case, bounds);
+    }
+}
+
+struct Case {
+    name: &'static str,
+    glb: Vec<u8>,
+    bounds: ([f32; 3], [f32; 3]),
+    draws: usize,
+    uv1: bool,
+    textured_draws: usize,
+}
+
+fn procedural() -> Case {
+    let mut sweep = Path3D::polyline(vec![[0.0; 3], [0.0, 2.5, 0.0]], false).unwrap();
+    sweep.up_hint = Some([1.0, 0.0, 0.0]);
+    let foot = Profile2D::rect(1.5, 1.125).unwrap();
+    let sections = [0.0, 1.0].map(|height| LoftSection {
+        profile: foot.clone(),
+        transform: translation([0.0, height, 0.0]),
+        seam_index: Some(0),
+    });
+    let mut builder = RecipeBuilder::new();
+    for (name, base_color) in [
+        ("body", [0.0, 0.0, 1.0, 1.0]),
+        ("foot", [1.0, 0.0, 0.0, 1.0]),
+        ("trim", [1.0, 1.0, 0.0, 1.0]),
+    ] {
+        builder = builder.material(
+            name,
+            MaterialDef {
+                base_color,
+                ..Default::default()
+            },
+        );
+    }
+    let recipe = builder
+        .sweep("stock", Profile2D::rect(4.0, 3.0).unwrap(), sweep, None)
+        .shell(
+            "shell",
+            "stock",
+            0.3125,
+            ShellDirection::Inward,
+            Some(FaceSelector::Facing {
+                dir: [0.0, 1.0, 0.0],
+                angle_tol_deg: 1.0,
+            }),
+            SelectorAssertion::ExactCount(2),
+        )
+        .define("body", paint("shell", "body"))
+        .loft("loft", sections.to_vec(), false, Some(4))
+        .deform(
+            "taper",
+            "loft",
+            DeformKind::Taper {
+                axis: Axis::Y,
+                scale_start: [1.0; 2],
+                scale_end: [0.75, 0.875],
+            },
+            None,
+        )
+        .define("painted_foot", paint("taper", "foot"))
+        .define("foot", shifted("painted_foot", [0.375, -0.75, 0.25]))
+        .box_part("cutter", [1.5, 1.25, 0.75])
+        .bevel_edges(
+            "bevel",
+            "cutter",
+            EdgeSelector::All,
+            0.0625,
+            1,
+            SelectorAssertion::ExactCount(12),
+        )
+        .define("painted_cutter", paint("bevel", "trim"))
+        .define("hole", shifted("painted_cutter", [2.0625, 1.75, -0.125]))
+        .define("tray", boolean(BooleanOp::Union, "body", "foot"))
+        .define("drilled", boolean(BooleanOp::Difference, "tray", "hole"))
+        .root(InstanceNode::new("drilled").transformed(TransformDef {
+            translate: [2.0, 0.625, -1.5],
+            rotate_deg: [0.0, 90.0, 0.0],
+            ..Default::default()
+        }))
+        .build()
+        .unwrap();
+    let mut scene = compile_recipe(
+        &recipe,
+        &ModelBudget::default(),
+        &CompileOptions::default(),
+        &mut NoopAssetResolver,
+        CsgControl::default(),
+    )
+    .unwrap()
+    .scene;
+    PackUvs::default()
+        .with_destination(UvPackDestination::NewSet(1))
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    NarrowPositionsToF32
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    Case {
+        name: "tray.glb",
+        glb: export_glb(&scene, ExportMode::Strict),
+        // The swept body supplies X/Z extrema after the quarter turn. The foot
+        // projects 0.75 m below it before the 0.625 m root elevation.
+        bounds: ([0.5, -0.125, -3.5], [3.5, 3.125, 0.5]),
+        draws: 3,
+        uv1: true,
+        textured_draws: 0,
+    }
+}
+
+fn z_up_centimeters() -> Case {
+    let scene = Importer::default()
+        .read_bytes("plate.usda", USDA)
+        .unwrap()
+        .scene;
+    Case {
+        name: "centimeters.glb",
+        glb: export_glb(&scene, ExportMode::Lenient),
+        // The Z-up stage maps (x, y, z) centimeters to (x, z, -y) meters.
+        bounds: ([1.0, 3.0, -3.0], [3.0, 3.5, -2.0]),
+        draws: 1,
+        uv1: false,
+        textured_draws: 0,
+    }
+}
+
+fn textured_obj() -> Case {
+    let mut io = MemoryAssetIo::new();
+    for (name, bytes) in [("plate.obj", OBJ), ("plate.mtl", MTL), ("paint.png", PNG)] {
+        io.insert(AssetPath::new(name).unwrap(), bytes.to_vec());
+    }
+    let scene = Importer::default()
+        .read_asset(&io, &AssetPath::new("plate.obj").unwrap())
+        .unwrap()
+        .scene;
+    Case {
+        name: "materials.glb",
+        glb: export_glb(&scene, ExportMode::Lenient),
+        bounds: ([-2.0, 1.0, -1.0], [2.0, 3.0, 0.0]),
+        draws: 2,
+        uv1: false,
+        textured_draws: 1,
+    }
+}
+
+fn export_glb(scene: &Scene, mode: ExportMode) -> Vec<u8> {
+    let (glb, _) = Exporter::default()
+        .with_mode(mode)
+        .export_to_bytes("smoke.glb", scene)
+        .unwrap();
+    glb
+}
+
+fn headless(cases: &[Case]) -> App {
+    let dir = Dir::default();
+    for case in cases {
+        dir.insert_asset(Path::new(case.name), case.glb.clone());
+    }
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .register_asset_source(
+            AssetSourceId::Name("smoke".into()),
+            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
+        )
+        .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin));
+    app
+}
+
+fn load_world(app: &mut App, path: String) -> Handle<WorldAsset> {
+    let server = app.world().resource::<AssetServer>().clone();
+    let scene = server.load(path.clone());
+    advance(app, &path, |_| {
+        if let LoadState::Failed(error) = server.load_state(scene.id()) {
+            panic!("{path}: {error}");
+        }
+        match server.recursive_dependency_load_state(scene.id()) {
+            RecursiveDependencyLoadState::Failed(error) => panic!("{path}: {error}"),
+            _ => server.is_loaded_with_dependencies(scene.id()),
+        }
+    });
+    scene
+}
+
+fn spawn_world(app: &mut App, scene: Handle<WorldAsset>) -> Entity {
+    let root = app.world_mut().spawn(WorldAssetRoot(scene)).id();
+    advance(app, "spawned WorldAsset", |world| {
+        world.get::<WorldInstance>(root).is_some_and(|instance| {
+            world
+                .resource::<WorldInstanceSpawner>()
+                .instance_is_ready(**instance)
+        })
+    });
+    root
+}
+
+fn advance(app: &mut App, operation: &str, ready: impl Fn(&World) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update();
+        if ready(app.world()) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {operation}"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn verify_draws(world: &World, root: Entity, case: &Case, bounds: ([f32; 3], [f32; 3])) {
+    let meshes = world.resource::<Assets<Mesh>>();
+    let materials = world.resource::<Assets<StandardMaterial>>();
+    let images = world.resource::<Assets<Image>>();
+    let mut material_ids = HashSet::new();
+    let mut draws = 0;
+    let mut textured_draws = 0;
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let mut pending = vec![root];
+    while let Some(entity) = pending.pop() {
+        if let Some(children) = world.get::<Children>(entity) {
+            pending.extend(children.iter());
+        }
+        let Some(Mesh3d(mesh)) = world.get::<Mesh3d>(entity) else {
+            continue;
+        };
+        let material = &world
+            .get::<MeshMaterial3d<StandardMaterial>>(entity)
+            .unwrap()
+            .0;
+        let mesh = meshes.get(mesh).unwrap();
+        let transform = world.get::<GlobalTransform>(entity).unwrap();
+        material_ids.insert(material.id());
+        if let Some(image) = &materials.get(material).unwrap().base_color_texture {
+            assert_eq!(
+                images.get(image).unwrap().size(),
+                UVec2::ONE,
+                "{}",
+                case.name
+            );
+            textured_draws += 1;
+        }
+        verify_uv(mesh, Mesh::ATTRIBUTE_UV_0, case.name);
+        if case.uv1 {
+            verify_uv(mesh, Mesh::ATTRIBUTE_UV_1, case.name);
+        }
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("{}: drawable has no float3 positions", case.name);
+        };
+        for position in positions {
+            let point = transform.transform_point(Vec3::from_array(*position));
+            assert!(point.is_finite(), "{}: {point}", case.name);
+            min = min.min(point);
+            max = max.max(point);
+        }
+        draws += 1;
+    }
+    assert_eq!(draws, case.draws, "{}: mesh count", case.name);
+    assert_eq!(
+        material_ids.len(),
+        case.draws,
+        "{}: material count",
+        case.name
+    );
+    assert_eq!(
+        textured_draws, case.textured_draws,
+        "{}: textured draws",
+        case.name
+    );
+    for (actual, expected) in [(min, bounds.0), (max, bounds.1)] {
+        assert!(
+            actual.abs_diff_eq(Vec3::from_array(expected), 1e-5),
+            "{}: expected {expected:?}, got {actual}",
+            case.name
+        );
+    }
+    eprintln!(
+        "{}: {draws} draws, UV1={}, bounds {min} to {max}",
+        case.name, case.uv1
+    );
+}
+
+fn verify_uv(mesh: &Mesh, attribute: MeshVertexAttribute, case: &str) {
+    let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(attribute) else {
+        panic!("{case}: drawable is missing {}", attribute.name);
+    };
+    assert!(
+        !uvs.is_empty() && uvs.len() == mesh.count_vertices(),
+        "{case}"
+    );
+    assert!(
+        uvs.iter().flatten().all(|value| value.is_finite()),
+        "{case}"
+    );
+}
+
+fn paint(source: &str, material: &str) -> NodeDef {
+    NodeDef::PaintMaterial {
+        source: source.into(),
+        selector: FaceSelector::All,
+        material: material.into(),
+        assertion: SelectorAssertion::default(),
+    }
+}
+
+fn translation(translate: [f64; 3]) -> TransformDef {
+    TransformDef {
+        translate,
+        ..Default::default()
+    }
+}
+
+fn shifted(source: &str, offset: [f64; 3]) -> NodeDef {
+    NodeDef::Transform {
+        source: source.into(),
+        transform: translation(offset),
+    }
+}
+
+fn boolean(op: BooleanOp, left: &str, right: &str) -> NodeDef {
+    NodeDef::Boolean {
+        op,
+        left: left.into(),
+        right: right.into(),
+        engine: None,
+    }
+}
