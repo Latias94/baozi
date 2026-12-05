@@ -42,6 +42,7 @@ pub(super) fn build_delivery(
         normalize_extent: None,
         preset: Preset::None,
         flip_uvs: false,
+        uv: args.uv,
         optimize: None,
         loss_policy: LossPolicy::Lenient,
         scene: None,

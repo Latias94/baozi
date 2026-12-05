@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use baozi::import::{SharedByteBudget, io::AssetHandle};
 use baozi::model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
-use baozi::model::recipe::compute_build_key;
+use baozi::model::recipe::{ResolvedRecipe, TemplateBudget, compute_build_key};
 use baozi::model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
 use baozi::{
     AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, ExternalRefPolicy,
@@ -17,7 +17,11 @@ use baozi::{
 
 use crate::commands::{importer, paths::canonical_destination};
 
-pub(super) fn read_recipe(path: &Path, budget: &ModelBudget) -> Result<Recipe, ModelError> {
+pub(super) fn read_recipe(
+    path: &Path,
+    raw_pairs: &[(String, String)],
+    budget: &ModelBudget,
+) -> Result<ResolvedRecipe, ModelError> {
     if !fs::metadata(path).map_err(recipe_io_error)?.is_file() {
         return Err(recipe_io_error(io::Error::other("expected a regular file")));
     }
@@ -30,7 +34,7 @@ pub(super) fn read_recipe(path: &Path, budget: &ModelBudget) -> Result<Recipe, M
         .take(budget.max_recipe_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(recipe_io_error)?;
-    Recipe::from_json_bounded(&bytes, budget)
+    Recipe::from_json_with_cli_params(&bytes, raw_pairs, budget, &TemplateBudget::default())
 }
 
 fn recipe_io_error(error: io::Error) -> ModelError {

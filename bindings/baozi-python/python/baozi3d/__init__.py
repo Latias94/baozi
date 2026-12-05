@@ -32,7 +32,7 @@ from ._baozi3d import (
     load_file as load_file,
 )
 from . import model as model
-from ._typing import ImportLimits as ImportLimits, PipelineOptions as PipelineOptions
+from ._typing import ImportLimits as ImportLimits, PackUvsOptions as PackUvsOptions, PipelineOptions as PipelineOptions
 
 __all__ = [
     "Animation",
@@ -57,6 +57,7 @@ __all__ = [
     "MeshQualityReport",
     "Node",
     "ObservedAsset",
+    "PackUvsOptions",
     "PipelineOptions",
     "Primitive",
     "ProgressEvent",

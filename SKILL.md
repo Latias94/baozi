@@ -30,16 +30,21 @@ Save this Recipe v1 JSON as `box.recipe.json`. Each definition uses a snake_case
 ```json
 {
   "schema_version": 1,
-  "defs": {"body": {"op": "box", "size": [1, 1, 1]}},
+  "params": {"width": {"type": "float", "default": 1, "min": 0.5, "max": 2}},
+  "defs": {"body": {"op": "box", "size": [{"$param": "width"}, 1, 1]}},
   "roots": [{"source": "body", "ground": true}]
 }
 ```
 
 ```sh
-baozi build box.recipe.json --out box.glb --lint --fail-on warning --dry-run --json
+baozi build box.recipe.json --out box.glb --param width=1.8 --lint --fail-on warning --dry-run --json
 ```
 
 Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns an empty `written_files` list. Once the plan meets the delivery requirements, rerun without `--dry-run`, check each planned path in `written_files`, and inspect `box.glb` with `baozi inspect box.glb --json`.
+
+Use `sweep` for a profile along a path and `loft` for a solid between sections. Use `shell` for walls, `deform` for bend, twist, or taper, and `bevel_edges` for a single-segment chamfer. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
+
+`build` and `convert` both accept `--pack-uvs`. The default appends an unbound atlas from UV0. Use `--uv-destination replace:0` to pack untextured procedural UV0 in place. Adjust `--uv-padding`, `--uv-resolution`, or `--uv-scope` with packing enabled.
 
 For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
 

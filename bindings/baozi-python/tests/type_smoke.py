@@ -193,3 +193,51 @@ def model_smoke(scene: Scene) -> None:
     assert_type(error.code, str)
     assert_type(error.message, str)
     assert_type(error.node, str | None)
+
+
+def m2_smoke(path: Path, scene: Scene) -> None:
+    from baozi3d import PackUvsOptions, model
+    from baozi3d._baozi3d import canonicalize_recipe_json, compile_recipe_json
+
+    packing = PackUvsOptions(source_set=0, destination="new:1", padding_px=4, target_resolution=256,
+                             scope="global_scene", texel_density="preserve_relative", allow_rotation=True)
+    assert_type(scene.condition(pack_uvs=packing), Scene)
+    assert_type(load_file(path, pipeline={"pack_uvs": packing}), ImportReport)
+    assert_type(load_bytes("part.glb", b"", pack_uvs=True), ImportReport)
+
+    controls = [(0., 0., 0.), (0., 1., 0.), (0., 2., 0.), (0., 3., 0.)]
+    curve = assert_type(model.Path3D.arc(controls[0], 1, (0, 1, 0), (1, 0, 0), 90, 8), model.Path3D)
+    assert_type(model.Path3D.cubic_bezier(controls[0], controls[1], controls[2], controls[3], 6), model.Path3D)
+    assert_type(model.Path3D.catmull_rom(controls, False, 4), model.Path3D)
+    assert_type(model.Path3D.polyline(controls, up_hint=(1, 0, 0), twist_deg=5), model.Path3D)
+    profile = model.Profile2D.rect(1, 1)
+    assert_type(model.Solid.sweep(profile, curve, scale_end=2), model.Solid)
+    n = model.ParamRef("n")
+    height = model.ParamRef("height")
+    count = assert_type(model.clamp(model.abs_(-n), model.min_(1, 2), model.max_(n, 2)), model.ParamExpr)
+    sections = [model.LoftSection(profile), model.LoftSection(profile, translate=(0, height, 0), seam_index=0)]
+    body = assert_type(model.Solid.loft(sections, resample_segments=count), model.Solid)
+    assert_type(body.shell(0.1, direction="outward", open_faces=model.FaceSelector.all(), expect_non_empty=True),
+                model.Solid)
+    assert_type(body.deform(model.DeformKind.bend("y", "z", height)), model.Solid)
+    assert_type(body.deform(model.DeformKind.twist("x", 30), segments=n), model.Solid)
+    assert_type(body.deform(model.DeformKind.taper("y", (1, 1), (1, 2))), model.Solid)
+    assert_type(body.bend("x", "z", 20).twist("y", 30).taper("z", (1, 2), (2, 1)), model.Solid)
+    edges = model.EdgeSelector
+    selected = edges.and_(edges.convex(), edges.all(), edges.or_(edges.dihedral_angle_gt(20),
+                          edges.face_tag("rim", "both")), edges.not_(edges.concave()))
+    assert_type(body.bevel_edges(selected, height / 10, expect_count=n), model.Solid)
+    assert_type(2 * height + model.round(2.5) - model.ceil(1.5) + model.floor(3.9), model.ParamExpr)
+    solid = body.with_params(height=model.Param.float(2, min=1), n=model.Param.int(4))
+    assert_type(solid.to_template_json(), str)
+    assert_type(solid.to_recipe_json(params={"n": 6}), str)
+    assert_type(solid.digest(params={"height": 2.5}), str)
+    assert_type(solid.compile(params={"n": 6}), model.CompiledModel)
+    assembly = model.Assembly(params={"label": model.Param.str("body"), "g": model.Param.bool(False)}).add(
+        solid, name=model.ParamRef("label"), ground=model.ParamRef("g"))
+    template = assert_type(assembly.to_template_json(), str)
+    assert_type(assembly.to_recipe_json(params={"label": "post"}), str)
+    assert_type(assembly.digest(params={"n": 5}), str)
+    assert_type(assembly.compile(params={"g": True}), model.CompiledModel)
+    assert_type(canonicalize_recipe_json(template, params={"n": 8}), tuple[str, str])
+    assert_type(compile_recipe_json(template, params={"g": True}), model.CompiledModel)

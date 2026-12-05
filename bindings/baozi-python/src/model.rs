@@ -7,15 +7,16 @@ use baozi::model::csg::{CsgControl, CsgEngineKind};
 use baozi::model::external::{
     ExternalAssetRequest, ExternalAssetResolver, MemoryAssetResolver, ResolvedExternalAsset,
 };
+use baozi::model::recipe::params::{ParamValue, TemplateBudget};
 use baozi::model::socket::Socket;
 use baozi::model::{
     CompileOptions, CompileStats, CompiledModel as CoreModel, DiagnosticSeverity, ModelBudget,
-    ModelError, ModelLedger, Recipe, compile_recipe,
+    ModelError, ModelErrorKind, ModelLedger, Recipe, compile_recipe,
 };
 use baozi::{ImportLimits, Scene as CoreScene};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyMapping, PyString};
 
 use crate::{control::CancellationToken, error, options::limit_value, scene::Scene};
 
@@ -172,17 +173,73 @@ fn _check_model_encoding(
         .map_err(|err| error::model(py, err))
 }
 
+fn param_values(params: Option<&Bound<'_, PyMapping>>) -> PyResult<BTreeMap<String, ParamValue>> {
+    let mut overrides = BTreeMap::new();
+    let Some(params) = params else {
+        return Ok(overrides);
+    };
+    // Bound Python-to-Rust copies before passing the map to the template resolver.
+    let limits = TemplateBudget::default();
+    let mut remaining = limits.max_override_bytes;
+    let limit_error = || {
+        error::model(
+            params.py(),
+            ModelError::new(
+                ModelErrorKind::BudgetExceeded,
+                "parameter overrides exceed the template budget",
+            ),
+        )
+    };
+    let text = |text: &Bound<'_, PyString>, remaining: &mut usize| -> PyResult<String> {
+        if text.len()? > *remaining {
+            return Err(limit_error());
+        }
+        let text = text.to_cow()?;
+        *remaining = remaining.checked_sub(text.len()).ok_or_else(limit_error)?;
+        Ok(text.into_owned())
+    };
+    for key in params.as_any().try_iter()? {
+        if overrides.len() >= limits.max_params {
+            return Err(limit_error());
+        }
+        let key = key?;
+        let value = params.get_item(&key)?;
+        let key = text(key.cast::<PyString>()?, &mut remaining)?;
+        let (value, bytes) = if value.is_instance_of::<PyBool>() {
+            (ParamValue::Bool(value.extract()?), 1)
+        } else if value.is_instance_of::<PyInt>() {
+            (ParamValue::Int(value.extract()?), 8)
+        } else if value.is_instance_of::<PyFloat>() {
+            (ParamValue::Float(value.extract()?), 8)
+        } else if let Ok(value) = value.cast::<PyString>() {
+            (ParamValue::String(text(value, &mut remaining)?), 0)
+        } else {
+            return Err(PyTypeError::new_err(format!(
+                "parameter {key:?} must be bool, int, float or str"
+            )));
+        };
+        remaining = remaining.checked_sub(bytes).ok_or_else(limit_error)?;
+        if overrides.insert(key, value).is_some() {
+            return Err(PyValueError::new_err("duplicate parameter override"));
+        }
+    }
+    Ok(overrides)
+}
+
 /// Returns canonical v1 recipe JSON and its SHA-256 digest.
 #[pyfunction]
-#[pyo3(signature = (recipe_json, *, budget=None))]
+#[pyo3(signature = (recipe_json, *, params=None, budget=None))]
 fn canonicalize_recipe_json(
     py: Python<'_>,
     recipe_json: &str,
+    params: Option<&Bound<'_, PyMapping>>,
     budget: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<(String, String)> {
     let budget = model_budget(budget)?;
+    let overrides = param_values(params)?;
     py.detach(|| {
-        let recipe = Recipe::from_json_bounded(recipe_json.as_bytes(), &budget)?;
+        let recipe =
+            Recipe::from_json_with_params(recipe_json.as_bytes(), &overrides, &budget)?.recipe;
         Ok((recipe.to_canonical_json()?, recipe.digest()?))
     })
     .map_err(|err| error::model(py, err))
@@ -190,11 +247,12 @@ fn canonicalize_recipe_json(
 
 /// Compiles bounded v1 recipe JSON using assets supplied by the caller.
 #[pyfunction]
-#[pyo3(signature = (recipe_json, *, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, assets=None, cancellation=None))]
+#[pyo3(signature = (recipe_json, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, assets=None, cancellation=None))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn compile_recipe_json(
     py: Python<'_>,
     recipe_json: &str,
+    params: Option<&Bound<'_, PyMapping>>,
     budget: Option<&Bound<'_, PyDict>>,
     engine: &str,
     validate_f32_precision: bool,
@@ -210,6 +268,7 @@ fn compile_recipe_json(
     };
     control.check().map_err(|err| error::model(py, err))?;
     let budget = model_budget(budget)?;
+    let overrides = param_values(params)?;
     let default_engine = match engine {
         "auto" => CsgEngineKind::Auto,
         "exact" => CsgEngineKind::Exact,
@@ -230,7 +289,8 @@ fn compile_recipe_json(
     let built = py
         .detach(|| {
             control.check()?;
-            let recipe = Recipe::from_json_bounded(recipe_json.as_bytes(), &budget)?;
+            let recipe =
+                Recipe::from_json_with_params(recipe_json.as_bytes(), &overrides, &budget)?.recipe;
             compile_recipe(&recipe, &budget, &options, &mut resolver, control)
         })
         .map_err(|err| error::model(py, err))?;

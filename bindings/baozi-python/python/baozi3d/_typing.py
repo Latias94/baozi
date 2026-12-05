@@ -1,6 +1,8 @@
 """Types for the native functions' keyword options."""
 
-from typing import TYPE_CHECKING, Callable, TypedDict
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Callable, Literal, TypedDict
 
 if TYPE_CHECKING:
     from ._baozi3d import ProgressEvent
@@ -26,9 +28,22 @@ class ImportLimits(TypedDict, total=False):
     max_diagnostics: int
 
 
+class PackUvsOptions(TypedDict, total=False):
+    """Configure atlas packing. Destination accepts auto, new:<index>, or replace:<index>."""
+
+    source_set: int
+    destination: str
+    padding_px: int
+    target_resolution: int
+    scope: Literal["per_material", "global_scene"]
+    texel_density: Literal["normalize_mesh_local_area", "preserve_relative"]
+    allow_rotation: bool
+
+
 class PipelineOptions(TypedDict, total=False):
     """Select conditioning passes by name."""
 
+    pack_uvs: PackUvsOptions | bool | None
     triangulate: bool
     remove_degenerates: bool
     generate_normals: bool

@@ -1099,3 +1099,40 @@ def test_numpy_accessor_lookup_recovers_after_failures():
         # A NumPy version may expose asarray through its multiarray implementation.
         assert primitive.positions().shape == (3, 3)
     """)
+
+
+def test_pack_uvs_preserves_bound_uvs_and_rejects_their_replacement():
+    path = CORPUS / "gltf_import/skinned_valid.gltf"
+    original = baozi3d.load_file(path).scene
+    source = original.meshes[0].primitives[0].texcoords()
+    options = baozi3d.PackUvsOptions(source_set=0, destination="auto", padding_px=4, target_resolution=128,
+                                     scope="global_scene", texel_density="preserve_relative", allow_rotation=False)
+    packed = original.condition(pack_uvs=options).meshes[0].primitives[0]
+    assert len(original.meshes[0].primitives[0].texcoord_sets) == 1
+    assert len(packed.texcoord_sets) == 2
+    np.testing.assert_array_equal(packed.texcoords(), source)
+    atlas = packed.texcoords(set=1)
+    assert np.all((atlas >= 4 / 128) & (atlas <= 1 - 4 / 128))
+    for report in (baozi3d.load_bytes(path.name, path.read_bytes(), pipeline={"pack_uvs": options}),
+                   baozi3d.load_file(path, pack_uvs=options)):
+        np.testing.assert_array_equal(report.scene.meshes[0].primitives[0].texcoords(set=1), atlas)
+    with pytest.raises(baozi3d.BaoziPostProcessError, match="sampled"):
+        original.condition(pack_uvs={"destination": "replace:0"})
+
+
+def test_pack_uvs_procedural_replacement_and_pipeline_order():
+    original = baozi3d.model.Solid.box((2, 2, 2)).compile().scene
+    stages = []
+    packed = original.condition({"generate_tangents": True}, pack_uvs={"destination": "replace:0"},
+                                on_progress=lambda event: stages.append(event.stage))
+    assert stages.index("pack_uvs") < stages.index("generate_tangents")
+    source = original.meshes[0].primitives[0]
+    target = packed.meshes[0].primitives[0]
+    assert len(target.texcoord_sets) == len(source.texcoord_sets) == 1
+    assert np.all((target.texcoords() >= 0) & (target.texcoords() <= 1))
+    assert not np.array_equal(target.texcoords(), source.texcoords())
+    for options in [True, {"destination": "new:1"}]:
+        assert len(original.condition(pack_uvs=options).meshes[0].primitives[0].texcoord_sets) == 2
+    assert len(original.condition(pack_uvs=False).meshes[0].primitives[0].texcoord_sets) == 1
+    with pytest.raises(ValueError, match="destination"):
+        original.condition(pack_uvs={"destination": "replace:-1"})

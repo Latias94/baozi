@@ -248,17 +248,18 @@ impl Scene {
     }
 
     /// Returns a new scene with the selected conditioning passes applied.
-    #[pyo3(signature = (pipeline=None, *, cancellation=None, on_progress=None))]
+    #[pyo3(signature = (pipeline=None, *, pack_uvs=None, cancellation=None, on_progress=None))]
     fn condition(
         &self,
         py: Python<'_>,
         pipeline: Option<&Bound<'_, PyDict>>,
+        pack_uvs: Option<&Bound<'_, PyAny>>,
         cancellation: Option<&Bound<'_, CancellationToken>>,
         on_progress: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let flags = options::pipeline_flags(pipeline)?;
+        let passes = options::PipelineOptions::parse(pipeline, pack_uvs)?;
         let control = OperationControl::new(py, cancellation, on_progress)?;
-        if flags.is_empty() {
+        let Some(pipeline) = passes.pipeline() else {
             if let Some(progress) = &control.progress {
                 py.detach(|| progress.report("complete", Some(1.0), None));
             }
@@ -268,8 +269,8 @@ impl Scene {
                 .check_cancelled()
                 .map_err(|err| error::postprocess(py, err, Vec::new()))?;
             return Ok(self.unchanged_snapshot());
-        }
-        self.process(py, Pipeline::from_flags(flags), &control)
+        };
+        self.process(py, pipeline, &control)
     }
 
     /// Returns a new scene with its authored bounds centered, grounded, or scaled.
@@ -626,7 +627,7 @@ mod tests {
                 (scene.quality(py, None).err().unwrap(), "eval.validation"),
                 (
                     scene
-                        .condition(py, Some(&pipeline), None, None)
+                        .condition(py, Some(&pipeline), None, None, None)
                         .err()
                         .unwrap(),
                     "postprocess.validation",

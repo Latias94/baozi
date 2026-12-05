@@ -3,7 +3,7 @@
 mod assets;
 mod publish;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
@@ -13,8 +13,9 @@ use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportMode, Exporter};
 use baozi::model::csg::CsgControl;
 use baozi::model::lower::validate_f32_quantization_safety;
-use baozi::model::recipe::compute_build_key;
+use baozi::model::recipe::{ParamValue, compute_build_key};
 use baozi::model::{CompileOptions, DiagnosticSeverity, ModelBudget, compile_recipe};
+use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope, UvTexelDensity};
 use baozi::{CancellationToken, ImportLimits, PassContext, Scene, Severity};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 #[derive(Serialize)]
 struct BuildReport {
     recipe: String,
+    resolved_params: BTreeMap<String, ParamValue>,
     recipe_digest: Option<String>,
     build_key: Option<String>,
     output: String,
@@ -45,6 +47,7 @@ pub(super) fn run(
 ) -> Result<Outcome, Box<dyn Error>> {
     let mut report = BuildReport {
         recipe: args.recipe.display().to_string(),
+        resolved_params: BTreeMap::new(),
         recipe_digest: None,
         build_key: None,
         output: args.out.display().to_string(),
@@ -98,8 +101,10 @@ fn build(
             .to_owned(),
     };
     let budget = ModelBudget::default();
-    let recipe = assets::read_recipe(&recipe_path, &budget)
+    let pairs = param_pairs(&args.params)?;
+    let resolved = assets::read_recipe(&recipe_path, &pairs, &budget)
         .map_err(|error| format!("read recipe {}: {error}", args.recipe.display()))?;
+    report.resolved_params = resolved.resolved_params;
     let mut resolver = assets::Resolver::new(asset_root, recipe_path, args.strict, cancellation)?;
     let control = CsgControl {
         cancel: Some(cancellation),
@@ -111,7 +116,7 @@ fn build(
         check_coarse_overlap: args.check_overlap,
         ..CompileOptions::default()
     };
-    let mut compiled = compile_recipe(&recipe, &budget, &options, &mut resolver, control)?;
+    let mut compiled = compile_recipe(&resolved.recipe, &budget, &options, &mut resolver, control)?;
     let mut context = PassContext::default().with_cancellation(cancellation.clone());
     let (pipeline, compression, normal_handedness) =
         convert::build_delivery(args, ImportLimits::default(), &mut context);
@@ -131,6 +136,9 @@ fn build(
     });
     if matches!(extension.as_str(), "gltf" | "obj") {
         key_options["filename"] = json!(filename);
+    }
+    if let Some(pack) = args.uv.pass() {
+        key_options["pack_uvs"] = packing_key_options(pack)?;
     }
     report.build_key = Some(compute_build_key(
         &compiled.build_key,
@@ -223,6 +231,52 @@ fn build(
         report.written_files.clone_from(&report.planned_files);
     }
     Ok(Outcome::Success)
+}
+
+fn param_pairs(entries: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut seen = BTreeSet::new();
+    entries
+        .iter()
+        .map(|entry| {
+            let (key, value) = entry
+                .split_once('=')
+                .filter(|(key, _)| !key.is_empty())
+                .ok_or_else(|| format!("expected --param KEY=VALUE, got {entry:?}"))?;
+            if !seen.insert(key) {
+                return Err(format!("duplicate --param key {key:?}"));
+            }
+            Ok((key.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
+    let destination = match pack.destination {
+        UvPackDestination::AutoNewSet => "auto".to_string(),
+        UvPackDestination::Replace(n) => format!("replace:{n}"),
+        UvPackDestination::NewSet(n) => format!("new:{n}"),
+        _ => return Err("unknown UV packing destination"),
+    };
+    let scope = match pack.scope {
+        UvPackScope::GlobalScene => "scene",
+        UvPackScope::PerMaterial => "per-material",
+        _ => return Err("unknown UV packing scope"),
+    };
+    let density = match pack.texel_density {
+        UvTexelDensity::NormalizeMeshLocalArea => "normalize-mesh-local-area",
+        UvTexelDensity::PreserveRelative => "preserve-relative",
+        _ => return Err("unknown UV texel density"),
+    };
+    Ok(json!({
+        "algorithm_version": PackUvs::ALGORITHM_VERSION,
+        "source_set": pack.source_set,
+        "destination": destination,
+        "padding_px": pack.padding_px,
+        "target_resolution": pack.target_resolution,
+        "scope": scope,
+        "texel_density": density,
+        "allow_rotation": pack.allow_rotation,
+    }))
 }
 
 fn output_format(args: &BuildArgs) -> Result<(&str, String), Box<dyn Error>> {

@@ -217,24 +217,34 @@ and target lists are sorted alphabetically.
 
 `build RECIPE --out OUTPUT` compiles a Recipe v1 JSON file. Save this as `box.recipe.json`.
 `defs` maps names to operations with snake_case `op` tags. `roots` places those definitions
-in the scene by `source`. The box is one meter per side, and `ground` places its base at `Y = 0`.
+in the scene by `source`. By default the box is one meter per side, and `ground` places its base at `Y = 0`.
 
 ```json
 {
   "schema_version": 1,
-  "defs": {"body": {"op": "box", "size": [1, 1, 1]}},
+  "params": {"width": {"type": "float", "default": 1, "min": 0.5, "max": 2}},
+  "defs": {"body": {"op": "box", "size": [{"$param": "width"}, 1, 1]}},
   "roots": [{"source": "body", "ground": true}]
 }
 ```
 
 ```sh
-baozi build box.recipe.json -o box.glb --target bevy --lint --fail-on warning \
+baozi build box.recipe.json -o box.glb --param width=1.8 --target bevy --lint --fail-on warning \
   --render preview.png --mode clay,normals --dry-run --json
-baozi build box.recipe.json -o box.glb --target bevy --lint --fail-on warning \
+baozi build box.recipe.json -o box.glb --param width=1.8 --target bevy --lint --fail-on warning \
   --render preview.png --mode clay,normals --json
 baozi inspect box.glb --json
 ```
 
+`sweep` carries a profile along a path, and `loft` joins ordered profile sections. Use `shell`
+to hollow a convex solid, `deform` to bend, twist, or taper it, and `bevel_edges` to apply a
+single-segment chamfer to selected convex edges.
+
+- Declare `float`, `int`, `bool`, or `string` values in `params`. Reference a value with
+  `{"$param":"width"}` or compute a numeric field with `{"$expr":"width / 2"}`.
+  Repeat `--param KEY=VALUE` once per overridden key. Omitted keys use their declared defaults.
+- `--pack-uvs` uses the same atlas settings as `convert`. Use `--uv-destination replace:0`
+  to deliver a packed UV0 on an untextured procedural mesh.
 - The output extension selects `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, or `.usdz`.
   `--target unity|unreal|godot|bevy|web` applies an engine delivery profile.
   Use `--normal-handedness auto|opengl|directx` to control normal-map handling and `--strict` for
@@ -267,10 +277,12 @@ companions before the primary file and roll back committed changes on error. A c
 can see sidecars from different builds during replacement. For concurrent readers, use `.glb`
 with atomic publication or publish into a fresh directory and expose it after the build succeeds.
 
-`--json` writes one report with `recipe`, `recipe_digest`, `build_key`, `output`, `dry_run`,
+`--json` writes one report with `recipe`, `resolved_params`, `recipe_digest`, `build_key`, `output`, `dry_run`,
 `counts`, `diagnostics`, `lint`, `renders`, `planned_files`, and `written_files`. The
-`recipe_digest` identifies the canonical recipe. The `build_key` also accounts for recursive
-external dependency contents, the kernel version, and effective engine and target options.
+`resolved_params` object includes all effective values. The `recipe_digest` identifies the
+canonical resolved recipe, so unused parameter values only affect the report. The `build_key` also accounts for recursive
+external dependency contents, the kernel version, and effective engine and target options. Enabling UV packing also
+includes the packing algorithm version and effective layout options in the delivery key.
 For glTF and OBJ, the output basename also contributes to the key because it can appear in
 sidecar references. The parent directory is excluded.
 `planned_files` lists the primary output, any sidecars, and any preview PNGs. `written_files`
@@ -294,6 +306,13 @@ new companions and restore replaced ones.
 - `--target unity|unreal|godot|bevy|web` applies an engine delivery profile as described below.
 - `--normal-handedness opengl|directx` selects the convention for tangent-space normals. `directx` inverts green on supported normal maps, including for glTF and GLB. `opengl` preserves green.
 - `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF. Use `--optimize=false` to disable these optimization passes for a preset or engine target.
+- `--pack-uvs` packs UV0 islands before tangent generation, including with `--preset none`.
+  `--uv-destination auto` (default) appends a common unbound UV set. `new:N` requires N to be
+  the next available set on every participating primitive. `replace:N` writes an existing set
+  when texture bindings and tangent dependencies permit it. `--uv-padding PX` defaults to 4 px
+  on each side at `--uv-resolution PX` (default 1024). Choose `--uv-scope per-material`
+  (default) or `--uv-scope scene` for one shared atlas. These flags also apply to `build`.
+  GLB can carry the extra set. OBJ exports UV0 and reports the additional set as a loss.
 - `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence.
 - `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. The `web` preset and target default to `meshopt`. Other presets and targets default to `none`.
 - `--texture-format preserve|png|jpeg|webp|web|ktx2` transcodes supported textures after geometry processing. `preserve` leaves images within the size cap unchanged. Resized JPEG and WebP images keep their encoding, and other resized images become PNG. `png` converts supported images to PNG, `jpeg` encodes opaque color maps, and `web` selects JPEG for opaque color maps and lossless WebP for other maps. Selecting `web`, `webp`, or `ktx2` explicitly requires `.gltf` or `.glb` output.

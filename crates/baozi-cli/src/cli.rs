@@ -306,6 +306,8 @@ pub(crate) struct ConvertArgs {
     /// Select tangent-space normal Y. DirectX inverts the green channel.
     #[arg(long, value_enum)]
     pub(crate) normal_handedness: Option<NormalHandedness>,
+    #[command(flatten)]
+    pub(crate) uv: delivery::UvPackArgs,
     /// Reflect V when postprocessing does not set a target UV origin.
     #[arg(long)]
     pub(crate) flip_uvs: bool,

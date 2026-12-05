@@ -157,6 +157,7 @@ impl PresetOptions {
         let decode_limits = DecodeLimits::from_import_limits(limits);
         let transcoder = self.transcoder(decode_limits);
         let flip_green = self.normal_handedness(args) == NormalHandedness::Directx;
+        let packing = args.uv.pass();
         let mut pipeline = match args.preset {
             Preset::None if args.target.is_some() => Pipeline::from_flags(
                 Flags::TRIANGULATE
@@ -172,6 +173,7 @@ impl PresetOptions {
                     && target_space.is_none()
                     && transcoder.is_none()
                     && normalization.is_none()
+                    && packing.is_none()
                     && !flip_green =>
             {
                 return None;
@@ -191,6 +193,9 @@ impl PresetOptions {
                 .with_target_space(target_space.take().unwrap_or(default_space)),
         }
         .with_flags(flags);
+        if let Some(pack) = packing {
+            pipeline = pipeline.insert_before(Flags::GENERATE_TANGENTS, pack);
+        }
         if use_material_tangents {
             pipeline =
                 pipeline.insert_after(Flags::GENERATE_TANGENTS, GenerateBakedTextureTangents);

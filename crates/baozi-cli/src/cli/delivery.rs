@@ -2,10 +2,69 @@
 
 use std::path::PathBuf;
 
+use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope};
 use clap::{Args, ValueEnum};
 use serde::Serialize;
 
 use super::{ImportArgs, finite_seconds};
+
+#[derive(Clone, Copy, Args)]
+pub(crate) struct UvPackArgs {
+    /// Pack UV0 islands into an atlas before tangent generation.
+    #[arg(long)]
+    pack_uvs: bool,
+    /// Padding on each side of an island in pixels [default: 4].
+    #[arg(long, requires = "pack_uvs", value_name = "PX")]
+    uv_padding: Option<u32>,
+    /// Square atlas resolution in pixels [default: 1024].
+    #[arg(long, requires = "pack_uvs", value_name = "PX")]
+    uv_resolution: Option<u32>,
+    /// Group islands by material or share one atlas across the scene [default: per-material].
+    #[arg(long, requires = "pack_uvs", value_enum)]
+    uv_scope: Option<AtlasScope>,
+    /// Append an unbound UV set (auto or new:N), or replace an unbound set (replace:N).
+    #[arg(long, visible_alias = "uv-dest", requires = "pack_uvs", value_parser = parse_destination,
+          value_name = "auto|new:N|replace:N")]
+    uv_destination: Option<UvPackDestination>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AtlasScope {
+    PerMaterial,
+    Scene,
+}
+
+fn parse_destination(value: &str) -> Result<UvPackDestination, &'static str> {
+    const EXPECTED: &str = "expected auto, new:N or replace:N with a zero-based UV set index";
+    match value {
+        "auto" => Ok(UvPackDestination::AutoNewSet),
+        "replace0" => Ok(UvPackDestination::Replace(0)),
+        _ => {
+            let (policy, index) = value.split_once(':').ok_or(EXPECTED)?;
+            let index = index.parse::<u32>().map_err(|_| EXPECTED)?;
+            match policy {
+                "new" => Ok(UvPackDestination::NewSet(index)),
+                "replace" => Ok(UvPackDestination::Replace(index)),
+                _ => Err(EXPECTED),
+            }
+        }
+    }
+}
+
+impl UvPackArgs {
+    pub(crate) fn pass(&self) -> Option<PackUvs> {
+        self.pack_uvs.then(|| {
+            PackUvs::default()
+                .with_padding_px(self.uv_padding.unwrap_or(4))
+                .with_target_resolution(self.uv_resolution.unwrap_or(1024))
+                .with_scope(match self.uv_scope.unwrap_or(AtlasScope::PerMaterial) {
+                    AtlasScope::PerMaterial => UvPackScope::PerMaterial,
+                    AtlasScope::Scene => UvPackScope::GlobalScene,
+                })
+                .with_destination(self.uv_destination.unwrap_or(UvPackDestination::AutoNewSet))
+        })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]

@@ -10,6 +10,7 @@ mod export;
 mod mesh;
 mod model;
 mod options;
+mod path;
 mod profile;
 mod report;
 mod scene;
@@ -36,17 +37,19 @@ fn repr_option(value: Option<impl std::fmt::Debug>) -> String {
 
 /// Loads a file and resolves related assets relative to its directory.
 #[pyfunction]
-#[pyo3(signature = (path, *, mode="lenient", limits=None, pipeline=None, cancellation=None, on_progress=None))]
+#[pyo3(signature = (path, *, mode="lenient", limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
+#[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn load_file(
     py: Python<'_>,
     path: PathBuf,
     mode: &str,
     limits: Option<&Bound<'_, PyDict>>,
     pipeline: Option<&Bound<'_, PyDict>>,
+    pack_uvs: Option<&Bound<'_, PyAny>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
     on_progress: Option<Py<PyAny>>,
 ) -> PyResult<ImportReport> {
-    let options = LoadOptions::parse(mode, limits, pipeline)?;
+    let options = LoadOptions::parse(mode, limits, pipeline, pack_uvs)?;
     let control = OperationControl::new(py, cancellation, on_progress)?;
     let report = py.detach(|| control.importer(options.importer()).read_file(path));
     control.check_callback(py)?;
@@ -56,7 +59,7 @@ fn load_file(
 
 /// Loads a self-contained byte string using its name as a format hint.
 #[pyfunction]
-#[pyo3(signature = (name, data, *, mode="lenient", limits=None, pipeline=None, cancellation=None, on_progress=None))]
+#[pyo3(signature = (name, data, *, mode="lenient", limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn load_bytes(
     py: Python<'_>,
@@ -65,10 +68,11 @@ fn load_bytes(
     mode: &str,
     limits: Option<&Bound<'_, PyDict>>,
     pipeline: Option<&Bound<'_, PyDict>>,
+    pack_uvs: Option<&Bound<'_, PyAny>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
     on_progress: Option<Py<PyAny>>,
 ) -> PyResult<ImportReport> {
-    let options = LoadOptions::parse(mode, limits, pipeline)?;
+    let options = LoadOptions::parse(mode, limits, pipeline, pack_uvs)?;
     let control = OperationControl::new(py, cancellation, on_progress)?;
     let input = data.as_bytes();
     let input_limit = options
@@ -116,6 +120,7 @@ fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Material>()?;
     module.add_class::<Animation>()?;
     model::register(module)?;
+    path::register(module)?;
     module.add_class::<profile::Profile2D>()?;
     module.add_class::<Mesh>()?;
     module.add_class::<Primitive>()?;

@@ -18,13 +18,19 @@ For procedural geometry, save this Recipe v1 JSON as `box.recipe.json`.
 ```json
 {
   "schema_version": 1,
-  "defs": {"body": {"op": "box", "size": [1, 1, 1]}},
+  "params": {"width": {"type": "float", "default": 1, "min": 0.5, "max": 2}},
+  "defs": {"body": {"op": "box", "size": [{"$param": "width"}, 1, 1]}},
   "roots": [{"source": "body", "ground": true}]
 }
 ```
 
-Run `baozi build box.recipe.json --out box.glb --dry-run --json` and check `planned_files`.
+Run `baozi build box.recipe.json --out box.glb --param width=1.8 --dry-run --json` and check `planned_files`.
 Rerun without `--dry-run` to publish the asset and check `written_files`.
+Recipe v1 supports `sweep`, `loft`, `shell`, `deform`, and `bevel_edges`. Repeat `--param KEY=VALUE`
+for distinct declared parameters and inspect `resolved_params` in the build report.
+Both `build` and `convert` accept `--pack-uvs` to append an unbound atlas from UV0.
+Use `--uv-destination replace:0` for untextured procedural UV0 and `--uv-padding`,
+`--uv-resolution`, and `--uv-scope` to control the layout.
 
 - [SKILL.md](SKILL.md): Agent workflow for recipe builds, linting, rendering, dry-run conversion, and delivery verification
 - [crates/baozi-cli/README.md](crates/baozi-cli/README.md): Complete `baozi` CLI reference, JSON report schemas, install channels, completions, and man pages

@@ -1,10 +1,15 @@
 use std::borrow::Cow;
 
-use baozi::postprocess::{NormalizeAnchor, NormalizeMode, NormalizeScene};
-use baozi::{ExportMode, ImportLimits, ImportMode, Importer, PostProcessError, PostProcessFlags};
+use baozi::postprocess::{
+    NormalizeAnchor, NormalizeMode, NormalizeScene, PackUvs, UvPackDestination, UvPackScope,
+    UvTexelDensity,
+};
+use baozi::{
+    ExportMode, ImportLimits, ImportMode, Importer, Pipeline, PostProcessError, PostProcessFlags,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict};
+use pyo3::types::{PyBool, PyDict, PyMapping};
 
 use crate::error;
 
@@ -12,7 +17,7 @@ use crate::error;
 pub(crate) struct LoadOptions {
     mode: ImportMode,
     pub limits: ImportLimits,
-    flags: PostProcessFlags,
+    passes: PipelineOptions,
 }
 
 impl LoadOptions {
@@ -20,6 +25,7 @@ impl LoadOptions {
         mode: &str,
         limits: Option<&Bound<'_, PyDict>>,
         pipeline: Option<&Bound<'_, PyDict>>,
+        pack_uvs: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mode = if strict(mode)? {
             ImportMode::Strict
@@ -29,7 +35,7 @@ impl LoadOptions {
         Ok(Self {
             mode,
             limits: import_limits(limits)?,
-            flags: pipeline_flags(pipeline)?,
+            passes: PipelineOptions::parse(pipeline, pack_uvs)?,
         })
     }
 
@@ -37,10 +43,9 @@ impl LoadOptions {
         let importer = Importer::default()
             .with_mode(self.mode)
             .with_limits(self.limits);
-        if self.flags.is_empty() {
-            importer
-        } else {
-            importer.with_flags(self.flags)
+        match self.passes.pipeline() {
+            Some(pipeline) => importer.with_postprocess(pipeline),
+            None => importer,
         }
     }
 }
@@ -109,29 +114,123 @@ pub(crate) fn limit_value<'py, T: for<'a> FromPyObject<'a, 'py>>(
     value.extract().map_err(Into::into)
 }
 
-pub(crate) fn pipeline_flags(config: Option<&Bound<'_, PyDict>>) -> PyResult<PostProcessFlags> {
-    use PostProcessFlags as Flags;
-    let mut flags = Flags::empty();
-    if let Some(config) = config {
-        for (key, value) in config.copy()?.iter() {
-            let flag = match key.extract::<Cow<'_, str>>()?.as_ref() {
-                "triangulate" => Flags::TRIANGULATE,
-                "remove_degenerates" => Flags::REMOVE_DEGENERATES,
-                "generate_normals" => Flags::GENERATE_NORMALS,
-                "generate_tangents" => Flags::GENERATE_TANGENTS,
-                "unify_vertices" => Flags::UNIFY_AND_JOIN_VERTICES,
-                "generate_bounds" => Flags::GENERATE_BOUNDS,
-                "optimize_vertex_cache" => Flags::OPTIMIZE_VERTEX_CACHE,
-                key => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown pipeline option {key:?}"
-                    )));
-                }
-            };
-            flags.set(flag, value.extract()?);
+#[derive(Clone, Copy)]
+pub(crate) struct PipelineOptions {
+    flags: PostProcessFlags,
+    pack: Option<PackUvs>,
+}
+
+impl PipelineOptions {
+    pub fn parse(
+        config: Option<&Bound<'_, PyDict>>,
+        pack_uvs: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        use PostProcessFlags as Flags;
+        let mut flags = Flags::empty();
+        let mut pack = pack_uvs.map(parse_pack).transpose()?.flatten();
+        if let Some(config) = config {
+            for (key, value) in config.copy()?.iter() {
+                let flag = match key.extract::<Cow<'_, str>>()?.as_ref() {
+                    "triangulate" => Flags::TRIANGULATE,
+                    "remove_degenerates" => Flags::REMOVE_DEGENERATES,
+                    "generate_normals" => Flags::GENERATE_NORMALS,
+                    "generate_tangents" => Flags::GENERATE_TANGENTS,
+                    "unify_vertices" => Flags::UNIFY_AND_JOIN_VERTICES,
+                    "generate_bounds" => Flags::GENERATE_BOUNDS,
+                    "optimize_vertex_cache" => Flags::OPTIMIZE_VERTEX_CACHE,
+                    "pack_uvs" => {
+                        if pack_uvs.is_some() {
+                            return Err(PyValueError::new_err("pack_uvs specified twice"));
+                        }
+                        pack = parse_pack(&value)?;
+                        continue;
+                    }
+                    key => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown pipeline option {key:?}"
+                        )));
+                    }
+                };
+                flags.set(flag, value.extract()?);
+            }
+        }
+        Ok(Self { flags, pack })
+    }
+
+    pub fn pipeline(self) -> Option<Pipeline> {
+        let pipeline = Pipeline::from_flags(self.flags);
+        match self.pack {
+            Some(pack) => Some(pipeline.insert_before(PostProcessFlags::GENERATE_TANGENTS, pack)),
+            None if self.flags.is_empty() => None,
+            None => Some(pipeline),
         }
     }
-    Ok(flags)
+}
+
+fn parse_pack(value: &Bound<'_, PyAny>) -> PyResult<Option<PackUvs>> {
+    let mut pack = PackUvs::default();
+    if value.is_none() {
+        return Ok(None);
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Ok(value.extract::<bool>()?.then_some(pack));
+    }
+    for pair in value.cast::<PyMapping>()?.items()?.iter() {
+        let (key, value): (String, Bound<'_, PyAny>) = pair.extract()?;
+        match key.as_str() {
+            "source_set" => pack.source_set = limit_value(&key, &value)?,
+            "padding_px" => pack.padding_px = limit_value(&key, &value)?,
+            "target_resolution" => pack.target_resolution = limit_value(&key, &value)?,
+            "allow_rotation" => pack.allow_rotation = value.extract()?,
+            "destination" => pack.destination = destination(&value.extract::<Cow<'_, str>>()?)?,
+            "scope" => {
+                pack.scope = match value.extract::<Cow<'_, str>>()?.as_ref() {
+                    "per_material" => UvPackScope::PerMaterial,
+                    "global_scene" => UvPackScope::GlobalScene,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "scope must be per_material or global_scene",
+                        ));
+                    }
+                }
+            }
+            "texel_density" => {
+                pack.texel_density = match value.extract::<Cow<'_, str>>()?.as_ref() {
+                    "normalize_mesh_local_area" => UvTexelDensity::NormalizeMeshLocalArea,
+                    "preserve_relative" => UvTexelDensity::PreserveRelative,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "texel_density must be normalize_mesh_local_area or preserve_relative",
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown pack_uvs option {key:?}"
+                )));
+            }
+        }
+    }
+    Ok(Some(pack))
+}
+
+fn destination(value: &str) -> PyResult<UvPackDestination> {
+    if value == "auto" {
+        return Ok(UvPackDestination::AutoNewSet);
+    }
+    if let Some((kind, index)) = value.split_once(':')
+        && let Ok(index) = index.parse::<u32>()
+    {
+        match kind {
+            "replace" => return Ok(UvPackDestination::Replace(index)),
+            "new" => return Ok(UvPackDestination::NewSet(index)),
+            _ => (),
+        }
+    }
+    Err(PyValueError::new_err(
+        "destination must be auto, new:<index>, or replace:<index>",
+    ))
 }
 
 pub(crate) fn normalization(

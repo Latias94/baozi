@@ -1,11 +1,11 @@
 import builtins
 from os import PathLike
-from typing import Literal, NoReturn, Sequence, TypedDict, final
+from typing import Literal, Mapping, NoReturn, Sequence, TypedDict, final
 
 import numpy as np
 from numpy.typing import NDArray
 
-from ._typing import ImportLimits, ModelBudget, PipelineOptions, _ProgressCallback
+from ._typing import ImportLimits, ModelBudget, PackUvsOptions, PipelineOptions, _ProgressCallback
 
 __all__ = [
     "Animation",
@@ -44,6 +44,10 @@ __all__ = [
     "canonicalize_recipe_json",
     "compile_recipe_json",
     "_check_model_encoding",
+    "_validate_polyline",
+    "_path_arc",
+    "_path_cubic_bezier",
+    "_path_catmull_rom",
 ]
 
 _Mode = Literal["lenient", "strict"]
@@ -60,6 +64,7 @@ def load_file(
     mode: _Mode = "lenient",
     limits: ImportLimits | None = None,
     pipeline: PipelineOptions | None = None,
+    pack_uvs: PackUvsOptions | bool | None = None,
     cancellation: CancellationToken | None = None,
     on_progress: _ProgressCallback | None = None,
 ) -> ImportReport: ...
@@ -70,6 +75,7 @@ def load_bytes(
     mode: _Mode = "lenient",
     limits: ImportLimits | None = None,
     pipeline: PipelineOptions | None = None,
+    pack_uvs: PackUvsOptions | bool | None = None,
     cancellation: CancellationToken | None = None,
     on_progress: _ProgressCallback | None = None,
 ) -> ImportReport: ...
@@ -114,6 +120,7 @@ class Scene:
         self,
         pipeline: PipelineOptions | None = None,
         *,
+        pack_uvs: PackUvsOptions | bool | None = None,
         cancellation: CancellationToken | None = None,
         on_progress: _ProgressCallback | None = None,
     ) -> Scene: ...
@@ -455,10 +462,19 @@ class Profile2D:
     def fillet_corner(self, index: int, radius: float, segments: int = 6) -> Profile2D: ...
 
 
-def canonicalize_recipe_json(recipe_json: str, *, budget: ModelBudget | None = None) -> tuple[str, str]: ...
+def _validate_polyline(points: Sequence[Sequence[float]], closed: bool) -> None: ...
+def _path_arc(center: Sequence[float], radius: float, normal: Sequence[float], start_dir: Sequence[float],
+              angle_deg: float, segments: int) -> tuple[list[list[float]], bool]: ...
+def _path_cubic_bezier(p0: Sequence[float], p1: Sequence[float], p2: Sequence[float], p3: Sequence[float],
+                       segments: int) -> tuple[list[list[float]], bool]: ...
+def _path_catmull_rom(control_points: Sequence[Sequence[float]], closed: bool,
+                      segments_per_span: int) -> tuple[list[list[float]], bool]: ...
+
+def canonicalize_recipe_json(recipe_json: str, *, params: Mapping[str, float | int | bool | str] | None = None, budget: ModelBudget | None = None) -> tuple[str, str]: ...
 def compile_recipe_json(
     recipe_json: str,
     *,
+    params: Mapping[str, float | int | bool | str] | None = None,
     budget: ModelBudget | None = None,
     engine: Literal["auto", "exact", "robust"] = "auto",
     validate_f32_precision: bool = False,

@@ -14,6 +14,11 @@ pub(crate) struct BuildArgs {
     /// Input Recipe v1 JSON file.
     #[arg(value_name = "RECIPE")]
     pub(crate) recipe: PathBuf,
+    /// Override a declared recipe parameter. Repeat once per key.
+    #[arg(long = "param", value_name = "KEY=VALUE")]
+    pub(crate) params: Vec<String>,
+    #[command(flatten)]
+    pub(crate) uv: super::delivery::UvPackArgs,
     /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, or .usdz).
     #[arg(short, long, value_name = "OUTPUT")]
     pub(crate) out: PathBuf,
