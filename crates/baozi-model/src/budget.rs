@@ -68,6 +68,7 @@ pub struct ModelUsage {
 pub struct ModelLedger {
     budget: ModelBudget,
     usage: ModelUsage,
+    work_steps: usize,
     active: Vec<String>,
 }
 
@@ -77,6 +78,7 @@ impl ModelLedger {
         Self {
             budget: budget.clone(),
             usage: ModelUsage::default(),
+            work_steps: 0,
             active: Vec::new(),
         }
     }
@@ -89,6 +91,17 @@ impl ModelLedger {
     /// Returns the current cumulative counters.
     pub fn usage(&self) -> ModelUsage {
         self.usage
+    }
+
+    /// Returns the cumulative work limit derived from the triangle budget.
+    pub fn max_work_steps(&self) -> usize {
+        self.budget.max_triangles.saturating_mul(128).max(4_096)
+    }
+
+    /// Bills deterministic modeling work against the cumulative step limit.
+    pub fn charge_work(&mut self, steps: usize) -> Result<(), ModelError> {
+        self.work_steps = after(self.work_steps, steps, self.max_work_steps(), "work steps")?;
+        Ok(())
     }
 
     /// Bills bytes before decoding recipe input.

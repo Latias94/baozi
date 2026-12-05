@@ -9,8 +9,12 @@ use crate::math::{
     Mat4D, Vec3D, add, cross, det3, dot, invert_affine, is_finite, length, mul_scalar, normalize,
     sub, transform_point, transform_vec,
 };
-use crate::profile::triangulate_loops;
 use crate::socket::Aabb64;
+
+mod face_surface;
+mod validation;
+
+use face_surface::FaceSurface;
 
 /// Index of a geometric vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -106,6 +110,8 @@ pub struct PolyMesh {
     /// Interned tag names local to the mesh.
     pub tags: TagInterner,
     adjacency: Adjacency,
+    face_surfaces: Vec<FaceSurface>,
+    construction_edges: BTreeSet<[VertId; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,25 +124,45 @@ struct Adjacency {
 
 impl PolyMesh {
     /// Builds topology for a polygon soup, including potentially open or non-manifold edges.
-    /// Use [`Self::validate_closed_manifold`] before treating the mesh as a solid.
+    /// Use [`Self::validate_surface_mesh`] to check that its triangles enclose a solid.
     pub fn new(
         positions: Vec<Vec3D>,
         faces: Vec<Face>,
         tags: TagInterner,
     ) -> Result<Self, ModelError> {
         let adjacency = Adjacency::build(positions.len(), &faces)?;
+        let face_surfaces = vec![FaceSurface::Planar; faces.len()];
         Ok(Self {
             positions,
             faces,
             tags,
             adjacency,
+            face_surfaces,
+            construction_edges: BTreeSet::new(),
         })
     }
 
     /// Rebuilds the topology after a face boundary or vertex count changes.
+    /// A face with a stored tessellation must retain its ordered boundary vertex IDs.
     pub fn rebuild_adjacency(&mut self) -> Result<(), ModelError> {
+        self.ensure_tessellation_boundaries()?;
         self.adjacency = Adjacency::build(self.positions.len(), &self.faces)?;
+        self.face_surfaces
+            .resize(self.faces.len(), FaceSurface::Planar);
         Ok(())
+    }
+
+    /// Marks an undirected vertex pair as a construction edge, excluding it from edge selection.
+    /// The pair is retained by vertex ID across adjacency rebuilds.
+    pub fn mark_construction_edge(&mut self, a: VertId, b: VertId) {
+        self.construction_edges.insert(canonical_edge(a, b));
+    }
+
+    /// Returns whether an indexed edge was marked as a construction edge.
+    pub fn is_construction_edge(&self, id: EdgeId) -> bool {
+        self.edges()
+            .get(id.0 as usize)
+            .is_some_and(|edge| self.construction_edges.contains(&edge.vertices))
     }
 
     /// Returns the indexed half-edges in face and corner order.
@@ -162,15 +188,24 @@ impl PolyMesh {
 
     /// Checks edge pairing, connected vertex fans, and positive enclosed volume.
     pub fn validate_closed_manifold(&self) -> Result<ManifoldSummary, ModelError> {
+        self.validate_closed_topology()?;
+        for index in 0..self.faces.len() {
+            self.face_area(FaceId(index as u32))?;
+        }
+        let signed_volume = self.signed_volume();
+        let extent = self.aabb().map_or(0.0, |bounds| {
+            sub(bounds.max, bounds.min).into_iter().fold(0.0, f64::max)
+        });
+        check_volume(signed_volume, extent)?;
+        Ok(self.manifold_summary(signed_volume))
+    }
+
+    fn validate_closed_topology(&self) -> Result<(), ModelError> {
         self.ensure_adjacency()?;
         if let Some(index) = self.positions.iter().position(|&point| !is_finite(point)) {
             return Err(non_manifold(format!(
                 "vertex {index} has a non-finite position"
             )));
-        }
-        for index in 0..self.faces.len() {
-            let face = FaceId(index as u32);
-            self.face_area(face)?;
         }
         for edge in self.edges() {
             let [start, end] = edge.vertices.map(|id| self.positions[id.0 as usize]);
@@ -193,27 +228,16 @@ impl PolyMesh {
                 incidences.len(),
             )));
         }
-        self.validate_vertex_fans()?;
-        let signed_volume = self.signed_volume();
-        let extent = self.aabb().map_or(0.0, |bounds| {
-            sub(bounds.max, bounds.min).into_iter().fold(0.0, f64::max)
-        });
-        // Divide by each length in turn to avoid overflowing the cubed extent.
-        if !signed_volume.is_finite()
-            || signed_volume <= 0.0
-            || extent <= 0.0
-            || signed_volume / extent / extent / extent <= 1e-12
-        {
-            return Err(non_manifold(format!(
-                "mesh must have positive enclosed volume significant relative to its extent; found {signed_volume}"
-            )));
-        }
-        Ok(ManifoldSummary {
+        self.validate_vertex_fans()
+    }
+
+    fn manifold_summary(&self, signed_volume: f64) -> ManifoldSummary {
+        ManifoldSummary {
             vertex_count: self.positions.len(),
             edge_count: self.edges().len(),
             face_count: self.faces.len(),
             signed_volume,
-        })
+        }
     }
 
     fn validate_vertex_fans(&self) -> Result<(), ModelError> {
@@ -259,6 +283,7 @@ impl PolyMesh {
             ));
         }
         let reflected = det3(mat) < 0.0;
+        self.ensure_tessellation_boundaries()?;
         let mut faces = self.faces.clone();
         for face in &mut faces {
             if let Some(basis) = face.meta.uv_basis {
@@ -282,46 +307,14 @@ impl PolyMesh {
         }
         if reflected {
             self.adjacency = Adjacency::build(positions.len(), &faces)?;
+            self.reflect_tessellations();
+            self.face_surfaces.resize(faces.len(), FaceSurface::Planar);
         } else {
             self.ensure_adjacency()?;
         }
         self.positions = positions;
         self.faces = faces;
         Ok(())
-    }
-
-    /// Triangulates a planar polygon and returns face-local corner indices in face winding order.
-    pub fn triangulate_face(&self, id: FaceId) -> Result<Vec<[usize; 3]>, ModelError> {
-        let face = self.face(id)?;
-        let normal = self.face_normal(id)?;
-        if face.corners.len() == 3 {
-            return Ok(vec![[0, 1, 2]]);
-        }
-        let mut dominant = 0;
-        for (axis, component) in normal.iter().enumerate().skip(1) {
-            if component.abs() > normal[dominant].abs() {
-                dominant = axis;
-            }
-        }
-        let mut axes = [(dominant + 1) % 3, (dominant + 2) % 3];
-        if normal[dominant] < 0.0 {
-            axes.swap(0, 1);
-        }
-        let origin = checked_point(&self.positions, face.corners[0].vertex)?;
-        let points: Result<Vec<_>, ModelError> = face
-            .corners
-            .iter()
-            .map(|corner| {
-                let point = sub(checked_point(&self.positions, corner.vertex)?, origin);
-                if dot(point, normal).abs() > length(point) * 1e-9 {
-                    return Err(non_manifold(format!("face {} is not planar", id.0)));
-                }
-                Ok([point[axes[0]], point[axes[1]]])
-            })
-            .collect();
-        triangulate_loops(&points?, &[]).map_err(|message| {
-            non_manifold(format!("face {} triangulation failed: {message}", id.0))
-        })
     }
 
     /// Returns the bounds of a nonempty mesh with finite vertex positions.
@@ -340,15 +333,25 @@ impl PolyMesh {
         Some(bounds)
     }
 
-    /// Computes oriented volume using a mesh-local reference point.
-    /// Returns NaN for an invalid face index or non-finite contribution.
+    /// Computes oriented volume using a mesh-local reference point and any stored tessellations.
+    /// Returns NaN for invalid indices, stale tessellations or non-finite contributions.
     pub fn signed_volume(&self) -> f64 {
         let Some(&origin) = self.positions.first() else {
             return 0.0;
         };
-        let mut volume = 0.0;
-        let mut correction = 0.0;
-        for face in &self.faces {
+        let mut volume = VolumeSum::default();
+        for (index, face) in self.faces.iter().enumerate() {
+            let id = FaceId(index as u32);
+            if self.has_tessellation(id) {
+                let Ok(triangles) = self.triangulated_corners(id) else {
+                    return f64::NAN;
+                };
+                for triangle in triangles {
+                    let points = triangle.map(|corner| self.positions[corner.vertex.0 as usize]);
+                    volume.add(tetrahedron_volume(points, origin));
+                }
+                continue;
+            }
             let Some(first) = face.corners.first() else {
                 continue;
             };
@@ -358,12 +361,9 @@ impl PolyMesh {
             let Ok(area) = area_vector(&self.positions, face) else {
                 return f64::NAN;
             };
-            let contribution = dot(sub(point, origin), area) / 6.0 - correction;
-            let next = volume + contribution;
-            correction = (next - volume) - contribution;
-            volume = next;
+            volume.add(dot(sub(point, origin), area) / 6.0);
         }
-        volume
+        volume.total
     }
 
     /// Returns the unit normal implied by a logical polygon's winding.
@@ -372,9 +372,16 @@ impl PolyMesh {
             .ok_or_else(|| non_manifold(format!("face {} has zero or non-finite area", id.0)))
     }
 
-    /// Returns the area of a planar logical polygon in square meters.
+    /// Returns the area in square meters, summing the delivered triangles for a tessellated face.
     pub fn face_area(&self, id: FaceId) -> Result<f64, ModelError> {
-        let area = length(area_vector(&self.positions, self.face(id)?)?) * 0.5;
+        let area = if self.has_tessellation(id) {
+            self.triangulated_corners(id)?
+                .try_fold(0.0, |sum, corners| {
+                    Ok::<_, ModelError>(sum + length(self.triangle_area_vector(id, corners)?) * 0.5)
+                })?
+        } else {
+            length(area_vector(&self.positions, self.face(id)?)?) * 0.5
+        };
         if !area.is_finite() || area <= 0.0 {
             return Err(non_manifold(format!(
                 "face {} has zero or non-finite area",
@@ -420,6 +427,11 @@ impl PolyMesh {
         }
         let mut half_edges = self.half_edges().iter();
         for (face_index, face) in self.faces.iter().enumerate() {
+            if face.corners.len() < 3 {
+                return Err(non_manifold(format!(
+                    "face {face_index} has too few corners"
+                )));
+            }
             for (corner, next) in face_edges(face) {
                 if !half_edges.next().is_some_and(|edge| {
                     edge.face.0 as usize == face_index
@@ -515,10 +527,11 @@ impl Adjacency {
 }
 
 fn endpoints(edge: HalfEdge) -> [VertId; 2] {
-    [
-        edge.origin.min(edge.destination),
-        edge.origin.max(edge.destination),
-    ]
+    canonical_edge(edge.origin, edge.destination)
+}
+
+fn canonical_edge(a: VertId, b: VertId) -> [VertId; 2] {
+    [a.min(b), a.max(b)]
 }
 
 fn face_edges(face: &Face) -> impl Iterator<Item = (&Corner, &Corner)> {
@@ -627,4 +640,37 @@ fn transformed_basis(
 
 fn non_manifold(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::NonManifoldInput, message)
+}
+
+fn check_volume(volume: f64, extent: f64) -> Result<(), ModelError> {
+    if !significant_volume(volume, extent) || volume <= 0.0 {
+        return Err(non_manifold(format!(
+            "mesh must have positive enclosed volume significant relative to its extent; found {volume}"
+        )));
+    }
+    Ok(())
+}
+
+fn significant_volume(volume: f64, extent: f64) -> bool {
+    // Divide by each length in turn to avoid overflowing the cubed extent.
+    volume.is_finite() && extent > 0.0 && volume.abs() / extent / extent / extent > 1e-12
+}
+
+fn tetrahedron_volume([a, b, c]: [Vec3D; 3], origin: Vec3D) -> f64 {
+    dot(sub(a, origin), cross(sub(b, origin), sub(c, origin))) / 6.0
+}
+
+#[derive(Default)]
+struct VolumeSum {
+    total: f64,
+    correction: f64,
+}
+
+impl VolumeSum {
+    fn add(&mut self, volume: f64) {
+        let contribution = volume - self.correction;
+        let next = self.total + contribution;
+        self.correction = (next - self.total) - contribution;
+        self.total = next;
+    }
 }

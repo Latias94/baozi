@@ -92,8 +92,7 @@ impl ManifoldSolid {
         for (index, face) in mesh.faces.iter().enumerate() {
             control.check()?;
             let face_id = FaceId(backend_index(index)?);
-            for local_indices in mesh.triangulate_face(face_id)? {
-                let corners = local_indices.map(|corner| face.corners[corner]);
+            for corners in mesh.triangulated_corners(face_id)? {
                 input
                     .tri_verts
                     .extend(corners.map(|corner| corner.vertex.0));

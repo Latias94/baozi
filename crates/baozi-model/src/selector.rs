@@ -14,6 +14,7 @@ pub enum FaceSelector {
     /// Matches every logical face.
     All,
     /// Matches faces whose normals are within an angle of the given direction.
+    /// Every triangle of a tessellated face must match.
     Facing {
         /// Nonzero direction in the mesh coordinate space.
         dir: Vec3D,
@@ -86,11 +87,12 @@ impl FaceSelector {
         match self {
             Self::All => Ok(true),
             Self::Facing { dir, angle_tol_deg } => {
-                let normal = mesh.face_normal(id)?;
                 let direction =
                     normalize(*dir).ok_or_else(|| invalid_selector("invalid facing direction"))?;
-                let cosine = dot(normal, direction).clamp(-1.0, 1.0);
-                Ok(cosine >= angle_tol_deg.to_radians().cos() - 4.0 * f64::EPSILON)
+                let minimum = angle_tol_deg.to_radians().cos() - 4.0 * f64::EPSILON;
+                mesh.face_matches_normal(id, |normal| {
+                    dot(normal, direction).clamp(-1.0, 1.0) >= minimum
+                })
             }
             Self::InBox { min, max } => {
                 for corner in &face.corners {
@@ -130,6 +132,7 @@ pub enum AdjacentFaceMatch {
 }
 
 /// Predicate over undirected polygon boundary edges with two opposing half-edges.
+/// Construction edges are excluded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum EdgeSelector {
@@ -164,6 +167,9 @@ impl EdgeSelector {
         let mut matches = Vec::new();
         for index in 0..mesh.edges().len() {
             let id = EdgeId(selector_index(index)?);
+            if mesh.is_construction_edge(id) {
+                continue;
+            }
             let [first, second] = mesh.edge_pair(id)?;
             if self.matches(mesh, id, [first.face, second.face])? {
                 matches.push(id);

@@ -1,0 +1,352 @@
+use std::collections::BTreeMap;
+
+use super::{ParamValue, TemplateBudget, charge, invalid};
+use crate::error::ModelError;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Numeric {
+    Int(i64),
+    Float(f64),
+}
+
+pub(super) fn exact_float(n: i64) -> Result<f64, ModelError> {
+    if n.unsigned_abs() <= (1_u64 << 53) {
+        Ok(n as f64)
+    } else {
+        Err(invalid(
+            "integer cannot be promoted to float without precision loss",
+        ))
+    }
+}
+
+impl Numeric {
+    pub(super) fn float(self) -> Result<f64, ModelError> {
+        match self {
+            Self::Int(n) => exact_float(n),
+            Self::Float(n) => Ok(n),
+        }
+    }
+
+    fn finite(n: f64) -> Result<Self, ModelError> {
+        if n.is_finite() {
+            Ok(Self::Float(if n == 0.0 { 0.0 } else { n }))
+        } else {
+            Err(invalid("expression result must be finite"))
+        }
+    }
+
+    fn checked(n: Option<i64>) -> Result<Self, ModelError> {
+        n.map(Self::Int)
+            .ok_or_else(|| invalid("integer arithmetic overflow"))
+    }
+
+    fn negate(self) -> Result<Self, ModelError> {
+        match self {
+            Self::Int(n) => Self::checked(n.checked_neg()),
+            Self::Float(n) => Self::finite(-n),
+        }
+    }
+
+    fn binary(self, op: &str, rhs: Self) -> Result<Self, ModelError> {
+        if let (Self::Int(a), Self::Int(b)) = (self, rhs) {
+            match op {
+                "+" => return Self::checked(a.checked_add(b)),
+                "-" => return Self::checked(a.checked_sub(b)),
+                "*" => return Self::checked(a.checked_mul(b)),
+                "min" => return Ok(Self::Int(a.min(b))),
+                "max" => return Ok(Self::Int(a.max(b))),
+                _ => {}
+            }
+        }
+        let (a, b) = (self.float()?, rhs.float()?);
+        Self::finite(match op {
+            "+" => a + b,
+            "-" => a - b,
+            "*" => a * b,
+            "/" if b == 0.0 => return Err(invalid("division by zero")),
+            "/" => a / b,
+            "min" => a.min(b),
+            "max" => a.max(b),
+            _ => unreachable!(),
+        })
+    }
+
+    fn unary_function(self, name: &str) -> Result<Self, ModelError> {
+        match self {
+            Self::Int(n) if name == "abs" => Self::checked(n.checked_abs()),
+            Self::Int(_) => Ok(self),
+            Self::Float(n) if name == "abs" => Self::finite(n.abs()),
+            Self::Float(n) => {
+                let rounded = match name {
+                    "floor" => n.floor(),
+                    "ceil" => n.ceil(),
+                    "round" => n.round(),
+                    _ => unreachable!(),
+                };
+                if (i64::MIN as f64..-(i64::MIN as f64)).contains(&rounded) {
+                    Ok(Self::Int(rounded as i64))
+                } else {
+                    Err(invalid("rounded result is outside the i64 range"))
+                }
+            }
+        }
+    }
+
+    fn clamp(self, lo: Self, hi: Self) -> Result<Self, ModelError> {
+        if let (Self::Int(x), Self::Int(lo), Self::Int(hi)) = (self, lo, hi) {
+            if lo > hi {
+                return Err(invalid("clamp minimum exceeds maximum"));
+            }
+            return Ok(Self::Int(x.clamp(lo, hi)));
+        }
+        let (x, lo, hi) = (self.float()?, lo.float()?, hi.float()?);
+        if lo > hi {
+            return Err(invalid("clamp minimum exceeds maximum"));
+        }
+        Self::finite(x.clamp(lo, hi))
+    }
+
+    pub(super) fn from_param(value: &ParamValue) -> Result<Self, ModelError> {
+        match value {
+            ParamValue::Int(n) => Ok(Self::Int(*n)),
+            ParamValue::Float(n) => Self::finite(*n),
+            _ => Err(invalid("expression requires a numeric parameter")),
+        }
+    }
+}
+
+pub(super) fn evaluate(
+    text: &str,
+    params: &BTreeMap<String, ParamValue>,
+    budget: &TemplateBudget,
+    steps: &mut usize,
+) -> Result<Numeric, ModelError> {
+    charge(
+        &mut 0,
+        text.len(),
+        budget.max_expr_bytes,
+        "expression bytes",
+    )?;
+    let mut parser = Parser {
+        remaining: text,
+        token: "",
+        tokens: 0,
+        params,
+        budget,
+        steps,
+    };
+    parser.advance()?;
+    let result = parser.sum(1)?;
+    if !parser.token.is_empty() {
+        return Err(invalid("unexpected trailing expression token"));
+    }
+    Ok(result.value)
+}
+
+struct Term {
+    value: Numeric,
+    height: usize,
+}
+
+impl Term {
+    fn leaf(value: Numeric) -> Self {
+        Self { value, height: 1 }
+    }
+}
+
+struct Parser<'a, 'b> {
+    remaining: &'a str,
+    token: &'a str,
+    tokens: usize,
+    params: &'b BTreeMap<String, ParamValue>,
+    budget: &'b TemplateBudget,
+    steps: &'b mut usize,
+}
+
+impl Parser<'_, '_> {
+    fn advance(&mut self) -> Result<(), ModelError> {
+        self.remaining = self.remaining.trim_start();
+        let bytes = self.remaining.as_bytes();
+        let Some(&first) = bytes.first() else {
+            self.token = "";
+            return Ok(());
+        };
+        let mut len = 1;
+        match first {
+            b'0'..=b'9' | b'.' => {
+                while let Some(&next) = bytes.get(len) {
+                    if next.is_ascii_digit()
+                        || matches!(next, b'.' | b'e' | b'E')
+                        || (matches!(next, b'+' | b'-') && matches!(bytes[len - 1], b'e' | b'E'))
+                    {
+                        len += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                while bytes
+                    .get(len)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    len += 1;
+                }
+            }
+            b'+' | b'-' | b'*' | b'/' | b'(' | b')' | b',' => {}
+            _ => return Err(invalid("invalid expression token")),
+        }
+        charge(
+            &mut self.tokens,
+            1,
+            self.budget.max_expr_tokens,
+            "expression tokens",
+        )?;
+        (self.token, self.remaining) = self.remaining.split_at(len);
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<(), ModelError> {
+        charge(
+            self.steps,
+            1,
+            self.budget.max_eval_steps,
+            "expression evaluation steps",
+        )
+    }
+
+    fn depth(&self, depth: usize) -> Result<(), ModelError> {
+        charge(
+            &mut 0,
+            depth,
+            self.budget.max_expr_depth.min(128),
+            "expression depth",
+        )
+    }
+
+    fn expect(&mut self, token: &str) -> Result<(), ModelError> {
+        if self.token != token {
+            return Err(invalid(format!("expected expression token {token:?}")));
+        }
+        self.advance()
+    }
+
+    fn sum(&mut self, depth: usize) -> Result<Term, ModelError> {
+        let mut lhs = self.product(depth)?;
+        while matches!(self.token, "+" | "-") {
+            let op = self.token;
+            self.advance()?;
+            let rhs = self.product(depth)?;
+            lhs = self.binary(lhs, op, rhs, depth)?;
+        }
+        Ok(lhs)
+    }
+
+    fn product(&mut self, depth: usize) -> Result<Term, ModelError> {
+        let mut lhs = self.atom(depth)?;
+        while matches!(self.token, "*" | "/") {
+            let op = self.token;
+            self.advance()?;
+            let rhs = self.atom(depth)?;
+            lhs = self.binary(lhs, op, rhs, depth)?;
+        }
+        Ok(lhs)
+    }
+
+    fn binary(&mut self, lhs: Term, op: &str, rhs: Term, depth: usize) -> Result<Term, ModelError> {
+        let height = lhs.height.max(rhs.height) + 1;
+        self.depth(depth - 1 + height)?;
+        self.step()?;
+        Ok(Term {
+            value: lhs.value.binary(op, rhs.value)?,
+            height,
+        })
+    }
+
+    fn atom(&mut self, depth: usize) -> Result<Term, ModelError> {
+        self.depth(depth)?;
+        self.step()?;
+        let token = self.token;
+        self.advance()?;
+        match token {
+            "-" => {
+                // The magnitude of the smallest signed integer is one past i64::MAX.
+                if self.token == "9223372036854775808" {
+                    self.advance()?;
+                    return Ok(Term::leaf(Numeric::Int(i64::MIN)));
+                }
+                let term = self.atom(depth + 1)?;
+                Ok(Term {
+                    value: term.value.negate()?,
+                    height: term.height + 1,
+                })
+            }
+            "(" => {
+                let term = self.sum(depth + 1)?;
+                self.expect(")")?;
+                Ok(term)
+            }
+            _ if token.starts_with(|c: char| c.is_ascii_digit() || c == '.') => {
+                let value = if token.contains(['.', 'e', 'E']) {
+                    Numeric::finite(
+                        token
+                            .parse()
+                            .map_err(|_| invalid("invalid float literal"))?,
+                    )?
+                } else {
+                    Numeric::Int(
+                        token
+                            .parse()
+                            .map_err(|_| invalid("integer literal is outside the i64 range"))?,
+                    )
+                };
+                Ok(Term::leaf(value))
+            }
+            _ if token.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && self.token == "(" =>
+            {
+                self.function(token, depth + 1)
+            }
+            _ if token.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') => {
+                let value = self
+                    .params
+                    .get(token)
+                    .ok_or_else(|| invalid(format!("unknown numeric parameter {token:?}")))?;
+                Ok(Term::leaf(Numeric::from_param(value)?))
+            }
+            _ => Err(invalid("expected numeric expression operand")),
+        }
+    }
+
+    fn function(&mut self, name: &str, depth: usize) -> Result<Term, ModelError> {
+        self.expect("(")?;
+        let first = self.sum(depth)?;
+        let term = match name {
+            "abs" | "floor" | "ceil" | "round" => Term {
+                value: first.value.unary_function(name)?,
+                height: first.height + 1,
+            },
+            "min" | "max" | "clamp" => {
+                self.expect(",")?;
+                let second = self.sum(depth)?;
+                let height = first.height.max(second.height);
+                if name == "clamp" {
+                    self.expect(",")?;
+                    let third = self.sum(depth)?;
+                    Term {
+                        value: first.value.clamp(second.value, third.value)?,
+                        height: height.max(third.height) + 1,
+                    }
+                } else {
+                    Term {
+                        value: first.value.binary(name, second.value)?,
+                        height: height + 1,
+                    }
+                }
+            }
+            _ => return Err(invalid(format!("unknown expression function {name:?}"))),
+        };
+        self.expect(")")?;
+        Ok(term)
+    }
+}

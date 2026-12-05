@@ -13,6 +13,9 @@ use crate::selector::{FaceSelector, SelectorAssertion};
 use crate::socket::{Socket, SocketRef};
 
 mod canonical;
+pub mod params;
+
+pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 
 pub(crate) use canonical::charge_recipe_structure;
 pub use canonical::compute_build_key;
@@ -73,7 +76,62 @@ impl Recipe {
 
     /// Decodes bounded v1 JSON, rejects duplicate keys, and normalizes signed zero.
     pub fn from_json_bounded(bytes: &[u8], budget: &ModelBudget) -> Result<Self, ModelError> {
-        canonical::parse(bytes, budget)
+        params::resolve(
+            bytes,
+            params::Overrides::Typed(&BTreeMap::new()),
+            budget,
+            &TemplateBudget::default(),
+            true,
+        )
+        .map(|resolved| resolved.recipe)
+    }
+
+    /// Resolves a recipe template using typed overrides and default template limits.
+    pub fn from_json_with_params(
+        bytes: &[u8],
+        overrides: &BTreeMap<String, ParamValue>,
+        budget: &ModelBudget,
+    ) -> Result<ResolvedRecipe, ModelError> {
+        Self::from_json_with_params_budgeted(bytes, overrides, budget, &TemplateBudget::default())
+    }
+
+    /// Resolves a recipe template with independent model and template limits.
+    pub fn from_json_with_params_budgeted(
+        bytes: &[u8],
+        overrides: &BTreeMap<String, ParamValue>,
+        budget: &ModelBudget,
+        template_budget: &TemplateBudget,
+    ) -> Result<ResolvedRecipe, ModelError> {
+        params::resolve(
+            bytes,
+            params::Overrides::Typed(overrides),
+            budget,
+            template_budget,
+            false,
+        )
+    }
+
+    /// Resolves a recipe template with CLI values parsed against the declared kinds.
+    pub fn from_json_with_cli_params(
+        bytes: &[u8],
+        raw_pairs: &[(String, String)],
+        budget: &ModelBudget,
+        template_budget: &TemplateBudget,
+    ) -> Result<ResolvedRecipe, ModelError> {
+        params::resolve(
+            bytes,
+            params::Overrides::Cli(raw_pairs),
+            budget,
+            template_budget,
+            false,
+        )
+    }
+
+    pub(crate) fn canonical_json_bounded(
+        &self,
+        ledger: &mut crate::budget::ModelLedger,
+    ) -> Result<String, ModelError> {
+        canonical::json_bounded(self, ledger)
     }
 
     /// Serializes v1 JSON with sorted keys, explicit defaults, and canonical floats.

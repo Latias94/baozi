@@ -1,27 +1,41 @@
-use std::fmt;
-
-use serde::de::{MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::Serialize;
+use serde_json::ser::{CompactFormatter, Formatter};
 use serde_json::value::RawValue;
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
+use std::io::{self, Write};
 
 use super::{InstanceNode, NodeDef, Recipe, SCHEMA_VERSION, TrackValues, TransformDef};
-use crate::budget::{ModelBudget, ModelLedger};
+use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::selector::FaceSelector;
 
-pub(super) fn parse(bytes: &[u8], budget: &ModelBudget) -> Result<Recipe, ModelError> {
-    let mut ledger = ModelLedger::new(budget);
+pub(super) fn parse_raw(
+    bytes: &[u8],
+    ledger: &mut ModelLedger,
+    max_params: usize,
+) -> Result<Value, ModelError> {
     ledger.charge_recipe_bytes(bytes.len())?;
     ledger.charge_memory(bytes.len())?;
-    let raw: &RawValue = serde_json::from_slice(bytes).map_err(invalid_json)?;
-    let value = parse_value(raw, 0, &mut ledger)?;
+    let mut parser = JsonParser {
+        remaining: bytes,
+        ledger,
+        max_params,
+    };
+    let value = parser.value(0, false)?;
+    parser.space();
+    if !parser.remaining.is_empty() {
+        return Err(parser.invalid());
+    }
+    Ok(value)
+}
+
+pub(super) fn finish(value: Value, ledger: &mut ModelLedger) -> Result<Recipe, ModelError> {
     if let Some(version) = value.get("schema_version").and_then(Value::as_u64) {
         check_version(version)?;
     }
     let recipe: Recipe = serde_json::from_value(value).map_err(invalid_json)?;
-    charge_recipe_structure(&recipe, &mut ledger)?;
+    charge_recipe_structure(&recipe, ledger)?;
     normalize(&recipe)
 }
 
@@ -70,44 +84,154 @@ fn check_version(version: u64) -> Result<(), ModelError> {
     }
 }
 
-fn parse_value(
-    raw: &RawValue,
-    depth: usize,
-    ledger: &mut ModelLedger,
-) -> Result<Value, ModelError> {
-    if depth >= 256 {
-        return Err(ModelError::new(
-            ModelErrorKind::BudgetExceeded,
-            "recipe JSON nesting exceeds 256 levels",
-        ));
+// Scan the input once, preserving integer tokens and correctly rounded decimal values.
+struct JsonParser<'a, 'b> {
+    remaining: &'a [u8],
+    ledger: &'b mut ModelLedger,
+    max_params: usize,
+}
+
+impl JsonParser<'_, '_> {
+    fn invalid(&self) -> ModelError {
+        ModelError::new(ModelErrorKind::InvalidRecipe, "invalid recipe JSON syntax")
     }
-    ledger.charge_memory(size_of::<Value>())?;
-    let token = raw.get();
-    match token.as_bytes().first() {
-        Some(b'{') => {
-            let entries: ObjectEntries<'_> = serde_json::from_str(token).map_err(invalid_json)?;
-            let mut object = Map::new();
-            for (key, item) in entries.0 {
+
+    fn space(&mut self) {
+        while self
+            .remaining
+            .first()
+            .is_some_and(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
+        {
+            self.remaining = &self.remaining[1..];
+        }
+    }
+
+    fn take(&mut self, byte: u8) -> bool {
+        self.space();
+        if self.remaining.first() == Some(&byte) {
+            self.remaining = &self.remaining[1..];
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, byte: u8) -> Result<(), ModelError> {
+        if self.take(byte) {
+            Ok(())
+        } else {
+            Err(self.invalid())
+        }
+    }
+
+    fn string(&mut self) -> Result<String, ModelError> {
+        self.space();
+        if self.remaining.first() != Some(&b'"') {
+            return Err(self.invalid());
+        }
+        let mut escaped = false;
+        for (index, &byte) in self.remaining.iter().enumerate().skip(1) {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                let (token, rest) = self.remaining.split_at(index + 1);
+                self.ledger.charge_memory(token.len())?;
+                self.remaining = rest;
+                return serde_json::from_slice(token).map_err(invalid_json);
+            }
+        }
+        Err(self.invalid())
+    }
+
+    fn value(&mut self, depth: usize, params: bool) -> Result<Value, ModelError> {
+        if depth >= 256 {
+            return Err(ModelError::new(
+                ModelErrorKind::BudgetExceeded,
+                "recipe JSON nesting exceeds 256 levels",
+            ));
+        }
+        self.ledger.charge_memory(size_of::<Value>())?;
+        self.space();
+        match self.remaining.first() {
+            Some(b'{') => self.object(depth, params),
+            Some(b'[') => self.array(depth),
+            Some(b'"') => self.string().map(Value::String),
+            Some(b'-' | b'0'..=b'9') => {
+                let end = self
+                    .remaining
+                    .iter()
+                    .position(|byte| {
+                        !matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                    })
+                    .unwrap_or(self.remaining.len());
+                let (token, rest) = self.remaining.split_at(end);
+                self.remaining = rest;
+                let token = std::str::from_utf8(token).map_err(|_| self.invalid())?;
+                // Validate JSON number grammar before parsing the original decimal token.
+                let _: &RawValue = serde_json::from_str(token).map_err(invalid_json)?;
+                parse_number(token).map(Value::Number)
+            }
+            Some(b't') => self.literal(b"true", Value::Bool(true)),
+            Some(b'f') => self.literal(b"false", Value::Bool(false)),
+            Some(b'n') => self.literal(b"null", Value::Null),
+            _ => Err(self.invalid()),
+        }
+    }
+
+    fn literal(&mut self, token: &[u8], value: Value) -> Result<Value, ModelError> {
+        self.remaining = self
+            .remaining
+            .strip_prefix(token)
+            .ok_or_else(|| self.invalid())?;
+        Ok(value)
+    }
+
+    fn object(&mut self, depth: usize, params: bool) -> Result<Value, ModelError> {
+        self.expect(b'{')?;
+        let mut object = Map::new();
+        if !self.take(b'}') {
+            loop {
+                if params && object.len() >= self.max_params {
+                    return Err(ModelError::new(
+                        ModelErrorKind::BudgetExceeded,
+                        "parameter declaration count exceeds limit",
+                    ));
+                }
+                let key = self.string()?;
                 if object.contains_key(&key) {
                     return Err(ModelError::new(
                         ModelErrorKind::DuplicateName,
                         format!("duplicate recipe key {key:?}"),
                     ));
                 }
-                object.insert(key, parse_value(item, depth + 1, ledger)?);
+                self.expect(b':')?;
+                self.ledger.charge_memory(size_of::<String>())?;
+                let value = self.value(depth + 1, depth == 0 && key == "params")?;
+                object.insert(key, value);
+                if self.take(b'}') {
+                    break;
+                }
+                self.expect(b',')?;
             }
-            Ok(Value::Object(object))
         }
-        Some(b'[') => {
-            let items: Vec<&RawValue> = serde_json::from_str(token).map_err(invalid_json)?;
-            items
-                .into_iter()
-                .map(|item| parse_value(item, depth + 1, ledger))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Value::Array)
+        Ok(Value::Object(object))
+    }
+
+    fn array(&mut self, depth: usize) -> Result<Value, ModelError> {
+        self.expect(b'[')?;
+        let mut array = Vec::new();
+        if !self.take(b']') {
+            loop {
+                array.push(self.value(depth + 1, false)?);
+                if self.take(b']') {
+                    break;
+                }
+                self.expect(b',')?;
+            }
         }
-        Some(b'-' | b'0'..=b'9') => parse_number(token).map(Value::Number),
-        _ => serde_json::from_str(token).map_err(invalid_json),
+        Ok(Value::Array(array))
     }
 }
 
@@ -126,36 +250,77 @@ fn parse_number(token: &str) -> Result<Number, ModelError> {
         .ok_or_else(nonfinite)
 }
 
-struct ObjectEntries<'a>(Vec<(String, &'a RawValue)>);
-
-impl<'de> Deserialize<'de> for ObjectEntries<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct EntriesVisitor;
-
-        impl<'de> Visitor<'de> for EntriesVisitor {
-            type Value = ObjectEntries<'de>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a recipe object")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut entries = Vec::new();
-                while let Some(entry) = map.next_entry()? {
-                    entries.push(entry);
-                }
-                Ok(ObjectEntries(entries))
-            }
-        }
-
-        deserializer.deserialize_map(EntriesVisitor)
-    }
-}
-
 pub(super) fn json(recipe: &Recipe) -> Result<String, ModelError> {
     let mut value = normalized_value(recipe)?;
     value.sort_all_objects();
     serde_json::to_string(&value).map_err(invalid_json)
+}
+
+pub(super) fn json_bounded(
+    recipe: &Recipe,
+    ledger: &mut ModelLedger,
+) -> Result<String, ModelError> {
+    validate(recipe)?;
+    // Key ordering does not affect compact JSON length. Match the canonical
+    // Value representation of floating-point numbers during a counting pass.
+    let remaining = ledger
+        .budget()
+        .max_recipe_bytes
+        .saturating_sub(ledger.usage().recipe_bytes)
+        .min(
+            ledger
+                .budget()
+                .max_memory_bytes
+                .saturating_sub(ledger.usage().memory_bytes),
+        );
+    let mut preflight = CountingWriter { remaining };
+    recipe
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut preflight,
+            CanonicalNumbers,
+        ))
+        .map_err(bounded_json_error)?;
+    let size = remaining - preflight.remaining;
+    ledger.charge_recipe_bytes(size)?;
+    ledger.charge_memory(size)?;
+    json(recipe)
+}
+
+struct CanonicalNumbers;
+
+impl Formatter for CanonicalNumbers {
+    fn write_f32<W: ?Sized + Write>(&mut self, writer: &mut W, value: f32) -> io::Result<()> {
+        self.write_f64(writer, f64::from(value))
+    }
+
+    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        CompactFormatter.write_f64(writer, if value == 0.0 { 0.0 } else { value })
+    }
+}
+
+struct CountingWriter {
+    remaining: usize,
+}
+
+impl Write for CountingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len())
+            .ok_or_else(|| io::Error::other("canonical recipe exceeds byte budget"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn bounded_json_error(error: serde_json::Error) -> ModelError {
+    if error.is_io() {
+        ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string())
+    } else {
+        invalid_json(error)
+    }
 }
 
 pub(super) fn normalize(recipe: &Recipe) -> Result<Recipe, ModelError> {

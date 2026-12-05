@@ -41,11 +41,10 @@ pub(super) fn polygon_mesh(
             control.check()?;
         }
         let face_id = FaceId(u32::try_from(face_id).map_err(|_| overflow())?);
-        for mut triangle in mesh.triangulate_face(face_id)? {
+        for mut corners in mesh.triangulated_corners(face_id)? {
             if mirrored {
-                triangle.swap(1, 2);
+                corners.swap(1, 2);
             }
-            let corners = triangle.map(|corner| &face.corners[corner]);
             let vertices = corners.map(|corner| corner.vertex.0);
             let uv0 = corners.map(
                 |corner| match (face.meta.uv_scale_mode, face.meta.uv_basis) {
@@ -167,5 +166,101 @@ impl PrimitiveBuffers {
             TexcoordValues::Vec2(self.texcoords),
         ));
         primitive
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::{Material, Node, PbrMetallicRoughness, Scene};
+
+    use crate::lower::SceneLowerer;
+    use crate::math::{IDENTITY, cross};
+    use crate::mesh::VertId;
+    use crate::primitives::make_box;
+    use crate::{ModelBudget, ModelLedger};
+
+    use super::*;
+
+    #[test]
+    fn scene_lowering_uses_the_stored_diagonal_for_a_warped_cube() {
+        let mut mesh = make_box([2.0; 3]).unwrap();
+        mesh.positions[7][1] = 1.25;
+        let warped = FaceId(3);
+        let lower = |mesh: &PolyMesh| {
+            polygon_mesh(mesh, &IDENTITY, &IDENTITY, None, 0.0, CsgControl::default())
+        };
+        assert!(lower(&mesh).is_err());
+        let corners = &mesh.faces[3].corners;
+        let warp = corners
+            .iter()
+            .position(|corner| corner.vertex == VertId(7))
+            .unwrap();
+        let [a, b, c, d] = [0, 1, 2, 3].map(|offset| (warp + offset) % 4);
+        let local = [[a, b, d], [b, c, d]];
+        let expected =
+            local.map(|tri| tri.map(|corner| mesh.positions[corners[corner].vertex.0 as usize]));
+        mesh.set_face_tessellation(warped, local.map(|tri| tri.map(|i| i as u32)).to_vec())
+            .unwrap();
+
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
+        let summary = mesh.validate_surface_mesh(&mut ledger, None).unwrap();
+        let mut scene = Scene::new();
+        scene.materials.push(Material::pbr_metallic_roughness(
+            PbrMetallicRoughness::default(),
+        ));
+        let node = scene.add_root_node(Node::new());
+        let mut lowerer = SceneLowerer::new(scene, ledger, CsgControl::default(), 0.0);
+        lowerer.add_mesh(node, lower(&mesh).unwrap()).unwrap();
+        lowerer.scene.validate().unwrap();
+
+        let primitive = &lowerer.scene.meshes[0].primitives[0];
+        let Positions::F64(positions) = &primitive.positions else {
+            panic!("expected double-precision positions");
+        };
+        let (indices, remainder) = primitive.indices.as_ref().unwrap().as_chunks::<3>();
+        assert!(remainder.is_empty());
+        assert_eq!(indices.len(), 12);
+        let triangles = indices
+            .iter()
+            .map(|tri| tri.map(|i| positions[i as usize]))
+            .collect::<Vec<_>>();
+        assert_eq!(triangles[6..8], expected);
+        let volume: f64 = triangles
+            .iter()
+            .map(|&[a, b, c]| dot(a, cross(b, c)) / 6.0)
+            .sum();
+        assert!((volume - 49.0 / 6.0).abs() < 1e-12);
+        assert!((volume - summary.signed_volume).abs() < 1e-12);
+
+        #[cfg(feature = "csg")]
+        {
+            let solid = crate::csg::ManifoldSolid::from_mesh(
+                &mesh,
+                &IDENTITY,
+                None,
+                &mut lowerer.ledger,
+                CsgControl::default(),
+            )
+            .unwrap();
+            let record = solid.provenance().runs.values().next().unwrap();
+            let csg_triangles = record
+                .leaf
+                .triangles
+                .iter()
+                .map(|tri| tri.local_positions)
+                .collect::<Vec<_>>();
+            assert_eq!(triangles, csg_triangles);
+            let surface = solid.reconstruct_surface(0.0).unwrap();
+            let csg_volume: f64 = surface
+                .triangles
+                .iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.vertices.map(|i| surface.positions[i as usize]);
+                    dot(a, cross(b, c)) / 6.0
+                })
+                .sum();
+            assert_eq!(surface.triangles.len(), indices.len());
+            assert!((csg_volume - volume).abs() < 1e-12);
+        }
     }
 }
