@@ -3,30 +3,33 @@ use std::collections::HashMap;
 use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
 use baozi::scene::{
     ColorInterpretation, ImageId, MipmapFilter, Sampler, SamplerId, TexelFilter,
-    TextureAddressMode, TextureBinding,
+    TextureAddressMode, TextureBinding, TextureChannel, TextureChannelSwizzle,
 };
 use baozi::{CancellationToken, Scene};
 use image::{ImageBuffer, Rgba32FImage, RgbaImage, imageops::FilterType};
 
-use crate::{Error, Result};
+use crate::{Error, RenderMode, Result};
 
 const MAX_IMAGE_DIMENSION: u32 = 4096;
+type ViewKey = (ImageId, bool, bool, Option<TextureChannelSwizzle>);
 
 pub(crate) struct Images<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
-    views: HashMap<(ImageId, bool, bool), wgpu::TextureView>,
+    mode: RenderMode,
+    views: HashMap<ViewKey, wgpu::TextureView>,
     samplers: HashMap<Option<SamplerId>, wgpu::Sampler>,
     blank: wgpu::TextureView,
     default_sampler: wgpu::Sampler,
 }
 
 impl<'a> Images<'a> {
-    pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self {
+    pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue, mode: RenderMode) -> Self {
         let blank = upload(device, queue, (1, 1), &[255; 4], false, false);
         Self {
             device,
             queue,
+            mode,
             views: HashMap::new(),
             samplers: HashMap::new(),
             blank,
@@ -46,8 +49,10 @@ impl<'a> Images<'a> {
         let default = Sampler::default();
         let sampler = texture.sampler.map_or(&default, |id| &scene[id]);
         let srgb = binding.color_interpretation == ColorInterpretation::SrgbColor;
-        let mips = sampler.mipmap != MipmapFilter::None;
-        let key = (texture.image, srgb, mips);
+        let albedo = self.mode == RenderMode::UnlitAlbedo;
+        let mips = !albedo && sampler.mipmap != MipmapFilter::None;
+        let swizzle = albedo.then_some(binding.swizzle);
+        let key = (texture.image, srgb, mips, swizzle);
         let view = match self.views.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -62,12 +67,17 @@ impl<'a> Images<'a> {
                         .map_err(|error| {
                             Error::Scene(format!("image {}: {error}", texture.image.0))
                         })?;
+                let mut pixels = image.bytes.into_vec();
+                if let Some(swizzle) = swizzle.filter(|&value| value != TextureChannelSwizzle::RGBA)
+                {
+                    swizzle_before_transfer(&mut pixels, swizzle);
+                }
                 entry
                     .insert(upload(
                         self.device,
                         self.queue,
                         (image.width, image.height),
-                        &image.bytes,
+                        &pixels,
                         srgb,
                         mips,
                     ))
@@ -76,11 +86,39 @@ impl<'a> Images<'a> {
         };
         let sampler = match self.samplers.entry(texture.sampler) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry
-                .insert(self.device.create_sampler(&sampler_descriptor(sampler)?))
-                .clone(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let mut comparison;
+                let sampler = if albedo {
+                    comparison = sampler.clone();
+                    comparison.minification = comparison.magnification;
+                    comparison.mipmap = MipmapFilter::None;
+                    &comparison
+                } else {
+                    sampler
+                };
+                entry
+                    .insert(self.device.create_sampler(&sampler_descriptor(sampler)?))
+                    .clone()
+            }
         };
         Ok((view, sampler))
+    }
+}
+
+fn swizzle_before_transfer(pixels: &mut [u8], swizzle: TextureChannelSwizzle) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let source = *pixel;
+        *pixel = [255; 4];
+        for (lane, channel) in pixel.iter_mut().zip(swizzle.as_slice()) {
+            *lane = match channel {
+                TextureChannel::Red => source[0],
+                TextureChannel::Green => source[1],
+                TextureChannel::Blue => source[2],
+                TextureChannel::Alpha => source[3],
+                TextureChannel::Zero => 0,
+                TextureChannel::One => 255,
+            };
+        }
     }
 }
 

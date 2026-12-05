@@ -9,10 +9,10 @@ mod renderer;
 mod spatial;
 
 pub use renderer::{
-    AdapterSelector, Backend, IndexedDraw, RenderSettings, RenderedFrame, Renderer, adapter_report,
-    adapters,
+    AdapterSelector, Backend, IndexedDraw, RenderMode, RenderSettings, RenderedFrame, Renderer,
+    adapter_report, adapters,
 };
-pub use spatial::{CameraFrame, CameraInput};
+pub use spatial::{CameraFrame, CameraInput, ExplicitOrthoCamera};
 
 use thiserror::Error;
 

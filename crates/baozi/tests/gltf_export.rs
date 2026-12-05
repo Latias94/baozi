@@ -1,8 +1,12 @@
 #![cfg(all(feature = "export", feature = "format-gltf"))]
+#![forbid(unsafe_code)]
 
 use baozi_core::SharedBytes;
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 use baozi::export::formats::{
     GltfBufferLayout, GltfCompression, GltfExportExtension, GltfExportExtensionContext,
@@ -660,6 +664,126 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
             ..
         }
     ));
+}
+
+#[cfg(all(feature = "model-csg", feature = "postprocess"))]
+#[test]
+fn khronos_validates_compiled_multi_material_solid() {
+    use baozi::model::{CompileOptions, ModelBudget, Recipe, compile_recipe};
+    use baozi::model::{csg::CsgControl, external::NoopAssetResolver};
+    use baozi::postprocess::{NarrowPositionsToF32, PassContext, PostProcessPass};
+
+    let Some(module) = khronos_module() else {
+        return;
+    };
+    let budget = ModelBudget::default();
+    let recipe = Recipe::from_json_bounded(
+        br#"{
+            "schema_version": 1,
+            "materials": {
+                "body": {"base_color": [0, 0, 1, 1]},
+                "foot": {"base_color": [1, 0, 0, 1]},
+                "cut": {"base_color": [1, 1, 0, 1]}
+            },
+            "defs": {
+                "sweep": {"op": "sweep", "profile": {"outer": [[-2,-1.5],[2,-1.5],[2,1.5],[-2,1.5]]},
+                    "path": {"points": [[0,0,0],[0,2.5,0]], "up_hint": [1,0,0]}},
+                "shell": {"op": "shell", "source": "sweep", "thickness": 0.3125,
+                    "open_faces": {"facing": {"dir": [0,1,0], "angle_tol_deg": 1}},
+                    "assertion": {"exact_count": 2}},
+                "body": {"op": "paint_material", "source": "shell", "selector": "all", "material": "body"},
+                "loft": {"op": "loft", "resample_segments": 4, "sections": [
+                    {"profile": {"outer": [[-0.75,-0.5625],[0.75,-0.5625],[0.75,0.5625],[-0.75,0.5625]]},
+                        "seam_index": 0},
+                    {"profile": {"outer": [[-0.75,-0.5625],[0.75,-0.5625],[0.75,0.5625],[-0.75,0.5625]]},
+                        "seam_index": 0, "transform": {"translate": [0,1,0]}}
+                ]},
+                "taper": {"op": "deform", "source": "loft", "deform": {
+                    "kind": "taper", "axis": "y", "scale_start": [1,1], "scale_end": [0.75,0.875]}},
+                "painted_foot": {"op": "paint_material", "source": "taper", "selector": "all", "material": "foot"},
+                "foot": {"op": "transform", "source": "painted_foot", "transform": {"translate": [0.375,-0.75,0.25]}},
+                "stock": {"op": "box", "size": [1.5,1.25,0.75]},
+                "bevel": {"op": "bevel_edges", "source": "stock", "selector": "all", "width": 0.0625},
+                "painted_cutter": {"op": "paint_material", "source": "bevel", "selector": "all", "material": "cut"},
+                "cutter": {"op": "transform", "source": "painted_cutter", "transform": {"translate": [2.0625,1.75,-0.125]}},
+                "tray": {"op": "boolean", "operation": "union", "left": "body", "right": "foot"},
+                "result": {"op": "boolean", "operation": "difference", "left": "tray", "right": "cutter"}
+            },
+            "roots": [{"source": "result"}]
+        }"#,
+        &budget,
+    )
+    .unwrap();
+    let mut scene = compile_recipe(
+        &recipe,
+        &budget,
+        &CompileOptions::default(),
+        &mut NoopAssetResolver,
+        CsgControl::default(),
+    )
+    .unwrap()
+    .scene;
+    NarrowPositionsToF32
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+
+    let name = "procedural-tray.glb";
+    let (bytes, _) = exporter().export_to_bytes(name, &scene).unwrap();
+    let document = assert_glb(&bytes);
+    let mut materials: Vec<_> = document["meshes"][0]["primitives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|primitive| {
+            let index = primitive["material"].as_u64().unwrap() as usize;
+            document["materials"][index]["name"].as_str().unwrap()
+        })
+        .collect();
+    materials.sort_unstable();
+    assert_eq!(materials, ["body", "cut", "foot"]);
+    validate_khronos(&module, name, &bytes, None);
+}
+
+#[cfg(feature = "postprocess")]
+#[test]
+fn khronos_validates_packed_uv_destinations() {
+    use baozi::postprocess::{PackUvs, PassContext, PostProcessPass, UvPackDestination};
+
+    let Some(module) = khronos_module() else {
+        return;
+    };
+    let source_uvs = TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+    let mut triangle = primitive();
+    triangle.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        source_uvs.clone(),
+    ));
+    let source = triangle_scene(triangle);
+    for (name, destination, set) in [
+        ("packed-auto.glb", UvPackDestination::AutoNewSet, 1),
+        ("packed-new.glb", UvPackDestination::NewSet(1), 1),
+        ("packed-replace.glb", UvPackDestination::Replace(0), 0),
+    ] {
+        let mut scene = source.clone();
+        PackUvs::default()
+            .with_destination(destination)
+            .run(&mut scene, &mut PassContext::new())
+            .unwrap();
+        let (bytes, _) = exporter().export_to_bytes(name, &scene).unwrap();
+        validate_khronos(&module, name, &bytes, None);
+
+        let imported = importer().read_bytes(name, &bytes).unwrap().scene;
+        let channels = &imported.meshes[0].primitives[0].texcoords;
+        assert_eq!(channels.len(), set + 1, "{name}");
+        assert_eq!(
+            channels[set].values, scene.meshes[0].primitives[0].texcoords[set].values,
+            "{name}"
+        );
+        assert_ne!(channels[set].values, source_uvs, "{name}");
+        if set > 0 {
+            assert_eq!(channels[0].values, source_uvs, "{name}");
+        }
+    }
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -1627,6 +1751,104 @@ fn textured_triangle(bytes: &[u8], media_type: &str) -> Scene {
     scene
 }
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn khronos_validates_separate_buffer_and_texture() {
+    let Some(module) = khronos_module() else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("textured.gltf");
+    let png = STANDARD.decode(TEXTURE_PNG).unwrap();
+    let export = exporter()
+        .with_option(GltfBufferLayout::Separate)
+        .with_option(GltfImageLayout::SeparateFiles)
+        .export_to_file(&path, &textured_triangle(&png, "image/png"))
+        .unwrap();
+    assert_eq!(export.written_sidecars.len(), 2);
+
+    let report = khronos_with_sidecars(&module, &path);
+    let resources = report["info"]["resources"].as_array().unwrap();
+    let resource = |pointer: &str| {
+        let resource = resources
+            .iter()
+            .find(|resource| resource["pointer"] == pointer)
+            .unwrap_or_else(|| panic!("missing validated resource {pointer}: {report:#}"));
+        assert_eq!(resource["storage"], "external");
+        resource
+    };
+    let buffer = resource("/buffers/0");
+    assert_eq!(buffer["uri"], "textured.bin");
+    assert_eq!(
+        buffer["byteLength"],
+        std::fs::metadata(directory.path().join("textured.bin"))
+            .unwrap()
+            .len()
+    );
+    let image = resource("/images/0");
+    assert_eq!(image["uri"], "textured_image_0.png");
+    assert_eq!(image["mimeType"], "image/png");
+    assert_eq!(image["image"]["width"], 1);
+    assert_eq!(image["image"]["height"], 1);
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn khronos_confines_external_resource_uris() {
+    let Some(module) = khronos_module() else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("export");
+    let sibling = directory.path().join("export-sibling");
+    std::fs::create_dir_all(root.join("textures")).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    let png = STANDARD.decode(TEXTURE_PNG).unwrap();
+    std::fs::write(root.join("textures/base color.png"), &png).unwrap();
+    let outside = sibling.join("outside.png");
+    std::fs::write(&outside, &png).unwrap();
+    let check = |uri: &str| {
+        let document = json!({"asset": {"version": "2.0"}, "images": [{"uri": uri}]});
+        khronos_report(
+            &module,
+            "external-image.gltf",
+            document.to_string().as_bytes(),
+            Some(&root),
+        )
+    };
+
+    let report = check("textures/base%20color.png");
+    assert_khronos_clean("external-image.gltf", &report);
+    assert_eq!(report["info"]["resources"][0]["image"]["width"], 1);
+
+    let assert_rejected = |uri: &str, reason: &str| {
+        let report = check(uri);
+        assert!(
+            report["issues"]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue["code"] == "IO_ERROR"
+                    && issue["pointer"] == "/images/0/uri"
+                    && issue["message"].as_str().unwrap().contains(reason)),
+            "{uri}: {report:#}"
+        );
+    };
+    for uri in [
+        "../export-sibling/outside.png",
+        "%2e%2e/export-sibling/outside.png",
+        "textures%2Fbase%20color.png",
+        "textures%5Cbase%20color.png",
+    ] {
+        assert_rejected(uri, "Invalid relative resource URI");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside, root.join("escape.png")).unwrap();
+        assert_rejected("escape.png", "Resource escapes export root");
+    }
+}
+
 #[test]
 fn gltf_separate_modern_textures_round_trip_strict() {
     let exporter = exporter().with_option(GltfImageLayout::SeparateFiles);
@@ -2078,21 +2300,95 @@ fn validate_gltf_output(name: &str, bytes: &[u8]) -> Scene {
 }
 
 fn khronos(name: &str, bytes: &[u8]) {
-    let Some(module) = std::env::var_os("BAOZI_GLTF_VALIDATOR") else {
-        return;
-    };
-    let mut process = std::process::Command::new("node").args(["-e", r#"
-      const fs = require('node:fs');
-      require(process.argv[1]).validateBytes(new Uint8Array(fs.readFileSync(0)), {uri: process.argv[2]})
-        .then(r => process.stdout.write(JSON.stringify(r.issues)))
-        .catch(err => { console.error(err); process.exitCode = 1; });
-    "#]).arg(module).arg(name).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    process.stdin.take().unwrap().write_all(bytes).unwrap();
+    if let Some(module) = khronos_module() {
+        validate_khronos(&module, name, bytes, None);
+    }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn khronos_with_sidecars(module: &OsStr, path: &Path) -> Value {
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    validate_khronos(module, name, &bytes, path.parent())
+}
+
+fn khronos_module() -> Option<OsString> {
+    let module = std::env::var_os("BAOZI_GLTF_VALIDATOR").filter(|module| !module.is_empty());
+    assert!(
+        module.is_some()
+            || std::env::var_os("BAOZI_REQUIRE_GLTF_VALIDATOR").as_deref() != Some(OsStr::new("1")),
+        "BAOZI_GLTF_VALIDATOR must be set when BAOZI_REQUIRE_GLTF_VALIDATOR=1"
+    );
+    module
+}
+
+fn validate_khronos(module: &OsStr, name: &str, bytes: &[u8], root: Option<&Path>) -> Value {
+    let report = khronos_report(module, name, bytes, root);
+    assert_khronos_clean(name, &report);
+    report
+}
+
+fn khronos_report(module: &OsStr, name: &str, bytes: &[u8], root: Option<&Path>) -> Value {
+    let script = r#"
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const [modulePath, name, exportRoot] = process.argv.slice(1);
+        const options = { uri: name, maxIssues: 0 };
+        if (exportRoot !== undefined) {
+            const root = fs.realpathSync.native(exportRoot);
+            const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+            options.externalResourceFunction = async (uri) => {
+                const segments = uri.split('/').map((segment) => decodeURIComponent(segment));
+                if (/[?#]/.test(uri) || segments.some((segment) =>
+                    !segment || segment === '.' || segment === '..' || /[/\\:\x00-\x1f\x7f]/.test(segment))) {
+                    throw new Error(`Invalid relative resource URI: ${uri}`);
+                }
+                const file = fs.realpathSync.native(path.join(root, ...segments));
+                // Both paths are canonical, so keep case and the directory boundary intact.
+                if (!file.startsWith(rootPrefix)) {
+                    throw new Error(`Resource escapes export root: ${uri}`);
+                }
+                if (!fs.statSync(file).isFile()) {
+                    throw new Error(`Resource is not a regular file: ${uri}`);
+                }
+                // Copy out of the Node buffer pool to give the validator an exact backing buffer.
+                return new Uint8Array(fs.readFileSync(file));
+            };
+        }
+        require(modulePath).validateBytes(new Uint8Array(fs.readFileSync(0)), options)
+            .then((report) => process.stdout.write(JSON.stringify(report)))
+            .catch((error) => { console.error(error); process.exitCode = 1; });
+    "#;
+    let mut process = Command::new("node")
+        .args(["-e", script, "--"])
+        .arg(module)
+        .arg(name)
+        .args(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start Node for Khronos glTF Validator");
+    let written = process.stdin.take().unwrap().write_all(bytes);
     let output = process.wait_with_output().unwrap();
     assert!(
         output.status.success(),
-        "Khronos Validator failed for {name}"
+        "Khronos Validator failed for {name}: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    let issues: Value = serde_json::from_slice(&output.stdout).unwrap();
+    written.unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn assert_khronos_clean(name: &str, report: &Value) {
+    let issues = &report["issues"];
     assert_eq!(issues["numErrors"], 0, "{name}: {issues:#}");
+    assert!(
+        issues["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["code"] != "IO_ERROR"),
+        "{name}: {issues:#}"
+    );
 }

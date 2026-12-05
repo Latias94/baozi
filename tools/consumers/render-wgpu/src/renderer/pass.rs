@@ -1,8 +1,12 @@
 use std::{sync::mpsc, time::Duration};
 
+use baozi::eval::preview::VisualOrthoFrustum;
 use half::f16;
 
-use super::{COLOR_FORMAT, DEPTH_FORMAT, DRAW_FORMAT, GpuDraw, RenderedFrame, Renderer};
+use super::comparison::ComparisonReadback;
+use super::{
+    COLOR_FORMAT, COMPARISON_FORMAT, DEPTH_FORMAT, DRAW_FORMAT, GpuDraw, RenderedFrame, Renderer,
+};
 use crate::images::extent;
 use crate::spatial::CameraFrame;
 use crate::{Error, Result};
@@ -12,17 +16,35 @@ const GPU_TIMEOUT: Duration = Duration::from_secs(30);
 impl Renderer {
     pub(super) fn draw(
         &self,
-        width: u32,
-        height: u32,
+        [width, height]: [u32; 2],
         frame: &wgpu::BindGroup,
         gpu_draws: Vec<GpuDraw>,
         camera: CameraFrame,
+        albedo: bool,
+        frustum: Option<VisualOrthoFrustum>,
     ) -> Result<RenderedFrame> {
         let device = &self.device;
         let size = extent(width, height);
         let color = Attachment::new(device, size, COLOR_FORMAT, wgpu::TextureUsages::COPY_SRC);
         let id = Attachment::new(device, size, DRAW_FORMAT, wgpu::TextureUsages::COPY_SRC);
         let depth = Attachment::new(device, size, DEPTH_FORMAT, wgpu::TextureUsages::empty());
+        let comparison = albedo.then(|| {
+            Attachment::new(
+                device,
+                size,
+                COMPARISON_FORMAT,
+                wgpu::TextureUsages::COPY_SRC,
+            )
+        });
+        let comparison_readback = frustum
+            .zip(comparison.as_ref())
+            .map(|(frustum, attachment)| {
+                (
+                    frustum,
+                    Readback::new(device, &attachment.texture),
+                    &attachment.texture,
+                )
+            });
         let color_readback = Readback::new(device, &color.texture);
         let id_readback = Readback::new(device, &id.texture);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -38,7 +60,11 @@ impl Renderer {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Baozi indexed triangles"),
-                color_attachments: &[Some(color.clear()), Some(id.clear())],
+                color_attachments: &[
+                    Some(color.clear()),
+                    Some(id.clear()),
+                    comparison.as_ref().map(Attachment::clear),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth.view,
                     depth_ops: Some(wgpu::Operations {
@@ -60,9 +86,15 @@ impl Renderer {
         }
         color_readback.copy(&mut encoder, &color.texture);
         id_readback.copy(&mut encoder, &id.texture);
+        if let Some((_, readback, texture)) = &comparison_readback {
+            readback.copy(&mut encoder, texture);
+        }
         let submission = self.queue.submit([encoder.finish()]);
         let color_ready = color_readback.map();
         let id_ready = id_readback.map();
+        let comparison_ready = comparison_readback
+            .as_ref()
+            .map(|(_, readback, _)| readback.map());
         device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
@@ -81,9 +113,19 @@ impl Renderer {
         {
             return Err(Error::Gpu("non-finite linear color in GPU readback".into()));
         }
-        let draw_ids = id_readback.pixels(id_ready, |pixel| {
-            u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]])
-        })?;
+        let decode_u32 =
+            |pixel: &[u8]| u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+        let draw_ids = id_readback.pixels(id_ready, decode_u32)?;
+        let comparison = comparison_readback
+            .zip(comparison_ready)
+            .map(|((frustum, readback, _), ready)| -> Result<_> {
+                let depth_and_facing = readback.pixels(ready, decode_u32)?;
+                Ok(ComparisonReadback {
+                    frustum,
+                    depth_and_facing,
+                })
+            })
+            .transpose()?;
         let mut draws: Vec<_> = gpu_draws.into_iter().map(|draw| draw.evidence).collect();
         for &id in &draw_ids {
             if id != 0 {
@@ -101,6 +143,7 @@ impl Renderer {
             draws,
             camera,
             adapter: self.info.clone(),
+            comparison,
         })
     }
 }

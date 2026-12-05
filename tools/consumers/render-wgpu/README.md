@@ -99,9 +99,22 @@ are outside this rendering profile.
 
 ```console
 cargo nextest run --locked -p baozi-render-wgpu
+cargo nextest run --locked -p baozi-render-wgpu --test cpu_gpu_parity --success-output immediate
 ```
 
 The readback tests require a native adapter and fail if none can be initialized.
+The parity tests use Baozi's CPU comparison panels to supply an
+`ExplicitOrthoCamera` to `Renderer::render_with_mode`. Its dimensions must match
+the CPU panel, and its input scene must be prepared in `SceneSpace::WGPU`.
+`RenderMode::UnlitAlbedo` samples level zero with the base texture's magnification
+filter, applies opaque or masked alpha, and leaves the renderer's culling in
+effect. The CPU visual comparison captures both face orientations, so test
+single-sided surfaces from the front for coverage parity.
+
+`RenderedFrame::into_comparison_capture` encodes the linear readback once to
+sRGB and uses the GPU's draw IDs, depth and facing for `compare_captures`.
+It does not use the tone-mapped preview PNG.
+
 The pinned Khronos corpus also exercises exported GLB after a Strict re-import, comparing
 submitted draws, foreground coverage and linear color against the source render.
 Set `BAOZI_GPU_BACKEND=metal`, `vulkan`, or `dx12` to verify a specific backend.

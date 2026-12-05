@@ -4,7 +4,7 @@ use baozi::scene::{
 };
 use bytemuck::{Pod, Zeroable};
 
-use crate::{Error, Result};
+use crate::{Error, RenderMode, Result};
 
 pub(crate) const BASE: usize = 0;
 pub(crate) const MR: usize = 1;
@@ -32,23 +32,28 @@ pub(crate) struct Surface<'a> {
 }
 
 impl<'a> Surface<'a> {
-    pub fn new(material: &'a Material, draw_id: u32) -> Result<Self> {
+    pub fn new(material: &'a Material, draw_id: u32, mode: RenderMode) -> Result<Self> {
+        let albedo = mode == RenderMode::UnlitAlbedo;
         let unlit = material.shading_model == ShadingModel::Unlit;
         let pbr = material.pbr_metallic_roughness.unwrap_or_default();
+        let base = material
+            .pbr_metallic_roughness
+            .map(|factors| factors.base_color);
+        let diffuse = material
+            .pbr_specular_glossiness
+            .map(|factors| factors.diffuse);
+        let legacy = material.legacy.map(|factors| {
+            let [red, green, blue] = factors.diffuse;
+            [red, green, blue, factors.opacity]
+        });
         let base = match material.shading_model {
-            ShadingModel::PbrSpecularGlossiness => material
-                .pbr_specular_glossiness
-                .map_or(pbr.base_color, |spec| spec.diffuse),
-            ShadingModel::LegacyPhong => material.legacy.map_or(pbr.base_color, |legacy| {
-                [
-                    legacy.diffuse[0],
-                    legacy.diffuse[1],
-                    legacy.diffuse[2],
-                    legacy.opacity,
-                ]
-            }),
-            _ => pbr.base_color,
+            ShadingModel::PbrSpecularGlossiness => diffuse.or(base),
+            ShadingModel::LegacyPhong => legacy.or(base),
+            _ if albedo => base.or(diffuse).or(legacy),
+            _ => base,
         };
+        let base = base.unwrap_or(pbr.base_color);
+        let base = if albedo { base.map(unit) } else { base };
         let metallic = if material.shading_model == ShadingModel::PbrMetallicRoughness {
             pbr.metallic
         } else {
@@ -60,6 +65,11 @@ impl<'a> Surface<'a> {
         let (alpha_mode, cutoff) = match material.alpha_mode {
             AlphaMode::Opaque => (0, 0.0),
             AlphaMode::Mask { cutoff } => (1, cutoff),
+            AlphaMode::Blend(_) if albedo => {
+                return Err(Error::Scene(
+                    "albedo comparison does not support alpha blending".into(),
+                ));
+            }
             AlphaMode::Blend(BlendMode::Alpha) => (2, 0.0),
             AlphaMode::Blend(mode) => {
                 return Err(Error::Scene(format!("unsupported blend mode {mode:?}")));
@@ -79,6 +89,24 @@ impl<'a> Surface<'a> {
             blend: alpha_mode == 2,
             double_sided: material.double_sided,
         };
+        if albedo {
+            let roles = match material.shading_model {
+                ShadingModel::PbrSpecularGlossiness | ShadingModel::LegacyPhong => {
+                    [TextureRole::Diffuse, TextureRole::BaseColor]
+                }
+                _ => [TextureRole::BaseColor, TextureRole::Diffuse],
+            };
+            if let Some(binding) = roles.into_iter().find_map(|role| material.binding(role)) {
+                surface.bindings[BASE] = Some(binding);
+                let strength = if binding.strength.is_finite() {
+                    unit(binding.strength)
+                } else {
+                    1.0
+                };
+                surface.uniform.textures[BASE] = [1, 0, 0, strength.to_bits()];
+            }
+            return Ok(surface);
+        }
         for binding in &material.bindings {
             let slot = match binding.role {
                 TextureRole::BaseColor | TextureRole::Diffuse => BASE,
@@ -124,6 +152,14 @@ impl<'a> Surface<'a> {
 
     pub fn set_normal_tangent_frame(&mut self, frame: [f32; 4]) {
         self.uniform.normal_tangent_frame = frame;
+    }
+}
+
+fn unit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -239,8 +275,15 @@ pub(crate) fn color_channel(primitive: &Primitive) -> Result<Option<&baozi::scen
     Ok(color)
 }
 
-pub(crate) fn vertex_color(channel: &baozi::scene::ColorChannel, index: usize) -> [f32; 4] {
+pub(crate) fn vertex_color(
+    channel: &baozi::scene::ColorChannel,
+    index: usize,
+    mode: RenderMode,
+) -> [f32; 4] {
     let mut color = channel.values[index];
+    if mode == RenderMode::UnlitAlbedo {
+        color = color.map(unit);
+    }
     if channel.color_space == ColorInterpretation::SrgbColor {
         for value in &mut color[..3] {
             *value = ColorInterpretation::srgb_to_linear_channel(*value);

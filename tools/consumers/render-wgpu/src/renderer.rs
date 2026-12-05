@@ -15,11 +15,15 @@ use crate::material::{NORMAL, SLOTS, Surface, UvChannel, color_channel, vertex_c
 use crate::spatial::{CameraFrame, CameraInput, FrameUniform};
 use crate::{Error, Result};
 
+mod comparison;
 mod pass;
+mod recentered;
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DRAW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const COMPARISON_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+const ALBEDO_PIPELINES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -83,6 +87,15 @@ pub struct RenderSettings {
     pub camera: CameraInput,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RenderMode {
+    /// Use the authored material and lights.
+    #[default]
+    Shaded,
+    /// Base color, vertex color and level-zero base texture, with opaque and masked alpha.
+    UnlitAlbedo,
+}
+
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
@@ -122,6 +135,7 @@ pub struct RenderedFrame {
     /// Resolved camera used to render this frame, including clear-only frames.
     pub camera: CameraFrame,
     pub adapter: wgpu::AdapterInfo,
+    comparison: Option<comparison::ComparisonReadback>,
 }
 
 #[repr(C)]
@@ -208,7 +222,7 @@ impl Renderer {
                 ..Default::default()
             });
             let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/material.wgsl"));
-            let pipelines = (0..8)
+            let pipelines = (0..ALBEDO_PIPELINES + 4)
                 .map(|variant| pipeline(&device, &layout, &shader, variant))
                 .collect();
             Ok((frame_layout, surface_layout, pipelines))
@@ -242,6 +256,18 @@ impl Renderer {
         time: f64,
         settings: RenderSettings,
     ) -> Result<RenderedFrame> {
+        self.render_with_mode(scene, clip, time, settings, RenderMode::Shaded)
+    }
+
+    /// Renders a prepared scene with either authored shading or diagnostic albedo.
+    pub fn render_with_mode(
+        &self,
+        scene: &Scene,
+        clip: Option<usize>,
+        time: f64,
+        settings: RenderSettings,
+        mode: RenderMode,
+    ) -> Result<RenderedFrame> {
         let RenderSettings {
             width,
             height,
@@ -253,8 +279,12 @@ impl Renderer {
                 "render size must be between 1 and {max} pixels per axis"
             )));
         }
-        let evaluated =
-            evaluate(scene, clip, time).map_err(|error| Error::Scene(error.to_string()))?;
+        let explicit = camera.explicit_in(scene.space, [width, height])?;
+        let evaluated = if let Some(camera) = explicit {
+            recentered::evaluate(scene, clip, time, camera, mode)?
+        } else {
+            evaluate(scene, clip, time).map_err(|error| Error::Scene(error.to_string()))?
+        };
         let appearance = Appearance::sampled(scene, &evaluated.pointers);
         let camera = CameraFrame::new(
             scene,
@@ -263,7 +293,11 @@ impl Renderer {
             camera,
             width as f32 / height as f32,
         )?;
-        let uniforms = FrameUniform::new(scene, &evaluated, &camera, &appearance)?;
+        let uniforms = if mode == RenderMode::UnlitAlbedo {
+            FrameUniform::camera_only(&camera)
+        } else {
+            FrameUniform::new(scene, &evaluated, &camera, &appearance, explicit)?
+        };
         capture(&self.device, || {
             let view = self.buffer(
                 "Baozi frame uniforms",
@@ -278,8 +312,17 @@ impl Renderer {
                     resource: view.as_entire_binding(),
                 }],
             });
-            let gpu_draws = self.upload(scene, &evaluated, &camera, &appearance)?;
-            self.draw(width, height, &frame_group, gpu_draws, camera)
+            let gpu_draws = self.upload(scene, &evaluated, &camera, &appearance, mode)?;
+            let albedo = mode == RenderMode::UnlitAlbedo;
+            let frustum = explicit.filter(|_| albedo).map(|camera| camera.frustum);
+            self.draw(
+                [width, height],
+                &frame_group,
+                gpu_draws,
+                camera,
+                albedo,
+                frustum,
+            )
         })
     }
 
@@ -289,8 +332,9 @@ impl Renderer {
         evaluated: &EvaluatedScene,
         camera: &CameraFrame,
         appearance: &Appearance,
+        mode: RenderMode,
     ) -> Result<Vec<GpuDraw>> {
-        let mut images = Images::new(&self.device, &self.queue);
+        let mut images = Images::new(&self.device, &self.queue, mode);
         let default = Material::default();
         let mut gpu_draws = Vec::new();
         for draw in &evaluated.draws {
@@ -330,7 +374,7 @@ impl Renderer {
             let material = primitive
                 .material
                 .map_or(&default, |id| appearance.material(scene, id));
-            let mut surface = Surface::new(material, draw_id)?;
+            let mut surface = Surface::new(material, draw_id, mode)?;
             let mut uv_channels = [const { None }; SLOTS];
             for (channel, binding) in uv_channels.iter_mut().zip(surface.bindings) {
                 if let Some(binding) = binding {
@@ -351,7 +395,7 @@ impl Renderer {
                         .normals
                         .as_ref()
                         .map_or([0.0; 3], |normal| normal[index]),
-                    color: color.map_or([1.0; 4], |channel| vertex_color(channel, index)),
+                    color: color.map_or([1.0; 4], |channel| vertex_color(channel, index, mode)),
                     uv: std::array::from_fn(|slot| {
                         uv_channels[slot]
                             .as_ref()
@@ -366,9 +410,14 @@ impl Renderer {
             let bind_group = self.surface_group(scene, &mut images, &surface)?;
             let clockwise = (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise))
                 ^ camera.reflected;
-            let pipeline = usize::from(surface.blend)
+            let variant = usize::from(surface.blend)
                 | (usize::from(surface.double_sided) << 1)
                 | (usize::from(clockwise) << 2);
+            let pipeline = if mode == RenderMode::UnlitAlbedo {
+                ALBEDO_PIPELINES + (variant >> 1)
+            } else {
+                variant
+            };
             let blend_depth = surface.blend.then(|| {
                 let mut near = f32::INFINITY;
                 let mut far = f32::NEG_INFINITY;
@@ -528,6 +577,12 @@ fn pipeline(
         3 => Float32x2, 4 => Float32x2, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2,
         8 => Float32x4,
     ];
+    let albedo = variant >= ALBEDO_PIPELINES;
+    let variant = if albedo {
+        (variant - ALBEDO_PIPELINES) << 1
+    } else {
+        variant
+    };
     let blend = variant & 1 != 0;
     let double_sided = variant & 2 != 0;
     let clockwise = variant & 4 != 0;
@@ -563,7 +618,7 @@ fn pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(if albedo { "fs_albedo" } else { "fs_main" }),
             compilation_options: Default::default(),
             targets: &[
                 Some(wgpu::ColorTargetState {
@@ -573,6 +628,11 @@ fn pipeline(
                 }),
                 Some(wgpu::ColorTargetState {
                     format: DRAW_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                albedo.then_some(wgpu::ColorTargetState {
+                    format: COMPARISON_FORMAT,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 }),

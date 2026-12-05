@@ -1,12 +1,12 @@
 use std::f32::consts::FRAC_PI_2;
 
 use baozi::Scene;
-use baozi::eval::{world_camera_frame, world_light_frame};
-use baozi::scene::{Axis, CameraProjection, LightKind, NodeId};
+use baozi::eval::{preview::VisualOrthoFrustum, world_camera_frame, world_light_frame};
+use baozi::scene::{Axis, CameraProjection, LightKind, NodeId, SceneSpace};
 use baozi_asset_consumer::EvaluatedScene;
 use bytemuck::{Pod, Zeroable};
 use glam::{
-    Mat4, Vec3,
+    Mat4, Vec3, Vec4,
     camera::rh::{proj::directx, view::look_to_mat4},
 };
 
@@ -23,14 +23,105 @@ pub enum CameraInput {
     Node(NodeId),
     /// Right-handed perspective camera looking along -Z with +Y up.
     Eye([f32; 3]),
+    /// Orthographic panel in a shared CPU comparison frustum.
+    ExplicitOrtho(ExplicitOrthoCamera),
+}
+
+impl CameraInput {
+    pub(crate) fn explicit_in(
+        &self,
+        space: SceneSpace,
+        size: [u32; 2],
+    ) -> Result<Option<&ExplicitOrthoCamera>> {
+        let Self::ExplicitOrtho(camera) = self else {
+            return Ok(None);
+        };
+        let frustum = camera.frustum;
+        if space != SceneSpace::WGPU || size != [frustum.viewport_width, frustum.viewport_height] {
+            return Err(Error::Scene(
+                "explicit orthographic rendering requires WGPU scene space and the frustum's panel size".into(),
+            ));
+        }
+        Ok(Some(camera))
+    }
+}
+
+/// A canonical metric frustum projected in Baozi's WGPU scene space.
+#[derive(Debug, Clone, Copy)]
+pub struct ExplicitOrthoCamera {
+    pub(crate) frustum: VisualOrthoFrustum,
+    origin_wgpu_m: [f64; 3],
+    frame: CameraFrame,
+}
+
+impl ExplicitOrthoCamera {
+    /// Uses the frustum's exact panel size and an origin shared with the CPU rasterizer.
+    ///
+    /// An input scene must be prepared in `SceneSpace::WGPU`. Clip-space Y remains up,
+    /// so the viewport is solely responsible for mapping positive Y to the top row.
+    pub fn from_visual_frustum(frustum: VisualOrthoFrustum) -> Result<Self> {
+        let depth_span = frustum.far_m - frustum.near_m;
+        let [right, up, toward] =
+            [frustum.right, frustum.up, frustum.toward].map(|[x, y, z]| Vec3::new(-x, y, -z));
+        if frustum.viewport_width == 0
+            || frustum.viewport_height == 0
+            || !frustum.origin_m.into_iter().all(f64::is_finite)
+            || ![frustum.half_width_m, frustum.half_height_m, depth_span]
+                .into_iter()
+                .all(|length| length.is_finite() && length > 0.0)
+            || ![right, up, toward]
+                .into_iter()
+                .all(|axis| axis.is_normalized())
+            || !right.cross(up).abs_diff_eq(toward, 1e-5)
+        {
+            return Err(Error::Scene("invalid explicit orthographic frustum".into()));
+        }
+        let [x, y, z] = [
+            right / frustum.half_width_m,
+            up / frustum.half_height_m,
+            -toward / depth_span,
+        ];
+        let matrix = Mat4::from_cols(
+            Vec4::new(x.x, y.x, z.x, 0.0),
+            Vec4::new(x.y, y.y, z.y, 0.0),
+            Vec4::new(x.z, y.z, z.z, 0.0),
+            Vec4::new(0.0, 0.0, -frustum.near_m / depth_span, 1.0),
+        );
+        if !matrix.is_finite() {
+            return Err(Error::Scene(
+                "explicit orthographic projection is not finite".into(),
+            ));
+        }
+        let [origin_x, origin_y, origin_z] = frustum.origin_m;
+        Ok(Self {
+            frustum,
+            origin_wgpu_m: [-origin_x, origin_y, -origin_z],
+            frame: CameraFrame {
+                view_projection: matrix,
+                eye: -toward * frustum.near_m,
+                forward: -toward,
+                orthographic: true,
+                reflected: false,
+            },
+        })
+    }
+
+    pub(crate) fn recenter(&self, world: [f64; 3]) -> Result<[f32; 3]> {
+        let local = std::array::from_fn(|lane| (world[lane] - self.origin_wgpu_m[lane]) as f32);
+        if local.into_iter().all(f32::is_finite) {
+            Ok(local)
+        } else {
+            Err(Error::Scene("recentered position is not finite".into()))
+        }
+    }
 }
 
 /// World-space camera and projection resolved for a rendered frame.
 #[derive(Debug, Clone, Copy)]
 pub struct CameraFrame {
-    /// World to clip-space transformation.
+    /// World to clip-space transformation, relative to the origin for an explicit panel.
     pub view_projection: Mat4,
-    /// World-space camera origin.
+    /// World-space camera origin, relative to the origin for an explicit panel.
     pub eye: Vec3,
     /// World-space viewing direction.
     pub forward: Vec3,
@@ -62,6 +153,7 @@ impl CameraFrame {
                 }
             }
             CameraInput::Node(node) => Self::authored(scene, evaluated, appearance, node, aspect)?,
+            CameraInput::ExplicitOrtho(camera) => camera.frame,
         };
         if !frame.view_projection.is_finite() {
             return Err(Error::Scene("camera projection is not finite".into()));
@@ -199,22 +291,27 @@ struct PunctualLight {
 }
 
 impl FrameUniform {
-    pub fn new(
-        scene: &Scene,
-        evaluated: &EvaluatedScene,
-        camera: &CameraFrame,
-        appearance: &Appearance,
-    ) -> Result<Self> {
+    pub fn camera_only(camera: &CameraFrame) -> Self {
         let (eye, orthographic) = if camera.orthographic {
             (-camera.forward, 1.0)
         } else {
             (camera.eye, 0.0)
         };
-        let mut frame = Self {
+        Self {
             view_projection: camera.view_projection.to_cols_array_2d(),
             camera: eye.extend(orthographic).to_array(),
             ..Self::zeroed()
-        };
+        }
+    }
+
+    pub fn new(
+        scene: &Scene,
+        evaluated: &EvaluatedScene,
+        camera: &CameraFrame,
+        appearance: &Appearance,
+        origin: Option<&ExplicitOrthoCamera>,
+    ) -> Result<Self> {
+        let mut frame = Self::camera_only(camera);
         if evaluated.draws.is_empty() {
             return Ok(frame);
         }
@@ -254,8 +351,12 @@ impl FrameUniform {
                     .forward
                     .map_or(Vec3::ZERO, |value| Vec3::from_array(value.to_array()));
                 let units = scene.space.unit_scale_to_meters.unwrap_or(1.0) as f32;
+                let mut position = attachment.position.to_array();
+                if let Some(origin) = origin.filter(|_| kind != 0.0) {
+                    position = origin.recenter(position.map(f64::from))?;
+                }
                 frame.lights[count] = PunctualLight {
-                    position_range: Vec3::from_array(attachment.position.to_array())
+                    position_range: Vec3::from_array(position)
                         .extend(range.unwrap_or(0.0))
                         .to_array(),
                     outgoing_kind: outgoing.extend(kind).to_array(),

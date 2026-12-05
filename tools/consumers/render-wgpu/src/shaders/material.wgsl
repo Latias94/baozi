@@ -182,6 +182,24 @@ struct FragmentOutput {
     @location(1) draw_id: u32,
 }
 
+struct AlbedoOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) draw_id: u32,
+    @location(2) depth_and_facing: u32,
+}
+
+@fragment fn fs_albedo(input: VertexOutput, @builtin(front_facing) front: bool) -> AlbedoOutput {
+    var base = surface.base * input.color;
+    if surface.textures[0].x != 0u {
+        let sample = textureSampleLevel(base_texture, base_sampler, input.base_uv, 0.0);
+        base *= vec4(sample.rgb * bitcast<f32>(surface.textures[0].w), sample.a);
+    }
+    if surface.flags.y == 1u && base.a < surface.parameters.y { discard; }
+    let depth = bitcast<u32>(input.clip.z) & 0x7fffffffu;
+    return AlbedoOutput(vec4(base.rgb, 1.0), surface.flags.z,
+        depth | select(0x80000000u, 0u, front));
+}
+
 @fragment fn fs_main(input: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     // Sampling and derivatives must precede branches or discards that vary per fragment.
     let base_sample = swizzle(textureSample(base_texture, base_sampler, input.base_uv), 0u);

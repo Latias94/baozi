@@ -9,6 +9,52 @@ use baozi_asset_consumer::{evaluate, prepare_for_render};
 use super::*;
 
 #[test]
+fn explicit_ortho_maps_wgpu_positions_to_the_same_panel_pixel_centers() {
+    use baozi::eval::preview::{PreviewView, VisualBounds};
+
+    let origin = [2.0_f64.powi(44), -2.0_f64.powi(42), 2.0_f64.powi(43)];
+    let bounds = VisualBounds {
+        min: origin.map(|coordinate| coordinate - 4.0),
+        max: origin.map(|coordinate| coordinate + 4.0),
+    };
+    let frustum = VisualOrthoFrustum::fit(Some(bounds), PreviewView::Front, 80, 46).unwrap();
+    let camera = ExplicitOrthoCamera::from_visual_frustum(frustum).unwrap();
+    let point = [-origin[0] - 2.0, origin[1] + 1.0, -origin[2] - 3.0];
+    let local = Vec3::from_array(camera.recenter(point).unwrap());
+    assert_eq!(local, Vec3::new(-2.0, 1.0, -3.0));
+    let clip = camera.frame.view_projection.project_point3(local);
+    assert_eq!(clip.x, 2.0 / frustum.half_width_m);
+    assert_eq!(clip.y, 1.0 / frustum.half_height_m);
+    assert!((clip.z - (-3.0 - frustum.near_m) / (frustum.far_m - frustum.near_m)).abs() < 1e-7);
+    assert_eq!(camera.frame.forward, Vec3::Z);
+    assert!(!camera.frame.reflected);
+
+    for view in [
+        PreviewView::Front,
+        PreviewView::Right,
+        PreviewView::Top,
+        PreviewView::Iso,
+    ] {
+        let frustum = VisualOrthoFrustum::fit(Some(bounds), view, 80, 46).unwrap();
+        let camera = ExplicitOrthoCamera::from_visual_frustum(frustum).unwrap();
+        let [px, py] = [53.5, 9.5];
+        let ndc_x = 2.0 * px / 80.0 - 1.0;
+        let ndc_y = 1.0 - 2.0 * py / 46.0;
+        let depth_m = frustum.near_m + (frustum.far_m - frustum.near_m) * 0.75;
+        let canonical: [f32; 3] = std::array::from_fn(|axis| {
+            ndc_x * frustum.half_width_m * frustum.right[axis]
+                + ndc_y * frustum.half_height_m * frustum.up[axis]
+                - depth_m * frustum.toward[axis]
+        });
+        let local = Vec3::new(-canonical[0], canonical[1], -canonical[2]);
+        let clip = camera.frame.view_projection.project_point3(local);
+        assert!(((clip.x + 1.0) * 40.0 - px).abs() < 1e-5, "{view:?}");
+        assert!(((1.0 - clip.y) * 23.0 - py).abs() < 1e-5, "{view:?}");
+        assert!((clip.z - 0.75).abs() < 1e-6, "{view:?}");
+    }
+}
+
+#[test]
 fn hidden_geometry_neither_narrows_vertices_nor_changes_fit() {
     let (mut scene, _, _) = draw_scene();
     let baseline = fit(&scene);
@@ -113,7 +159,7 @@ fn sampled_pointers_override_appearance_with_inherited_light_visibility() {
         );
         assert!(!evaluated.visible[camera_node.index()]);
         assert_eq!(evaluated.visible[light_node.index()], visible);
-        let uniforms = FrameUniform::new(&scene, &evaluated, &camera, &appearance).unwrap();
+        let uniforms = FrameUniform::new(&scene, &evaluated, &camera, &appearance, None).unwrap();
         let intensity = if visible { 4. } else { 2. };
         assert_eq!(
             uniforms.lights[0].irradiance,
