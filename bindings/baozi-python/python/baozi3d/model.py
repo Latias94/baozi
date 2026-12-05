@@ -10,9 +10,10 @@ import builtins
 import hashlib
 import json
 import math
+from collections import abc
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
-from typing import Iterator, Literal, Mapping, Sequence, Union, cast
+from typing import Literal, Union, cast
 
 from . import _baozi3d as _native
 from ._baozi3d import (
@@ -30,6 +31,8 @@ __all__ = [
     "min_", "max_", "abs_", "clamp", "floor", "ceil", "round",
     "Assembly", "BaoziModelError", "CompiledModel", "FaceSelector", "Material",
     "ModelBudget", "ModelDiagnostic", "Profile2D", "Socket", "Solid",
+    "AlphaMode", "Attach", "CreaseRule", "Joint", "Motion", "ScalarPattern", "Skeleton",
+    "SkinBind", "Texture", "TextureSlot",
 ]
 
 _ZERO = (0.0, 0.0, 0.0)
@@ -82,11 +85,17 @@ class ParamExpr(_Symbol):
 _Number = Union[float, _Symbol]
 _Count = Union[int, _Symbol]
 _Value = Union[float, int, bool, str]
-_Params = Mapping[str, _Value]
+_Params = abc.Mapping[str, _Value]
 _Axis = Union[Literal["x"], Literal["y"], Literal["z"]]
+_Name = Union[str, ParamRef]
+_Flag = Union[bool, ParamRef]
+_Interpolation = Union[Literal["linear"], Literal["step"], Literal["slerp"]]
+_Extrapolation = Union[Literal["clamp"], Literal["repeat"], Literal["ping_pong"]]
+_EulerOrder = Union[Literal["xyz"], Literal["xzy"], Literal["yxz"], Literal["yzx"], Literal["zxy"], Literal["zyx"]]
+_OscillationChannel = Union[Literal["rotate"], Literal["translate"], Literal["scale"]]
 
 
-class _ParameterSnapshot(Mapping[str, _Value]):
+class _ParameterSnapshot(abc.Mapping[str, _Value]):
     """Record overrides as the native resolver reads them within its limits."""
 
     def __init__(self, source: _Params) -> None:
@@ -98,7 +107,7 @@ class _ParameterSnapshot(Mapping[str, _Value]):
         self.captured[key] = value
         return value
 
-    def __iter__(self) -> Iterator[str]:
+    def __iter__(self) -> abc.Iterator[str]:
         return iter(self.source)
 
     def __len__(self) -> int:
@@ -213,7 +222,11 @@ def _wire(value: object) -> object:
         return {"outer": value.outer, "holes": value.holes}
     if isinstance(value, ParamDecl):
         return {f.name: v for f in fields(value) if (v := getattr(value, f.name)) is not None}
-    if isinstance(value, (Material, Socket, Path3D)):
+    if isinstance(value, (Material, TextureSlot, AlphaMode, CreaseRule, Joint, Skeleton)):
+        return value._encode()
+    if isinstance(value, (Attach, Motion, ScalarPattern, SkinBind, Texture)):
+        return json.loads(value._json)
+    if isinstance(value, (Socket, Path3D)):
         return {f.name: getattr(value, f.name) for f in fields(value)}
     raise TypeError(f"unsupported recipe value {type(value).__name__}")
 
@@ -233,7 +246,7 @@ def _coordinate(value: _Number, *, preserve_zero: bool = False) -> _Number:
     return number if preserve_zero else number or 0.0
 
 
-def _vector(values: Sequence[_Number], length: int = 3, *, preserve_zero: bool = False) -> tuple[_Number, ...]:
+def _vector(values: abc.Sequence[_Number], length: int = 3, *, preserve_zero: bool = False) -> tuple[_Number, ...]:
     result = tuple(_coordinate(value, preserve_zero=preserve_zero) for value in values)
     if len(result) != length:
         raise ValueError(f"expected {length} coordinates")
@@ -244,21 +257,21 @@ def _vector(values: Sequence[_Number], length: int = 3, *, preserve_zero: bool =
 class Path3D:
     """Sampled path in meters. Curve constructors take literal sampling arguments."""
 
-    points: Sequence[Sequence[_Number]]
+    points: abc.Sequence[abc.Sequence[_Number]]
     closed: bool | ParamRef = False
-    up_hint: Sequence[_Number] | None = None
+    up_hint: abc.Sequence[_Number] | None = None
     twist_deg: _Number = 0.0
 
     def __post_init__(self) -> None:
         points = tuple(_vector(p, preserve_zero=True) for p in self.points)
         if isinstance(self.closed, bool) and all(isinstance(v, float) for p in points for v in p):
-            _native._validate_polyline(cast(Sequence[Sequence[float]], points), self.closed)
+            _native._validate_polyline(cast(abc.Sequence[abc.Sequence[float]], points), self.closed)
         object.__setattr__(self, "points", points)
         if self.up_hint is not None:
             object.__setattr__(self, "up_hint", _vector(self.up_hint))
 
     @staticmethod
-    def _from_native(points: Sequence[Sequence[float]], closed: bool) -> Path3D:
+    def _from_native(points: abc.Sequence[abc.Sequence[float]], closed: bool) -> Path3D:
         path = object.__new__(Path3D)
         object.__setattr__(path, "points", tuple(tuple(point) for point in points))
         object.__setattr__(path, "closed", closed)
@@ -267,31 +280,31 @@ class Path3D:
         return path
 
     @staticmethod
-    def polyline(points: Sequence[Sequence[_Number]], closed: bool | ParamRef = False, *,
-                 up_hint: Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> Path3D:
+    def polyline(points: abc.Sequence[abc.Sequence[_Number]], closed: bool | ParamRef = False, *,
+                 up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> Path3D:
         return Path3D(points, closed, up_hint, twist_deg)
 
     @staticmethod
-    def arc(center: Sequence[float], radius: float, normal: Sequence[float], start_dir: Sequence[float],
+    def arc(center: abc.Sequence[float], radius: float, normal: abc.Sequence[float], start_dir: abc.Sequence[float],
             angle_deg: float, segments: int) -> Path3D:
         return Path3D._from_native(*_native._path_arc(center, radius, normal, start_dir, angle_deg, segments))
 
     @staticmethod
-    def cubic_bezier(p0: Sequence[float], p1: Sequence[float], p2: Sequence[float], p3: Sequence[float],
+    def cubic_bezier(p0: abc.Sequence[float], p1: abc.Sequence[float], p2: abc.Sequence[float], p3: abc.Sequence[float],
                      segments: int) -> Path3D:
         return Path3D._from_native(*_native._path_cubic_bezier(p0, p1, p2, p3, segments))
 
     @staticmethod
-    def catmull_rom(control_points: Sequence[Sequence[float]], closed: bool, segments_per_span: int) -> Path3D:
+    def catmull_rom(control_points: abc.Sequence[abc.Sequence[float]], closed: bool, segments_per_span: int) -> Path3D:
         return Path3D._from_native(*_native._path_catmull_rom(control_points, closed, segments_per_span))
 
 
 @dataclass(frozen=True)
 class LoftSection:
     profile: Profile2D
-    translate: Sequence[_Number] = _ZERO
-    rotate_deg: Sequence[_Number] = _ZERO
-    scale: Sequence[_Number] = _ONE
+    translate: abc.Sequence[_Number] = _ZERO
+    rotate_deg: abc.Sequence[_Number] = _ZERO
+    scale: abc.Sequence[_Number] = _ONE
     seam_index: _Count | None = None
 
     def __post_init__(self) -> None:
@@ -356,7 +369,7 @@ class DeformKind:
         return DeformKind(_json({"kind": "twist", "axis": axis, "angle_deg": angle_deg}))
 
     @staticmethod
-    def taper(axis: _Axis, scale_start: Sequence[_Number], scale_end: Sequence[_Number]) -> DeformKind:
+    def taper(axis: _Axis, scale_start: abc.Sequence[_Number], scale_end: abc.Sequence[_Number]) -> DeformKind:
         return DeformKind(_json({"kind": "taper", "axis": axis, "scale_start": _vector(scale_start, 2),
                                  "scale_end": _vector(scale_end, 2)}))
 
@@ -370,20 +383,230 @@ def _assertion(expect_count: _Count | None, expect_non_empty: bool) -> object:
 
 
 @dataclass(frozen=True)
-class Material:
-    """Linear PBR material factors."""
+class CreaseRule:
+    """Weight edges matching a selector. An integer assertion is an exact edge count."""
 
-    base_color: Sequence[_Number] = (0.8, 0.8, 0.8, 1.0)
+    selector: EdgeSelector
+    weight: _Number
+    assertion: Literal["none", "non_empty"] | _Count = "none"
+
+    def _encode(self) -> dict[str, object]:
+        return {
+            "selector": json.loads(self.selector._json),
+            "weight": self.weight,
+            "assertion": self.assertion if isinstance(self.assertion, str) else _assertion(self.assertion, False),
+        }
+
+
+@dataclass(frozen=True)
+class ScalarPattern:
+    """Periodic height field for a procedural tangent-space normal map."""
+
+    _json: str
+
+    @staticmethod
+    def sine(cycles: tuple[_Count, _Count]) -> ScalarPattern:
+        return ScalarPattern(_json({"kind": "sine", "cycles": cycles}))
+
+    @staticmethod
+    def brushed_metal(streaks: _Count, seed: _Count = 0) -> ScalarPattern:
+        return ScalarPattern(_json({"kind": "brushed_metal", "streaks": streaks, "seed": seed}))
+
+
+@dataclass(frozen=True)
+class Texture:
+    """A procedural image. Color patterns take linear RGBA, with data maps packed separately."""
+
+    _json: str
+
+    @staticmethod
+    def _pattern(kind: str, width: _Count, height: _Count, **values: object) -> Texture:
+        return Texture(_json({"kind": kind, "width": width, "height": height, **values}))
+
+    @staticmethod
+    def checker(width: _Count, height: _Count, color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+                tiles: tuple[_Count, _Count]) -> Texture:
+        return Texture._pattern("checker", width, height, color_a=_vector(color_a, 4),
+                                color_b=_vector(color_b, 4), tiles=tiles)
+
+    @staticmethod
+    def stripes(width: _Count, height: _Count, color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+                count: _Count, *, axis: Literal["u", "v"] | ParamRef = "u") -> Texture:
+        return Texture._pattern("stripes", width, height, color_a=_vector(color_a, 4),
+                                color_b=_vector(color_b, 4), count=count, axis=axis)
+
+    @staticmethod
+    def grid(width: _Count, height: _Count, color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+             tiles: tuple[_Count, _Count], line_width: _Number) -> Texture:
+        return Texture._pattern("grid", width, height, color_a=_vector(color_a, 4),
+                                color_b=_vector(color_b, 4), tiles=tiles, line_width=line_width)
+
+    @staticmethod
+    def gradient(width: _Count, height: _Count, color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+                 *, axis: Literal["u", "v"] | ParamRef = "u") -> Texture:
+        return Texture._pattern("gradient", width, height, color_a=_vector(color_a, 4),
+                                color_b=_vector(color_b, 4), axis=axis)
+
+    @staticmethod
+    def brushed_metal(width: _Count, height: _Count, color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+                      streaks: _Count, seed: _Count = 0) -> Texture:
+        return Texture._pattern("brushed_metal", width, height, color_a=_vector(color_a, 4),
+                                color_b=_vector(color_b, 4), streaks=streaks, seed=seed)
+
+    @staticmethod
+    def brick(width: _Count, height: _Count, brick_color: abc.Sequence[_Number], mortar_color: abc.Sequence[_Number],
+              tiles: tuple[_Count, _Count], mortar_width: _Number) -> Texture:
+        return Texture._pattern("brick", width, height, brick_color=_vector(brick_color, 4),
+                                mortar_color=_vector(mortar_color, 4), tiles=tiles, mortar_width=mortar_width)
+
+    @staticmethod
+    def metallic_roughness(width: _Count, height: _Count, occlusion: _Number, roughness: _Number,
+                           metallic: _Number) -> Texture:
+        """Pack occlusion, roughness, and metallic in the red, green, and blue channels."""
+        return Texture._pattern("metallic_roughness", width, height, occlusion=occlusion,
+                                roughness=roughness, metallic=metallic)
+
+    @staticmethod
+    def normal_map(width: _Count, height: _Count, height_source: ScalarPattern, strength: _Number = 1.0) -> Texture:
+        return Texture._pattern("normal_map", width, height, height_source=height_source, strength=strength)
+
+
+def _unchanged(value: _Number) -> _Number:
+    return value
+
+
+@dataclass(frozen=True)
+class _MaterialValues:
+    number: abc.Callable[[_Number], _Number] = _unchanged
+    params: _Params | None = None
+
+    def reference(self, value: _Name | _Flag) -> _Value | ParamRef:
+        if isinstance(value, ParamRef) and self.params is not None:
+            return self.params[value.name]
+        return value
+
+    def count(self, value: _Count) -> _Count:
+        if not isinstance(value, _Symbol):
+            return value
+        resolved = self.number(value)
+        return resolved if isinstance(resolved, _Symbol) else int(resolved)
+
+
+@dataclass(frozen=True)
+class TextureSlot:
+    """Reference a named texture and optionally transform its UV coordinates."""
+
+    texture: _Name
+    uv_set: _Count = 0
+    offset: abc.Sequence[_Number] = (0.0, 0.0)
+    rotation_deg: _Number = 0.0
+    scale: abc.Sequence[_Number] = (1.0, 1.0)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "offset", _vector(self.offset, 2))
+        object.__setattr__(self, "rotation_deg", _coordinate(self.rotation_deg))
+        object.__setattr__(self, "scale", _vector(self.scale, 2))
+
+    def _encode(self, values: _MaterialValues = _MaterialValues()) -> dict[str, object]:
+        slot: dict[str, object] = {"texture": values.reference(self.texture)}
+        for key, resolved, default in (
+            ("uv_set", values.count(self.uv_set), 0),
+            ("offset", tuple(map(values.number, self.offset)), (0.0, 0.0)),
+            ("rotation_deg", values.number(self.rotation_deg), 0.0),
+            ("scale", tuple(map(values.number, self.scale)), (1.0, 1.0)),
+        ):
+            if resolved != default:
+                slot[key] = resolved
+        return slot
+
+
+_AlphaModeName = Union[Literal["opaque"], Literal["mask"], Literal["blend"]]
+
+
+@dataclass(frozen=True)
+class AlphaMode:
+    """Alpha coverage mode. Masking discards fragments below the cutoff."""
+
+    mode: _AlphaModeName
+    cutoff: _Number = 0.5
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "cutoff", _coordinate(self.cutoff))
+
+    @staticmethod
+    def mask(cutoff: _Number = 0.5) -> AlphaMode:
+        return AlphaMode("mask", cutoff)
+
+    def _encode(self, values: _MaterialValues = _MaterialValues()) -> dict[str, object]:
+        encoded: dict[str, object] = {"mode": self.mode}
+        if self.mode == "mask" and (cutoff := values.number(self.cutoff)) != 0.5:
+            encoded["cutoff"] = cutoff
+        return encoded
+
+
+_MATERIAL_FACTOR_DEFAULTS = (
+    ("emissive_strength", 1.0), ("ior", 1.5), ("transmission", 0.0),
+    ("clearcoat", 0.0), ("clearcoat_roughness", 0.0), ("normal_scale", 1.0), ("occlusion_strength", 1.0),
+)
+_MATERIAL_TEXTURE_FIELDS = (
+    "base_color_texture", "metallic_roughness_texture", "normal_texture", "emissive_texture", "occlusion_texture",
+)
+
+
+@dataclass(frozen=True)
+class Material:
+    """Linear PBR factors and optional named procedural texture bindings."""
+
+    base_color: abc.Sequence[_Number] = (0.8, 0.8, 0.8, 1.0)
     metallic: _Number = 0.0
     roughness: _Number = 0.5
-    emissive: Sequence[_Number] = _ZERO
-    double_sided: bool | ParamRef = False
+    emissive: abc.Sequence[_Number] = _ZERO
+    double_sided: _Flag = False
+    emissive_strength: _Number | None = None
+    transmission: _Number | None = None
+    ior: _Number | None = None
+    clearcoat: _Number | None = None
+    clearcoat_roughness: _Number | None = None
+    alpha_mode: AlphaMode | _AlphaModeName | None = None
+    unlit: _Flag | None = None
+    base_color_texture: TextureSlot | _Name | None = None
+    metallic_roughness_texture: TextureSlot | _Name | None = None
+    normal_texture: TextureSlot | _Name | None = None
+    normal_scale: _Number | None = None
+    emissive_texture: TextureSlot | _Name | None = None
+    occlusion_texture: TextureSlot | _Name | None = None
+    occlusion_strength: _Number | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_color", _vector(self.base_color, 4))
         object.__setattr__(self, "emissive", _vector(self.emissive))
-        object.__setattr__(self, "metallic", _coordinate(self.metallic))
-        object.__setattr__(self, "roughness", _coordinate(self.roughness))
+        for key in ("metallic", "roughness", *(name for name, _ in _MATERIAL_FACTOR_DEFAULTS)):
+            value: _Number | None = getattr(self, key)
+            if value is not None:
+                object.__setattr__(self, key, _coordinate(value))
+
+    def _encode(self, values: _MaterialValues = _MaterialValues()) -> dict[str, object]:
+        encoded: dict[str, object] = {
+            "base_color": tuple(map(values.number, self.base_color)),
+            "metallic": values.number(self.metallic),
+            "roughness": values.number(self.roughness),
+            "emissive": tuple(map(values.number, self.emissive)),
+            "double_sided": values.reference(self.double_sided),
+        }
+        for key, default in _MATERIAL_FACTOR_DEFAULTS:
+            factor: _Number | None = getattr(self, key)
+            if factor is not None and (resolved := values.number(factor)) != default:
+                encoded[key] = resolved
+        if self.unlit is not None and (unlit := values.reference(self.unlit)) is not False:
+            encoded["unlit"] = unlit
+        alpha = AlphaMode(self.alpha_mode) if isinstance(self.alpha_mode, str) else self.alpha_mode
+        if alpha is not None and alpha.mode != "opaque":
+            encoded["alpha_mode"] = alpha._encode(values)
+        for key in _MATERIAL_TEXTURE_FIELDS:
+            slot: TextureSlot | _Name | None = getattr(self, key)
+            if slot is not None:
+                encoded[key] = (slot if isinstance(slot, TextureSlot) else TextureSlot(slot))._encode(values)
+        return encoded
 
 
 @dataclass(frozen=True)
@@ -391,13 +614,133 @@ class Socket:
     """A named frame in the source definition's local coordinates."""
 
     name: str | ParamRef
-    origin: Sequence[_Number] = _ZERO
-    up: Sequence[_Number] = _UP
-    forward: Sequence[_Number] = _FORWARD
+    origin: abc.Sequence[_Number] = _ZERO
+    up: abc.Sequence[_Number] = _UP
+    forward: abc.Sequence[_Number] = _FORWARD
 
     def __post_init__(self) -> None:
         for key in ("origin", "up", "forward"):
             object.__setattr__(self, key, _vector(getattr(self, key)))
+
+
+@dataclass(frozen=True)
+class Attach:
+    """Mate a child to its parent's source geometry before applying the child's transform."""
+
+    _json: str
+
+    @staticmethod
+    def on_top(gap: _Number = 0.0) -> Attach:
+        return Attach(_json({"kind": "on_top", "gap": gap}))
+
+    @staticmethod
+    def socket(parent_socket: _Name, child_socket: _Name, gap: _Number = 0.0) -> Attach:
+        return Attach(_json({"kind": "socket", "parent_socket": _socket_ref(parent_socket),
+                             "child_socket": _socket_ref(child_socket), "gap": gap}))
+
+
+@dataclass(frozen=True)
+class Joint:
+    """A joint's name, optional parent joint, and local bind transform."""
+
+    name: _Name
+    parent: _Name | None = None
+    translate: abc.Sequence[_Number] = _ZERO
+    rotate_deg: abc.Sequence[_Number] = _ZERO
+    scale: abc.Sequence[_Number] = _ONE
+
+    def __post_init__(self) -> None:
+        for key in ("translate", "rotate_deg", "scale"):
+            object.__setattr__(self, key, _vector(getattr(self, key)))
+
+    def _encode(self) -> dict[str, object]:
+        return {"name": self.name, "parent": self.parent, "transform": {
+            "translate": self.translate, "rotate_deg": self.rotate_deg, "scale": self.scale,
+        }}
+
+
+@dataclass(frozen=True)
+class Skeleton:
+    """Reusable joint forest. Each skinned placement creates its own joint nodes."""
+
+    joints: abc.Sequence[Joint]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "joints", tuple(self.joints))
+
+    def _encode(self) -> dict[str, object]:
+        return {"joints": self.joints}
+
+
+@dataclass(frozen=True)
+class SkinBind:
+    """Bind a single mesh to a named skeleton and assign per-vertex weights."""
+
+    _json: str
+
+    @staticmethod
+    def _strategy(skeleton: _Name, kind: str, **values: object) -> SkinBind:
+        return SkinBind(_json({"skeleton": skeleton, "weights": {"kind": kind, **values}}))
+
+    @staticmethod
+    def rigid(skeleton: _Name, joint: _Name) -> SkinBind:
+        return SkinBind._strategy(skeleton, "rigid", joint=joint)
+
+    @staticmethod
+    def axis_gradient(skeleton: _Name, axis: abc.Sequence[_Number], stops: abc.Sequence[tuple[_Number, _Name]],
+                      *, smoothstep: _Flag = False) -> SkinBind:
+        return SkinBind._strategy(skeleton, "axis_gradient", axis=_vector(axis),
+                                  stops=[{"coord": coord, "joint": joint} for coord, joint in stops],
+                                  smoothstep=smoothstep)
+
+    @staticmethod
+    def bone_proximity(skeleton: _Name, *, falloff: _Number = 2.0, max_influences: _Count = 4) -> SkinBind:
+        return SkinBind._strategy(skeleton, "bone_proximity", falloff=falloff, max_influences=max_influences)
+
+    @staticmethod
+    def by_face_tag(skeleton: _Name, rules: abc.Mapping[str, _Name], fallback_joint: _Name) -> SkinBind:
+        return SkinBind._strategy(skeleton, "by_face_tag", rules=dict(rules), fallback_joint=fallback_joint)
+
+
+@dataclass(frozen=True)
+class Motion:
+    """Procedural motion targeting a named placement or an instance-qualified joint."""
+
+    _json: str
+
+    @staticmethod
+    def _motion(kind: str, target: _Name, clip: _Name | None, **values: object) -> Motion:
+        return Motion(_json({"kind": kind, "target": target, "clip": clip, **values}))
+
+    @staticmethod
+    def spin(target: _Name, clip: _Name | None = None, *, axis: abc.Sequence[_Number] = _UP,
+             start_time: _Number = 0.0, duration: _Number = 1.0, start_angle_deg: _Number = 0.0,
+             angle_deg: _Number = 360.0, max_step_deg: _Number = 45.0,
+             extrapolation: _Extrapolation | ParamRef = "clamp") -> Motion:
+        """Spin about the local axis relative to the authored orientation."""
+        return Motion._motion("spin", target, clip, axis=_vector(axis), start_time=start_time,
+                              duration=duration, start_angle_deg=start_angle_deg, angle_deg=angle_deg,
+                              max_step_deg=max_step_deg, extrapolation=extrapolation)
+
+    @staticmethod
+    def oscillate(target: _Name, clip: _Name | None = None, *, channel: _OscillationChannel,
+                  axis: abc.Sequence[_Number] = _UP, amplitude: _Number, cycles: _Number = 1.0,
+                  start_time: _Number = 0.0, duration: _Number = 1.0, phase_deg: _Number = 0.0,
+                  samples_per_cycle: _Count = 16, extrapolation: _Extrapolation | ParamRef = "clamp") -> Motion:
+        """Oscillate one TRS channel around its authored value."""
+        return Motion._motion("oscillate", target, clip, channel={"kind": channel, "axis": _vector(axis)},
+                              amplitude=amplitude, cycles=cycles, start_time=start_time, duration=duration,
+                              phase_deg=phase_deg, samples_per_cycle=samples_per_cycle, extrapolation=extrapolation)
+
+    @staticmethod
+    def orbit(target: _Name, clip: _Name | None = None, *, center: abc.Sequence[_Number] = _ZERO,
+              axis: abc.Sequence[_Number] = _UP, start_time: _Number = 0.0, duration: _Number = 1.0,
+              angle_deg: _Number = 360.0, orient_to_tangent: _Flag = False, samples: _Count = 24,
+              extrapolation: _Extrapolation | ParamRef = "clamp") -> Motion:
+        """Orbit a center in parent space from the target's authored translation."""
+        return Motion._motion("orbit", target, clip, center=_vector(center), axis=_vector(axis),
+                              start_time=start_time, duration=duration, angle_deg=angle_deg,
+                              orient_to_tangent=orient_to_tangent, samples=samples, extrapolation=extrapolation)
 
 
 @dataclass(frozen=True)
@@ -411,11 +754,11 @@ class FaceSelector:
         return FaceSelector('"all"')
 
     @staticmethod
-    def facing(direction: Sequence[_Number], angle_tol_deg: _Number = 15.0) -> FaceSelector:
+    def facing(direction: abc.Sequence[_Number], angle_tol_deg: _Number = 15.0) -> FaceSelector:
         return FaceSelector(_json({"facing": {"dir": _vector(direction), "angle_tol_deg": angle_tol_deg}}))
 
     @staticmethod
-    def in_box(min_pt: Sequence[_Number], max_pt: Sequence[_Number]) -> FaceSelector:
+    def in_box(min_pt: abc.Sequence[_Number], max_pt: abc.Sequence[_Number]) -> FaceSelector:
         return FaceSelector(_json({"in_box": {"min": _vector(min_pt), "max": _vector(max_pt)}}))
 
     @staticmethod
@@ -451,15 +794,23 @@ class _Placement:
     scale: tuple[_Number, ...] = _ONE
     ground: bool | ParamRef = False
     material: _MaterialRef | None = None
+    parent: int | None = None
+    attach: Attach | None = None
+    skin: SkinBind | None = None
 
     def encode(self, recipe: _RecipeEncoder) -> dict[str, object]:
-        return {
+        placement: dict[str, object] = {
             "source": recipe.solid(self.solid),
             "name": self.name,
             "transform": {"translate": self.translate, "rotate_deg": self.rotate_deg, "scale": self.scale},
             "ground": self.ground,
             "material": recipe.material(self.material),
         }
+        if self.attach is not None:
+            placement["attach"] = self.attach
+        if self.skin is not None:
+            placement["skin"] = self.skin
+        return placement
 
 
 # Recipe v1's compact radial array rotates both the centers and item frames.
@@ -482,12 +833,18 @@ def _radial_offset(axis: str, radius: float, angle: float) -> tuple[float, float
     return {"x": (0.0, c, s), "y": (c, 0.0, -s), "z": (c, s, 0.0)}[axis]
 
 
-def _socket_ref(name: str) -> dict[str, str]:
+def _socket_ref(name: _Name) -> dict[str, _Name]:
+    if isinstance(name, ParamRef):
+        return {"named": name}
     # Explicit named references remain available even for names matching anchors.
     if name.startswith("named:"):
         return {"named": name[6:]}
     anchors = ("center", "bottom_center", "top_center", "min_x", "max_x", "min_y", "max_y", "min_z", "max_z")
     return {"anchor": name} if name in anchors else {"named": name}
+
+
+def _mating_names(target: _Name | None, child: _Name | None) -> dict[str, _Name]:
+    return {key: name for key, name in (("target_name", target), ("child_name", child)) if name is not None}
 
 
 @dataclass(frozen=True, eq=False)
@@ -507,11 +864,11 @@ class Solid:
         return Solid(_json({"op": op, **fields}))
 
     @staticmethod
-    def box(size: Sequence[_Number]) -> Solid:
+    def box(size: abc.Sequence[_Number]) -> Solid:
         return Solid._op("box", size=_vector(size))
 
     @staticmethod
-    def chamfered_box(size: Sequence[_Number], chamfer: _Number) -> Solid:
+    def chamfered_box(size: abc.Sequence[_Number], chamfer: _Number) -> Solid:
         return Solid._op("chamfered_box", size=_vector(size), chamfer=chamfer)
 
     @staticmethod
@@ -548,7 +905,7 @@ class Solid:
         return Solid._op("sweep", profile=profile, path=path, scale_end=scale_end)
 
     @staticmethod
-    def loft(sections: Sequence[LoftSection], *, closed: bool | ParamRef = False,
+    def loft(sections: abc.Sequence[LoftSection], *, closed: bool | ParamRef = False,
              resample_segments: _Count | None = None) -> Solid:
         return Solid._op("loft", sections=[s._encode() for s in sections], closed=closed,
                          resample_segments=resample_segments)
@@ -569,7 +926,7 @@ class Solid:
     def twist(self, axis: _Axis, angle_deg: _Number, *, segments: _Count | None = None) -> Solid:
         return self.deform(DeformKind.twist(axis, angle_deg), segments=segments)
 
-    def taper(self, axis: _Axis, scale_start: Sequence[_Number], scale_end: Sequence[_Number], *,
+    def taper(self, axis: _Axis, scale_start: abc.Sequence[_Number], scale_end: abc.Sequence[_Number], *,
               segments: _Count | None = None) -> Solid:
         return self.deform(DeformKind.taper(axis, scale_start, scale_end), segments=segments)
 
@@ -578,8 +935,14 @@ class Solid:
         return self._derive("bevel_edges", selector=json.loads(selector._json), width=width, segments=segments,
                             assertion=_assertion(expect_count, expect_non_empty))
 
+    def subdivide(self, levels: _Count, *, scheme: Literal["catmull_clark", "loop"] | ParamRef = "catmull_clark",
+                  creases: abc.Sequence[CreaseRule] = (), smooth_normals: _Flag = True) -> Solid:
+        """Subdivide the logical surface using optional semi-sharp edge creases."""
+        return self._derive("subdivide", levels=levels, scheme=scheme, creases=tuple(creases),
+                            smooth_normals=smooth_normals)
+
     @staticmethod
-    def revolve(points_rz: Sequence[Sequence[_Number]], segments: _Count = 32) -> Solid:
+    def revolve(points_rz: abc.Sequence[abc.Sequence[_Number]], segments: _Count = 32) -> Solid:
         return Solid._op("revolve", points_rz=[_vector(point, 2) for point in points_rz], segments=segments)
 
     @staticmethod
@@ -621,8 +984,8 @@ class Solid:
     def scale(self, sx: _Number, sy: _Number | None = None, sz: _Number | None = None) -> Solid:
         return self.transform(scale=(sx, sx if sy is None else sy, sx if sz is None else sz))
 
-    def transform(self, translate: Sequence[_Number] = _ZERO, rotate_deg: Sequence[_Number] = _ZERO,
-                  scale: Sequence[_Number] = _ONE) -> Solid:
+    def transform(self, translate: abc.Sequence[_Number] = _ZERO, rotate_deg: abc.Sequence[_Number] = _ZERO,
+                  scale: abc.Sequence[_Number] = _ONE) -> Solid:
         return self._derive("transform", transform={"translate": _vector(translate),
                             "rotate_deg": _vector(rotate_deg), "scale": _vector(scale)})
 
@@ -641,7 +1004,7 @@ class Solid:
     def tag(self, tag: str | ParamRef, selector: FaceSelector) -> Solid:
         return self._derive("tag_faces", tag=tag, selector=json.loads(selector._json))
 
-    def array_linear(self, count: _Count, step: Sequence[_Number]) -> Solid:
+    def array_linear(self, count: _Count, step: abc.Sequence[_Number]) -> Solid:
         return replace(self._derive("array_linear", count=count, step=_vector(step)), _sockets=())
 
     def array_radial(self, count: _Count, axis: str = "y", radius: _Number = 0.0, rotate_items: bool = True) -> Solid:
@@ -659,25 +1022,28 @@ class Solid:
             source = replace(source, _elide_zero_offset=True)
         return replace(source._derive("array_radial", count=count, axis=axes[axis], angle_deg=360.0), _sockets=())
 
-    def with_socket(self, name: str | ParamRef, origin: Sequence[_Number], up: Sequence[_Number] = _UP,
-                    forward: Sequence[_Number] = _FORWARD) -> Solid:
+    def with_socket(self, name: str | ParamRef, origin: abc.Sequence[_Number], up: abc.Sequence[_Number] = _UP,
+                    forward: abc.Sequence[_Number] = _FORWARD) -> Solid:
         sockets = self._sockets + (Socket(name, origin, up, forward),)
         # DefineSockets replaces the socket table in the kernel. Retain all authored frames.
         source = self._sources[0][1] if json.loads(self._json)["op"] == "define_sockets" else self
         result = source._derive("define_sockets", sockets=sockets)
         return replace(result, _sockets=sockets, _params=self._params)
 
-    def place_on_top(self, top: Solid, offset: Sequence[_Number] = _ZERO) -> Solid:
+    def place_on_top(self, top: Solid, offset: abc.Sequence[_Number] = _ZERO, *,
+                     target_name: _Name | None = None, child_name: _Name | None = None) -> Solid:
         """Assemble using the bounds anchors and an additional vertical gap."""
         x, y, z = _vector(offset)
         if x or z:
             raise ValueError("Recipe v1 place_on_top supports only a vertical offset")
-        return replace(Solid._op("place_on_top", gap=y), _sources=(("target", self), ("child", top)))
+        names = _mating_names(target_name, child_name)
+        return replace(Solid._op("place_on_top", gap=y, **names), _sources=(("target", self), ("child", top)))
 
-    def attach(self, base_socket: str, child: Solid, child_socket: str) -> Solid:
+    def attach(self, base_socket: _Name, child: Solid, child_socket: _Name, *,
+               target_name: _Name | None = None, child_name: _Name | None = None) -> Solid:
         """Align named sockets or built-in anchors such as 'top_center'."""
         return replace(Solid._op("attach_socket", target_socket=_socket_ref(base_socket),
-                                 child_socket=_socket_ref(child_socket)),
+                                 child_socket=_socket_ref(child_socket), **_mating_names(target_name, child_name)),
                        _sources=(("target", self), ("child", child)))
 
     def with_params(self, **declarations: ParamDecl) -> Solid:
@@ -697,13 +1063,14 @@ class Solid:
         self, *, name: str | None = None, params: _Params | None = None, budget: ModelBudget | None = None,
         engine: Literal["auto", "exact", "robust"] = "auto", validate_f32_precision: bool = False,
         smooth_angle_deg: float = 45.0, check_coarse_overlap: bool = False,
+        embed_mating_metadata: bool = False,
         assets: dict[str, Scene] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> CompiledModel:
         return Assembly(name).add(self).compile(
             params=params, budget=budget, engine=engine, validate_f32_precision=validate_f32_precision,
             smooth_angle_deg=smooth_angle_deg, check_coarse_overlap=check_coarse_overlap,
-            assets=assets, cancellation=cancellation,
+            embed_mating_metadata=embed_mating_metadata, assets=assets, cancellation=cancellation,
         )
 
 
@@ -712,10 +1079,13 @@ class Assembly:
     """Ordered scene placements and animation tracks with shared definitions."""
 
     name: str | ParamRef | None = None
-    _roots: tuple[_Placement, ...] = field(default=(), repr=False)
+    _placements: tuple[_Placement, ...] = field(default=(), repr=False)
     _animations: tuple[str, ...] = field(default=(), repr=False)
 
-    params: Mapping[str, ParamDecl] = field(default_factory=dict, hash=False)
+    params: abc.Mapping[str, ParamDecl] = field(default_factory=dict, hash=False)
+    _motions: tuple[Motion, ...] = field(default=(), repr=False)
+    _skeletons: tuple[tuple[str, Skeleton], ...] = field(default=(), repr=False)
+    _textures: tuple[tuple[str, Texture], ...] = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
@@ -724,31 +1094,133 @@ class Assembly:
         return {**vars(self), "params": dict(self.params)}
 
     def __setstate__(self, state: dict[str, object]) -> None:
+        if "_roots" in state:
+            state = {**state, "_placements": state["_roots"]}
+            del state["_roots"]
         for name, value in {"params": {}, **state}.items():
             object.__setattr__(self, name, value)
         self.__post_init__()
 
-    def add(self, solid: Solid, *, name: str | ParamRef | None = None, translate: Sequence[_Number] = _ZERO,
-            rotate_deg: Sequence[_Number] = _ZERO, scale: Sequence[_Number] = _ONE, ground: bool | ParamRef = False,
-            material: Material | None = None) -> Assembly:
+    def add(self, solid: Solid, *, name: str | ParamRef | None = None, translate: abc.Sequence[_Number] = _ZERO,
+            rotate_deg: abc.Sequence[_Number] = _ZERO, scale: abc.Sequence[_Number] = _ONE, ground: bool | ParamRef = False,
+            material: Material | None = None, parent: _Name | None = None, attach: Attach | None = None,
+            skin: SkinBind | None = None) -> Assembly:
+        """Place a root or add a child to one previously registered, uniquely named placement."""
+        parent_index = None
+        if parent is not None:
+            matches = [index for index, placement in enumerate(self._placements) if placement.name == parent]
+            if not matches:
+                raise ValueError(f"unknown parent placement {parent!r}")
+            if len(matches) != 1:
+                raise ValueError(f"ambiguous parent placement {parent!r}")
+            parent_index = matches[0]
+        if attach is not None and (parent_index is None or ground is True):
+            raise ValueError("attach requires a parent and cannot be combined with ground=True")
         placement = _Placement(solid, name, _vector(translate), _vector(rotate_deg), _vector(scale), ground,
-                               _MaterialRef(material) if material is not None else None)
-        return replace(self, _roots=self._roots + (placement,))
+                               _MaterialRef(material) if material is not None else None,
+                               parent_index, attach, skin)
+        return replace(self, _placements=self._placements + (placement,))
+
+    def add_skeleton(self, name: str, skeleton: Skeleton) -> Assembly:
+        """Register a named skeleton without instantiating its joints."""
+        if any(existing == name for existing, _ in self._skeletons):
+            raise ValueError(f"duplicate skeleton {name!r}")
+        return replace(self, _skeletons=self._skeletons + ((name, skeleton),))
+
+    def add_texture(self, name: str, texture: Texture) -> Assembly:
+        """Register a named image for use in material texture slots."""
+        if any(existing == name for existing, _ in self._textures):
+            raise ValueError(f"duplicate texture {name!r}")
+        return replace(self, _textures=self._textures + ((name, texture),))
+
+    def _add_track(self, target: _Name, clip: _Name | None, timestamps: abc.Sequence[_Number],
+                   values: abc.Mapping[str, object], interpolation: _Interpolation | ParamRef) -> Assembly:
+        track = _json({"clip": clip, "target": target, "timestamps": timestamps, "values": values,
+                       "interpolation": interpolation})
+        return replace(self, _animations=self._animations + (track,))
 
     def add_animation(self, target_node: str | ParamRef, name: str | ParamRef, channel: Literal["translation", "rotation", "scale"],
-                      keyframes: Sequence[tuple[_Number, Sequence[_Number]]]) -> Assembly:
+                      keyframes: abc.Sequence[tuple[_Number, abc.Sequence[_Number]]]) -> Assembly:
         """Add a named clip track. Rotation samples are XYZW quaternions."""
         timestamps = [time for time, _ in keyframes]
         values = [_vector(value, 4 if channel == "rotation" else 3) for _, value in keyframes]
-        track = _json({"clip": name, "target": target_node, "timestamps": timestamps, "values": {channel: values},
-                            "interpolation": "slerp" if channel == "rotation" else "linear"})
-        return replace(self, _animations=self._animations + (track,))
+        return self._add_track(target_node, name, timestamps, {channel: values},
+                               "slerp" if channel == "rotation" else "linear")
+
+    def add_axis_angle_animation(self, target_node: _Name, clip: _Name | None, axis: abc.Sequence[_Number],
+                                 keyframes: abc.Sequence[tuple[_Number, _Number]], *,
+                                 interpolation: _Interpolation | ParamRef = "slerp") -> Assembly:
+        """Add unwrapped angle samples in degrees about a local axis."""
+        return self._add_track(target_node, clip, [time for time, _ in keyframes], {
+            "axis_angle_deg": {"axis": _vector(axis), "angles_deg": [angle for _, angle in keyframes]},
+        }, interpolation)
+
+    def add_euler_animation(self, target_node: _Name, clip: _Name | None,
+                            keyframes: abc.Sequence[tuple[_Number, abc.Sequence[_Number]]], *,
+                            order: _EulerOrder | ParamRef = "xyz",
+                            interpolation: _Interpolation | ParamRef = "slerp") -> Assembly:
+        """Add unwrapped XYZ angles in degrees, composed in an intrinsic Euler order."""
+        return self._add_track(target_node, clip, [time for time, _ in keyframes], {
+            "euler_deg": {"order": order, "values": [_vector(value) for _, value in keyframes]},
+        }, interpolation)
+
+    def add_motion(self, motion: Motion) -> Assembly:
+        """Append a procedural motion to its selected clip."""
+        return replace(self, _motions=self._motions + (motion,))
+
+    def add_spin(self, target_node: _Name, clip: _Name | None = None, *, axis: abc.Sequence[_Number] = _UP,
+                 start_time: _Number = 0.0, duration: _Number = 1.0, start_angle_deg: _Number = 0.0,
+                 angle_deg: _Number = 360.0, max_step_deg: _Number = 45.0,
+                 extrapolation: _Extrapolation | ParamRef = "clamp") -> Assembly:
+        """Spin a placement or joint about its local axis."""
+        return self.add_motion(Motion.spin(target_node, clip, axis=axis, start_time=start_time,
+                                           duration=duration, start_angle_deg=start_angle_deg, angle_deg=angle_deg,
+                                           max_step_deg=max_step_deg, extrapolation=extrapolation))
+
+    def add_oscillate(self, target_node: _Name, clip: _Name | None = None, *, channel: _OscillationChannel,
+                      axis: abc.Sequence[_Number] = _UP, amplitude: _Number, cycles: _Number = 1.0,
+                      start_time: _Number = 0.0, duration: _Number = 1.0, phase_deg: _Number = 0.0,
+                      samples_per_cycle: _Count = 16, extrapolation: _Extrapolation | ParamRef = "clamp") -> Assembly:
+        """Oscillate one channel about its authored value."""
+        return self.add_motion(Motion.oscillate(target_node, clip, channel=channel, axis=axis, amplitude=amplitude,
+                                               cycles=cycles, start_time=start_time, duration=duration,
+                                               phase_deg=phase_deg, samples_per_cycle=samples_per_cycle,
+                                               extrapolation=extrapolation))
+
+    def add_orbit(self, target_node: _Name, clip: _Name | None = None, *, center: abc.Sequence[_Number] = _ZERO,
+                  axis: abc.Sequence[_Number] = _UP, start_time: _Number = 0.0, duration: _Number = 1.0,
+                  angle_deg: _Number = 360.0, orient_to_tangent: _Flag = False, samples: _Count = 24,
+                  extrapolation: _Extrapolation | ParamRef = "clamp") -> Assembly:
+        """Orbit a parent-space point while optionally following the path tangent."""
+        return self.add_motion(Motion.orbit(target_node, clip, center=center, axis=axis,
+                                           start_time=start_time, duration=duration, angle_deg=angle_deg,
+                                           orient_to_tangent=orient_to_tangent, samples=samples,
+                                           extrapolation=extrapolation))
+
+    def _encode_placements(self, encoder: _RecipeEncoder) -> list[dict[str, object]]:
+        children: dict[int | None, list[int]] = {}
+        depths: list[int] = []
+        for index, placement in enumerate(self._placements):
+            children.setdefault(placement.parent, []).append(index)
+            depths.append(1 if placement.parent is None else depths[placement.parent] + 1)
+        encoder.check_budget(placement_depth=max(depths, default=0))
+        roots: list[dict[str, object]] = []
+        pending = [(index, roots) for index in reversed(children.get(None, []))]
+        while pending:
+            index, siblings = pending.pop()
+            encoded = self._placements[index].encode(encoder)
+            siblings.append(encoded)
+            if index in children:
+                descendants: list[dict[str, object]] = []
+                encoded["children"] = descendants
+                pending.extend((child, descendants) for child in reversed(children[index]))
+        return roots
 
     def _recipe_json(self, budget: ModelBudget | None = None, *, template: bool = False) -> str:
-        return self._encode_recipe(_RecipeEncoder(budget, len(self._roots), self.params), template=template)
+        return self._encode_recipe(_RecipeEncoder(budget, len(self._placements), self.params), template=template)
 
     def _encode_recipe(self, encoder: _RecipeEncoder, *, template: bool = False) -> str:
-        roots = [placement.encode(encoder) for placement in self._roots]
+        roots = self._encode_placements(encoder)
         encoded = _json({
             "schema_version": 1,
             **({"params": encoder.params} if template or encoder.params else {}),
@@ -757,6 +1229,9 @@ class Assembly:
             "materials": encoder.materials,
             "roots": roots,
             "animations": [json.loads(track) for track in self._animations],
+            **({"motions": self._motions} if self._motions else {}),
+            **({"skeletons": dict(self._skeletons)} if self._skeletons else {}),
+            **({"textures": dict(self._textures)} if self._textures else {}),
         })
         # ASCII JSON has one UTF-8 byte per character, including escaped names.
         encoder.check_budget(recipe_bytes=len(encoded))
@@ -767,18 +1242,16 @@ class Assembly:
 
     def _recipe_for_resolution(self, params: _Params | None,
                                budget: ModelBudget | None = None) -> tuple[str, _Params | None]:
-        encoder = _RecipeEncoder(budget, len(self._roots), self.params)
+        encoder = _RecipeEncoder(budget, len(self._placements), self.params)
         encoded = self._encode_recipe(encoder)
         if not encoder.params:
             return encoded, params
         snapshot = _ParameterSnapshot(params) if params is not None else None
         canonical, _ = _native.canonicalize_recipe_json(encoded, params=snapshot, budget=budget)
         params = snapshot.captured if snapshot is not None else None
-        resolved = json.loads(canonical)
-        flags = {name: material["double_sided"] for name, material in resolved["materials"].items()}
         # Assign IDs using concrete values while retaining the bounded template fields
         # for the native compiler's final resolution pass.
-        concrete = encoder.resolved(len(self._roots), resolved["defs"], flags, params)
+        concrete = encoder.resolved(len(self._placements), json.loads(canonical)["defs"], params)
         return self._encode_recipe(concrete), params
 
     def _canonical_recipe(self, params: _Params | None) -> tuple[str, str]:
@@ -794,7 +1267,7 @@ class Assembly:
     def compile(
         self, *, params: _Params | None = None, budget: ModelBudget | None = None, engine: Literal["auto", "exact", "robust"] = "auto",
         validate_f32_precision: bool = False, smooth_angle_deg: float = 45.0,
-        check_coarse_overlap: bool = False, assets: dict[str, Scene] | None = None,
+        check_coarse_overlap: bool = False, embed_mating_metadata: bool = False, assets: dict[str, Scene] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> CompiledModel:
         if cancellation is not None and cancellation.is_cancelled:
@@ -804,22 +1277,23 @@ class Assembly:
         return _native.compile_recipe_json(
             encoded, params=overrides, budget=budget, engine=engine,
             validate_f32_precision=validate_f32_precision, smooth_angle_deg=smooth_angle_deg,
-            check_coarse_overlap=check_coarse_overlap, assets=assets, cancellation=cancellation,
+            check_coarse_overlap=check_coarse_overlap, embed_mating_metadata=embed_mating_metadata,
+            assets=assets, cancellation=cancellation,
         )
 
 
 class _RecipeEncoder:
     """Deterministic postorder names and structural sharing for each serialization."""
 
-    def __init__(self, budget: ModelBudget | None, roots: int, params: Mapping[str, ParamDecl], *,
-                 resolved_defs: Mapping[Solid, dict[str, object]] | None = None,
-                 resolved_materials: Mapping[Material, Material] | None = None) -> None:
+    def __init__(self, budget: ModelBudget | None, placements: int, params: abc.Mapping[str, ParamDecl], *,
+                 resolved_defs: abc.Mapping[Solid, dict[str, object]] | None = None,
+                 resolved_materials: abc.Mapping[str, str] | None = None) -> None:
         self.params = dict(params)
         self.budget = budget
-        self._placements = roots
+        self._placements = placements
         self.defs: dict[str, dict[str, object]] = {}
         self.materials: dict[str, Material] = {}
-        self._material_values = self.materials if resolved_materials is None else {}
+        self._material_values: dict[str, str] = {}
         self._seen: dict[Solid, str] = {}
         self._definitions: dict[str, str] = {}
         self._radials: dict[tuple[str, _FixedRadial], str] = {}
@@ -827,52 +1301,58 @@ class _RecipeEncoder:
         self._resolved_materials = resolved_materials or {}
         self.check_budget()
 
-    def resolved(self, roots: int, defs: Mapping[str, dict[str, object]], material_flags: Mapping[str, bool],
+    def resolved(self, placements: int, defs: abc.Mapping[str, dict[str, object]],
                  params: _Params | None) -> _RecipeEncoder:
         # Use native f64 fields to resolve the material markers at the same precision
         # used to name literal materials, before the recipe narrows factors to f32.
-        markers = list(dict.fromkeys(
-            value for material in self.materials.values()
-            for value in (*material.base_color, material.metallic, material.roughness, *material.emissive)
-            if isinstance(value, _Symbol)
-        ))
+        markers: dict[_Symbol, None] = {}
+
+        def record_number(value: _Number) -> _Number:
+            if isinstance(value, _Symbol):
+                markers[value] = None
+            return value
+
+        gather = _MaterialValues(number=record_number)
+        for material in self.materials.values():
+            material._encode(gather)
         numbers: dict[_Symbol, float] = {}
         if markers:
             probe = _json({"schema_version": 1, "params": self.params, "animations": [
-                {"target": "", "timestamps": markers, "values": {"translation": []}},
+                {"target": "", "timestamps": list(markers), "values": {"translation": []}},
             ]})
             canonical, _ = _native.canonicalize_recipe_json(probe, params=params, budget=self.budget)
             numbers = dict(zip(markers, json.loads(canonical)["animations"][0]["timestamps"]))
 
         def resolve_number(value: _Number) -> _Number:
-            return numbers[value] if isinstance(value, _Symbol) else value
+            return (numbers[value] or 0.0) if isinstance(value, _Symbol) else value
 
+        values = _MaterialValues(
+            number=resolve_number,
+            params={**{name: decl.default for name, decl in self.params.items()}, **(params or {})},
+        )
         materials = {
-            material: Material(
-                base_color=tuple(resolve_number(value) for value in material.base_color),
-                metallic=resolve_number(material.metallic),
-                roughness=resolve_number(material.roughness),
-                emissive=tuple(resolve_number(value) for value in material.emissive),
-                double_sided=material_flags[name],
-            )
-            for name, material in self.materials.items()
+            _json(material, sort_keys=True): _json(material._encode(values), sort_keys=True)
+            for material in self.materials.values()
         }
         return _RecipeEncoder(
-            self.budget, roots, self.params,
+            self.budget, placements, self.params,
             resolved_defs={solid: defs[name] for solid, name in self._seen.items()},
             resolved_materials=materials,
         )
 
-    def check_budget(self, *, new_defs: int = 0, new_placements: int = 0, recipe_bytes: int = 0) -> None:
+    def check_budget(self, *, new_defs: int = 0, new_placements: int = 0,
+                     recipe_bytes: int = 0, placement_depth: int = 0) -> None:
         placements = self._placements + new_placements
         _native._check_model_encoding(
             len(self.defs) + new_defs + placements, placements, recipe_bytes, budget=self.budget,
+            placement_depth=placement_depth,
         )
 
     def material(self, ref: _MaterialRef | None) -> str | None:
         if ref is None:
             return None
-        value = self._resolved_materials.get(ref.value, ref.value)
+        encoded = _json(ref.value, sort_keys=True)
+        value = self._resolved_materials.get(encoded, encoded)
         if ref.name is not None:
             name = ref.name
         else:
@@ -880,7 +1360,7 @@ class _RecipeEncoder:
                 if existing == value:
                     return name
             # Use a content-derived name to avoid collisions with traversal-order IDs.
-            name = "material_" + hashlib.sha256(_json(value, sort_keys=True).encode()).hexdigest()
+            name = "material_" + hashlib.sha256(value.encode()).hexdigest()
         if name in self._material_values and self._material_values[name] != value:
             raise ValueError(f"conflicting material definition {name!r}")
         self._material_values[name] = value
@@ -904,7 +1384,7 @@ class _RecipeEncoder:
             fields: dict[str, object] = json.loads(node._json)
             concrete = fields if self._resolved_defs is None else self._resolved_defs[node]
             if node._elide_zero_offset and self._resolved_defs is not None:
-                transform = cast(Mapping[str, Sequence[float]], concrete["transform"])
+                transform = cast(abc.Mapping[str, abc.Sequence[float]], concrete["transform"])
                 if not any(transform["translate"]):
                     self._seen[node] = self._seen[node._sources[0][1]]
                     continue

@@ -48,6 +48,11 @@ pub(crate) struct BuildArgs {
     /// Audit the final scene before publishing.
     #[arg(long)]
     pub(crate) lint: bool,
+    #[command(flatten)]
+    pub(crate) contacts: super::delivery::ContactArgs,
+    /// Embed mating declarations in GLB/glTF extras for later contact audits.
+    #[arg(long)]
+    pub(crate) embed_mating_metadata: bool,
     /// Stop publication when lint reaches this severity [default: error with --lint].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
@@ -66,12 +71,12 @@ pub(crate) struct BuildArgs {
     /// Output width and height [default: 1024 for quad, 512 for single].
     #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048))]
     pub(crate) size: Option<u32>,
-    /// Render the evaluated pose at this time in seconds.
+    /// Audit and/or render the evaluated pose at this time in seconds.
     #[arg(long, value_name = "SECONDS", value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,
-    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
-    #[arg(long, value_name = "INDEX")]
-    pub(crate) clip: Option<usize>,
+    /// Clip name or zero-based index [default: first]. Use name:0 for a numeric name.
+    #[arg(long, value_name = "CLIP")]
+    pub(crate) clip: Option<String>,
     /// Encode and validate all outputs in memory without writing any files.
     #[arg(long)]
     pub(crate) dry_run: bool,
@@ -88,6 +93,10 @@ impl BuildArgs {
         if !self.lint && self.fail_on.is_some() {
             return Err("--fail-on requires --lint.");
         }
+        if !self.lint && self.contacts.specified() {
+            return Err("Contact audit flags require --lint.");
+        }
+        self.contacts.check_flags()?;
         if self.layout.is_some() && self.view.is_some() {
             return Err("--layout conflicts with --view.");
         }
@@ -95,13 +104,12 @@ impl BuildArgs {
             return Err("--mode requires --render.");
         }
         if self.render.is_none()
-            && (self.layout.is_some()
-                || self.view.is_some()
-                || self.size.is_some()
-                || self.pose_at.is_some()
-                || self.clip.is_some())
+            && (self.layout.is_some() || self.view.is_some() || self.size.is_some())
         {
-            return Err("--layout, --view, --size, --pose-at and --clip require --render.");
+            return Err("--layout, --view and --size require --render.");
+        }
+        if self.pose_at.is_some() && self.render.is_none() && !self.lint {
+            return Err("--pose-at requires --render or --lint.");
         }
         if self.clip.is_some() && self.pose_at.is_none() {
             return Err("--clip requires --pose-at.");

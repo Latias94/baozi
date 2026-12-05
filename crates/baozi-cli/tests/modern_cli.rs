@@ -831,6 +831,43 @@ fn generators_cover_all_shells_and_manual_pages() {
     for page in pages {
         let generated = fs::read_to_string(folder.join(page)).unwrap();
         assert!(generated.contains(&format!(".TH {} 1", page.trim_end_matches(".1"))));
+        let flags: &[&str] = match page {
+            "baozi-render.1" => &[
+                "--mode",
+                "shaded",
+                "contact",
+                "--pose-at",
+                "--clip",
+                "name:",
+            ],
+            "baozi-lint.1" => &[
+                "--clip",
+                "name:",
+                "--check-contacts",
+                "--contact-tolerance",
+                "--near-gap",
+                "--warn-on-near-gap",
+            ],
+            "baozi-build.1" => &[
+                "--clip",
+                "name:",
+                "--pose-at",
+                "--check-contacts",
+                "--contact-tolerance",
+                "--near-gap",
+                "--warn-on-near-gap",
+                "--embed-mating-metadata",
+                "shaded",
+                "contact",
+            ],
+            "baozi-diff.1" => &["--pose-at", "--clip", "name:"],
+            "baozi-convert.1" => &["--bake-frame", "--bake-clip", "name:"],
+            _ => &[],
+        };
+        let unescaped = generated.replace("\\-", "-");
+        for flag in flags {
+            assert!(unescaped.contains(flag), "{page}: missing {flag}");
+        }
         assert_eq!(
             generated,
             fs::read_to_string(dir.path().join("second").join(page)).unwrap()

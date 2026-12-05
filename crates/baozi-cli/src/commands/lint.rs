@@ -5,8 +5,8 @@ use std::io::Write;
 
 use baozi::eval::EvalError;
 use baozi::eval::audit::{
-    AuditConfig, AuditMetrics, AuditSeverity, AuditTarget, ImageAuditEntry, ImageAuditInput,
-    audit_scene, audit_scene_at_pose,
+    AuditConfig, AuditFinding, AuditMetrics, AuditSeverity, AuditTarget, ImageAuditEntry,
+    ImageAuditInput, audit_scene, audit_scene_at_pose,
 };
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportErrorKind, ExportMode, Exporter};
@@ -17,7 +17,7 @@ use baozi::{CancellationToken, Scene};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
-use super::{Outcome, importer, read, sample_pose, with_import_progress};
+use super::{Outcome, contact, importer, pose, read, with_import_progress};
 use crate::cli::{EngineTarget, ExportFormatArg, FailOn, LintArgs};
 use crate::output::OutputContext;
 
@@ -41,8 +41,9 @@ pub(super) fn run(
     if progress {
         OutputContext::progress("lint", "audit", None);
     }
-    let config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into))
+    let mut config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into))
         .with_max_texture_dimension(args.max_texture_size);
+    config.contacts = args.contacts.config();
     let mut image_inputs = Vec::new();
     image_inputs.try_reserve_exact(scene.images.len())?;
     for image in &scene.images {
@@ -52,11 +53,11 @@ pub(super) fn run(
         image_inputs.push(image_input(&image.data));
     }
     let audited = if let Some(seconds) = args.pose_at {
-        let pose = sample_pose(scene, seconds, args.clip, cancellation)
+        let sample = pose::sample(scene, seconds, args.clip.as_deref(), cancellation)
             .map_err(|error| format!("sample {} at {seconds}s: {error}", args.input.display()))?;
         audit_scene_at_pose(
             scene,
-            &pose,
+            &sample.pose,
             &config,
             Some(&image_inputs),
             Some(cancellation),
@@ -82,13 +83,7 @@ pub(super) fn run(
         })
         .collect();
     let import_count = findings.len();
-    findings.extend(audited.findings.into_iter().map(|finding| Finding {
-        severity: finding.severity,
-        code: finding.code,
-        message: finding.message,
-        metric: finding.metric,
-        hint: finding.hint,
-    }));
+    findings.extend(audited.findings.into_iter().map(Finding::from));
     let simulation = args
         .for_export
         .map(|format| simulate_export(scene, format, cancellation, progress, &mut findings))
@@ -113,6 +108,7 @@ pub(super) fn run(
             metrics: metrics_json(&audited.metrics),
             images: audited.images.iter().map(image_json).collect(),
             findings,
+            contacts: audited.contacts.as_ref().map(contact::report_json),
             export_simulation: simulation,
         })?;
     } else if output.quiet() {
@@ -219,17 +215,31 @@ struct LintReport<'a> {
     images: Vec<Value>,
     findings: Vec<Finding>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    contacts: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     export_simulation: Option<ExportSimulation>,
 }
 
 #[derive(Serialize)]
-struct Finding {
+pub(super) struct Finding {
     #[serde(serialize_with = "severity_json")]
-    severity: AuditSeverity,
-    code: &'static str,
-    message: String,
-    metric: Option<f64>,
-    hint: Option<String>,
+    pub(super) severity: AuditSeverity,
+    pub(super) code: &'static str,
+    pub(super) message: String,
+    pub(super) metric: Option<f64>,
+    pub(super) hint: Option<String>,
+}
+
+impl From<AuditFinding> for Finding {
+    fn from(finding: AuditFinding) -> Self {
+        Self {
+            severity: finding.severity,
+            code: finding.code,
+            message: finding.message,
+            metric: finding.metric,
+            hint: finding.hint,
+        }
+    }
 }
 
 fn severity_json<S: Serializer>(value: &AuditSeverity, serializer: S) -> Result<S::Ok, S::Error> {
@@ -237,14 +247,14 @@ fn severity_json<S: Serializer>(value: &AuditSeverity, serializer: S) -> Result<
 }
 
 #[derive(Default, Serialize)]
-struct Summary {
+pub(super) struct Summary {
     errors: usize,
     warnings: usize,
     infos: usize,
 }
 
 impl Summary {
-    fn from_findings(findings: &[Finding]) -> Self {
+    pub(super) fn from_findings(findings: &[Finding]) -> Self {
         let mut summary = Self::default();
         for finding in findings {
             match finding.severity {

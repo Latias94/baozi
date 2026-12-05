@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList};
 
+use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption};
 use crate::control::{CancellationToken, OperationControl};
 use crate::export::ExportSettings;
 use crate::mesh::Mesh;
@@ -120,6 +121,41 @@ impl Scene {
             self.inner.meshes.len(),
             self.inner.materials.len(),
             self.inner.animations.len(),
+        )
+    }
+
+    /// Audits the authored scene or one animation sample. Explicit exemptions replace metadata.
+    #[pyo3(signature = (*, target=None, pose_at=None, clip=None, check_contacts=false, contact_tolerance=None, near_gap=None, warn_on_near_gap=false, mating_exemptions=None, cancellation=None))]
+    #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
+    fn audit(
+        &self,
+        py: Python<'_>,
+        target: Option<&str>,
+        pose_at: Option<f64>,
+        clip: Option<&Bound<'_, PyAny>>,
+        check_contacts: bool,
+        contact_tolerance: Option<f64>,
+        near_gap: Option<f64>,
+        warn_on_near_gap: bool,
+        mating_exemptions: Option<Vec<Py<ContactMatingExemption>>>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+    ) -> PyResult<AuditReport> {
+        audit::run(
+            py,
+            &self.inner,
+            AuditOptions {
+                target,
+                pose_at,
+                clip,
+                check_contacts,
+                contact_tolerance,
+                near_gap,
+                warn_on_near_gap,
+                mating_exemptions: mating_exemptions
+                    .filter(|_| check_contacts)
+                    .map(|items| items.iter().map(|item| item.get().0.clone()).collect()),
+                cancellation,
+            },
         )
     }
 

@@ -11,15 +11,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use baozi::CancellationToken;
 use baozi::eval::preview::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewLayout,
-    PreviewMode, PreviewReport, PreviewTextures, PreviewView, render_pose_preview_with_textures,
-    render_scene_preview_with_textures,
+    PreviewMode, PreviewReport, PreviewView, render_pose_contact_preview,
+    render_pose_preview_with_textures, render_scene_preview_with_textures,
 };
+use baozi::eval::{ContactAuditConfig, PoseRequest, SceneEvaluator};
 use baozi::image_codec::encode_rgba8_png;
 use baozi::{Scene, eval::ScenePose};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{importer, paths::same_file_path, read, sample_pose, with_import_progress};
+use super::{contact, importer, paths::same_file_path, pose, read, with_import_progress};
 use crate::cli::{RenderArgs, RenderLayout, RenderMode, RenderView};
 use crate::output::OutputContext;
 
@@ -46,7 +47,8 @@ pub(super) fn run(
             if progress {
                 OutputContext::progress("render", "evaluate pose", None);
             }
-            sample_pose(scene, seconds, args.clip, cancellation)
+            pose::sample(scene, seconds, args.clip.as_deref(), cancellation)
+                .map(|sample| sample.pose)
                 .map_err(|error| format!("sample {} at {seconds}s: {error}", args.input.display()))
         })
         .transpose()?;
@@ -74,7 +76,7 @@ pub(super) fn run(
         if progress {
             OutputContext::progress("render", mode_name, None);
         }
-        let (bytes, report) = encode_preview(scene, pose.as_ref(), &config, cancellation)
+        let (bytes, report) = encode_preview(scene, pose.as_ref(), &config, None, cancellation)
             .map_err(|error| format!("render {} ({mode_name}): {error}", args.input.display()))?;
         if cancellation.is_cancelled() {
             return Err(PreviewError::Cancelled.into());
@@ -155,23 +157,46 @@ pub(super) fn encode_preview(
     scene: &Scene,
     pose: Option<&ScenePose>,
     config: &PreviewConfig,
+    contacts: Option<&ContactAuditConfig>,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
-    let textures = if config.mode == PreviewMode::Albedo {
-        textures::decode_preview_textures(
+    let rendered = if let Some(contacts) = contacts.filter(|_| config.mode == PreviewMode::Contact)
+    {
+        let rest;
+        let pose = match pose {
+            Some(pose) => pose,
+            None => {
+                rest = pose::evaluate(
+                    &SceneEvaluator::new(),
+                    scene,
+                    &PoseRequest::Rest,
+                    cancellation,
+                )?;
+                &rest.pose
+            }
+        };
+        render_pose_contact_preview(scene, pose, config, contacts, Some(cancellation))
+    } else {
+        let mut remaining = config.budget.max_memory_bytes;
+        let textures = textures::decode_with_remaining(
             scene,
             pose,
-            config.budget.max_memory_bytes,
+            config.mode,
+            &mut remaining,
             cancellation,
-        )?
-    } else {
-        PreviewTextures::default()
-    };
-    let rendered = match pose {
-        Some(pose) => {
-            render_pose_preview_with_textures(scene, pose, config, &textures, Some(cancellation))
+        )?;
+        match pose {
+            Some(pose) => render_pose_preview_with_textures(
+                scene,
+                pose,
+                config,
+                &textures,
+                Some(cancellation),
+            ),
+            None => {
+                render_scene_preview_with_textures(scene, config, &textures, Some(cancellation))
+            }
         }
-        None => render_scene_preview_with_textures(scene, config, &textures, Some(cancellation)),
     }?;
     let image = &rendered.image;
     let bytes = encode_rgba8_png(image.width, image.height, &image.rgba)?;
@@ -186,6 +211,8 @@ impl RenderMode {
             Self::Wireframe => "wireframe",
             Self::Meshlets => "meshlets",
             Self::Albedo => "albedo",
+            Self::Shaded => "shaded",
+            Self::Contact => "contact",
         }
     }
 }
@@ -198,6 +225,8 @@ impl From<RenderMode> for PreviewMode {
             RenderMode::Wireframe => Self::Wireframe,
             RenderMode::Meshlets => Self::Meshlets,
             RenderMode::Albedo => Self::Albedo,
+            RenderMode::Shaded => Self::Shaded,
+            RenderMode::Contact => Self::Contact,
         }
     }
 }
@@ -345,7 +374,7 @@ pub(super) fn output_json(mode: &str, path: &Path, bytes: usize, report: &Previe
     } else {
         "single"
     };
-    json!({
+    let mut output = json!({
         "mode": mode,
         "path": path.to_string_lossy(),
         "width": report.width,
@@ -354,7 +383,18 @@ pub(super) fn output_json(mode: &str, path: &Path, bytes: usize, report: &Previe
         "layout": layout,
         "coverage": coverage_json(&report.coverage),
         "panels": report.panels.iter().map(panel_json).collect::<Vec<_>>(),
-    })
+    });
+    if report.mode == PreviewMode::Shaded {
+        let coverage = &mut output["coverage"];
+        coverage["fallback_normal_triangles"] = json!(report.coverage.fallback_normal_triangles);
+        coverage["fallback_tangent_triangles"] = json!(report.coverage.fallback_tangent_triangles);
+        coverage["approximated_material_triangles"] =
+            json!(report.coverage.approximated_material_triangles);
+    }
+    if let Some(contacts) = &report.contacts {
+        output["contacts"] = contact::report_json(contacts);
+    }
+    output
 }
 
 fn coverage_json(c: &CoverageReport) -> Value {

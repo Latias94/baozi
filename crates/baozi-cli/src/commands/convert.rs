@@ -17,7 +17,7 @@ use baozi::postprocess::{
 use baozi::{CancellationToken, ImportLimits, Pipeline, Scene, SceneSpace, ThreadPoolBuilder};
 use serde_json::{Value, json};
 
-use super::{animation_clip, importer, read, summary_counts};
+use super::{importer, pose, read, summary_counts};
 use crate::cli::{
     Buffer, BuildArgs, Compression, ConvertArgs, Images, LossPolicy, NormalHandedness, Preset,
     Space, Unit,
@@ -177,9 +177,9 @@ impl ConvertArgs {
             if progress {
                 OutputContext::progress("bake", "evaluate", None);
             }
-            let clip = animation_clip(&imported.scene, self.bake_clip.unwrap_or(0))
+            let request = pose::request(seconds, self.bake_clip.as_deref())
                 .map_err(|error| format!("bake {}: {error}", self.input.display()))?;
-            bake::bake(&mut imported.scene, seconds, clip, limits, cancellation)
+            bake::bake(&mut imported.scene, &request, limits, cancellation)
                 .map_err(|error| format!("bake {}: {error}", self.input.display()))?;
             if progress {
                 OutputContext::progress("bake", "complete", Some(1.0));

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use baozi::eval::ScenePose;
 use baozi::eval::preview::{
-    PreviewLayout, PreviewTextures, PreviewView, VisualDiffConfig, VisualDiffMode,
+    PreviewLayout, PreviewMode, PreviewTextures, PreviewView, VisualDiffConfig, VisualDiffMode,
     VisualDiffOutput, VisualDiffProfile, compare_pose_visuals_with_textures,
     compare_scene_visuals_with_textures, visual_comparison_texture_budget,
 };
@@ -130,8 +130,20 @@ fn decode_textures(
         .map_err(|error| format!("prepare visual comparison: {error}"))?;
     // Use only images admitted by the root-confined imports and share the remaining budget.
     Ok([
-        decode_with_remaining(left.0, left.1, &mut remaining, cancellation)?,
-        decode_with_remaining(right.0, right.1, &mut remaining, cancellation)?,
+        decode_with_remaining(
+            left.0,
+            left.1,
+            PreviewMode::Albedo,
+            &mut remaining,
+            cancellation,
+        )?,
+        decode_with_remaining(
+            right.0,
+            right.1,
+            PreviewMode::Albedo,
+            &mut remaining,
+            cancellation,
+        )?,
     ])
 }
 

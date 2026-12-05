@@ -100,7 +100,7 @@ fn sample_poses(
         preflight_visual_comparison(scenes, config, cancellation)
             .map_err(|error| format!("prepare visual comparison: {error}"))?;
     }
-    world::sample_pair(scenes, seconds, args.clip.unwrap_or(0), cancellation).map(Some)
+    world::sample_pair(scenes, seconds, args.clip.as_deref(), cancellation).map(Some)
 }
 
 struct Diff<'a> {

@@ -2,12 +2,12 @@
 
 use std::error::Error;
 
-use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
+use baozi::eval::{EvalError, EvaluatedPrimitive, PoseRequest, SceneEvaluator, ScenePose};
 use baozi::scene::{Positions, ScenePlacement};
 use baozi::{CancellationToken, Mat4, Scene};
 
 use super::{Diff, components_close, connectivity};
-use crate::commands::animation_clip;
+use crate::commands::pose;
 
 pub(super) struct SampledPose {
     evaluator: SceneEvaluator,
@@ -17,18 +17,27 @@ pub(super) struct SampledPose {
 pub(super) fn sample_pair(
     scenes: [&Scene; 2],
     seconds: f64,
-    clip_index: usize,
+    clip: Option<&str>,
     cancellation: &CancellationToken,
 ) -> Result<[SampledPose; 2], Box<dyn Error>> {
-    let sample = |scene, side| {
+    let request = pose::request(seconds, clip)?;
+    let sample = |scene: &Scene, side| {
         if cancellation.is_cancelled() {
             return Err(Box::<dyn Error>::from(EvalError::Cancelled));
         }
         let evaluator = SceneEvaluator::with_vrm_constraints(scene)
             .map_err(|error| format!("prepare {side} pose constraints: {error}"))?;
-        let pose = sample_pose(&evaluator, scene, seconds, clip_index, cancellation)
+        let selected = if scene.animations.is_empty() {
+            &PoseRequest::Rest
+        } else {
+            &request
+        };
+        let sample = pose::evaluate(&evaluator, scene, selected, cancellation)
             .map_err(|error| format!("sample {side} pose: {error}"))?;
-        Ok(SampledPose { evaluator, pose })
+        Ok(SampledPose {
+            evaluator,
+            pose: sample.pose,
+        })
     };
     Ok([sample(scenes[0], "left")?, sample(scenes[1], "right")?])
 }
@@ -207,28 +216,6 @@ impl Diff<'_> {
         }
         Ok(())
     }
-}
-
-fn sample_pose(
-    evaluator: &SceneEvaluator,
-    scene: &Scene,
-    seconds: f64,
-    clip_index: usize,
-    cancellation: &CancellationToken,
-) -> Result<ScenePose, Box<dyn Error>> {
-    let mut pose = ScenePose::default();
-    if let Some(clip) = animation_clip(scene, clip_index)? {
-        evaluator.evaluate_clip_with_cancellation(
-            scene,
-            clip,
-            seconds,
-            &mut pose,
-            Some(cancellation),
-        )?;
-    } else {
-        evaluator.evaluate_rest_with_cancellation(scene, &mut pose, Some(cancellation))?;
-    }
-    Ok(pose)
 }
 
 fn world_positions<'a>(

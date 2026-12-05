@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Optional, Union
 
 import numpy as np
 from numpy.typing import NDArray
@@ -11,12 +11,25 @@ from typing_extensions import assert_type
 
 from baozi3d import (
     Animation,
+    AuditFinding,
+    AuditMetrics,
+    AuditReport,
+    AuditTarget,
     BaoziError,
     Bounds,
     CancellationToken,
+    ContactAuditReport,
+    ContactBody,
+    ContactClassification,
+    ContactDiagnostics,
+    ContactMatingExemption,
+    ContactPairReport,
+    ContactStatusCounts,
+    ContactUnknownReason,
     Diagnostic,
     ExportBytesResult,
     ExportReport,
+    ImageAuditEntry,
     ImportLimits,
     ImportReport,
     Material,
@@ -49,8 +62,8 @@ def smoke(path: Path, data: bytes) -> None:
 
     def progress(event: ProgressEvent) -> None:
         assert_type(event.stage, str)
-        assert_type(event.fraction, float | None)
-        assert_type(event.path, str | None)
+        assert_type(event.fraction, Optional[float])
+        assert_type(event.path, Optional[str])
 
     report = assert_type(load_file(path, mode="strict", limits=limits, cancellation=token), ImportReport)
     assert_type(load_bytes("triangle.obj", data, pipeline=pipeline, on_progress=progress), ImportReport)
@@ -61,12 +74,12 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(report.has_errors, bool)
     for diagnostic in report.diagnostics:
         assert_type(diagnostic.severity, Literal["info", "warning", "error"])
-        assert_type(diagnostic.location, SourceLocation | None)
+        assert_type(diagnostic.location, Optional[SourceLocation])
         if diagnostic.location is not None:
-            assert_type(diagnostic.location.byte_span, tuple[int, int] | None)
+            assert_type(diagnostic.location.byte_span, Optional[tuple[int, int]])
     for asset in report.observed_assets:
         assert_type(asset.status, Literal["loaded", "missing", "failed"])
-        assert_type(asset.bytes, int | None)
+        assert_type(asset.bytes, Optional[int])
 
     scene = assert_type(report.scene, Scene)
     assert_type(scene.meshes, list[Mesh])
@@ -75,12 +88,12 @@ def smoke(path: Path, data: bytes) -> None:
     assert_type(scene.animations, list[Animation])
     assert_type(scene.diagnostics, list[Diagnostic])
     space = assert_type(scene.space, SceneSpace)
-    assert_type(space.handedness, Literal["left", "right"] | None)
-    assert_type(space.up_axis, Literal["+x", "-x", "+y", "-y", "+z", "-z"] | None)
-    assert_type(space.front_axis, Literal["+x", "-x", "+y", "-y", "+z", "-z"] | None)
-    assert_type(space.unit_scale_to_meters, float | None)
-    assert_type(space.front_face_winding, Literal["ccw", "cw"] | None)
-    assert_type(space.uv_origin, Literal["top_left", "bottom_left"] | None)
+    assert_type(space.handedness, Optional[Literal["left", "right"]])
+    assert_type(space.up_axis, Optional[Literal["+x", "-x", "+y", "-y", "+z", "-z"]])
+    assert_type(space.front_axis, Optional[Literal["+x", "-x", "+y", "-y", "+z", "-z"]])
+    assert_type(space.unit_scale_to_meters, Optional[float])
+    assert_type(space.front_face_winding, Optional[Literal["ccw", "cw"]])
+    assert_type(space.uv_origin, Optional[Literal["top_left", "bottom_left"]])
     assert_type(space.__str__(), str)
     assert_type(space.__repr__(), str)
 
@@ -103,32 +116,44 @@ def smoke(path: Path, data: bytes) -> None:
         space.up_axis = "+y"  # type: ignore[misc]
         quality.boundary_edges = 0  # type: ignore[misc]
 
+    report_at_pose = assert_type(scene.audit(target="web", pose_at=.25, clip="spin", cancellation=token), AuditReport)
+    assert_type(report_at_pose.target, AuditTarget)
+    assert_type(report_at_pose.pose_at, Optional[float])
+    assert_type(report_at_pose.clip_index, Optional[int])
+    assert_type(report_at_pose.clip_name, Optional[str])
+    assert_type(report_at_pose.metrics, AuditMetrics)
+    assert_type(report_at_pose.metrics.bounds_min_meters, Optional[tuple[float, float, float]])
+    assert_type(report_at_pose.images, tuple[ImageAuditEntry, ...])
+    assert_type(report_at_pose.findings, tuple[AuditFinding, ...])
+    assert_type(report_at_pose.warning_count, int)
+    assert_type(report_at_pose.has_errors, bool)
+
     for node in scene.nodes:
         assert_type(node.local_transform, list[list[float]])
         assert_type(node.meshes, list[int])
     for material in scene.materials:
-        assert_type(material.base_color, tuple[float, float, float, float] | None)
+        assert_type(material.base_color, Optional[tuple[float, float, float, float]])
 
     for mesh in scene.meshes:
         assert_type(mesh.primitives, list[Primitive])
         for primitive in mesh.primitives:
-            positions = assert_type(primitive.positions(), NDArray[np.float32] | NDArray[np.float64])
+            positions = assert_type(primitive.positions(), Union[NDArray[np.float32], NDArray[np.float64]])
             owner = positions.base
             if isinstance(owner, ReadOnlyBuffer):
                 interface = owner.__array_interface__
                 assert_type(interface["data"], tuple[int, Literal[True]])
-                assert_type(interface["shape"], tuple[int] | tuple[int, int])
+                assert_type(interface["shape"], Union[tuple[int], tuple[int, int]])
                 assert_type(interface["version"], Literal[3])
-            assert_type(primitive.normals(), NDArray[np.float32] | None)
-            assert_type(primitive.normal_domain, Literal["vertex", "corner", "face", "unknown"] | None)
-            assert_type(primitive.texcoords(set=1), NDArray[np.float32] | None)
+            assert_type(primitive.normals(), Optional[NDArray[np.float32]])
+            assert_type(primitive.normal_domain, Optional[Literal["vertex", "corner", "face", "unknown"]])
+            assert_type(primitive.texcoords(set=1), Optional[NDArray[np.float32]])
             assert_type(primitive.texcoord_sets, list[TexcoordInfo])
             for texcoord in primitive.texcoord_sets:
                 assert_type(texcoord.components, Literal[2, 3])
                 assert_type(texcoord.domain, Literal["vertex", "corner", "face", "unknown"])
-            assert_type(primitive.indices(), NDArray[np.uint32] | None)
+            assert_type(primitive.indices(), Optional[NDArray[np.uint32]])
 
-    bounds = assert_type(scene.compute_bounds(), Bounds | None)
+    bounds = assert_type(scene.compute_bounds(), Optional[Bounds])
     if bounds is not None:
         assert_type(bounds.min, tuple[float, float, float])
         assert_type(bounds.max, tuple[float, float, float])
@@ -187,12 +212,12 @@ def model_smoke(scene: Scene) -> None:
     for diagnostic in compiled.diagnostics:
         assert_type(diagnostic, model.ModelDiagnostic)
         assert_type(diagnostic.severity, Literal["info", "warning"])
-        assert_type(diagnostic.node, str | None)
+        assert_type(diagnostic.node, Optional[str])
     assert_type(model.Solid.external_part("asset").compile(assets={"asset": scene}), model.CompiledModel)
     error = BaoziModelError("failure")
     assert_type(error.code, str)
     assert_type(error.message, str)
-    assert_type(error.node, str | None)
+    assert_type(error.node, Optional[str])
 
 
 def m2_smoke(path: Path, scene: Scene) -> None:
@@ -243,3 +268,70 @@ def m2_smoke(path: Path, scene: Scene) -> None:
     assert_type(assembly.compile(params={"g": True}), model.CompiledModel)
     assert_type(canonicalize_recipe_json(template, params={"n": 8}), tuple[str, str])
     assert_type(compile_recipe_json(template, params={"g": True}), model.CompiledModel)
+
+
+def m4_smoke() -> None:
+    from baozi3d import ModelBudget, model
+    from baozi3d._baozi3d import compile_recipe_json
+
+    count = model.ParamRef("count")
+    crease = model.CreaseRule(model.EdgeSelector.convex(), 2.0, assertion=12)
+    body = assert_type(model.Solid.box((2, 1, 2)).subdivide(count, creases=[crease]), model.Solid)
+    heights = assert_type(model.ScalarPattern.sine((1, count)), model.ScalarPattern)
+    normal = assert_type(model.Texture.normal_map(16, 16, heights), model.Texture)
+    orm = model.Texture.metallic_roughness(16, 16, .8, .4, .2)
+    data_slot = model.TextureSlot("orm", offset=(0.25, 0), rotation_deg=90)
+    paint = model.Material(transmission=.2, clearcoat=.8, clearcoat_roughness=.3,
+                           ior=1.25, emissive_strength=2, alpha_mode=model.AlphaMode.mask(.4),
+                           normal_texture="normal", normal_scale=1.5, metallic_roughness_texture=data_slot,
+                           occlusion_texture=data_slot, occlusion_strength=.6)
+    rig = model.Skeleton([model.Joint("root"), model.Joint("tip", "root", translate=(0, 1, 0))])
+    skin = model.SkinBind.axis_gradient("rig", (0, 1, 0), [(0, "root"), (1, "tip")], smoothstep=True)
+    assembly = (model.Assembly(params={"count": model.Param.int(1)})
+                .add_texture("orm", orm).add_texture("normal", normal).add_skeleton("rig", rig)
+                .add(body, name="base", ground=True, material=paint)
+                .add(body, name="hub", parent="base", attach=model.Attach.on_top(), skin=skin)
+                .add(body, name="blade", parent="hub", attach=model.Attach.socket("max_x", "min_x"))
+                .add_spin("hub", "spin", axis=(0, 1, 0), angle_deg=360)
+                .add_motion(model.Motion.spin("hub/tip", "spin", angle_deg=15))
+                .add_oscillate("hub/tip", "wave", channel="rotate", amplitude=10)
+                .add_orbit("blade", "orbit", center=(-1, 0, 0), samples=32)
+                .add_axis_angle_animation("hub", "axis", (1, 0, 0), [(0, 0), (1, 360)])
+                .add_euler_animation("hub", "euler", [(0, (0, 0, 0)), (1, (30, 0, 45))], order="zyx"))
+    budget: ModelBudget = {
+        "max_procedural_keyframes": 128,
+        "max_textures": 2,
+        "max_texture_dimension": 16,
+        "max_total_texture_bytes": 200_000,
+    }
+    compiled = assert_type(assembly.compile(budget=budget, embed_mating_metadata=True), model.CompiledModel)
+    assert_type(body.compile(embed_mating_metadata=True, params={"count": 1}), model.CompiledModel)
+    assert_type(compile_recipe_json(assembly.to_recipe_json(), embed_mating_metadata=True), model.CompiledModel)
+    relations = assert_type(compiled.mating_relations, tuple[ContactMatingExemption, ...])
+    for relation in relations:
+        assert_type(relation.target_leaf_nodes, tuple[int, ...])
+        assert_type(relation.plane_normal_local, tuple[float, float, float])
+        assert_type(relation.expected_gap_meters, float)
+        if TYPE_CHECKING:
+            relation.reference_node = 0  # type: ignore[misc]
+    authored = ContactMatingExemption(target_leaf_nodes=[0], child_leaf_nodes=[1], reference_node=0,
+                                      plane_point_local=(0, 0, 0), plane_normal_local=(0, 1, 0),
+                                      u_axis_local=(1, 0, 0), v_axis_local=(0, 0, -1),
+                                      footprint_min_uv=(-.5, -.5), footprint_max_uv=(.5, .5),
+                                      expected_gap_meters=.002)
+    audited = assert_type(compiled.audit(pose_at=.25, clip="spin", check_contacts=True,
+                                        contact_tolerance=.0001, near_gap=.005, warn_on_near_gap=True), AuditReport)
+    assert_type(compiled.scene.audit(pose_at=.25, clip=0, check_contacts=True,
+                                    mating_exemptions=(*relations, authored)), AuditReport)
+    contacts = assert_type(audited.contacts, Optional[ContactAuditReport])
+    if contacts is not None:
+        assert_type(contacts.bodies, tuple[ContactBody, ...])
+        assert_type(contacts.pairs, tuple[ContactPairReport, ...])
+        assert_type(contacts.status_counts, ContactStatusCounts)
+        assert_type(contacts.diagnostics, ContactDiagnostics)
+        for pair in contacts.pairs:
+            assert_type(pair.classification, ContactClassification)
+            assert_type(pair.unknown_reason, Optional[ContactUnknownReason])
+            assert_type(pair.exempted_mating, bool)
+            if TYPE_CHECKING:
+                pair.exempted_mating = False  # type: ignore[misc]

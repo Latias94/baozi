@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use baozi::eval::{SceneEvaluator, ScenePose};
+use baozi::eval::{ClipSelector, PoseRequest, SceneEvaluator, ScenePose};
 use baozi::scene::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, AuthoredTransform, Camera, CameraProjection, InfluenceRows, Light, LightKind,
@@ -736,8 +736,11 @@ fn bake_first_clip(
     limits: ImportLimits,
     cancellation: &CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let clip = scene.animations_iter().next().map(|(clip, _)| clip);
-    bake::bake(scene, seconds, clip, limits, cancellation)
+    let request = PoseRequest::AtTime {
+        clip: ClipSelector::DefaultFirst,
+        time_seconds: seconds,
+    };
+    bake::bake(scene, &request, limits, cancellation)
 }
 
 fn triangle() -> Primitive {

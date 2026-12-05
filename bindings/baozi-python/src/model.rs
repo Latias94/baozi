@@ -16,8 +16,9 @@ use baozi::model::{
 use baozi::{ImportLimits, Scene as CoreScene};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyMapping, PyString};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyMapping, PyString, PyTuple};
 
+use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption};
 use crate::{control::CancellationToken, error, options::limit_value, scene::Scene};
 
 /// A compiled scene and its recipe identity, diagnostics, and resource usage.
@@ -31,6 +32,7 @@ pub(crate) struct CompiledModel {
     diagnostics: Vec<Py<ModelDiagnostic>>,
     sockets: BTreeMap<String, Socket>,
     stats: CompileStats,
+    mating_relations: Vec<ContactMatingExemption>,
 }
 
 impl CompiledModel {
@@ -50,6 +52,7 @@ impl CompiledModel {
             diagnostics,
             sockets: built.sockets,
             stats: built.stats,
+            mating_relations: built.mating_relations.into_iter().map(Into::into).collect(),
         })
     }
 }
@@ -103,6 +106,49 @@ impl CompiledModel {
         }
         Ok(stats)
     }
+
+    /// Returns the compiled mating declarations in this scene's node ID space.
+    #[getter]
+    fn mating_relations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.mating_relations.iter().cloned())
+    }
+
+    /// Audits the compiled scene, using its compiled relations when checking contacts.
+    #[pyo3(signature = (*, target=None, pose_at=None, clip=None, check_contacts=false, contact_tolerance=None, near_gap=None, warn_on_near_gap=false, cancellation=None))]
+    #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
+    fn audit(
+        &self,
+        py: Python<'_>,
+        target: Option<&str>,
+        pose_at: Option<f64>,
+        clip: Option<&Bound<'_, PyAny>>,
+        check_contacts: bool,
+        contact_tolerance: Option<f64>,
+        near_gap: Option<f64>,
+        warn_on_near_gap: bool,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+    ) -> PyResult<AuditReport> {
+        audit::run(
+            py,
+            &self.scene.get().shared_core(),
+            AuditOptions {
+                target,
+                pose_at,
+                clip,
+                check_contacts,
+                contact_tolerance,
+                near_gap,
+                warn_on_near_gap,
+                mating_exemptions: check_contacts.then(|| {
+                    self.mating_relations
+                        .iter()
+                        .map(|item| item.0.clone())
+                        .collect()
+                }),
+                cancellation,
+            },
+        )
+    }
 }
 
 /// One non-fatal observation emitted during model compilation.
@@ -144,6 +190,16 @@ fn model_budget(config: Option<&Bound<'_, PyDict>>) -> PyResult<ModelBudget> {
                 "max_triangles" => budget.max_triangles = limit_value(&key, &value)?,
                 "max_csg_ops" => budget.max_csg_ops = limit_value(&key, &value)?,
                 "max_memory_bytes" => budget.max_memory_bytes = limit_value(&key, &value)?,
+                "max_procedural_keyframes" => {
+                    budget.max_procedural_keyframes = limit_value(&key, &value)?
+                }
+                "max_textures" => budget.max_textures = limit_value(&key, &value)?,
+                "max_texture_dimension" => {
+                    budget.max_texture_dimension = limit_value(&key, &value)?
+                }
+                "max_total_texture_bytes" => {
+                    budget.max_total_texture_bytes = limit_value(&key, &value)?
+                }
                 key => {
                     return Err(PyValueError::new_err(format!(
                         "unknown model budget key {key:?}"
@@ -157,17 +213,19 @@ fn model_budget(config: Option<&Bound<'_, PyDict>>) -> PyResult<ModelBudget> {
 
 /// Checks the cumulative work of one Python recipe encoder.
 #[pyfunction]
-#[pyo3(signature = (nodes, placements, recipe_bytes=0, *, budget=None))]
+#[pyo3(signature = (nodes, placements, recipe_bytes=0, *, budget=None, placement_depth=0))]
 fn _check_model_encoding(
     py: Python<'_>,
     nodes: usize,
     placements: usize,
     recipe_bytes: usize,
     budget: Option<&Bound<'_, PyDict>>,
+    placement_depth: usize,
 ) -> PyResult<()> {
     let mut ledger = ModelLedger::new(&model_budget(budget)?);
     ledger
-        .charge_nodes(nodes)
+        .check_depth(placement_depth)
+        .and_then(|()| ledger.charge_nodes(nodes))
         .and_then(|()| ledger.charge_instances(placements))
         .and_then(|()| ledger.charge_recipe_bytes(recipe_bytes))
         .map_err(|err| error::model(py, err))
@@ -247,7 +305,7 @@ fn canonicalize_recipe_json(
 
 /// Compiles bounded v1 recipe JSON using assets supplied by the caller.
 #[pyfunction]
-#[pyo3(signature = (recipe_json, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, assets=None, cancellation=None))]
+#[pyo3(signature = (recipe_json, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, embed_mating_metadata=false, assets=None, cancellation=None))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn compile_recipe_json(
     py: Python<'_>,
@@ -258,6 +316,7 @@ fn compile_recipe_json(
     validate_f32_precision: bool,
     smooth_angle_deg: f64,
     check_coarse_overlap: bool,
+    embed_mating_metadata: bool,
     assets: Option<&Bound<'_, PyDict>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> PyResult<CompiledModel> {
@@ -284,7 +343,7 @@ fn compile_recipe_json(
         validate_f32_export_precision: validate_f32_precision,
         smooth_angle_deg,
         check_coarse_overlap,
-        ..CompileOptions::default()
+        embed_mating_metadata,
     };
     let mut resolver = PythonAssets::new(assets)?;
     let built = py

@@ -1,6 +1,7 @@
 //! Dispatch commands and share import policy, scene selection, and reporting helpers.
 
 mod build;
+mod contact;
 mod convert;
 mod diff;
 mod discovery;
@@ -9,15 +10,15 @@ mod inspect;
 mod lint;
 mod packaging;
 mod paths;
+mod pose;
 mod render;
 mod validate;
 
 use std::error::Error;
 use std::path::Path;
 
-use baozi::eval::{EvalError, SceneEvaluator, ScenePose};
 use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
-use baozi::scene::{AnimationClipId, Primitive, TopologyKind};
+use baozi::scene::{Primitive, TopologyKind};
 use baozi::{
     CancellationToken, Diagnostic, ImportLimits, ImportMode, ImportReport, Importer, Scene,
 };
@@ -123,49 +124,6 @@ fn write_import_diagnostics(
         output.diagnostic("import", diagnostic.severity, diagnostic)?;
     }
     Ok(())
-}
-
-fn animation_clip(scene: &Scene, index: usize) -> Result<Option<AnimationClipId>, String> {
-    let count = scene.animations.len();
-    if count == 0 {
-        Ok(None)
-    } else if let Ok(clip) = AnimationClipId::try_from(index)
-        && index < count
-    {
-        Ok(Some(clip))
-    } else {
-        Err(format!(
-            "animation clip index {index} is out of range ({count} clips)"
-        ))
-    }
-}
-
-fn sample_pose(
-    scene: &Scene,
-    seconds: f64,
-    clip: Option<usize>,
-    cancellation: &CancellationToken,
-) -> Result<ScenePose, Box<dyn Error>> {
-    if cancellation.is_cancelled() {
-        return Err(EvalError::Cancelled.into());
-    }
-    if let Some(index) = clip
-        && scene.animations.is_empty()
-    {
-        return Err(format!("animation clip index {index} is out of range (0 clips)").into());
-    }
-    // The public pose evaluator accepts no token. Audit and preview poll it after sampling.
-    let evaluator = SceneEvaluator::new();
-    let mut pose = ScenePose::default();
-    if let Some(clip) = animation_clip(scene, clip.unwrap_or(0))? {
-        evaluator.evaluate_clip(scene, clip, seconds, &mut pose)?;
-    } else {
-        evaluator.evaluate_rest(scene, &mut pose)?;
-    }
-    if cancellation.is_cancelled() {
-        return Err(EvalError::Cancelled.into());
-    }
-    Ok(pose)
 }
 
 fn summary_counts(scene: &Scene) -> [(&'static str, usize); 10] {

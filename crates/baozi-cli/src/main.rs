@@ -1,6 +1,7 @@
 //! Parse arguments, install cooperative cancellation, and return the CLI status.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 mod cli;
 mod commands;

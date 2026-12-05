@@ -12,7 +12,10 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import MappingProxyType
 
-from baozi3d import BaoziCancelledError, BaoziLimitExceededError, CancellationToken, Scene, load_bytes
+from baozi3d import (
+    AuditReport, BaoziCancelledError, BaoziEvalError, BaoziLimitExceededError, CancellationToken,
+    ContactMatingExemption, Scene, load_bytes,
+)
 from baozi3d import _baozi3d, model
 from baozi3d._baozi3d import canonicalize_recipe_json, compile_recipe_json
 
@@ -225,6 +228,66 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(recipe, expected)
             self.assertEqual(assembly.digest(params=params), literal.digest())
             self.assertEqual(assembly.compile(params=params).build_key, literal.compile().build_key)
+
+    def test_legacy_anonymous_material_names_are_frozen(self):
+        box = model.Solid.box((1, 1, 1))
+        defaults = dict(emissive_strength=1, ior=1.5, transmission=0, clearcoat=0,
+                        clearcoat_roughness=0, unlit=False, alpha_mode="opaque",
+                        normal_scale=1, occlusion_strength=1)
+        for factors, expected in [
+            ({}, "material_dd2cdf511324876a1b8e34441ee2de3b1ef2b98fa23b6bfb70550c0cb13d906c"),
+            (dict(base_color=(1, .25, 0, 1), metallic=.3),
+             "material_955db0f30bce3aa1337e505409ed4a23b6c2a4c911d29957f744c1f80184c57f"),
+        ]:
+            literal = model.Assembly().add(box, material=model.Material(**factors))
+            explicit = literal.add(box, material=model.Material(**factors, **defaults))
+            template = json.loads(explicit.to_template_json())
+            self.assertEqual(list(template["materials"]), [expected])
+            self.assertEqual(set(template["materials"][expected]),
+                             {"base_color", "metallic", "roughness", "emissive", "double_sided"})
+            self.assertEqual([root["material"] for root in template["roots"]], [expected, expected])
+
+    def test_parameterized_m4_material_preserves_values_and_identity(self):
+        transmission = model.ParamRef("transmission")
+        texture = model.ParamRef("texture")
+        solid = model.Solid.box((1, 1, 1))
+
+        def build(amount, texture_name, offset, unlit, declarations):
+            slot = model.TextureSlot(texture_name, offset=(offset, .13), rotation_deg=12)
+            paint = model.Material(
+                transmission=amount, ior=1.25, clearcoat=.7, clearcoat_roughness=.15,
+                unlit=unlit, alpha_mode=model.AlphaMode.mask(offset), emissive_strength=2,
+                base_color_texture=slot, metallic_roughness_texture="packed",
+                normal_texture="normals", normal_scale=1.5,
+                emissive_texture=slot, occlusion_texture="packed", occlusion_strength=.6,
+            )
+            return (model.Assembly(params=declarations)
+                    .add_texture("coat", model.Texture.checker(4, 4, (1, 1, 1, 1), (0, 0, 0, 1), (2, 2)))
+                    .add_texture("packed", model.Texture.metallic_roughness(4, 4, .8, .4, .2))
+                    .add_texture("normals", model.Texture.normal_map(4, 4, model.ScalarPattern.sine((1, 1))))
+                    .add(solid.paint(paint)).add(solid, translate=(2, 0, 0), material=model.Material(transmission=.3)))
+
+        templated = build(transmission, texture, transmission / 2, model.ParamRef("unlit"), {
+            "transmission": model.Param.float(.3), "texture": model.Param.str("coat"),
+            "unlit": model.Param.bool(False),
+        })
+        literal = build(.3, "coat", .15, True, {})
+        overrides = {"unlit": True}
+        recipe = templated.to_recipe_json(params=overrides)
+        self.assertEqual(recipe, literal.to_recipe_json())
+        self.assertEqual(templated.compile(params=overrides).build_key, literal.compile().build_key)
+        materials = list(json.loads(recipe)["materials"].values())
+        self.assertEqual(len(materials), 2)
+        coated = next(value for value in materials if "base_color_texture" in value)
+        self.assertAlmostEqual(coated["transmission"], .3)
+        self.assertAlmostEqual(coated["clearcoat"], .7)
+        self.assertAlmostEqual(coated["occlusion_strength"], .6)
+        self.assertEqual(coated["normal_texture"]["texture"], "normals")
+        self.assertTrue(coated["unlit"])
+        simple = model.Assembly(params={"t": model.Param.float(.3)}).add(
+            solid, material=model.Material(transmission=model.ParamRef("t")))
+        plain = model.Assembly().add(solid, material=model.Material())
+        self.assertEqual(simple.to_recipe_json(params={"t": 0.0}), plain.to_recipe_json())
 
     def test_resolved_identity_reads_each_override_once(self):
         class Overrides(UserDict):
@@ -450,6 +513,206 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(any(socket["forward"][0] > 0.9 for socket in rotating.sockets.values()))
         attached = base.attach("top_center", with_socket, "tip").compile()
         self.assertIn([0, 1, 0], [socket["origin"] for socket in attached.sockets.values()])
+
+    def test_nested_assembly_and_full_spin_move_the_blade_in_each_quadrant(self):
+        base = model.Solid.box((2, 1, 2))
+        hub = model.Solid.box((1, 1, 1))
+        blade = model.Solid.box((4, .25, .25))
+        rooted = model.Assembly().add(base, name="base", ground=True)
+        assembly = (rooted.add(hub, name="hub", parent="base", attach=model.Attach.on_top(.002))
+                    .add(blade, name="blade", parent="hub", attach=model.Attach.socket("max_x", "min_x", .002))
+                    .add_spin("hub", "spin"))
+        roots = json.loads(assembly.to_template_json())["roots"]
+        self.assertEqual(len(roots), 1)
+        self.assertNotIn("attach", roots[0])
+        self.assertNotIn("children", json.loads(rooted.to_template_json())["roots"][0])
+        hub_wire, = roots[0]["children"]
+        blade_wire, = hub_wire["children"]
+        self.assertEqual((roots[0]["name"], hub_wire["name"], blade_wire["name"]), ("base", "hub", "blade"))
+        self.assertEqual(hub_wire["attach"], {"kind": "on_top", "gap": .002})
+        self.assertEqual(blade_wire["attach"], {"kind": "socket", "parent_socket": {"anchor": "max_x"},
+                                               "child_socket": {"anchor": "min_x"}, "gap": .002})
+        self.assertEqual(json.loads(assembly.to_recipe_json())["motions"][0]["target"], "hub")
+        built = assembly.compile()
+        self.assertEqual([clip.name for clip in built.scene.animations], ["spin"])
+        self.assertEqual(len(built.mating_relations), 2)
+        nodes = built.scene.nodes
+        named = {node.name: node for node in nodes}
+        self.assertEqual(nodes[named["hub"].parent].parent, named["base"].id)
+        ancestor = nodes[named["blade"].parent]
+        while ancestor.parent is not None and ancestor.id != named["hub"].id:
+            ancestor = nodes[ancestor.parent]
+        self.assertEqual(ancestor.id, named["hub"].id)
+        for time, field, axis, expected in [
+            (0, "bounds_max_meters", 0, 4.502),
+            (.25, "bounds_min_meters", 2, -4.502),
+            (.5, "bounds_min_meters", 0, -4.502),
+            (.75, "bounds_max_meters", 2, 4.502),
+            (1, "bounds_max_meters", 0, 4.502),
+        ]:
+            with self.subTest(time=time):
+                audited = built.audit(pose_at=time, clip="spin")
+                self.assertEqual((audited.clip_name, audited.clip_index, audited.pose_at), ("spin", 0, time))
+                self.assertAlmostEqual(getattr(audited.metrics, field)[axis], expected, places=5)
+        with self.assertRaisesRegex(ValueError, "attach requires a parent"):
+            rooted.add(hub, attach=model.Attach.on_top())
+        with self.assertRaisesRegex(ValueError, "cannot be combined with ground"):
+            rooted.add(hub, parent="base", attach=model.Attach.on_top(), ground=True)
+        with self.assertRaisesRegex(ValueError, "unknown parent"):
+            rooted.add(hub, parent="hub")
+        with self.assertRaisesRegex(ValueError, "ambiguous parent"):
+            rooted.add(base, name="base").add(hub, parent="base")
+        for budget in ({"max_instances": 2}, {"max_depth": 2}, {"max_procedural_keyframes": 8}):
+            with self.subTest(budget=budget), self.assertRaises(BaoziLimitExceededError):
+                assembly.compile(budget=budget)
+
+    def test_skeleton_weight_strategies_and_named_rotation_tracks(self):
+        body = model.Solid.box((2, 2, 2)).tag("top", model.FaceSelector.facing((0, 1, 0)))
+        joints = [model.Joint("tip", "root", translate=(0, 1, 0)), model.Joint("root")]
+        skeleton = model.Skeleton(joints)
+        joints.clear()
+        for weights in (
+            model.SkinBind.rigid("rig", "tip"),
+            model.SkinBind.axis_gradient("rig", (0, 1, 0), [(-1, "root"), (1, "tip")], smoothstep=True),
+            model.SkinBind.bone_proximity("rig"),
+            model.SkinBind.by_face_tag("rig", {"top": "tip"}, "root"),
+        ):
+            assembly = (model.Assembly().add_skeleton("rig", skeleton).add(body, name="skin", skin=weights)
+                        .add_axis_angle_animation("skin/tip", "axis", (0, 0, 1), [(0, 0), (1, 360)])
+                        .add_euler_animation("skin/root", "euler", [(0, (0, 0, 0)), (1, (0, 0, 90))], order="zyx")
+                        .add_oscillate("skin/tip", "swing", channel="translate", axis=(1, 0, 0), amplitude=.25)
+                        .add_orbit("skin", "orbit", center=(-2, 0, 0), angle_deg=90, orient_to_tangent=True))
+            recipe = json.loads(assembly.to_recipe_json())
+            self.assertEqual(recipe["skeletons"]["rig"]["joints"][0]["parent"], "root")
+            self.assertEqual(recipe["roots"][0]["skin"]["skeleton"], "rig")
+            self.assertEqual(recipe["animations"][0]["target"], "skin/tip")
+            self.assertEqual(recipe["animations"][0]["values"]["axis_angle_deg"]["angles_deg"], [0, 360])
+            self.assertEqual(recipe["animations"][1]["values"]["euler_deg"]["order"], "zyx")
+            self.assertEqual(recipe["motions"][0]["channel"], {"kind": "translate", "axis": [1, 0, 0]})
+            self.assertEqual(recipe["motions"][1]["target"], "skin")
+            built = assembly.compile()
+            built.scene.validate()
+            self.assertEqual({clip.name: clip.channel_count for clip in built.scene.animations},
+                             {"axis": 1, "euler": 1, "swing": 1, "orbit": 2})
+            self.assertIsNotNone(built.audit(pose_at=.25, clip="swing").metrics.bounds_max_meters)
+
+    def test_crease_subdivision_and_procedural_texture_table(self):
+        box = model.Solid.box((2, 2, 2))
+        rule = model.CreaseRule(model.EdgeSelector.all(), 2, assertion=12)
+        solid = box.subdivide(1, creases=(rule,))
+        dark, light = (.1, .2, .3, 1), (.8, .9, 1, 1)
+        tex = model.Texture
+        definitions = {
+            "checker": tex.checker(8, 8, dark, light, (2, 2)),
+            "stripes": tex.stripes(8, 8, dark, light, 4, axis="v"),
+            "grid": tex.grid(8, 8, dark, light, (3, 2), .125),
+            "gradient": tex.gradient(8, 8, dark, light, axis="v"),
+            "brush": tex.brushed_metal(8, 8, dark, light, 4, seed=2**64-1),
+            "brick": tex.brick(8, 8, dark, light, (2, 2), .125),
+            "orm": tex.metallic_roughness(8, 8, .5, .4, .3),
+            "normals": tex.normal_map(8, 8, model.ScalarPattern.brushed_metal(4, seed=2**64-1)),
+        }
+        material = model.Material(base_color_texture="checker", metallic_roughness_texture="orm",
+                                  normal_texture="normals", occlusion_texture="orm", occlusion_strength=.6,
+                                  emissive_texture="gradient", emissive=(.25, .25, .25), emissive_strength=2,
+                                  transmission=.3, clearcoat=.5, alpha_mode=model.AlphaMode.mask())
+        assembly = model.Assembly().add(solid, material=material)
+        for name, texture in definitions.items():
+            assembly = assembly.add_texture(name, texture)
+        wire = json.loads(assembly.to_recipe_json())
+        subdiv = next(value for value in wire["defs"].values() if value["op"] == "subdivide")
+        self.assertEqual(subdiv["creases"], [{"selector": "all", "weight": 2, "assertion": {"exact_count": 12}}])
+        self.assertEqual(wire["textures"]["brush"]["seed"], 2**64-1)
+        self.assertEqual(wire["textures"]["normals"]["height_source"]["kind"], "brushed_metal")
+        built = assembly.compile()
+        self.assertEqual(built.scene.quality().triangle_count, 48)
+        self.assertEqual(built.scene.compute_bounds().max, (1, 1, 1))
+        self.assertEqual(box.subdivide(1, scheme="loop").compile().scene.quality().triangle_count, 48)
+        with self.assertRaises(model.BaoziModelError) as mismatch:
+            box.subdivide(1, creases=(model.CreaseRule(model.EdgeSelector.all(), 1, assertion=11),)).compile()
+        self.assertEqual(mismatch.exception.code, "model.selector_mismatch")
+        images = {image.name: image for image in built.audit(target="web").images}
+        self.assertEqual(set(images), set(definitions))
+        self.assertEqual((images["checker"].width, images["checker"].height, images["checker"].format), (8, 8, "png"))
+        self.assertEqual(images["orm"].usages, ("metallic_roughness", "occlusion"))
+        for budget in ({"max_textures": 7}, {"max_texture_dimension": 7}, {"max_total_texture_bytes": 1}):
+            with self.subTest(budget=budget), self.assertRaises(BaoziLimitExceededError):
+                assembly.compile(budget=budget)
+
+    def test_contact_audit_uses_compiled_explicit_or_embedded_exemptions(self):
+        base = model.Solid.box((2, 1, 2))
+        hub = model.Solid.box((.5, .5, .5))
+        assembly = (model.Assembly().add(base, name="base", ground=True)
+                    .add(hub, name="hub", parent="base", attach=model.Attach.on_top(.002))
+                    .add_animation("hub", "dip", "translation", [(0, (0, 0, 0)), (.5, (0, -.125, 0)), (1, (0, 0, 0))])
+                    .add_animation("hub", "0", "translation", [(0, (0, 0, 0)), (1, (0, 0, 0))]))
+        built = assembly.compile()
+        embedded = assembly.compile(embed_mating_metadata=True)
+        self.assertEqual(built.recipe_digest, embedded.recipe_digest)
+        self.assertNotEqual(built.build_key, embedded.build_key)
+        self.assertIsNone(built.audit().contacts)
+        relation, = built.mating_relations
+        self.assertIsInstance(relation, ContactMatingExemption)
+        self.assertEqual(relation.expected_gap_meters, .002)
+        self.assertEqual(relation.plane_normal_local, (0, 1, 0))
+        self.assertIsInstance(relation.target_leaf_nodes, tuple)
+        with self.assertRaises(AttributeError):
+            relation.expected_gap_meters = 1
+        def explicit(**changes):
+            fields = {key: getattr(relation, key) for key in (
+                "target_leaf_nodes", "child_leaf_nodes", "reference_node", "plane_point_local", "plane_normal_local",
+                "u_axis_local", "v_axis_local", "footprint_min_uv", "footprint_max_uv", "expected_gap_meters",
+            )}
+            return ContactMatingExemption(**{**fields, **changes})
+
+        rest = built.audit(check_contacts=True, warn_on_near_gap=True)
+        self.assertIsInstance(rest, AuditReport)
+        self.assertFalse(rest.has_errors)
+        self.assertEqual(rest.contacts.status_counts.near_gap, 1)
+        self.assertEqual(rest.contacts.non_exempted_near_gaps, 0)
+        pair, = rest.contacts.pairs
+        self.assertEqual(pair.classification, "near_gap")
+        self.assertTrue(pair.exempted_mating)
+        self.assertAlmostEqual(pair.min_surface_distance_m, .002, places=6)
+        self.assertIn(rest.contacts.bodies[pair.body_b].node, relation.child_leaf_nodes)
+        with self.assertRaises(AttributeError):
+            pair.classification = "disjoint"
+
+        unexempted = built.scene.audit(check_contacts=True, warn_on_near_gap=True)
+        self.assertFalse(unexempted.contacts.pairs[0].exempted_mating)
+        self.assertIn(("contact.near_gap", "warning"), {(row.code, row.severity) for row in unexempted.findings})
+        authored = built.scene.audit(check_contacts=True, mating_exemptions=(explicit(),))
+        self.assertTrue(authored.contacts.pairs[0].exempted_mating)
+        invalid = built.scene.audit(check_contacts=True, mating_exemptions=[explicit(reference_node=2**32-1)])
+        self.assertEqual(invalid.contacts.diagnostics.invalid_mating_exemptions, 1)
+        self.assertFalse(invalid.contacts.pairs[0].exempted_mating)
+        outside = built.audit(check_contacts=True, near_gap=.001)
+        self.assertEqual(outside.contacts.status_counts.disjoint, 1)
+
+        exported = embedded.scene.export_bytes("glb")
+        scene = load_bytes("assembly.glb", exported.bytes).scene
+        self.assertTrue(scene.audit(check_contacts=True).contacts.pairs[0].exempted_mating)
+        self.assertFalse(scene.audit(check_contacts=True, mating_exemptions=[]).contacts.pairs[0].exempted_mating)
+        for audited in (built.audit(pose_at=.5, clip=0, check_contacts=True),
+                        scene.audit(pose_at=.5, clip="dip", check_contacts=True)):
+            self.assertEqual(audited.clip_name, "dip")
+            self.assertTrue(audited.has_errors)
+            self.assertEqual(audited.contacts.status_counts.intersecting, 1)
+            self.assertFalse(audited.contacts.pairs[0].exempted_mating)
+            self.assertIn("contact.intersecting", {row.code for row in audited.findings})
+            self.assertLess(audited.metrics.bounds_max_meters[1], rest.metrics.bounds_max_meters[1])
+        self.assertFalse(built.audit(pose_at=.5, clip="0", check_contacts=True).has_errors)
+        with self.assertRaises(BaoziEvalError) as missing:
+            built.audit(pose_at=.5, clip="missing")
+        self.assertEqual(missing.exception.code, "eval.clip_not_found")
+        with self.assertRaisesRegex(ValueError, "clip requires pose_at"):
+            built.audit(clip=0)
+        token = CancellationToken()
+        token.cancel()
+        for snapshot in (built, scene):
+            with self.assertRaises(BaoziCancelledError) as cancelled:
+                snapshot.audit(pose_at=.5, check_contacts=True, cancellation=token)
+            self.assertEqual(cancelled.exception.code, "eval.cancelled")
 
 
 if __name__ == "__main__":

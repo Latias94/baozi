@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use baozi::eval::ContactAuditConfig;
 use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope};
 use clap::{Args, ValueEnum};
 use serde::Serialize;
@@ -123,6 +124,59 @@ pub(crate) enum FailOn {
 }
 
 #[derive(Args)]
+pub(crate) struct ContactArgs {
+    /// Audit physical contact, penetration, and clearance between visible bodies.
+    #[arg(long)]
+    check_contacts: bool,
+    /// Maximum surface distance counted as contact [default: 0.0001 m].
+    #[arg(long, value_name = "METERS", value_parser = nonnegative_meters)]
+    contact_tolerance: Option<f64>,
+    /// Maximum distance counted as a near gap [default: 0.005 m].
+    #[arg(long, value_name = "METERS", value_parser = nonnegative_meters)]
+    near_gap: Option<f64>,
+    /// Raise non-exempted near gaps from info to warnings.
+    #[arg(long)]
+    warn_on_near_gap: bool,
+}
+
+impl ContactArgs {
+    pub(crate) fn specified(&self) -> bool {
+        self.check_contacts
+            || self.contact_tolerance.is_some()
+            || self.near_gap.is_some()
+            || self.warn_on_near_gap
+    }
+
+    pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        let config = self.config();
+        if config.contact_tolerance_meters > config.near_gap_threshold_meters {
+            return Err("--contact-tolerance must not exceed --near-gap.");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn config(&self) -> ContactAuditConfig {
+        let mut config = ContactAuditConfig::default();
+        config.enabled = self.check_contacts;
+        if let Some(tolerance) = self.contact_tolerance {
+            config.contact_tolerance_meters = tolerance;
+        }
+        if let Some(gap) = self.near_gap {
+            config.near_gap_threshold_meters = gap;
+        }
+        config.warn_on_near_gap = self.warn_on_near_gap;
+        config
+    }
+}
+
+fn nonnegative_meters(raw: &str) -> Result<f64, &'static str> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .ok_or("expected a finite nonnegative distance in meters")
+}
+
+#[derive(Args)]
 pub(crate) struct LintArgs {
     pub(crate) input: PathBuf,
     /// Write a structured audit report to stdout.
@@ -134,12 +188,14 @@ pub(crate) struct LintArgs {
     /// Simulate export in memory and include its representation losses.
     #[arg(long, value_enum)]
     pub(crate) for_export: Option<ExportFormatArg>,
-    /// Audit the evaluated bounds and grounding at this time in seconds.
+    /// Audit evaluated bounds, grounding, and enabled contacts at this time in seconds.
     #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,
-    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
-    #[arg(long, value_name = "INDEX", requires = "pose_at")]
-    pub(crate) clip: Option<usize>,
+    /// Clip name or zero-based index [default: first]. Use name:0 for a numeric name.
+    #[arg(long, value_name = "CLIP", requires = "pose_at")]
+    pub(crate) clip: Option<String>,
+    #[command(flatten)]
+    pub(crate) contacts: ContactArgs,
     /// Return status 1 if a finding reaches this severity.
     #[arg(long, value_enum, default_value_t = FailOn::Error)]
     pub(crate) fail_on: FailOn,
@@ -180,6 +236,8 @@ pub(crate) enum RenderMode {
     Wireframe,
     Meshlets,
     Albedo,
+    Shaded,
+    Contact,
 }
 
 #[derive(Args)]
@@ -216,9 +274,9 @@ pub(crate) struct RenderArgs {
     /// Render the evaluated pose at this time in seconds.
     #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,
-    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
-    #[arg(long, value_name = "INDEX", requires = "pose_at")]
-    pub(crate) clip: Option<usize>,
+    /// Clip name or zero-based index [default: first]. Use name:0 for a numeric name.
+    #[arg(long, value_name = "CLIP", requires = "pose_at")]
+    pub(crate) clip: Option<String>,
     /// Maximum candidate triangles across all placements.
     #[arg(long, value_name = "COUNT")]
     pub(crate) max_triangles: Option<usize>,

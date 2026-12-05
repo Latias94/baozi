@@ -84,7 +84,7 @@ pub(crate) enum Command {
     Lint(LintArgs),
     /// Render diagnostic PNGs of an asset's geometry on the CPU.
     ///
-    /// Render clay, normals, wireframe, or meshlets in one or four orthographic views.
+    /// Render geometry, material appearance, or physical contacts in orthographic views.
     /// JSON reports the geometry and pixel coverage for each output.
     Render(RenderArgs),
     /// Compile a procedural Recipe v1 JSON file and export the resulting scene.
@@ -126,6 +126,7 @@ impl Command {
             Self::Convert(args) => args.check_flags(),
             Self::Render(args) => args.check_flags(),
             Self::Build(args) => args.check_flags(),
+            Self::Lint(args) => args.contacts.check_flags(),
             _ => Ok(()),
         }
     }
@@ -260,9 +261,9 @@ pub(crate) struct DiffArgs {
     /// Compare evaluated world-space positions at this time in seconds.
     #[arg(long, value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,
-    /// Zero-based animation clip to evaluate with --pose-at [default: 0].
-    #[arg(long, value_name = "INDEX", requires = "pose_at")]
-    pub(crate) clip: Option<usize>,
+    /// Clip name or zero-based index [default: first]. Use name:0 for a numeric name.
+    #[arg(long, value_name = "CLIP", requires = "pose_at")]
+    pub(crate) clip: Option<String>,
     /// Absolute numeric tolerance.
     #[arg(long, default_value_t = 1e-5, value_parser = nonnegative_tolerance)]
     pub(crate) tolerance: f32,
@@ -399,9 +400,9 @@ pub(crate) struct ConvertArgs {
     /// Sample an animation at this time in seconds and write a static pose.
     #[arg(long, value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) bake_frame: Option<f64>,
-    /// Zero-based animation clip to evaluate with --bake-frame [default: 0].
-    #[arg(long, value_name = "INDEX", requires = "bake_frame")]
-    pub(crate) bake_clip: Option<usize>,
+    /// Clip name or zero-based index [default: first]. Use name:0 for a numeric name.
+    #[arg(long, value_name = "CLIP", requires = "bake_frame")]
+    pub(crate) bake_clip: Option<String>,
     /// Buffer placement for .gltf output. GLB stores its buffer in a binary chunk.
     #[arg(long, value_enum, default_value_t = Buffer::Embedded)]
     pub(crate) gltf_buffer: Buffer,

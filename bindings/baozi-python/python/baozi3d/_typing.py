@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Literal, TypedDict, Union
+import typing
+from typing import TYPE_CHECKING, Callable, Literal, Union
 
 if TYPE_CHECKING:
-    from ._baozi3d import ProgressEvent
+    from . import _baozi3d
 
-_ProgressCallback = Callable[["ProgressEvent"], None]
+_ProgressCallback = Callable[["_baozi3d.ProgressEvent"], None]
+
+AuditTarget = Union[Literal["none"], Literal["unity"], Literal["unreal"], Literal["godot"], Literal["bevy"], Literal["web"]]
+ContactClassification = Union[
+    Literal["disjoint"], Literal["contact"], Literal["near_gap"], Literal["unknown"], Literal["intersecting"]
+]
+ContactUnknownReason = Union[
+    Literal["budget_exceeded"], Literal["degenerate_geometry"],
+    Literal["numeric_indeterminate"], Literal["unsupported_primitive"]
+]
 
 
-class ImportLimits(TypedDict, total=False):
+class ImportLimits(typing.TypedDict, total=False):
     """Override individual import limits, leaving omitted limits at their defaults."""
 
     max_file_bytes: int
@@ -28,7 +38,7 @@ class ImportLimits(TypedDict, total=False):
     max_diagnostics: int
 
 
-class PackUvsOptions(TypedDict, total=False):
+class PackUvsOptions(typing.TypedDict, total=False):
     """Configure atlas packing. Destination accepts auto, new:<index>, or replace:<index>."""
 
     source_set: int
@@ -40,7 +50,7 @@ class PackUvsOptions(TypedDict, total=False):
     allow_rotation: bool
 
 
-class PipelineOptions(TypedDict, total=False):
+class PipelineOptions(typing.TypedDict, total=False):
     """Select conditioning passes by name."""
 
     pack_uvs: Union[PackUvsOptions, bool, None]
@@ -53,7 +63,7 @@ class PipelineOptions(TypedDict, total=False):
     optimize_vertex_cache: bool
 
 
-class ModelBudget(TypedDict, total=False):
+class ModelBudget(typing.TypedDict, total=False):
     """Override individual native modeling resource ceilings."""
 
     max_recipe_bytes: int
@@ -66,3 +76,7 @@ class ModelBudget(TypedDict, total=False):
     max_triangles: int
     max_csg_ops: int
     max_memory_bytes: int
+    max_procedural_keyframes: int
+    max_textures: int
+    max_texture_dimension: int
+    max_total_texture_bytes: int

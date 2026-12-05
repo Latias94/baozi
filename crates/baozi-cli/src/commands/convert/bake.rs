@@ -3,41 +3,40 @@
 use std::error::Error;
 use std::sync::Mutex;
 
-use baozi::eval::{BakeErrorDetail, BakeOptions, EvalError, SceneEvaluator, ScenePose};
+use baozi::eval::{
+    BakeErrorDetail, BakeOptions, ClipSelector, EvalError, PoseRequest, SceneEvaluator, ScenePose,
+    evaluate_pose_request,
+};
 use baozi::postprocess::{PassContext, PostProcessErrorKind, UnifyAndJoinVertices};
-use baozi::scene::{AnimationClipId, Primitive};
+use baozi::scene::Primitive;
 use baozi::{CancellationToken, ImportLimits, Scene};
 
 pub(super) fn bake(
     scene: &mut Scene,
-    seconds: f64,
-    clip: Option<AnimationClipId>,
+    request: &PoseRequest,
     limits: ImportLimits,
     cancellation: &CancellationToken,
 ) -> Result<(), Box<dyn Error>> {
     if cancellation.is_cancelled() {
         return Err(EvalError::Cancelled.into());
     }
-    if !seconds.is_finite() {
-        return Err("--bake-frame requires a finite time in seconds".into());
-    }
     scene.validate()?;
     let evaluator = SceneEvaluator::with_vrm_constraints(scene)
         .map_err(|error| format!("could not prepare VRM node constraints: {error}"))?;
-    let mut pose = ScenePose::default();
-    if let Some(clip) = clip {
-        evaluator
-            .evaluate_clip(scene, clip, seconds, &mut pose)
-            .map_err(|error| {
-                if clip.index() == 0 {
-                    format!("could not sample the first animation at {seconds}s: {error}")
-                } else {
-                    format!("could not sample animation clip {clip} at {seconds}s: {error}")
-                }
-            })?;
+    let selected = if scene.animations.is_empty()
+        && matches!(
+            request,
+            PoseRequest::AtTime {
+                clip: ClipSelector::Index(_),
+                ..
+            }
+        ) {
+        &PoseRequest::Rest
     } else {
-        evaluator.evaluate_rest(scene, &mut pose)?;
-    }
+        request
+    };
+    let mut pose = ScenePose::default();
+    evaluate_pose_request(&evaluator, scene, selected, &mut pose, Some(cancellation))?;
 
     let details = Mutex::new((None, Vec::new()));
     let report = |detail: BakeErrorDetail<'_>| {

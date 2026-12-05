@@ -44,7 +44,11 @@ Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns a
 
 Use `sweep` for a profile along a path and `loft` for a solid between sections. Use `shell` for walls, `deform` for bend, twist, or taper, and `bevel_edges` for a single-segment chamfer. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
 
+Recipe v1 also supports crease-aware `subdivide`, nested `children` with `on_top` or `socket` attachments, `skeletons` and `skin`, procedural PBR `textures`, and `motions` such as `spin`, `oscillate`, and `orbit`. Use named placements or joints as animation targets.
+
 `build` and `convert` both accept `--pack-uvs`. The default appends an unbound atlas from UV0. Use `--uv-destination replace:0` to pack untextured procedural UV0 in place. Adjust `--uv-padding`, `--uv-resolution`, or `--uv-scope` with packing enabled.
+
+Audit an animated assembly before publishing it with `baozi build machine.recipe.json -o machine.glb --lint --check-contacts --pose-at 0.5 --clip spin --json`. This checks one sample, not the whole motion. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
 
 For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
 
@@ -60,15 +64,17 @@ baozi lint input.glb --target web --json
 
 Read `findings[].code` and `hint`, then check `metrics` for signed volume, `min_up_meters`, and physical extents. Use `images` for header-level texture dimensions, usages, and external references. Add `--for-export usdz` or another output extension to see exact export loss codes. Use `--fail-on warning` to gate delivery on warnings and errors. Lint writes its report even when findings make it exit `1`.
 
+Add `--check-contacts` for narrow-phase penetration, touch, and clearance checks. Inspect `contacts.status_counts` and `contacts.pairs` (under `lint` for builds). Set `--contact-tolerance METERS` and `--near-gap METERS` to tune the thresholds, or add `--warn-on-near-gap` to raise non-exempted near gaps to warnings. A mating exemption never hides a penetration.
+
 ### 2. Render geometry previews
 
 ```sh
 baozi render input.glb preview.png --layout quad --mode clay,normals,albedo --json
 ```
 
-Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Read `outputs[].coverage` for `textured_triangles`, `fallback_texture_triangles`, backfacing pixels, and unrendered points or lines. Both `baozi render` and `baozi build --render` support the same CPU modes.
+Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Use `--mode shaded` to inspect PBR textures and `--mode contact` to see penetration in red, unknown in magenta, near gaps in amber, and contact or exempted mating in teal. Both `baozi render` and `baozi build --render` support these modes.
 
-Use `--pose-at SEC --clip INDEX` on both `lint` and `render` to check the same animated pose. Clip indices are zero-based.
+Use `--pose-at SEC --clip <NAME|INDEX>` on `lint`, `render`, `build`, or `diff` to sample a pose. Bare decimal indices are zero-based. Use `--clip name:0` for a clip literally named `0`. `convert --bake-frame` uses the same syntax with `--bake-clip`.
 
 ### 3. Simulate conversion, write, and verify
 
@@ -112,7 +118,7 @@ Targets default to the `quality` pipeline, triangulation, normals, MikkTSpace ta
 baozi diff before.glb after.glb --visual-only --visual-out comparison.png --json
 ```
 
-Use `--visual` when both scene structure and appearance must match. Both commands use a shared orthographic frame in meters, so changes in scale, position, and orientation affect the comparison. The defaults are `--visual-mode albedo --visual-view quad --visual-size 512 --visual-profile strict`. Select `clay` for geometry, `normals` for normal directions, or `--visual-profile lossy` for lossy conditioning. Add `--pose-at SEC --clip INDEX` to compare a sampled pose.
+Use `--visual` when both scene structure and appearance must match. Both commands use a shared orthographic frame in meters, so changes in scale, position, and orientation affect the comparison. The defaults are `--visual-mode albedo --visual-view quad --visual-size 512 --visual-profile strict`. Select `clay` for geometry, `normals` for normal directions, or `--visual-profile lossy` for lossy conditioning. Add `--pose-at SEC --clip <NAME|INDEX>` to compare a sampled pose.
 
 Check `visual.verdict`, `visual.failure_reasons`, and `visual.coverage` before accepting the result. Status `3` covers both `different` and `inconclusive`, including albedo that could not be compared because of blending, missing textures, or missing UVs. Open `visual.output_path` to inspect the left, right, and heatmap columns. `--overwrite` can replace an existing heatmap while protecting both inputs and their sidecars.
 

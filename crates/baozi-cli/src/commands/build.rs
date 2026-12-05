@@ -1,6 +1,7 @@
 //! Compile recipes, condition the final scene, and publish the complete build.
 
 mod assets;
+mod mating;
 mod publish;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +9,10 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 
-use baozi::eval::audit::{AuditConfig, AuditTarget, audit_scene};
+use baozi::eval::audit::{
+    AuditConfig, AuditSeverity, AuditTarget, audit_scene, audit_scene_at_pose,
+};
+use baozi::eval::{ContactAuditConfig, ScenePose};
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportMode, Exporter};
 use baozi::model::csg::CsgControl;
@@ -20,7 +24,7 @@ use baozi::{CancellationToken, ImportLimits, PassContext, Scene, Severity};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Outcome, convert, lint, paths::FileIdentity, render, sample_pose, summary_counts};
+use super::{Outcome, contact, convert, lint, paths::FileIdentity, pose, render, summary_counts};
 use crate::cli::{BuildArgs, FailOn, RenderMode};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 
@@ -32,6 +36,10 @@ struct BuildReport {
     build_key: Option<String>,
     output: String,
     dry_run: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pose_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip: Option<Value>,
     counts: BTreeMap<&'static str, usize>,
     diagnostics: Vec<Value>,
     lint: Option<Value>,
@@ -52,6 +60,8 @@ pub(super) fn run(
         build_key: None,
         output: args.out.display().to_string(),
         dry_run: args.dry_run,
+        pose_at: args.pose_at,
+        clip: None,
         counts: BTreeMap::new(),
         diagnostics: Vec::new(),
         lint: None,
@@ -114,6 +124,7 @@ fn build(
         default_engine: args.engine(),
         validate_f32_export_precision: !args.no_f32_precision_check,
         check_coarse_overlap: args.check_overlap,
+        embed_mating_metadata: args.embed_mating_metadata,
         ..CompileOptions::default()
     };
     let mut compiled = compile_recipe(&resolved.recipe, &budget, &options, &mut resolver, control)?;
@@ -138,12 +149,61 @@ fn build(
         &key_options.to_string(),
     ));
     report.recipe_digest = Some(compiled.recipe_digest);
+    let mut contacts = args.contacts.config();
+    let needs_mating = contacts.enabled
+        || args.embed_mating_metadata
+        || args
+            .modes
+            .as_deref()
+            .is_some_and(|modes| modes.contains(&RenderMode::Contact));
+    let mut dropped_mating = None;
     if let Some(pipeline) = pipeline {
+        let capture = if needs_mating && !compiled.mating_relations.is_empty() {
+            context = context.with_arena_remap(&compiled.scene);
+            Some(mating::Capture::new(
+                &compiled.scene,
+                &compiled.mating_relations,
+                cancellation,
+            )?)
+        } else {
+            None
+        };
         pipeline.run_with(&mut compiled.scene, &mut context)?;
+        if let Some(capture) = capture {
+            let dropped = capture.reconcile(
+                &compiled.scene,
+                context
+                    .arena_remap()
+                    .expect("delivery arena remap was captured"),
+                &mut compiled.mating_relations,
+                cancellation,
+            )?;
+            if args.embed_mating_metadata {
+                mating::update_metadata(&mut compiled.scene, &compiled.mating_relations);
+            }
+            if dropped > 0 {
+                let message = format!(
+                    "Delivery conditioning invalidated the body or frame IDs of {dropped} mating declarations"
+                );
+                if contacts.enabled {
+                    dropped_mating = Some(message);
+                } else {
+                    context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
+                }
+            }
+        }
         if options.validate_f32_export_precision {
             control.check()?;
             validate_f32_quantization_safety(&compiled.scene)?;
         }
+    }
+    if needs_mating {
+        contacts.mating_exemptions = compiled
+            .mating_relations
+            .into_iter()
+            .map(mating::exemption)
+            .collect();
+        contacts.read_scene_metadata_exemptions = false;
     }
     let scene = &compiled.scene;
     report.counts = summary_counts(scene).into();
@@ -174,8 +234,31 @@ fn build(
             None,
         ));
     }
+    let sample = args
+        .pose_at
+        .map(|seconds| {
+            pose::sample(scene, seconds, args.clip.as_deref(), cancellation)
+                .map_err(|error| format!("sample {} at {seconds}s: {error}", args.recipe.display()))
+        })
+        .transpose()?;
+    let pose = sample.as_ref().map(|sample| &sample.pose);
+    if let Some(clip) = sample.as_ref().and_then(|sample| sample.clip) {
+        report.clip = Some(json!({
+            "selector": args.clip,
+            "index": clip.index(),
+            "name": scene.animations[clip.index()].name,
+        }));
+    }
     if args.lint {
-        let (passed, audit) = audit(args, scene, cancellation, output)?;
+        let (passed, audit) = audit(
+            args,
+            scene,
+            pose,
+            &contacts,
+            dropped_mating,
+            cancellation,
+            output,
+        )?;
         report.lint = Some(audit);
         if !passed {
             output.error("lint threshold reached");
@@ -211,7 +294,15 @@ fn build(
         .into_iter()
         .map(|(name, bytes)| (args.out.with_file_name(name), bytes))
         .collect();
-    plan_previews(args, scene, cancellation, &mut planned, &mut report.renders)?;
+    plan_previews(
+        args,
+        scene,
+        pose,
+        &contacts,
+        cancellation,
+        &mut planned,
+        &mut report.renders,
+    )?;
     // Publish the asset last so it only becomes visible once its companions exist.
     planned.push((args.out.clone(), exported.primary));
     report.planned_files = planned
@@ -303,22 +394,42 @@ fn output_format(args: &BuildArgs) -> Result<(&str, String), Box<dyn Error>> {
 fn audit(
     args: &BuildArgs,
     scene: &Scene,
+    pose: Option<&ScenePose>,
+    contacts: &ContactAuditConfig,
+    dropped_mating: Option<String>,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<(bool, Value), Box<dyn Error>> {
-    let config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into));
+    let mut config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into));
+    config.contacts = contacts.clone();
     let images = scene
         .images
         .iter()
         .map(|image| lint::image_input(&image.data))
         .collect::<Vec<_>>();
-    let audited = audit_scene(scene, &config, Some(&images), Some(cancellation))?;
-    let fail_on = args.fail_on.unwrap_or(FailOn::Error);
-    let passed = !audited
+    let audited = match pose {
+        Some(pose) => audit_scene_at_pose(scene, pose, &config, Some(&images), Some(cancellation)),
+        None => audit_scene(scene, &config, Some(&images), Some(cancellation)),
+    }?;
+    let mut findings: Vec<_> = audited
         .findings
+        .into_iter()
+        .map(lint::Finding::from)
+        .collect();
+    if let Some(message) = dropped_mating {
+        findings.push(lint::Finding {
+            severity: AuditSeverity::Warning,
+            code: mating::UNMAPPED_CODE,
+            message,
+            metric: None,
+            hint: None,
+        });
+    }
+    let fail_on = args.fail_on.unwrap_or(FailOn::Error);
+    let passed = !findings
         .iter()
         .any(|finding| fail_on.reached(finding.severity));
-    for finding in &audited.findings {
+    for finding in &findings {
         let severity = match finding.severity.as_str() {
             "error" => Severity::Error,
             "warning" => Severity::Warning,
@@ -335,29 +446,26 @@ fn audit(
             ),
         )?;
     }
-    Ok((
-        passed,
-        json!({
+    let mut audit = json!({
             "target": audited.target.as_str(),
             "fail_on": fail_on,
             "passed": passed,
-            "summary": {"errors": audited.error_count(), "warnings": audited.warning_count(), "infos": audited.info_count()},
+            "summary": lint::Summary::from_findings(&findings),
             "metrics": lint::metrics_json(&audited.metrics),
             "images": audited.images.iter().map(lint::image_json).collect::<Vec<_>>(),
-            "findings": audited.findings.iter().map(|finding| json!({
-                "severity": finding.severity.as_str(),
-                "code": finding.code,
-                "message": finding.message,
-                "metric": finding.metric,
-                "hint": finding.hint,
-            })).collect::<Vec<_>>(),
-        }),
-    ))
+            "findings": findings,
+    });
+    if let Some(contacts) = &audited.contacts {
+        audit["contacts"] = contact::report_json(contacts);
+    }
+    Ok((passed, audit))
 }
 
 fn plan_previews(
     args: &BuildArgs,
     scene: &Scene,
+    pose: Option<&ScenePose>,
+    contacts: &ContactAuditConfig,
     cancellation: &CancellationToken,
     planned: &mut Vec<(PathBuf, Vec<u8>)>,
     reports: &mut Vec<Value>,
@@ -365,18 +473,15 @@ fn plan_previews(
     let Some(prefix) = &args.render else {
         return Ok(());
     };
-    let pose = args
-        .pose_at
-        .map(|seconds| sample_pose(scene, seconds, args.clip, cancellation))
-        .transpose()?;
     let config = render::preview_config(args.layout, args.view(), args.size);
     let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderMode::Clay]));
     let multiple = modes.len() > 1;
     for mode in modes {
         let path = render::output_path(prefix, mode.as_str(), multiple)?;
         let config = config.with_mode(mode.into());
-        let (bytes, report) = render::encode_preview(scene, pose.as_ref(), &config, cancellation)
-            .map_err(|error| format!("render {}: {error}", path.display()))?;
+        let (bytes, report) =
+            render::encode_preview(scene, pose, &config, Some(contacts), cancellation)
+                .map_err(|error| format!("render {}: {error}", path.display()))?;
         reports.push(render::output_json(
             mode.as_str(),
             &path,

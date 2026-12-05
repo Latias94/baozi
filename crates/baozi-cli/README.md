@@ -135,9 +135,9 @@ they are required. Discovery skips geometry decoding. Both commands accept `--st
 `diff LEFT RIGHT` compares scene counts, space, bounds, oriented face connectivity, materials,
 and animations in scene order. `--strict` applies strict import checks to both inputs.
 `--pose-at SEC` also compares sampled world-space positions, bounds, and oriented surface corners,
-accounting for placement reflections. Use `--clip INDEX` with `--pose-at` to select a zero-based
-clip in each input. The default is the first clip where available. An input without animations
-uses its rest pose.
+accounting for placement reflections. `--clip <NAME|INDEX>` selects a clip independently in each
+input. A bare decimal selects a zero-based index, while `name:0` selects a clip named `0`.
+The default is the first clip where available. An input without animations uses its rest pose.
 `--tolerance F32` sets the absolute numeric tolerance per component and defaults to `0.00001`.
 `--json` writes `equal`, `scope` (`summary`, `connectivity`, and `pose_at` if sampled), and
 `differences`, with `path`, `left`, and `right` for each difference.
@@ -190,8 +190,9 @@ including PNG, JPEG, WebP, TGA, and BMP. A KTX2-only base color yields `inconclu
 `lint INPUT` audits delivery concerns including topology, winding, physical scale, grounding,
 and texture budgets. It reads image headers for dimensions and format without decoding pixels.
 Use `--target unity|unreal|godot|bevy|web` for a delivery profile and `--max-texture-size PIXELS`
-to override its dimension limit. `--pose-at SEC` samples animated bounds and grounding. Select
-a zero-based clip with `--clip INDEX`, which defaults to the first clip when available.
+to override its dimension limit. `--pose-at SEC` samples animated bounds, grounding, and enabled
+contacts. Select a name or zero-based index with `--clip <NAME|INDEX>`, which defaults to the
+first clip when available.
 
 ```sh
 baozi lint asset.glb --target unreal --for-export usdz --fail-on warning --json
@@ -201,6 +202,12 @@ baozi lint asset.glb --target unreal --for-export usdz --fail-on warning --json
 Known format limitations such as STL omitting materials are informational. Unexpected losses such
 as OpenUSD dropping sheen factors or STL omitting point geometry are warnings. Each loss preserves
 its exporter code and message. A failed simulation is an error finding.
+
+Use `--check-contacts` to audit visible bodies for contact, near gaps, and penetration at the
+requested pose. `--contact-tolerance METERS` defaults to `0.0001` and `--near-gap METERS`
+defaults to `0.005`. Near gaps are informational unless raised with `--warn-on-near-gap`.
+Intersections and results the audit cannot certify are errors. Mating declarations found in the
+asset can exempt contact and near gaps, but never intersections.
 
 `--fail-on error` (default) returns status `1` for errors. `--fail-on warning` also gates on
 warnings. After a successful import and audit, `--json` still writes the complete report when the
@@ -213,12 +220,13 @@ threshold is reached. Use `--progress` to see stage progress on stderr.
 | `metrics` | Stored and evaluated geometry counts, resource counts, topology and surface measurements, and physical bounds in meters. |
 | `images` | Image index and name, format, dimensions, payload bytes, usage roles, and external URI, KTX2, and power-of-two flags. |
 | `findings` | Entries with `severity`, `code`, `message`, `metric`, and `hint`. Lenient import diagnostics retain their original codes. |
+| `contacts` | Opt-in physical contact report with `status_counts`, `bodies`, retained `pairs`, witnesses, `exempted_mating`, and completeness diagnostics. |
 | `export_simulation` | Present with `--for-export`. Includes `format` (extension), `output_bytes` (primary), `sidecar_count`, `total_diagnostics`, `unexpected_loss_count`, and the complete `diagnostics` array of `{code, message, expected}`. |
 
 ## Render
 
 `render INPUT OUTPUT` writes CPU-only orthographic PNG previews for inspecting silhouette,
-orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets,albedo` selects any subset
+orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact` selects any subset
 in the order requested. The default mode is `clay`. `--layout quad` shows front, right, top, and
 isometric views at 1024×1024 by default. `--layout single` defaults to isometric at 512×512.
 `--view iso|front|back|left|right|top|bottom` selects a single view and implies `single` when
@@ -229,14 +237,19 @@ isometric views at 1024×1024 by default. `--layout single` defaults to isometri
 textures with light directional shading. Alpha masks show cutouts. Unsupported, oversized,
 or URI-only images and missing UVs fall back to the material and vertex colors.
 
+`--mode shaded` previews metallic-roughness shading with base-color, ORM, normal, and emissive
+maps. A `--mode contact` heatmap uses the contact audit's default thresholds and embedded mating
+declarations. Intersections are red, unknown results magenta, near gaps amber, and contacts or
+exempted mating teal. Per-output JSON includes `contacts` for this mode.
+
 One unique mode writes directly to `OUTPUT`. Multiple modes write `preview-clay.png`,
 `preview-normals.png`, and so on for `OUTPUT=preview.png`. An existing directory receives
 `clay.png`, `normals.png`, and so on. Other paths are filename prefixes. Missing parent directories
-are created as needed. For animated inputs use `--pose-at SEC` and optional `--clip INDEX`.
+are created as needed. For animated inputs use `--pose-at SEC` and optional `--clip <NAME|INDEX>`.
 
 `--max-triangles`, `--max-vertices`, and `--max-instances` cap geometry expanded across placements.
 `--max-vertices` also caps imported vertices. `--max-memory-mb` sets the preview working memory
-budget in MiB and also caps the total decoded texture bytes for albedo. Use `--progress` for
+budget in MiB and also caps the total decoded texture bytes for albedo or shaded. Use `--progress` for
 import and render stage progress on stderr.
 
 `--json` writes `input`, `format`, optional `pose_at`, and an ordered `outputs` array. Each
@@ -244,7 +257,7 @@ entry includes `mode`, `path`, `width`, `height`, `bytes`, `layout`, aggregate `
 `panels` with view names, pixel rectangles, and per-view coverage counts. Coverage records bounds,
 drawn triangles and instances, backfacing pixels, and unrendered point and line geometry.
 `textured_triangles` counts triangles that sampled a decoded texture. `fallback_texture_triangles`
-counts submitted triangles whose base-color or diffuse binding lacked a usable image or UVs.
+counts submitted triangles with a binding that lacked a usable image or UVs for the selected mode.
 Each count is across all views, with each triangle counted at most once.
 
 ## Formats
@@ -300,11 +313,15 @@ single-segment chamfer to selected convex edges.
   within that root. `FsAssetIo` relies on a stable directory tree throughout the build. Keep
   directories and symlinks in the asset tree in place until the build finishes.
 - `--lint` audits the final scene. Use `--fail-on error|warning|info` with `--lint` to stop before
-  publication when findings reach the threshold. The default threshold is `error`.
-- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo`
+  publication when findings reach the threshold. The default threshold is `error`. The contact
+  audit flags require `--lint`. Both lint and contact previews use the compiled mating declarations
+  that still map to the delivered geometry. Add `--embed-mating-metadata` to preserve those
+  declarations in GLB/glTF extras for standalone `lint` and `render`.
+- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact`
   (default `clay`). With `--render`, choose at most one of `--layout quad|single` and
-  `--view iso|front|side|top`. Set `--size PX` or render an animated pose with `--pose-at SEC`
-  and optional `--clip INDEX`. The example produces `preview-clay.png` and `preview-normals.png`.
+  `--view iso|front|side|top` and set `--size PX` to choose the resolution.
+- `--pose-at SEC` with optional `--clip <NAME|INDEX>` samples the final scene once for `--lint`,
+  `--render`, or both. The exported asset retains its animation and is not baked.
 - `--dry-run` compiles, runs requested checks, and encodes assets and previews in memory without
   writing files. `--overwrite` allows replacing existing regular output files. Output symlinks,
   input paths, and collisions between planned outputs are rejected even with `--overwrite`.
@@ -329,6 +346,8 @@ sidecar references. The parent directory is excluded.
 `planned_files` lists the primary output, any sidecars, and any preview PNGs. `written_files`
 lists the files actually published and is empty on a dry run.
 An operational failure still writes the report, with `null` for digests that could not be computed.
+When sampled, `pose_at` is the requested time and `clip` identifies any resolved animation with
+`selector` (null for the default), `index`, and `name`. Enabled contact audits appear in `lint.contacts`.
 
 ## Convert
 
@@ -362,7 +381,7 @@ new companions and restore replaced ones.
 - `--mipmaps` generates a full KTX2 mip chain down to 1×1. The `web` preset and target enable mipmaps when you select `--texture-format ktx2`. Use `--mipmaps=false` to write only the base level, which is the default for KTX2 with other presets and targets.
 - `--jpeg-quality QUALITY` sets the JPEG quality for the `jpeg` and `web` texture formats, and for JPEGs resized in `preserve` mode. The range is 1 to 100 and the default is 85.
 - `--simplify RATIO` triangulates surfaces and targets that fraction of each indexed triangle list. `0` requests maximum simplification. Boundary, seam, and topology constraints can retain more triangles than requested.
-- `--bake-frame SEC` exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. Select a zero-based clip with `--bake-clip INDEX`, which requires `--bake-frame`. The default is the first clip, with the rest pose used when there are no animations. Baking deforms authored face and corner normals by splitting vertices along attribute seams where needed. VRM SpringBone metadata is retained.
+- `--bake-frame SEC` exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. Select a clip with `--bake-clip <NAME|INDEX>`, which requires `--bake-frame` and accepts the same clip syntax as `diff`. The default is the first clip, with the rest pose used when there are no animations. Baking deforms authored face and corner normals by splitting vertices along attribute seams where needed. VRM SpringBone metadata is retained.
 - `--gltf-buffer auto|embedded|separate` controls buffer placement for `.gltf`. `auto` chooses a sibling `.bin` for file export. GLB stores its buffer in its binary chunk.
 - `--gltf-images embedded|separate` controls image placement for glTF and GLB. `embedded` is the default, and `separate` writes images next to the primary file.
 - `--stl-ascii` and `--ply-ascii` select text output for their respective formats.

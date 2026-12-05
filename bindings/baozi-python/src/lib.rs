@@ -1,8 +1,11 @@
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
 //! Native Python bindings for the Baozi asset pipeline.
 
 #[cfg(panic = "abort")]
 compile_error!("baozi-python must be compiled with panic = \"unwind\"");
 
+mod audit;
 mod buffer;
 mod control;
 mod error;
@@ -104,6 +107,7 @@ fn load_bytes(
 #[pymodule(gil_used = true)]
 fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
     error::register(module)?;
+    audit::register(module)?;
     module.add_class::<CancellationToken>()?;
     module.add_class::<ProgressEvent>()?;
     module.add_class::<ImportReport>()?;

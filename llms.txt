@@ -6,8 +6,15 @@
 
 Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then use
 `baozi render INPUT preview.png --layout quad --mode clay,normals --json` for CPU geometry previews.
-Both `render` and `build --render` support `--mode clay,normals,wireframe,meshlets,albedo`.
+Both `render` and `build --render` support `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact`.
 `albedo` previews material and vertex colors, available base-color or diffuse textures, and alpha cutouts.
+Use `--mode shaded` for PBR or `--mode contact` for a physical contact heatmap.
+`lint` and `build --lint` accept `--check-contacts`, `--contact-tolerance METERS`,
+`--near-gap METERS`, and `--warn-on-near-gap`. Use `build --embed-mating-metadata` to
+preserve mating declarations for standalone GLB/glTF audits.
+Use `--pose-at SEC --clip <NAME|INDEX>` with `render`, `diff`, `lint`, or `build --lint`
+to sample a pose. `0` is an index and `name:0` selects the exact name. `convert --bake-clip`
+uses the same syntax with `--bake-frame`.
 `baozi convert IN OUT --target ENGINE` selects Unity, Unreal, Godot, Bevy, or web defaults.
 Use `--normal-handedness directx` to flip normal-map green or `opengl` to keep OpenGL `+Y`.
 `build`, `lint`, `render`, `--target`, and `--normal-handedness` require `v0.2.0` or a source build
@@ -26,7 +33,9 @@ For procedural geometry, save this Recipe v1 JSON as `box.recipe.json`.
 
 Run `baozi build box.recipe.json --out box.glb --param width=1.8 --dry-run --json` and check `planned_files`.
 Rerun without `--dry-run` to publish the asset and check `written_files`.
-Recipe v1 supports `sweep`, `loft`, `shell`, `deform`, and `bevel_edges`. Repeat `--param KEY=VALUE`
+Recipe v1 supports `sweep`, `loft`, `shell`, `deform`, `bevel_edges`, and crease-aware `subdivide`,
+as well as nested attachments, skeletal skinning, procedural PBR textures, and spin, oscillate,
+and orbit motions. Repeat `--param KEY=VALUE`
 for distinct declared parameters and inspect `resolved_params` in the build report.
 Both `build` and `convert` accept `--pack-uvs` to append an unbound atlas from UV0.
 Use `--uv-destination replace:0` for untextured procedural UV0 and `--uv-padding`,
