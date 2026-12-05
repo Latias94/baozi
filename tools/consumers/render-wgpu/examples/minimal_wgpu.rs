@@ -132,6 +132,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         format: FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -178,7 +179,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let _ = ready.send(result);
     });
     device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
+        submission_index: submission,
         timeout: Some(Duration::from_secs(10)),
     })?;
     done.recv_timeout(Duration::from_secs(10))??;

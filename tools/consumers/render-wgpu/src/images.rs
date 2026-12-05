@@ -151,6 +151,7 @@ fn upload(
         },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut next: Option<RgbaImage> = None;
     for level in 0..levels {

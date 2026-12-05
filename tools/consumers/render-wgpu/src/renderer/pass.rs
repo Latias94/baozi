@@ -97,7 +97,7 @@ impl Renderer {
             .map(|(_, readback, _)| readback.map());
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: Some(GPU_TIMEOUT),
             })
             .map_err(|error| Error::Gpu(error.to_string()))?;
@@ -169,6 +169,7 @@ impl Attachment {
             format,
             usage: usage | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self { texture, view }
