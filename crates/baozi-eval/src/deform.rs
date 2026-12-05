@@ -8,8 +8,8 @@ use crate::{EvalError, SceneEvaluator, ScenePose, check_cancelled, checkpoint, w
 mod morphs;
 mod wide;
 
-pub(crate) use morphs::Morphs;
 use morphs::prepare_frames;
+pub(crate) use morphs::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
 pub use wide::WidePose;
 use wide::{Palette, Transform};
 
@@ -133,6 +133,7 @@ impl SceneEvaluator {
     }
 
     /// Deforms only the positions of a primitive placement without narrowing the world result.
+    /// Morphed local positions use the precision of the authored position stream.
     /// Fills [`EvaluatedPrimitive::positions_f64`] and records the placement's winding reflection.
     /// Placement indexing and error behavior are the same as in [`Self::deform_positions_at`].
     pub fn deform_positions_f64_at(
@@ -290,17 +291,19 @@ pub(crate) fn deform_wide_positions(
         primitive,
         placement,
         morphs,
-        PositionOutput::F64,
+        PositionOutput::F64WithNarrowMorphs,
         false,
         out,
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum PositionOutput {
     None,
     F32,
     F64,
+    // Albedo and visual diff keep morphed positions in their authored precision.
+    F64WithNarrowMorphs,
 }
 
 fn deform_with_precision(
@@ -339,35 +342,13 @@ fn deform_with_precision(
         out.skin_reflections
             .try_reserve_exact(primitive.positions.len())?;
     }
-    out.positions.clear();
-    out.wide_positions.clear();
-    let wide_source = matches!(primitive.positions, Positions::F64(_));
-    let wide_base = match (precision, &primitive.positions) {
-        (PositionOutput::None, _) => None,
-        (_, Positions::F32(base)) => {
-            morphs.copy_positions(base, &mut out.positions)?;
-            None
-        }
-        (_, Positions::F64(base)) if morphs.has_position_targets()? => {
-            morphs.copy_positions(base, &mut out.wide_positions)?;
-            None
-        }
-        (_, Positions::F64(base)) => Some(base.as_slice()),
-        _ => return Err(EvalError::Unsupported("position encoding")),
-    };
-    let count = primitive.positions.len();
-    if precision == PositionOutput::F32 && wide_source {
-        out.positions.try_reserve(count)?;
-        out.positions.resize(count, [0.0; 3]);
-    } else if precision == PositionOutput::F64 && out.wide_positions.is_empty() {
-        out.wide_positions.try_reserve(count)?;
-        out.wide_positions.resize(count, [0.0; 3]);
-    }
+    morphs.prepare_positions(&primitive.positions, precision, out)?;
+    check_cancelled(cancellation)?;
 
     let mut skinned_reflected = None;
     let mut mixed_skin_reflections = false;
     let mut has_rigid_vertices = false;
-    for vertex in 0..count {
+    for vertex in 0..primitive.positions.len() {
         checkpoint(cancellation, vertex)?;
         let skin_matrix = placement.skin_matrix(vertex)?;
         if track_winding {
@@ -380,26 +361,7 @@ fn deform_with_precision(
             out.skin_reflections.push(reflected);
         }
         let linear = skin_matrix.unwrap_or(placement.world);
-        if precision != PositionOutput::None {
-            let local = if wide_source {
-                wide_base.map_or_else(|| out.wide_positions[vertex], |base| base[vertex])
-            } else {
-                out.positions[vertex].map(f64::from)
-            };
-            let position = linear.transform_point(local);
-            if precision == PositionOutput::F32 {
-                let position = position.map(|value| value as f32);
-                if !position.iter().all(|value| value.is_finite()) {
-                    return Err(EvalError::NonFinite("position"));
-                }
-                out.positions[vertex] = position;
-            } else {
-                if !position.iter().all(|value| value.is_finite()) {
-                    return Err(EvalError::NonFinite("position"));
-                }
-                out.wide_positions[vertex] = position;
-            }
-        }
+        precision.transform_vertex(&primitive.positions, vertex, linear, out)?;
         if let Some(rigid_normals) = rigid_normals.filter(|_| out.has_normals) {
             let normal = &mut out.normals[vertex];
             if !normal.iter().all(|value| value.is_finite()) {
@@ -433,23 +395,37 @@ fn deform_with_precision(
             cancellation,
             &mut out.face_reflections,
         )?;
-        if let Some(&first) = out.face_reflections.first()
-            && out
-                .face_reflections
-                .iter()
-                .all(|&reflected| reflected == first)
-        {
-            out.reflected_placement = first;
+        if let Some(reflected) = common_reflection(&out.face_reflections, cancellation)? {
+            out.reflected_placement = reflected;
             out.face_reflections.clear();
         }
     }
     out.skin_reflections.clear();
-    if precision == PositionOutput::F64 {
+    if matches!(
+        precision,
+        PositionOutput::F64 | PositionOutput::F64WithNarrowMorphs
+    ) {
         out.positions.clear();
     } else {
         out.wide_positions.clear();
     }
     check_cancelled(cancellation)
+}
+
+fn common_reflection(
+    faces: &[bool],
+    cancellation: Option<&CancellationToken>,
+) -> Result<Option<bool>, EvalError> {
+    let Some(&first) = faces.first() else {
+        return Ok(None);
+    };
+    for chunk in faces.chunks(1024) {
+        check_cancelled(cancellation)?;
+        if chunk.iter().any(|&reflected| reflected != first) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(first))
 }
 
 pub(crate) struct InstancePose<'a> {
@@ -504,12 +480,13 @@ impl<'a> InstancePose<'a> {
                 "pose morph weight count does not match the mesh",
             ));
         }
-        for chunk in weights.chunks(4096) {
+        for chunk in weights.chunks(1024) {
             check_cancelled(cancellation)?;
             if chunk.iter().any(|weight| !weight.is_finite()) {
                 return Err(EvalError::NonFinite("morph weight"));
             }
         }
+        check_cancelled(cancellation)?;
         let palette = if let Some(skin_id) = source.skin {
             let skin = scene.skin(skin_id).ok_or(EvalError::InvalidData(
                 "mesh instance references an unknown skin",
@@ -666,6 +643,7 @@ impl<'a> PlacedPrimitive<'a> {
         let Some((palette, rows)) = self.skin else {
             return Ok(None);
         };
+        check_cancelled(self.cancellation)?;
         let (joints, weights) = rows
             .row(vertex)
             .ok_or(EvalError::InvalidData("invalid skin influence row range"))?;

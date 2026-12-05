@@ -11,6 +11,7 @@ use baozi_eval::{
 
 mod m4_contact {
     mod mating;
+    mod mating_regions;
     mod pose;
     mod preview;
     mod report;
@@ -247,6 +248,27 @@ fn a_shared_vertex_does_not_hide_material_inside_the_other_body() {
     }
 }
 
+#[test]
+fn a_thin_tetrahedron_touching_the_inner_wall_still_intersects() {
+    let h = 1.0 / 32768.0;
+    let outer = vec![cuboid([0.0; 3], [1.0; 3])];
+    let embedded = vec![tetrahedron([
+        [0.25, 0.25, 0.0],
+        [0.2, 0.2, h],
+        [0.4, 0.2, h],
+        [0.2, 0.4, h],
+    ])];
+    for [first, second] in [[outer.clone(), embedded.clone()], [embedded, outer]] {
+        let scene = instanced_pair(first, second);
+        let audit = audit_scene(&scene, &contact_audit_config(), None, None).unwrap();
+        let pair = only_pair(audit.contacts.as_ref().unwrap());
+        assert_eq!(pair.classification, ContactClassification::Intersecting);
+        assert_eq!(pair.min_surface_distance_m, Some(0.0));
+        assert_eq!(pair.containment_clearance_m, Some(h));
+        assert_finding(&audit, "contact.intersecting", AuditSeverity::Error);
+    }
+}
+
 #[track_caller]
 fn contained_pair(report: &ContactAuditReport) -> &ContactPairReport {
     let pair = only_pair(report);
@@ -401,6 +423,73 @@ fn containment_in_an_open_shell_is_an_unknown_audit_error() {
 }
 
 #[test]
+fn protruding_through_the_open_top_leaves_occupancy_unknown() {
+    let mut open = cuboid([-1.0; 3], [1.0; 3]);
+    open.indices.as_mut().unwrap().drain(6..12);
+    let protruding = vec![cuboid([-0.25, -0.25, 0.5], [0.25, 0.25, 1.5])];
+    for [a, b] in [
+        [vec![open.clone()], protruding.clone()],
+        [protruding, vec![open]],
+    ] {
+        let report = analyze(&instanced_pair(a, b));
+        assert_eq!(
+            only_pair(&report).classification,
+            ContactClassification::Unknown
+        );
+        assert_eq!(
+            only_pair(&report).unknown_reason,
+            Some(ContactUnknownReason::DegenerateGeometry)
+        );
+    }
+}
+
+#[test]
+fn mutually_crossing_shells_cannot_certify_a_cavity() {
+    let crossing = vec![cuboid([0.0; 3], [2.0; 3]), cuboid([1.0; 3], [3.0; 3])];
+    let embedded = vec![cuboid([1.25; 3], [1.75; 3])];
+    for [a, b] in [[crossing.clone(), embedded.clone()], [embedded, crossing]] {
+        let report = analyze(&instanced_pair(a, b));
+        assert_eq!(
+            only_pair(&report).classification,
+            ContactClassification::Unknown
+        );
+        assert_eq!(
+            only_pair(&report).unknown_reason,
+            Some(ContactUnknownReason::DegenerateGeometry)
+        );
+    }
+}
+
+#[test]
+fn long_thin_shell_volume_is_invariant_under_cyclic_face_order() {
+    let length = (1_u64 << 26) as f64;
+    let mut shell = tetrahedron([
+        [0.0; 3],
+        [length, 0.0, 0.0],
+        [length, 1.0, 0.0],
+        [length, 0.0, 1.0],
+    ]);
+    let inside = cuboid(
+        [length / 2.0, 0.0625, 0.0625],
+        [length / 2.0 + 1.0, 0.125, 0.125],
+    );
+    for permutation in 0..3 {
+        let report = analyze(&instanced_pair(vec![shell.clone()], vec![inside.clone()]));
+        assert_eq!(
+            only_pair(&report).classification,
+            ContactClassification::Intersecting,
+            "permutation {permutation}"
+        );
+        let indices = shell.indices.as_mut().unwrap();
+        if permutation == 0 {
+            indices[..3].rotate_left(1);
+        } else {
+            indices.rotate_left(3);
+        }
+    }
+}
+
+#[test]
 fn overlapping_aabbs_without_close_triangles_do_not_create_a_gap_witness() {
     let mut scene = Scene::new();
     let first = scene.add_mesh(LogicalMesh::new(vec![triangle([
@@ -456,6 +545,39 @@ fn clearance_witnesses_are_the_closest_points_on_the_actual_triangles() {
             assert_point(pair.witness_a.unwrap(), witness_a);
             assert_point(pair.witness_b.unwrap(), witness_b);
             assert!(pair.error_bound_m.is_finite() && pair.error_bound_m >= 0.0);
+        }
+    }
+}
+
+#[test]
+fn skew_edge_gap_is_translation_invariant_and_has_a_threshold_error_bound() {
+    let left = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, -1.0]];
+    let right = [[0.0, -2.0, -1.0], [0.0, 3.0, 2.0], [0.0, -2.0, 0.0]];
+    let expected = 34.0_f64.sqrt().recip();
+    for offset in [0.0, (1_u64 << 52) as f64] {
+        let shifted =
+            |points: [[f64; 3]; 3]| triangle(points.map(|[x, y, z]| [x, y + offset, z + offset]));
+        for (a, b) in [(left, right), (right, left)] {
+            let scene = instanced_pair(vec![shifted(a)], vec![shifted(b)]);
+            assert_only_disjoint(&analyze(&scene));
+
+            let mut config = ContactAuditConfig::default();
+            config.near_gap_threshold_meters = 0.2;
+            let report = analyze_scene_contacts(&scene, &config, None)
+                .unwrap()
+                .report;
+            let pair = only_pair(&report);
+            assert_eq!(pair.classification, ContactClassification::NearGap);
+            assert_close(pair.min_surface_distance_m.unwrap(), expected, 1e-12);
+
+            config.near_gap_threshold_meters = expected;
+            let report = analyze_scene_contacts(&scene, &config, None)
+                .unwrap()
+                .report;
+            assert_eq!(
+                only_pair(&report).unknown_reason,
+                Some(ContactUnknownReason::NumericIndeterminate)
+            );
         }
     }
 }

@@ -15,6 +15,7 @@ mod error;
 pub mod meshlets;
 pub mod pack;
 mod pose;
+mod pose_memory;
 pub mod preview;
 pub mod quality;
 mod selector;

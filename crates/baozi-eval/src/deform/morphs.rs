@@ -2,12 +2,12 @@ use std::ops::{AddAssign, Mul};
 
 use baozi_core::{
     AttributeDomain, CancellationToken, MorphDelta, MorphMode, MorphTargetDeltas, MorphTargetInfo,
-    Primitive, TangentBasis,
+    Positions, Primitive, TangentBasis,
 };
 
-use crate::{EvalError, check_cancelled, checkpoint};
+use crate::{EvalError, check_cancelled, checkpoint, pose::resize_with_cancellation};
 
-use super::EvaluatedPrimitive;
+use super::{EvaluatedPrimitive, PositionOutput};
 
 pub(super) trait MorphScalar:
     Copy + From<f32> + Into<f64> + AddAssign + Mul<Output = Self>
@@ -32,6 +32,8 @@ struct MorphBlend {
     absolute_weight: Option<f64>,
     weighted_values: [f64; 3],
 }
+
+pub(crate) const ABSOLUTE_MORPH_ROW_BYTES: usize = size_of::<MorphBlend>();
 
 #[derive(Clone, Copy)]
 pub(crate) struct Morphs<'a> {
@@ -74,7 +76,55 @@ impl<'a> Morphs<'a> {
         }
     }
 
-    pub(super) fn has_position_targets(&self) -> Result<bool, EvalError> {
+    pub(super) fn prepare_positions(
+        &self,
+        base: &Positions,
+        precision: PositionOutput,
+        out: &mut EvaluatedPrimitive,
+    ) -> Result<(), EvalError> {
+        use PositionOutput::{F32, F64, F64WithNarrowMorphs, None};
+
+        out.positions.clear();
+        out.wide_positions.clear();
+        match (precision, base) {
+            (None, _) => return Ok(()),
+            (F32, Positions::F32(base)) => return self.copy_positions(base, &mut out.positions),
+            (F64WithNarrowMorphs, Positions::F32(base)) => {
+                out.wide_positions.try_reserve(base.len())?;
+                return self.copy_positions(base, &mut out.positions);
+            }
+            (F32, Positions::F64(base)) => out.positions.try_reserve(base.len())?,
+            (F64WithNarrowMorphs, Positions::F64(base)) => {
+                out.wide_positions.try_reserve(base.len())?;
+            }
+            (F64, Positions::F32(_) | Positions::F64(_)) => {
+                out.wide_positions.try_reserve_exact(base.len())?;
+            }
+            _ => return Err(EvalError::Unsupported("position encoding")),
+        }
+        if !self.has_position_targets()? {
+            return Ok(());
+        }
+        let out = &mut out.wide_positions;
+        match base {
+            Positions::F64(base) => self.copy_positions(base, out),
+            Positions::F32(base) => {
+                for chunk in base.chunks(1024) {
+                    check_cancelled(self.cancellation)?;
+                    out.extend(chunk.iter().map(|point| point.map(f64::from)));
+                }
+                self.apply(
+                    out,
+                    |target| target.positions.as_ref(),
+                    |vertex| base[vertex].map(f64::from),
+                )
+            }
+            _ => Err(EvalError::Unsupported("position encoding")),
+        }
+    }
+
+    fn has_position_targets(&self) -> Result<bool, EvalError> {
+        check_cancelled(self.cancellation)?;
         for (index, (delta, &weight)) in self.deltas.iter().zip(self.weights).enumerate() {
             checkpoint(self.cancellation, index)?;
             if weight != 0.0 && delta.positions.is_some() {
@@ -84,7 +134,26 @@ impl<'a> Morphs<'a> {
         Ok(false)
     }
 
-    pub(super) fn copy_positions<T: MorphScalar>(
+    pub(crate) fn has_absolute_targets(
+        &self,
+        uses_delta: impl Fn(&MorphTargetDeltas) -> bool,
+    ) -> Result<bool, EvalError> {
+        for (index, ((delta, &weight), target)) in self
+            .deltas
+            .iter()
+            .zip(self.weights)
+            .zip(self.targets)
+            .enumerate()
+        {
+            checkpoint(self.cancellation, index)?;
+            if weight != 0.0 && target.mode == MorphMode::Absolute && uses_delta(delta) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn copy_positions<T: MorphScalar>(
         &self,
         base: &[[T; 3]],
         out: &mut Vec<[T; 3]>,
@@ -138,24 +207,21 @@ impl<'a> Morphs<'a> {
         delta_for: impl Fn(&MorphTargetDeltas) -> Option<&MorphDelta>,
         base: impl Fn(usize) -> [T; 3],
     ) -> Result<(), EvalError> {
+        check_cancelled(self.cancellation)?;
         let vertex_count = fields.len();
-        let mut blends = None;
-        for (index, ((target, &weight), info)) in self
-            .deltas
-            .iter()
-            .zip(self.weights)
-            .zip(self.targets)
-            .enumerate()
-        {
-            checkpoint(self.cancellation, index)?;
-            if weight != 0.0 && info.mode == MorphMode::Absolute && delta_for(target).is_some() {
-                let mut values = Vec::new();
-                values.try_reserve_exact(vertex_count)?;
-                values.resize(vertex_count, MorphBlend::default());
-                blends = Some(values);
-                break;
-            }
-        }
+        let mut blends = if self.has_absolute_targets(|target| delta_for(target).is_some())? {
+            let mut values = Vec::new();
+            resize_with_cancellation(
+                &mut values,
+                vertex_count,
+                MorphBlend::default,
+                self.cancellation,
+            )?;
+            Some(values)
+        } else {
+            None
+        };
+        check_cancelled(self.cancellation)?;
         for (target_index, ((target, &weight), info)) in self
             .deltas
             .iter()
@@ -170,6 +236,7 @@ impl<'a> Morphs<'a> {
             let Some(delta) = delta_for(target) else {
                 continue;
             };
+            check_cancelled(self.cancellation)?;
             let absolute = match info.mode {
                 MorphMode::Relative => false,
                 MorphMode::Absolute => true,
@@ -213,6 +280,7 @@ impl<'a> Morphs<'a> {
                             return Err(EvalError::InvalidData("invalid morph delta layout"));
                         }
                     }
+                    check_cancelled(self.cancellation)?;
                     for (row, (&index, &value)) in indices.iter().zip(values).enumerate() {
                         checkpoint(self.cancellation, row)?;
                         apply(index as usize, value);
@@ -225,6 +293,7 @@ impl<'a> Morphs<'a> {
             }
         }
         if let Some(blends) = blends {
+            check_cancelled(self.cancellation)?;
             for (index, (field, blend)) in fields.iter_mut().zip(blends).enumerate() {
                 checkpoint(self.cancellation, index)?;
                 // Sparse targets contribute to the base coefficient only on rows they hit.

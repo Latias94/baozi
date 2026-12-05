@@ -70,10 +70,46 @@ pub(super) fn orient3d(
     if permanent == 0.0 || determinant.abs() > ORIENT_3D_ERROR * permanent {
         return Ok(determinant);
     }
+    let mut expansion = Expansion::<192>::new();
+    accumulate_determinant(first, second, third, origin, &mut expansion)?;
+    Ok(expansion.value())
+}
+
+/// The supported difference exponents bound the least product bit to -996. Even a
+/// usize-sized number of terms cannot raise the largest bit above 910. An expansion
+/// has non-overlapping components, so one slot per bit is sufficient for the full sum.
+pub(super) struct ExactVolume(Expansion<2048>);
+
+impl ExactVolume {
+    pub(super) fn new() -> Self {
+        Self(Expansion::new())
+    }
+
+    pub(super) fn add(
+        &mut self,
+        [a, b, c]: [[f64; 3]; 3],
+        origin: [f64; 3],
+    ) -> Result<(), Indeterminate> {
+        accumulate_determinant(a, b, c, origin, &mut self.0)
+    }
+
+    pub(super) fn sign(&self) -> f64 {
+        self.0.terms[..self.0.len]
+            .last()
+            .map_or(0.0, |last| last.signum())
+    }
+}
+
+fn accumulate_determinant<const N: usize>(
+    first: [f64; 3],
+    second: [f64; 3],
+    third: [f64; 3],
+    origin: [f64; 3],
+    expansion: &mut Expansion<N>,
+) -> Result<(), Indeterminate> {
     let lhs = differences(first, origin)?;
     let rhs = differences(second, origin)?;
     let depth = differences(third, origin)?;
-    let mut expansion = Expansion::<192>::new();
     for [xx, yy, zz] in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
         for (lhs, rhs, sign) in [(lhs[yy], rhs[zz], 1.0), (lhs[zz], rhs[yy], -1.0)] {
             for x_term in lhs {
@@ -87,7 +123,7 @@ pub(super) fn orient3d(
             }
         }
     }
-    Ok(expansion.value())
+    Ok(())
 }
 
 fn differences<const N: usize>(
@@ -102,7 +138,7 @@ fn differences<const N: usize>(
     }
 }
 
-fn sum(lhs: f64, rhs: f64) -> [f64; 2] {
+pub(super) fn sum(lhs: f64, rhs: f64) -> [f64; 2] {
     let rounded = lhs + rhs;
     let virtual_rhs = rounded - lhs;
     [

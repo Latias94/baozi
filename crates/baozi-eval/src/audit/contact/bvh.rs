@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use std::ops::Range;
 
 use super::control::{Stop, Work, WorkResult, sort};
@@ -98,6 +96,19 @@ impl Bvh {
         work: &mut Work<'_>,
         mut visit: impl FnMut(usize, usize, &mut Work<'_>) -> WorkResult<()>,
     ) -> WorkResult<()> {
+        self.visit_pairs_while(rhs, limit, work, |a, b, work| {
+            visit(a, b, work)?;
+            Ok(true)
+        })
+    }
+
+    pub(super) fn visit_pairs_while(
+        &self,
+        rhs: &Self,
+        limit: f64,
+        work: &mut Work<'_>,
+        mut visit: impl FnMut(usize, usize, &mut Work<'_>) -> WorkResult<bool>,
+    ) -> WorkResult<()> {
         if !self.nodes.is_empty() && !rhs.nodes.is_empty() {
             self.pair_at(rhs, [0, 0], limit, work, &mut visit)?;
         }
@@ -110,25 +121,29 @@ impl Bvh {
         [lhs, right]: [usize; 2],
         limit: f64,
         work: &mut Work<'_>,
-        visit: &mut impl FnMut(usize, usize, &mut Work<'_>) -> WorkResult<()>,
-    ) -> WorkResult<()> {
+        visit: &mut impl FnMut(usize, usize, &mut Work<'_>) -> WorkResult<bool>,
+    ) -> WorkResult<bool> {
         work.step()?;
         let (a, b) = (&self.nodes[lhs], &rhs.nodes[right]);
         if a.bounds.distance_lower(b.bounds) <= limit {
             if let Some(children) = self.children(rhs, [lhs, right]) {
                 for child in children {
-                    self.pair_at(rhs, child, limit, work, visit)?;
+                    if !self.pair_at(rhs, child, limit, work, visit)? {
+                        return Ok(false);
+                    }
                 }
             } else {
                 for x in &self.order[a.range.clone()] {
                     for y in &rhs.order[b.range.clone()] {
                         work.step()?;
-                        visit(x.index, y.index, work)?;
+                        if !visit(x.index, y.index, work)? {
+                            return Ok(false);
+                        }
                     }
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn children(&self, rhs: &Self, [lhs, right]: [usize; 2]) -> Option<[[usize; 2]; 2]> {
@@ -152,66 +167,28 @@ impl Bvh {
         if self.nodes.is_empty() || rhs.nodes.is_empty() {
             return Ok(Ok(None));
         }
-        let result = work.scoped(|work| {
-            let mut pending = BinaryHeap::new();
-            let mut best: Option<PairWitness> = None;
-            let mut numeric = false;
-            let entry = |key: [usize; 2]| Entry {
-                lower: self.nodes[key[0]]
-                    .bounds
-                    .distance_lower(rhs.nodes[key[1]].bounds),
-                key,
-            };
-            work.push(&mut pending, entry([0, 0]))?;
-            while let Some(Entry { lower, key }) = pending.pop() {
-                work.step()?;
-                let upper = best.map_or(horizon, |found| found.witness.distance);
-                if lower > upper {
-                    break;
-                }
-                if let Some(children) = self.children(rhs, key) {
-                    for child in children
-                        .map(entry)
-                        .into_iter()
-                        .filter(|child| child.lower <= upper)
-                    {
-                        work.push(&mut pending, child)?;
-                    }
-                    continue;
-                }
-                let [lhs, right] = key;
-                for x in &self.order[self.nodes[lhs].range.clone()] {
-                    for y in &rhs.order[rhs.nodes[right].range.clone()] {
-                        work.step()?;
-                        let (a, b) = (&triangles[0][x.index], &triangles[1][y.index]);
-                        let upper = best.map_or(horizon, |found| found.witness.distance);
-                        if a.bounds.distance_lower(b.bounds) > upper {
-                            continue;
-                        }
-                        work.check_triangle()?;
-                        match distance::triangles(a, b) {
-                            Ok(closest) if closest.best.distance <= horizon => {
-                                let candidate = PairWitness {
-                                    witness: closest.best,
-                                    keys: [a.attribution, b.attribution],
-                                };
-                                if best.is_none_or(|found| candidate.key() < found.key()) {
-                                    best = Some(candidate);
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(_) => numeric = true,
-                        }
-                    }
-                }
-            }
-            Ok(if numeric {
+        let mut search = PairSearch {
+            trees: [self, rhs],
+            triangles,
+            horizon,
+            lower: f64::INFINITY,
+            best: None,
+            numeric: false,
+        };
+        search.visit([0, 0], work)?;
+        Ok(
+            if search.numeric || search.lower <= horizon && search.upper() > horizon {
                 Err(Indeterminate)
             } else {
-                Ok(best)
-            })
-        })?;
-        Ok(result)
+                Ok(search
+                    .best
+                    .filter(|best| best.upper <= horizon)
+                    .map(|mut best| {
+                        best.lower = search.lower;
+                        best
+                    }))
+            },
+        )
     }
 
     pub(super) fn nearest_point(
@@ -333,39 +310,83 @@ impl Bvh {
 #[derive(Clone, Copy)]
 pub(super) struct PairWitness {
     pub(super) witness: Witness,
+    pub(super) lower: f64,
+    pub(super) upper: f64,
     keys: [usize; 2],
 }
 
 impl PairWitness {
-    fn key(self) -> (u64, [usize; 2]) {
-        (self.witness.distance.to_bits(), self.keys)
+    fn key(self) -> (u64, u64, [usize; 2]) {
+        (
+            self.upper.to_bits(),
+            self.witness.distance.to_bits(),
+            self.keys,
+        )
     }
 }
 
-struct Entry {
+struct PairSearch<'a> {
+    trees: [&'a Bvh; 2],
+    triangles: [&'a [Triangle]; 2],
+    horizon: f64,
     lower: f64,
-    key: [usize; 2],
+    best: Option<PairWitness>,
+    numeric: bool,
 }
 
-impl PartialEq for Entry {
-    fn eq(&self, rhs: &Self) -> bool {
-        self.cmp(rhs) == Ordering::Equal
+impl PairSearch<'_> {
+    fn upper(&self) -> f64 {
+        self.best.map_or(f64::INFINITY, |best| best.upper)
     }
-}
 
-impl Eq for Entry {}
-
-impl PartialOrd for Entry {
-    fn partial_cmp(&self, rhs: &Self) -> Option<Ordering> {
-        Some(self.cmp(rhs))
+    fn lower_at(&self, [a, b]: [usize; 2]) -> f64 {
+        self.trees[0].nodes[a]
+            .bounds
+            .distance_lower(self.trees[1].nodes[b].bounds)
     }
-}
 
-impl Ord for Entry {
-    fn cmp(&self, rhs: &Self) -> Ordering {
-        rhs.lower
-            .total_cmp(&self.lower)
-            .then_with(|| rhs.key.cmp(&self.key))
+    fn visit(&mut self, key: [usize; 2], work: &mut Work<'_>) -> WorkResult<()> {
+        work.step()?;
+        if self.lower_at(key) > self.horizon.min(self.upper()) {
+            return Ok(());
+        }
+        let [left, right] = self.trees;
+        if let Some(mut children) = left.children(right, key) {
+            // Visit the nearer child first for pruning, with a stack bounded by the tree depths.
+            if self.lower_at(children[0]) > self.lower_at(children[1]) {
+                children.swap(0, 1);
+            }
+            for child in children {
+                self.visit(child, work)?;
+            }
+            return Ok(());
+        }
+        for x in &left.order[left.nodes[key[0]].range.clone()] {
+            for y in &right.order[right.nodes[key[1]].range.clone()] {
+                work.step()?;
+                let [a, b] = [&self.triangles[0][x.index], &self.triangles[1][y.index]];
+                if a.bounds.distance_lower(b.bounds) > self.horizon.min(self.upper()) {
+                    continue;
+                }
+                work.check_triangle()?;
+                match distance::triangles(a, b) {
+                    Ok(closest) => {
+                        let candidate = PairWitness {
+                            witness: closest.best,
+                            lower: closest.lower,
+                            upper: closest.upper,
+                            keys: [a.attribution, b.attribution],
+                        };
+                        self.lower = self.lower.min(candidate.lower);
+                        if self.best.is_none_or(|best| candidate.key() < best.key()) {
+                            self.best = Some(candidate);
+                        }
+                    }
+                    Err(_) => self.numeric = true,
+                }
+            }
+        }
+        Ok(())
     }
 }
 

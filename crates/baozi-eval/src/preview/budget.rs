@@ -2,6 +2,7 @@ use std::mem::size_of;
 
 use baozi_core::{AttributeDomain, CancellationToken, Primitive, TopologyKind};
 
+use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
 use crate::{EvalError, WidePose, check_cancelled, checkpoint};
 
 use super::albedo::AlbedoTriangle;
@@ -10,7 +11,7 @@ use super::contact::ContactPaint;
 use super::geometry::{Triangle, Vertex};
 use super::raster::Transparency;
 use super::scene::SceneInput;
-use super::shaded::{ShadedTriangle, is_translucent};
+use super::shaded::{self, FrameMorphs, MaterialSamples, PrimitiveShaded, ShadedTriangle};
 use super::topology::visit_polygon_faces;
 use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewMode};
 
@@ -58,7 +59,9 @@ pub(super) struct Admission {
     pub(super) vertices: usize,
     pub(super) triangles: usize,
     pub(super) translucent: usize,
+    pub(super) memory_bytes: usize,
     pub(super) coverage: CoverageReport,
+    pub(super) material_samples: MaterialSamples,
 }
 
 impl Admission {
@@ -76,7 +79,8 @@ impl Admission {
             ..Self::default()
         };
         let budget = config.budget;
-        let wide_bytes = if config.mode.uses_wide_pose() {
+        let wide = config.mode.uses_wide_pose();
+        let wide_bytes = if wide {
             match WidePose::bytes(input.scene, input.cancellation) {
                 Ok(bytes) => within("memory_bytes", Some(bytes), budget.max_memory_bytes)?,
                 Err(EvalError::LimitExceeded(_)) => {
@@ -91,6 +95,10 @@ impl Admission {
         } else {
             0
         };
+        let shaded = config.mode == PreviewMode::Shaded;
+        if shaded {
+            admission.material_samples = MaterialSamples::new(input, budget.max_memory_bytes)?;
+        }
         let (mut placements, mut expanded_vertices) = (0, 0);
         let mut scratch = Scratch::default();
         let [visible, hidden] = input.visit_meshes(|source| {
@@ -98,6 +106,11 @@ impl Admission {
             if count == 0 {
                 return Ok(());
             }
+            let weights = if wide {
+                source.morph_weights(input)?
+            } else {
+                &[]
+            };
             placements = add("instances", placements, count, 1, budget.max_instances)?;
             admission.coverage.is_empty_scene &= source.mesh.primitives.is_empty();
             for (index, primitive) in source.mesh.primitives.iter().enumerate() {
@@ -118,7 +131,8 @@ impl Admission {
                     triangles,
                     budget.max_triangles,
                 )?;
-                if triangles != 0 || primitive.topology == TopologyKind::Polygons {
+                let surface = triangles != 0 || primitive.topology == TopologyKind::Polygons;
+                if surface {
                     admission.vertices = add(
                         "vertices",
                         admission.vertices,
@@ -128,20 +142,48 @@ impl Admission {
                     )?;
                 }
                 if !source.is_unplaced() {
-                    scratch.account_evaluation(
-                        primitive,
-                        triangles != 0
-                            && !config.mode.uses_wide_pose()
-                            && config.mode != PreviewMode::Wireframe,
-                    );
-                    if config.mode == PreviewMode::Shaded && triangles != 0 {
-                        scratch.account_shaded_frames(primitive);
+                    if wide {
+                        scratch.wide = scratch.wide.max(vertices);
+                        scratch.account_winding(primitive, 2);
+                    } else {
+                        scratch.account_evaluation(
+                            primitive,
+                            triangles != 0 && config.mode != PreviewMode::Wireframe,
+                        );
                     }
                 }
-                if config.mode == PreviewMode::Shaded
+                let sample = admission.material_samples.get(primitive.material);
+                if !weights.is_empty() && !primitive.morph_deltas.is_empty() {
+                    let active = if shaded && surface {
+                        let material = PrimitiveShaded::new(input, primitive, sample);
+                        material.frame_streams(primitive).active_morphs(
+                            primitive,
+                            weights,
+                            input.cancellation,
+                        )?
+                    } else {
+                        FrameMorphs::default()
+                    };
+                    if Morphs::new(
+                        primitive,
+                        &source.mesh.morph_targets,
+                        weights,
+                        input.cancellation,
+                    )?
+                    .has_absolute_targets(|delta| {
+                        delta.positions.is_some()
+                            || (active.normals && delta.normals.is_some())
+                            || (active.tangents && delta.tangents.is_some())
+                    })? {
+                        scratch.morph_blends = scratch.morph_blends.max(vertices);
+                    }
+                    scratch.account_shaded_frames(vertices, active);
+                }
+                if shaded
+                    && surface
                     && let Some(material) =
                         primitive.material.and_then(|id| input.scene.material(id))
-                    && is_translucent(material)
+                    && shaded::is_translucent(material, sample)
                 {
                     admission.translucent = add(
                         "triangles",
@@ -163,13 +205,11 @@ impl Admission {
             }
             Ok(())
         })?;
-        if config.mode.uses_wide_pose() {
-            within(
-                "memory_bytes",
-                working_bytes(pixels, &admission, &scratch, config.mode, wide_bytes),
-                budget.max_memory_bytes,
-            )?;
-        }
+        admission.memory_bytes = within(
+            "memory_bytes",
+            working_bytes(pixels, &admission, &scratch, config.mode, wide_bytes),
+            budget.max_memory_bytes,
+        )?;
         check_cancelled(input.cancellation)?;
         admission.coverage.visible_mesh_instances = visible;
         admission.coverage.hidden_instances = hidden;
@@ -252,41 +292,38 @@ impl Scratch {
                 self.tangents = self.tangents.max(vertices);
             }
         }
-        if primitive
-            .influences
-            .as_ref()
-            .is_some_and(|rows| !rows.weights.is_empty())
-        {
-            self.skin_vertices = self.skin_vertices.max(vertices);
-            self.skin_faces = self.skin_faces.max(primitive.face_count());
-        }
+        self.account_winding(primitive, 1);
         if !primitive.morph_deltas.is_empty() {
             self.morph_blends = self.morph_blends.max(vertices);
         }
     }
 
-    fn account_shaded_frames(&mut self, primitive: &Primitive) {
-        if !primitive.morph_deltas.is_empty() {
-            let vertices = primitive.positions.len();
-            if primitive
-                .normals
-                .as_ref()
-                .is_some_and(|normal| normal.domain == AttributeDomain::Vertex)
-            {
-                self.normals = self.normals.max(vertices);
-            }
-            if primitive
-                .tangents
-                .as_ref()
-                .is_some_and(|tangent| tangent.domain == AttributeDomain::Vertex)
-            {
-                self.tangents = self.tangents.max(vertices);
-            }
+    fn account_winding(&mut self, primitive: &Primitive, growth: usize) {
+        if primitive
+            .influences
+            .as_ref()
+            .is_some_and(|rows| !rows.weights.is_empty())
+        {
+            self.skin_vertices = self
+                .skin_vertices
+                .max(primitive.positions.len().saturating_mul(growth));
+            self.skin_faces = self
+                .skin_faces
+                .max(primitive.face_count().saturating_mul(growth));
+        }
+    }
+
+    fn account_shaded_frames(&mut self, vertices: usize, active: FrameMorphs) {
+        if active.normals {
+            self.normals = self.normals.max(vertices);
+        }
+        if active.tangents {
+            self.tangents = self.tangents.max(vertices);
         }
     }
 
     pub(super) fn evaluation_bytes(&self) -> Option<usize> {
-        // The evaluator retains independently growing streams between primitives.
+        // Allow a replacement buffer to coexist with the previous one during growth.
         let streams = [
             (self.wide, 2 * size_of::<[f64; 3]>()),
             (self.narrow, 2 * size_of::<[f32; 3]>()),
@@ -294,7 +331,7 @@ impl Scratch {
             (self.tangents, 2 * size_of::<[f32; 4]>()),
             (self.skin_vertices, size_of::<Option<bool>>()),
             (self.skin_faces, size_of::<bool>()),
-            (self.morph_blends, size_of::<(Option<f64>, [f64; 3])>()),
+            (self.morph_blends, ABSOLUTE_MORPH_ROW_BYTES),
             (self.meshlets, 1),
         ];
         streams
@@ -312,7 +349,9 @@ fn working_bytes(
     mode: PreviewMode,
     wide_bytes: usize,
 ) -> Option<usize> {
-    let evaluation = scratch.evaluation_bytes()?;
+    let evaluation = scratch
+        .evaluation_bytes()?
+        .checked_add(admission.material_samples.bytes()?)?;
     let raster = pixels
         .checked_mul(BYTES_PER_PIXEL)?
         .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?
@@ -357,7 +396,7 @@ fn add(
     )
 }
 
-fn within(
+pub(super) fn within(
     resource: &'static str,
     requested: Option<usize>,
     limit: usize,

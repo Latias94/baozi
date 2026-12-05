@@ -1,6 +1,6 @@
 use baozi_core::{
-    AlphaMode, BlendMode, Material, Primitive, ShadingModel, TextureBinding, TextureBlendOp,
-    TextureRole,
+    AlphaMode, BlendMode, Material, Primitive, ShadingModel, TexcoordValues, TextureBinding,
+    TextureBlendOp, TextureRole,
 };
 
 use crate::EvalError;
@@ -8,18 +8,21 @@ use crate::EvalError;
 use super::CoverageReport;
 use super::albedo::{
     AlbedoTriangle, PrimitiveAlbedo, PrimitiveTexture, TriangleTexture, albedo_texture_binding,
-    unit,
+    base_color, unit,
 };
 use super::scene::SceneInput;
 use super::topology::TriangleSource;
 
 mod frames;
 mod lighting;
+mod samples;
 
-pub(super) use frames::{CornerAttributes, FrameScratch};
+use frames::FrameStreams;
+pub(super) use frames::{CornerAttributes, FrameMorphs, FrameScratch};
 use frames::{NormalMapFrame, SurfaceFrames};
 use lighting::Brdf;
 pub(super) use lighting::Studio;
+pub(super) use samples::{MaterialSample, MaterialSamples};
 
 const MAP_ROLES: [TextureRole; 4] = [
     TextureRole::MetallicRoughness,
@@ -53,49 +56,76 @@ pub(super) struct PrimitiveShaded<'a> {
 }
 
 impl<'a> PrimitiveShaded<'a> {
-    pub(super) fn new(input: &SceneInput<'a>, primitive: &'a Primitive) -> Self {
+    pub(super) fn new(
+        input: &SceneInput<'a>,
+        primitive: &'a Primitive,
+        sample: MaterialSample,
+    ) -> Self {
         let material = primitive.material.and_then(|id| input.scene.material(id));
         let bindings = material.map_or([None; 5], texture_bindings);
         let [base, mr, normal, emissive, occlusion] =
             bindings.map(|binding| binding.filter(|binding| binding.is_valid()));
+        let base = base.copied().map(|binding| sample.base_binding(binding));
+        let mut base = PrimitiveAlbedo::with_binding(input, primitive, material, base.as_ref());
+        if sample.factor.is_some()
+            && let Some(factor) = material.and_then(|material| base_color(material, sample.factor))
+        {
+            base.factor = factor.map(unit);
+        }
         let maps = [mr, normal, emissive, occlusion].map(|binding| {
             binding.and_then(|binding| PrimitiveTexture::new(input, primitive, binding))
         });
+        let normal_map = normal
+            .filter(|binding| {
+                maps[1].is_some()
+                    && primitive.texcoord(binding.uv_set).is_some_and(|channel| {
+                        !channel.values.is_empty()
+                            && matches!(
+                                channel.values,
+                                TexcoordValues::Vec2(_) | TexcoordValues::Vec3(_)
+                            )
+                            && matches!(
+                                channel.domain,
+                                baozi_core::AttributeDomain::Vertex
+                                    | baozi_core::AttributeDomain::Corner
+                                    | baozi_core::AttributeDomain::Face
+                            )
+                    })
+            })
+            .map(NormalMapFrame::new);
+        let surface_material = SurfaceMaterial::new(material, emissive, occlusion, sample);
         let approximated = material.map_or(primitive.material.is_some(), |material| {
             !matches!(
                 material.shading_model,
                 ShadingModel::Unlit | ShadingModel::PbrMetallicRoughness
-            ) || material.bindings.iter().any(|binding| {
-                if material.shading_model == ShadingModel::Unlit
-                    && !matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse)
-                {
-                    return false;
-                }
-                !matches!(
-                    binding.blend_op,
-                    TextureBlendOp::Replace | TextureBlendOp::Multiply
-                ) || !bindings
-                    .iter()
-                    .flatten()
-                    .any(|&selected| std::ptr::eq(selected, binding))
-            })
+            ) || (!surface_material.unlit && uses_unsupported_factors(material))
+                || material.bindings.iter().any(|binding| {
+                    if material.shading_model == ShadingModel::Unlit
+                        && !matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse)
+                    {
+                        return false;
+                    }
+                    !matches!(
+                        binding.blend_op,
+                        TextureBlendOp::Replace | TextureBlendOp::Multiply
+                    ) || !bindings
+                        .iter()
+                        .flatten()
+                        .any(|&selected| std::ptr::eq(selected, binding))
+                })
         });
         Self {
-            base: PrimitiveAlbedo::with_binding(input, primitive, material, base),
+            base,
             maps,
             declared: bindings.map(|binding| binding.is_some()),
-            normal_map: normal.map(|binding| NormalMapFrame::new(binding, input.scene.space)),
-            material: SurfaceMaterial::new(material, emissive, occlusion),
+            normal_map,
+            material: surface_material,
             approximated,
         }
     }
 
-    pub(super) fn uses_frames(&self) -> bool {
-        !self.material.unlit
-    }
-
-    pub(super) fn uses_tangents(&self) -> bool {
-        self.maps[1].is_some()
+    pub(super) fn frame_streams(&self, primitive: &'a Primitive) -> FrameStreams<'a> {
+        FrameStreams::new(primitive, !self.material.unlit, self.normal_map)
     }
 
     pub(super) fn triangle(
@@ -123,10 +153,10 @@ impl<'a> PrimitiveShaded<'a> {
             .normal_map
             .zip(maps[1].as_ref())
             .map(|(map, texture)| (map, texture.uv));
-        let surface = if self.uses_frames() {
-            frames.surface(source, normal_map, coverage)?
-        } else {
+        let surface = if self.material.unlit {
             SurfaceFrames::flat(source.normal)
+        } else {
+            frames.surface(source, normal_map, coverage)?
         };
         let triangle = ShadedTriangle {
             base,
@@ -141,18 +171,26 @@ impl<'a> PrimitiveShaded<'a> {
     }
 }
 
-pub(super) fn is_translucent(material: &Material) -> bool {
-    blend_mode(material.alpha_mode, transmission(material)).is_some()
+pub(super) fn is_translucent(material: &Material, sample: MaterialSample) -> bool {
+    blend_mode(sample.alpha_mode(material), sample.transmission(material)).is_some()
 }
 
-fn transmission(material: &Material) -> f32 {
-    if material.shading_model == ShadingModel::Unlit {
-        0.0
-    } else {
-        material
-            .transmission
-            .map_or(0.0, |factors| unit(factors.factor))
-    }
+fn uses_unsupported_factors(material: &Material) -> bool {
+    material
+        .diffuse_transmission
+        .is_some_and(|factors| factors.factor > 0.0)
+        || material
+            .specular
+            .is_some_and(|factors| factors != Default::default())
+        || material
+            .sheen
+            .is_some_and(|factors| factors.color.into_iter().any(|lane| lane > 0.0))
+        || material
+            .anisotropy
+            .is_some_and(|factors| factors.strength > 0.0)
+        || material
+            .iridescence
+            .is_some_and(|factors| factors.factor > 0.0)
 }
 
 fn blend_mode(alpha: AlphaMode, transmission: f32) -> Option<BlendMode> {
@@ -182,6 +220,7 @@ impl SurfaceMaterial {
         material: Option<&Material>,
         emissive: Option<&TextureBinding>,
         occlusion: Option<&TextureBinding>,
+        sample: MaterialSample,
     ) -> Self {
         let mr = material.and_then(|material| material.pbr_metallic_roughness);
         let eta = material
@@ -196,7 +235,7 @@ impl SurfaceMaterial {
                 .map(|factor| nonnegative(factor) * strength)
         });
         Self {
-            alpha: material.map_or(AlphaMode::Opaque, |material| material.alpha_mode),
+            alpha: material.map_or(AlphaMode::Opaque, |material| sample.alpha_mode(material)),
             unlit: material.is_some_and(|material| material.shading_model == ShadingModel::Unlit),
             metallic: mr.map_or(0.0, |factors| unit(factors.metallic)),
             roughness: mr.map_or_else(
@@ -210,7 +249,7 @@ impl SurfaceMaterial {
             coat: material
                 .and_then(|material| material.clearcoat)
                 .map_or([0.0; 2], |coat| [unit(coat.factor), unit(coat.roughness)]),
-            transmission: material.map_or(0.0, transmission),
+            transmission: material.map_or(0.0, |material| sample.transmission(material)),
             dielectric: reflectance,
             emissive: base_emission,
             emissive_map_strength: emissive.map_or(1.0, |map| nonnegative(map.strength)),
@@ -250,8 +289,12 @@ impl ShadedTriangle<'_> {
         self.base.record_sample()
     }
 
+    pub(super) fn used_tangent_fallback(&self) -> bool {
+        self.surface.used_tangent_fallback
+    }
+
     pub(super) fn fragment(
-        &self,
+        &mut self,
         weights: [f64; 3],
         backface: bool,
         studio: &Studio,
@@ -299,8 +342,9 @@ impl ShadedTriangle<'_> {
                     as f32
             });
             // Approximate transmission with the composited background and a view Fresnel term.
-            let reflected_fraction = if material.transmission > 0.0 {
-                1.0 - material.transmission
+            let dielectric_transmission = material.transmission * (1.0 - brdf.metallic);
+            let reflected_fraction = if dielectric_transmission > 0.0 {
+                1.0 - dielectric_transmission
                     * (1.0 - studio.reflectance(normal, material.dielectric))
             } else {
                 1.0

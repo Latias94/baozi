@@ -1,23 +1,30 @@
 use super::ContactAuditConfig;
 use super::control::{Work, WorkResult};
-use super::distance::{self, Witness};
+use super::distance::{self, Closest, Witness};
 use super::extract::Body;
 use super::math::{Bounds, Point};
-use super::mating::{self, Relation};
+use super::mating::{Active, Relations};
 use super::occupancy;
-use super::predicates::Indeterminate;
 use super::report::{
     ContactAnalysis,
-    ContactClassification::{self, Contact, Disjoint, Intersecting, NearGap, Unknown},
+    ContactClassification::{self, Contact, Intersecting, NearGap, Unknown},
     ContactPairReport,
-    ContactUnknownReason::{DegenerateGeometry, NumericIndeterminate},
+    ContactUnknownReason::{self, DegenerateGeometry, NumericIndeterminate},
 };
 use super::tri_tri::{self, Kind};
 
 #[derive(Clone, Copy, Default)]
 struct Observation {
     touched: bool,
-    material_side: Option<Result<f64, Indeterminate>>,
+    material_side: Option<Result<f64, ContactUnknownReason>>,
+}
+
+pub(super) fn workspace(body: &Body) -> [usize; 2] {
+    // Component observations are freed before contact-zone attribution begins.
+    [
+        body.components.len() * size_of::<Observation>(),
+        body.triangles.len(),
+    ]
 }
 
 pub(super) fn is_candidate(a: &Body, b: &Body, threshold: f64) -> bool {
@@ -33,7 +40,7 @@ pub(super) fn pair(
     [a, b]: [&Body; 2],
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
-    relations: &mut [Relation<'_>],
+    relations: &mut Relations,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let identities = [
@@ -57,7 +64,7 @@ pub(super) fn pair(
     };
     query.surfaces(config.contact_tolerance_meters, work)?;
     if query.report.classification != Intersecting {
-        query.occupancy(config.contact_tolerance_meters, work)?;
+        query.occupancy(work)?;
     }
     let report = query.report;
     let analysis = query.analysis;
@@ -98,17 +105,22 @@ pub(super) fn pair(
             }
             Ok(Some(nearest)) => {
                 record(report, nearest.witness);
-                report.classification =
-                    if nearest.witness.distance <= config.contact_tolerance_meters {
-                        Contact
-                    } else {
-                        NearGap
-                    };
+                report.error_bound_m = report.error_bound_m.max(
+                    (nearest.upper - nearest.witness.distance)
+                        .max(nearest.witness.distance - nearest.lower),
+                );
+                if nearest.upper <= config.contact_tolerance_meters {
+                    report.classification = Contact;
+                } else if nearest.lower > config.contact_tolerance_meters {
+                    report.classification = NearGap;
+                } else {
+                    report.unknown(NumericIndeterminate);
+                    return Ok(());
+                }
             }
         }
     }
-    mating::start_pair(
-        relations,
+    let mut active = relations.start_pair(
         identities,
         report.classification,
         report.min_surface_distance_m.unwrap_or(0.0),
@@ -120,7 +132,14 @@ pub(super) fn pair(
     } else {
         config.near_gap_threshold_meters
     };
-    attribute_zones(report, [a, b], limit, analysis, relations, work)
+    attribute_zones(
+        report,
+        [a, b],
+        [limit, config.near_gap_threshold_meters],
+        analysis,
+        &mut active,
+        work,
+    )
 }
 
 fn observations(body: &Body, work: &mut Work<'_>) -> WorkResult<Vec<Observation>> {
@@ -175,8 +194,8 @@ impl Query<'_> {
                             let right = self.material_side(1, b.component, work)?;
                             match (left, right) {
                                 (Ok(left), Ok(right)) => aligned == (left == right),
-                                _ => {
-                                    self.report.unknown(NumericIndeterminate);
+                                (Err(reason), _) | (_, Err(reason)) => {
+                                    self.report.unknown(reason);
                                     false
                                 }
                             }
@@ -215,7 +234,7 @@ impl Query<'_> {
         side: usize,
         component: usize,
         work: &mut Work<'_>,
-    ) -> WorkResult<Result<f64, Indeterminate>> {
+    ) -> WorkResult<Result<f64, ContactUnknownReason>> {
         let observed = &mut self.components[side][component].material_side;
         if let Some(orientation) = *observed {
             return Ok(orientation);
@@ -225,13 +244,13 @@ impl Query<'_> {
         Ok(orientation)
     }
 
-    fn occupancy(&mut self, tolerance: f64, work: &mut Work<'_>) -> WorkResult<()> {
+    fn occupancy(&mut self, work: &mut Work<'_>) -> WorkResult<()> {
         for side in [0, 1] {
             let (source, target) = (self.bodies[side], self.bodies[1 - side]);
             for (index, component) in source.components.iter().enumerate() {
                 work.step()?;
                 let touched = self.components[side][index].touched;
-                match occupancy::probe(component, source, target, touched, tolerance, work)? {
+                match occupancy::probe(component, source, target, touched, work)? {
                     Ok(Some(witness)) if !touched || source.closed => {
                         self.report.classification = Intersecting;
                         self.report.unknown_reason = None;
@@ -281,15 +300,14 @@ impl Query<'_> {
 fn attribute_zones(
     report: &mut ContactPairReport,
     [a, b]: [&Body; 2],
-    limit: f64,
+    [limit, near]: [f64; 2],
     analysis: &mut ContactAnalysis,
-    relations: &mut [Relation<'_>],
+    active: &mut Active<'_>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let mut marked_a = zone_marks(a, work)?;
     let mut marked_b = zone_marks(b, work)?;
     let mut found = false;
-    let mut uncertain = false;
     a.tree
         .visit_pairs(&b.tree, limit, work, |left, right, work| {
             let (a, b) = (&a.triangles[left], &b.triangles[right]);
@@ -297,57 +315,90 @@ fn attribute_zones(
                 return Ok(());
             }
             work.check_triangle()?;
-            let mut observe = |witness| -> WorkResult<()> {
+            let hit = match tri_tri::intersect(a, b) {
+                Ok(hit) => hit,
+                Err(_) => {
+                    active.reject();
+                    return Ok(());
+                }
+            };
+            let mut marked = hit.is_some();
+            if let Some(hit) = &hit {
+                for &point in &hit.points[..hit.len] {
+                    active.observe(
+                        Witness {
+                            a: point,
+                            b: point,
+                            distance: 0.0,
+                        },
+                        work,
+                    )?;
+                }
+            }
+            if !marked || active.is_active() {
+                match distance::triangles(a, b) {
+                    Ok(zone) => {
+                        marked |= zone.upper <= limit;
+                        observe_features(&zone, a, b, near, active, work)?;
+                    }
+                    Err(_) => active.reject(),
+                }
+            }
+            if marked {
                 marked_a[left] = 1;
                 marked_b[right] = 1;
                 found = true;
-                mating::observe(relations, witness, work)
-            };
-            if a.bounds.overlaps(b.bounds) {
-                match tri_tri::intersect(a, b) {
-                    Ok(Some(hit)) => {
-                        for &point in &hit.points[..hit.len] {
-                            observe(Witness {
-                                a: point,
-                                b: point,
-                                distance: 0.0,
-                            })?;
-                        }
-                        return Ok(());
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        uncertain = true;
-                        return Ok(());
-                    }
-                }
-            }
-            match distance::triangles(a, b) {
-                Ok(zone) if zone.best.distance <= limit => {
-                    for witness in zone.witnesses(report.error_bound_m) {
-                        observe(witness)?;
-                    }
-                }
-                Err(_) => uncertain = true,
-                Ok(_) => {}
             }
             Ok(())
         })?;
-    report.exempted_mating = found && !uncertain && mating::any_active(relations, work)?;
-    if uncertain || !found {
-        report.unknown(NumericIndeterminate);
+    if limit < near && active.is_active() {
+        // The farther zones affect exemptions only. Use the independent mating allowance.
+        a.tree
+            .visit_pairs_while(&b.tree, near, work, |left, right, work| {
+                if !active.check_candidate(work)? {
+                    return Ok(false);
+                }
+                let (a, b) = (&a.triangles[left], &b.triangles[right]);
+                let lower = a.bounds.distance_lower(b.bounds);
+                if lower > limit && lower <= near {
+                    match distance::triangles(a, b) {
+                        Ok(zone) => observe_features(&zone, a, b, near, active, work)?,
+                        Err(_) => active.reject(),
+                    }
+                }
+                Ok(active.is_active())
+            })?;
     }
+    report.exempted_mating = found && active.is_active();
     let mark = if report.exempted_mating {
         Contact
     } else {
         report.classification
     };
-    if mark != Disjoint && mark != Unknown {
-        apply_zone_marks(a, &marked_a, mark, analysis, work)?;
-        apply_zone_marks(b, &marked_b, mark, analysis, work)?;
-    }
+    apply_zone_marks(a, &marked_a, mark, analysis, work)?;
+    apply_zone_marks(b, &marked_b, mark, analysis, work)?;
     work.release(marked_a);
     work.release(marked_b);
+    Ok(())
+}
+
+fn observe_features(
+    zone: &Closest,
+    a: &tri_tri::Triangle,
+    b: &tri_tri::Triangle,
+    near: f64,
+    active: &mut Active<'_>,
+    work: &mut Work<'_>,
+) -> WorkResult<()> {
+    if active.is_active() && zone.lower <= near {
+        active.observe_region(a.points, b.points, near, work)?;
+        for witness in zone.witnesses(near) {
+            if !active.is_active() {
+                break;
+            }
+            active.observe(witness, work)?;
+        }
+    }
     Ok(())
 }
 

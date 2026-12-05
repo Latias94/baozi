@@ -35,6 +35,18 @@ impl ScenePose {
         Ok(pose)
     }
 
+    /// Prepares authored inputs for wide deformation, which evaluates its own worlds and palettes.
+    pub(crate) fn prepare_rest_for_wide(
+        scene: &Scene,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<Self, EvalError> {
+        let mut pose = Self::default();
+        pose.reset_inputs(scene, cancellation)?;
+        pose.validate_inputs(cancellation)?;
+        pose.sampled_arenas = Some(scene_arenas(scene));
+        Ok(pose)
+    }
+
     /// Replaces the current sample with the scene's authored pose, reusing its storage.
     ///
     /// On error the pose may be partially updated. Reset or evaluate it again before use.
@@ -149,19 +161,19 @@ impl ScenePose {
         self.locals.try_reserve_exact(scene.nodes.len())?;
         self.visibility.clear();
         self.visibility.try_reserve_exact(scene.nodes.len())?;
-        for (index, node) in scene.nodes.iter().enumerate() {
-            checkpoint(token, index)?;
-            self.locals.push(node.transform);
-            self.visibility.push(node.visible);
+        for chunk in scene.nodes.chunks(1024) {
+            check_cancelled(token)?;
+            for node in chunk {
+                self.locals.push(node.transform);
+                self.visibility.push(node.visible);
+            }
         }
-        self.weights.try_reserve_exact(
-            scene
-                .mesh_instances
-                .len()
-                .saturating_sub(self.weights.len()),
+        resize_with_cancellation(
+            &mut self.weights,
+            scene.mesh_instances.len(),
+            Vec::new,
+            token,
         )?;
-        self.weights
-            .resize_with(scene.mesh_instances.len(), Vec::new);
         for (index, (weights, instance)) in self
             .weights
             .iter_mut()
@@ -183,7 +195,7 @@ impl ScenePose {
             }
             weights.clear();
             weights.try_reserve_exact(authored.len())?;
-            for chunk in authored.chunks(4096) {
+            for chunk in authored.chunks(1024) {
                 check_cancelled(token)?;
                 weights.extend_from_slice(chunk);
             }
@@ -196,11 +208,11 @@ impl ScenePose {
         &mut self.locals
     }
 
+    /// Checks the sampled inputs, which can also back a wide-only pose.
     pub(crate) fn check_scene_match(&self, scene: &Scene) -> Result<(), EvalError> {
         if self.sampled_arenas != Some(scene_arenas(scene))
             || self.locals.len() != scene.nodes.len()
             || self.visibility.len() != scene.nodes.len()
-            || self.worlds.len() != scene.nodes.len()
         {
             return Err(EvalError::InvalidData("pose does not match the scene"));
         }
@@ -211,39 +223,42 @@ impl ScenePose {
         self.clip_sample
     }
 
-    pub(crate) fn update_worlds(
-        &mut self,
-        scene: &Scene,
-        token: Option<&CancellationToken>,
-    ) -> Result<(), EvalError> {
-        for (index, local) in self.locals.iter().enumerate() {
-            checkpoint(token, index)?;
-            if !local.is_valid() {
+    fn validate_inputs(&self, token: Option<&CancellationToken>) -> Result<(), EvalError> {
+        for chunk in self.locals.chunks(1024) {
+            check_cancelled(token)?;
+            if chunk.iter().any(|local| !local.is_valid()) {
                 return Err(EvalError::InvalidData("invalid sampled local transform"));
             }
         }
+        check_cancelled(token)?;
         for (index, weights) in self.weights.iter().enumerate() {
             checkpoint(token, index)?;
-            for chunk in weights.chunks(4096) {
+            for chunk in weights.chunks(1024) {
                 check_cancelled(token)?;
                 if chunk.iter().any(|weight| !weight.is_finite()) {
                     return Err(EvalError::NonFinite("morph weight"));
                 }
             }
         }
-        check_cancelled(token)?;
+        check_cancelled(token)
+    }
+
+    pub(crate) fn update_worlds(
+        &mut self,
+        scene: &Scene,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
+        self.validate_inputs(token)?;
         scene.compute_world_transforms_into(&self.locals, &mut self.worlds, &mut self.traversal);
-        for (index, world) in self.worlds.iter().enumerate() {
-            checkpoint(token, index)?;
-            if !world.is_finite() {
+        for chunk in self.worlds.chunks(1024) {
+            check_cancelled(token)?;
+            if chunk.iter().any(|world| !world.is_finite()) {
                 return Err(EvalError::NonFinite("world transform"));
             }
         }
-        self.palettes
-            .try_reserve_exact(scene.skins.len().saturating_sub(self.palettes.len()))?;
-        self.palettes.resize_with(scene.skins.len(), Vec::new);
-        for (index, (skin, palette)) in scene.skins.iter().zip(&mut self.palettes).enumerate() {
-            checkpoint(token, index)?;
+        resize_with_cancellation(&mut self.palettes, scene.skins.len(), Vec::new, token)?;
+        for (skin, palette) in scene.skins.iter().zip(&mut self.palettes) {
+            check_cancelled(token)?;
             palette.clear();
             palette.try_reserve_exact(skin.joints.len())?;
             if token.is_none() {
@@ -275,6 +290,25 @@ impl ScenePose {
         self.sampled_arenas = Some(scene_arenas(scene));
         Ok(())
     }
+}
+
+pub(crate) fn resize_with_cancellation<T>(
+    out: &mut Vec<T>,
+    len: usize,
+    mut value: impl FnMut() -> T,
+    token: Option<&CancellationToken>,
+) -> Result<(), EvalError> {
+    check_cancelled(token)?;
+    out.try_reserve_exact(len.saturating_sub(out.len()))?;
+    while out.len() > len {
+        check_cancelled(token)?;
+        out.truncate(len.max(out.len().saturating_sub(1024)));
+    }
+    while out.len() < len {
+        check_cancelled(token)?;
+        out.resize_with(len.min(out.len().saturating_add(1024)), &mut value);
+    }
+    check_cancelled(token)
 }
 
 fn scene_arenas(scene: &Scene) -> [(usize, usize); 3] {

@@ -40,6 +40,18 @@ impl Triangle {
             .max_by(|&lhs, &rhs| self.normal[lhs].abs().total_cmp(&self.normal[rhs].abs()))
             .unwrap()
     }
+
+    pub(super) fn contains_point(&self, point: Point) -> Result<bool, Indeterminate> {
+        if !self.bounds.contains_point(point) || self.plane_side(point)? != 0.0 {
+            return Ok(false);
+        }
+        let axis = self.axis();
+        side_of_edges(
+            self.points.map(|vertex| project(vertex, axis)),
+            project(point, axis),
+            self.normal[axis],
+        )
+    }
 }
 
 pub(super) fn project(point: Point, axis: usize) -> [f64; 2] {

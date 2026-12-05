@@ -1,8 +1,11 @@
 use std::mem::size_of;
 
-use baozi_core::{CancellationToken, Mat4, MeshInstanceId, NodeId, Scene, SkinId};
+use baozi_core::{CancellationToken, Mat4, MeshInstanceId, NodeId, Positions, Scene, SkinId};
 
-use crate::{EvalError, EvaluatedPrimitive, ScenePose, check_cancelled, checkpoint};
+use crate::{
+    EvalError, EvaluatedPrimitive, ScenePose, check_cancelled, checkpoint,
+    pose::resize_with_cancellation,
+};
 
 use super::{InstancePose, PlacedPrimitive, PositionOutput, deform_with_precision, world_tangent};
 
@@ -30,8 +33,8 @@ impl<'a> WidePose<'a> {
         let worlds = compute_worlds(scene, pose, cancellation)?;
         let mut palettes = Vec::new();
         palettes.try_reserve_exact(scene.skins.len())?;
-        for (index, skin) in scene.skins.iter().enumerate() {
-            checkpoint(cancellation, index)?;
+        for skin in &scene.skins {
+            check_cancelled(cancellation)?;
             if skin.joints.len() != skin.inverse_bind_matrices.len() {
                 return Err(EvalError::InvalidData("invalid skin palette length"));
             }
@@ -67,6 +70,7 @@ impl<'a> WidePose<'a> {
 
     /// Deforms one primitive placement with wide world-space positions and optional frames.
     ///
+    /// Accumulates position morphs in `f64`, including on primitives with `f32` positions.
     /// Read the positions from [`EvaluatedPrimitive::positions_f64`]. Subtract the shared
     /// camera origin in `f64` before converting positions to `f32` for rendering.
     pub fn deform_primitive_at(
@@ -179,30 +183,74 @@ impl PlacedPrimitive<'_> {
     }
 }
 
+impl PositionOutput {
+    pub(super) fn transform_vertex(
+        self,
+        base: &Positions,
+        vertex: usize,
+        transform: Transform,
+        out: &mut EvaluatedPrimitive,
+    ) -> Result<(), EvalError> {
+        if matches!(self, Self::None) {
+            return Ok(());
+        }
+        // The output holds either this vertex's morphed local position or only earlier rows.
+        let local = out
+            .wide_positions
+            .get(vertex)
+            .copied()
+            .or_else(|| out.positions.get(vertex).map(|point| point.map(f64::from)))
+            .unwrap_or_else(|| base.get_f64(vertex));
+        let world = transform.transform_point(local);
+        if matches!(self, Self::F32) {
+            write_position(&mut out.positions, vertex, world.map(|axis| axis as f32))
+        } else {
+            write_position(&mut out.wide_positions, vertex, world)
+        }
+    }
+}
+
+fn write_position<T: Copy + Into<f64>>(
+    out: &mut Vec<[T; 3]>,
+    vertex: usize,
+    world: [T; 3],
+) -> Result<(), EvalError> {
+    if !world.into_iter().map(Into::into).all(f64::is_finite) {
+        return Err(EvalError::NonFinite("position"));
+    }
+    if let Some(position) = out.get_mut(vertex) {
+        *position = world;
+    } else {
+        out.push(world);
+    }
+    Ok(())
+}
+
 fn compute_worlds(
     scene: &Scene,
     pose: &ScenePose,
     cancellation: Option<&CancellationToken>,
 ) -> Result<Vec<Matrix>, EvalError> {
     let mut worlds = Vec::new();
-    worlds.try_reserve_exact(scene.nodes.len())?;
-    worlds.resize(scene.nodes.len(), Matrix::from(Mat4::IDENTITY));
+    let identity = Matrix::from(Mat4::IDENTITY);
+    resize_with_cancellation(&mut worlds, scene.nodes.len(), || identity, cancellation)?;
     let mut visited = Vec::new();
-    visited.try_reserve_exact(scene.nodes.len())?;
-    visited.resize(scene.nodes.len(), false);
+    resize_with_cancellation(&mut visited, scene.nodes.len(), || false, cancellation)?;
     let mut pending = Vec::<(NodeId, Option<NodeId>)>::new();
     if scene.roots.len() > scene.nodes.len() {
         return Err(EvalError::InvalidData("invalid wide node hierarchy"));
     }
     pending.try_reserve_exact(scene.nodes.len())?;
-    for (index, &root) in scene.roots.iter().rev().enumerate() {
-        checkpoint(cancellation, index)?;
+    check_cancelled(cancellation)?;
+    let mut steps = 0;
+    for &root in scene.roots.iter().rev() {
+        checkpoint(cancellation, steps)?;
+        steps += 1;
         pending.push((root, None));
     }
-    let mut index = 0;
     while let Some((id, parent)) = pending.pop() {
-        checkpoint(cancellation, index)?;
-        index += 1;
+        checkpoint(cancellation, steps)?;
+        steps += 1;
         let node = scene.node(id).ok_or(EvalError::InvalidData(
             "wide hierarchy node is out of range",
         ))?;
@@ -218,8 +266,9 @@ fn compute_worlds(
         if node.children.len() > scene.nodes.len() - pending.len() {
             return Err(EvalError::InvalidData("invalid wide node hierarchy"));
         }
-        for (offset, &child) in node.children.iter().rev().enumerate() {
-            checkpoint(cancellation, offset)?;
+        for &child in node.children.iter().rev() {
+            checkpoint(cancellation, steps)?;
+            steps += 1;
             pending.push((child, Some(id)));
         }
     }

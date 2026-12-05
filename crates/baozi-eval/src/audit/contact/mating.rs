@@ -1,14 +1,15 @@
-use std::borrow::Cow;
+mod frame;
 
 use baozi_core::{MetadataMap, MetadataValue, NodeId, Scene};
 
 use crate::WidePose;
 
 use super::ContactAuditConfig;
-use super::control::{Work, WorkResult};
+use super::control::{Stop, Work, WorkResult, sort};
 use super::distance::Witness;
-use super::math::{Point, add_scaled, cross, dot, norm, normalize, scale, sub};
+use super::math::Point;
 use super::report::{ContactBody, ContactClassification, ContactDiagnostics};
+use frame::{LocalFrame, WorldFrame};
 
 const KEY: &str = "baozi_mating_relations_v1";
 const DEFAULT_METADATA_BAND_M: f64 = 0.0002;
@@ -16,6 +17,7 @@ const DEFAULT_METADATA_BAND_M: f64 = 0.0002;
 /// An optional, bounded leaf-to-leaf mating declaration.
 ///
 /// Positions, tangent axes, and footprint coordinates are in the reference node's local frame.
+/// The local normal and tangent axes must form an orthonormal basis.
 /// The expected normal gap and the allowed band are always in world meters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContactMatingExemption {
@@ -27,11 +29,11 @@ pub struct ContactMatingExemption {
     pub reference_node: NodeId,
     /// Point on the target mating surface in the reference frame.
     pub plane_point_local: [f64; 3],
-    /// Normal pointing from the target toward the child.
+    /// Unit normal pointing from the target toward the child.
     pub plane_normal_local: [f64; 3],
-    /// Tangent direction for the first footprint coordinate.
+    /// Unit tangent for the first footprint coordinate.
     pub u_axis_local: [f64; 3],
-    /// Tangent direction for the second footprint coordinate.
+    /// Unit tangent perpendicular to U and the normal for the second footprint coordinate.
     pub v_axis_local: [f64; 3],
     /// Lower UV limits of the mating footprint.
     pub footprint_min_uv: [f64; 2],
@@ -45,334 +47,392 @@ pub struct ContactMatingExemption {
     pub label: Option<String>,
 }
 
-struct LocalFrame {
+const TARGET: u8 = 1;
+const CHILD: u8 = 2;
+
+#[derive(Clone, Copy)]
+struct Membership {
     node: NodeId,
-    point: Point,
-    normal: Point,
-    u: Point,
-    v: Point,
-    min: [f64; 2],
-    max: [f64; 2],
-    gap: f64,
-    band: f64,
+    relation: usize,
+    sides: u8,
 }
 
-impl From<&ContactMatingExemption> for LocalFrame {
-    fn from(value: &ContactMatingExemption) -> Self {
-        Self {
-            node: value.reference_node,
-            point: value.plane_point_local,
-            normal: value.plane_normal_local,
-            u: value.u_axis_local,
-            v: value.v_axis_local,
-            min: value.footprint_min_uv,
-            max: value.footprint_max_uv,
-            gap: value.expected_gap_meters,
-            band: value.band_tolerance_meters,
-        }
+impl Membership {
+    fn key(&self) -> (NodeId, usize) {
+        (self.node, self.relation)
     }
 }
 
-struct WorldFrame {
-    point: Point,
-    normal: Point,
-    duals: [Point; 2],
-    min: [f64; 2],
-    max: [f64; 2],
-    gap: f64,
-    band: f64,
+#[derive(Clone, Copy)]
+struct Candidate {
+    relation: usize,
+    flip: bool,
 }
 
-impl LocalFrame {
-    fn to_world(&self, wide: &WidePose<'_>, units: f64) -> Option<WorldFrame> {
-        if !self.gap.is_finite()
-            || !self.band.is_finite()
-            || self.band < 0.0
-            || !self.min.into_iter().chain(self.max).all(f64::is_finite)
-            || (0..2).any(|axis| self.min[axis] > self.max[axis])
-        {
-            return None;
+#[derive(Default)]
+struct MatingWork(usize);
+
+impl MatingWork {
+    fn charge(&mut self, steps: usize) -> WorkResult<()> {
+        self.0 = self.0.checked_sub(steps).ok_or(Stop::Budget)?;
+        Ok(())
+    }
+
+    fn step(&mut self, work: &mut Work<'_>) -> WorkResult<()> {
+        work.step()?;
+        self.charge(1)
+    }
+
+    fn partition_point<T>(
+        &mut self,
+        items: &[T],
+        before: impl Fn(&T) -> bool,
+        work: &mut Work<'_>,
+    ) -> WorkResult<usize> {
+        let (mut lower, mut upper) = (0, items.len());
+        while lower < upper {
+            self.step(work)?;
+            let middle = lower + (upper - lower) / 2;
+            if before(&items[middle]) {
+                lower = middle + 1;
+            } else {
+                upper = middle;
+            }
         }
-        if ![self.point, self.normal, self.u, self.v]
-            .into_iter()
-            .flatten()
-            .all(f64::is_finite)
-        {
-            return None;
+        Ok(lower)
+    }
+
+    fn memberships<'a>(
+        &mut self,
+        memberships: &'a [Membership],
+        node: NodeId,
+        work: &mut Work<'_>,
+    ) -> WorkResult<&'a [Membership]> {
+        let start = self.partition_point(memberships, |entry| entry.node < node, work)?;
+        let rest = &memberships[start..];
+        let count = self.partition_point(rest, |entry| entry.node == node, work)?;
+        Ok(&rest[..count])
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Relations {
+    frames: Vec<WorldFrame>,
+    memberships: Vec<Membership>,
+    candidates: Vec<Candidate>,
+    budget: MatingWork,
+}
+
+impl Relations {
+    pub(super) fn load(
+        scene: &Scene,
+        wide: &WidePose<'_>,
+        config: &ContactAuditConfig,
+        units: f64,
+        diagnostics: &mut ContactDiagnostics,
+        work: &mut Work<'_>,
+    ) -> WorkResult<Self> {
+        let result = work.transaction(|work| {
+            let mut relations = Self {
+                // Match the scale of the physical work cap with an independent allowance.
+                budget: MatingWork(config.max_triangle_checks),
+                ..Self::default()
+            };
+            relations.read_declarations(scene, wide, config, units, diagnostics, work)?;
+            relations.build_index(work)?;
+            Ok(relations)
+        });
+        match result {
+            Err(Stop::Budget) => Ok(Self::default()),
+            result => result,
         }
-        let local_normal = normalize(self.normal)?;
-        let local_u = normalize(self.u)?;
-        let local_v = normalize(self.v)?;
-        if dot(local_normal, local_u)
-            .abs()
-            .max(dot(local_normal, local_v).abs())
-            > 1e-6
-        {
-            return None;
+    }
+
+    fn read_declarations(
+        &mut self,
+        scene: &Scene,
+        wide: &WidePose<'_>,
+        config: &ContactAuditConfig,
+        units: f64,
+        diagnostics: &mut ContactDiagnostics,
+        work: &mut Work<'_>,
+    ) -> WorkResult<()> {
+        for exemption in &config.mating_exemptions {
+            self.budget.step(work)?;
+            let declaration = LocalFrame::from(exemption)
+                .to_world(wide, units)
+                .map(|frame| {
+                    let leaves = [
+                        Leaves::Explicit(&exemption.target_leaf_nodes),
+                        Leaves::Explicit(&exemption.child_leaf_nodes),
+                    ];
+                    (frame, leaves)
+                });
+            self.insert(declaration, scene, diagnostics, work)?;
         }
-        let [xx, yy, zz, translation] =
-            wide.world_columns(self.node)?.map(|[x, y, z, _]| [x, y, z]);
-        let columns = [xx, yy, zz];
-        let lengths = columns.map(norm);
-        let [Some(x), Some(y), Some(z)] = columns.map(normalize) else {
-            return None;
-        };
-        let cofactors = [cross(y, z), cross(z, x), cross(x, y)];
-        let determinant = dot(x, cofactors[0]);
-        if determinant.abs() <= 1e-12 || !lengths.into_iter().all(f64::is_finite) {
-            return None;
-        }
-        let apply = |basis: [Point; 3], vector: Point, start: Point| {
-            basis
+        if config.read_scene_metadata_exemptions {
+            let extras = scene.metadata.get("extras").and_then(as_map);
+            for value in [scene.metadata.get(KEY), extras.and_then(|map| map.get(KEY))]
                 .into_iter()
-                .zip(vector)
-                .fold(start, |value, (axis, coordinate)| {
-                    add_scaled(value, axis, coordinate)
-                })
-        };
-        let inverse_scaled_normal = std::array::from_fn(|axis| local_normal[axis] / lengths[axis]);
-        let normal = normalize(scale(
-            apply(cofactors, inverse_scaled_normal, [0.0; 3]),
-            determinant.signum(),
-        ))?;
-        let point = scale(apply(columns, self.point, translation), units);
-        let u = scale(apply(columns, self.u, [0.0; 3]), units);
-        let v = scale(apply(columns, self.v, [0.0; 3]), units);
-        let un = normalize(u)?;
-        let vn = normalize(v)?;
-        let dual_u = cross(vn, normal);
-        let dual_v = cross(normal, un);
-        let duals = [
-            scale(dual_u, dot(dual_u, u).recip()),
-            scale(dual_v, dot(dual_v, v).recip()),
-        ];
-        let padding = duals.map(|axis| norm(axis) * self.band);
-        let min = std::array::from_fn(|axis| self.min[axis] - padding[axis]);
-        let max = std::array::from_fn(|axis| self.max[axis] + padding[axis]);
-        if !duals
-            .into_iter()
-            .flatten()
-            .chain(point)
-            .chain(min)
-            .chain(max)
-            .all(f64::is_finite)
-        {
-            return None;
+                .flatten()
+            {
+                self.budget.step(work)?;
+                let MetadataValue::Array(values) = value else {
+                    diagnostics.invalid_mating_exemptions += 1;
+                    continue;
+                };
+                for value in values {
+                    self.budget.step(work)?;
+                    let declaration = as_map(value).and_then(|map| {
+                        let frame = read_frame(map)?.to_world(wide, units)?;
+                        let target = Leaves::from_metadata(map.get("target_leaf_nodes")?)?;
+                        let child = Leaves::from_metadata(map.get("child_leaf_nodes")?)?;
+                        Some((frame, [target, child]))
+                    });
+                    self.insert(declaration, scene, diagnostics, work)?;
+                }
+            }
         }
-        Some(WorldFrame {
-            point,
-            normal,
-            duals,
-            min,
-            max,
-            gap: self.gap,
-            band: self.band,
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        declaration: Option<(WorldFrame, [Leaves<'_>; 2])>,
+        scene: &Scene,
+        diagnostics: &mut ContactDiagnostics,
+        work: &mut Work<'_>,
+    ) -> WorkResult<()> {
+        let Some((frame, leaves)) = declaration else {
+            diagnostics.invalid_mating_exemptions += 1;
+            return Ok(());
+        };
+        let [targets, children] = leaves.map(Leaves::len);
+        if targets == 0 || children == 0 {
+            diagnostics.invalid_mating_exemptions += 1;
+            return Ok(());
+        }
+        for leaf in leaves {
+            for index in 0..leaf.len() {
+                self.budget.step(work)?;
+                if leaf.node(index).and_then(|id| scene.node(id)).is_none() {
+                    diagnostics.invalid_mating_exemptions += 1;
+                    return Ok(());
+                }
+            }
+        }
+
+        let count = targets.checked_add(children).ok_or(Stop::Budget)?;
+        self.budget.charge(count)?;
+        work.reserve(&mut self.frames, 1)?;
+        work.reserve(&mut self.memberships, count)?;
+        let relation = self.frames.len();
+        self.frames.push(frame);
+        for (leaf, sides) in leaves.into_iter().zip([TARGET, CHILD]) {
+            for index in 0..leaf.len() {
+                work.step()?;
+                let node = leaf
+                    .node(index)
+                    .expect("leaf IDs validated before indexing");
+                self.memberships.push(Membership {
+                    node,
+                    relation,
+                    sides,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn build_index(&mut self, work: &mut Work<'_>) -> WorkResult<()> {
+        let count = self.memberships.len();
+        if count == 0 {
+            return Ok(());
+        }
+        // Heap construction has at most count sift steps. Each removal costs
+        // one step plus a sift of at most log2(count) steps.
+        self.budget
+            .charge(count.saturating_mul(2 + count.ilog2() as usize))?;
+        sort(&mut self.memberships, Membership::key, work)?;
+        let (mut unique, mut start, mut largest) = (0, 0, 0);
+        for read in 0..count {
+            self.budget.step(work)?;
+            let entry = self.memberships[read];
+            if let Some(previous) = self.memberships[..unique].last_mut() {
+                if previous.key() == entry.key() {
+                    previous.sides |= entry.sides;
+                    continue;
+                }
+                if previous.node != entry.node {
+                    start = unique;
+                }
+            }
+            self.memberships[unique] = entry;
+            unique += 1;
+            largest = largest.max(unique - start);
+        }
+        self.memberships.truncate(unique);
+        self.candidates = work.vec(largest)?;
+        Ok(())
+    }
+
+    pub(super) fn start_pair(
+        &mut self,
+        bodies: [ContactBody; 2],
+        classification: ContactClassification,
+        distance: f64,
+        diagnostics: &mut ContactDiagnostics,
+        work: &mut Work<'_>,
+    ) -> WorkResult<Active<'_>> {
+        self.candidates.clear();
+        if self.budget.0 != 0
+            && !self.memberships.is_empty()
+            && matches!(
+                classification,
+                ContactClassification::Contact | ContactClassification::NearGap
+            )
+        {
+            match self.collect_candidates(bodies, classification, distance, diagnostics, work) {
+                Err(Stop::Budget) => self.candidates.clear(),
+                result => result?,
+            }
+        }
+        Ok(Active { relations: self })
+    }
+
+    fn collect_candidates(
+        &mut self,
+        [a, b]: [ContactBody; 2],
+        classification: ContactClassification,
+        distance: f64,
+        diagnostics: &mut ContactDiagnostics,
+        work: &mut Work<'_>,
+    ) -> WorkResult<()> {
+        let (Some(a_node), Some(b_node)) = (a.node, b.node) else {
+            return Ok(());
+        };
+        if a_node == b_node {
+            return Ok(());
+        }
+        let deformed = a.deformed || b.deformed;
+        let a_members = self.budget.memberships(&self.memberships, a_node, work)?;
+        let b_members = self.budget.memberships(&self.memberships, b_node, work)?;
+        let swapped = a_members.len() > b_members.len();
+        let (shorter, mut longer) = if swapped {
+            (b_members, a_members)
+        } else {
+            (a_members, b_members)
+        };
+        for entry in shorter {
+            self.budget.step(work)?;
+            if longer
+                .first()
+                .is_some_and(|other| other.relation < entry.relation)
+            {
+                let index = self.budget.partition_point(
+                    longer,
+                    |other| other.relation < entry.relation,
+                    work,
+                )?;
+                longer = &longer[index..];
+            }
+            let Some((other, rest)) = longer.split_first() else {
+                break;
+            };
+            if other.relation != entry.relation {
+                continue;
+            }
+            longer = rest;
+            let (a, b) = if swapped {
+                (other, entry)
+            } else {
+                (entry, other)
+            };
+            let forward = a.sides & TARGET != 0 && b.sides & CHILD != 0;
+            let reverse = a.sides & CHILD != 0 && b.sides & TARGET != 0;
+            if (forward || reverse)
+                && self.frames[entry.relation].eligible(classification, distance)
+            {
+                if deformed {
+                    diagnostics.deformed_mating_pairs += 1;
+                    break;
+                }
+                if self.candidates.len() == self.candidates.capacity() {
+                    return Err(Stop::Budget);
+                }
+                self.candidates.push(Candidate {
+                    relation: entry.relation,
+                    flip: !forward,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Active<'a> {
+    relations: &'a mut Relations,
+}
+
+impl Active<'_> {
+    pub(super) fn is_active(&self) -> bool {
+        !self.relations.candidates.is_empty()
+    }
+
+    pub(super) fn reject(&mut self) {
+        self.relations.candidates.clear();
+    }
+
+    pub(super) fn check_candidate(&mut self, work: &mut Work<'_>) -> WorkResult<bool> {
+        if !self.is_active() {
+            return Ok(false);
+        }
+        match self.relations.budget.step(work) {
+            Ok(()) => Ok(true),
+            Err(Stop::Budget) => {
+                self.reject();
+                Ok(false)
+            }
+            Err(stop) => Err(stop),
+        }
+    }
+
+    pub(super) fn observe(&mut self, witness: Witness, work: &mut Work<'_>) -> WorkResult<()> {
+        self.retain(work, |frame, flip| {
+            let pair = if flip { witness.flip() } else { witness };
+            frame.matches(pair.a, pair.b, pair.distance)
         })
     }
-}
 
-impl WorldFrame {
-    fn matches(&self, target: Point, child: Point, distance: f64) -> bool {
-        let target_relative = sub(target, self.point);
-        let child_relative = sub(child, self.point);
-        let footprint_contains = |point| {
-            self.duals
-                .into_iter()
-                .enumerate()
-                .all(|(axis, dual)| (self.min[axis]..=self.max[axis]).contains(&dot(point, dual)))
-        };
-        footprint_contains(target_relative)
-            && footprint_contains(child_relative)
-            && dot(target_relative, self.normal).abs() <= self.band
-            && (dot(child_relative, self.normal) - self.gap).abs() <= self.band
-            && (dot(sub(child, target), self.normal) - self.gap).abs() <= self.band
-            && (distance - self.gap).abs() <= self.band
+    pub(super) fn observe_region(
+        &mut self,
+        a: [Point; 3],
+        b: [Point; 3],
+        limit: f64,
+        work: &mut Work<'_>,
+    ) -> WorkResult<()> {
+        self.retain(work, |frame, flip| {
+            let (target, child) = if flip { (b, a) } else { (a, b) };
+            frame.covers_region(target, child, limit)
+        })
     }
-}
 
-pub(super) struct Relation<'a> {
-    target: Cow<'a, [NodeId]>,
-    child: Cow<'a, [NodeId]>,
-    frame: WorldFrame,
-    active: Option<bool>,
-}
-
-pub(super) fn load<'a>(
-    scene: &Scene,
-    wide: &WidePose<'_>,
-    config: &'a ContactAuditConfig,
-    units: f64,
-    diagnostics: &mut ContactDiagnostics,
-    work: &mut Work<'_>,
-) -> WorkResult<Vec<Relation<'a>>> {
-    let mut result = Vec::new();
-    for exemption in &config.mating_exemptions {
-        work.step()?;
-        insert(
-            [&exemption.target_leaf_nodes, &exemption.child_leaf_nodes]
-                .map(|nodes| Cow::Borrowed(nodes.as_slice())),
-            Some(exemption.into()),
-            wide,
-            units,
-            scene,
-            &mut result,
-            diagnostics,
-            work,
-        )?;
-    }
-    if config.read_scene_metadata_exemptions {
-        let extras = scene.metadata.get("extras").and_then(as_map);
-        for value in [scene.metadata.get(KEY), extras.and_then(|map| map.get(KEY))]
-            .into_iter()
-            .flatten()
-        {
-            if let MetadataValue::Array(values) = value {
-                for relation in values {
-                    work.step()?;
-                    let Some(map) = as_map(relation) else {
-                        diagnostics.invalid_mating_exemptions += 1;
-                        continue;
-                    };
-                    let frame = read_frame(map);
-                    let before = work.bytes;
-                    let target = read_nodes(map.get("target_leaf_nodes"), scene, work)?;
-                    let child = read_nodes(map.get("child_leaf_nodes"), scene, work)?;
-                    let previous = result.len();
-                    insert(
-                        [Cow::Owned(target), Cow::Owned(child)],
-                        frame,
-                        wide,
-                        units,
-                        scene,
-                        &mut result,
-                        diagnostics,
-                        work,
-                    )?;
-                    if result.len() == previous {
-                        work.bytes = before;
-                    }
-                }
+    fn retain(
+        &mut self,
+        work: &mut Work<'_>,
+        keep: impl Fn(&WorldFrame, bool) -> bool,
+    ) -> WorkResult<()> {
+        let mut index = 0;
+        while index < self.relations.candidates.len() && self.check_candidate(work)? {
+            let candidate = self.relations.candidates[index];
+            if keep(&self.relations.frames[candidate.relation], candidate.flip) {
+                index += 1;
             } else {
-                diagnostics.invalid_mating_exemptions += 1;
+                self.relations.candidates.swap_remove(index);
             }
         }
+        Ok(())
     }
-    Ok(result)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn insert<'a>(
-    [target, child]: [Cow<'a, [NodeId]>; 2],
-    frame: Option<LocalFrame>,
-    wide: &WidePose<'_>,
-    units: f64,
-    scene: &Scene,
-    result: &mut Vec<Relation<'a>>,
-    diagnostics: &mut ContactDiagnostics,
-    work: &mut Work<'_>,
-) -> WorkResult<()> {
-    let mut valid = !target.is_empty() && !child.is_empty();
-    for &node in target.iter().chain(child.iter()) {
-        work.step()?;
-        valid &= scene.node(node).is_some();
-    }
-    if valid
-        && let Some(frame) = frame.filter(|frame| scene.node(frame.node).is_some())
-        && let Some(frame) = frame.to_world(wide, units)
-    {
-        work.reserve(result, 1)?;
-        result.push(Relation {
-            target,
-            child,
-            frame,
-            active: None,
-        });
-    } else {
-        diagnostics.invalid_mating_exemptions += 1;
-    }
-    Ok(())
-}
-
-pub(super) fn start_pair(
-    relations: &mut [Relation<'_>],
-    [a, b]: [ContactBody; 2],
-    classification: ContactClassification,
-    distance: f64,
-    diagnostics: &mut ContactDiagnostics,
-    work: &mut Work<'_>,
-) -> WorkResult<()> {
-    let mut blocked = false;
-    for relation in relations {
-        work.step()?;
-        relation.active = None;
-        let (Some(a_node), Some(b_node)) = (a.node, b.node) else {
-            continue;
-        };
-        let frame = &relation.frame;
-        let expected = frame.gap;
-        let eligible = expected >= 0.0
-            && match classification {
-                ContactClassification::Contact => expected <= frame.band,
-                ContactClassification::NearGap => {
-                    expected > 0.0 && (distance - expected).abs() <= frame.band
-                }
-                _ => false,
-            };
-        if !eligible || a_node == b_node {
-            continue;
-        }
-        let find = |nodes: &[NodeId], id: NodeId, work: &mut Work<'_>| {
-            for &node in nodes {
-                work.step()?;
-                if id == node {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        };
-        let order = if find(&relation.target, a_node, work)? && find(&relation.child, b_node, work)?
-        {
-            Some(false)
-        } else if find(&relation.target, b_node, work)? && find(&relation.child, a_node, work)? {
-            Some(true)
-        } else {
-            None
-        };
-        if order.is_some() && (a.deformed || b.deformed) {
-            blocked = true;
-        } else {
-            relation.active = order;
-        }
-    }
-    diagnostics.deformed_mating_pairs += usize::from(blocked);
-    Ok(())
-}
-
-pub(super) fn observe(
-    relations: &mut [Relation<'_>],
-    witness: Witness,
-    work: &mut Work<'_>,
-) -> WorkResult<()> {
-    for relation in relations {
-        work.step()?;
-        if let Some(flip) = relation.active {
-            let pair = if flip { witness.flip() } else { witness };
-            if !relation.frame.matches(pair.a, pair.b, pair.distance) {
-                relation.active = None;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn any_active(relations: &[Relation<'_>], work: &mut Work<'_>) -> WorkResult<bool> {
-    for relation in relations {
-        work.step()?;
-        if relation.active.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn as_map(value: &MetadataValue) -> Option<&MetadataMap> {
@@ -400,26 +460,33 @@ fn node_id(value: &MetadataValue) -> Option<NodeId> {
     Some(NodeId::new(index))
 }
 
-fn read_nodes(
-    value: Option<&MetadataValue>,
-    scene: &Scene,
-    work: &mut Work<'_>,
-) -> WorkResult<Vec<NodeId>> {
-    let Some(MetadataValue::Array(values)) = value else {
-        return Ok(Vec::new());
-    };
-    for value in values {
-        work.step()?;
-        if node_id(value).and_then(|id| scene.node(id)).is_none() {
-            return Ok(Vec::new());
+#[derive(Clone, Copy)]
+enum Leaves<'a> {
+    Explicit(&'a [NodeId]),
+    Metadata(&'a [MetadataValue]),
+}
+
+impl<'a> Leaves<'a> {
+    fn from_metadata(value: &'a MetadataValue) -> Option<Self> {
+        match value {
+            MetadataValue::Array(values) => Some(Self::Metadata(values)),
+            _ => None,
         }
     }
-    let mut nodes = work.vec(values.len())?;
-    for value in values {
-        work.step()?;
-        nodes.push(node_id(value).expect("node IDs validated before allocation"));
+
+    fn len(self) -> usize {
+        match self {
+            Self::Explicit(nodes) => nodes.len(),
+            Self::Metadata(values) => values.len(),
+        }
     }
-    Ok(nodes)
+
+    fn node(self, index: usize) -> Option<NodeId> {
+        match self {
+            Self::Explicit(nodes) => Some(nodes[index]),
+            Self::Metadata(values) => node_id(&values[index]),
+        }
+    }
 }
 
 fn coordinates<const N: usize>(value: &MetadataValue) -> Option<[f64; N]> {

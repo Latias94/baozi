@@ -5,8 +5,8 @@
 
 use baozi_core::{CancellationToken, Scene};
 
-use crate::audit::{ContactAuditConfig, contact::analyze_wide_contacts};
-use crate::{EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, check_cancelled};
+use crate::audit::{ContactAnalysis, ContactAuditConfig, contact::analyze_wide_contacts};
+use crate::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, check_cancelled};
 
 mod albedo;
 mod budget;
@@ -39,7 +39,7 @@ pub use types::{
     PreviewView,
 };
 
-use budget::{Admission, image_pixels, reserve};
+use budget::{Admission, image_pixels, reserve, within};
 use camera::{Basis, Camera, Viewports};
 use geometry::Geometry;
 use raster::Frame;
@@ -67,21 +67,52 @@ pub fn render_scene_preview_with_textures(
     textures: &PreviewTextures,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
+    render_scene(scene, config, textures, ContactInput::Default, cancellation)
+}
+
+fn render_scene(
+    scene: &Scene,
+    config: &PreviewConfig,
+    textures: &PreviewTextures,
+    contacts: ContactInput<'_>,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
     let pixels = image_pixels(config)?;
-    Admission::scan(
-        &SceneInput {
-            scene,
-            pose: None,
-            textures,
-            cancellation,
-        },
-        config,
-        pixels,
-    )?;
-    let mut pose = ScenePose::default();
-    SceneEvaluator::new().evaluate_rest_with_cancellation(scene, &mut pose, cancellation)?;
-    render_pose_preview_with_textures(scene, &pose, config, textures, cancellation)
+    let limit = config.budget.max_memory_bytes;
+    let rest_bytes = if config.mode.uses_wide_pose() {
+        match crate::pose_memory::wide_inputs_bytes(scene, cancellation, "preview memory_bytes") {
+            Ok(bytes) => bytes,
+            Err(EvalError::LimitExceeded(_)) => return Err(memory_error(usize::MAX, limit)),
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        0
+    };
+    with_reserved_memory(config, rest_bytes, |config| {
+        Admission::scan(
+            &SceneInput {
+                scene,
+                pose: None,
+                textures,
+                cancellation,
+            },
+            config,
+            pixels,
+        )?;
+        let pose = if config.mode.uses_wide_pose() {
+            ScenePose::prepare_rest_for_wide(scene, cancellation)?
+        } else {
+            let mut pose = ScenePose::default();
+            SceneEvaluator::new().evaluate_rest_with_cancellation(
+                scene,
+                &mut pose,
+                cancellation,
+            )?;
+            pose
+        };
+        render_pose(scene, &pose, config, textures, contacts, cancellation)
+    })
 }
 
 /// Renders the visible geometry of a scene using a pose sampled from that scene.
@@ -118,14 +149,21 @@ pub fn render_pose_preview_with_textures(
     textures: &PreviewTextures,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
-    render_pose(scene, pose, config, textures, None, cancellation)
+    render_pose(
+        scene,
+        pose,
+        config,
+        textures,
+        ContactInput::Default,
+        cancellation,
+    )
 }
 
 /// Renders contact evidence at a sampled pose using the supplied audit thresholds and limits.
 ///
 /// Always uses [`PreviewMode::Contact`], regardless of `config.mode` or `contacts.enabled`.
-/// The render and the physical analysis each apply their own budget. Both budget for the same
-/// wide pose, which is constructed once and shared.
+/// The contact phase uses the smaller of the preview and contact memory limits, including
+/// the shared wide pose. Budget exhaustion in the contact phase is reported as incomplete.
 pub fn render_pose_contact_preview(
     scene: &Scene,
     pose: &ScenePose,
@@ -138,9 +176,40 @@ pub fn render_pose_contact_preview(
         pose,
         &config.with_mode(PreviewMode::Contact),
         &PreviewTextures::default(),
-        Some(contacts),
+        ContactInput::Configured(contacts),
         cancellation,
     )
+}
+
+/// Renders [`PreviewMode::Contact`] using already-computed physical and per-triangle evidence.
+///
+/// Pass analysis computed for this scene at the supplied pose, or at authored rest when
+/// `pose` is `None`. The output takes ownership of its report. Rendering charges retained
+/// evidence to the preview's memory budget and reuses its classifications directly.
+pub fn render_contact_preview_with_analysis(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    contacts: ContactAnalysis,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    check_cancelled(cancellation)?;
+    let retained = contacts
+        .bytes()
+        .ok_or_else(|| memory_error(usize::MAX, config.budget.max_memory_bytes))?;
+    let config = config.with_mode(PreviewMode::Contact);
+    let textures = PreviewTextures::default();
+    let contacts = ContactInput::Ready(contacts);
+    with_reserved_memory(&config, retained, |config| match pose {
+        Some(pose) => render_pose(scene, pose, config, &textures, contacts, cancellation),
+        None => render_scene(scene, config, &textures, contacts, cancellation),
+    })
+}
+
+enum ContactInput<'a> {
+    Default,
+    Configured(&'a ContactAuditConfig),
+    Ready(ContactAnalysis),
 }
 
 fn render_pose(
@@ -148,7 +217,7 @@ fn render_pose(
     pose: &ScenePose,
     config: &PreviewConfig,
     textures: &PreviewTextures,
-    contacts: Option<&ContactAuditConfig>,
+    contacts: ContactInput<'_>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
@@ -167,23 +236,32 @@ fn render_pose(
         .uses_wide_pose()
         .then(|| WidePose::new(scene, pose, cancellation))
         .transpose()?;
-    let analysis = if config.mode == PreviewMode::Contact {
-        let defaults;
-        let contacts = if let Some(contacts) = contacts {
-            contacts
-        } else {
-            defaults = ContactAuditConfig::default();
-            &defaults
-        };
-        Some(analyze_wide_contacts(
-            scene,
-            pose,
-            wide.as_ref().expect("contact uses a wide pose"),
-            contacts,
-            cancellation,
-        )?)
-    } else {
-        None
+    let analysis = match contacts {
+        ContactInput::Ready(analysis) => Some(analysis),
+        _ if config.mode != PreviewMode::Contact => None,
+        contacts => {
+            let defaults = ContactAuditConfig::default();
+            let options = match contacts {
+                ContactInput::Configured(options) => options,
+                _ => &defaults,
+            };
+            let analysis = analyze_wide_contacts(
+                scene,
+                pose,
+                wide.as_ref().expect("contact uses a wide pose"),
+                options,
+                config.budget.max_memory_bytes,
+                cancellation,
+            )?;
+            within(
+                "memory_bytes",
+                analysis
+                    .bytes()
+                    .and_then(|bytes| bytes.checked_add(admission.memory_bytes)),
+                config.budget.max_memory_bytes,
+            )?;
+            Some(analysis)
+        }
     };
     let evaluator = SceneEvaluator::new();
     let mut scratch = EvaluatedPrimitive::default();
@@ -246,6 +324,7 @@ fn render_pose(
         }
         panels.push(panel);
     }
+    coverage.fallback_tangent_triangles = geometry.fallback_tangent_triangles(cancellation)?;
     check_cancelled(cancellation)?;
     let (width, height) = (config.width, config.height);
     Ok(PreviewOutput {
@@ -263,5 +342,33 @@ fn render_pose(
             panels,
             contacts,
         },
+    })
+}
+
+fn memory_error(requested: usize, limit: usize) -> PreviewError {
+    PreviewError::BudgetExceeded {
+        resource: "memory_bytes",
+        requested,
+        limit,
+    }
+}
+
+fn with_reserved_memory(
+    config: &PreviewConfig,
+    reserved: usize,
+    render: impl FnOnce(&PreviewConfig) -> Result<PreviewOutput, PreviewError>,
+) -> Result<PreviewOutput, PreviewError> {
+    let limit = config.budget.max_memory_bytes;
+    let available = limit
+        .checked_sub(reserved)
+        .ok_or_else(|| memory_error(reserved, limit))?;
+    let config = config.with_budget(config.budget.with_max_memory_bytes(available));
+    render(&config).map_err(|error| match error {
+        PreviewError::BudgetExceeded {
+            resource: "memory_bytes",
+            requested,
+            ..
+        } => memory_error(requested.saturating_add(reserved), limit),
+        other => other,
     })
 }

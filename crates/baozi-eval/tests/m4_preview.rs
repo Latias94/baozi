@@ -1,12 +1,14 @@
 use baozi_core::{
     AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AttributeDomain, BlendMode, ClearcoatFactors, Image, ImageData, ImageId,
-    LogicalMesh, Material, Node, PbrMetallicRoughness, Primitive, Scene, ShadingModel,
-    TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
-    TextureRole, TopologyKind, TransmissionFactors, TypedAttribute, UvOrigin,
+    AnimationValues, AttributeDomain, BlendMode, ClearcoatFactors, DiffuseTransmissionFactors,
+    Image, ImageData, ImageId, LogicalMesh, Material, MorphDelta, MorphTargetDeltas,
+    MorphTargetInfo, Node, PbrMetallicRoughness, Primitive, Sampler, Scene, ShadingModel,
+    TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, TexelFilter, Texture,
+    TextureBinding, TextureRole, TopologyKind, TransmissionFactors, TypedAttribute, UvOrigin, Vec3,
 };
 use baozi_eval::preview::{
-    PreviewConfig, PreviewMode, PreviewOutput, PreviewTexture, PreviewTextures, PreviewView,
+    PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewOutput, PreviewTexture,
+    PreviewTextures, PreviewView, render_pose_preview_with_textures,
     render_scene_preview_with_textures,
 };
 use baozi_eval::{SceneEvaluator, ScenePose};
@@ -58,6 +60,12 @@ fn decoded(textures: &mut PreviewTextures, image: ImageId, rgba: [u8; 4]) {
         .insert(image, PreviewTexture::new(1, 1, rgba.to_vec()).unwrap());
 }
 
+fn nearest(scene: &mut Scene, binding: &TextureBinding) {
+    let mut sampler = Sampler::default();
+    sampler.magnification = TexelFilter::Nearest;
+    scene.textures[binding.texture.index()].sampler = Some(scene.add_sampler(sampler));
+}
+
 fn surface(scene: &mut Scene, material: Material, mut primitive: Primitive) -> Primitive {
     primitive.material = Some(scene.add_material(material));
     primitive
@@ -84,6 +92,15 @@ fn shaded(scene: &Scene, textures: &PreviewTextures) -> PreviewOutput {
 fn pixel(output: &PreviewOutput, x: usize, y: usize) -> [u8; 4] {
     let start = (y * output.image.width as usize + x) * 4;
     output.image.rgba[start..start + 4].try_into().unwrap()
+}
+
+fn pointer(path: &str, times: &[f64], values: AnimationValues) -> AnimationChannel {
+    AnimationChannel::new(
+        AnimationTarget::Pointer(path.into()),
+        AnimationInterpolation::Step,
+        times.to_vec(),
+        values,
+    )
 }
 
 #[test]
@@ -311,7 +328,7 @@ fn shaded_transmission_reveals_the_already_rendered_surface() {
 }
 
 #[test]
-fn shaded_uses_corner_normals_and_mirrored_signed_tangents() {
+fn shaded_uses_corner_normals() {
     let mut scene = Scene::new();
     scene.space.uv_origin = Some(UvOrigin::TopLeft);
     let normal = image(&mut scene, "directional_normal");
@@ -322,27 +339,12 @@ fn shaded_uses_corner_normals_and_mirrored_signed_tangents() {
         AttributeDomain::Corner,
         vec![[0.0, 0.0, 1.0]; 6],
     ));
-    primitive.tangents = Some(TangentAttribute::new(
-        AttributeDomain::Corner,
-        [[1.0, 0.0, 0.0, 1.0]; 3]
-            .into_iter()
-            .chain([[1.0, 0.0, 0.0, -1.0]; 3])
-            .collect(),
-        TangentBasis::MikkTSpace(0),
-    ));
     let primitive = surface(&mut scene, material, primitive);
     let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
     let mut textures = PreviewTextures::default();
     decoded(&mut textures, normal, [128, 235, 196, 255]);
-    let signed = shaded(&scene, &textures);
-    let lower = pixel(&signed, 65, 65);
-    let upper = pixel(&signed, 30, 30);
-    assert!(lower[0] > upper[0] + 45, "{lower:?} vs {upper:?}");
-
-    scene[mesh].primitives[0].tangents = None;
     let derived = shaded(&scene, &textures);
     assert_eq!(pixel(&derived, 65, 65), pixel(&derived, 30, 30));
-    assert_eq!(pixel(&derived, 65, 65), lower);
 
     scene.materials[0].bindings.clear();
     let flat = shaded(&scene, &textures);
@@ -351,4 +353,525 @@ fn shaded_uses_corner_normals_and_mirrored_signed_tangents() {
     let tilted = shaded(&scene, &textures);
     assert_eq!(pixel(&tilted, 65, 65), pixel(&flat, 65, 65));
     assert_ne!(pixel(&tilted, 30, 30), pixel(&flat, 30, 30));
+}
+
+#[test]
+fn shaded_unlit_morph_frame_attributes_do_not_raise_the_budget() {
+    let mut scene = Scene::new();
+    let vertices = 256;
+    let mut points = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+    points.resize(vertices, [0.0; 3]);
+    let mut primitive = Primitive::new(TopologyKind::Triangles, points.into());
+    primitive.indices = Some(vec![0, 1, 2]);
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Corner,
+        TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+    ));
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![[0.0, 0.0, 0.25]; vertices]))),
+    );
+    let map = image(&mut scene, "morph_budget_normal");
+    let mut material = unlit([1.0, 0.0, 0.0, 1.0]);
+    bind(&mut scene, &mut material, TextureRole::Normal, map);
+    let primitive = surface(&mut scene, material, primitive);
+    let mut mesh = LogicalMesh::new(vec![primitive]);
+    mesh.morph_targets.push(MorphTargetInfo::default());
+    mesh.default_morph_weights.push(1.0);
+    let mesh = scene.add_mesh(mesh);
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+    let config = config(PreviewMode::Shaded).with_width(16).with_height(16);
+    let config = config.with_budget(config.budget.with_max_memory_bytes(30 * 1024));
+    let mut textures = PreviewTextures::default();
+    decoded(&mut textures, map, [128, 235, 196, 255]);
+    let render = |scene: &Scene, textures: &PreviewTextures| {
+        let pose = ScenePose::from_rest(scene).unwrap();
+        render_pose_preview_with_textures(scene, &pose, &config, textures, None)
+    };
+    let baseline = render(&scene, &textures).unwrap();
+    assert_eq!(baseline.report.coverage.rendered_triangles, 1);
+    let primitive = &mut scene[mesh].primitives[0];
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; vertices],
+    ));
+    primitive.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[1.0, 0.0, 0.0, 1.0]; vertices],
+        TangentBasis::MikkTSpace(0),
+    ));
+    primitive.morph_deltas[0].normals = Some(MorphDelta::Dense(vec![[0.0, 0.5, 0.0]; vertices]));
+    primitive.morph_deltas[0].tangents = Some(MorphDelta::Dense(vec![[0.0, 0.1, 0.0]; vertices]));
+    assert_eq!(render(&scene, &textures).unwrap(), baseline);
+
+    scene.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+    assert!(matches!(
+        render(&scene, &textures),
+        Err(PreviewError::BudgetExceeded {
+            resource: "memory_bytes",
+            ..
+        })
+    ));
+    assert!(render(&scene, &PreviewTextures::default()).is_ok());
+    scene[mesh].default_morph_weights[0] = 0.0;
+    assert!(render(&scene, &textures).is_ok());
+}
+
+#[test]
+fn shaded_samples_animated_alpha_cutoff_before_depth() {
+    let mut scene = Scene::new();
+    let mut front = unlit([1.0, 0.0, 0.0, 0.5]);
+    front.alpha_mode = AlphaMode::Mask { cutoff: 0.3 };
+    let front = surface(&mut scene, front, quad(1.0));
+    let back = surface(&mut scene, unlit([0.0, 0.0, 1.0, 1.0]), quad(0.0));
+    scene.add_mesh(LogicalMesh::new(vec![front, back]));
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![pointer(
+            "/materials/0/alphaCutoff",
+            &[0.0, 1.0],
+            AnimationValues::Scalar(vec![0.3, 0.75]),
+        )],
+    ));
+    let mut pose = ScenePose::default();
+    for (time, expected) in [(0.0, [255, 0, 0, 255]), (1.0, [0, 0, 255, 255])] {
+        SceneEvaluator::new()
+            .evaluate_clip(&scene, clip, time, &mut pose)
+            .unwrap();
+        let output = render_pose_preview_with_textures(
+            &scene,
+            &pose,
+            &config(PreviewMode::Shaded),
+            &PreviewTextures::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(pixel(&output, 48, 48), expected, "time {time}");
+    }
+}
+
+#[test]
+fn shaded_samples_animated_base_color_and_uv_transform() {
+    let mut scene = Scene::new();
+    let color = image(&mut scene, "animated_color");
+    let mut material = unlit([1.0; 4]);
+    bind(&mut scene, &mut material, TextureRole::BaseColor, color);
+    nearest(&mut scene, &material.bindings[0]);
+    let mut primitive = quad(0.0);
+    primitive.texcoords[0].values = TexcoordValues::Vec2(vec![[0.25; 2]; 4]);
+    let primitive = surface(&mut scene, material, primitive);
+    scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let times = [0.0, 0.25, 0.5, 0.75];
+    let transform =
+        "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform";
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![
+            pointer(
+                "/materials/0/pbrMetallicRoughness/baseColorFactor",
+                &times,
+                AnimationValues::Vec4(vec![
+                    [1.0; 4],
+                    [0.25, 1.0, 1.0, 1.0],
+                    [1.0, 0.25, 1.0, 1.0],
+                    [1.0, 1.0, 0.25, 1.0],
+                ]),
+            ),
+            pointer(
+                &format!("{transform}/offset"),
+                &times,
+                AnimationValues::Vec2(vec![[0.0; 2], [0.5, 0.0], [0.0; 2], [0.0; 2]]),
+            ),
+            pointer(
+                &format!("{transform}/rotation"),
+                &times,
+                AnimationValues::Scalar(vec![0.0, 0.0, std::f32::consts::PI, 0.0]),
+            ),
+            pointer(
+                &format!("{transform}/scale"),
+                &times,
+                AnimationValues::Vec2(vec![[1.0; 2], [1.0; 2], [1.0; 2], [1.0, 3.0]]),
+            ),
+        ],
+    ));
+    let mut textures = PreviewTextures::default();
+    textures.images.insert(
+        color,
+        PreviewTexture::new(
+            2,
+            2,
+            [
+                [255, 255, 255, 255],
+                [255, 0, 255, 255],
+                [0, 255, 255, 255],
+                [255, 255, 0, 255],
+            ]
+            .concat(),
+        )
+        .unwrap(),
+    );
+    let mut pose = ScenePose::default();
+    for (time, expected) in times.into_iter().zip([
+        [255, 255, 255, 255],
+        [137, 0, 255, 255],
+        [255, 137, 0, 255],
+        [0, 255, 137, 255],
+    ]) {
+        SceneEvaluator::new()
+            .evaluate_clip(&scene, clip, time, &mut pose)
+            .unwrap();
+        let output = render_pose_preview_with_textures(
+            &scene,
+            &pose,
+            &config(PreviewMode::Shaded),
+            &textures,
+            None,
+        )
+        .unwrap();
+        assert_eq!(pixel(&output, 48, 48), expected, "time {time}");
+    }
+}
+
+#[test]
+fn shaded_admits_transparency_using_sampled_transmission() {
+    let mut scene = Scene::new();
+    let mut front = pbr([1.0, 0.0, 0.0, 1.0]);
+    front.transmission = Some(TransmissionFactors { factor: 0.0 });
+    let front = surface(&mut scene, front, quad(1.0));
+    let back = surface(&mut scene, unlit([0.0, 0.0, 1.0, 1.0]), quad(0.0));
+    scene.add_mesh(LogicalMesh::new(vec![front, back]));
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![pointer(
+            "/materials/0/extensions/KHR_materials_transmission/transmissionFactor",
+            &[0.0, 1.0],
+            AnimationValues::Scalar(vec![0.0, 1.0]),
+        )],
+    ));
+    let textures = PreviewTextures::default();
+    let roomy = config(PreviewMode::Shaded);
+    let tight = roomy.with_budget(roomy.budget.with_max_memory_bytes(100_000));
+    let render = |scene: &Scene, pose: &ScenePose, config: &PreviewConfig| {
+        render_pose_preview_with_textures(scene, pose, config, &textures, None)
+    };
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::default();
+    evaluator
+        .evaluate_clip(&scene, clip, 0.0, &mut pose)
+        .unwrap();
+    let opaque = render(&scene, &pose, &tight).unwrap();
+    assert!(pixel(&opaque, 48, 48)[2] < 64);
+    evaluator
+        .evaluate_clip(&scene, clip, 1.0, &mut pose)
+        .unwrap();
+    assert!(matches!(
+        render(&scene, &pose, &tight),
+        Err(PreviewError::BudgetExceeded {
+            resource: "memory_bytes",
+            ..
+        })
+    ));
+    let transmitted = render(&scene, &pose, &roomy).unwrap();
+    assert_eq!(
+        transmitted.report.coverage.approximated_material_triangles,
+        2
+    );
+    assert!(pixel(&transmitted, 48, 48)[2] >= 249);
+}
+
+#[test]
+fn shaded_rotated_normal_uv_preserves_surface_scale() {
+    let mut scene = Scene::new();
+    scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+    let normal = image(&mut scene, "rotated_x_normal");
+    let mut material = pbr([0.7, 0.7, 0.7, 1.0]);
+    bind(&mut scene, &mut material, TextureRole::Normal, normal);
+    material.bindings[0].transform.rotation = std::f32::consts::FRAC_PI_4;
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    );
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+    ));
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Corner,
+        vec![[0.0, 0.0, 1.0]; 3],
+    ));
+    primitive.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Corner,
+        vec![[1.0, 0.0, 0.0, 1.0]; 3],
+        TangentBasis::MikkTSpace(0),
+    ));
+    let primitive = surface(&mut scene, material, primitive);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let mut textures = PreviewTextures::default();
+    decoded(&mut textures, normal, [255, 184, 196, 255]);
+    let tangent = Vec3::new(10.0, -1.0, 0.0).normalize_or_zero();
+    let geometric = Vec3::new(0.0, 0.0, 1.0);
+    let bitangent = geometric.cross(tangent);
+    let probe = |output: &PreviewOutput| pixel(output, 34, 48);
+    for normal in [geometric, -geometric] {
+        let set_normals = |scene: &mut Scene, normal: Vec3| {
+            scene[mesh].primitives[0]
+                .normals
+                .as_mut()
+                .unwrap()
+                .values
+                .fill(normal.to_array());
+        };
+        set_normals(&mut scene, normal);
+        let authored = shaded(&scene, &textures);
+        let tangents = scene[mesh].primitives[0].tangents.take();
+        let derived = shaded(&scene, &textures);
+        let bindings = std::mem::take(&mut scene.materials[0].bindings);
+        let expected_normal =
+            (tangent + (113.0 / 255.0) * bitangent + (137.0 / 255.0) * normal).normalize_or_zero();
+        set_normals(&mut scene, expected_normal);
+        let expected = shaded(&scene, &textures);
+        assert_eq!(probe(&derived), probe(&expected), "normal {normal:?}");
+        assert_eq!(probe(&authored), probe(&expected), "normal {normal:?}");
+        scene[mesh].primitives[0].tangents = tangents;
+        scene.materials[0].bindings = bindings;
+    }
+}
+
+#[test]
+fn shaded_mirrored_islands_agree_with_and_without_mikk_tangents_at_four_poses() {
+    let mut scene = Scene::new();
+    let normal = image(&mut scene, "mirrored_normal");
+    let mut material = pbr([0.7, 0.7, 0.7, 1.0]);
+    bind(&mut scene, &mut material, TextureRole::Normal, normal);
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [-2.0, -1.0, 0.0],
+            [-0.15, -1.0, 0.0],
+            [-2.0, 1.0, 0.0],
+            [0.2, -0.5, 0.0],
+            [2.0, -0.5, 0.0],
+            [0.2, 1.5, 0.0],
+        ]
+        .into(),
+    );
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Corner,
+        TexcoordValues::Vec2(vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.0, 0.0],
+        ]),
+    ));
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Corner,
+        vec![[0.0, 0.0, 1.0]; 6],
+    ));
+    let primitive = surface(&mut scene, material, primitive);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+    let keys = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::NodeRotation(node),
+            AnimationInterpolation::Linear,
+            keys.to_vec(),
+            AnimationValues::Quat(
+                keys.map(|t| {
+                    let (sine, cosine) = ((t * std::f64::consts::PI) as f32).sin_cos();
+                    [0.0, 0.0, sine, cosine]
+                })
+                .to_vec(),
+            ),
+        )],
+    ));
+    let mut textures = PreviewTextures::default();
+    decoded(&mut textures, normal, [128, 235, 196, 255]);
+    let options = config(PreviewMode::Shaded);
+    let mut top_left = Vec::new();
+    let x_axis = Vec3::new(1.0, 0.0, 0.0);
+    for origin in [UvOrigin::TopLeft, UvOrigin::BottomLeft] {
+        scene.space.uv_origin = Some(origin);
+        if origin == UvOrigin::BottomLeft {
+            let TexcoordValues::Vec2(uv) = &mut scene[mesh].primitives[0].texcoords[0].values
+            else {
+                unreachable!();
+            };
+            for [_, v] in uv {
+                *v = 1.0 - *v;
+            }
+        }
+        for (frame, time) in [0.0, 0.19, 0.48, 0.83].into_iter().enumerate() {
+            let mut pose = ScenePose::default();
+            SceneEvaluator::new()
+                .evaluate_clip(&scene, clip, time, &mut pose)
+                .unwrap();
+            let (sine, cosine) = (time * std::f64::consts::TAU).sin_cos();
+            let direction = Vec3::new(cosine as f32, sine as f32, 0.0);
+            let actual_direction = pose.worlds().get(node).unwrap().transform_vector3(x_axis);
+            assert!(
+                (actual_direction - direction).length() < 1e-5,
+                "time {time}: {actual_direction:?}"
+            );
+            let render = |scene: &Scene| {
+                render_pose_preview_with_textures(scene, &pose, &options, &textures, None).unwrap()
+            };
+            scene[mesh].primitives[0].tangents = None;
+            let derived = render(&scene);
+            assert_eq!(derived.report.coverage.fallback_tangent_triangles, 2);
+            let raw_top_left =
+                (origin == UvOrigin::TopLeft).then_some((TangentBasis::MikkTSpace(0), 1.0));
+            for (basis, sign) in [
+                (TangentBasis::MikkTSpace(0), -1.0),
+                (TangentBasis::SignInW, -1.0),
+            ]
+            .into_iter()
+            .chain(raw_top_left)
+            {
+                scene[mesh].primitives[0].tangents = Some(TangentAttribute::new(
+                    AttributeDomain::Corner,
+                    [[1.0, 0.0, 0.0, sign]; 3]
+                        .into_iter()
+                        .chain([[1.0, 0.0, 0.0, -sign]; 3])
+                        .collect(),
+                    basis,
+                ));
+                let authored = render(&scene);
+                assert_eq!(authored.report.coverage.fallback_tangent_triangles, 0);
+                let different = authored
+                    .image
+                    .rgba
+                    .iter()
+                    .zip(&derived.image.rgba)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(different, 0, "{origin:?} at {time}, {basis:?}, sign {sign}");
+            }
+            if frame == 0 {
+                let left = pixel(&derived, 21, 59);
+                let right = pixel(&derived, 65, 55);
+                assert!(right[0] > left[0] + 45, "{origin:?}: {right:?} vs {left:?}");
+            }
+            if origin == UvOrigin::TopLeft {
+                assert!(!top_left.contains(&derived.image));
+                top_left.push(derived.image);
+            } else {
+                assert!(
+                    derived.image == top_left[frame],
+                    "UV origin changed frame {frame}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shaded_transmission_uses_metallic_from_each_orm_texel() {
+    let mut scene = Scene::new();
+    let orm = image(&mut scene, "metal_dielectric_orm");
+    let mut front = pbr([1.0, 0.0, 0.0, 1.0]);
+    front.pbr_metallic_roughness.as_mut().unwrap().metallic = 1.0;
+    front.ior = Some(1.5);
+    bind(&mut scene, &mut front, TextureRole::MetallicRoughness, orm);
+    nearest(&mut scene, &front.bindings[0]);
+    bind(&mut scene, &mut front, TextureRole::Occlusion, orm);
+    let front = surface(&mut scene, front, quad(1.0));
+    let back = surface(&mut scene, unlit([0.0, 0.0, 1.0, 1.0]), quad(0.0));
+    scene.add_mesh(LogicalMesh::new(vec![front, back]));
+    let mut textures = PreviewTextures::default();
+    textures.images.insert(
+        orm,
+        PreviewTexture::new(2, 1, vec![255, 255, 255, 255, 255, 255, 0, 255]).unwrap(),
+    );
+    let opaque = shaded(&scene, &textures);
+    scene.materials[0].transmission = Some(TransmissionFactors { factor: 1.0 });
+    let blue_back = shaded(&scene, &textures);
+    assert_eq!(pixel(&blue_back, 25, 48), pixel(&opaque, 25, 48));
+    assert!(pixel(&blue_back, 70, 48)[2] >= 249);
+    scene.materials[1]
+        .pbr_metallic_roughness
+        .as_mut()
+        .unwrap()
+        .base_color = [0.0, 1.0, 0.0, 1.0];
+    let green_back = shaded(&scene, &textures);
+    assert_eq!(pixel(&green_back, 25, 48), pixel(&opaque, 25, 48));
+    assert!(pixel(&green_back, 70, 48)[1] >= 249);
+    assert!(pixel(&green_back, 70, 48)[2] < 32);
+}
+
+#[test]
+fn shaded_reports_nonzero_factor_only_diffuse_transmission() {
+    let mut scene = Scene::new();
+    let primitive = surface(&mut scene, pbr([0.7, 0.7, 0.7, 1.0]), quad(0.0));
+    scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let textures = PreviewTextures::default();
+    scene.materials[0].diffuse_transmission = Some(DiffuseTransmissionFactors::default());
+    let inactive = shaded(&scene, &textures);
+    assert_eq!(inactive.report.coverage.approximated_material_triangles, 0);
+    scene.materials[0].diffuse_transmission = Some(DiffuseTransmissionFactors::new(0.55, [1.0; 3]));
+    let active = shaded(&scene, &textures);
+    assert!(active.image == inactive.image);
+    assert_eq!(active.report.coverage.approximated_material_triangles, 2);
+}
+
+#[test]
+fn shaded_counts_fragment_tangent_fallback_once_across_views() {
+    let mut scene = Scene::new();
+    scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+    let normal = image(&mut scene, "fragment_fallback_normal");
+    let mut material = pbr([0.7, 0.7, 0.7, 1.0]);
+    bind(&mut scene, &mut material, TextureRole::Normal, normal);
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[-1.0, -1.0, 1.0], [1.0, -1.0, -1.0], [0.0, 1.0, 0.0]].into(),
+    );
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Corner,
+        TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+    ));
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Corner,
+        vec![[1.0, 0.0, 1.0]; 3],
+    ));
+    primitive.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Corner,
+        vec![
+            [1.0, 0.0, -1.0, 1.0],
+            [1.0, 0.0, -1.0, 1.0],
+            [-1.0, 0.0, 1.0, 1.0],
+        ],
+        TangentBasis::MikkTSpace(0),
+    ));
+    let primitive = surface(&mut scene, material, primitive);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let mut textures = PreviewTextures::default();
+    decoded(&mut textures, normal, [255, 128, 196, 255]);
+    let options = config(PreviewMode::Shaded)
+        .with_layout(PreviewLayout::Quad)
+        .with_width(195)
+        .with_height(195);
+    let render = |scene: &Scene| {
+        render_scene_preview_with_textures(scene, &options, &textures, None).unwrap()
+    };
+    let mixed = render(&scene);
+    scene[mesh].primitives[0].tangents = None;
+    let derived = render(&scene);
+    for view in &mixed.report.panels[..2] {
+        assert!(view.covered_pixels > 1_000);
+        let x = (view.x + view.width / 2) as usize;
+        let y = (view.y + view.height / 2) as usize;
+        // The two lower corners together have weight 0.5 on this row, canceling the upper tangent.
+        for x in x - 2..=x + 2 {
+            assert_eq!(pixel(&mixed, x, y), pixel(&derived, x, y));
+        }
+        assert_ne!(pixel(&mixed, x, y - 5), pixel(&derived, x, y - 5));
+    }
+    assert_eq!(derived.report.coverage.fallback_tangent_triangles, 1);
+    assert_eq!(mixed.report.coverage.fallback_tangent_triangles, 1);
 }

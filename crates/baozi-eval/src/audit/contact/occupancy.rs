@@ -5,22 +5,27 @@ use super::math::{Bounds, Point, add_scaled, max_abs, midpoint, sub};
 use super::predicates::Indeterminate;
 use super::report::ContactUnknownReason::{self, DegenerateGeometry, NumericIndeterminate};
 use super::shells::Component;
-use super::tri_tri::{line_hit, opposite, project, side_of_edges};
+use super::tri_tri::{self, line_hit, opposite, project, side_of_edges};
 
 pub(super) fn material_side(
     body: &Body,
     component: usize,
     work: &mut Work<'_>,
-) -> WorkResult<Result<f64, Indeterminate>> {
+) -> WorkResult<Result<f64, ContactUnknownReason>> {
+    if let Err(reason) = verify_occupancy(body, work)? {
+        return Ok(Err(reason));
+    }
     let shell = &body.components[component];
     let point = body.triangles[shell.triangles.start].points[0];
-    Ok(parity(body, point, Some(component), work)?.map(|nested| {
-        if nested {
-            -shell.winding
-        } else {
-            shell.winding
-        }
-    }))
+    Ok(parity(body, point, Some(component), work)?
+        .map(|nested| {
+            if nested {
+                -shell.winding
+            } else {
+                shell.winding
+            }
+        })
+        .map_err(|_| NumericIndeterminate))
 }
 
 pub(super) fn probe(
@@ -28,7 +33,6 @@ pub(super) fn probe(
     source: &Body,
     target: &Body,
     touching: bool,
-    tolerance: f64,
     work: &mut Work<'_>,
 ) -> WorkResult<Result<Option<Witness>, ContactUnknownReason>> {
     let Some(target_bounds) = target.bounds else {
@@ -38,17 +42,17 @@ pub(super) fn probe(
         return Ok(Ok(None));
     }
     if !target.closed {
-        return Ok(
-            if touching || (target_bounds.has_volume() && target_bounds.contains(shell.bounds)) {
-                Err(DegenerateGeometry)
-            } else {
-                Ok(None)
-            },
-        );
+        if touching {
+            return Ok(Err(DegenerateGeometry));
+        }
+        return Ok(verify_occupancy(target, work)?.map(|()| None));
+    }
+    if let Err(reason) = verify_occupancy(target, work)? {
+        return Ok(Err(reason));
     }
     if !touching {
         let point = source.triangles[shell.triangles.start].points[0];
-        return test_point(target, point, false, tolerance, work);
+        return test_point(target, point, false, work);
     }
     let mut uncertain = None;
     for triangle in &source.triangles[shell.triangles.clone()] {
@@ -58,7 +62,7 @@ pub(super) fn probe(
         }
         let [a, b, c] = triangle.points;
         let centroid = add_scaled(midpoint(a, b), sub(c, midpoint(a, b)), 1.0 / 3.0);
-        for point in [
+        for (index, point) in [
             a,
             b,
             c,
@@ -66,9 +70,16 @@ pub(super) fn probe(
             midpoint(b, c),
             midpoint(c, a),
             centroid,
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             work.step()?;
-            match test_point(target, point, true, tolerance, work)? {
+            // An interpolant rounded off its own surface is not an interior witness.
+            if index >= 3 && !triangle.contains_point(point).unwrap_or(false) {
+                continue;
+            }
+            match test_point(target, point, true, work)? {
                 Ok(Some(witness)) => return Ok(Ok(Some(witness))),
                 Err(reason) => uncertain = Some(reason),
                 Ok(None) => {}
@@ -78,11 +89,81 @@ pub(super) fn probe(
     Ok(uncertain.map_or(Ok(None), Err))
 }
 
+fn verify_occupancy(
+    body: &Body,
+    work: &mut Work<'_>,
+) -> WorkResult<Result<(), ContactUnknownReason>> {
+    if let Some(result) = body.occupancy.get() {
+        return Ok(result);
+    }
+    let result = if body.closed {
+        separated_shells(body, work)?
+    } else {
+        flat_surface(body, work)?
+    };
+    body.occupancy.set(Some(result));
+    Ok(result)
+}
+
+fn flat_surface(body: &Body, work: &mut Work<'_>) -> WorkResult<Result<(), ContactUnknownReason>> {
+    if body.bounds.is_none_or(|bounds| !bounds.has_volume()) {
+        return Ok(Ok(()));
+    }
+    let Some(plane) = body.triangles.first().filter(|_| body.problem.is_none()) else {
+        return Ok(Err(DegenerateGeometry));
+    };
+    for triangle in &body.triangles[1..] {
+        work.check_triangle()?;
+        for point in triangle.points {
+            match plane.plane_side(point) {
+                Ok(0.0) => {}
+                Ok(_) => return Ok(Err(DegenerateGeometry)),
+                Err(_) => return Ok(Err(NumericIndeterminate)),
+            }
+        }
+    }
+    Ok(Ok(()))
+}
+
+fn separated_shells(
+    body: &Body,
+    work: &mut Work<'_>,
+) -> WorkResult<Result<(), ContactUnknownReason>> {
+    if body.components.len() < 2 {
+        return Ok(Ok(()));
+    }
+    for (index, triangle) in body.triangles.iter().enumerate() {
+        work.step()?;
+        let mut problem = None;
+        body.tree
+            .visit_segment(triangle.bounds, work, |other, work| {
+                work.step()?;
+                let other_triangle = &body.triangles[other];
+                if other <= index
+                    || triangle.component == other_triangle.component
+                    || !triangle.bounds.overlaps(other_triangle.bounds)
+                {
+                    return Ok(true);
+                }
+                work.check_triangle()?;
+                problem = match tri_tri::intersect(triangle, other_triangle) {
+                    Ok(None) => return Ok(true),
+                    Ok(Some(_)) => Some(DegenerateGeometry),
+                    Err(_) => Some(NumericIndeterminate),
+                };
+                Ok(false)
+            })?;
+        if let Some(reason) = problem {
+            return Ok(Err(reason));
+        }
+    }
+    Ok(Ok(()))
+}
+
 fn test_point(
     target: &Body,
     point: Point,
     touching: bool,
-    tolerance: f64,
     work: &mut Work<'_>,
 ) -> WorkResult<Result<Option<Witness>, ContactUnknownReason>> {
     if !target
@@ -92,13 +173,30 @@ fn test_point(
         return Ok(Ok(None));
     }
     if touching {
-        match target
-            .tree
-            .nearest_point(&target.triangles, point, tolerance, work)?
-        {
-            Ok(Some(_)) => return Ok(Ok(None)),
-            Ok(None) => {}
-            Err(_) => return Ok(Err(NumericIndeterminate)),
+        // The orientation predicates certify zero distance on the represented surface.
+        // Positive distances still go through strict parity, even inside the contact tolerance.
+        let bounds = Bounds::of([point]);
+        let mut uncertain = false;
+        let clear = target.tree.visit_segment(bounds, work, |index, work| {
+            work.step()?;
+            let triangle = &target.triangles[index];
+            if !triangle.bounds.contains_point(point) {
+                return Ok(true);
+            }
+            work.check_triangle()?;
+            match triangle.contains_point(point) {
+                Ok(on_surface) => Ok(!on_surface),
+                Err(_) => {
+                    uncertain = true;
+                    Ok(true)
+                }
+            }
+        })?;
+        if !clear {
+            return Ok(Ok(None));
+        }
+        if uncertain {
+            return Ok(Err(NumericIndeterminate));
         }
     }
     Ok(match parity(target, point, None, work)? {

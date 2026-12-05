@@ -13,18 +13,30 @@ pub(super) enum ContactPaint {
 }
 
 impl ContactPaint {
-    pub(super) fn new(analysis: &ContactAnalysis, triangle: ContactTriangleRef) -> Self {
+    pub(super) fn admitted(
+        analysis: &ContactAnalysis,
+        triangle: ContactTriangleRef,
+    ) -> Option<Self> {
         use ContactClassification::*;
-        match analysis.triangle_classification(triangle) {
-            Intersecting if analysis.body_classification(triangle.body_index) == Intersecting => {
-                Self::Contained
-            }
-            Intersecting => Self::Crossing,
-            Unknown => Self::Unknown,
-            NearGap => Self::NearGap,
-            Contact => Self::Contact,
-            Disjoint => Self::Neutral,
+        let mark = analysis.triangle_mark(triangle);
+        if mark.is_none() && analysis.extracted_body(triangle.body_index) {
+            return None;
         }
+        if mark == Some(Intersecting) {
+            return Some(Self::Crossing);
+        }
+        Some(
+            match mark
+                .unwrap_or_default()
+                .max(analysis.body_classification(triangle.body_index))
+            {
+                Intersecting => Self::Contained,
+                Unknown => Self::Unknown,
+                NearGap => Self::NearGap,
+                Contact => Self::Contact,
+                Disjoint => Self::Neutral,
+            },
+        )
     }
 
     pub(super) fn color(self, x: usize, y: usize, clay: [u8; 3]) -> [u8; 3] {

@@ -1,6 +1,4 @@
-use std::mem::size_of;
-
-use baozi_core::{AuthoredTransform, CancellationToken, Mat4, NodeId, Scene};
+use baozi_core::{CancellationToken, Scene};
 
 use crate::preview::PreviewLayout;
 use crate::preview::budget::{Scratch, candidate_triangles};
@@ -273,52 +271,22 @@ pub(super) fn preflight(
 }
 
 fn pose_bytes(scene: &Scene, cancel: Option<&CancellationToken>) -> Result<usize, EvalError> {
-    let node_bytes = size_of::<AuthoredTransform>()
-        + size_of::<Mat4>()
-        + 2 * size_of::<bool>()
-        + 2 * size_of::<(NodeId, Option<NodeId>)>();
+    let mut bytes =
+        crate::pose_memory::pose_bytes(scene, cancel, "visual comparison memory_bytes")?;
     #[cfg(feature = "vrm")]
-    let node_bytes = node_bytes
-        + if scene.vrm.as_ref().is_some_and(|vrm| {
-            vrm.node_constraints.iter().any(|binding| {
-                matches!(
-                    binding.constraint.kind,
-                    baozi_core::vrm::VrmConstraintKind::Aim(_)
-                )
-            })
-        }) {
-            size_of::<Mat4>()
-        } else {
-            0
-        };
-    let mut bytes = [
-        (scene.nodes.len(), node_bytes),
-        (scene.mesh_instances.len(), size_of::<Vec<f32>>()),
-        (scene.skins.len(), size_of::<Vec<Mat4>>()),
-    ]
-    .into_iter()
-    .try_fold(0_usize, |bytes, (count, size)| {
-        bytes.checked_add(count.checked_mul(size)?)
-    })
-    .ok_or(MEMORY_LIMIT)?;
-    for (index, instance) in scene.mesh_instances.iter().enumerate() {
-        checkpoint(cancel, index)?;
-        if let Some(mesh) = scene.mesh(instance.mesh) {
-            bytes = mesh
-                .morph_targets
-                .len()
-                .checked_mul(size_of::<f32>())
-                .and_then(|weights| bytes.checked_add(weights))
-                .ok_or(MEMORY_LIMIT)?;
-        }
-    }
-    for (index, skin) in scene.skins.iter().enumerate() {
-        checkpoint(cancel, index)?;
-        bytes = skin
-            .joints
+    if scene.vrm.as_ref().is_some_and(|vrm| {
+        vrm.node_constraints.iter().any(|binding| {
+            matches!(
+                binding.constraint.kind,
+                baozi_core::vrm::VrmConstraintKind::Aim(_)
+            )
+        })
+    }) {
+        bytes = scene
+            .nodes
             .len()
-            .checked_mul(size_of::<Mat4>())
-            .and_then(|palette| bytes.checked_add(palette))
+            .checked_mul(size_of::<baozi_core::Mat4>())
+            .and_then(|worlds| bytes.checked_add(worlds))
             .ok_or(MEMORY_LIMIT)?;
     }
     if !scene.mesh_instances.is_empty() {

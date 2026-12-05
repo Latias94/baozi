@@ -327,3 +327,217 @@ fn metadata_rejects_invalid_node_ids_without_exempting_the_gap() {
         }
     }
 }
+
+#[test]
+fn non_orthonormal_mating_frames_are_invalid() {
+    let (mut scene, [target, child]) = horizontal_pair(GAP);
+    let (target_node, child_node) = (scene[target].node, scene[child].node);
+    let (target_mesh, child_mesh) = (scene[target].mesh, scene[child].mesh);
+    scene[target_mesh].primitives[0] = cuboid([32.0, 0.0, -1.0], [33.0, 1.0, 0.0]);
+    scene[child_mesh].primitives[0] = cuboid([32.25, 0.25, GAP], [32.75, 0.75, GAP + 0.5]);
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+
+    for (label, normal, u, v) in [
+        (
+            "scaled U",
+            [0.0, 0.0, 1.0],
+            [100.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            "skew tangents",
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [diagonal, diagonal, 0.0],
+        ),
+        (
+            "scaled normal",
+            [0.0, 0.0, 2.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            "tilted U",
+            [0.0, 0.0, 1.0],
+            [diagonal, 0.0, diagonal],
+            [0.0, 1.0, 0.0],
+        ),
+    ] {
+        let mut patch = mating_patch(target_node, child_node, GAP);
+        patch.plane_normal_local = normal;
+        patch.u_axis_local = u;
+        patch.v_axis_local = v;
+        let mut record = metadata_record(target_node, child_node);
+        record.insert("plane_normal_local".into(), float_array(normal));
+        record.insert("u_axis_local".into(), float_array(u));
+        record.insert("v_axis_local".into(), float_array(v));
+
+        let mut explicit = mating_config(patch);
+        explicit.contacts.read_scene_metadata_exemptions = false;
+        set_metadata(&mut scene, false, record);
+        for config in [explicit, contact_audit_config()] {
+            let audit = audit_scene(&scene, &config, None, None).unwrap();
+            let report = audit.contacts.as_ref().unwrap();
+            let pair = only_pair(report);
+            assert_eq!(
+                pair.classification,
+                ContactClassification::NearGap,
+                "{label}"
+            );
+            assert!(!pair.exempted_mating, "{label}");
+            assert_eq!(report.diagnostics.invalid_mating_exemptions, 1, "{label}");
+            assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
+        }
+    }
+}
+
+#[test]
+fn an_invalid_frame_is_rejected_before_allocating_large_leaf_lists() {
+    use MetadataValue::{Array, Uint};
+
+    let (mut scene, [target, child]) = horizontal_pair(GAP);
+    let (target_node, child_node) = (scene[target].node, scene[child].node);
+    let mut config = contact_audit_config();
+    config.contacts.max_memory_bytes = 64 * 1024;
+    let baseline = audit_scene(&scene, &config, None, None).unwrap();
+    let baseline = baseline.contacts.as_ref().unwrap();
+    assert_eq!(
+        only_pair(baseline).classification,
+        ContactClassification::NearGap
+    );
+    config.contacts.max_triangle_checks = baseline.triangle_checks.max(256);
+
+    let mut record = metadata_record(target_node, child_node);
+    record.remove("plane_point_local");
+    let leaf_count = config.contacts.max_memory_bytes / size_of::<NodeId>() + 1;
+    record.insert(
+        "target_leaf_nodes".into(),
+        Array(vec![Uint(target_node.index() as u64); leaf_count]),
+    );
+    record.insert(
+        "child_leaf_nodes".into(),
+        Array(vec![Uint(child_node.index() as u64); leaf_count]),
+    );
+    set_metadata(&mut scene, false, record);
+
+    let audit = audit_scene(&scene, &config, None, None).unwrap();
+    let report = audit.contacts.as_ref().unwrap();
+    assert_eq!(report.diagnostics.invalid_mating_exemptions, 1);
+    assert_eq!(report.status_counts, baseline.status_counts);
+    assert_eq!(only_pair(report), only_pair(baseline));
+    assert_eq!(report.triangle_checks, baseline.triangle_checks);
+    assert!(!report.incomplete);
+    assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
+}
+
+#[test]
+fn mating_work_limit_preserves_the_physical_gap() {
+    use MetadataValue::{Array, Uint};
+
+    let (mut scene, [target, child]) = horizontal_pair(GAP);
+    let (target_node, child_node) = (scene[target].node, scene[child].node);
+    let mut config = contact_audit_config();
+    let baseline = audit_scene(&scene, &config, None, None).unwrap();
+    let baseline = baseline.contacts.as_ref().unwrap();
+    assert_eq!(
+        only_pair(baseline).classification,
+        ContactClassification::NearGap
+    );
+    config.contacts.max_triangle_checks = baseline.triangle_checks.max(256);
+
+    let mut record = metadata_record(target_node, child_node);
+    let leaf_count = config.contacts.max_triangle_checks + 1;
+    record.insert(
+        "target_leaf_nodes".into(),
+        Array(vec![Uint(target_node.index() as u64); leaf_count]),
+    );
+    set_metadata(&mut scene, false, record);
+    let high_budget = audit_scene(&scene, &contact_audit_config(), None, None).unwrap();
+    assert!(only_pair(high_budget.contacts.as_ref().unwrap()).exempted_mating);
+
+    let audit = audit_scene(&scene, &config, None, None).unwrap();
+    let report = audit.contacts.as_ref().unwrap();
+    assert_eq!(report.diagnostics.invalid_mating_exemptions, 0);
+    assert_eq!(report.status_counts, baseline.status_counts);
+    assert_eq!(only_pair(report), only_pair(baseline));
+    assert_eq!(report.triangle_checks, baseline.triangle_checks);
+    assert!(!report.incomplete);
+    assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
+}
+
+#[test]
+fn valid_mating_data_that_exceeds_memory_leaves_room_for_the_physical_pair() {
+    use MetadataValue::{Array, Map, Uint};
+
+    let (mut scene, [target, child]) = horizontal_pair(GAP);
+    let (target_node, child_node) = (scene[target].node, scene[child].node);
+    let mut config = contact_audit_config();
+    config.contacts.max_memory_bytes = 64 * 1024;
+    let baseline = audit_scene(&scene, &config, None, None).unwrap();
+    let baseline = baseline.contacts.as_ref().unwrap();
+    assert_eq!(
+        only_pair(baseline).classification,
+        ContactClassification::NearGap
+    );
+
+    let first = metadata_record(target_node, child_node);
+    let mut oversized = first.clone();
+    let leaf_count = config.contacts.max_memory_bytes / size_of::<NodeId>() + 1;
+    oversized.insert(
+        "target_leaf_nodes".into(),
+        Array(vec![Uint(target_node.index() as u64); leaf_count]),
+    );
+    scene
+        .metadata
+        .insert(METADATA_KEY.into(), Array(vec![Map(first), Map(oversized)]));
+
+    let audit = audit_scene(&scene, &config, None, None).unwrap();
+    let report = audit.contacts.as_ref().unwrap();
+    assert_eq!(report.diagnostics.invalid_mating_exemptions, 0);
+    assert_eq!(report.status_counts, baseline.status_counts);
+    assert_eq!(only_pair(report), only_pair(baseline));
+    assert_eq!(report.triangle_checks, baseline.triangle_checks);
+    assert!(!report.incomplete);
+    assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
+}
+
+#[test]
+fn mating_observation_budget_only_visits_active_pair_candidates() {
+    use ContactClassification::{Contact, NearGap};
+
+    for (gap, classification) in [(0.0, Contact), (GAP, NearGap)] {
+        let (mut scene, [target, child]) = horizontal_pair(gap);
+        let (target_node, child_node) = (scene[target].node, scene[child].node);
+        let unrelated_node = scene.add_root_node(Node::new());
+        let patch = mating_patch(target_node, child_node, gap);
+        let mut unrelated = patch.clone();
+        unrelated.target_leaf_nodes = vec![unrelated_node];
+        let mut outside = patch.clone();
+        outside.footprint_min_uv = [2.0; 2];
+        outside.footprint_max_uv = [3.0; 2];
+
+        let mut config = contact_audit_config();
+        config.contacts.max_triangle_checks = 8192;
+        config.contacts.mating_exemptions = vec![unrelated; 128];
+        config.contacts.mating_exemptions.extend(vec![outside; 127]);
+        config.contacts.mating_exemptions.push(patch.clone());
+        let sparse = audit_scene(&scene, &config, None, None).unwrap();
+        let sparse = sparse.contacts.as_ref().unwrap();
+        assert_eq!(only_pair(sparse).classification, classification);
+        assert!(only_pair(sparse).exempted_mating, "gap {gap}");
+
+        config.contacts.mating_exemptions.fill(patch);
+        let dense = audit_scene(&scene, &config, None, None).unwrap();
+        let report = dense.contacts.as_ref().unwrap();
+        let mut expected = only_pair(sparse).clone();
+        expected.exempted_mating = false;
+        assert_eq!(only_pair(report), &expected);
+        assert_eq!(report.status_counts, sparse.status_counts);
+        assert_eq!(report.triangle_checks, sparse.triangle_checks);
+        assert_eq!(report.diagnostics.invalid_mating_exemptions, 0);
+        assert!(!report.incomplete);
+        if classification == NearGap {
+            assert_finding(&dense, "contact.near_gap", AuditSeverity::Info);
+        }
+    }
+}

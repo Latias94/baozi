@@ -226,6 +226,21 @@ impl<'a> MeshSource<'a> {
         self.instance.is_none()
     }
 
+    pub(super) fn morph_weights(self, input: &SceneInput<'a>) -> Result<&'a [f32], EvalError> {
+        let Some((id, instance)) = self.instance else {
+            return Ok(&[]);
+        };
+        if let Some(pose) = input.pose {
+            return pose.morph_weights(id).ok_or(EvalError::InvalidData(
+                "preview pose is missing morph weights",
+            ));
+        }
+        Ok(instance
+            .morph_weights
+            .as_deref()
+            .unwrap_or(&self.mesh.default_morph_weights))
+    }
+
     pub(super) fn primitives(
         self,
         placement: usize,
