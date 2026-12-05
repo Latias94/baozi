@@ -120,6 +120,7 @@ pub(crate) enum RenderMode {
     Normals,
     Wireframe,
     Meshlets,
+    Albedo,
 }
 
 #[derive(Args)]

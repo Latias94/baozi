@@ -3,6 +3,7 @@ use baozi_core::{CancellationToken, Primitive, TopologyKind, Vec3};
 use crate::meshlets::{MeshletConfig, build_meshlets};
 use crate::{EvaluatedPrimitive, SceneEvaluator, check_cancelled, checkpoint};
 
+use super::albedo::AlbedoTriangle;
 use super::budget::{Admission, reserve};
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
 use super::topology::{assemble, geometric_normal};
@@ -22,14 +23,15 @@ pub(super) struct Triangle {
 }
 
 #[derive(Default)]
-pub(super) struct Geometry {
+pub(super) struct Geometry<'a> {
     pub(super) vertices: Vec<Vertex>,
     pub(super) triangles: Vec<Triangle>,
+    pub(super) albedo: Option<Vec<AlbedoTriangle<'a>>>,
 }
 
-impl Geometry {
+impl<'scene> Geometry<'scene> {
     pub(super) fn build(
-        input: &SceneInput<'_>,
+        input: &SceneInput<'scene>,
         center: &Recenter,
         admission: &mut Admission,
         flip_winding: bool,
@@ -40,6 +42,10 @@ impl Geometry {
         let mut geometry = Self::default();
         reserve(&mut geometry.vertices, admission.vertices)?;
         reserve(&mut geometry.triangles, admission.triangles)?;
+        if mode == PreviewMode::Albedo {
+            let albedo = geometry.albedo.insert(Vec::new());
+            reserve(albedo, admission.triangles)?;
+        }
         let coverage = &mut admission.coverage;
         let mut builder = Builder {
             input,
@@ -83,11 +89,11 @@ struct Builder<'a, 'scene> {
     next_color: usize,
 }
 
-impl Builder<'_, '_> {
+impl<'scene> Builder<'_, 'scene> {
     fn append(
         &mut self,
-        geometry: &mut Geometry,
-        placed: &PrimitivePlacement<'_>,
+        geometry: &mut Geometry<'scene>,
+        placed: &PrimitivePlacement<'scene>,
         coverage: &mut CoverageReport,
     ) -> Result<(), PreviewError> {
         let primitive = placed.primitive;
@@ -104,8 +110,8 @@ impl Builder<'_, '_> {
 
     fn surface(
         &mut self,
-        geometry: &mut Geometry,
-        placed: &PrimitivePlacement<'_>,
+        geometry: &mut Geometry<'scene>,
+        placed: &PrimitivePlacement<'scene>,
         coverage: &mut CoverageReport,
     ) -> Result<(), PreviewError> {
         let vertex_start = geometry.vertices.len();
@@ -128,7 +134,7 @@ impl Builder<'_, '_> {
             coverage,
             self.flip_winding,
             |face| placed.is_face_reflected(self.scratch, face),
-            cancellation,
+            self.input,
         )?;
         let triangles = &mut geometry.triangles[triangle_start..];
         if triangles.is_empty() {

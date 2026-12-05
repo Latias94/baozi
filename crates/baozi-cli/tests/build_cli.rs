@@ -586,6 +586,79 @@ mod regressions {
     use super::*;
 
     #[test]
+    fn builds_clay_and_albedo_previews_with_distinct_recipe_colors() {
+        use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
+        use baozi::scene::{Image, ImageData};
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        write_json(
+            dir,
+            "recipe.json",
+            &json!({
+                "schema_version": 1,
+                "materials": {
+                    "red": {"base_color": [1, 0, 0, 1]},
+                    "blue": {"base_color": [0, 0, 1, 1]}
+                },
+                "defs": {"part": {"op": "box", "size": [1, 1, 1]}},
+                "roots": [
+                    {"source": "part", "material": "red", "transform": {"translate": [-0.75, 0, 0]}},
+                    {"source": "part", "material": "blue", "transform": {"translate": [0.75, 0, 0]}}
+                ]
+            }),
+        );
+        let report = build_ok(
+            dir,
+            "recipe.json",
+            "parts.glb",
+            &[
+                "--render",
+                "preview.png",
+                "--mode",
+                "clay,albedo",
+                "--view",
+                "front",
+                "--size",
+                "160",
+            ],
+        );
+        assert_paths(
+            &report["written_files"],
+            &["parts.glb", "preview-clay.png", "preview-albedo.png"],
+        );
+        assert_eq!(report["renders"][0]["mode"], "clay");
+        assert_eq!(report["renders"][1]["mode"], "albedo");
+        assert_eq!(report["renders"][1]["coverage"]["textured_triangles"], 0);
+        assert_eq!(
+            report["renders"][1]["coverage"]["fallback_texture_triangles"],
+            0
+        );
+        assert!(
+            fs::read(dir.join("preview-clay.png"))
+                .unwrap()
+                .starts_with(PNG_SIGNATURE)
+        );
+
+        let image = Image::new(ImageData::Encoded {
+            bytes: fs::read(dir.join("preview-albedo.png")).unwrap().into(),
+            media_type: Some("image/png".into()),
+            uri: None,
+        });
+        let decoded = decode_image_rgba8(
+            &image,
+            DecodeLimits::default(),
+            &baozi::CancellationToken::new(),
+        )
+        .unwrap();
+        let pixels = decoded.bytes.as_chunks::<4>().0;
+        let red = pixels[80 * 160 + 38];
+        let blue = pixels[80 * 160 + 122];
+        assert!(red[0] > 200 && red[1] == 0 && red[2] == 0, "{red:?}");
+        assert!(blue[2] > 200 && blue[0] == 0 && blue[1] == 0, "{blue:?}");
+    }
+
+    #[test]
     fn asset_root_help_requires_a_stable_directory_tree() {
         let temp = tempfile::tempdir().unwrap();
         let output = run(temp.path(), &["build", "--help"]);

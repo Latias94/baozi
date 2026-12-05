@@ -7,6 +7,7 @@ use baozi_core::{CancellationToken, Scene};
 
 use crate::{EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled};
 
+mod albedo;
 mod budget;
 mod camera;
 mod geometry;
@@ -20,7 +21,8 @@ mod types;
 
 pub use types::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
-    PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewView,
+    PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewTexture, PreviewTextures,
+    PreviewView,
 };
 
 use budget::{Admission, image_pixels, reserve};
@@ -40,19 +42,31 @@ pub fn render_scene_preview(
     config: &PreviewConfig,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
+    render_scene_preview_with_textures(scene, config, &PreviewTextures::default(), cancellation)
+}
+
+/// Renders the authored rest pose with caller-provided images for [`PreviewMode::Albedo`].
+/// Texture data is borrowed and is outside the renderer's working-memory budget.
+pub fn render_scene_preview_with_textures(
+    scene: &Scene,
+    config: &PreviewConfig,
+    textures: &PreviewTextures,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
     let pixels = image_pixels(config)?;
     Admission::scan(
         &SceneInput {
             scene,
             pose: None,
+            textures,
             cancellation,
         },
         config,
         pixels,
     )?;
     let pose = ScenePose::from_rest(scene)?;
-    render_pose_preview(scene, &pose, config, cancellation)
+    render_pose_preview_with_textures(scene, &pose, config, textures, cancellation)
 }
 
 /// Renders the visible geometry of a scene using a pose sampled from that scene.
@@ -70,12 +84,31 @@ pub fn render_pose_preview(
     config: &PreviewConfig,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
+    render_pose_preview_with_textures(
+        scene,
+        pose,
+        config,
+        &PreviewTextures::default(),
+        cancellation,
+    )
+}
+
+/// Renders a sampled pose with caller-provided images for [`PreviewMode::Albedo`].
+/// Uses the same visibility, resource limits, and cancellation as [`render_pose_preview`].
+pub fn render_pose_preview_with_textures(
+    scene: &Scene,
+    pose: &ScenePose,
+    config: &PreviewConfig,
+    textures: &PreviewTextures,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
     let pixels = image_pixels(config)?;
     pose.check_scene_match(scene)?;
     let input = SceneInput {
         scene,
         pose: Some(pose),
+        textures,
         cancellation,
     };
     let mut admission = Admission::scan(&input, config, pixels)?;
@@ -83,7 +116,7 @@ pub fn render_pose_preview(
     let evaluator = SceneEvaluator::new();
     let mut scratch = EvaluatedPrimitive::default();
     let center = Recenter::measure(&input, &evaluator, &mut scratch, &mut admission.coverage)?;
-    let geometry = Geometry::build(
+    let mut geometry = Geometry::build(
         &input,
         &center,
         &mut admission,
@@ -104,11 +137,11 @@ pub fn render_pose_preview(
     for (view, rect) in viewports.panels.into_iter().flatten() {
         check_cancelled(cancellation)?;
         let camera = Camera::new(view, rect, &basis, &center);
-        frame.draw(
+        coverage.textured_triangles += frame.draw(
             &camera,
             &basis,
             config,
-            &geometry,
+            &mut geometry,
             &mut projected,
             cancellation,
         )?;

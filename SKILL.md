@@ -58,10 +58,10 @@ Read `findings[].code` and `hint`, then check `metrics` for signed volume, `min_
 ### 2. Render geometry previews
 
 ```sh
-baozi render input.glb preview.png --layout quad --mode clay,normals --json
+baozi render input.glb preview.png --layout quad --mode clay,normals,albedo --json
 ```
 
-Open `preview-clay.png` and `preview-normals.png` to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. Read `outputs[].coverage` for rendered triangles, backfacing pixels, and unrendered points or lines. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. All four modes run on the CPU with zero GPU dependencies. Pair with a lightweight viewer such as F3D or a DCC/engine when you also need shaded PBR textured look development or raytracing.
+Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Read `outputs[].coverage` for `textured_triangles`, `fallback_texture_triangles`, backfacing pixels, and unrendered points or lines. Both `baozi render` and `baozi build --render` support the same CPU modes.
 
 Use `--pose-at SEC --clip INDEX` on both `lint` and `render` to check the same animated pose. Clip indices are zero-based.
 

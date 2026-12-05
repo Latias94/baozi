@@ -6,6 +6,8 @@
 
 Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then use
 `baozi render INPUT preview.png --layout quad --mode clay,normals --json` for CPU geometry previews.
+Both `render` and `build --render` support `--mode clay,normals,wireframe,meshlets,albedo`.
+`albedo` previews material and vertex colors, available base-color or diffuse textures, and alpha cutouts.
 `baozi convert IN OUT --target ENGINE` selects Unity, Unreal, Godot, Bevy, or web defaults.
 Use `--normal-handedness directx` to flip normal-map green or `opengl` to keep OpenGL `+Y`.
 `build`, `lint`, `render`, `--target`, and `--normal-handedness` require `v0.2.0` or a source build

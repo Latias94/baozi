@@ -8,11 +8,12 @@ use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled, checkpoint,
 };
 
-use super::{CoverageReport, PreviewError};
+use super::{CoverageReport, PreviewError, PreviewTextures};
 
 pub(super) struct SceneInput<'a> {
     pub(super) scene: &'a Scene,
     pub(super) pose: Option<&'a ScenePose>,
+    pub(super) textures: &'a PreviewTextures,
     pub(super) cancellation: Option<&'a CancellationToken>,
 }
 

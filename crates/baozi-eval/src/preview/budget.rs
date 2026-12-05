@@ -4,6 +4,7 @@ use baozi_core::{AttributeDomain, CancellationToken, Primitive, TopologyKind};
 
 use crate::{EvalError, check_cancelled, checkpoint};
 
+use super::albedo::AlbedoTriangle;
 use super::camera::Projected;
 use super::geometry::{Triangle, Vertex};
 use super::scene::SceneInput;
@@ -118,7 +119,7 @@ impl Admission {
                 }
                 within(
                     "memory_bytes",
-                    working_bytes(pixels, &admission, &scratch),
+                    working_bytes(pixels, &admission, &scratch, config.mode),
                     budget.max_memory_bytes,
                 )?;
                 count_unrendered(primitive, count, &mut admission.coverage)?;
@@ -221,7 +222,12 @@ impl Scratch {
     }
 }
 
-fn working_bytes(pixels: usize, admission: &Admission, scratch: &Scratch) -> Option<usize> {
+fn working_bytes(
+    pixels: usize,
+    admission: &Admission,
+    scratch: &Scratch,
+    mode: PreviewMode,
+) -> Option<usize> {
     // The evaluator retains streams between primitives. Allow for their independent capacities
     // and for amortized growth of its position and attribute vectors.
     let streams = [
@@ -242,11 +248,17 @@ fn working_bytes(pixels: usize, admission: &Admission, scratch: &Scratch) -> Opt
     let raster = pixels
         .checked_mul(BYTES_PER_PIXEL)?
         .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?;
+    let triangle_bytes = size_of::<Triangle>()
+        + if mode == PreviewMode::Albedo {
+            size_of::<AlbedoTriangle<'_>>()
+        } else {
+            0
+        };
     // Evaluation scratch is dropped before the framebuffer and projection stream are allocated.
     admission
         .vertices
         .checked_mul(size_of::<Vertex>())?
-        .checked_add(admission.triangles.checked_mul(size_of::<Triangle>())?)?
+        .checked_add(admission.triangles.checked_mul(triangle_bytes)?)?
         .checked_add(evaluation.max(raster))
 }
 

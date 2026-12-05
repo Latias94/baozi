@@ -177,12 +177,16 @@ threshold is reached. Use `--progress` to see stage progress on stderr.
 ## Render
 
 `render INPUT OUTPUT` writes CPU-only orthographic PNG previews for inspecting silhouette,
-orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets` selects any subset
+orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets,albedo` selects any subset
 in the order requested. The default mode is `clay`. `--layout quad` shows front, right, top, and
 isometric views at 1024×1024 by default. `--layout single` defaults to isometric at 512×512.
 `--view iso|front|back|left|right|top|bottom` selects a single view and implies `single` when
 `--layout` is omitted. Set `--size PIXELS` from 2 to 2048. Use `--no-grid`, `--no-overlay`, or
 `--no-backface-highlight` to hide individual guides or tinting.
+
+`--mode albedo` shows material factors, vertex colors, and available base-color or diffuse
+textures with light directional shading. Alpha masks show cutouts. Unsupported, oversized,
+or URI-only images and missing UVs fall back to the material and vertex colors.
 
 One unique mode writes directly to `OUTPUT`. Multiple modes write `preview-clay.png`,
 `preview-normals.png`, and so on for `OUTPUT=preview.png`. An existing directory receives
@@ -191,13 +195,16 @@ are created as needed. For animated inputs use `--pose-at SEC` and optional `--c
 
 `--max-triangles`, `--max-vertices`, and `--max-instances` cap geometry expanded across placements.
 `--max-vertices` also caps imported vertices. `--max-memory-mb` sets the preview working memory
-budget in MiB. Use `--progress` for import and render stage progress on stderr.
+budget in MiB and also caps the total decoded texture bytes for albedo. Use `--progress` for
+import and render stage progress on stderr.
 
 `--json` writes `input`, `format`, optional `pose_at`, and an ordered `outputs` array. Each
 entry includes `mode`, `path`, `width`, `height`, `bytes`, `layout`, aggregate `coverage`, and
 `panels` with view names, pixel rectangles, and per-view coverage counts. Coverage records bounds,
-drawn triangles and instances, backfacing pixels, and unrendered point and line geometry. Use a DCC
-tool or engine for full PBR textured look development and raytracing.
+drawn triangles and instances, backfacing pixels, and unrendered point and line geometry.
+`textured_triangles` counts triangles that sampled a decoded texture. `fallback_texture_triangles`
+counts submitted triangles whose base-color or diffuse binding lacked a usable image or UVs.
+Each count is across all views, with each triangle counted at most once.
 
 ## Formats
 
@@ -243,7 +250,7 @@ baozi inspect box.glb --json
   directories and symlinks in the asset tree in place until the build finishes.
 - `--lint` audits the final scene. Use `--fail-on error|warning|info` with `--lint` to stop before
   publication when findings reach the threshold. The default threshold is `error`.
-- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets`
+- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo`
   (default `clay`). With `--render`, choose at most one of `--layout quad|single` and
   `--view iso|front|side|top`. Set `--size PX` or render an animated pose with `--pose-at SEC`
   and optional `--clip INDEX`. The example produces `preview-clay.png` and `preview-normals.png`.

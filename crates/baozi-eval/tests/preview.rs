@@ -1,8 +1,8 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, AuthoredTransform, Axis, CancellationToken, FrontFaceWinding, Handedness,
-    InfluenceRows, LogicalMesh, Mat4, MeshInstanceId, Node, Primitive, Quat, Scene, Skin,
-    TopologyKind, TypedAttribute,
+    InfluenceRows, LogicalMesh, Mat4, Material, MeshInstanceId, Node, PbrMetallicRoughness,
+    Primitive, Quat, Scene, Skin, TopologyKind, TypedAttribute,
 };
 use baozi_eval::preview::{
     PreviewBudget, PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewOutput,
@@ -84,6 +84,33 @@ fn assert_budget_error(scene: &Scene, config: PreviewConfig, expected: (&str, us
 fn pixel(output: &PreviewOutput, x: u32, y: u32) -> &[u8] {
     let offset = (y * output.image.width + x) as usize * 4;
     &output.image.rgba[offset..offset + 4]
+}
+
+#[test]
+fn albedo_renders_distinct_materials_without_a_texture_map() {
+    let mut scene = Scene::new();
+    for (x, base_color) in [(-0.75, [1.0, 0.0, 0.0, 1.0]), (0.75, [0.0, 0.0, 1.0, 1.0])] {
+        let mut primitive = box_primitive(false);
+        primitive.material = Some(scene.add_material(Material::pbr_metallic_roughness(
+            PbrMetallicRoughness {
+                base_color,
+                ..Default::default()
+            },
+        )));
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+        let mut node = Node::new();
+        node.transform = transform([x, 0.0, 0.0], [1.0; 3]);
+        let node = scene.add_root_node(node);
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    let output = render(
+        &scene,
+        bare(PreviewView::Front).with_mode(PreviewMode::Albedo),
+    );
+    let red = pixel(&output, 26, 48);
+    let blue = pixel(&output, 86, 48);
+    assert!(red[0] > 200 && red[1] == 0 && red[2] == 0, "{red:?}");
+    assert!(blue[2] > 200 && blue[0] == 0 && blue[1] == 0, "{blue:?}");
 }
 
 #[test]
@@ -276,6 +303,7 @@ fn all_modes_and_layouts_succeed_deterministically() {
             PreviewMode::Normals,
             PreviewMode::Wireframe,
             PreviewMode::Meshlets,
+            PreviewMode::Albedo,
         ] {
             let config = PreviewConfig::default()
                 .with_width(177)
@@ -516,4 +544,290 @@ fn meshlet_mode_colors_partitions_within_one_primitive() {
     assert!(colors.len() >= 3);
     assert_eq!(output.report.coverage.rendered_triangles, 242);
     assert_eq!(output.report.coverage.backfacing_pixel_count, 0);
+}
+
+#[cfg(test)]
+mod albedo {
+    use super::*;
+    use baozi_core::{
+        AlphaMode, ColorChannel, ColorInterpretation, Image, ImageData, ImageId, Sampler,
+        TexcoordChannel, TexcoordValues, TexelFilter, Texture, TextureAddressMode, TextureBinding,
+        TextureRole, UvOrigin, Vec2,
+    };
+    use baozi_eval::preview::{
+        PreviewTexture, PreviewTextures, render_pose_preview_with_textures,
+        render_scene_preview_with_textures,
+    };
+
+    fn config(view: PreviewView) -> PreviewConfig {
+        bare(view).with_mode(PreviewMode::Albedo)
+    }
+
+    fn quad(z: f32) -> Primitive {
+        let mut quad = Primitive::new(
+            TopologyKind::Triangles,
+            vec![
+                [-1.0, -1.0, z],
+                [1.0, -1.0, z],
+                [1.0, 1.0, z],
+                [-1.0, 1.0, z],
+            ]
+            .into(),
+        );
+        quad.indices = Some(vec![0, 1, 2, 0, 2, 3]);
+        quad
+    }
+
+    fn checkerboard() -> (Scene, PreviewTextures, ImageId) {
+        let mut scene = Scene::new();
+        scene.space.uv_origin = Some(UvOrigin::TopLeft);
+        let image = scene.add_image(Image::new(ImageData::External {
+            uri: "checkerboard.png".into(),
+            media_type: None,
+        }));
+        let mut sampler = Sampler::default();
+        sampler.magnification = TexelFilter::Nearest;
+        let mut texture = Texture::new(image);
+        texture.sampler = Some(scene.add_sampler(sampler));
+        let texture = scene.add_texture(texture);
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+        let mut binding = TextureBinding::new(TextureRole::Diffuse, texture);
+        binding.uv_set = 1;
+        material.bindings.push(binding);
+        let mut front = quad(0.0);
+        front.material = Some(scene.add_material(material));
+        front.texcoords.push(TexcoordChannel::new(
+            AttributeDomain::Vertex,
+            TexcoordValues::Vec2(vec![[0.0; 2]; 4]),
+        ));
+        front.texcoords.push(TexcoordChannel::new(
+            AttributeDomain::Corner,
+            TexcoordValues::Vec3(vec![
+                [0.0, 1.0, 7.0],
+                [1.0, 1.0, 7.0],
+                [1.0, 0.0, 7.0],
+                [0.0, 1.0, 7.0],
+                [1.0, 0.0, 7.0],
+                [0.0, 0.0, 7.0],
+            ]),
+        ));
+        scene.add_mesh(LogicalMesh::new(vec![front]));
+        let mut textures = PreviewTextures::default();
+        let pixels = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 0],
+        ];
+        textures
+            .images
+            .insert(image, PreviewTexture::new(2, 2, pixels.concat()).unwrap());
+        (scene, textures, image)
+    }
+
+    fn textured(scene: &Scene, textures: &PreviewTextures) -> PreviewOutput {
+        render_scene_preview_with_textures(scene, &config(PreviewView::Front), textures, None)
+            .unwrap()
+    }
+
+    fn quadrants(output: &PreviewOutput) -> [[bool; 3]; 4] {
+        [(32, 24), (80, 24), (32, 72), (80, 72)].map(|(x, y)| {
+            let p = pixel(output, x, y);
+            std::array::from_fn(|i| p[i] > 200)
+        })
+    }
+
+    const RED: [bool; 3] = [true, false, false];
+    const GREEN: [bool; 3] = [false, true, false];
+    const BLUE: [bool; 3] = [false, false, true];
+    const YELLOW: [bool; 3] = [true, true, false];
+
+    #[test]
+    fn checkerboard_respects_uv_origin_transform_and_addressing() {
+        let (mut scene, textures, _) = checkerboard();
+        let top = textured(&scene, &textures);
+        assert_eq!(quadrants(&top), [RED, GREEN, BLUE, YELLOW]);
+        assert_eq!(top.report.coverage.textured_triangles, 2);
+        assert_eq!(top.report.coverage.fallback_texture_triangles, 0);
+        let pose = ScenePose::from_rest(&scene).unwrap();
+        assert_eq!(
+            top,
+            render_pose_preview_with_textures(
+                &scene,
+                &pose,
+                &config(PreviewView::Front),
+                &textures,
+                None
+            )
+            .unwrap()
+        );
+
+        scene.space.uv_origin = Some(UvOrigin::BottomLeft);
+        assert_eq!(
+            quadrants(&textured(&scene, &textures)),
+            [BLUE, YELLOW, RED, GREEN]
+        );
+        scene.space.uv_origin = Some(UvOrigin::TopLeft);
+
+        let transform = &mut scene.materials[0].bindings[0].transform;
+        transform.offset = Vec2::new(1.0, 0.0);
+        transform.scale = Vec2::new(0.5, 1.0);
+        assert_eq!(
+            quadrants(&textured(&scene, &textures)),
+            [RED, RED, BLUE, BLUE]
+        );
+        scene.samplers[0].address_u = TextureAddressMode::ClampToEdge;
+        assert_eq!(
+            quadrants(&textured(&scene, &textures)),
+            [GREEN, GREEN, YELLOW, YELLOW]
+        );
+        scene.samplers[0].address_u = TextureAddressMode::MirroredRepeat;
+        scene.materials[0].bindings[0].transform.scale = Vec2::ONE;
+        assert_eq!(
+            quadrants(&textured(&scene, &textures)),
+            [GREEN, RED, YELLOW, BLUE]
+        );
+
+        let transform = &mut scene.materials[0].bindings[0].transform;
+        transform.offset = Vec2::ZERO;
+        transform.pivot = Vec2::new(0.5, 0.5);
+        transform.rotation = std::f32::consts::FRAC_PI_2;
+        assert_eq!(
+            quadrants(&textured(&scene, &textures)),
+            [GREEN, YELLOW, RED, BLUE]
+        );
+    }
+
+    #[test]
+    fn masked_texels_leave_background_and_allow_later_geometry_through() {
+        let (mut scene, textures, _) = checkerboard();
+        let opaque = textured(&scene, &textures);
+        scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+        let masked = textured(&scene, &textures);
+        let empty = render(&Scene::new(), config(PreviewView::Front));
+        assert_eq!(pixel(&masked, 80, 72), pixel(&empty, 80, 72));
+        assert_eq!(pixel(&masked, 32, 24), pixel(&opaque, 32, 24));
+        assert!(
+            masked.report.coverage.covered_pixel_count < opaque.report.coverage.covered_pixel_count
+        );
+        assert_eq!(masked.report.coverage.textured_triangles, 2);
+
+        let mut behind = quad(-0.5);
+        behind.material = Some(scene.add_material(Material::pbr_metallic_roughness(
+            PbrMetallicRoughness {
+                base_color: [1.0, 0.0, 1.0, 1.0],
+                ..Default::default()
+            },
+        )));
+        scene.meshes[0].primitives.push(behind);
+        let layered = textured(&scene, &textures);
+        assert_eq!(quadrants(&layered), [RED, GREEN, BLUE, [true, false, true]]);
+        assert_eq!(
+            layered.report.coverage.covered_pixel_count,
+            opaque.report.coverage.covered_pixel_count
+        );
+    }
+
+    #[test]
+    fn unavailable_images_and_missing_uvs_fall_back_to_material_color() {
+        let (mut scene, mut textures, image) = checkerboard();
+        let missing = render(&scene, config(PreviewView::Front));
+        assert_eq!(missing.report.coverage.fallback_texture_triangles, 2);
+        assert_eq!(missing.report.coverage.textured_triangles, 0);
+        assert!(missing.report.coverage.covered_pixel_count > 0);
+        assert_eq!(quadrants(&missing), [[true; 3]; 4]);
+        textures.unsupported_images.insert(image);
+        assert_eq!(missing, textured(&scene, &textures));
+        textures.unsupported_images.remove(&image);
+        scene.meshes[0].primitives[0].texcoords.pop();
+        assert_eq!(missing, textured(&scene, &textures));
+    }
+
+    #[test]
+    fn corner_color_and_texture_transfer_multiply_in_linear_space() {
+        let (mut scene, mut textures, image) = checkerboard();
+        textures.images.insert(
+            image,
+            PreviewTexture::new(1, 1, vec![128, 128, 128, 255]).unwrap(),
+        );
+        scene.materials[0]
+            .pbr_metallic_roughness
+            .as_mut()
+            .unwrap()
+            .base_color = [1.0, 0.5, 1.0, 1.0];
+        scene.meshes[0].primitives[0].colors.push(ColorChannel::new(
+            AttributeDomain::Corner,
+            ColorInterpretation::LinearColor,
+            vec![[0.5, 1.5, f32::NAN, 1.0]; 6],
+        ));
+        let srgb = textured(&scene, &textures);
+        let p = pixel(&srgb, 56, 48);
+        assert!(
+            (75..95).contains(&p[0]) && p[0] == p[1] && p[2] == 0,
+            "{p:?}"
+        );
+        scene.materials[0].bindings[0].color_interpretation = ColorInterpretation::LinearColor;
+        let linear = textured(&scene, &textures);
+        let p = pixel(&linear, 56, 48);
+        assert!(
+            (115..135).contains(&p[0]) && p[0] == p[1] && p[2] == 0,
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn double_sided_backfaces_keep_their_color_and_diagnostic_count() {
+        let mut scene = Scene::new();
+        let mut front = quad(0.0);
+        front.material = Some(scene.add_material(Material::pbr_metallic_roughness(
+            PbrMetallicRoughness {
+                base_color: [0.0, 0.0, 1.0, 1.0],
+                ..Default::default()
+            },
+        )));
+        scene.add_mesh(LogicalMesh::new(vec![front]));
+        let config = config(PreviewView::Back);
+        let highlighted = render(&scene, config);
+        let crimson = pixel(&highlighted, 56, 48);
+        assert!(crimson[0] > crimson[2] && crimson[0] > 130, "{crimson:?}");
+        assert!(highlighted.report.coverage.backfacing_pixel_count > 0);
+        let plain = render(&scene, config.with_highlight_backfaces(false));
+        scene.materials[0].double_sided = true;
+        let double_sided = render(&scene, config);
+        assert_eq!(plain, double_sided);
+        assert_eq!(quadrants(&double_sided), [BLUE; 4]);
+        assert_eq!(highlighted.report.coverage, double_sided.report.coverage);
+    }
+
+    #[test]
+    fn albedo_geometry_is_charged_and_texture_dimensions_are_validated() {
+        let (scene, textures, _) = checkerboard();
+        let config = config(PreviewView::Front);
+        let clay = config.with_mode(PreviewMode::Clay).with_budget(
+            config
+                .budget
+                .with_max_memory_bytes(config.width as usize * config.height as usize * 8),
+        );
+        let PreviewError::BudgetExceeded { requested, .. } =
+            render_scene_preview(&scene, &clay, None).unwrap_err()
+        else {
+            panic!("expected a clay memory budget error");
+        };
+        let budget = config.budget.with_max_memory_bytes(requested);
+        render(&scene, clay.with_budget(budget));
+        assert!(matches!(
+            render_scene_preview_with_textures(&scene, &config.with_budget(budget), &textures, None),
+            Err(PreviewError::BudgetExceeded { resource: "memory_bytes", requested, limit }) if requested > limit
+        ));
+        for (width, height, pixels) in [
+            (0, 1, vec![]),
+            (1, 1, vec![0; 3]),
+            (u32::MAX, u32::MAX, vec![]),
+        ] {
+            assert!(matches!(
+                PreviewTexture::new(width, height, pixels),
+                Err(PreviewError::InvalidTexture)
+            ));
+        }
+    }
 }

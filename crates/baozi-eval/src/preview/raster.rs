@@ -2,6 +2,7 @@ use baozi_core::{CancellationToken, Vec3};
 
 use crate::{check_cancelled, checkpoint};
 
+use super::albedo::AlbedoTriangle;
 use super::budget::reserve;
 use super::camera::{Basis, Camera, Projected, Rect, Viewports};
 use super::geometry::{Geometry, Triangle};
@@ -67,27 +68,37 @@ impl Frame {
         camera: &Camera,
         basis: &Basis,
         config: &PreviewConfig,
-        geometry: &Geometry,
+        geometry: &mut Geometry<'_>,
         projected: &mut Vec<Projected>,
         cancellation: Option<&CancellationToken>,
-    ) -> Result<(), PreviewError> {
+    ) -> Result<usize, PreviewError> {
         projected.clear();
         for (index, vertex) in geometry.vertices.iter().enumerate() {
             checkpoint(cancellation, index)?;
             projected.push(camera.project(vertex.position));
         }
         let shading = Shading::new(config, camera, basis);
+        let mut textured_triangles = 0;
         for (index, triangle) in geometry.triangles.iter().enumerate() {
             checkpoint(cancellation, index)?;
             let points = triangle.indices.map(|vertex| projected[vertex]);
             let normals = triangle
                 .indices
                 .map(|vertex| geometry.vertices[vertex].normal);
-            if let Some(triangle) = RasterTriangle::new(points, normals, triangle, &shading) {
-                self.draw_triangle(camera.rect, &triangle, cancellation)?;
+            let albedo = geometry
+                .albedo
+                .as_mut()
+                .map(|triangles| &mut triangles[index]);
+            if let Some(triangle) =
+                RasterTriangle::new(points, normals, triangle, &shading, albedo.as_deref())
+            {
+                let shaded = self.draw_triangle(camera.rect, &triangle, cancellation)?;
+                if shaded && let Some(albedo) = albedo {
+                    textured_triangles += usize::from(albedo.record_sample());
+                }
             }
         }
-        Ok(())
+        Ok(textured_triangles)
     }
 
     fn draw_triangle(
@@ -95,9 +106,10 @@ impl Frame {
         rect: Rect,
         triangle: &RasterTriangle<'_>,
         cancellation: Option<&CancellationToken>,
-    ) -> Result<(), PreviewError> {
+    ) -> Result<bool, PreviewError> {
         let [left, right] = pixel_range(triangle.points.map(|p| p.x), rect.x, rect.right());
         let [top, bottom] = pixel_range(triangle.points.map(|p| p.y), rect.y, rect.bottom());
+        let mut shaded = false;
         for y in top..bottom {
             checkpoint(cancellation, y)?;
             for x in left..right {
@@ -123,13 +135,17 @@ impl Frame {
                 let index = y * self.width + x;
                 let depth = surface_depth(depth);
                 if depth.total_cmp(&surface_depth(self.depth[index])).is_lt() {
+                    shaded = true;
+                    let Some(rgb) = triangle.painter.color(weights, edges) else {
+                        continue;
+                    };
                     self.depth[index] =
                         f32::from_bits(depth.to_bits() | u32::from(triangle.backface));
-                    self.paint(index, triangle.painter.color(weights, edges));
+                    self.paint(index, rgb);
                 }
             }
         }
-        Ok(())
+        Ok(shaded)
     }
 
     pub(super) fn report_panel(
@@ -142,7 +158,10 @@ impl Frame {
         let rect = camera.rect;
         let mut covered_pixels = 0;
         let mut backfacing_pixels = 0;
-        let draw_silhouettes = matches!(mode, PreviewMode::Clay | PreviewMode::Meshlets);
+        let draw_silhouettes = matches!(
+            mode,
+            PreviewMode::Clay | PreviewMode::Meshlets | PreviewMode::Albedo
+        );
         let discontinuity = (0.06 + 2.0 / camera.scale) as f32;
         for y in rect.y..rect.bottom() {
             check_cancelled(cancellation)?;
@@ -200,22 +219,28 @@ impl<'a> RasterTriangle<'a> {
         mut normals: [Vec3; 3],
         triangle: &Triangle,
         shading: &'a Shading,
+        albedo: Option<&'a AlbedoTriangle<'a>>,
     ) -> Option<Self> {
         let [a, b, c] = points;
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if area == 0.0 {
             return None;
         }
-        if area < 0.0 {
+        let reverse = area < 0.0;
+        if reverse {
             points.swap(1, 2);
             normals.swap(1, 2);
         }
         let [a, b, c] = points;
         let edges = [Edge::new(b, c), Edge::new(c, a), Edge::new(a, b)];
         let backface = triangle.normal.dot(shading.toward) < 0.0;
-        let painter = shading.painter(triangle, normals, backface, || {
-            edges.map(|edge| edge.x.hypot(edge.y).recip())
-        });
+        let painter = shading.painter(
+            triangle,
+            normals,
+            backface,
+            albedo.map(|triangle| (triangle, reverse)),
+            || edges.map(|edge| edge.x.hypot(edge.y).recip()),
+        );
         Some(Self {
             points,
             edges,

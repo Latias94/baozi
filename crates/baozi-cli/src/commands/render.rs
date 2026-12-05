@@ -1,5 +1,7 @@
 //! Render CPU geometry previews and write their coverage reports.
 
+mod textures;
+
 use std::error::Error;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -9,7 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use baozi::CancellationToken;
 use baozi::eval::preview::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewLayout,
-    PreviewMode, PreviewReport, PreviewView, render_pose_preview, render_scene_preview,
+    PreviewMode, PreviewReport, PreviewTextures, PreviewView, render_pose_preview_with_textures,
+    render_scene_preview_with_textures,
 };
 use baozi::image_codec::encode_rgba8_png;
 use baozi::{Scene, eval::ScenePose};
@@ -154,9 +157,16 @@ pub(super) fn encode_preview(
     config: &PreviewConfig,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
+    let textures = if config.mode == PreviewMode::Albedo {
+        textures::decode_preview_textures(scene, config.budget.max_memory_bytes, cancellation)?
+    } else {
+        PreviewTextures::default()
+    };
     let rendered = match pose {
-        Some(pose) => render_pose_preview(scene, pose, config, Some(cancellation)),
-        None => render_scene_preview(scene, config, Some(cancellation)),
+        Some(pose) => {
+            render_pose_preview_with_textures(scene, pose, config, &textures, Some(cancellation))
+        }
+        None => render_scene_preview_with_textures(scene, config, &textures, Some(cancellation)),
     }?;
     let image = &rendered.image;
     let bytes = encode_rgba8_png(image.width, image.height, &image.rgba)?;
@@ -170,6 +180,7 @@ impl RenderMode {
             Self::Normals => "normals",
             Self::Wireframe => "wireframe",
             Self::Meshlets => "meshlets",
+            Self::Albedo => "albedo",
         }
     }
 }
@@ -181,6 +192,7 @@ impl From<RenderMode> for PreviewMode {
             RenderMode::Normals => Self::Normals,
             RenderMode::Wireframe => Self::Wireframe,
             RenderMode::Meshlets => Self::Meshlets,
+            RenderMode::Albedo => Self::Albedo,
         }
     }
 }
@@ -344,6 +356,8 @@ fn coverage_json(c: &CoverageReport) -> Value {
     json!({
         "is_empty_scene": c.is_empty_scene,
         "rendered_triangles": c.rendered_triangles,
+        "textured_triangles": c.textured_triangles,
+        "fallback_texture_triangles": c.fallback_texture_triangles,
         "rendered_instances": c.rendered_instances,
         "visible_mesh_instances": c.visible_mesh_instances,
         "hidden_instances": c.hidden_instances,

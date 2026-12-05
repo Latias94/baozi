@@ -1,4 +1,7 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::{error, fmt};
+
+use baozi_core::ImageId;
 
 use crate::EvalError;
 
@@ -15,6 +18,46 @@ pub enum PreviewMode {
     Wireframe,
     /// Distinct colors for meshlet partitions, modulated by clay lighting.
     Meshlets,
+    /// Base color factors and optional pre-decoded base-color/diffuse textures with light directional shading.
+    Albedo,
+}
+
+/// A validated, tightly packed RGBA8 texture with the top row first.
+///
+/// RGB bytes are interpreted according to the material binding, typically as sRGB.
+/// Alpha bytes are always linear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewTexture {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) rgba: Vec<u8>,
+}
+
+impl PreviewTexture {
+    /// Takes ownership of RGBA8 pixels. Both dimensions must be nonzero and the
+    /// buffer must contain exactly four bytes per pixel.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, PreviewError> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if width == 0 || height == 0 || expected != Some(rgba.len()) {
+            return Err(PreviewError::InvalidTexture);
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// Caller-provided image data for albedo previews, keyed by scene image ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreviewTextures {
+    /// Decoded RGBA8 images, borrowed by the renderer without copying the pixels.
+    pub images: BTreeMap<ImageId, PreviewTexture>,
+    /// Images explicitly marked unavailable. This takes precedence over `images`.
+    pub unsupported_images: BTreeSet<ImageId>,
 }
 
 /// Direction from which an orthographic panel views the scene.
@@ -250,6 +293,8 @@ pub enum PreviewError {
     Eval(EvalError),
     /// The requested dimensions are too small for the layout.
     InvalidConfig(String),
+    /// Texture dimensions or RGBA8 byte count are invalid.
+    InvalidTexture,
     /// Rendering would exceed a resource limit.
     BudgetExceeded {
         /// Name of the dimension, placement, geometry, or memory resource.
@@ -277,6 +322,9 @@ impl fmt::Display for PreviewError {
         match self {
             Self::Eval(error) => error.fmt(formatter),
             Self::InvalidConfig(message) => write!(formatter, "invalid preview config: {message}"),
+            Self::InvalidTexture => {
+                formatter.write_str("invalid RGBA8 preview texture dimensions or byte count")
+            }
             Self::BudgetExceeded {
                 resource,
                 requested,
@@ -343,6 +391,12 @@ pub struct CoverageReport {
     pub is_empty_scene: bool,
     /// Nondegenerate triangles submitted across placements, counted once for all views.
     pub rendered_triangles: usize,
+    /// Triangles that sampled a decoded base-color or diffuse texture in an albedo panel.
+    /// Each triangle is counted once across all panels, including samples discarded by alpha masking.
+    pub textured_triangles: usize,
+    /// Submitted albedo triangles with a base-color or diffuse binding that could not be
+    /// sampled because the image or usable UVs were unavailable, counted once across all panels.
+    pub fallback_texture_triangles: usize,
     /// Mesh instance placements that submitted at least one triangle.
     pub rendered_instances: usize,
     /// Mesh instance records with visible owners, including batches with zero placements.

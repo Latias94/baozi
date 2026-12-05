@@ -4,7 +4,9 @@ use baozi_core::{CancellationToken, Primitive, TopologyKind, Vec3};
 
 use crate::{EvalError, checkpoint};
 
+use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
 use super::geometry::{Geometry, Triangle, Vertex};
+use super::scene::SceneInput;
 use super::{CoverageReport, PreviewError};
 
 pub(super) fn visit_polygon_faces(
@@ -29,21 +31,27 @@ pub(super) fn visit_polygon_faces(
     Ok(())
 }
 
-pub(super) fn assemble(
-    primitive: &Primitive,
+pub(super) fn assemble<'scene>(
+    primitive: &'scene Primitive,
     base: usize,
-    geometry: &mut Geometry,
+    geometry: &mut Geometry<'scene>,
     coverage: &mut CoverageReport,
     flip_scene_winding: bool,
     is_reflected: impl Fn(usize) -> bool,
-    cancellation: Option<&CancellationToken>,
+    input: &SceneInput<'scene>,
 ) -> Result<(), PreviewError> {
+    let cancellation = input.cancellation;
+    let albedo = geometry
+        .albedo
+        .as_mut()
+        .map(|output| (PrimitiveAlbedo::new(input, primitive), output));
     let mut faces = Faces {
         primitive,
         base,
         coverage,
         vertices: &geometry.vertices,
         triangles: &mut geometry.triangles,
+        albedo,
     };
     if primitive.topology == TopologyKind::Polygons {
         visit_polygon_faces(primitive, cancellation, |face, corners| {
@@ -72,16 +80,17 @@ pub(super) fn assemble(
     Ok(())
 }
 
-struct Faces<'a> {
+struct Faces<'a, 'scene> {
     primitive: &'a Primitive,
     base: usize,
     vertices: &'a [Vertex],
     triangles: &'a mut Vec<Triangle>,
     coverage: &'a mut CoverageReport,
+    albedo: Option<(PrimitiveAlbedo<'scene>, &'a mut Vec<AlbedoTriangle<'scene>>)>,
 }
 
-impl Faces<'_> {
-    fn triangle(&mut self, corners: [usize; 3], reverse: bool) -> Result<bool, EvalError> {
+impl Faces<'_, '_> {
+    fn triangle(&mut self, mut corners: [usize; 3], reverse: bool) -> Result<bool, EvalError> {
         let mut indices = [0; 3];
         for (index, corner) in indices.iter_mut().zip(corners) {
             *index = self.base
@@ -94,6 +103,7 @@ impl Faces<'_> {
         }
         if reverse {
             indices.swap(1, 2);
+            corners.swap(1, 2);
         }
         let points = indices.map(|index| self.vertices[index].position);
         let Some(normal) = geometric_normal(points) else {
@@ -105,6 +115,13 @@ impl Faces<'_> {
             normal,
             color: [0; 3],
         });
+        if let Some((source, output)) = &mut self.albedo {
+            output.push(source.triangle(
+                corners,
+                indices.map(|index| index - self.base),
+                self.coverage,
+            ));
+        }
         Ok(true)
     }
 

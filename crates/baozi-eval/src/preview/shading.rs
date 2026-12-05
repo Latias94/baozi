@@ -1,5 +1,6 @@
-use baozi_core::Vec3;
+use baozi_core::{ColorInterpretation, Vec3};
 
+use super::albedo::AlbedoTriangle;
 use super::camera::{Basis, Camera};
 use super::geometry::Triangle;
 use super::raster::mix;
@@ -29,13 +30,14 @@ impl Shading {
         }
     }
 
-    pub(super) fn painter(
-        &self,
+    pub(super) fn painter<'a>(
+        &'a self,
         triangle: &Triangle,
         normals: [Vec3; 3],
         backface: bool,
+        albedo: Option<(&'a AlbedoTriangle<'a>, bool)>,
         edge_scales: impl FnOnce() -> [f64; 3],
-    ) -> Painter<'_> {
+    ) -> Painter<'a> {
         let highlight = backface && self.highlight_backfaces;
         if self.mode == PreviewMode::Wireframe {
             let (fill, stroke) = if highlight {
@@ -67,6 +69,14 @@ impl Shading {
                 triangle.normal
             }
         });
+        if let Some((triangle, reverse)) = albedo {
+            return Painter::Albedo {
+                triangle,
+                normals,
+                surface,
+                reverse,
+            };
+        }
         if normals[0] == normals[1] && normals[1] == normals[2] {
             Painter::Flat(surface.color(normals[0]))
         } else {
@@ -81,6 +91,12 @@ pub(super) enum Painter<'a> {
         normals: [Vec3; 3],
         surface: Surface<'a>,
     },
+    Albedo {
+        triangle: &'a AlbedoTriangle<'a>,
+        normals: [Vec3; 3],
+        surface: Surface<'a>,
+        reverse: bool,
+    },
     Wire {
         fill: [u8; 3],
         stroke: [u8; 3],
@@ -89,8 +105,8 @@ pub(super) enum Painter<'a> {
 }
 
 impl Painter<'_> {
-    pub(super) fn color(&self, weights: [f64; 3], edges: [f64; 3]) -> [u8; 3] {
-        match *self {
+    pub(super) fn color(&self, mut weights: [f64; 3], edges: [f64; 3]) -> Option<[u8; 3]> {
+        Some(match *self {
             Self::Flat(rgb) => rgb,
             Self::Smooth {
                 normals: [a, b, c],
@@ -98,6 +114,20 @@ impl Painter<'_> {
             } => {
                 let [x, y, z] = weights.map(|weight| weight as f32);
                 surface.color((a * x + b * y + c * z).normalize_or_zero())
+            }
+            Self::Albedo {
+                triangle,
+                normals: [a, b, c],
+                surface,
+                reverse,
+            } => {
+                let [x, y, z] = weights.map(|weight| weight as f32);
+                let normal = (a * x + b * y + c * z).normalize_or_zero();
+                if reverse {
+                    weights.swap(1, 2);
+                }
+                let color = triangle.color(weights)?;
+                surface.albedo(color, normal, triangle.double_sided)
             }
             Self::Wire {
                 fill,
@@ -111,7 +141,7 @@ impl Painter<'_> {
                     .fold(f64::INFINITY, f64::min);
                 mix(fill, stroke, (1.35 - distance).clamp(0.0, 1.0) as f32)
             }
-        }
+        })
     }
 }
 
@@ -124,6 +154,19 @@ pub(super) struct Surface<'a> {
 }
 
 impl Surface<'_> {
+    fn albedo(self, color: [f32; 3], normal: Vec3, double_sided: bool) -> [u8; 3] {
+        let normal = if self.backface { -normal } else { normal };
+        let directional = normal.dot(self.shading.key).clamp(0.0, 1.0);
+        let light = 0.68 + 0.32 * directional;
+        let rgb = ColorInterpretation::linear_to_srgb_rgb(color.map(|channel| channel * light))
+            .map(|channel| (channel * 255.0).round() as u8);
+        if self.highlight && !double_sided {
+            mix(rgb, CRIMSON, 0.72)
+        } else {
+            rgb
+        }
+    }
+
     fn color(self, normal: Vec3) -> [u8; 3] {
         if self.shading.mode == PreviewMode::Normals {
             let rgb = normal
