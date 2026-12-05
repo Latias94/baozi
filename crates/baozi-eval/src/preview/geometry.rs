@@ -8,7 +8,7 @@ use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
 use super::budget::{Admission, reserve};
 use super::contact::ContactPaint;
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
-use super::shaded::{FrameScratch, PrimitiveShaded, ShadedTriangle};
+use super::shaded::{FrameScratch, MaterialSamples, PrimitiveShaded, ShadedTriangle};
 use super::topology::{FaceAppearance, FaceInput, assemble, geometric_normal};
 use super::{CoverageReport, PreviewError, PreviewMode};
 
@@ -71,16 +71,23 @@ impl<'scene> Geometry<'scene> {
             input,
             scratch,
             frames: FrameScratch::default(),
+            material_samples: std::mem::take(&mut admission.material_samples),
             next_color: 0,
         };
         let mut body_index = 0;
         scene.visit_meshes(|source| {
+            let weights =
+                if builder.input.mode == PreviewMode::Shaded && source.placement_count() != 0 {
+                    source.morph_weights(scene)?
+                } else {
+                    &[]
+                };
             for placement in 0..source.placement_count() {
                 checkpoint(scene.cancellation, placement)?;
                 let first_triangle = geometry.triangles.len();
                 for primitive in source.primitives(placement) {
                     check_cancelled(scene.cancellation)?;
-                    builder.append(&mut geometry, &primitive, coverage, body_index)?;
+                    builder.append(&mut geometry, &primitive, weights, coverage, body_index)?;
                 }
                 body_index += 1;
                 if geometry.triangles.len() > first_triangle {
@@ -96,12 +103,27 @@ impl<'scene> Geometry<'scene> {
         coverage.rendered_triangles = geometry.triangles.len();
         Ok(geometry)
     }
+
+    pub(super) fn fallback_tangent_triangles(
+        &self,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<usize, PreviewError> {
+        let mut count = 0;
+        if let Some(triangles) = &self.shaded {
+            for (index, triangle) in triangles.iter().enumerate() {
+                checkpoint(cancellation, index)?;
+                count += usize::from(triangle.used_tangent_fallback());
+            }
+        }
+        Ok(count)
+    }
 }
 
 struct Builder<'a, 'scene> {
     input: BuildInput<'a, 'scene>,
     scratch: &'a mut EvaluatedPrimitive,
     frames: FrameScratch,
+    material_samples: MaterialSamples,
     next_color: usize,
 }
 
@@ -110,6 +132,7 @@ impl<'scene> Builder<'_, 'scene> {
         &mut self,
         geometry: &mut Geometry<'scene>,
         placed: &PrimitivePlacement<'scene>,
+        weights: &[f32],
         coverage: &mut CoverageReport,
         body_index: usize,
     ) -> Result<(), PreviewError> {
@@ -120,7 +143,7 @@ impl<'scene> Builder<'_, 'scene> {
                 TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan
             ) && primitive.face_count() != 0)
         {
-            self.surface(geometry, placed, coverage, body_index)?;
+            self.surface(geometry, placed, weights, coverage, body_index)?;
         }
         Ok(())
     }
@@ -129,6 +152,7 @@ impl<'scene> Builder<'_, 'scene> {
         &mut self,
         geometry: &mut Geometry<'scene>,
         placed: &PrimitivePlacement<'scene>,
+        weights: &[f32],
         coverage: &mut CoverageReport,
         body_index: usize,
     ) -> Result<(), PreviewError> {
@@ -155,21 +179,21 @@ impl<'scene> Builder<'_, 'scene> {
                 FaceAppearance::Albedo(&albedo)
             }
             PreviewMode::Shaded => {
-                shaded = PrimitiveShaded::new(input, placed.primitive);
-                sampled = if shaded.uses_frames() && placed.primitive.normals.is_some()
-                    || shaded.uses_tangents()
-                {
+                let sample = self.material_samples.get(placed.primitive.material);
+                shaded = PrimitiveShaded::new(input, placed.primitive, sample);
+                let streams = shaded.frame_streams(placed.primitive);
+                let active = streams.active_morphs(placed.primitive, weights, cancellation)?;
+                sampled = if streams.has_attributes() {
                     placed.sampled_placement_with_wide_worlds(input, self.input.wide)?
                 } else {
                     None
                 };
                 let frames = self.frames.attributes(
-                    placed.primitive,
+                    streams,
                     sampled
                         .as_ref()
                         .map(|(placement, morphs)| (placement, *morphs)),
-                    shaded.uses_frames(),
-                    shaded.uses_tangents(),
+                    active,
                 )?;
                 FaceAppearance::Shaded(&shaded, frames)
             }

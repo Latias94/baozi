@@ -41,7 +41,7 @@ pub struct ContactBody {
     pub node: Option<NodeId>,
     /// Index within the placement list, or zero for an unbatched or unplaced mesh.
     pub placement_index: usize,
-    /// Whether skin influences or nonzero morph weights are active at this sample.
+    /// Whether active skin influences or morph weights were detected during extraction.
     pub deformed: bool,
 }
 
@@ -169,7 +169,8 @@ pub struct ContactDiagnostics {
 pub struct ContactAuditReport {
     /// Total visible body count, including bodies not extracted within budget.
     pub body_count: usize,
-    /// Body identities in stable source order. May be a prefix if extraction exhausted its budget.
+    /// Body identities in stable source order, including identities used by retained examples
+    /// of omitted pairs. May be a prefix of all visible bodies.
     pub bodies: Vec<ContactBody>,
     /// Retained pairs, sorted by decreasing severity and then increasing body IDs.
     pub pairs: Vec<ContactPairReport>,
@@ -196,9 +197,11 @@ pub struct ContactAnalysis {
     /// Physical results and budget diagnostics.
     pub report: ContactAuditReport,
     pub(super) body_marks: Vec<ContactClassification>,
-    pub(super) triangles: Vec<(ContactTriangleRef, ContactClassification)>,
+    pub(super) triangles: Vec<ContactTriangleMark>,
     pub(super) extraction_incomplete: bool,
 }
+
+pub(super) type ContactTriangleMark = (ContactTriangleRef, ContactClassification);
 
 impl ContactAnalysis {
     /// Returns visualization severity for a whole body, including containment and unknown work.
@@ -215,13 +218,46 @@ impl ContactAnalysis {
     ///
     /// Exempted near gaps are shown as contact without altering the physical pair report.
     pub fn triangle_classification(&self, triangle: ContactTriangleRef) -> ContactClassification {
-        let mark = self
-            .triangles
+        self.triangle_mark(triangle)
+            .unwrap_or_default()
+            .max(self.body_classification(triangle.body_index))
+    }
+
+    pub(crate) fn triangle_mark(
+        &self,
+        triangle: ContactTriangleRef,
+    ) -> Option<ContactClassification> {
+        self.triangles
             .binary_search_by_key(&triangle, |&(key, _)| key)
-            .map_or(ContactClassification::Disjoint, |index| {
-                self.triangles[index].1
-            });
-        mark.max(self.body_classification(triangle.body_index))
+            .ok()
+            .map(|index| self.triangles[index].1)
+    }
+
+    pub(crate) fn extracted_body(&self, body_index: usize) -> bool {
+        body_index < self.body_marks.len()
+    }
+
+    pub(crate) fn bytes(&self) -> Option<usize> {
+        self.report
+            .bodies
+            .capacity()
+            .checked_mul(size_of::<ContactBody>())?
+            .checked_add(
+                self.report
+                    .pairs
+                    .capacity()
+                    .checked_mul(size_of::<ContactPairReport>())?,
+            )?
+            .checked_add(
+                self.body_marks
+                    .capacity()
+                    .checked_mul(size_of::<ContactClassification>())?,
+            )?
+            .checked_add(
+                self.triangles
+                    .capacity()
+                    .checked_mul(size_of::<ContactTriangleMark>())?,
+            )
     }
 
     pub(super) fn mark_body(&mut self, body: usize, mark: ContactClassification) {

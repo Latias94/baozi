@@ -8,8 +8,8 @@ use baozi_eval::{
 
 use super::mating::horizontal_pair;
 use crate::{
-    analyze, assert_close, assert_finding, contact_audit_config, cuboid, has_finding,
-    instanced_pair, only_pair, translation,
+    analyze, assert_close, assert_finding, attach, contact_audit_config, cuboid, has_finding,
+    instanced_pair, only_pair, translation, triangle,
 };
 
 #[test]
@@ -214,4 +214,108 @@ fn contact_preview_and_sampled_audit_apply_the_same_wide_pose_budget() {
     let preview = PreviewConfig::default().with_width(64).with_height(64);
     let output = render_pose_contact_preview(&scene, &pose, &preview, &config, None).unwrap();
     assert_eq!(output.report.contacts.as_ref(), Some(&audit.report));
+}
+
+#[test]
+fn large_pair_detail_limit_cannot_spend_the_classification_budget() {
+    let mut scene = Scene::new();
+    for index in 0..100 {
+        let x = f64::from(index) * 3.0;
+        scene.add_mesh(LogicalMesh::new(vec![triangle([
+            [x, 0.0, 0.0],
+            [x + 1.0, 0.0, 0.0],
+            [x, 1.0, 0.0],
+        ])]));
+    }
+    for limit in [0, 256, 4950] {
+        let mut config = contact_audit_config();
+        config.contacts.max_memory_bytes = 256 * 1024;
+        config.contacts.max_reported_pairs = limit;
+        let audit = audit_scene(&scene, &config, None, None).unwrap();
+        let report = audit.contacts.as_ref().unwrap();
+        assert_eq!(report.status_counts.disjoint, 4950, "limit {limit}");
+        assert_eq!(report.status_counts.unknown, 0);
+        assert!(!report.incomplete);
+        assert!(
+            !audit
+                .findings
+                .iter()
+                .any(|f| f.code.starts_with("contact."))
+        );
+        assert!(report.pairs.len() <= limit);
+        assert_eq!(report.pairs.is_empty(), limit == 0);
+    }
+}
+
+#[test]
+fn omitted_body_pairs_rank_ahead_of_disjoint_and_resolve_to_body_ids() {
+    let mut scene = Scene::new();
+    for x in [0.0, 3.0, 6.0] {
+        scene.add_mesh(LogicalMesh::new(vec![cuboid(
+            [x, 0.0, 0.0],
+            [x + 1.0, 1.0, 1.0],
+        )]));
+    }
+    let mut config = ContactAuditConfig::default();
+    config.max_bodies = 2;
+    config.max_reported_pairs = 1;
+    let report = analyze_scene_contacts(&scene, &config, None)
+        .unwrap()
+        .report;
+    assert_eq!(report.status_counts.unknown, 2);
+    assert_eq!(report.status_counts.disjoint, 1);
+    assert_eq!(report.unexamined_pairs, 2);
+    let [example] = report.pairs.as_slice() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(example.classification, ContactClassification::Unknown);
+    assert_eq!(
+        example.unknown_reason,
+        Some(ContactUnknownReason::BudgetExceeded)
+    );
+    assert_eq!([example.body_a, example.body_b], [0, 2]);
+    assert_eq!(report.bodies[example.body_a].mesh.index(), 0);
+    assert_eq!(report.bodies[example.body_b].mesh.index(), 2);
+}
+
+#[test]
+fn missing_geometry_reports_unknown_only_when_there_are_pairs() {
+    let mut scene = Scene::new();
+    let mut config = contact_audit_config();
+    config.contacts.max_bodies = 0;
+    for unknown_pairs in [0, 1] {
+        scene.add_mesh(LogicalMesh::new(vec![cuboid([0.0; 3], [1.0; 3])]));
+        let audit = audit_scene(&scene, &config, None, None).unwrap();
+        let report = audit.contacts.as_ref().unwrap();
+        assert!(report.incomplete);
+        assert_eq!(report.status_counts.unknown, unknown_pairs);
+        assert_eq!(report.unexamined_pairs, unknown_pairs);
+        if unknown_pairs == 0 {
+            assert!(!has_finding(&audit, "contact.unknown"));
+        } else {
+            assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
+        }
+    }
+}
+
+#[test]
+fn a_failed_third_body_extraction_leaves_earlier_pairs_enough_memory() {
+    let mut scene = instanced_pair(
+        vec![cuboid([0.0; 3], [1.0; 3])],
+        vec![cuboid([0.5, 0.25, 0.125], [1.5, 1.25, 1.125])],
+    );
+    let mut large = triangle([[10.0, 0.0, 0.0], [11.0, 0.0, 0.0], [10.0, 1.0, 0.0]]);
+    large.indices = Some([0, 1, 2].repeat(360));
+    let third = scene.add_root_node(Node::new());
+    attach(&mut scene, third, vec![large]);
+    let mut config = ContactAuditConfig::default();
+    config.max_reported_pairs = 0;
+    config.max_memory_bytes = 65_200;
+    let report = analyze_scene_contacts(&scene, &config, None)
+        .unwrap()
+        .report;
+    assert_eq!(report.bodies.len(), 2);
+    assert_eq!(report.status_counts.intersecting, 1);
+    assert_eq!(report.status_counts.unknown, 2);
+    assert_eq!(report.unexamined_pairs, 2);
 }

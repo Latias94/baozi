@@ -124,7 +124,7 @@ pub struct PreviewBudget {
     pub max_width: u32,
     /// Maximum output height in pixels.
     pub max_height: u32,
-    /// Maximum estimated bytes for image, depth, and working geometry buffers.
+    /// Maximum estimated bytes for rendering, including owned pose and contact work in wide modes.
     pub max_memory_bytes: usize,
     /// Maximum candidate triangle count across all placements, before degeneracy checks.
     pub max_triangles: usize,

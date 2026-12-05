@@ -1,9 +1,9 @@
 use baozi_core::{
-    AttributeDomain, Primitive, SceneSpace, TangentBasis, TextureBinding, UvOrigin, Vec3,
+    AttributeDomain, CancellationToken, Primitive, TangentBasis, TextureBinding, Vec3,
 };
 
-use crate::EvalError;
 use crate::deform::{Morphs, PlacedPrimitive};
+use crate::{EvalError, checkpoint};
 
 use super::super::CoverageReport;
 use super::super::albedo::attribute_index;
@@ -18,51 +18,107 @@ pub(in crate::preview) struct FrameScratch {
 impl FrameScratch {
     pub(in crate::preview) fn attributes<'a>(
         &'a mut self,
-        primitive: &'a Primitive,
+        streams: FrameStreams<'a>,
         placement: Option<(&'a PlacedPrimitive<'a>, Morphs<'a>)>,
-        lit: bool,
-        mapped: bool,
+        active: FrameMorphs,
     ) -> Result<CornerAttributes<'a>, EvalError> {
-        let mut attributes = CornerAttributes::default();
+        let FrameStreams {
+            mut normals,
+            mut tangents,
+        } = streams;
+        if let Some((_, morphs)) = placement {
+            if let Some((_, values)) = normals.as_mut().filter(|_| active.normals) {
+                self.normals
+                    .try_reserve_exact(values.len().saturating_sub(self.normals.len()))?;
+                morphs.copy_normals(values, values.len(), &mut self.normals)?;
+                *values = &self.normals;
+            }
+            if let Some(tangents) = tangents.as_mut().filter(|_| active.tangents) {
+                self.tangents
+                    .try_reserve_exact(tangents.values.len().saturating_sub(self.tangents.len()))?;
+                morphs.copy_tangents(tangents.values, tangents.values.len(), &mut self.tangents)?;
+                tangents.values = &self.tangents;
+            }
+        }
+        Ok(CornerAttributes {
+            placement: placement.map(|(placed, _)| placed),
+            normals,
+            tangents,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(in crate::preview) struct FrameMorphs {
+    pub(in crate::preview) normals: bool,
+    pub(in crate::preview) tangents: bool,
+}
+
+#[derive(Default)]
+pub(in crate::preview) struct FrameStreams<'a> {
+    normals: Option<(AttributeDomain, &'a [[f32; 3]])>,
+    tangents: Option<TangentStream<'a>>,
+}
+
+impl<'a> FrameStreams<'a> {
+    pub(super) fn new(primitive: &'a Primitive, lit: bool, map: Option<NormalMapFrame>) -> Self {
         if !lit {
-            return Ok(attributes);
+            return Self::default();
         }
-        let vertices = primitive.positions.len();
-        let morphs = placement
-            .filter(|_| !primitive.morph_deltas.is_empty())
-            .map(|(_, morphs)| morphs);
-        attributes.placement = placement.map(|(placed, _)| placed);
-        if let Some(normals) = &primitive.normals {
-            let mut values = normals.values.as_slice();
-            if let Some(morphs) = morphs
-                .filter(|_| normals.domain == AttributeDomain::Vertex && values.len() == vertices)
-            {
-                morphs.copy_normals(values, vertices, &mut self.normals)?;
-                values = &self.normals;
-            }
-            attributes.normals = Some((normals.domain, values));
-        }
-        if let Some(tangents) = primitive.tangents.as_ref().filter(|tangents| {
-            mapped
-                && matches!(
-                    tangents.basis,
+        let normals = primitive
+            .normals
+            .as_ref()
+            .map(|normals| (normals.domain, normals.values.as_slice()));
+        let tangents = map
+            .filter(|map| map.authored_transform.is_some())
+            .and_then(|map| {
+                let tangent = primitive.tangents.as_ref()?;
+                let uv_set = tangent.uv_set();
+                (matches!(
+                    tangent.basis,
                     TangentBasis::SignInW | TangentBasis::MikkTSpace(_)
-                )
-        }) {
-            let mut values = tangents.values.as_slice();
-            if let Some(morphs) = morphs
-                .filter(|_| tangents.domain == AttributeDomain::Vertex && values.len() == vertices)
-            {
-                morphs.copy_tangents(values, vertices, &mut self.tangents)?;
-                values = &self.tangents;
-            }
-            attributes.tangents = Some(TangentStream {
-                domain: tangents.domain,
-                values,
-                uv_set: tangents.uv_set(),
+                ) && uv_set.is_none_or(|uv_set| uv_set == map.uv_set))
+                .then_some(TangentStream {
+                    domain: tangent.domain,
+                    values: &tangent.values,
+                    uv_set,
+                })
             });
+        Self { normals, tangents }
+    }
+
+    pub(in crate::preview) fn has_attributes(&self) -> bool {
+        self.normals.is_some() || self.tangents.is_some()
+    }
+
+    pub(in crate::preview) fn active_morphs(
+        &self,
+        primitive: &Primitive,
+        weights: &[f32],
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<FrameMorphs, EvalError> {
+        let vertices = primitive.positions.len();
+        let normal_rows = self.normals.is_some_and(|(domain, values)| {
+            domain == AttributeDomain::Vertex && values.len() == vertices
+        });
+        let tangent_rows = self.tangents.is_some_and(|tangents| {
+            tangents.domain == AttributeDomain::Vertex && tangents.values.len() == vertices
+        });
+        let mut active = FrameMorphs::default();
+        if !normal_rows && !tangent_rows {
+            return Ok(active);
         }
-        Ok(attributes)
+        for (index, (delta, &weight)) in primitive.morph_deltas.iter().zip(weights).enumerate() {
+            checkpoint(cancellation, index)?;
+            if weight != 0.0 {
+                active.normals |= normal_rows && delta.normals.is_some();
+                active.tangents |= tangent_rows && delta.tangents.is_some();
+                if active.normals == normal_rows && active.tangents == tangent_rows {
+                    break;
+                }
+            }
+        }
+        Ok(active)
     }
 }
 
@@ -117,8 +173,11 @@ impl CornerAttributes<'_> {
         coverage.fallback_normal_triangles += usize::from(fallback_normal);
         if let Some((map, uv)) = normal_map {
             frames.derivatives = UvDerivatives::new(triangle.points, uv);
-            frames.authored = self.authored_tangents(triangle, map, frames.normals)?;
-            coverage.fallback_tangent_triangles += usize::from(frames.authored.is_none());
+            frames.tangents = self.authored_tangents(triangle, map, &frames)?;
+            if frames.tangents.is_none() {
+                frames.used_tangent_fallback = true;
+                frames.tangents = frames.derivatives.corners(frames.normals);
+            }
         }
         Ok(frames)
     }
@@ -127,8 +186,8 @@ impl CornerAttributes<'_> {
         &self,
         triangle: TriangleSource,
         map: NormalMapFrame,
-        normals: [Vec3; 3],
-    ) -> Result<Option<AuthoredTangents>, EvalError> {
+        frames: &SurfaceFrames,
+    ) -> Result<Option<CornerTangents>, EvalError> {
         let Some(TangentStream {
             domain,
             values,
@@ -137,12 +196,9 @@ impl CornerAttributes<'_> {
         else {
             return Ok(None);
         };
-        let Some([u, v, orientation]) = map.transform else {
+        let Some([u, orientation]) = map.authored_transform else {
             return Ok(None);
         };
-        if uv_set.is_some_and(|uv_set| uv_set != map.uv_set) {
-            return Ok(None);
-        }
         let mut directions = [Vec3::ZERO; 3];
         let mut handedness = None;
         for (i, direction) in directions.iter_mut().enumerate() {
@@ -155,23 +211,25 @@ impl CornerAttributes<'_> {
                 return Ok(None);
             };
             let [x, y, z, sign] = if let Some(placement) = self.placement {
-                placement.tangent_at(vertex, authored, normals[i].to_array())?
+                placement.tangent_at(vertex, authored, frames.normals[i].to_array())?
             } else {
                 authored
             };
-            let tangent = orthogonalize(Vec3::new(x, y, z), normals[i]);
+            let tangent = orthogonalize(Vec3::new(x, y, z).normalize_or_zero(), frames.normals[i]);
             if tangent == Vec3::ZERO
                 || !matches!(sign, -1.0 | 1.0)
                 || sign != *handedness.get_or_insert(sign)
             {
                 return Ok(None);
             }
-            let bitangent = normals[i].cross(tangent) * sign;
-            *direction = (u * tangent + v * bitangent).normalize_or_zero();
+            *direction = u * tangent;
         }
-        Ok(Some(AuthoredTangents {
+        // A known UV set lets raw-UV and image-up Mikk frames use the same orientation.
+        let authored_sign = (uv_set.is_none() || frames.derivatives.sign.is_none())
+            .then(|| handedness.unwrap_or(1.0) * orientation);
+        Ok(Some(CornerTangents {
             directions,
-            sign: handedness.unwrap_or(1.0) * orientation,
+            authored_sign,
         }))
     }
 }
@@ -179,33 +237,20 @@ impl CornerAttributes<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct NormalMapFrame {
     uv_set: u32,
-    transform: Option<[f32; 3]>,
+    authored_transform: Option<[f32; 2]>,
     strength: f32,
     reconstruct_z: bool,
 }
 
 impl NormalMapFrame {
-    pub(super) fn new(binding: &TextureBinding, space: SceneSpace) -> Self {
-        let ([[u_from_u, u_from_v], [v_from_u, v_from_v]], _) = binding.transform.to_affine2d();
-        let determinant = u_from_u * v_from_v - u_from_v * v_from_u;
-        let image_up = if space.uv_origin == Some(UvOrigin::BottomLeft) {
-            1.0
-        } else {
-            -1.0
-        };
-        let transform = (determinant != 0.0).then(|| {
-            // The first column of the inverse UV Jacobian expressed in the image-up frame.
-            let sign = determinant.signum();
-            let scale = v_from_u.abs().max(v_from_v.abs());
-            [
-                (v_from_v * sign / scale) as f32,
-                (-v_from_u * sign * image_up / scale) as f32,
-                sign as f32,
-            ]
-        });
+    pub(super) fn new(binding: &TextureBinding) -> Self {
+        let ([[u, _], [v_from_u, v]], _) = binding.transform.to_affine2d();
+        // Mixing the axes needs position derivatives, which retain each axis's scale.
+        let authored_transform = (v_from_u == 0.0 && u != 0.0 && v != 0.0)
+            .then(|| [u.signum() as f32, (u * v).signum() as f32]);
         Self {
             uv_set: binding.uv_set,
-            transform,
+            authored_transform,
             strength: binding.strength,
             reconstruct_z: binding.swizzle.lane_count() == 2,
         }
@@ -236,13 +281,14 @@ impl NormalMapFrame {
 pub(super) struct SurfaceFrames {
     geometric: Vec3,
     normals: [Vec3; 3],
-    authored: Option<AuthoredTangents>,
+    tangents: Option<CornerTangents>,
     derivatives: UvDerivatives,
+    pub(super) used_tangent_fallback: bool,
 }
 
-struct AuthoredTangents {
+struct CornerTangents {
     directions: [Vec3; 3],
-    sign: f32,
+    authored_sign: Option<f32>,
 }
 
 impl SurfaceFrames {
@@ -250,13 +296,14 @@ impl SurfaceFrames {
         Self {
             geometric: normal,
             normals: [normal; 3],
-            authored: None,
+            tangents: None,
             derivatives: UvDerivatives::default(),
+            used_tangent_fallback: false,
         }
     }
 
     pub(super) fn normal(
-        &self,
+        &mut self,
         weights: [f64; 3],
         map: Option<(NormalMapFrame, [f32; 4])>,
         backface: bool,
@@ -268,13 +315,21 @@ impl SurfaceFrames {
         }
         if let Some((map, sample)) = map {
             let (tangent, sign) = self
-                .authored
+                .tangents
                 .as_ref()
-                .and_then(|authored| {
-                    let tangent = orthogonalize(interpolate(authored.directions, weights), normal);
-                    (tangent != Vec3::ZERO).then_some((tangent, authored.sign))
+                .and_then(|corners| {
+                    let tangent = orthogonalize(interpolate(corners.directions, weights), normal);
+                    (tangent != Vec3::ZERO).then(|| {
+                        let sign = corners
+                            .authored_sign
+                            .unwrap_or_else(|| self.derivatives.handedness(normal, self.geometric));
+                        (tangent, sign)
+                    })
                 })
-                .unwrap_or_else(|| self.derivatives.frame(normal));
+                .unwrap_or_else(|| {
+                    self.used_tangent_fallback = true;
+                    self.derivatives.frame(normal, self.geometric)
+                });
             let bitangent = normal.cross(tangent) * sign;
             let sample = map.decode(sample);
             let mapped =
@@ -290,7 +345,7 @@ impl SurfaceFrames {
 #[derive(Default)]
 struct UvDerivatives {
     tangent: Vec3,
-    bitangent: Vec3,
+    sign: Option<f32>,
 }
 
 impl UvDerivatives {
@@ -310,33 +365,43 @@ impl UvDerivatives {
         let first = (b - a).to_array().map(f64::from);
         let second = (c - a).to_array().map(f64::from);
         let sign = determinant.signum();
-        let direction = |j, k| {
-            let values = std::array::from_fn(|i| (first[i] * j - second[i] * k) * sign);
-            let length = values.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if length == 0.0 {
-                Vec3::ZERO
-            } else {
-                Vec3::from(values.map(|value| (value / length) as f32))
-            }
-        };
-        // Texture coordinates here address top-first image rows, so increasing V points down.
+        let values = std::array::from_fn(|i| (first[i] * v2 - second[i] * v1) * sign);
+        let length = values.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if length == 0.0 {
+            return Self::default();
+        }
+        // UVs address top-first rows. Negate V's orientation for the image-up frame.
         Self {
-            tangent: direction(v2, v1),
-            bitangent: direction(u2, u1),
+            tangent: Vec3::from(values.map(|value| (value / length) as f32)),
+            sign: Some(-sign as f32),
         }
     }
 
-    fn frame(&self, normal: Vec3) -> (Vec3, f32) {
+    fn corners(&self, normals: [Vec3; 3]) -> Option<CornerTangents> {
+        self.sign?;
+        let directions = normals.map(|normal| orthogonalize(self.tangent, normal));
+        (!directions.contains(&Vec3::ZERO)).then_some(CornerTangents {
+            directions,
+            authored_sign: None,
+        })
+    }
+
+    fn handedness(&self, normal: Vec3, geometric: Vec3) -> f32 {
+        let sign = self.sign.unwrap_or(1.0);
+        // The derivative cross product is parallel to the geometric normal.
+        if normal.dot(geometric) < 0.0 {
+            -sign
+        } else {
+            sign
+        }
+    }
+
+    fn frame(&self, normal: Vec3, geometric: Vec3) -> (Vec3, f32) {
         let tangent = orthogonalize(self.tangent, normal);
         if tangent == Vec3::ZERO {
             return (orthogonal_tangent(normal), 1.0);
         }
-        let sign = if normal.cross(tangent).dot(self.bitangent) < 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
-        (tangent, sign)
+        (tangent, self.handedness(normal, geometric))
     }
 }
 
@@ -345,7 +410,6 @@ fn interpolate([a, b, c]: [Vec3; 3], [x, y, z]: [f32; 3]) -> Vec3 {
 }
 
 fn orthogonalize(tangent: Vec3, normal: Vec3) -> Vec3 {
-    let tangent = tangent.normalize_or_zero();
     let projected = tangent - normal * tangent.dot(normal);
     if projected.dot(projected) > 1e-12 {
         projected.normalize_or_zero()

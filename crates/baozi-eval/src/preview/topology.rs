@@ -90,9 +90,12 @@ pub(super) fn assemble<'scene>(
     } else {
         for face in 0..primitive.face_count() {
             checkpoint(cancellation, face)?;
-            let corners = primitive
-                .triangle_corners(face)
-                .ok_or(EvalError::InvalidData("invalid preview triangle"))?;
+            let Some(corners) = primitive.triangle_corners(face) else {
+                if matches!(faces.input.appearance, FaceAppearance::Contact(..)) {
+                    continue;
+                }
+                return Err(EvalError::InvalidData("invalid preview triangle").into());
+            };
             let reflected = placed.is_face_reflected(evaluated, face);
             let added = faces.triangle(face, 0, corners, flip_winding ^ reflected)?;
             faces.input.coverage.reflected_faces += usize::from(added && reflected);
@@ -114,12 +117,34 @@ impl Faces<'_, '_> {
         mut corners: [usize; 3],
         reverse: bool,
     ) -> Result<bool, EvalError> {
+        let contact = match self.input.appearance {
+            FaceAppearance::Contact(analysis, body_index) => {
+                let source = ContactTriangleRef::new(
+                    body_index,
+                    self.input.placed.index,
+                    face_index,
+                    subtriangle,
+                );
+                let Some(paint) = ContactPaint::admitted(analysis, source) else {
+                    return Ok(false);
+                };
+                Some(paint)
+            }
+            _ => None,
+        };
         let mut indices = [0; 3];
         for (index, corner) in indices.iter_mut().zip(corners) {
-            *index = self.input.base
-                + self.input.placed.primitive.try_vertex_index(corner).ok_or(
-                    EvalError::InvalidData("preview triangle references an unknown vertex"),
-                )?;
+            let Some(vertex) = self.input.placed.primitive.try_vertex_index(corner) else {
+                // An omitted body has no face attribution. Its valid faces are still visible.
+                return if contact.is_some() {
+                    Ok(false)
+                } else {
+                    Err(EvalError::InvalidData(
+                        "preview triangle references an unknown vertex",
+                    ))
+                };
+            };
+            *index = self.input.base + vertex;
         }
         if reverse {
             indices.swap(1, 2);
@@ -159,18 +184,12 @@ impl Faces<'_, '_> {
                     self.input.coverage,
                 )?);
             }
-            FaceAppearance::Contact(analysis, body_index) => {
-                let source = ContactTriangleRef::new(
-                    *body_index,
-                    self.input.placed.index,
-                    face_index,
-                    subtriangle,
-                );
+            FaceAppearance::Contact(..) => {
                 self.geometry
                     .contact
                     .as_mut()
                     .unwrap()
-                    .push(ContactPaint::new(analysis, source));
+                    .push(contact.expect("contact face was admitted"));
             }
         }
         Ok(true)

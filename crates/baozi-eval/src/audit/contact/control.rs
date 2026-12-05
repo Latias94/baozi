@@ -1,4 +1,4 @@
-use std::{collections::BinaryHeap, mem::size_of};
+use std::mem::size_of;
 
 use baozi_core::CancellationToken;
 
@@ -7,6 +7,7 @@ use crate::EvalError;
 #[derive(Clone, Copy)]
 pub(super) enum Stop {
     Budget,
+    TriangleChecks,
     Cancelled,
     Invalid(&'static str),
 }
@@ -53,7 +54,7 @@ impl<'a> Work<'a> {
     pub(super) fn check_triangle(&mut self) -> WorkResult<()> {
         self.step()?;
         if self.triangle_checks == self.max_checks {
-            return Err(Stop::Budget);
+            return Err(Stop::TriangleChecks);
         }
         self.triangle_checks += 1;
         Ok(())
@@ -71,9 +72,13 @@ impl<'a> Work<'a> {
     }
 
     pub(super) fn vec<T>(&mut self, count: usize) -> WorkResult<Vec<T>> {
+        let before = self.bytes;
         self.charge(count.checked_mul(size_of::<T>()))?;
         let mut values = Vec::new();
-        values.try_reserve_exact(count).map_err(|_| Stop::Budget)?;
+        if values.try_reserve_exact(count).is_err() {
+            self.bytes = before;
+            return Err(Stop::Budget);
+        }
         Ok(values)
     }
 
@@ -94,33 +99,39 @@ impl<'a> Work<'a> {
                     .saturating_mul(2)
                     .min(self.remaining() / size_of::<T>()),
             );
+            let before = self.bytes;
             self.charge(target.checked_mul(size_of::<T>()))?;
-            buffer
-                .try_reserve_exact(target - buffer.len())
-                .map_err(|_| Stop::Budget)?;
+            if buffer.try_reserve_exact(target - buffer.len()).is_err() {
+                self.bytes = before;
+                return Err(Stop::Budget);
+            }
             self.bytes -= current * size_of::<T>();
         }
         Ok(())
     }
 
-    pub(super) fn push<T: Ord>(&mut self, heap: &mut BinaryHeap<T>, entry: T) -> WorkResult<()> {
-        if heap.len() == heap.capacity() {
-            let growth = heap.len().max(4).min(self.remaining() / size_of::<T>());
-            let current = heap.capacity();
-            if growth == 0 || current >= self.remaining() / size_of::<T>() {
-                return Err(Stop::Budget);
-            }
-            let growth = growth.min(self.remaining() / size_of::<T>() - current);
-            self.charge(
-                current
-                    .checked_add(growth)
-                    .and_then(|count| count.checked_mul(size_of::<T>())),
-            )?;
-            heap.try_reserve_exact(growth).map_err(|_| Stop::Budget)?;
-            self.bytes -= current * size_of::<T>();
+    pub(super) fn leave_available<T>(
+        &mut self,
+        reserved: usize,
+        run: impl FnOnce(&mut Self) -> WorkResult<T>,
+    ) -> WorkResult<T> {
+        let max_bytes = self.max_bytes;
+        self.max_bytes -= reserved.min(self.remaining());
+        let result = run(self);
+        self.max_bytes = max_bytes;
+        result
+    }
+
+    pub(super) fn transaction<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> WorkResult<T>,
+    ) -> WorkResult<T> {
+        let bytes = self.bytes;
+        let result = run(self);
+        if result.is_err() {
+            self.bytes = bytes;
         }
-        heap.push(entry);
-        Ok(())
+        result
     }
 
     pub(super) fn scoped<T>(
@@ -137,7 +148,7 @@ impl<'a> Work<'a> {
 impl Stop {
     pub(super) fn into_eval(self) -> EvalError {
         match self {
-            Self::Budget => EvalError::LimitExceeded("contact audit"),
+            Self::Budget | Self::TriangleChecks => EvalError::LimitExceeded("contact audit"),
             Self::Cancelled => EvalError::Cancelled,
             Self::Invalid(message) => EvalError::InvalidData(message),
         }

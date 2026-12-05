@@ -1,10 +1,157 @@
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    sync::OnceLock,
+};
+
 use baozi_core::{
     Aabb, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AttributeDomain, AuthoredTransform, InfluenceRows, LogicalMesh, Mat4,
-    MorphDelta, MorphMode, MorphTargetDeltas, MorphTargetInfo, Node, Primitive, Quat, Scene, Skin,
-    TangentAttribute, TangentBasis, TopologyKind, TypedAttribute, Vec3,
+    AnimationValues, AttributeDomain, AuthoredTransform, CancellationToken, InfluenceRows,
+    LogicalMesh, Mat4, MeshId, MorphDelta, MorphMode, MorphTargetDeltas, MorphTargetInfo, Node,
+    Primitive, Quat, Scene, Skin, TangentAttribute, TangentBasis, TopologyKind, TypedAttribute,
+    Vec3,
 };
-use baozi_eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
+use baozi_eval::{
+    ContactAuditConfig, EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose,
+    analyze_scene_contacts,
+};
+
+struct PrepAllocator;
+
+#[global_allocator]
+static ALLOCATOR: PrepAllocator = PrepAllocator;
+
+thread_local! {
+    static CANCEL_AT_ALLOCATION: Cell<Option<(usize, &'static CancellationToken)>> = const { Cell::new(None) };
+}
+
+// SAFETY: The allocation and deallocation requests are forwarded unchanged to System.
+unsafe impl GlobalAlloc for PrepAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: GlobalAlloc's caller supplies a valid layout.
+        let ptr = unsafe { System.alloc(layout) };
+        let _ = CANCEL_AT_ALLOCATION.try_with(|trigger| {
+            if let Some((bytes, cancel)) = trigger.get()
+                && bytes == layout.size()
+            {
+                trigger.set(None);
+                cancel.cancel();
+            }
+        });
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: The allocation came from System with this layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+fn assert_cancelled_during_allocation<T>(
+    token: &'static OnceLock<CancellationToken>,
+    bytes: usize,
+    prepare: impl FnOnce(&'static CancellationToken) -> Result<T, EvalError>,
+) {
+    let token = token.get_or_init(CancellationToken::new);
+    assert!(!token.is_cancelled());
+    CANCEL_AT_ALLOCATION.set(Some((bytes, token)));
+    let result = prepare(token);
+    CANCEL_AT_ALLOCATION.set(None);
+    assert!(
+        token.is_cancelled(),
+        "preparation allocation was not observed"
+    );
+    assert_eq!(result.err(), Some(EvalError::Cancelled));
+}
+
+#[test]
+fn cancellation_during_wide_pose_setup_preempts_hierarchy_errors() {
+    let mut scene = Scene::new();
+    for _ in 0..2049 {
+        scene.add_root_node(Node::new());
+    }
+    // Narrow pose sampling skips duplicate roots. Wide pose preparation rejects them.
+    scene.roots.push(scene.roots[0]);
+    let pose = ScenePose::from_rest(&scene).unwrap();
+    assert!(matches!(
+        WidePose::new(&scene, &pose, None),
+        Err(EvalError::InvalidData("invalid wide node hierarchy"))
+    ));
+
+    static CANCEL: OnceLock<CancellationToken> = OnceLock::new();
+    assert_cancelled_during_allocation(
+        &CANCEL,
+        scene.nodes.len() * size_of::<[[f64; 4]; 4]>(),
+        |cancel| WidePose::new(&scene, &pose, Some(cancel)),
+    );
+}
+
+#[test]
+fn cancellation_during_rest_pose_setup_preempts_mesh_reference_errors() {
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    let mesh = scene.add_mesh(LogicalMesh::new(Vec::new()));
+    for _ in 0..2049 {
+        scene.add_mesh_instance(root, mesh).unwrap();
+    }
+    scene.mesh_instances[0].mesh = MeshId(u32::MAX);
+    assert_eq!(
+        ScenePose::from_rest(&scene).err(),
+        Some(EvalError::InvalidData(
+            "mesh instance references an unknown mesh"
+        ))
+    );
+
+    static CANCEL: OnceLock<CancellationToken> = OnceLock::new();
+    assert_cancelled_during_allocation(
+        &CANCEL,
+        scene.mesh_instances.len() * size_of::<Vec<f32>>(),
+        |cancel| {
+            SceneEvaluator::new().evaluate_rest_with_cancellation(
+                &scene,
+                &mut ScenePose::default(),
+                Some(cancel),
+            )
+        },
+    );
+}
+
+#[test]
+fn rest_contact_reaches_cancellable_wide_setup_without_narrow_worlds() {
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    let triangle = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    );
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle]));
+    scene.add_mesh_instance(root, mesh).unwrap();
+    let mut scaled = Node::new();
+    scaled.transform = AuthoredTransform::Trs {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(1e30, 1.0, 1.0),
+    };
+    let scaled_root = scene.add_root_node(scaled.clone());
+    scene.add_child_node(scaled_root, scaled).unwrap();
+    for _ in 0..2048 {
+        scene.add_child_node(root, Node::new()).unwrap();
+    }
+    assert_eq!(
+        ScenePose::from_rest(&scene).err(),
+        Some(EvalError::NonFinite("world transform"))
+    );
+
+    let config = ContactAuditConfig::default();
+    static CANCEL: OnceLock<CancellationToken> = OnceLock::new();
+    assert_cancelled_during_allocation(
+        &CANCEL,
+        scene.nodes.len() * size_of::<[[f64; 4]; 4]>(),
+        |cancel| analyze_scene_contacts(&scene, &config, Some(cancel)),
+    );
+    let analysis = analyze_scene_contacts(&scene, &config, None).unwrap();
+    assert_eq!(analysis.report.body_count, 1);
+}
 
 fn translation(value: [f32; 3]) -> AuthoredTransform {
     AuthoredTransform::Trs {
@@ -362,6 +509,9 @@ fn accumulates_f32_morphs_before_applying_the_world_transform() {
     eval.deform_primitive(&scene, &pose, instance, 0, &mut out)
         .unwrap();
     assert_eq!(out.positions, [[0.0; 3]]);
+    eval.deform_positions_f64_at(&scene, &pose, instance, 0, 0, &mut out)
+        .unwrap();
+    assert_eq!(out.positions_f64(), [[0.0; 3]]);
     assert_eq!(
         eval.compute_animated_bounds(&scene, &pose).unwrap(),
         Some(Aabb::from([[0.0; 3]; 2]))

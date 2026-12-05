@@ -1,5 +1,5 @@
-use super::math::{Point, add_scaled, cross, dot, norm, normalize, sub};
-use super::predicates::Indeterminate;
+use super::math::{Point, add_scaled, cross, dot, max_abs, norm, normalize, scale, sub};
+use super::predicates::{Indeterminate, orient2d, sum};
 use super::tri_tri::{Triangle, project, side_of_edges};
 
 #[derive(Clone, Copy, Debug)]
@@ -10,7 +10,7 @@ pub(super) struct Witness {
 }
 
 impl Witness {
-    pub(super) fn from_points(a: Point, b: Point) -> Result<Self, Indeterminate> {
+    fn from_points(a: Point, b: Point) -> Result<Self, Indeterminate> {
         let distance = norm(sub(a, b));
         if distance.is_finite() {
             Ok(Self { a, b, distance })
@@ -23,89 +23,193 @@ impl Witness {
         Self {
             a: self.b,
             b: self.a,
-            distance: self.distance,
+            ..self
+        }
+    }
+
+    fn translated(self, origin: Point) -> Result<Self, Indeterminate> {
+        let a = add_scaled(origin, self.a, 1.0);
+        let b = add_scaled(origin, self.b, 1.0);
+        if a.into_iter().chain(b).all(f64::is_finite) {
+            Ok(Self { a, b, ..self })
+        } else {
+            Err(Indeterminate)
         }
     }
 }
 
 pub(super) struct Closest {
     pub(super) best: Witness,
+    pub(super) lower: f64,
+    pub(super) upper: f64,
     features: [Witness; 15],
     len: usize,
+    margin: f64,
 }
 
 impl Closest {
-    pub(super) fn witnesses(&self, allowance: f64) -> impl Iterator<Item = Witness> + '_ {
+    pub(super) fn witnesses(&self, limit: f64) -> impl Iterator<Item = Witness> + '_ {
         self.features[..self.len]
             .iter()
             .copied()
-            .filter(move |witness| witness.distance <= self.best.distance + allowance)
+            .filter(move |witness| witness.distance <= limit + self.margin)
     }
 }
 
 pub(super) fn point_triangle(point: Point, triangle: &Triangle) -> Result<Witness, Indeterminate> {
-    let [origin, second, third] = triangle.points;
-    let local = sub(point, origin);
-    let height = dot(local, triangle.normal);
-    if !height.is_finite() {
-        return Err(Indeterminate);
-    }
-    let foot = add_scaled(local, triangle.normal, -height);
-    let axis = triangle.axis();
-    let projected =
-        [[0.0; 3], sub(second, origin), sub(third, origin)].map(|point| project(point, axis));
-    if side_of_edges(projected, project(foot, axis), triangle.normal[axis])? {
-        let witness = add_scaled(point, triangle.normal, -height);
-        return Ok(Witness {
-            a: point,
-            b: witness,
-            distance: height.abs(),
-        });
-    }
-    let [first, second, third] = triangle.points;
-    let mut best = Witness::from_points(point, point_on_segment(point, first, second)?)?;
-    for (start, end) in [(second, third), (third, first)] {
-        let candidate = Witness::from_points(point, point_on_segment(point, start, end)?)?;
-        if candidate.distance < best.distance {
-            best = candidate;
-        }
-    }
-    Ok(best)
+    let origin = triangle.points[0];
+    let points = triangle.points.map(|vertex| sub(vertex, origin));
+    let (witness, _) = point_feature(point, triangle, points, origin)?;
+    // Keep the source point verbatim. Rounding the output positions must not change the residual.
+    Ok(Witness {
+        a: point,
+        ..witness.translated(origin)?
+    })
 }
 
 pub(super) fn triangles(a: &Triangle, b: &Triangle) -> Result<Closest, Indeterminate> {
-    let first = point_triangle(a.points[0], b)?;
-    let mut result = Closest {
-        best: first,
-        features: [first; 15],
-        len: 1,
-    };
-    let mut add = |witness: Witness| {
-        if witness.distance < result.best.distance {
-            result.best = witness;
+    let origin = a.points[0];
+    let [left, right] = [a, b].map(|triangle| triangle.points.map(|point| sub(point, origin)));
+    let size = left
+        .into_iter()
+        .chain(right)
+        .map(max_abs)
+        .fold(0.0, f64::max);
+    // Bounds the absolute error in rebasing, convex interpolation, residuals and support
+    // projections. The local extent determines this margin independently of world translation.
+    let margin = (128.0 * f64::EPSILON * size).next_up();
+    let (first, exact) = point_feature(a.points[0], b, right, origin)?;
+    let mut best = first;
+    let mut upper = upper_bound(first, margin, exact);
+    let mut features = [first; 15];
+    let mut len = 0;
+    let mut add = |witness: Witness, exact| {
+        let bound = upper_bound(witness, margin, exact);
+        if bound < upper || (bound == upper && witness.distance < best.distance) {
+            best = witness;
+            upper = bound;
         }
-        result.features[result.len] = witness;
-        result.len += 1;
+        features[len] = witness;
+        len += 1;
     };
-    for point in &a.points[1..] {
-        add(point_triangle(*point, b)?);
+    add(first, exact);
+    for &point in &a.points[1..] {
+        let (witness, exact) = point_feature(point, b, right, origin)?;
+        add(witness, exact);
     }
     for point in b.points {
-        add(point_triangle(point, a)?.flip());
+        let (witness, exact) = point_feature(point, a, left, origin)?;
+        add(witness.flip(), exact);
     }
     for index in 0..3 {
         for other in 0..3 {
             if let Some(witness) = segment_interiors(
-                a.points[index],
-                a.points[(index + 1) % 3],
-                b.points[other],
-                b.points[(other + 1) % 3],
+                left[index],
+                left[(index + 1) % 3],
+                right[other],
+                right[(other + 1) % 3],
             )? {
-                add(witness);
+                add(witness, false);
             }
         }
     }
-    Ok(result)
+    let mut lower = a.bounds.distance_lower(b.bounds);
+    if let Some(axis) = normalize(sub(best.b, best.a)) {
+        // A separating projection is a lower bound regardless of whether the feature solver
+        // found the optimal direction. Shorten the axis to bound normalization roundoff.
+        let axis = scale(axis, 1.0 - 8.0 * f64::EPSILON);
+        let projected = [left, right].map(|points| {
+            let [a, b, c] = points.map(|point| dot(point, axis));
+            [a.min(b).min(c), a.max(b).max(c)]
+        });
+        let [[a_min, a_max], [b_min, b_max]] = projected;
+        lower = lower.max(((a_min - b_max).max(b_min - a_max) - margin).next_down());
+    }
+    if !upper.is_finite() || lower > upper {
+        return Err(Indeterminate);
+    }
+    for witness in &mut features[..len] {
+        *witness = witness.translated(origin)?;
+    }
+    Ok(Closest {
+        best: best.translated(origin)?,
+        lower,
+        upper,
+        features,
+        len,
+        margin,
+    })
+}
+
+fn upper_bound(witness: Witness, margin: f64, exact: bool) -> f64 {
+    if exact {
+        witness.distance
+    } else {
+        (witness.distance + margin).next_up()
+    }
+}
+
+fn point_feature(
+    point: Point,
+    triangle: &Triangle,
+    [a, b, c]: [Point; 3],
+    origin: Point,
+) -> Result<(Witness, bool), Indeterminate> {
+    let axis = triangle.axis();
+    let local = sub(point, origin);
+    let perpendicular = triangle.bounds.min[axis] == triangle.bounds.max[axis];
+    if perpendicular
+        && side_of_edges(
+            triangle.points.map(|vertex| project(vertex, axis)),
+            project(point, axis),
+            triangle.normal[axis],
+        )?
+    {
+        // For an axial projection, only the perpendicular coordinate changes. An exact
+        // subtraction is also an exact distance, including equality at an inclusive limit.
+        let [tail, height] = sum(point[axis], -triangle.points[0][axis]);
+        let mut foot = local;
+        foot[axis] = a[axis];
+        if height.is_finite() {
+            return Ok((
+                Witness {
+                    a: local,
+                    b: foot,
+                    distance: height.abs(),
+                },
+                tail == 0.0,
+            ));
+        }
+        return Err(Indeterminate);
+    }
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let relative = sub(local, a);
+    let height = dot(relative, triangle.normal);
+    if !height.is_finite() {
+        return Err(Indeterminate);
+    }
+    let foot = project(add_scaled(relative, triangle.normal, -height), axis);
+    let zero = [0.0; 2];
+    let (u, v) = (project(ab, axis), project(ac, axis));
+    let area = orient2d(u, v, zero)?;
+    if area != 0.0 {
+        let in_plane = [orient2d(foot, v, zero)?, orient2d(u, foot, zero)?];
+        let [x, y] = in_plane.map(|numerator| numerator / area);
+        if x >= 0.0 && y >= 0.0 && x + y <= 1.0 {
+            // Rebuild from barycentric weights so the witness gives a feasible upper bound.
+            let closest = add_scaled(add_scaled(a, ab, x), ac, y);
+            return Ok((Witness::from_points(local, closest)?, false));
+        }
+    }
+    let mut best = Witness::from_points(local, point_on_segment(local, a, b)?)?;
+    for (start, end) in [(b, c), (c, a)] {
+        let candidate = Witness::from_points(local, point_on_segment(local, start, end)?)?;
+        if candidate.distance < best.distance {
+            best = candidate;
+        }
+    }
+    Ok((best, false))
 }
 
 fn point_on_segment(point: Point, start: Point, end: Point) -> Result<Point, Indeterminate> {
@@ -121,7 +225,7 @@ fn point_on_segment(point: Point, start: Point, end: Point) -> Result<Point, Ind
     } else if t >= length {
         end
     } else {
-        add_scaled(start, direction, t)
+        add_scaled(start, edge, t / length)
     })
 }
 
@@ -147,12 +251,10 @@ fn segment_interiors(
     if !along_a.is_finite() || !along_b.is_finite() {
         return Err(Indeterminate);
     }
-    if along_a <= 0.0 || along_a >= norm(edge_a) || along_b <= 0.0 || along_b >= norm(edge_b) {
+    let t = along_a / norm(edge_a);
+    let u = along_b / norm(edge_b);
+    if t <= 0.0 || t >= 1.0 || u <= 0.0 || u >= 1.0 {
         return Ok(None);
     }
-    Witness::from_points(
-        add_scaled(a, axis_a, along_a),
-        add_scaled(b, axis_b, along_b),
-    )
-    .map(Some)
+    Witness::from_points(add_scaled(a, edge_a, t), add_scaled(b, edge_b, u)).map(Some)
 }

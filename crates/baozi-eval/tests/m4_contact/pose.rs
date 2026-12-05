@@ -1,6 +1,6 @@
 use baozi_core::{
     AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
-    CancellationToken, InfluenceRows, LogicalMesh, Mat4, MorphDelta, MorphTargetDeltas,
+    CancellationToken, InfluenceRows, LogicalMesh, Mat4, MorphDelta, MorphMode, MorphTargetDeltas,
     MorphTargetInfo, Node, Scene, Skin,
 };
 use baozi_eval::{
@@ -56,6 +56,61 @@ fn sampled_child_retains_a_two_millimeter_gap_at_two_to_the_24_meters() {
     assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
     let preview = render_contact(&scene, &pose, &ContactAuditConfig::default());
     assert_color(&preview, AMBER);
+}
+
+#[test]
+fn relative_position_morph_preserves_millimeter_contact_changes_at_large_coordinates() {
+    assert_large_coordinate_box_morph(MorphMode::Relative);
+}
+
+#[test]
+fn absolute_position_morph_preserves_millimeter_contact_changes_at_large_coordinates() {
+    assert_large_coordinate_box_morph(MorphMode::Absolute);
+}
+
+fn assert_large_coordinate_box_morph(mode: MorphMode) {
+    const X: f64 = 16_777_216.0;
+    const SHIFT: f32 = 1.0 / 512.0;
+    let classify = |sign: f32| {
+        let left = cuboid([X - 4.0, 0.0, 0.0], [X, 1.0, 1.0]);
+        let mut right = cuboid([X, 0.25, 0.25], [X + 4.0, 0.75, 0.75]);
+        let base: Vec<[f32; 3]> = right
+            .positions
+            .as_f64()
+            .unwrap()
+            .iter()
+            .map(|point| point.map(|axis| axis as f32))
+            .collect();
+        let (weight, values) = if mode == MorphMode::Absolute {
+            // An exactly representable replacement 4 m away yields a 2^-9 m shift.
+            let values = base.iter().map(|&[x, y, z]| [x + sign * 4.0, y, z]);
+            (SHIFT / 4.0, values.collect())
+        } else {
+            (1.0, vec![[sign * SHIFT, 0.0, 0.0]; base.len()])
+        };
+        right.positions = base.into();
+        right
+            .morph_deltas
+            .push(MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(values))));
+        let mut scene = instanced_pair(vec![left], vec![right]);
+        scene.meshes[1]
+            .morph_targets
+            .push(MorphTargetInfo::default().with_mode(mode));
+        scene.meshes[1].default_morph_weights.push(weight);
+        let report = analyze(&scene);
+        let pair = only_pair(&report);
+        (pair.classification, pair.min_surface_distance_m)
+    };
+    let (overlap, _) = classify(-1.0);
+    let (gap, clearance) = classify(1.0);
+    assert_eq!(
+        [overlap, gap],
+        [
+            ContactClassification::Intersecting,
+            ContactClassification::NearGap
+        ]
+    );
+    assert_eq!(clearance, Some(f64::from(SHIFT)));
 }
 
 #[test]

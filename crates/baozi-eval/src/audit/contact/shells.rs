@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::control::{Stop, Work, WorkResult, sort};
 use super::math::{Bounds, Point, norm, sub};
-use super::predicates::orient3d;
+use super::predicates::{ExactVolume, orient3d};
 use super::tri_tri::Triangle;
 
 pub(super) struct Component {
@@ -245,9 +245,15 @@ fn signed_volume(triangles: &[Triangle], work: &mut Work<'_>) -> WorkResult<f64>
         magnitude +=
             norm(sub(first, origin)) * norm(sub(second, origin)) * norm(sub(third, origin));
     }
-    Ok(if total.abs() > 32.0 * f64::EPSILON * magnitude {
-        total.signum()
-    } else {
-        0.0
-    })
+    if total.abs() > 32.0 * f64::EPSILON * magnitude {
+        return Ok(total.signum());
+    }
+    let mut exact = ExactVolume::new();
+    for triangle in triangles {
+        work.step()?;
+        if exact.add(triangle.points, origin).is_err() {
+            return Ok(0.0);
+        }
+    }
+    Ok(exact.sign())
 }

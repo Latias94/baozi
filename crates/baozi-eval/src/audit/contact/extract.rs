@@ -1,15 +1,16 @@
+use std::cell::Cell;
+
 use baozi_core::{
     LogicalMesh, MeshId, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene, TopologyKind,
 };
 
+use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
 use crate::{EvalError, EvaluatedPrimitive, ScenePose, WidePose, preview::topology::convex_planar};
 
 use super::bvh::Bvh;
 use super::control::{Stop, Work, WorkResult};
 use super::math::{Bounds, Point, scale};
-use super::report::{
-    ContactAnalysis, ContactBody, ContactClassification, ContactTriangleRef, ContactUnknownReason,
-};
+use super::report::{ContactBody, ContactTriangleMark, ContactTriangleRef, ContactUnknownReason};
 use super::shells::{self, Component};
 use super::tri_tri::Triangle;
 
@@ -21,6 +22,7 @@ pub(super) struct Body {
     pub(super) problem: Option<ContactUnknownReason>,
     pub(super) unbounded: bool,
     pub(super) closed: bool,
+    pub(super) occupancy: Cell<Option<Result<(), ContactUnknownReason>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -103,22 +105,27 @@ fn visible(
 }
 
 impl Source<'_> {
-    pub(super) fn extract(
-        self,
-        pose: &ScenePose,
-        wide: &WidePose<'_>,
-        units: f64,
-        analysis: &mut ContactAnalysis,
-        work: &mut Work<'_>,
-    ) -> WorkResult<(ContactBody, Body)> {
-        let body_index = analysis.report.bodies.len();
-        let mut identity = ContactBody {
+    pub(super) fn identity(self) -> ContactBody {
+        ContactBody {
             mesh: self.mesh_id,
             instance: self.instance.map(|(id, _)| id),
             node: self.instance.map(|(_, instance)| instance.node),
             placement_index: self.placement,
             deformed: false,
-        };
+        }
+    }
+
+    pub(super) fn extract(
+        self,
+        pose: &ScenePose,
+        wide: &WidePose<'_>,
+        units: f64,
+        body_index: usize,
+        first_triangle: usize,
+        work: &mut Work<'_>,
+    ) -> WorkResult<(ContactBody, Body, Vec<ContactTriangleMark>)> {
+        let mut identity = self.identity();
+        let mut marks = Vec::new();
         let mut body = Body {
             bounds: None,
             triangles: Vec::new(),
@@ -127,18 +134,31 @@ impl Source<'_> {
             problem: None,
             unbounded: false,
             closed: false,
+            occupancy: Cell::new(None),
         };
         for (index, primitive) in self.mesh.primitives.iter().enumerate() {
             work.step()?;
             let count = triangle_count(primitive, work)?;
             work.reserve(&mut body.triangles, count)?;
-            work.reserve(&mut analysis.triangles, count)?;
+            work.reserve(&mut marks, count)?;
             let start = work.bytes;
             let mut evaluated = EvaluatedPrimitive::default();
             let positions = if let Some((instance_id, instance)) = self.instance {
                 identity.deformed |=
                     actively_deformed(primitive, pose, instance_id, instance, work)?;
-                charge_deformation(primitive, work)?;
+                let weights = pose.morph_weights(instance_id).unwrap_or_default();
+                // The evaluator below records malformed morph data on the body.
+                let absolute = Morphs::new(
+                    primitive,
+                    &self.mesh.morph_targets,
+                    weights,
+                    work.cancellation,
+                )
+                .map_or(Ok(false), |morphs| {
+                    morphs.has_absolute_targets(|delta| delta.positions.is_some())
+                })
+                .map_err(|_| Stop::Cancelled)?;
+                charge_deformation(primitive, absolute, work)?;
                 if let Err(error) = wide.deform_primitive_at(
                     instance_id,
                     self.placement,
@@ -172,7 +192,8 @@ impl Source<'_> {
                 &source,
                 |face| self.instance.is_some() && evaluated.is_face_reflected(face),
                 ContactTriangleRef::new(body_index, index, 0, 0),
-                analysis,
+                first_triangle,
+                &mut marks,
                 work,
             )?;
             drop(evaluated);
@@ -185,7 +206,7 @@ impl Source<'_> {
             body.closed &= component.closed;
         }
         body.tree = Bvh::build(&body.triangles, work)?;
-        Ok((identity, body))
+        Ok((identity, body, marks))
     }
 }
 
@@ -195,12 +216,18 @@ impl Body {
         source: &PrimitiveSource<'_>,
         reflected: impl Fn(usize) -> bool,
         reference: ContactTriangleRef,
-        analysis: &mut ContactAnalysis,
+        first_triangle: usize,
+        marks: &mut Vec<ContactTriangleMark>,
         work: &mut Work<'_>,
     ) -> WorkResult<()> {
         let primitive = source.primitive;
-        let mut emit = |face, subtriangle, mut corners: [usize; 3], work: &mut Work<'_>| {
+        let mut emit = |face, subtriangle, corners: Option<[usize; 3]>, work: &mut Work<'_>| {
             work.step()?;
+            let Some(mut corners) = corners else {
+                self.unbounded = true;
+                self.problem = Some(ContactUnknownReason::NumericIndeterminate);
+                return Ok(());
+            };
             if reflected(face) {
                 corners.swap(1, 2);
             }
@@ -213,16 +240,14 @@ impl Body {
             };
             let points = [first, second, third];
             self.include(Bounds::of(points));
-            match Triangle::new(points, analysis.triangles.len()) {
+            match Triangle::new(points, first_triangle + marks.len()) {
                 Ok(Some(triangle)) => {
                     let key = ContactTriangleRef {
                         source_face: face,
                         subtriangle,
                         ..reference
                     };
-                    analysis
-                        .triangles
-                        .push((key, ContactClassification::Disjoint));
+                    marks.push((key, Default::default()));
                     self.triangles.push(triangle);
                 }
                 Ok(None) => self.problem = Some(ContactUnknownReason::DegenerateGeometry),
@@ -233,10 +258,7 @@ impl Body {
         match primitive.topology {
             TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
                 for face in 0..primitive.face_count() {
-                    let corners = primitive
-                        .triangle_corners(face)
-                        .ok_or(Stop::Invalid("invalid contact triangle"))?;
-                    emit(face, 0, corners, work)?;
+                    emit(face, 0, primitive.triangle_corners(face), work)?;
                 }
                 if primitive.topology == TopologyKind::Triangles
                     && !primitive.corner_count().is_multiple_of(3)
@@ -269,7 +291,12 @@ impl Body {
                             .map_err(|_| Stop::Cancelled)?
                         {
                             for corner in start + 2..end {
-                                emit(face, corner - start - 2, [start, corner - 1, corner], work)?;
+                                emit(
+                                    face,
+                                    corner - start - 2,
+                                    Some([start, corner - 1, corner]),
+                                    work,
+                                )?;
                             }
                         } else {
                             unsupported = true;
@@ -356,19 +383,15 @@ fn triangle_count(primitive: &Primitive, work: &mut Work<'_>) -> WorkResult<usiz
     }
 }
 
-fn charge_deformation(primitive: &Primitive, work: &mut Work<'_>) -> WorkResult<()> {
-    let count = primitive.positions.len().max(4);
+fn charge_deformation(
+    primitive: &Primitive,
+    absolute: bool,
+    work: &mut Work<'_>,
+) -> WorkResult<()> {
+    let count = primitive.positions.len();
+    // Wide morphs reuse the f64 stream for local accumulation and world output.
     let rows = size_of::<[f64; 3]>()
-        + if primitive.positions.as_f32().is_some() {
-            size_of::<[f32; 3]>()
-        } else {
-            0
-        }
-        + if !primitive.morph_deltas.is_empty() {
-            size_of::<(Option<f64>, [f64; 3])>()
-        } else {
-            0
-        }
+        + usize::from(absolute) * ABSOLUTE_MORPH_ROW_BYTES
         + if primitive.influences.is_some() {
             size_of::<Option<bool>>()
         } else {

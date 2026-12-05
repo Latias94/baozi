@@ -41,7 +41,7 @@ pub fn audit_scene(
     image_inputs: Option<&[ImageAuditInput]>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<AuditReport, EvalError> {
-    audit(scene, None, config, image_inputs, cancellation)
+    audit(scene, None, config, image_inputs, None, cancellation)
 }
 
 /// Audits a scene using the deformed bounds at the supplied sample.
@@ -61,7 +61,34 @@ pub fn audit_scene_at_pose(
     image_inputs: Option<&[ImageAuditInput]>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<AuditReport, EvalError> {
-    audit(scene, Some(pose), config, image_inputs, cancellation)
+    audit(scene, Some(pose), config, image_inputs, None, cancellation)
+}
+
+/// Audits the scene using a previously computed contact report for contact findings.
+///
+/// Pass a report computed for this scene at the same pose and with the same contact thresholds.
+/// A `None` pose uses authored rest geometry. Contact findings are enabled by `config.contacts`,
+/// just as in [`audit_scene`] and [`audit_scene_at_pose`]. The result owns a copy of the report.
+///
+/// # Errors
+///
+/// Returns evaluation and cancellation errors as described in [`audit_scene_at_pose`].
+pub fn audit_scene_with_contact_report(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &AuditConfig,
+    image_inputs: Option<&[ImageAuditInput]>,
+    contacts: &ContactAuditReport,
+    cancellation: Option<&CancellationToken>,
+) -> Result<AuditReport, EvalError> {
+    audit(
+        scene,
+        pose,
+        config,
+        image_inputs,
+        Some(contacts),
+        cancellation,
+    )
 }
 
 fn audit(
@@ -69,6 +96,7 @@ fn audit(
     pose: Option<&ScenePose>,
     config: &AuditConfig,
     image_inputs: Option<&[ImageAuditInput]>,
+    contacts: Option<&ContactAuditReport>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<AuditReport, EvalError> {
     // Quality analysis runs Scene::validate before traversing the scene.
@@ -111,12 +139,14 @@ fn audit(
             check_cancelled(cancellation)?;
             bounds::audit(extrema, scene.space, config, &mut report)?;
             if config.contacts.enabled {
-                let contacts = if let Some(pose) = pose {
-                    analyze_pose_contacts(scene, pose, &config.contacts, cancellation)?
+                let contacts = if let Some(contacts) = contacts {
+                    contacts.clone()
+                } else if let Some(pose) = pose {
+                    analyze_pose_contacts(scene, pose, &config.contacts, cancellation)?.report
                 } else {
-                    analyze_scene_contacts(scene, &config.contacts, cancellation)?
+                    analyze_scene_contacts(scene, &config.contacts, cancellation)?.report
                 };
-                contact::findings(&mut report, contacts.report, &config.contacts);
+                contact::findings(&mut report, contacts, &config.contacts);
             }
         }
         Err(EvalError::Validation(error)) => report.push_finding(
