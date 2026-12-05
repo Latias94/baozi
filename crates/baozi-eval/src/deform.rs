@@ -6,9 +6,12 @@ use baozi_core::{
 use crate::{EvalError, SceneEvaluator, ScenePose, check_cancelled, checkpoint, winding};
 
 mod morphs;
+mod wide;
 
 pub(crate) use morphs::Morphs;
 use morphs::prepare_frames;
+pub use wide::WidePose;
+use wide::{Palette, Transform};
 
 /// Reusable world-space vertex streams for one primitive placement.
 ///
@@ -32,7 +35,8 @@ pub struct EvaluatedPrimitive {
 }
 
 impl EvaluatedPrimitive {
-    /// Borrows the world-space positions from [`SceneEvaluator::deform_positions_f64_at`].
+    /// Borrows the world-space positions from [`SceneEvaluator::deform_positions_f64_at`]
+    /// or [`WidePose::deform_primitive_at`].
     /// Other deformation methods clear this stream.
     pub fn positions_f64(&self) -> &[[f64; 3]] {
         &self.wide_positions
@@ -232,15 +236,7 @@ fn primitive_at<'a>(
     let source = scene.mesh_instance(id).ok_or(EvalError::InvalidData(
         "mesh instance index is out of range",
     ))?;
-    let local = match source.instance_transforms.as_deref() {
-        Some(locals) => Some(
-            *locals
-                .get(placement_index)
-                .ok_or(EvalError::InvalidData("placement index is out of range"))?,
-        ),
-        None if placement_index == 0 => None,
-        None => return Err(EvalError::InvalidData("placement index is out of range")),
-    };
+    let local = placement_local(source, placement_index)?;
     let instance = InstancePose::new(scene, pose, id, source, None)?;
     let primitive = instance
         .mesh
@@ -252,6 +248,21 @@ fn primitive_at<'a>(
         instance.place(primitive, local)?,
         instance.morphs(primitive)?,
     ))
+}
+
+fn placement_local(
+    source: &MeshInstance,
+    placement_index: usize,
+) -> Result<Option<AuthoredTransform>, EvalError> {
+    Ok(match source.instance_transforms.as_deref() {
+        Some(locals) => Some(
+            *locals
+                .get(placement_index)
+                .ok_or(EvalError::InvalidData("placement index is out of range"))?,
+        ),
+        None if placement_index == 0 => None,
+        None => return Err(EvalError::InvalidData("placement index is out of range")),
+    })
 }
 
 pub(crate) fn deform(
@@ -307,6 +318,7 @@ fn deform_with_precision(
         Some(
             placement
                 .world
+                .linear()
                 .normal_transform()
                 .ok_or(EvalError::NonFinite("placement normal transform"))?,
         )
@@ -317,7 +329,7 @@ fn deform_with_precision(
         out.tangents.clear();
         None
     };
-    let rigid_reflected = placement.world.determinant3x3_f64() < 0.0;
+    let rigid_reflected = placement.world.is_reflected();
     let track_winding = placement
         .skin
         .is_some_and(|(_, rows)| !rows.weights.is_empty());
@@ -359,7 +371,7 @@ fn deform_with_precision(
         checkpoint(cancellation, vertex)?;
         let skin_matrix = placement.skin_matrix(vertex)?;
         if track_winding {
-            let reflected = skin_matrix.map(|matrix| matrix.determinant3x3_f64() < 0.0);
+            let reflected = skin_matrix.map(Transform::is_reflected);
             if let Some(reflected) = reflected {
                 mixed_skin_reflections |= reflected != *skinned_reflected.get_or_insert(reflected);
             } else {
@@ -374,7 +386,7 @@ fn deform_with_precision(
             } else {
                 out.positions[vertex].map(f64::from)
             };
-            let position = linear.transform_point3_f64(local);
+            let position = linear.transform_point(local);
             if precision == PositionOutput::F32 {
                 let position = position.map(|value| value as f32);
                 if !position.iter().all(|value| value.is_finite()) {
@@ -394,7 +406,9 @@ fn deform_with_precision(
                 return Err(EvalError::NonFinite("normal"));
             }
             let transform = skin_matrix
-                .map_or(Some(rigid_normals), Mat4::normal_transform)
+                .map_or(Some(rigid_normals), |matrix| {
+                    matrix.linear().normal_transform()
+                })
                 .ok_or(EvalError::NonFinite("skin normal transform"))?;
             let direction = transform
                 .transform_f64(normal.map(f64::from))
@@ -441,9 +455,9 @@ fn deform_with_precision(
 pub(crate) struct InstancePose<'a> {
     mesh: &'a LogicalMesh,
     weights: &'a [f32],
-    node_world: Mat4,
-    inverse_skin_node: Option<Mat4>,
-    palette: Option<&'a [Mat4]>,
+    node_world: Transform,
+    inverse_skin_node: Option<Transform>,
+    palette: Option<Palette<'a>>,
     cancellation: Option<&'a CancellationToken>,
 }
 
@@ -455,6 +469,17 @@ impl<'a> InstancePose<'a> {
         source: &MeshInstance,
         cancellation: Option<&'a CancellationToken>,
     ) -> Result<Self, EvalError> {
+        Self::with_wide_worlds(scene, pose, id, source, cancellation, None)
+    }
+
+    pub(crate) fn with_wide_worlds(
+        scene: &'a Scene,
+        pose: &'a ScenePose,
+        id: MeshInstanceId,
+        source: &MeshInstance,
+        cancellation: Option<&'a CancellationToken>,
+        wide: Option<&'a WidePose<'_>>,
+    ) -> Result<Self, EvalError> {
         let mesh = scene.mesh(source.mesh).ok_or(EvalError::InvalidData(
             "mesh instance references an unknown mesh",
         ))?;
@@ -463,13 +488,14 @@ impl<'a> InstancePose<'a> {
                 "mesh instance references an unknown node",
             ));
         }
-        let node_world = pose
-            .worlds()
-            .get(source.node)
-            .ok_or(EvalError::InvalidData(
-                "pose is missing the mesh node transform",
-            ))?;
-        let node_world = checked_affine(node_world, "mesh node world transform")?;
+        let node_world = match wide {
+            Some(wide) => wide.world(source.node),
+            None => pose.worlds().get(source.node).map(Transform::Narrow),
+        }
+        .ok_or(EvalError::InvalidData(
+            "pose is missing the mesh node transform",
+        ))?
+        .checked_affine("mesh node world transform")?;
         let weights = pose.morph_weights(id).ok_or(EvalError::InvalidData(
             "pose is missing instance morph weights",
         ))?;
@@ -488,17 +514,22 @@ impl<'a> InstancePose<'a> {
             let skin = scene.skin(skin_id).ok_or(EvalError::InvalidData(
                 "mesh instance references an unknown skin",
             ))?;
-            let palette = pose
-                .skin_palette_world(skin_id)
-                .ok_or(EvalError::InvalidData("pose is missing the skin palette"))?;
-            if palette.is_empty() || palette.len() != skin.joints.len() {
+            let palette = match wide {
+                Some(wide) => wide.palette(skin_id),
+                None => pose.skin_palette_world(skin_id).map(Palette::Narrow),
+            }
+            .ok_or(EvalError::InvalidData("pose is missing the skin palette"))?;
+            if palette.len() == 0 || palette.len() != skin.joints.len() {
                 return Err(EvalError::InvalidData(
                     "pose palette does not match the skin",
                 ));
             }
-            for (index, &matrix) in palette.iter().enumerate() {
+            for index in 0..palette.len() {
                 checkpoint(cancellation, index)?;
-                checked_affine(matrix, "skin palette transform")?;
+                palette
+                    .get(index)
+                    .expect("palette bounds")
+                    .checked_affine("skin palette transform")?;
             }
             Some(palette)
         } else {
@@ -534,8 +565,13 @@ impl<'a> InstancePose<'a> {
         local: Option<AuthoredTransform>,
     ) -> Result<PlacedPrimitive<'a>, EvalError> {
         let world = if let Some(local) = local {
-            let local = checked_affine(local.to_matrix(), "instance transform")?;
-            checked_affine(self.node_world * local, "placement transform")?
+            let local = self
+                .node_world
+                .with_precision(local.to_matrix())
+                .checked_affine("instance transform")?;
+            self.node_world
+                .combine(local)
+                .checked_affine("placement transform")?
         } else {
             self.node_world
         };
@@ -553,7 +589,11 @@ impl<'a> InstancePose<'a> {
                 .ok_or(EvalError::InvalidData(
                     "instanced skin requires an invertible mesh node transform",
                 ))
-                .and_then(|inverse| checked_affine(world * inverse, "skin placement transform"))
+                .and_then(|inverse| {
+                    world
+                        .combine(inverse)
+                        .checked_affine("skin placement transform")
+                })
                 .map(Some)
         } else {
             Ok(None)
@@ -583,10 +623,7 @@ impl<'a> InstancePose<'a> {
             let placement = self.place(primitive, local)?;
             for (vertex, &position) in positions.iter().enumerate() {
                 let transform = placement.skin_matrix(vertex)?.unwrap_or(placement.world);
-                include_position(
-                    extrema,
-                    transform.transform_point3_f64(position.map(Into::into)),
-                )?;
+                include_position(extrema, transform.transform_point(position.map(Into::into)))?;
             }
         }
         Ok(())
@@ -594,16 +631,16 @@ impl<'a> InstancePose<'a> {
 }
 
 pub(crate) struct PlacedPrimitive<'a> {
-    world: Mat4,
-    skin: Option<(&'a [Mat4], &'a InfluenceRows)>,
-    skin_placement: Result<Option<Mat4>, EvalError>,
+    world: Transform,
+    skin: Option<(Palette<'a>, &'a InfluenceRows)>,
+    skin_placement: Result<Option<Transform>, EvalError>,
     cancellation: Option<&'a CancellationToken>,
 }
 
 impl<'a> PlacedPrimitive<'a> {
     pub(crate) fn identity(cancellation: Option<&'a CancellationToken>) -> Self {
         Self {
-            world: Mat4::IDENTITY,
+            world: Transform::Narrow(Mat4::IDENTITY),
             skin: None,
             skin_placement: Ok(None),
             cancellation,
@@ -616,6 +653,7 @@ impl<'a> PlacedPrimitive<'a> {
         }
         let transform = self.skin_matrix(vertex)?.unwrap_or(self.world);
         let frame = transform
+            .linear()
             .normal_transform()
             .ok_or(EvalError::NonFinite("normal transform"))?;
         Ok(frame
@@ -624,7 +662,7 @@ impl<'a> PlacedPrimitive<'a> {
             .map(|v| v as f32))
     }
 
-    fn skin_matrix(&self, vertex: usize) -> Result<Option<Mat4>, EvalError> {
+    fn skin_matrix(&self, vertex: usize) -> Result<Option<Transform>, EvalError> {
         let Some((palette, rows)) = self.skin else {
             return Ok(None);
         };
@@ -648,9 +686,9 @@ impl<'a> PlacedPrimitive<'a> {
                 continue;
             }
             active = true;
-            for (column, joint_column) in columns.iter_mut().zip(matrix.columns) {
+            for (column, joint_column) in columns.iter_mut().zip(matrix.columns()) {
                 for (value, next) in column.iter_mut().zip(joint_column) {
-                    *value += f64::from(next) * f64::from(weight);
+                    *value += next * f64::from(weight);
                 }
             }
         }
@@ -658,34 +696,24 @@ impl<'a> PlacedPrimitive<'a> {
             return Ok(None);
         }
         // Retain authored weight sums, including the homogeneous lane used by the placement.
-        let blend = Mat4::from(columns.map(|column| column.map(|value| value as f32)));
+        let blend = self.world.with_columns(columns);
         let skin_placement = self.skin_placement.as_ref().map_err(Clone::clone)?;
-        Ok(Some(skin_placement.map_or(blend, |place| place * blend)))
+        Ok(Some(
+            skin_placement.map_or(blend, |place| place.combine(blend)),
+        ))
     }
-}
-
-fn checked_affine(matrix: Mat4, name: &'static str) -> Result<Mat4, EvalError> {
-    if !matrix.is_finite() {
-        return Err(EvalError::NonFinite(name));
-    }
-    if !matrix.is_affine() {
-        return Err(EvalError::InvalidData(name));
-    }
-    Ok(matrix)
 }
 
 fn world_tangent(
     [direction @ .., sign]: [f32; 4],
     normal: [f64; 3],
-    linear: Mat4,
+    linear: Transform,
     reflected: bool,
 ) -> [f32; 4] {
     if normal == [0.0; 3] {
         return [0.0; 4];
     }
-    let [x, y, z, _] = linear.columns;
-    let linear = Mat4::from([x, y, z, [0.0; 4]]);
-    let direction = linear.transform_point3_f64(direction.map(f64::from));
+    let direction = linear.transform_vector(direction.map(f64::from));
     let along_normal = dot(direction, normal);
     let tangent: [f64; 3] =
         std::array::from_fn(|lane| direction[lane] - normal[lane] * along_normal);

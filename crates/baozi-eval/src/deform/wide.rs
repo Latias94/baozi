@@ -1,0 +1,409 @@
+use std::mem::size_of;
+
+use baozi_core::{CancellationToken, Mat4, MeshInstanceId, NodeId, Scene, SkinId};
+
+use crate::{EvalError, EvaluatedPrimitive, ScenePose, check_cancelled, checkpoint};
+
+use super::{InstancePose, PositionOutput, deform_with_precision};
+
+/// Double-precision world and skin transforms for camera-relative deformation.
+///
+/// The transforms are composed from the sampled locals before any world translations can round
+/// to `f32`. Use the same wide pose for all draws or views of a sample.
+pub struct WidePose<'a> {
+    scene: &'a Scene,
+    pose: &'a ScenePose,
+    worlds: Vec<Matrix>,
+    palettes: Vec<Vec<Matrix>>,
+    cancellation: Option<&'a CancellationToken>,
+}
+
+impl<'a> WidePose<'a> {
+    /// Composes wide node worlds and skin palettes for an already sampled pose.
+    pub fn new(
+        scene: &'a Scene,
+        pose: &'a ScenePose,
+        cancellation: Option<&'a CancellationToken>,
+    ) -> Result<Self, EvalError> {
+        check_cancelled(cancellation)?;
+        pose.check_scene_match(scene)?;
+        let worlds = compute_worlds(scene, pose, cancellation)?;
+        let mut palettes = Vec::new();
+        palettes.try_reserve_exact(scene.skins.len())?;
+        for (index, skin) in scene.skins.iter().enumerate() {
+            checkpoint(cancellation, index)?;
+            if skin.joints.len() != skin.inverse_bind_matrices.len() {
+                return Err(EvalError::InvalidData("invalid skin palette length"));
+            }
+            let mut palette = Vec::new();
+            palette.try_reserve_exact(skin.joints.len())?;
+            for (index, (&joint, &bind)) in skin
+                .joints
+                .iter()
+                .zip(&skin.inverse_bind_matrices)
+                .enumerate()
+            {
+                checkpoint(cancellation, index)?;
+                let world = worlds
+                    .get(joint.index())
+                    .ok_or(EvalError::InvalidData("skin joint is out of range"))?;
+                let matrix = world.combine(Matrix::from(bind));
+                if !matrix.is_finite() {
+                    return Err(EvalError::NonFinite("wide skin palette"));
+                }
+                palette.push(matrix);
+            }
+            palettes.push(palette);
+        }
+        check_cancelled(cancellation)?;
+        Ok(Self {
+            scene,
+            pose,
+            worlds,
+            palettes,
+            cancellation,
+        })
+    }
+
+    /// Deforms one primitive placement with wide world-space positions and optional frames.
+    ///
+    /// Read the positions from [`EvaluatedPrimitive::positions_f64`]. Subtract the shared
+    /// camera origin in `f64` before converting positions to `f32` for rendering.
+    pub fn deform_primitive_at(
+        &self,
+        instance: MeshInstanceId,
+        placement_index: usize,
+        primitive_index: usize,
+        with_frames: bool,
+        out: &mut EvaluatedPrimitive,
+    ) -> Result<(), EvalError> {
+        let source = self
+            .scene
+            .mesh_instance(instance)
+            .ok_or(EvalError::InvalidData(
+                "mesh instance index is out of range",
+            ))?;
+        let sampled = InstancePose::with_wide_worlds(
+            self.scene,
+            self.pose,
+            instance,
+            source,
+            self.cancellation,
+            Some(self),
+        )?;
+        let local = super::placement_local(source, placement_index)?;
+        let primitive = sampled
+            .mesh
+            .primitives
+            .get(primitive_index)
+            .ok_or(EvalError::InvalidData("primitive index is out of range"))?;
+        let placement = sampled.place(primitive, local)?;
+        deform_with_precision(
+            primitive,
+            &placement,
+            sampled.morphs(primitive)?,
+            PositionOutput::F64,
+            with_frames,
+            out,
+        )
+    }
+
+    pub(crate) fn bytes(
+        scene: &Scene,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<usize, EvalError> {
+        const MEMORY_LIMIT: EvalError = EvalError::LimitExceeded("visual comparison memory_bytes");
+        let worlds = scene
+            .nodes
+            .len()
+            .checked_mul(size_of::<Matrix>())
+            .ok_or(MEMORY_LIMIT)?;
+        let traversal = scene
+            .nodes
+            .len()
+            .checked_mul(size_of::<bool>() + size_of::<(NodeId, Option<NodeId>)>())
+            .ok_or(MEMORY_LIMIT)?;
+        let palettes = scene
+            .skins
+            .len()
+            .checked_mul(size_of::<Vec<Matrix>>())
+            .ok_or(MEMORY_LIMIT)?;
+        let mut bytes = worlds
+            .checked_add(traversal)
+            .and_then(|bytes| bytes.checked_add(palettes))
+            .ok_or(MEMORY_LIMIT)?;
+        for (index, skin) in scene.skins.iter().enumerate() {
+            checkpoint(cancel, index)?;
+            bytes = skin
+                .joints
+                .len()
+                .checked_mul(size_of::<Matrix>())
+                .and_then(|joints| bytes.checked_add(joints))
+                .ok_or(MEMORY_LIMIT)?;
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn world(&self, id: NodeId) -> Option<Transform> {
+        self.worlds.get(id.index()).copied().map(Transform::Wide)
+    }
+
+    pub(super) fn palette(&self, id: SkinId) -> Option<Palette<'_>> {
+        self.palettes
+            .get(id.index())
+            .map(|palette| Palette::Wide(palette))
+    }
+}
+
+fn compute_worlds(
+    scene: &Scene,
+    pose: &ScenePose,
+    cancellation: Option<&CancellationToken>,
+) -> Result<Vec<Matrix>, EvalError> {
+    let mut worlds = Vec::new();
+    worlds.try_reserve_exact(scene.nodes.len())?;
+    worlds.resize(scene.nodes.len(), Matrix::from(Mat4::IDENTITY));
+    let mut visited = Vec::new();
+    visited.try_reserve_exact(scene.nodes.len())?;
+    visited.resize(scene.nodes.len(), false);
+    let mut pending = Vec::<(NodeId, Option<NodeId>)>::new();
+    if scene.roots.len() > scene.nodes.len() {
+        return Err(EvalError::InvalidData("invalid wide node hierarchy"));
+    }
+    pending.try_reserve_exact(scene.nodes.len())?;
+    for (index, &root) in scene.roots.iter().rev().enumerate() {
+        checkpoint(cancellation, index)?;
+        pending.push((root, None));
+    }
+    let mut index = 0;
+    while let Some((id, parent)) = pending.pop() {
+        checkpoint(cancellation, index)?;
+        index += 1;
+        let node = scene.node(id).ok_or(EvalError::InvalidData(
+            "wide hierarchy node is out of range",
+        ))?;
+        if std::mem::replace(&mut visited[id.index()], true) || node.parent != parent {
+            return Err(EvalError::InvalidData("invalid wide node hierarchy"));
+        }
+        let local = Matrix::from(pose.locals()[id.index()].to_matrix());
+        let world = parent.map_or(local, |parent| worlds[parent.index()].combine(local));
+        if !world.is_finite() {
+            return Err(EvalError::NonFinite("wide world transform"));
+        }
+        worlds[id.index()] = world;
+        if node.children.len() > scene.nodes.len() - pending.len() {
+            return Err(EvalError::InvalidData("invalid wide node hierarchy"));
+        }
+        for (offset, &child) in node.children.iter().rev().enumerate() {
+            checkpoint(cancellation, offset)?;
+            pending.push((child, Some(id)));
+        }
+    }
+    check_cancelled(cancellation)?;
+    Ok(worlds)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Palette<'a> {
+    Narrow(&'a [Mat4]),
+    Wide(&'a [Matrix]),
+}
+
+impl Palette<'_> {
+    pub(super) fn len(self) -> usize {
+        match self {
+            Self::Narrow(palette) => palette.len(),
+            Self::Wide(palette) => palette.len(),
+        }
+    }
+
+    pub(super) fn get(self, index: usize) -> Option<Transform> {
+        match self {
+            Self::Narrow(palette) => palette.get(index).copied().map(Transform::Narrow),
+            Self::Wide(palette) => palette.get(index).copied().map(Transform::Wide),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Transform {
+    Narrow(Mat4),
+    Wide(Matrix),
+}
+
+impl Transform {
+    pub(super) fn with_precision(self, matrix: Mat4) -> Self {
+        match self {
+            Self::Narrow(_) => Self::Narrow(matrix),
+            Self::Wide(_) => Self::Wide(Matrix::from(matrix)),
+        }
+    }
+
+    pub(super) fn with_columns(self, columns: [[f64; 4]; 4]) -> Self {
+        match self {
+            Self::Narrow(_) => Self::Narrow(Mat4::from(
+                columns.map(|column| column.map(|value| value as f32)),
+            )),
+            Self::Wide(_) => Self::Wide(Matrix(columns)),
+        }
+    }
+
+    pub(super) fn columns(self) -> [[f64; 4]; 4] {
+        match self {
+            Self::Narrow(matrix) => Matrix::from(matrix).0,
+            Self::Wide(matrix) => matrix.0,
+        }
+    }
+
+    pub(super) fn checked_affine(self, name: &'static str) -> Result<Self, EvalError> {
+        let columns = self.columns();
+        if !columns.into_iter().flatten().all(f64::is_finite) {
+            return Err(EvalError::NonFinite(name));
+        }
+        if columns.map(|column| column[3]) != [0.0, 0.0, 0.0, 1.0] {
+            return Err(EvalError::InvalidData(name));
+        }
+        Ok(self)
+    }
+
+    pub(super) fn combine(self, local: Self) -> Self {
+        match (self, local) {
+            (Self::Narrow(world), Self::Narrow(local)) => Self::Narrow(world * local),
+            _ => Self::Wide(Matrix(self.columns()).combine(Matrix(local.columns()))),
+        }
+    }
+
+    pub(super) fn inverse(self) -> Option<Self> {
+        match self {
+            Self::Narrow(matrix) => matrix.inverse().map(Self::Narrow),
+            Self::Wide(matrix) => matrix.inverse().map(Self::Wide),
+        }
+    }
+
+    pub(super) fn transform_point(self, point: [f64; 3]) -> [f64; 3] {
+        match self {
+            Self::Narrow(matrix) => matrix.transform_point3_f64(point),
+            Self::Wide(matrix) => matrix.transform_point(point),
+        }
+    }
+
+    pub(super) fn transform_vector(self, vector: [f64; 3]) -> [f64; 3] {
+        match self {
+            Self::Narrow(matrix) => matrix.transform_vector3_f64(vector),
+            Self::Wide(matrix) => matrix.transform_vector(vector),
+        }
+    }
+
+    pub(super) fn is_reflected(self) -> bool {
+        match self {
+            Self::Narrow(matrix) => matrix.determinant3x3_f64() < 0.0,
+            Self::Wide(matrix) => {
+                let ([x, y, z], _) = matrix.scaled_linear();
+                dot(x, cross(y, z)) < 0.0
+            }
+        }
+    }
+
+    pub(super) fn linear(self) -> Mat4 {
+        match self {
+            Self::Narrow(matrix) => matrix,
+            Self::Wide(matrix) => {
+                let [x, y, z, _] = matrix.0;
+                let max = [x, y, z]
+                    .into_iter()
+                    .flatten()
+                    .map(f64::abs)
+                    .fold(0.0, f64::max);
+                let scale = if max > 0.0
+                    && !(f64::from(f32::MIN_POSITIVE)..=f64::from(f32::MAX)).contains(&max)
+                {
+                    max
+                } else {
+                    1.0
+                };
+                Mat4::from(
+                    [x, y, z, [0.0, 0.0, 0.0, scale]]
+                        .map(|column| column.map(|value| (value / scale) as f32)),
+                )
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Matrix([[f64; 4]; 4]);
+
+impl From<Mat4> for Matrix {
+    fn from(matrix: Mat4) -> Self {
+        Self(matrix.columns.map(|column| column.map(f64::from)))
+    }
+}
+
+impl Matrix {
+    fn is_finite(self) -> bool {
+        self.0.into_iter().flatten().all(f64::is_finite)
+    }
+
+    fn combine(self, local: Self) -> Self {
+        Self(local.0.map(|column| {
+            std::array::from_fn(|row| {
+                self.0
+                    .iter()
+                    .zip(column)
+                    .map(|(lhs, rhs)| lhs[row] * rhs)
+                    .sum()
+            })
+        }))
+    }
+
+    fn transform_point(self, point: [f64; 3]) -> [f64; 3] {
+        let vector = self.transform_vector(point);
+        std::array::from_fn(|row| vector[row] + self.0[3][row])
+    }
+
+    fn transform_vector(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        let [cx, cy, cz, _] = self.0;
+        std::array::from_fn(|row| cx[row] * x + cy[row] * y + cz[row] * z)
+    }
+
+    fn scaled_linear(self) -> ([[f64; 3]; 3], [f64; 3]) {
+        let [x, y, z, _] = self.0;
+        let linear = [x, y, z].map(|[x, y, z, _]| [x, y, z]);
+        let scale = linear.map(|column| column.into_iter().map(f64::abs).fold(0.0, f64::max));
+        let columns = std::array::from_fn(|i| {
+            if scale[i] == 0.0 {
+                linear[i]
+            } else {
+                linear[i].map(|value| value / scale[i])
+            }
+        });
+        (columns, scale)
+    }
+
+    fn inverse(self) -> Option<Self> {
+        let ([x, y, z], scale) = self.scaled_linear();
+        let cofactors = [cross(y, z), cross(z, x), cross(x, y)];
+        let det = dot(x, cofactors[0]);
+        if det.abs() <= 1e-12 {
+            return None;
+        }
+        let mut inverse = Self::from(Mat4::IDENTITY);
+        for col in 0..3 {
+            for row in 0..3 {
+                inverse.0[col][row] = cofactors[row][col] / det / scale[row];
+            }
+        }
+        let [x, y, z, _] = self.0[3];
+        let [x, y, z] = inverse.transform_vector([-x, -y, -z]);
+        inverse.0[3] = [x, y, z, 1.0];
+        inverse.is_finite().then_some(inverse)
+    }
+}
+
+fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+fn dot([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> f64 {
+    a * x + b * y + c * z
+}

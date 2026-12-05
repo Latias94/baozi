@@ -6,7 +6,7 @@ use baozi_core::{
 };
 
 use crate::animation::pointers::sample_channel;
-use crate::preview::albedo::{PrimitiveAlbedo, albedo_texture_binding, base_color, unit};
+use crate::preview::albedo::{PrimitiveAlbedo, base_color, comparison_base_color_binding, unit};
 use crate::preview::scene::SceneInput;
 use crate::{EvalError, checkpoint};
 
@@ -102,7 +102,9 @@ impl AppearanceSamples {
             .and_then(|id| self.0.get(id.index()))
             .copied()
             .unwrap_or_default();
-        let mut binding = material.and_then(albedo_texture_binding).copied();
+        let binding = material.map_or(Ok(None), comparison_base_color_binding);
+        let unsupported_compositing = binding.is_err();
+        let mut binding = binding.ok().flatten().copied();
         if let Some(binding) = binding
             .as_mut()
             .filter(|binding| binding.role == TextureRole::BaseColor)
@@ -123,6 +125,7 @@ impl AppearanceSamples {
             missing_material: primitive.material.is_some() && material.is_none(),
             blend: material
                 .is_some_and(|material| matches!(material.alpha_mode, AlphaMode::Blend(_))),
+            unsupported_compositing,
         }
     }
 }
@@ -131,4 +134,5 @@ pub(super) struct Appearance<'a> {
     pub(super) sampler: PrimitiveAlbedo<'a>,
     pub(super) missing_material: bool,
     pub(super) blend: bool,
+    pub(super) unsupported_compositing: bool,
 }

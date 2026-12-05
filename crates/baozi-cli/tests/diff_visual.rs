@@ -212,6 +212,58 @@ fn visual_albedo_reports_texture_differences_and_inconclusive_appearance() {
 }
 
 #[test]
+fn human_output_distinguishes_inconclusive_visuals_from_structural_differences() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write_textured_triangle(&dir.join("left"), RED, 0.0);
+    write_textured_triangle(&dir.join("right"), RED, 3.0);
+    fs::remove_file(dir.join("left/albedo.png")).unwrap();
+    let human = |inputs: [&str; 2]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_baozi"))
+            .current_dir(dir)
+            .arg("diff")
+            .args(inputs)
+            .args(["--visual", "--visual-size", "32"])
+            .output()
+            .unwrap();
+        assert_exit(&output, 3);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(human([GLTF_INPUTS[0]; 2]).starts_with("Visual comparison inconclusive.\n"));
+    assert!(human(GLTF_INPUTS).starts_with("Scenes differ.\n"));
+}
+
+#[test]
+fn visual_heatmap_is_admitted_before_attempting_to_sample_a_clip() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write_textured_triangle(&dir.join("left"), RED, 0.0);
+    write_textured_triangle(&dir.join("right"), RED, 0.0);
+    for mode in ["--visual-only", "--visual"] {
+        let output = diff(
+            dir,
+            GLTF_INPUTS,
+            &[
+                mode,
+                "--pose-at",
+                "0",
+                "--clip",
+                "99",
+                "--visual-size",
+                "1024",
+                "--visual-out",
+                "diff.png",
+            ],
+        );
+        assert_exit(&output, 1);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("visual heatmap width limit exceeded")
+        );
+        assert!(!dir.join("diff.png").exists());
+    }
+}
+
+#[test]
 fn visual_options_require_a_visual_diff_and_validate_size() {
     let dir = tempfile::tempdir().unwrap();
     for options in [
@@ -415,6 +467,33 @@ fn visual_output_protects_inputs_and_resolved_sidecars_on_both_sides() {
     assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     for side in ["left", "right"] {
         assert_eq!(fs::read_dir(dir.join(side)).unwrap().count(), 5);
+    }
+}
+
+#[test]
+fn heatmap_does_not_create_directories_at_missing_sidecar_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for side in ["left", "right"] {
+        write_textured_triangle(&dir.join(side), RED, 0.0);
+        fs::remove_file(dir.join(side).join("albedo.png")).unwrap();
+    }
+    for side in ["left", "right"] {
+        let blocked = format!("{side}/albedo.png/nested/comparison.png");
+        let output = diff(
+            dir,
+            GLTF_INPUTS,
+            &[
+                "--visual-only",
+                "--visual-size",
+                "32",
+                "--visual-out",
+                &blocked,
+            ],
+        );
+        assert_exit(&output, 1);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("refusing to overwrite input"));
+        assert!(!dir.join(side).join("albedo.png").exists());
     }
 }
 

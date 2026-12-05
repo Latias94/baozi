@@ -20,6 +20,7 @@ mod shading;
 mod topology;
 mod types;
 
+pub use albedo::comparison_base_color_binding;
 pub use diff::{
     ComparisonCaptureCoverage, ComparisonPanelCapture, ComparisonSurface, SpaceResolutionReport,
     VisualBounds, VisualDiffConfig, VisualDiffFailure, VisualDiffMode, VisualDiffOutput,
@@ -27,6 +28,7 @@ pub use diff::{
     VisualPanelMetrics, capture_pose_comparison, capture_pose_comparison_with_textures,
     capture_scene_comparison, capture_scene_comparison_with_textures, compare_captures,
     compare_pose_visuals_with_textures, compare_scene_visuals, compare_scene_visuals_with_textures,
+    preflight_visual_comparison, visual_comparison_texture_budget,
 };
 pub use types::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
@@ -74,7 +76,8 @@ pub fn render_scene_preview_with_textures(
         config,
         pixels,
     )?;
-    let pose = ScenePose::from_rest(scene)?;
+    let mut pose = ScenePose::default();
+    SceneEvaluator::new().evaluate_rest_with_cancellation(scene, &mut pose, cancellation)?;
     render_pose_preview_with_textures(scene, &pose, config, textures, cancellation)
 }
 

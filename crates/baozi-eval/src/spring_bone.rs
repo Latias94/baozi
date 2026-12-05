@@ -297,7 +297,7 @@ impl VrmSpringBoneSolver {
             }
         }
 
-        pose.update_worlds(scene)?;
+        pose.update_worlds(scene, None)?;
         pose.spring_bones_applied = true;
         for chain in &mut self.chains {
             chain.solved_center = chain.center.map(|center| pose.worlds()[center]);

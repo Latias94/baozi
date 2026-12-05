@@ -90,6 +90,7 @@ pub(super) fn capture(
     }
     check_cancelled(cancel)?;
     Ok(ComparisonPanelCapture {
+        mode,
         view: frustum.view,
         frustum,
         surface: painter.surface,

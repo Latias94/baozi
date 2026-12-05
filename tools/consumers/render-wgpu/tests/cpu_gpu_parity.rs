@@ -6,14 +6,17 @@ mod common;
 use baozi::eval::preview::{
     ComparisonPanelCapture, PreviewLayout, PreviewTexture, PreviewTextures, PreviewView,
     VisualDiffConfig, VisualDiffFailure, VisualDiffOutput, VisualDiffVerdict,
-    capture_scene_comparison_with_textures, compare_captures,
+    capture_pose_comparison_with_textures, capture_scene_comparison_with_textures,
+    compare_captures, compare_scene_visuals_with_textures,
 };
+use baozi::eval::{SceneEvaluator, ScenePose};
 use baozi::scene::{
-    AlphaMode, AttributeDomain, AuthoredTransform, ColorChannel, ColorInterpretation, Image,
+    AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AttributeDomain, AuthoredTransform, ColorChannel, ColorInterpretation, Image,
     ImageData, LogicalMesh, Material, MipmapFilter, Node, PbrMetallicRoughness, PixelFormat,
-    Primitive, Sampler, Scene, SceneSpace, TexcoordChannel, TexcoordValues, TexelFilter, Texture,
-    TextureAddressMode, TextureBinding, TextureChannel, TextureChannelSwizzle, TextureRole,
-    TopologyKind,
+    Primitive, Sampler, Scene, SceneSpace, ShadingModel, TexcoordChannel, TexcoordValues,
+    TexelFilter, Texture, TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel,
+    TextureChannelSwizzle, TextureRole, TopologyKind,
 };
 use baozi::{CancellationToken, Quat, Vec3};
 use baozi_asset_consumer::prepare_for_render;
@@ -49,6 +52,75 @@ fn asymmetric_textured_cube_preserves_all_four_corners_at_a_wide_origin() {
         "{yellow:?}"
     );
     assert_match(&compare("textured cube", &cpu, &gpu, &config));
+}
+
+#[test]
+fn a_meter_of_child_translation_is_visible_to_both_rasterizers_at_a_wide_origin() {
+    let mut left = triangle(AlphaMode::Opaque);
+    let child = left.roots.pop().unwrap();
+    let translate = |x| AuthoredTransform::Trs {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    let mut parent = Node::new();
+    parent.transform = translate(2.0_f32.powi(36));
+    let parent = left.add_root_node(parent);
+    left[parent].children.push(child);
+    left[child].parent = Some(parent);
+    left[child].transform = translate(0.0);
+    left.materials[0].double_sided = true;
+    let mut right = left.clone();
+    right[child].transform = translate(1.0);
+    let cfg = config(PreviewLayout::Single(PreviewView::Front));
+    let textures = PreviewTextures::default();
+    let cpu = compare_scene_visuals_with_textures(
+        &left,
+        &right,
+        &cfg,
+        &textures,
+        &textures,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(cpu.verdict, VisualDiffVerdict::Different);
+    assert!(cpu.panels[0].silhouette_iou < 0.7);
+
+    let mut left_panel = cpu_capture(&left, &textures, &cfg);
+    let mut right_panel = cpu_capture(&right, &textures, &cfg);
+    left_panel[0].frustum = cpu.panels[0].left_frustum;
+    right_panel[0].frustum = cpu.panels[0].right_frustum;
+    let left = gpu_capture("wide parent rest", &left, &left_panel);
+    let right = gpu_capture("wide parent shifted", &right, &right_panel);
+    let gpu = compare("wide parent child translation", &left, &right, &cfg);
+    assert_eq!(gpu.verdict, VisualDiffVerdict::Different);
+    assert!((cpu.panels[0].silhouette_iou - gpu.panels[0].silhouette_iou).abs() < 0.01);
+}
+
+#[test]
+fn far_surface_survives_the_gpu_depth_clear_with_a_wide_depth_span() {
+    let primitive = |x: f32, z: f32| {
+        Primitive::new(
+            TopologyKind::Triangles,
+            vec![[x - 0.4, -0.6, z], [x + 0.4, -0.6, z], [x, 0.6, z]].into(),
+        )
+    };
+    let mut scene = scene_with(primitive(-0.6, -1024.0), AuthoredTransform::default());
+    let mut near = primitive(0.6, 1024.0);
+    near.material = scene.meshes[0].primitives[0].material;
+    scene.meshes[0].primitives.push(near);
+    prepare_for_render(&mut scene).unwrap();
+    let cfg = config(PreviewLayout::Single(PreviewView::Front));
+    let cpu = cpu_capture(&scene, &PreviewTextures::default(), &cfg);
+    let frame = render_panel(&scene, &cpu[0], None, RenderMode::UnlitAlbedo).unwrap();
+    let row = frame.height * 2 / 3 * frame.width;
+    let far = (row + frame.width / 4) as usize;
+    assert_eq!(cpu[0].surface.depth_m[far], 1024.0);
+    assert_ne!(frame.draw_ids[far], 0);
+    let gpu = frame
+        .into_comparison_capture(cpu[0].coverage.clone())
+        .unwrap();
+    assert_match(&compare("near and far surfaces", &cpu, &[gpu], &cfg));
 }
 
 #[test]
@@ -89,7 +161,7 @@ fn albedo_masks_use_the_product_of_factor_vertex_and_texture_alpha() {
     let gpu = gpu_capture("alpha mask accepted", &scene, &cpu);
     assert_match(&compare("alpha mask accepted", &cpu, &gpu, &config));
 
-    scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.3 };
+    scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.24 };
     let rejected = cpu_capture(&scene, &textures, &config);
     let gpu = gpu_capture("alpha mask discarded", &scene, &rejected);
     assert!(
@@ -100,6 +172,140 @@ fn albedo_masks_use_the_product_of_factor_vertex_and_texture_alpha() {
             .all(|&mask| mask == 0)
             && gpu[0].surface.surface_mask.iter().all(|&mask| mask == 0)
     );
+}
+
+#[test]
+fn unsupported_base_color_compositing_is_rejected_in_both_gpu_modes() {
+    let mut scene = triangle(AlphaMode::Opaque);
+    let texture = add_texture(&mut scene, 1, 1, &[255; 4], TexelFilter::Nearest);
+    let binding = TextureBinding::new(TextureRole::BaseColor, texture);
+    scene.materials[0].bindings.push(binding);
+    let mut additive = scene.clone();
+    additive.materials[0].bindings[0].blend_op = TextureBlendOp::Add;
+    let mut diffuse = binding;
+    diffuse.role = TextureRole::Diffuse;
+    scene.materials[0].bindings.push(diffuse);
+    let cfg = config(PreviewLayout::Single(PreviewView::Front));
+    for unsupported in [additive, scene] {
+        let cpu = cpu_capture(&unsupported, &preview_textures(1, 1, &[255; 4]), &cfg);
+        for mode in [RenderMode::Shaded, RenderMode::UnlitAlbedo] {
+            let error = render_panel(&unsupported, &cpu[0], None, mode).unwrap_err();
+            assert!(
+                error.to_string().contains("unsupported texture layering"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn swizzled_srgb_mask_coverage_matches_shaded_and_diagnostic_rendering() {
+    let mut scene = triangle(AlphaMode::Mask { cutoff: 0.3 });
+    scene.materials[0].shading_model = ShadingModel::Unlit;
+    scene.materials[0]
+        .pbr_metallic_roughness
+        .as_mut()
+        .unwrap()
+        .base_color = [1.0; 4];
+    scene.meshes[0].primitives[0].colors.clear();
+    let texel = [128, 202, 76, 215];
+    let texture = add_texture(&mut scene, 1, 1, &texel, TexelFilter::Nearest);
+    let mut binding = TextureBinding::new(TextureRole::BaseColor, texture);
+    binding.swizzle = TextureChannelSwizzle::Four([
+        TextureChannel::Alpha,
+        TextureChannel::Green,
+        TextureChannel::Blue,
+        TextureChannel::Red,
+    ]);
+    scene.materials[0].bindings.push(binding);
+    let cfg = config(PreviewLayout::Single(PreviewView::Front));
+    let cpu = cpu_capture(&scene, &preview_textures(1, 1, &texel), &cfg);
+    let shaded = render_panel(&scene, &cpu[0], None, RenderMode::Shaded).unwrap();
+    let diagnostic = render_panel(&scene, &cpu[0], None, RenderMode::UnlitAlbedo).unwrap();
+    assert!(diagnostic.draw_ids.iter().any(|&id| id != 0));
+    assert_eq!(shaded.draw_ids, diagnostic.draw_ids);
+    assert_eq!(shaded.linear_rgba, diagnostic.linear_rgba);
+    let gpu = diagnostic
+        .into_comparison_capture(cpu[0].coverage.clone())
+        .unwrap();
+    assert_match(&compare("swizzled alpha coverage", &cpu, &[gpu], &cfg));
+}
+
+#[test]
+fn animated_base_color_uv_offset_and_cutoff_match_the_cpu_at_the_same_sample() {
+    let mut scene = triangle(AlphaMode::Mask { cutoff: 0.3 });
+    scene.materials[0]
+        .pbr_metallic_roughness
+        .as_mut()
+        .unwrap()
+        .base_color = [1.0; 4];
+    let primitive = &mut scene.meshes[0].primitives[0];
+    primitive.colors.clear();
+    primitive.texcoords[0].values = TexcoordValues::Vec2(vec![[0.1, 0.5]; 3]);
+    let texels = [255, 0, 0, 128, 0, 255, 0, 153];
+    let texture = add_texture(&mut scene, 2, 1, &texels, TexelFilter::Nearest);
+    scene.materials[0]
+        .bindings
+        .push(TextureBinding::new(TextureRole::BaseColor, texture));
+    let channel = |path: &str, times, values| {
+        AnimationChannel::new(
+            AnimationTarget::Pointer(path.into()),
+            AnimationInterpolation::Step,
+            times,
+            values,
+        )
+    };
+    let clip = scene.add_animation(AnimationClip::new(1.0, vec![
+        channel("/materials/0/pbrMetallicRoughness/baseColorFactor", vec![0.0, 0.25], AnimationValues::Vec4(vec![[1.0; 4], [0.25, 1.0, 1.0, 1.0]])),
+        channel("/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset", vec![0.0, 0.5], AnimationValues::Vec2(vec![[0.0, 0.0], [0.5, 0.0]])),
+        channel("/materials/0/alphaCutoff", vec![0.0, 1.0], AnimationValues::Scalar(vec![0.3, 0.75])),
+    ]));
+    let cfg = config(PreviewLayout::Single(PreviewView::Front));
+    let textures = preview_textures(2, 1, &texels);
+    let cancel = CancellationToken::new();
+    for (time, expected) in [
+        (0.0, Some([255, 0, 0, 255])),
+        (0.25, Some([137, 0, 0, 255])),
+        (0.5, Some([0, 255, 0, 255])),
+        (1.0, None),
+    ] {
+        let mut pose = ScenePose::default();
+        SceneEvaluator::new()
+            .evaluate_clip(&scene, clip, time, &mut pose)
+            .unwrap();
+        let cpu =
+            capture_pose_comparison_with_textures(&scene, &pose, &cfg, &textures, &cancel).unwrap();
+        let frame = render_panel(
+            &scene,
+            &cpu[0],
+            Some((clip.index(), time)),
+            RenderMode::UnlitAlbedo,
+        )
+        .unwrap();
+        let gpu = frame
+            .into_comparison_capture(cpu[0].coverage.clone())
+            .unwrap();
+        let center = (cfg.height / 2 * cfg.width + cfg.width / 2) as usize;
+        if let Some(color) = expected {
+            assert_eq!(cpu[0].surface.rgba[center], color, "{time}");
+            assert_eq!(gpu.surface.rgba[center], color, "{time}");
+            assert_match(&compare(
+                &format!("animated appearance {time}"),
+                &cpu,
+                &[gpu],
+                &cfg,
+            ));
+        } else {
+            assert!(
+                cpu[0]
+                    .surface
+                    .surface_mask
+                    .iter()
+                    .chain(&gpu.surface.surface_mask)
+                    .all(|&mask| mask == 0)
+            );
+        }
+    }
 }
 
 #[test]
@@ -176,20 +382,7 @@ fn gpu_capture(
 ) -> Vec<ComparisonPanelCapture> {
     cpu.iter()
         .map(|panel| {
-            let camera = ExplicitOrthoCamera::from_visual_frustum(panel.frustum).unwrap();
-            let frame = common::renderer()
-                .render_with_mode(
-                    scene,
-                    None,
-                    0.0,
-                    RenderSettings {
-                        width: panel.surface.width,
-                        height: panel.surface.height,
-                        camera: CameraInput::ExplicitOrtho(camera),
-                    },
-                    RenderMode::UnlitAlbedo,
-                )
-                .unwrap();
+            let frame = render_panel(scene, panel, None, RenderMode::UnlitAlbedo).unwrap();
             eprintln!(
                 "{label} {:?}: {} ({:?})",
                 panel.view, frame.adapter.name, frame.adapter.backend
@@ -199,6 +392,26 @@ fn gpu_capture(
                 .unwrap()
         })
         .collect()
+}
+
+fn render_panel(
+    scene: &Scene,
+    panel: &ComparisonPanelCapture,
+    sample: Option<(usize, f64)>,
+    mode: RenderMode,
+) -> baozi_render_wgpu::Result<baozi_render_wgpu::RenderedFrame> {
+    let camera = ExplicitOrthoCamera::from_visual_frustum(panel.frustum).unwrap();
+    common::renderer().render_with_mode(
+        scene,
+        sample.map(|(clip, _)| clip),
+        sample.map_or(0.0, |(_, time)| time),
+        RenderSettings {
+            width: panel.surface.width,
+            height: panel.surface.height,
+            camera: CameraInput::ExplicitOrtho(camera),
+        },
+        mode,
+    )
 }
 
 fn compare(

@@ -26,7 +26,7 @@ pub(super) fn sample_pair(
         }
         let evaluator = SceneEvaluator::with_vrm_constraints(scene)
             .map_err(|error| format!("prepare {side} pose constraints: {error}"))?;
-        let pose = sample_pose(&evaluator, scene, seconds, clip_index)
+        let pose = sample_pose(&evaluator, scene, seconds, clip_index, cancellation)
             .map_err(|error| format!("sample {side} pose: {error}"))?;
         Ok(SampledPose { evaluator, pose })
     };
@@ -214,12 +214,19 @@ fn sample_pose(
     scene: &Scene,
     seconds: f64,
     clip_index: usize,
+    cancellation: &CancellationToken,
 ) -> Result<ScenePose, Box<dyn Error>> {
     let mut pose = ScenePose::default();
     if let Some(clip) = animation_clip(scene, clip_index)? {
-        evaluator.evaluate_clip(scene, clip, seconds, &mut pose)?;
+        evaluator.evaluate_clip_with_cancellation(
+            scene,
+            clip,
+            seconds,
+            &mut pose,
+            Some(cancellation),
+        )?;
     } else {
-        evaluator.evaluate_rest(scene, &mut pose)?;
+        evaluator.evaluate_rest_with_cancellation(scene, &mut pose, Some(cancellation))?;
     }
     Ok(pose)
 }

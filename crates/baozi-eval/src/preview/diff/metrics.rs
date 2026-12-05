@@ -5,7 +5,7 @@ use baozi_core::CancellationToken;
 use crate::{EvalError, check_cancelled, checkpoint};
 
 use super::color::{delta_e00, lab_and_luma};
-use super::mask::{self, Classification, Grid, INTERIOR};
+use super::mask::{self, Classification, Grid};
 use super::raster::filled;
 use super::{ComparisonPanelCapture, ComparisonSurface, VisualPanelMetrics};
 
@@ -15,6 +15,7 @@ pub(super) const SCRATCH_BYTES_PER_PIXEL: usize =
     } else {
         1 + size_of::<Pixel>()
     };
+pub(super) const PATCH_BYTES_PER_COLUMN: usize = size_of::<Patch>();
 
 #[derive(Clone, Copy, Default)]
 struct Pixel {
@@ -250,9 +251,9 @@ fn radix_rank<I: Iterator<Item = f32> + Clone>(
     Ok(f32::from_bits(prefix))
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Patch {
-    len: u32,
+    len: f64,
     delta_e: f64,
     sum: [f64; 2],
     squares: [f64; 2],
@@ -260,19 +261,29 @@ struct Patch {
 }
 
 impl Patch {
-    fn add(&mut self, sample: Pixel) {
-        self.len += 1;
-        self.delta_e += f64::from(sample.delta_e);
+    fn sample(sample: Pixel) -> Self {
         let [left, right] = sample.luma.map(f64::from);
-        self.sum[0] += left;
-        self.sum[1] += right;
-        self.squares[0] += left * left;
-        self.squares[1] += right * right;
-        self.product += left * right;
+        Self {
+            len: 1.0,
+            delta_e: f64::from(sample.delta_e),
+            sum: [left, right],
+            squares: [left * left, right * right],
+            product: left * right,
+        }
+    }
+
+    fn accumulate(&mut self, patch: Self, sign: f64) {
+        self.len += sign * patch.len;
+        self.delta_e += sign * patch.delta_e;
+        for side in 0..2 {
+            self.sum[side] += sign * patch.sum[side];
+            self.squares[side] += sign * patch.squares[side];
+        }
+        self.product += sign * patch.product;
     }
 
     fn similarity(&self) -> f64 {
-        let count = f64::from(self.len);
+        let count = self.len;
         let [left, right] = self.sum.map(|sum| sum / count);
         let [left_var, right_var] = std::array::from_fn(|side| {
             (self.squares[side] / count - (self.sum[side] / count).powi(2)).max(0.0)
@@ -298,27 +309,41 @@ fn patches(
     mask: &Classification,
     cancel: Option<&CancellationToken>,
 ) -> Result<Option<PatchSummary>, EvalError> {
-    if mask.interior < 32 {
+    const SIDE: usize = 8;
+    let Grid { width, height } = mask.grid;
+    if mask.compared_pixels() < 32 || width < SIDE || height < SIDE {
         return Ok(None);
     }
-    let Grid { width, height } = mask.grid;
+    let mut columns = filled(width, Patch::default(), cancel)?;
     let (mut count, mut worst_delta_e, mut ssim_sum) = (0, 0.0_f64, 0.0);
-    for row in (0..height / 8 * 8).step_by(8) {
+    let sample = |row, column| {
+        let index = row * width + column;
+        if mask.compared(index) {
+            Patch::sample(colors[index])
+        } else {
+            Patch::default()
+        }
+    };
+    // Slide a full window over every possible origin, including the right and bottom edges.
+    for row in 0..height {
         check_cancelled(cancel)?;
-        for column in (0..width / 8 * 8).step_by(8) {
+        let mut patch = Patch::default();
+        for column in 0..width {
             checkpoint(cancel, column)?;
-            let mut patch = Patch::default();
-            for yy in row..row + 8 {
-                for xx in column..column + 8 {
-                    let index = yy * width + xx;
-                    if mask.flags[index] & INTERIOR != 0 {
-                        patch.add(colors[index]);
-                    }
-                }
+            columns[column].accumulate(sample(row, column), 1.0);
+            if row >= SIDE {
+                columns[column].accumulate(sample(row - SIDE, column), -1.0);
             }
-            if patch.len >= 32 {
+            if row + 1 < SIDE {
+                continue;
+            }
+            patch.accumulate(columns[column], 1.0);
+            if column >= SIDE {
+                patch.accumulate(columns[column - SIDE], -1.0);
+            }
+            if column + 1 >= SIDE && patch.len >= 32.0 {
                 count += 1;
-                worst_delta_e = worst_delta_e.max(patch.delta_e / f64::from(patch.len));
+                worst_delta_e = worst_delta_e.max(patch.delta_e / patch.len);
                 ssim_sum += patch.similarity();
             }
         }

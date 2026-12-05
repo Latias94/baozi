@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use baozi::{CancellationToken, ImportReport};
 use tempfile::NamedTempFile;
 
-use crate::commands::paths::{FileIdentity, FileKey};
+use crate::commands::paths::{FileIdentity, FileKey, path_key};
 
 pub(super) struct Destination<'a> {
     requested: &'a Path,
@@ -54,8 +54,8 @@ impl<'a> Destination<'a> {
         cancellation: &CancellationToken,
     ) -> io::Result<PathBuf> {
         check_cancelled(cancellation)?;
-        let parent = self
-            .target
+        let target = self.revalidate()?;
+        let parent = target
             .path
             .parent()
             .ok_or_else(|| io::Error::other("missing heatmap directory"))?;
@@ -68,6 +68,13 @@ impl<'a> Destination<'a> {
             file.write_all(chunk)?;
         }
         file.flush()?;
+        let target = self.revalidate()?;
+        check_cancelled(cancellation)?;
+        persist(file, &target)?;
+        Ok(self.requested.to_owned())
+    }
+
+    fn revalidate(&self) -> io::Result<FileIdentity> {
         let target = validate(
             self.requested,
             &self.inputs,
@@ -82,9 +89,7 @@ impl<'a> Destination<'a> {
                 self.requested.display()
             )));
         }
-        check_cancelled(cancellation)?;
-        persist(file, &target.path, self.overwrite)?;
-        Ok(self.requested.to_owned())
+        Ok(target)
     }
 }
 
@@ -95,13 +100,21 @@ fn validate(
     overwrite: bool,
 ) -> io::Result<FileIdentity> {
     let target = FileIdentity::read_output(path)?;
+    let ancestors: HashSet<_> = target
+        .path
+        .ancestors()
+        .skip(1)
+        .map(|parent| FileKey::Path(path_key(parent)))
+        .collect();
     let collision = || {
         io::Error::other(format!(
             "refusing to overwrite input with heatmap {}",
             path.display()
         ))
     };
-    if target.keys().any(|key| initial_input_keys.contains(&key)) {
+    if target.keys().any(|key| initial_input_keys.contains(&key))
+        || ancestors.iter().any(|key| initial_input_keys.contains(key))
+    {
         return Err(collision());
     }
     match &target.metadata {
@@ -124,7 +137,7 @@ fn validate(
     }
     for input in inputs {
         let identity = FileIdentity::read(input)?;
-        if target.aliases(&identity) {
+        if target.aliases(&identity) || identity.keys().any(|key| ancestors.contains(&key)) {
             return Err(collision());
         }
         #[cfg(windows)]
@@ -161,12 +174,12 @@ fn windows_hardlink_alias(target: &FileIdentity, input: &FileIdentity) -> io::Re
     }
 }
 
-fn persist(file: NamedTempFile, path: &Path, overwrite: bool) -> io::Result<()> {
+fn persist(file: NamedTempFile, target: &FileIdentity) -> io::Result<()> {
     let path_stage = file.into_temp_path();
-    let result = if overwrite {
-        path_stage.persist(path)
+    let result = if target.metadata.is_some() {
+        path_stage.persist(&target.path)
     } else {
-        path_stage.persist_noclobber(path)
+        path_stage.persist_noclobber(&target.path)
     };
     result.map_err(|error| error.error)
 }
@@ -186,14 +199,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_created_after_staging_is_not_replaced_by_noclobber() {
+    fn a_file_created_after_revalidation_is_not_replaced_even_with_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("heatmap.png");
         let mut file = NamedTempFile::new_in(dir.path()).unwrap();
         file.write_all(b"staged").unwrap();
         let staged = file.path().to_owned();
+        let target = validate(&dest, &[], &HashSet::new(), true).unwrap();
         fs::write(&dest, b"late writer").unwrap();
-        let error = persist(file, &dest, false).unwrap_err();
+        let error = persist(file, &target).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dest).unwrap(), b"late writer");
         assert!(!staged.exists());

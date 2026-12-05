@@ -108,6 +108,7 @@ pub struct VisualDiffConfig {
     /// Chebyshev radius used for boundary tolerance and interior erosion.
     pub boundary_tolerance_px: u32,
     /// Include a diagnostic composite of both inputs and their differences.
+    /// Its three-column width must fit [`PreviewBudget::max_width`].
     pub heatmap: bool,
     /// Combined resource limits, including the two sets of supplied decoded textures in albedo mode.
     pub budget: PreviewBudget,
@@ -280,6 +281,8 @@ pub struct ComparisonCaptureCoverage {
 /// A captured panel and its projection and input coverage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComparisonPanelCapture {
+    /// Surface data represented by this capture.
+    pub mode: VisualDiffMode,
     /// Named view direction.
     pub view: PreviewView,
     /// Canonical projection used to rasterize the panel.
@@ -365,7 +368,7 @@ pub struct VisualPanelMetrics {
     pub max_out_of_band_component_pixels: u64,
     /// Mutual pixels away from both silhouettes and sharp depth steps.
     pub interior_pixels: u64,
-    /// Whether pixel statistics use the whole intersection because the interior is empty.
+    /// Whether pixel statistics recover any mutually covered region without interior samples.
     pub used_overlap_fallback: bool,
     /// The 95th percentile absolute depth difference in meters.
     pub depth_delta_p95_m: Option<f32>,
@@ -389,9 +392,9 @@ pub struct VisualPanelMetrics {
     pub delta_e_p99: Option<f32>,
     /// The maximum pixel difference, in CIEDE2000 units.
     pub delta_e_max: Option<f32>,
-    /// The largest mean CIEDE2000 difference among full 8×8 blocks with at least 32 interior pixels.
+    /// The largest mean CIEDE2000 difference among 8×8 windows with at least 32 compared pixels.
     pub max_patch_delta_e: Option<f32>,
-    /// Number of qualifying stride-eight blocks used by patch difference and SSIM.
+    /// Number of stride-one 8×8 windows with at least 32 compared pixels, used by patch difference and SSIM.
     pub valid_patch_windows: u64,
     /// Mean SSIM on linear Rec.709 luma across qualifying blocks.
     pub ssim: Option<f32>,

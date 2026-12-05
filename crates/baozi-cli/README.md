@@ -164,7 +164,7 @@ visible and full bounds.
 | --- | --- |
 | `--visual-mode` | `albedo` (default) compares unlit material, vertex, and texture color with alpha cutouts. `clay` compares neutral geometry shading. `normals` compares authored normal directions and uses geometric normals where they are absent. |
 | `--visual-view` | `quad` (default) shows front, right, top, and isometric views. Select `front`, `back`, `left`, `right`, `top`, `bottom`, or `iso` for one view. |
-| `--visual-size` | Edge length of the complete layout in pixels, from 2 through 2048. The default is 512. |
+| `--visual-size` | Edge length of the complete layout in pixels, from 2 through 2048. The default is 512. With `--visual-out`, the maximum is 682 because the PNG is three layout widths across. |
 | `--visual-profile` | `strict` (default) checks visual fidelity. `lossy` allows larger differences for simplification and texture compression. |
 | `--visual-out PATH` | Atomically publishes a PNG with left, right, and heatmap columns. Use `--overwrite` to replace an existing regular output file. Both input files, their resolved sidecars, and aliases to those files are protected even with `--overwrite`. |
 
@@ -179,6 +179,11 @@ verdict can be `match`, `different`, or `inconclusive`. Blended surfaces, missin
 data or UV sets, and an empty capture from nonempty geometry can produce `inconclusive`.
 Both `different` and `inconclusive` exit with status `3`. `visual.output_path` contains the
 PNG path after a successful publish.
+
+The CPU diagnostic captures front and back faces. `double_sided` changes alone leave CPU
+coverage unchanged. The backface XOR metric checks for changes in facing among covered pixels.
+CLI albedo decodes standard raster images embedded in the model or loaded as sidecars,
+including PNG, JPEG, WebP, TGA, and BMP. A KTX2-only base color yields `inconclusive`.
 
 ## Lint
 

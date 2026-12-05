@@ -58,6 +58,60 @@ fn negative_x_node() -> Node {
 }
 
 #[test]
+fn wide_parent_keeps_a_meter_of_child_or_instance_translation() {
+    let origin = 2.0_f32.powi(36);
+    let transform = |x| AuthoredTransform::Trs {
+        translation: [x, 0.0, 0.0].into(),
+        rotation: Quat::IDENTITY,
+        scale: [1.0; 3].into(),
+    };
+    let scene = |child_x, instance_x| {
+        let mut scene = unplaced(vec![quad(0.0)]);
+        let mesh = scene.meshes_iter().next().unwrap().0;
+        let mut parent = Node::new();
+        parent.transform = transform(origin);
+        let parent = scene.add_root_node(parent);
+        let mut child = Node::new();
+        child.transform = transform(child_x);
+        let child = scene.add_child_node(parent, child).unwrap();
+        let instance = scene.add_mesh_instance(child, mesh).unwrap();
+        scene[instance].instance_transforms = Some(vec![transform(instance_x)]);
+        scene
+    };
+    let left = scene(0.0, 0.0);
+    for right in [scene(1.0, 0.0), scene(0.0, 1.0)] {
+        let result = compare(&left, &right, &config(PreviewView::Front, 64));
+        assert_eq!(result.verdict, VisualDiffVerdict::Different);
+        let left_min = result.left_coverage.visible_bounds_m.unwrap().min[0];
+        let right_min = result.right_coverage.visible_bounds_m.unwrap().min[0];
+        assert_eq!(right_min - left_min, 1.0);
+        assert!(result.panels[0].silhouette_iou < 0.5);
+    }
+}
+
+#[test]
+fn self_intersecting_pentagram_is_counted_as_a_skipped_polygon() {
+    let positions: Vec<_> = (0..5)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * f64::from(i) / 5.0;
+            [angle.cos(), angle.sin(), 0.0]
+        })
+        .collect();
+    let mut polygon = Primitive::new(TopologyKind::Polygons, positions.into());
+    polygon.polygon_face_sizes = Some(vec![5]);
+    polygon.indices = Some(vec![0, 1, 2, 3, 4]);
+    let cfg = config(PreviewView::Front, 64);
+    let convex = capture(&unplaced(vec![polygon.clone()]), &cfg);
+    assert_eq!(convex.coverage.rendered_triangles, 3);
+
+    polygon.indices = Some(vec![0, 2, 4, 1, 3]);
+    let star = capture(&unplaced(vec![polygon]), &cfg);
+    assert_eq!(star.coverage.skipped_polygon_faces, 1);
+    assert_eq!(star.coverage.rendered_triangles, 0);
+    assert!(star.surface.surface_mask.iter().all(|&mask| mask == 0));
+}
+
+#[test]
 fn partial_space_infers_orthogonal_axes_and_reports_every_default() {
     let cfg = config(PreviewView::Iso, 64);
     let canonical = tetra_scene(POINTS, SceneSpace::GLTF, false);

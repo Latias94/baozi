@@ -2,8 +2,9 @@ use baozi_core::{CancellationToken, Primitive, Scene, TopologyKind};
 use baozi_eval::EvalError;
 use baozi_eval::preview::{
     ComparisonCaptureCoverage, ComparisonPanelCapture, ComparisonSurface, PreviewLayout,
-    PreviewView, VisualBounds, VisualDiffConfig, VisualDiffFailure, VisualDiffProfile,
-    VisualDiffVerdict, VisualOrthoFrustum, compare_captures, compare_scene_visuals,
+    PreviewView, VisualBounds, VisualDiffConfig, VisualDiffFailure, VisualDiffMode,
+    VisualDiffProfile, VisualDiffVerdict, VisualOrthoFrustum, compare_captures,
+    compare_scene_visuals,
 };
 
 use crate::{capture, compare, config, quad, unplaced};
@@ -20,6 +21,7 @@ fn blank(cfg: &VisualDiffConfig) -> ComparisonPanelCapture {
     let height = cfg.height;
     let pixels = (width * height) as usize;
     ComparisonPanelCapture {
+        mode: cfg.mode,
         view: PreviewView::Front,
         frustum: VisualOrthoFrustum::fit(Some(bounds), PreviewView::Front, width, height).unwrap(),
         surface: ComparisonSurface {
@@ -142,11 +144,110 @@ fn sharp_depth_steps_erode_interiors_and_patches_use_only_interior_samples() {
     assert!(result.equal, "{:?}", result.failure_reasons);
     assert_eq!(panel.intersection_pixels, 256);
     assert_eq!(panel.interior_pixels, 140);
-    assert_eq!(panel.valid_patch_windows, 4);
+    assert_eq!(panel.valid_patch_windows, 71);
     assert_eq!(panel.max_patch_delta_e, Some(0.0));
     assert_eq!(panel.ssim, Some(1.0));
     assert_eq!(panel.spatial_color_error_p99, Some(0.0));
     assert!(!panel.used_overlap_fallback);
+}
+
+#[test]
+fn smooth_tilted_recolored_ramp_keeps_its_color_samples_beside_a_flat_plane() {
+    let mut cfg = config(PreviewView::Front, 64);
+    let mut left = blank(&cfg);
+    for y in 12..52 {
+        for x in 4..24 {
+            pixel(&mut left, x, y, 0.0, 1, 180);
+        }
+        for x in 36..56 {
+            pixel(&mut left, x, y, (x - 36) as f32 * 0.05, 1, 0);
+            left.surface.rgba[(y * 64 + x) as usize] = [255, 0, 0, 255];
+        }
+    }
+    let mut right = left.clone();
+    for y in 12..52 {
+        for x in 36..56 {
+            right.surface.rgba[(y * 64 + x) as usize] = [0, 0, 255, 255];
+        }
+    }
+    for boundary in [1, 0] {
+        cfg.boundary_tolerance_px = boundary;
+        let result = compare_captures(
+            std::slice::from_ref(&left),
+            std::slice::from_ref(&right),
+            &cfg,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(result.verdict, VisualDiffVerdict::Different);
+        assert!(
+            result
+                .failure_reasons
+                .contains(&VisualDiffFailure::DeltaEP99(PreviewView::Front))
+        );
+        assert!(result.panels[0].interior_pixels > 1_000);
+        assert!(!result.panels[0].used_overlap_fallback);
+    }
+}
+
+#[test]
+fn narrow_overlap_recovers_color_samples_with_another_interior_present() {
+    let cfg = config(PreviewView::Front, 32);
+    let mut left = blank(&cfg);
+    for y in 4..28 {
+        for x in 4..20 {
+            pixel(&mut left, x, y, 0.0, 1, 180);
+        }
+        pixel(&mut left, 20, y, 0.5, 1, 0);
+    }
+    let mut right = left.clone();
+    for y in 4..28 {
+        pixel(&mut right, 20, y, 0.5, 1, 255);
+    }
+    let result = compare_captures(&[left], &[right], &cfg, &CancellationToken::new()).unwrap();
+    assert_eq!(result.verdict, VisualDiffVerdict::Different);
+    assert!(result.panels[0].interior_pixels > 0);
+    assert!(result.panels[0].used_overlap_fallback);
+    assert!(
+        result
+            .failure_reasons
+            .contains(&VisualDiffFailure::DeltaEP99(PreviewView::Front))
+    );
+}
+
+#[test]
+fn eight_pixel_patch_cannot_hide_between_grid_cells_or_at_the_edge() {
+    let mut cfg = config(PreviewView::Front, 131);
+    cfg.boundary_tolerance_px = 0;
+    let mut left = blank(&cfg);
+    for y in 0..cfg.height {
+        for x in 0..cfg.width {
+            pixel(&mut left, x, y, 0.0, 1, 128);
+        }
+    }
+    for (x0, y0) in [(60, 60), (123, 123)] {
+        let mut right = left.clone();
+        for y in y0..y0 + 8 {
+            for x in x0..x0 + 8 {
+                pixel(&mut right, x, y, 0.0, 1, 97);
+            }
+        }
+        let result = compare_captures(
+            std::slice::from_ref(&left),
+            &[right],
+            &cfg,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let panel = &result.panels[0];
+        assert_eq!(panel.delta_e_p99, Some(0.0));
+        let patch = panel.max_patch_delta_e.unwrap();
+        assert!((11.5..12.5).contains(&patch), "{patch}");
+        assert_eq!(
+            result.failure_reasons,
+            [VisualDiffFailure::PatchDeltaE(PreviewView::Front)]
+        );
+    }
 }
 
 #[test]
@@ -250,6 +351,53 @@ fn exact_depth_ties_are_deterministic_and_reset_at_nearer_depths() {
 }
 
 #[test]
+fn cyclic_corners_tie_at_every_covered_pixel_on_a_tilted_triangle() {
+    let cfg = config(PreviewView::Front, 64);
+    let mut triangle = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[-1.0_f64, 1.0, 0.0], [1.0, 1.0, 1.0], [-1.0, -1.0, 2.0]].into(),
+    );
+    triangle.indices = Some(vec![0, 1, 2]);
+    let mut rotated = triangle.clone();
+    rotated.indices = Some(vec![1, 2, 0]);
+    let forward = capture(&unplaced(vec![triangle.clone(), rotated.clone()]), &cfg);
+    let reverse = capture(&unplaced(vec![rotated, triangle]), &cfg);
+    let covered = forward
+        .surface
+        .surface_mask
+        .iter()
+        .filter(|&&mask| mask != 0)
+        .count();
+    assert!(covered > 1_500);
+    assert_eq!(forward.surface.coplanar_tie_pixels, covered as u64);
+    assert_eq!(forward.surface, reverse.surface);
+}
+
+#[test]
+fn clay_captures_cannot_certify_an_albedo_match() {
+    let scene = unplaced(vec![quad(0.0)]);
+    let albedo = config(PreviewView::Front, 32);
+    let mut clay = albedo;
+    clay.mode = VisualDiffMode::Clay;
+    let panel = capture(&scene, &clay);
+    let clay_panels = std::slice::from_ref(&panel);
+    let cancel = CancellationToken::new();
+    assert!(
+        compare_captures(clay_panels, clay_panels, &clay, &cancel)
+            .unwrap()
+            .equal
+    );
+    assert!(matches!(
+        compare_captures(clay_panels, clay_panels, &albedo, &cancel),
+        Err(EvalError::InvalidData(_))
+    ));
+    assert!(matches!(
+        compare_captures(clay_panels, &[capture(&scene, &albedo)], &clay, &cancel),
+        Err(EvalError::InvalidData(_))
+    ));
+}
+
+#[test]
 fn compare_captures_rejects_inconsistent_frusta_and_invalid_depth() {
     let cfg = config(PreviewView::Front, 16);
     let left = blank(&cfg);
@@ -261,6 +409,43 @@ fn compare_captures_rejects_inconsistent_frusta_and_invalid_depth() {
     let mut right = left.clone();
     right.surface.depth_m[0] = 0.0;
     assert!(matches!(compare(right), Err(EvalError::InvalidData(_))));
+}
+
+#[test]
+fn compare_captures_rejects_invalid_shared_camera_bases() {
+    let cfg = config(PreviewView::Front, 16);
+    let cancel = CancellationToken::new();
+    for (right, up, toward) in [
+        ([0.0; 3], [0.0; 3], [0.0; 3]),
+        ([2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ([1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]),
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+    ] {
+        let mut panel = blank(&cfg);
+        panel.frustum.right = right;
+        panel.frustum.up = up;
+        panel.frustum.toward = toward;
+        let panels = std::slice::from_ref(&panel);
+        assert!(matches!(
+            compare_captures(panels, panels, &cfg, &cancel),
+            Err(EvalError::InvalidData(_))
+        ));
+    }
+}
+
+#[test]
+fn heatmap_width_is_admitted_as_three_panels() {
+    let scene = unplaced(vec![quad(0.0)]);
+    let mut cfg = config(PreviewView::Front, 64);
+    cfg.budget = cfg.budget.with_max_width(191);
+    assert!(compare(&scene, &scene, &cfg).equal);
+    cfg.heatmap = true;
+    assert!(matches!(
+        compare_scene_visuals(&scene, &scene, &cfg, &CancellationToken::new()),
+        Err(EvalError::LimitExceeded("visual heatmap width"))
+    ));
+    cfg.budget = cfg.budget.with_max_width(192);
+    assert_eq!(compare(&scene, &scene, &cfg).heatmap.unwrap().width, 192);
 }
 
 #[test]

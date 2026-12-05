@@ -60,22 +60,12 @@ impl ExplicitOrthoCamera {
     /// An input scene must be prepared in `SceneSpace::WGPU`. Clip-space Y remains up,
     /// so the viewport is solely responsible for mapping positive Y to the top row.
     pub fn from_visual_frustum(frustum: VisualOrthoFrustum) -> Result<Self> {
+        frustum
+            .validate()
+            .map_err(|_| Error::Scene("invalid explicit orthographic frustum".into()))?;
         let depth_span = frustum.far_m - frustum.near_m;
         let [right, up, toward] =
             [frustum.right, frustum.up, frustum.toward].map(|[x, y, z]| Vec3::new(-x, y, -z));
-        if frustum.viewport_width == 0
-            || frustum.viewport_height == 0
-            || !frustum.origin_m.into_iter().all(f64::is_finite)
-            || ![frustum.half_width_m, frustum.half_height_m, depth_span]
-                .into_iter()
-                .all(|length| length.is_finite() && length > 0.0)
-            || ![right, up, toward]
-                .into_iter()
-                .all(|axis| axis.is_normalized())
-            || !right.cross(up).abs_diff_eq(toward, 1e-5)
-        {
-            return Err(Error::Scene("invalid explicit orthographic frustum".into()));
-        }
         let [x, y, z] = [
             right / frustum.half_width_m,
             up / frustum.half_height_m,

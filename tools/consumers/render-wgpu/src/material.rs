@@ -1,3 +1,4 @@
+use baozi::eval::preview::comparison_base_color_binding;
 use baozi::scene::{
     AlphaMode, AttributeDomain, BlendMode, ColorInterpretation, Material, Primitive, ShadingModel,
     TexcoordValues, TextureBinding, TextureBlendOp, TextureChannel, TextureRole, UvOrigin,
@@ -89,27 +90,22 @@ impl<'a> Surface<'a> {
             blend: alpha_mode == 2,
             double_sided: material.double_sided,
         };
-        if albedo {
-            let roles = match material.shading_model {
-                ShadingModel::PbrSpecularGlossiness | ShadingModel::LegacyPhong => {
-                    [TextureRole::Diffuse, TextureRole::BaseColor]
-                }
-                _ => [TextureRole::BaseColor, TextureRole::Diffuse],
+        if let Some(binding) = comparison_base_color_binding(material)
+            .map_err(|role| Error::Scene(format!("unsupported texture layering for {role:?}")))?
+        {
+            surface.bindings[BASE] = Some(binding);
+            let strength = match (albedo, binding.strength.is_finite()) {
+                (true, true) => unit(binding.strength),
+                (true, false) => 1.0,
+                (false, _) => binding.strength,
             };
-            if let Some(binding) = roles.into_iter().find_map(|role| material.binding(role)) {
-                surface.bindings[BASE] = Some(binding);
-                let strength = if binding.strength.is_finite() {
-                    unit(binding.strength)
-                } else {
-                    1.0
-                };
-                surface.uniform.textures[BASE] = [1, 0, 0, strength.to_bits()];
-            }
+            surface.uniform.textures[BASE] = [1, 0, 0, strength.to_bits()];
+        }
+        if albedo {
             return Ok(surface);
         }
         for binding in &material.bindings {
             let slot = match binding.role {
-                TextureRole::BaseColor | TextureRole::Diffuse => BASE,
                 _ if unlit => continue,
                 TextureRole::MetallicRoughness => MR,
                 TextureRole::Normal => NORMAL,

@@ -144,17 +144,13 @@ impl Faces<'_, '_> {
                 return Ok(false);
             }
         }
-        let point =
-            |corner| self.vertices[self.base + self.primitive.vertex_index(corner)].position;
-        if !convex_planar(
-            corners.clone(),
-            cancellation,
-            |corners| geometric_normal(corners.map(point)),
-            |plane, anchor, corner| {
-                let offset = point(corner) - point(anchor);
-                plane.dot(offset).abs() > 1e-5 * offset.length()
-            },
-        )? {
+        let point = |corner| {
+            self.vertices[self.base + self.primitive.vertex_index(corner)]
+                .position
+                .to_array()
+                .map(f64::from)
+        };
+        if !convex_planar(corners.clone(), cancellation, point)? {
             return Ok(false);
         }
         let mut added = false;
@@ -169,14 +165,14 @@ impl Faces<'_, '_> {
 pub(super) fn convex_planar(
     corners: Range<usize>,
     cancellation: Option<&CancellationToken>,
-    normal: impl Fn([usize; 3]) -> Option<Vec3>,
-    off_plane: impl Fn(Vec3, usize, usize) -> bool,
+    point: impl Fn(usize) -> [f64; 3],
 ) -> Result<bool, EvalError> {
     let anchor = corners.start;
+    let origin = point(anchor);
     let mut plane = None;
     for corner in anchor + 2..corners.end {
         checkpoint(cancellation, corner)?;
-        plane = normal([anchor, corner - 1, corner]);
+        plane = geometric_normal_f64([origin, point(corner - 1), point(corner)]);
         if plane.is_some() {
             break;
         }
@@ -185,37 +181,76 @@ pub(super) fn convex_planar(
         // Let the fan count its zero-area triangles.
         return Ok(true);
     };
+    let plane = plane.to_array().map(f64::from);
+    let mut first = None;
+    let mut previous = None;
+    let mut turning = 0.0;
+    let turn = |incoming, outgoing| {
+        let sine = dot(cross(incoming, outgoing), plane);
+        let cosine = dot(incoming, outgoing);
+        (sine >= 0.0 && (sine != 0.0 || cosine >= 0.0)).then(|| sine.atan2(cosine))
+    };
     for corner in corners.clone() {
         checkpoint(cancellation, corner)?;
-        let previous = if corner == anchor {
-            corners.end - 1
-        } else {
-            corner - 1
-        };
         let next = if corner + 1 == corners.end {
             anchor
         } else {
             corner + 1
         };
-        if off_plane(plane, anchor, corner)
-            || normal([previous, corner, next]).is_some_and(|turn| plane.dot(turn) < 0.0)
-        {
+        let here = point(corner);
+        if edge_direction(origin, here).is_some_and(|offset| dot(plane, offset).abs() > 1e-5) {
             return Ok(false);
         }
+        let Some(edge) = edge_direction(here, point(next)) else {
+            continue;
+        };
+        if let Some(incoming) = previous {
+            let Some(angle) = turn(incoming, edge) else {
+                return Ok(false);
+            };
+            turning += angle;
+        }
+        first.get_or_insert(edge);
+        previous = Some(edge);
     }
-    Ok(true)
+    // A convex loop turns once. Self-intersecting stars can turn consistently several times.
+    let closing = previous
+        .zip(first)
+        .and_then(|(last, first)| turn(last, first));
+    Ok(closing.is_some_and(|angle| (turning + angle - std::f64::consts::TAU).abs() < 1e-3))
 }
 
 pub(super) fn geometric_normal([a, b, c]: [Vec3; 3]) -> Option<Vec3> {
-    let [a, b, c] = [a, b, c].map(|point| point.to_array().map(f64::from));
-    let [u, v, w] = std::array::from_fn(|axis| b[axis] - a[axis]);
-    let [x, y, z] = std::array::from_fn(|axis| c[axis] - a[axis]);
-    let normal = [v * z - w * y, w * x - u * z, u * y - v * x];
-    let length_squared: f64 = normal.into_iter().map(|value| value * value).sum();
-    if length_squared == 0.0 {
+    geometric_normal_f64([a, b, c].map(|point| point.to_array().map(f64::from)))
+}
+
+pub(super) fn geometric_normal_f64([a, b, c]: [[f64; 3]; 3]) -> Option<Vec3> {
+    let normal = normalize(cross(edge_direction(a, b)?, edge_direction(a, c)?))?;
+    Some(Vec3::from_array(normal.map(|value| value as f32)))
+}
+
+fn edge_direction(start: [f64; 3], end: [f64; 3]) -> Option<[f64; 3]> {
+    let mut edge = std::array::from_fn(|axis| end[axis] - start[axis]);
+    if !edge.into_iter().all(f64::is_finite) {
+        edge = std::array::from_fn(|axis| end[axis] * 0.5 - start[axis] * 0.5);
+    }
+    normalize(edge)
+}
+
+fn normalize(vector: [f64; 3]) -> Option<[f64; 3]> {
+    let scale = vector.into_iter().map(f64::abs).fold(0.0, f64::max);
+    if scale == 0.0 {
         return None;
     }
-    Some(Vec3::from_array(
-        normal.map(|value| (value / length_squared.sqrt()) as f32),
-    ))
+    let scaled = vector.map(|value| value / scale);
+    let length = dot(scaled, scaled).sqrt();
+    Some(scaled.map(|value| value / length))
+}
+
+fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+fn dot([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> f64 {
+    a * x + b * y + c * z
 }

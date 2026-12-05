@@ -211,7 +211,7 @@ impl SceneEvaluator {
     ) -> Result<Scene, EvalError> {
         options.validate_scene(scene)?;
         let mut pose = ScenePose::default();
-        self.evaluate_clip_inner(
+        self.evaluate_clip_with_cancellation(
             scene,
             clip,
             time_seconds,

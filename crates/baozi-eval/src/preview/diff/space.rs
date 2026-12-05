@@ -115,6 +115,36 @@ pub(super) fn union_bounds(
 }
 
 impl VisualOrthoFrustum {
+    /// Validates the dimensions, finite extents, and right-handed orthonormal camera basis.
+    pub fn validate(&self) -> Result<(), EvalError> {
+        const TOLERANCE: f32 = 1e-5;
+        let [right, up, toward] = [self.right, self.up, self.toward].map(Vec3::from_array);
+        let unit = |axis: Vec3| (axis.dot(axis) - 1.0).abs() <= TOLERANCE;
+        let orthogonal = |a: Vec3, b: Vec3| a.dot(b).abs() <= TOLERANCE;
+        if self.viewport_width == 0
+            || self.viewport_height == 0
+            || !self.origin_m.into_iter().all(f64::is_finite)
+            || ![
+                self.half_width_m,
+                self.half_height_m,
+                self.far_m - self.near_m,
+            ]
+            .into_iter()
+            .all(|length| length.is_finite() && length > 0.0)
+            || ![right, up, toward].into_iter().all(unit)
+            || ![(right, up), (right, toward), (up, toward)]
+                .into_iter()
+                .all(|(a, b)| orthogonal(a, b))
+            || !(right.cross(up) - toward)
+                .to_array()
+                .into_iter()
+                .all(|difference| difference.abs() <= TOLERANCE)
+        {
+            return Err(EvalError::InvalidData("invalid comparison frustum"));
+        }
+        Ok(())
+    }
+
     /// Fits an orthographic viewport to canonical bounds, keeping a 6% border on each side
     /// of the limiting viewport dimension. Empty bounds use an origin-centered default.
     /// For a shared comparison, supply the same bounds union and viewports to both renderers.
@@ -148,7 +178,8 @@ impl VisualOrthoFrustum {
         let half_height_m = if height > 0.0 { height / 0.88 } else { 1.0 };
         let half_width_m = half_height_m * aspect;
         // Pad the centered depth range for planar surfaces and floating-point conversion.
-        let depth = projection(toward) + half_height_m.max(half_width_m) * 1e-6;
+        let depth = projection(toward);
+        let depth = depth + (depth * 2e-4).max(1e-3);
         let [half_width_m, half_height_m, far_m] =
             [half_width_m, half_height_m, depth].map(|v| v as f32);
         if ![half_width_m, half_height_m, far_m, far_m * 2.0]

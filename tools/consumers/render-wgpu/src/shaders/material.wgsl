@@ -202,7 +202,7 @@ struct AlbedoOutput {
 
 @fragment fn fs_main(input: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     // Sampling and derivatives must precede branches or discards that vary per fragment.
-    let base_sample = swizzle(textureSample(base_texture, base_sampler, input.base_uv), 0u);
+    let base_sample = textureSample(base_texture, base_sampler, input.base_uv);
     let mr_sample = swizzle(textureSample(mr_texture, mr_sampler, input.mr_uv), 1u);
     let normal_sample = swizzle(textureSample(normal_texture, normal_sampler, input.normal_uv), 2u);
     let emissive_sample = swizzle(textureSample(emissive_texture, emissive_sampler, input.emissive_uv), 3u);

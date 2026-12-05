@@ -5,12 +5,12 @@ use baozi_core::{AttributeDomain, TopologyKind, Vec3};
 use crate::deform::{PlacedPrimitive, deform_wide_positions};
 use crate::preview::albedo::{AlbedoTriangle, attribute_index};
 use crate::preview::scene::{PrimitivePlacement, SceneInput};
-use crate::preview::topology::{convex_planar, visit_polygon_faces};
-use crate::{EvalError, EvaluatedPrimitive, check_cancelled, checkpoint};
+use crate::preview::topology::{convex_planar, geometric_normal_f64, visit_polygon_faces};
+use crate::{EvalError, EvaluatedPrimitive, WidePose, check_cancelled, checkpoint};
 
 use super::admission::SceneAdmission;
 use super::appearance::{Appearance, AppearanceSamples};
-use super::space::{CanonicalSpace, dot, include};
+use super::space::{CanonicalSpace, include};
 use super::{ComparisonCaptureCoverage, VisualDiffMode};
 
 pub(super) struct Triangle {
@@ -57,8 +57,14 @@ impl<'a> Geometry<'a> {
             VisualDiffMode::Normals => geometry.normals.try_reserve_exact(admission.triangles)?,
             VisualDiffMode::Clay => {}
         }
+        let wide = input
+            .pose
+            .filter(|_| !input.scene.mesh_instances.is_empty())
+            .map(|pose| WidePose::new(input.scene, pose, input.cancellation))
+            .transpose()?;
         let mut builder = Builder {
             input,
+            wide: wide.as_ref(),
             space,
             mode,
             evaluated: EvaluatedPrimitive::default(),
@@ -99,6 +105,7 @@ pub(super) fn is_surface(topology: TopologyKind) -> bool {
 
 struct Builder<'a, 'scene> {
     input: &'a SceneInput<'scene>,
+    wide: Option<&'a WidePose<'scene>>,
     space: &'a CanonicalSpace,
     mode: VisualDiffMode,
     evaluated: EvaluatedPrimitive,
@@ -115,7 +122,7 @@ impl<'scene> Builder<'_, 'scene> {
     ) -> Result<(), EvalError> {
         let primitive = placed.primitive;
         let cancellation = self.input.cancellation;
-        let sampled = placed.sampled_placement(self.input)?;
+        let sampled = placed.sampled_placement_with_wide_worlds(self.input, self.wide)?;
         if let Some((placement, morphs)) = &sampled {
             deform_wide_positions(primitive, placement, *morphs, &mut self.evaluated)?;
         }
@@ -220,7 +227,7 @@ struct Faces<'a, 'scene> {
     placed: &'a PrimitivePlacement<'scene>,
     space: &'a CanonicalSpace,
     evaluated: &'a EvaluatedPrimitive,
-    placement: Option<&'a PlacedPrimitive<'scene>>,
+    placement: Option<&'a PlacedPrimitive<'a>>,
     mode: VisualDiffMode,
     normals: Option<(AttributeDomain, &'a [[f32; 3]])>,
     appearance: Option<Appearance<'scene>>,
@@ -247,22 +254,7 @@ impl Faces<'_, '_> {
             }
         }
         let point = |corner| self.geometry.vertices[self.base + primitive.vertex_index(corner)];
-        if !convex_planar(
-            corners.clone(),
-            cancellation,
-            |corners| geometric_normal(corners.map(point)),
-            |plane, anchor, corner| {
-                let offset = subtract(point(corner), point(anchor));
-                let scale = max_abs(offset);
-                let offset = if scale != 0.0 {
-                    offset.map(|value| value / scale)
-                } else {
-                    offset
-                };
-                dot(offset, plane.to_array()).abs()
-                    > 1e-5 * offset[0].hypot(offset[1]).hypot(offset[2])
-            },
-        )? {
+        if !convex_planar(corners.clone(), cancellation, point)? {
             return Ok(false);
         }
         let mut status = FaceStatus::default();
@@ -294,9 +286,22 @@ impl Faces<'_, '_> {
                     "comparison triangle references an unknown vertex",
                 ))?;
         }
-        let indices = vertices.map(|vertex| self.base + vertex);
-        let points = indices.map(|index| self.geometry.vertices[index]);
-        let Some(normal) = geometric_normal(points) else {
+        let mut indices = vertices.map(|vertex| self.base + vertex);
+        let mut points = indices.map(|index| self.geometry.vertices[index]);
+        // Choose the same interpolation anchor for every cyclic ordering of this face.
+        let anchor = (0..3)
+            .min_by(|&a, &b| {
+                points[a][0]
+                    .total_cmp(&points[b][0])
+                    .then_with(|| points[a][1].total_cmp(&points[b][1]))
+                    .then_with(|| points[a][2].total_cmp(&points[b][2]))
+            })
+            .expect("triangle has three corners");
+        points.rotate_left(anchor);
+        indices.rotate_left(anchor);
+        corners.rotate_left(anchor);
+        vertices.rotate_left(anchor);
+        let Some(normal) = geometric_normal_f64(points) else {
             self.geometry.coverage.skipped_degenerate_triangles += 1;
             return Ok(());
         };
@@ -349,39 +354,11 @@ impl Faces<'_, '_> {
             coverage.blend_faces += u64::from(appearance.blend);
             coverage.missing_texture_faces += u64::from(status.missing_texture);
             coverage.uncomparable_appearance_faces += u64::from(
-                appearance.blend || appearance.missing_material || status.missing_texture,
+                appearance.blend
+                    || appearance.missing_material
+                    || status.missing_texture
+                    || appearance.unsupported_compositing,
             );
         }
     }
-}
-
-fn max_abs(point: [f64; 3]) -> f64 {
-    point.into_iter().map(f64::abs).fold(0.0, f64::max)
-}
-
-fn subtract(left: [f64; 3], right: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|axis| left[axis] - right[axis])
-}
-
-fn geometric_normal(points: [[f64; 3]; 3]) -> Option<Vec3> {
-    let edges = |[a, b, c]: [[f64; 3]; 3]| [subtract(b, a), subtract(c, a)];
-    let mut sides = edges(points);
-    if !sides.into_iter().flatten().all(f64::is_finite) {
-        sides = edges(points.map(|point| point.map(|v| v * 0.5)));
-    }
-    let [[abx, aby, abz], [acx, acy, acz]] = sides.map(|edge| {
-        let scale = max_abs(edge);
-        if scale > 0.0 {
-            edge.map(|value| value / scale)
-        } else {
-            edge
-        }
-    });
-    let normal = [
-        aby * acz - abz * acy,
-        abz * acx - abx * acz,
-        abx * acy - aby * acx,
-    ];
-    let scale = max_abs(normal);
-    (scale > 0.0).then(|| Vec3::from_array(normal.map(|v| (v / scale) as f32)).normalize_or_zero())
 }

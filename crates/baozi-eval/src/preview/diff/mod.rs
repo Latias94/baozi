@@ -1,6 +1,6 @@
 use baozi_core::{CancellationToken, Scene};
 
-use crate::{EvalError, ScenePose, check_cancelled};
+use crate::{EvalError, SceneEvaluator, ScenePose, check_cancelled};
 
 use super::scene::SceneInput;
 use super::{PreviewError, PreviewTextures};
@@ -124,8 +124,9 @@ pub fn compare_pose_visuals_with_textures(
 ///
 /// Use layout reading order and the specified viewport sizes. Supply input-level coverage
 /// identically on all panels of a side, including face-referenced bounds for metric depth.
-/// Shared framing requires identical left and right frusta for each view. Background depth must
-/// be positive infinity and covered depth must be finite, linear camera-space meters.
+/// Both inputs must have been captured in `config.mode`. Shared framing requires identical left
+/// and right frusta for each view. Background depth must be positive infinity and covered depth
+/// must be finite, linear camera-space meters.
 pub fn compare_captures(
     left: &[ComparisonPanelCapture],
     right: &[ComparisonPanelCapture],
@@ -136,6 +137,33 @@ pub fn compare_captures(
     let layout = Layout::new(config)?;
     layout.admit_captures(config)?;
     report::compare(left, right, config, &layout, Some(cancel))
+}
+
+/// Checks layout and the combined pose and fixed comparison buffers before sampling either scene.
+/// Call [`visual_comparison_texture_budget`] after sampling to account for visible geometry.
+pub fn preflight_visual_comparison(
+    scenes: [&Scene; 2],
+    config: &VisualDiffConfig,
+    cancel: &CancellationToken,
+) -> Result<(), EvalError> {
+    admission::preflight(scenes, config, Some(cancel))
+}
+
+/// Returns the comparison memory remaining for decoded textures on both sides.
+///
+/// With sampled poses, geometry and appearance are admitted using the sampled visibility and
+/// animation. Supply no pose for an authored rest comparison.
+pub fn visual_comparison_texture_budget(
+    left: (&Scene, Option<&ScenePose>),
+    right: (&Scene, Option<&ScenePose>),
+    config: &VisualDiffConfig,
+    cancel: &CancellationToken,
+) -> Result<usize, EvalError> {
+    let textures = PreviewTextures::default();
+    let left = input(left.0, left.1, &textures, cancel);
+    let right = input(right.0, right.1, &textures, cancel);
+    let (left, right, layout) = admit_inputs(&left, &right, config)?;
+    left.admit_pair(&right, &layout, config)
 }
 
 fn input<'a>(
@@ -184,9 +212,7 @@ fn compare_inputs(
     let cancel = left.cancellation;
     check_cancelled(cancel)?;
     let [left_space, right_space] = [check_input(&left)?, check_input(&right)?];
-    let layout = Layout::new(config)?;
-    let left_budget = SceneAdmission::scan(&left, config)?;
-    let right_budget = SceneAdmission::scan(&right, config)?;
+    let (left_budget, right_budget, layout) = admit_inputs(&left, &right, config)?;
     left_budget.admit_pair(&right_budget, &layout, config)?;
     let left_rest = rest_pose(&left)?;
     let right_rest = rest_pose(&right)?;
@@ -216,6 +242,25 @@ fn compare_inputs(
     report::compare(&left_panels, &right_panels, config, &layout, cancel)
 }
 
+fn admit_inputs(
+    left: &SceneInput<'_>,
+    right: &SceneInput<'_>,
+    config: &VisualDiffConfig,
+) -> Result<(SceneAdmission, SceneAdmission, Layout), EvalError> {
+    let layout = Layout::new(config)?;
+    if let Some(pose) = left.pose {
+        pose.check_scene_match(left.scene)?;
+    }
+    if let Some(pose) = right.pose {
+        pose.check_scene_match(right.scene)?;
+    }
+    Ok((
+        SceneAdmission::scan(left, config)?,
+        SceneAdmission::scan(right, config)?,
+        layout,
+    ))
+}
+
 fn check_input(input: &SceneInput<'_>) -> Result<CanonicalSpace, EvalError> {
     if let Some(pose) = input.pose {
         pose.check_scene_match(input.scene)?;
@@ -228,8 +273,12 @@ fn rest_pose(input: &SceneInput<'_>) -> Result<Option<ScenePose>, EvalError> {
     if input.pose.is_some() || input.scene.mesh_instances.is_empty() {
         return Ok(None);
     }
-    let pose = ScenePose::from_rest(input.scene)?;
-    check_cancelled(input.cancellation)?;
+    let mut pose = ScenePose::default();
+    SceneEvaluator::new().evaluate_rest_with_cancellation(
+        input.scene,
+        &mut pose,
+        input.cancellation,
+    )?;
     Ok(Some(pose))
 }
 

@@ -1,4 +1,4 @@
-use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
+use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose};
 use baozi::scene::{AnimationClipId, Scene, TopologyKind};
 use baozi_asset_consumer::{EvaluatedDraw, EvaluatedScene};
 
@@ -35,6 +35,7 @@ pub(super) fn evaluate(
         Vec::new()
     };
     let visible = scene.compute_effective_visibility_with(|id| pose.local_visibility()[id.index()]);
+    let wide = WidePose::new(scene, &pose, None).map_err(eval_error)?;
     let mut draws = Vec::new();
     let mut scratch = EvaluatedPrimitive::default();
     for (id, instance) in scene.mesh_instances_iter() {
@@ -44,17 +45,14 @@ pub(super) fn evaluate(
         let placements = instance.instance_transforms.as_ref().map_or(1, Vec::len);
         for placement in 0..placements {
             for (primitive, source) in scene[instance.mesh].primitives.iter().enumerate() {
-                let (normals, tangents) = if mode == RenderMode::Shaded {
-                    evaluator
-                        .deform_primitive_at(scene, &pose, id, placement, primitive, &mut scratch)
-                        .map_err(eval_error)?;
-                    (scratch.take_normals(), scratch.take_tangents())
-                } else {
-                    (None, None)
-                };
-                evaluator
-                    .deform_positions_f64_at(scene, &pose, id, placement, primitive, &mut scratch)
-                    .map_err(eval_error)?;
+                wide.deform_primitive_at(
+                    id,
+                    placement,
+                    primitive,
+                    mode == RenderMode::Shaded,
+                    &mut scratch,
+                )
+                .map_err(eval_error)?;
                 let positions = scratch
                     .positions_f64()
                     .iter()
@@ -72,8 +70,8 @@ pub(super) fn evaluate(
                     primitive,
                     reflected_faces,
                     positions,
-                    normals,
-                    tangents,
+                    normals: scratch.take_normals(),
+                    tangents: scratch.take_tangents(),
                 });
             }
         }

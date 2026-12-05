@@ -116,6 +116,8 @@ Use `--visual` when both scene structure and appearance must match. Both command
 
 Check `visual.verdict`, `visual.failure_reasons`, and `visual.coverage` before accepting the result. Status `3` covers both `different` and `inconclusive`, including albedo that could not be compared because of blending, missing textures, or missing UVs. Open `visual.output_path` to inspect the left, right, and heatmap columns. `--overwrite` can replace an existing heatmap while protecting both inputs and their sidecars.
 
+CPU captures include front and back faces, so `double_sided` edits alone leave CPU coverage unchanged. Check backface XOR for changes in facing. CLI albedo decodes standard embedded and sidecar raster images. A KTX2-only base color yields `inconclusive`.
+
 Find flag defaults, JSON fields, and encoder details in the CLI reference. [Baozi CLI README](crates/baozi-cli/README.md)
 
 ## Common Recipes

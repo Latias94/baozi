@@ -1,7 +1,7 @@
 use baozi_core::{
     AnimationClipId, AnimationPointerValue, AuthoredTransform, CancellationToken,
-    GltfAnimationPointer, Mat4, MeshInstanceId, Scene, SkinId, WorldTransformScratch,
-    WorldTransforms,
+    GltfAnimationPointer, Mat4, MeshInstanceId, Scene, SkinId, ValidationError,
+    WorldTransformScratch, WorldTransforms,
 };
 
 use crate::{EvalError, animation, check_cancelled, checkpoint};
@@ -138,6 +138,7 @@ impl ScenePose {
         scene: &Scene,
         token: Option<&CancellationToken>,
     ) -> Result<(), EvalError> {
+        check_cancelled(token)?;
         self.sampled_arenas = None;
         self.clip_sample = None;
         #[cfg(feature = "vrm")]
@@ -145,15 +146,15 @@ impl ScenePose {
             self.spring_bones_applied = false;
         }
         self.locals.clear();
-        self.locals.try_reserve(scene.nodes.len())?;
-        self.locals
-            .extend(scene.nodes.iter().map(|node| node.transform));
+        self.locals.try_reserve_exact(scene.nodes.len())?;
         self.visibility.clear();
-        self.visibility.try_reserve(scene.nodes.len())?;
-        self.visibility
-            .extend(scene.nodes.iter().map(|node| node.visible));
-        check_cancelled(token)?;
-        self.weights.try_reserve(
+        self.visibility.try_reserve_exact(scene.nodes.len())?;
+        for (index, node) in scene.nodes.iter().enumerate() {
+            checkpoint(token, index)?;
+            self.locals.push(node.transform);
+            self.visibility.push(node.visible);
+        }
+        self.weights.try_reserve_exact(
             scene
                 .mesh_instances
                 .len()
@@ -181,8 +182,11 @@ impl ScenePose {
                 ));
             }
             weights.clear();
-            weights.try_reserve(authored.len())?;
-            weights.extend_from_slice(authored);
+            weights.try_reserve_exact(authored.len())?;
+            for chunk in authored.chunks(4096) {
+                check_cancelled(token)?;
+                weights.extend_from_slice(chunk);
+            }
         }
         Ok(())
     }
@@ -207,30 +211,67 @@ impl ScenePose {
         self.clip_sample
     }
 
-    pub(crate) fn update_worlds(&mut self, scene: &Scene) -> Result<(), EvalError> {
-        if self.locals.iter().any(|local| !local.is_valid()) {
-            return Err(EvalError::InvalidData("invalid sampled local transform"));
+    pub(crate) fn update_worlds(
+        &mut self,
+        scene: &Scene,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
+        for (index, local) in self.locals.iter().enumerate() {
+            checkpoint(token, index)?;
+            if !local.is_valid() {
+                return Err(EvalError::InvalidData("invalid sampled local transform"));
+            }
         }
-        if self
-            .weights
-            .iter()
-            .flatten()
-            .any(|weight| !weight.is_finite())
-        {
-            return Err(EvalError::NonFinite("morph weight"));
+        for (index, weights) in self.weights.iter().enumerate() {
+            checkpoint(token, index)?;
+            for chunk in weights.chunks(4096) {
+                check_cancelled(token)?;
+                if chunk.iter().any(|weight| !weight.is_finite()) {
+                    return Err(EvalError::NonFinite("morph weight"));
+                }
+            }
         }
+        check_cancelled(token)?;
         scene.compute_world_transforms_into(&self.locals, &mut self.worlds, &mut self.traversal);
-        if self.worlds.iter().any(|world| !world.is_finite()) {
-            return Err(EvalError::NonFinite("world transform"));
+        for (index, world) in self.worlds.iter().enumerate() {
+            checkpoint(token, index)?;
+            if !world.is_finite() {
+                return Err(EvalError::NonFinite("world transform"));
+            }
         }
         self.palettes
-            .try_reserve(scene.skins.len().saturating_sub(self.palettes.len()))?;
+            .try_reserve_exact(scene.skins.len().saturating_sub(self.palettes.len()))?;
         self.palettes.resize_with(scene.skins.len(), Vec::new);
-        for (skin, palette) in scene.skins.iter().zip(&mut self.palettes) {
+        for (index, (skin, palette)) in scene.skins.iter().zip(&mut self.palettes).enumerate() {
+            checkpoint(token, index)?;
             palette.clear();
-            palette.try_reserve(skin.joints.len())?;
-            skin.compute_palette(&self.worlds, None, palette)?;
+            palette.try_reserve_exact(skin.joints.len())?;
+            if token.is_none() {
+                skin.compute_palette(&self.worlds, None, palette)?;
+                continue;
+            }
+            if skin.joints.len() != skin.inverse_bind_matrices.len() {
+                return Err(ValidationError::InvalidSkinPalette.into());
+            }
+            for (index, (&joint, &bind)) in skin
+                .joints
+                .iter()
+                .zip(&skin.inverse_bind_matrices)
+                .enumerate()
+            {
+                checkpoint(token, index)?;
+                let world = self.worlds.get(joint).ok_or(ValidationError::InvalidId {
+                    arena: "skin joint",
+                    id: joint.0,
+                })?;
+                let matrix = world * bind;
+                if !matrix.is_finite() {
+                    return Err(ValidationError::NonFiniteValue("skin palette").into());
+                }
+                palette.push(matrix);
+            }
         }
+        check_cancelled(token)?;
         self.sampled_arenas = Some(scene_arenas(scene));
         Ok(())
     }
@@ -301,8 +342,19 @@ impl SceneEvaluator {
 
     /// Evaluates the scene's authored pose and applies any configured constraints.
     pub fn evaluate_rest(&self, scene: &Scene, pose: &mut ScenePose) -> Result<(), EvalError> {
-        pose.reset_inputs(scene, None)?;
-        self.finish(scene, pose)
+        self.evaluate_rest_with_cancellation(scene, pose, None)
+    }
+
+    /// Evaluates the rest pose while polling for cooperative cancellation.
+    /// The pose may be partially updated on error.
+    pub fn evaluate_rest_with_cancellation(
+        &self,
+        scene: &Scene,
+        pose: &mut ScenePose,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
+        pose.reset_inputs(scene, token)?;
+        self.finish(scene, pose, token)
     }
 
     /// Samples one clip at a finite time in seconds and fills the supplied pose.
@@ -318,10 +370,11 @@ impl SceneEvaluator {
         time_seconds: f64,
         pose: &mut ScenePose,
     ) -> Result<(), EvalError> {
-        self.evaluate_clip_inner(scene, clip, time_seconds, pose, None)
+        self.evaluate_clip_with_cancellation(scene, clip, time_seconds, pose, None)
     }
 
-    pub(crate) fn evaluate_clip_inner(
+    /// Samples a clip as in [`Self::evaluate_clip`], while polling for cooperative cancellation.
+    pub fn evaluate_clip_with_cancellation(
         &self,
         scene: &Scene,
         clip: AnimationClipId,
@@ -348,7 +401,7 @@ impl SceneEvaluator {
             token,
         )?;
         check_cancelled(token)?;
-        self.finish(scene, pose)?;
+        self.finish(scene, pose, token)?;
         check_cancelled(token)?;
         pose.clip_sample = Some((clip_id, time_seconds));
         Ok(())
@@ -398,11 +451,17 @@ impl SceneEvaluator {
         result
     }
 
-    fn finish(&self, scene: &Scene, pose: &mut ScenePose) -> Result<(), EvalError> {
+    fn finish(
+        &self,
+        scene: &Scene,
+        pose: &mut ScenePose,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
+        check_cancelled(token)?;
         #[cfg(feature = "vrm")]
         if let Some(constraints) = &self.constraints {
-            constraints.apply(scene, &mut pose.locals, &mut pose.constraint_worlds)?;
+            constraints.apply(scene, &mut pose.locals, &mut pose.constraint_worlds, token)?;
         }
-        pose.update_worlds(scene)
+        pose.update_worlds(scene, token)
     }
 }

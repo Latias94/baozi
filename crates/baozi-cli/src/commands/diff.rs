@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt::Display;
 use std::io::{self, Write};
 
+use baozi::eval::preview::{VisualDiffConfig, VisualDiffVerdict, preflight_visual_comparison};
 use baozi::scene::{AnimationClip, AnimationValues, Material, Primitive};
 use baozi::{CancellationToken, Scene};
 use serde_json::{Value, json};
@@ -58,20 +59,19 @@ pub(super) fn run(
         omitted: 0,
     };
     let scenes = [&left.scene, &right.scene];
+    let visual_config = (args.visual || args.visual_only).then(|| visual::config(&args));
     if !args.visual_only {
         diff.compare_scenes(scenes[0], scenes[1])?;
     }
-    let poses = args
-        .pose_at
-        .map(|seconds| world::sample_pair(scenes, seconds, args.clip.unwrap_or(0), cancellation))
-        .transpose()?;
+    let poses = sample_poses(scenes, &args, visual_config.as_ref(), cancellation)?;
     if !args.visual_only
         && let Some(poses) = &poses
     {
         diff.compare_pose(scenes[0], scenes[1], poses)?;
     }
-    let visual = (args.visual || args.visual_only)
-        .then(|| visual::run(&args, [&left, &right], poses.as_ref(), cancellation))
+    let visual = visual_config
+        .as_ref()
+        .map(|config| visual::run(&args, [&left, &right], poses.as_ref(), config, cancellation))
         .transpose()?;
     diff.check_cancelled()?;
     if progress {
@@ -85,6 +85,22 @@ pub(super) fn run(
     } else {
         Outcome::Different
     })
+}
+
+fn sample_poses(
+    scenes: [&Scene; 2],
+    args: &DiffArgs,
+    config: Option<&VisualDiffConfig>,
+    cancellation: &CancellationToken,
+) -> Result<Option<[world::SampledPose; 2]>, Box<dyn Error>> {
+    let Some(seconds) = args.pose_at else {
+        return Ok(None);
+    };
+    if let Some(config) = config {
+        preflight_visual_comparison(scenes, config, cancellation)
+            .map_err(|error| format!("prepare visual comparison: {error}"))?;
+    }
+    world::sample_pair(scenes, seconds, args.clip.unwrap_or(0), cancellation).map(Some)
 }
 
 struct Diff<'a> {
@@ -505,6 +521,10 @@ impl Diff<'_> {
             return Ok(());
         } else if equal {
             out.heading("Scenes match.", "")?;
+        } else if self.differences.is_empty()
+            && visual.is_some_and(|visual| visual.result.verdict == VisualDiffVerdict::Inconclusive)
+        {
+            out.heading("Visual comparison inconclusive.", "")?;
         } else {
             out.heading("Scenes differ.", "")?;
             let out = out.stdout();
@@ -582,5 +602,65 @@ fn bounded_value(value: Value) -> Value {
             .map(|(key, value)| (key, bounded_value(value)))
             .collect(),
         _ => value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi::scene::{LogicalMesh, MorphTargetInfo, Node};
+    use clap::Parser;
+
+    use super::*;
+    use crate::cli::{Cli, Command};
+
+    #[test]
+    fn combined_morph_weights_exceed_a_tight_budget_before_sampling_either_side() {
+        let mut scene = Scene::new();
+        scene.add_animation(AnimationClip::new(1.0, Vec::new()));
+        let mut mesh = LogicalMesh::new(Vec::new());
+        mesh.morph_targets.resize(8192, MorphTargetInfo::default());
+        mesh.default_morph_weights.resize(8192, 0.0);
+        let mesh = scene.add_mesh(mesh);
+        for _ in 0..4 {
+            let owner = scene.add_root_node(Node::new());
+            scene.add_mesh_instance(owner, mesh).unwrap();
+        }
+        let cancellation = CancellationToken::new();
+        for mode in ["--visual", "--visual-only"] {
+            let cli = Cli::try_parse_from([
+                "baozi",
+                "diff",
+                "left.glb",
+                "right.glb",
+                mode,
+                "--pose-at",
+                "0",
+                "--clip",
+                "99",
+                "--visual-size",
+                "16",
+                "--visual-out",
+                "comparison.png",
+            ])
+            .unwrap();
+            let Command::Diff(args) = cli.command else {
+                panic!("expected diff command");
+            };
+            let mut config = visual::config(&args);
+            config.budget = config.budget.with_max_memory_bytes(192 * 1024);
+            preflight_visual_comparison([&scene, &Scene::new()], &config, &cancellation).unwrap();
+
+            let error = sample_poses([&scene; 2], &args, Some(&config), &cancellation)
+                .err()
+                .expect("the pose pair must exceed the budget");
+            assert_eq!(
+                error.to_string(),
+                "prepare visual comparison: visual comparison memory_bytes limit exceeded"
+            );
+            let error = sample_poses([&scene; 2], &args, None, &cancellation)
+                .err()
+                .expect("sampling would reject the invalid clip");
+            assert!(error.to_string().starts_with("sample left pose:"));
+        }
     }
 }

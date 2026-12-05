@@ -7,7 +7,7 @@ use baozi_core::{
 
 use crate::deform::{InstancePose, Morphs, PlacedPrimitive, deform};
 use crate::{
-    EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled, checkpoint,
+    EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, check_cancelled, checkpoint,
 };
 
 use super::albedo::albedo_texture_binding;
@@ -199,15 +199,27 @@ impl<'scene> PrimitivePlacement<'scene> {
         &self,
         input: &SceneInput<'scene>,
     ) -> Result<Option<(PlacedPrimitive<'scene>, Morphs<'scene>)>, EvalError> {
+        self.sampled_placement_with_wide_worlds(input, None)
+    }
+
+    pub(super) fn sampled_placement_with_wide_worlds<'a>(
+        &self,
+        input: &SceneInput<'a>,
+        wide: Option<&'a WidePose<'_>>,
+    ) -> Result<Option<(PlacedPrimitive<'a>, Morphs<'a>)>, EvalError>
+    where
+        'scene: 'a,
+    {
         let Some((id, source, placement)) = self.instance else {
             return Ok(None);
         };
-        let sampled = InstancePose::new(
+        let sampled = InstancePose::with_wide_worlds(
             input.scene,
             input.sampled_pose()?,
             id,
             source,
             input.cancellation,
+            wide,
         )?;
         let local = source
             .instance_transforms

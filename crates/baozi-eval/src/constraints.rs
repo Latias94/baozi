@@ -1,11 +1,11 @@
 //! Evaluates VRM node constraints bound to scene nodes.
 
 use baozi_core::{
-    AuthoredTransform, Mat4, NodeId, Scene, SceneSpace, Vec3,
+    AuthoredTransform, CancellationToken, Mat4, NodeId, Scene, SceneSpace, Vec3,
     vrm::{VrmAimAxis, VrmConstraintKind, VrmRollAxis},
 };
 
-use crate::EvalError;
+use crate::{EvalError, checkpoint};
 
 pub(crate) mod rotation;
 
@@ -138,6 +138,7 @@ impl VrmConstraints {
         scene: &Scene,
         locals: &mut [AuthoredTransform],
         worlds: &mut Vec<Mat4>,
+        cancellation: Option<&CancellationToken>,
     ) -> Result<(), EvalError> {
         check_space(scene.space)?;
         let node_count = self.parents.len();
@@ -152,7 +153,8 @@ impl VrmConstraints {
             worlds.resize(node_count, Mat4::IDENTITY);
         }
 
-        for &step in &self.order {
+        for (index, &step) in self.order.iter().enumerate() {
+            checkpoint(cancellation, index)?;
             match step {
                 Step::Rotate(index) => {
                     let Constraint {

@@ -1,7 +1,7 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
-    AnimationPointerValue, AnimationTarget, AnimationValues, AuthoredTransform, EulerOrder,
-    GltfPointerHost, LogicalMesh, Mat4, Material, MorphTargetInfo, Node, NodeId,
+    AnimationPointerValue, AnimationTarget, AnimationValues, AuthoredTransform, CancellationToken,
+    EulerOrder, GltfPointerHost, LogicalMesh, Mat4, Material, MorphTargetInfo, Node, NodeId,
     PbrMetallicRoughness, Quat, Scene, Vec3,
 };
 use baozi_eval::{EvalError, SceneEvaluator, ScenePose};
@@ -40,6 +40,38 @@ fn axis_quat(axis: usize, angle: f32) -> Quat {
     let mut values = [0.0, 0.0, 0.0, cos];
     values[axis] = sin;
     Quat::from_array(values)
+}
+
+#[test]
+fn both_pose_entry_points_respect_cancellation_and_allow_reuse() {
+    let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![vector_channel(
+            AnimationTarget::NodeTranslation(node),
+            AnimationInterpolation::Linear,
+            AnimationExtrapolation::Clamp,
+            &[0.0, 1.0],
+            &[0.0, 2.0],
+        )],
+    ));
+    let token = CancellationToken::new();
+    token.cancel();
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::default();
+    assert!(matches!(
+        evaluator.evaluate_rest_with_cancellation(&scene, &mut pose, Some(&token)),
+        Err(EvalError::Cancelled)
+    ));
+    assert!(matches!(
+        evaluator.evaluate_clip_with_cancellation(&scene, clip, 1.0, &mut pose, Some(&token)),
+        Err(EvalError::Cancelled)
+    ));
+    evaluator
+        .evaluate_clip(&scene, clip, 1.0, &mut pose)
+        .unwrap();
+    assert_eq!(pose.worlds()[node].transform_point3(Vec3::ZERO).x, 2.0);
 }
 
 #[test]

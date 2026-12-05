@@ -2,7 +2,7 @@ use baozi_core::{
     AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
     AnimationValues, AttributeDomain, CancellationToken, ColorChannel, ColorInterpretation, Image,
     ImageData, ImageId, Material, PbrMetallicRoughness, Sampler, Scene, TexcoordChannel,
-    TexcoordValues, TexelFilter, Texture, TextureBinding, TextureRole,
+    TexcoordValues, TexelFilter, Texture, TextureBinding, TextureBlendOp, TextureRole,
 };
 use baozi_eval::preview::{
     ComparisonPanelCapture, PreviewTexture, PreviewTextures, PreviewView, VisualDiffConfig,
@@ -160,6 +160,39 @@ fn unavailable_texture_uvs_and_blend_cannot_establish_an_albedo_match() {
     let geometry = compare(&scene, &scene, &clay);
     assert!(geometry.equal);
     assert_eq!(geometry.left_coverage.uncomparable_appearance_faces, 0);
+}
+
+#[test]
+fn unsupported_base_color_texture_compositing_is_inconclusive() {
+    let (scene, image) = textured_quad();
+    let cfg = config(PreviewView::Front, 32);
+    let textures = decoded(image, 1, 1, vec![255; 4]);
+    let cancel = CancellationToken::new();
+    let mut additive = scene.clone();
+    additive.materials[0].bindings[0].blend_op = TextureBlendOp::Add;
+    let mut layered = scene.clone();
+    let mut second = layered.materials[0].bindings[0];
+    second.role = TextureRole::Diffuse;
+    layered.materials[0].bindings.push(second);
+    for unsupported in [additive, layered] {
+        let result = compare_scene_visuals_with_textures(
+            &scene,
+            &unsupported,
+            &cfg,
+            &textures,
+            &textures,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(result.verdict, VisualDiffVerdict::Inconclusive);
+        assert_eq!(result.left_coverage.uncomparable_appearance_faces, 0);
+        assert_eq!(result.right_coverage.uncomparable_appearance_faces, 2);
+        assert_eq!(result.right_coverage.missing_texture_faces, 0);
+        assert_eq!(
+            result.failure_reasons,
+            [VisualDiffFailure::UncomparableAppearance]
+        );
+    }
 }
 
 fn channel(path: &str, times: Vec<f64>, values: AnimationValues) -> AnimationChannel {

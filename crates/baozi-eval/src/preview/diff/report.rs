@@ -26,6 +26,15 @@ pub(super) fn compare(
             "comparison capture count does not match the layout",
         ));
     }
+    if left
+        .iter()
+        .chain(right)
+        .any(|panel| panel.mode != config.mode)
+    {
+        return Err(EvalError::InvalidData(
+            "comparison capture mode does not match the configuration",
+        ));
+    }
     let independent_framing = config.framing == VisualFraming::PerSceneFit;
     let left_coverage = &left[0].coverage;
     let right_coverage = &right[0].coverage;
@@ -164,21 +173,7 @@ fn validate_panel(
             "comparison panel does not match its viewport",
         ));
     }
-    if !frustum.origin_m.into_iter().all(f64::is_finite)
-        || ![frustum.right, frustum.up, frustum.toward]
-            .into_iter()
-            .flatten()
-            .all(f32::is_finite)
-        || ![frustum.half_width_m, frustum.half_height_m]
-            .into_iter()
-            .all(|length| length.is_finite() && length > 0.0)
-        || !frustum.near_m.is_finite()
-        || !frustum.far_m.is_finite()
-        || frustum.near_m >= frustum.far_m
-        || !(frustum.far_m - frustum.near_m).is_finite()
-    {
-        return Err(EvalError::InvalidData("invalid comparison frustum"));
-    }
+    frustum.validate()?;
     let pixels = rect.width * rect.height;
     if surface.rgba.len() != pixels
         || surface.depth_m.len() != pixels

@@ -284,7 +284,7 @@ pub(crate) struct DiffArgs {
     /// Compare a single view, or a quad of front, right, top, and iso [default: quad].
     #[arg(long, value_enum, requires = "visual_comparison")]
     pub(crate) visual_view: Option<VisualViewArg>,
-    /// Full comparison layout edge length, in pixels [default: 512].
+    /// Full comparison layout edge length, in pixels [default: 512, max with --visual-out: 682].
     #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048), requires = "visual_comparison")]
     pub(crate) visual_size: Option<u32>,
     /// Visual comparison tolerances [default: strict].

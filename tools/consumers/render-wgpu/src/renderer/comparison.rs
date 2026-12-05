@@ -1,5 +1,6 @@
 use baozi::eval::preview::{
-    ComparisonCaptureCoverage, ComparisonPanelCapture, ComparisonSurface, VisualOrthoFrustum,
+    ComparisonCaptureCoverage, ComparisonPanelCapture, ComparisonSurface, VisualDiffMode,
+    VisualOrthoFrustum,
 };
 use baozi::scene::ColorInterpretation;
 
@@ -71,6 +72,7 @@ impl RenderedFrame {
             }
         }
         Ok(ComparisonPanelCapture {
+            mode: VisualDiffMode::Albedo,
             view: frustum.view,
             frustum,
             surface: ComparisonSurface {

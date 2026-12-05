@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
 use baozi::scene::{
     ColorInterpretation, ImageId, MipmapFilter, Sampler, SamplerId, TexelFilter,
-    TextureAddressMode, TextureBinding, TextureChannel, TextureChannelSwizzle,
+    TextureAddressMode, TextureBinding, TextureChannel, TextureChannelSwizzle, TextureRole,
 };
 use baozi::{CancellationToken, Scene};
 use image::{ImageBuffer, Rgba32FImage, RgbaImage, imageops::FilterType};
@@ -51,7 +51,9 @@ impl<'a> Images<'a> {
         let srgb = binding.color_interpretation == ColorInterpretation::SrgbColor;
         let albedo = self.mode == RenderMode::UnlitAlbedo;
         let mips = !albedo && sampler.mipmap != MipmapFilter::None;
-        let swizzle = albedo.then_some(binding.swizzle);
+        // Color transfer applies to the mapped RGB lanes. Mapped alpha stays linear.
+        let swizzle = matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse)
+            .then_some(binding.swizzle);
         let key = (texture.image, srgb, mips, swizzle);
         let view = match self.views.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),

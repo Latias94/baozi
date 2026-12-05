@@ -14,6 +14,7 @@ const BLOCKED: u8 = 4;
 pub(super) const INTERIOR: u8 = 8;
 pub(super) const OUT_OF_BAND: u8 = 16;
 const VISITED: u8 = 32;
+const FALLBACK: u8 = 64;
 pub(super) const SCRATCH_BYTES_PER_PIXEL: usize = 1 + size_of::<usize>();
 
 #[derive(Clone, Copy)]
@@ -30,6 +31,12 @@ impl Grid {
             .flat_map(move |row| cols.clone().map(move |column| row * self.width + column))
             .filter(move |&other| other != index)
     }
+
+    fn offset(self, index: usize, x: isize, y: isize) -> Option<usize> {
+        let row = (index / self.width).checked_add_signed(y)?;
+        let column = (index % self.width).checked_add_signed(x)?;
+        (row < self.height && column < self.width).then(|| row * self.width + column)
+    }
 }
 
 pub(super) struct Classification {
@@ -39,6 +46,7 @@ pub(super) struct Classification {
     pub(super) right_covered: u64,
     pub(super) intersection: u64,
     pub(super) interior: u64,
+    fallback_pixels: u64,
     pub(super) out_of_band: u64,
     pub(super) max_component: u64,
     pub(super) left_backfaces: u64,
@@ -59,6 +67,11 @@ impl Classification {
         };
         let pixels = grid.width * grid.height;
         let radius = radius_px as usize;
+        let edges = DepthEdges {
+            grid,
+            surfaces: [left, right],
+            threshold: step_m,
+        };
         let mut result = Self {
             grid,
             flags: filled(pixels, 0, cancel)?,
@@ -66,6 +79,7 @@ impl Classification {
             right_covered: 0,
             intersection: 0,
             interior: 0,
+            fallback_pixels: 0,
             out_of_band: 0,
             max_component: 0,
             left_backfaces: 0,
@@ -83,10 +97,9 @@ impl Classification {
                 result.intersection += 1;
             }
             if *flags != BOTH
-                || grid.neighbors(index).any(|other| {
-                    sharp_step(left, index, other, step_m)
-                        || sharp_step(right, index, other, step_m)
-                })
+                || grid
+                    .neighbors(index)
+                    .any(|other| edges.sharp_step(index, other))
             {
                 *flags |= BLOCKED;
             }
@@ -117,31 +130,113 @@ impl Classification {
             result.max_component =
                 largest_component(&mut result.flags, grid, result.out_of_band as usize, cancel)?;
         }
+        result.mark_fallback(&edges, cancel)?;
         check_cancelled(cancel)?;
         Ok(result)
     }
 
+    fn mark_fallback(
+        &mut self,
+        edges: &DepthEdges<'_>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
+        let excluded = (self.intersection - self.interior) as usize;
+        if self.interior == 0 {
+            self.fallback_pixels = self.intersection;
+            return Ok(());
+        }
+        if excluded == 0 {
+            return Ok(());
+        }
+        // Recover overlap regions with no interior along the same depth surface. Keep the
+        // eroded bands of surfaces that have interior samples elsewhere in the region.
+        let mut region = Vec::new();
+        region.try_reserve_exact(excluded)?;
+        for start in 0..self.flags.len() {
+            checkpoint(cancel, start)?;
+            if self.flags[start] & (BOTH | INTERIOR | VISITED) != BOTH {
+                continue;
+            }
+            region.clear();
+            region.push(start);
+            self.flags[start] |= VISITED;
+            let mut cursor = 0;
+            let mut has_interior = false;
+            while let Some(&index) = region.get(cursor) {
+                checkpoint(cancel, cursor)?;
+                cursor += 1;
+                for other in self.grid.neighbors(index) {
+                    let flags = self.flags[other];
+                    if flags & (BOTH | VISITED) != BOTH || edges.sharp_step(index, other) {
+                        continue;
+                    }
+                    if flags & INTERIOR != 0 {
+                        has_interior = true;
+                    } else {
+                        self.flags[other] |= VISITED;
+                        region.push(other);
+                    }
+                }
+            }
+            if !has_interior {
+                self.fallback_pixels += region.len() as u64;
+                for (offset, &index) in region.iter().enumerate() {
+                    checkpoint(cancel, offset)?;
+                    self.flags[index] |= FALLBACK;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn fallback(&self) -> bool {
-        self.interior == 0 && self.intersection > 0
+        self.fallback_pixels != 0
     }
 
     pub(super) fn compared_pixels(&self) -> u64 {
-        if self.fallback() {
-            self.intersection
-        } else {
-            self.interior
-        }
+        self.interior + self.fallback_pixels
     }
 
     pub(super) fn compared(&self, index: usize) -> bool {
         let flags = self.flags[index];
-        flags & INTERIOR != 0 || (self.fallback() && flags & BOTH == BOTH)
+        flags & (INTERIOR | FALLBACK) != 0 || (self.interior == 0 && flags & BOTH == BOTH)
     }
 }
 
-fn sharp_step(surface: &ComparisonSurface, index: usize, other: usize, threshold: f64) -> bool {
-    surface.surface_mask[other] != 0
-        && (f64::from(surface.depth_m[index]) - f64::from(surface.depth_m[other])).abs() > threshold
+struct DepthEdges<'a> {
+    grid: Grid,
+    surfaces: [&'a ComparisonSurface; 2],
+    threshold: f64,
+}
+
+impl DepthEdges<'_> {
+    fn sharp_step(&self, index: usize, other: usize) -> bool {
+        let Grid { width, .. } = self.grid;
+        self.surfaces.into_iter().any(|surface| {
+            if surface.surface_mask[other] == 0 {
+                return false;
+            }
+            let (a, b) = (
+                f64::from(surface.depth_m[index]),
+                f64::from(surface.depth_m[other]),
+            );
+            if (b - a).abs() <= self.threshold {
+                return false;
+            }
+            let dx = (other % width) as isize - (index % width) as isize;
+            let dy = (other / width) as isize - (index / width) as isize;
+            let continuous = |sample: Option<usize>, center: f64, adjacent: f64| {
+                sample.is_some_and(|sample| {
+                    surface.surface_mask[sample] != 0
+                        && (2.0 * center - adjacent - f64::from(surface.depth_m[sample])).abs()
+                            <= self.threshold
+                })
+            };
+            // At either endpoint, a covered opposing neighbor can establish a planar slope.
+            !continuous(self.grid.offset(index, -dx, -dy), a, b)
+                && !continuous(self.grid.offset(other, dx, dy), b, a)
+        })
+    }
 }
 
 fn window_fits(grid: Grid, index: usize, radius: usize) -> bool {

@@ -6,7 +6,7 @@ use crate::preview::PreviewLayout;
 use crate::preview::budget::{Scratch, candidate_triangles};
 use crate::preview::camera::Viewports;
 use crate::preview::scene::SceneInput;
-use crate::{EvalError, check_cancelled, checkpoint};
+use crate::{EvalError, WidePose, check_cancelled, checkpoint};
 
 use super::appearance::AppearanceSamples;
 use super::geometry::{Geometry, is_surface};
@@ -14,13 +14,14 @@ use super::{VisualDiffConfig, VisualDiffMode, preview_error};
 
 const FRAME_BYTES_PER_PIXEL: usize = size_of::<[u8; 4]>() + size_of::<f32>() + size_of::<u8>();
 const HEATMAP_BYTES_PER_PIXEL: usize = 3 * size_of::<[u8; 4]>();
-const MEMORY_LIMIT: &str = "visual comparison memory_bytes";
+const MEMORY_LIMIT: EvalError = EvalError::LimitExceeded("visual comparison memory_bytes");
 
 pub(super) struct Layout {
     pub(super) viewports: Viewports,
     panel_pixels: usize,
     pixels: usize,
     largest_panel: usize,
+    widest_panel: usize,
 }
 
 impl Layout {
@@ -39,12 +40,16 @@ impl Layout {
         if width > config.budget.max_width || height > config.budget.max_height {
             return Err(EvalError::LimitExceeded("visual comparison dimensions"));
         }
-        if config.heatmap && width.checked_mul(3).is_none() {
+        if config.heatmap
+            && width
+                .checked_mul(3)
+                .is_none_or(|width| width > config.budget.max_width)
+        {
             return Err(EvalError::LimitExceeded("visual heatmap width"));
         }
         let pixels = (width as usize)
             .checked_mul(height as usize)
-            .ok_or(EvalError::LimitExceeded(MEMORY_LIMIT))?;
+            .ok_or(MEMORY_LIMIT)?;
         let viewports = Viewports::new(width as usize, height as usize, config.layout);
         let panels = || {
             viewports
@@ -56,13 +61,20 @@ impl Layout {
         Ok(Self {
             panel_pixels: panels().sum(),
             largest_panel: panels().max().unwrap_or(0),
+            widest_panel: viewports
+                .panels
+                .iter()
+                .flatten()
+                .map(|(_, rect)| rect.width)
+                .max()
+                .unwrap_or(0),
             pixels,
             viewports,
         })
     }
 
     pub(super) fn admit_captures(&self, config: &VisualDiffConfig) -> Result<(), EvalError> {
-        admit_memory(self.comparison_bytes(config.heatmap), config)
+        remaining_memory(self.comparison_bytes(config.heatmap), config).map(|_| ())
     }
 
     fn comparison_bytes(&self, heatmap: bool) -> Option<usize> {
@@ -76,6 +88,10 @@ impl Layout {
             .checked_add(self.largest_panel.checked_mul(
                 super::metrics::SCRATCH_BYTES_PER_PIXEL.max(super::raster::SCRATCH_BYTES_PER_PIXEL),
             )?)?
+            .checked_add(
+                self.widest_panel
+                    .checked_mul(super::metrics::PATCH_BYTES_PER_COLUMN)?,
+            )?
             .checked_add(images)
     }
 
@@ -95,7 +111,7 @@ pub(super) struct SceneAdmission {
     vertices: usize,
     pub(super) surface_vertices: usize,
     pub(super) triangles: usize,
-    work: Option<usize>,
+    work: usize,
 }
 
 impl SceneAdmission {
@@ -155,7 +171,7 @@ impl SceneAdmission {
                 Ok(())
             })
             .map_err(preview_error)?;
-        counts.work = counts.bytes(input, config.mode, &scratch);
+        counts.work = counts.bytes(input, config.mode, &scratch)?;
         check_cancelled(input.cancellation)?;
         Ok(counts)
     }
@@ -165,21 +181,27 @@ impl SceneAdmission {
         input: &SceneInput<'_>,
         mode: VisualDiffMode,
         scratch: &Scratch,
-    ) -> Option<usize> {
+    ) -> Result<usize, EvalError> {
         let scene = input.scene;
-        let mut bytes = Geometry::bytes(self.surface_vertices, self.triangles, mode)?
-            .checked_add(scratch.evaluation_bytes()?)?
-            .checked_add(pose_bytes(scene, input.cancellation)?)?;
+        let pose = pose_bytes(scene, input.cancellation)?;
+        let mut bytes = Geometry::bytes(self.surface_vertices, self.triangles, mode)
+            .and_then(|geometry| geometry.checked_add(scratch.evaluation_bytes()?))
+            .and_then(|work| work.checked_add(pose))
+            .ok_or(MEMORY_LIMIT)?;
         if mode == VisualDiffMode::Albedo {
             for (index, texture) in input.textures.images.values().enumerate() {
-                checkpoint(input.cancellation, index).ok()?;
-                bytes = bytes.checked_add(texture.rgba.capacity())?;
+                checkpoint(input.cancellation, index)?;
+                bytes = bytes
+                    .checked_add(texture.rgba.capacity())
+                    .ok_or(MEMORY_LIMIT)?;
             }
-            if input.pose.is_some() {
-                bytes = bytes.checked_add(AppearanceSamples::bytes(scene)?)?;
+            if input.pose.and_then(|pose| pose.clip_sample()).is_some() {
+                bytes = AppearanceSamples::bytes(scene)
+                    .and_then(|appearance| bytes.checked_add(appearance))
+                    .ok_or(MEMORY_LIMIT)?;
             }
         }
-        Some(bytes)
+        Ok(bytes)
     }
 
     pub(super) fn admit_single(
@@ -187,11 +209,13 @@ impl SceneAdmission {
         layout: &Layout,
         config: &VisualDiffConfig,
     ) -> Result<(), EvalError> {
-        admit_memory(
-            self.work
-                .and_then(|work| work.checked_add(layout.capture_bytes()?)),
+        remaining_memory(
+            layout
+                .capture_bytes()
+                .and_then(|bytes| bytes.checked_add(self.work)),
             config,
         )
+        .map(|_| ())
     }
 
     pub(super) fn admit_pair(
@@ -199,7 +223,7 @@ impl SceneAdmission {
         right: &Self,
         layout: &Layout,
         config: &VisualDiffConfig,
-    ) -> Result<(), EvalError> {
+    ) -> Result<usize, EvalError> {
         let budget = config.budget;
         add(
             self.placements,
@@ -222,38 +246,88 @@ impl SceneAdmission {
             budget.max_triangles,
             "visual comparison triangles",
         )?;
-        let total = self.work.and_then(|left| {
-            left.checked_add(right.work?)?
-                .checked_add(layout.comparison_bytes(config.heatmap)?)
-        });
-        admit_memory(total, config)
+        let total = self
+            .work
+            .checked_add(right.work)
+            .and_then(|work| work.checked_add(layout.comparison_bytes(config.heatmap)?));
+        remaining_memory(total, config)
     }
 }
 
-fn pose_bytes(scene: &Scene, cancel: Option<&CancellationToken>) -> Option<usize> {
+pub(super) fn preflight(
+    scenes: [&Scene; 2],
+    config: &VisualDiffConfig,
+    cancel: Option<&CancellationToken>,
+) -> Result<(), EvalError> {
+    check_cancelled(cancel)?;
+    let mut remaining = remaining_memory(
+        Layout::new(config)?.comparison_bytes(config.heatmap),
+        config,
+    )?;
+    for scene in scenes {
+        remaining = remaining
+            .checked_sub(pose_bytes(scene, cancel)?)
+            .ok_or(MEMORY_LIMIT)?;
+    }
+    check_cancelled(cancel)
+}
+
+fn pose_bytes(scene: &Scene, cancel: Option<&CancellationToken>) -> Result<usize, EvalError> {
     let node_bytes = size_of::<AuthoredTransform>()
         + size_of::<Mat4>()
         + 2 * size_of::<bool>()
         + 2 * size_of::<(NodeId, Option<NodeId>)>();
-    let mut bytes = scene.nodes.len().checked_mul(node_bytes)?;
-    bytes = bytes.checked_add(
-        scene
-            .mesh_instances
-            .len()
-            .checked_mul(size_of::<Vec<f32>>())?,
-    )?;
-    bytes = bytes.checked_add(scene.skins.len().checked_mul(size_of::<Vec<Mat4>>())?)?;
+    #[cfg(feature = "vrm")]
+    let node_bytes = node_bytes
+        + if scene.vrm.as_ref().is_some_and(|vrm| {
+            vrm.node_constraints.iter().any(|binding| {
+                matches!(
+                    binding.constraint.kind,
+                    baozi_core::vrm::VrmConstraintKind::Aim(_)
+                )
+            })
+        }) {
+            size_of::<Mat4>()
+        } else {
+            0
+        };
+    let mut bytes = [
+        (scene.nodes.len(), node_bytes),
+        (scene.mesh_instances.len(), size_of::<Vec<f32>>()),
+        (scene.skins.len(), size_of::<Vec<Mat4>>()),
+    ]
+    .into_iter()
+    .try_fold(0_usize, |bytes, (count, size)| {
+        bytes.checked_add(count.checked_mul(size)?)
+    })
+    .ok_or(MEMORY_LIMIT)?;
     for (index, instance) in scene.mesh_instances.iter().enumerate() {
-        checkpoint(cancel, index).ok()?;
+        checkpoint(cancel, index)?;
         if let Some(mesh) = scene.mesh(instance.mesh) {
-            bytes = bytes.checked_add(mesh.morph_targets.len().checked_mul(size_of::<f32>())?)?;
+            bytes = mesh
+                .morph_targets
+                .len()
+                .checked_mul(size_of::<f32>())
+                .and_then(|weights| bytes.checked_add(weights))
+                .ok_or(MEMORY_LIMIT)?;
         }
     }
     for (index, skin) in scene.skins.iter().enumerate() {
-        checkpoint(cancel, index).ok()?;
-        bytes = bytes.checked_add(skin.joints.len().checked_mul(size_of::<Mat4>())?)?;
+        checkpoint(cancel, index)?;
+        bytes = skin
+            .joints
+            .len()
+            .checked_mul(size_of::<Mat4>())
+            .and_then(|palette| bytes.checked_add(palette))
+            .ok_or(MEMORY_LIMIT)?;
     }
-    Some(bytes)
+    if !scene.mesh_instances.is_empty() {
+        bytes = bytes
+            .checked_add(WidePose::bytes(scene, cancel)?)
+            .ok_or(MEMORY_LIMIT)?;
+    }
+    check_cancelled(cancel)?;
+    Ok(bytes)
 }
 
 fn add(
@@ -269,9 +343,8 @@ fn add(
         .ok_or(EvalError::LimitExceeded(label))
 }
 
-fn admit_memory(bytes: Option<usize>, config: &VisualDiffConfig) -> Result<(), EvalError> {
-    if bytes.is_none_or(|bytes| bytes > config.budget.max_memory_bytes) {
-        return Err(EvalError::LimitExceeded(MEMORY_LIMIT));
-    }
-    Ok(())
+fn remaining_memory(bytes: Option<usize>, config: &VisualDiffConfig) -> Result<usize, EvalError> {
+    bytes
+        .and_then(|bytes| config.budget.max_memory_bytes.checked_sub(bytes))
+        .ok_or(MEMORY_LIMIT)
 }

@@ -1,7 +1,7 @@
 use baozi_core::{
     AlphaMode, AttributeDomain, ColorChannel, ColorInterpretation, Material, Primitive,
     ShadingModel, TexcoordChannel, TexcoordValues, TexelFilter, TextureAddressMode, TextureBinding,
-    TextureChannel, TextureChannelSwizzle, TextureRole, UvOrigin,
+    TextureBlendOp, TextureChannel, TextureChannelSwizzle, TextureRole, UvOrigin,
 };
 
 use super::scene::SceneInput;
@@ -110,6 +110,29 @@ pub(super) fn albedo_texture_binding(material: &Material) -> Option<&TextureBind
         _ => [TextureRole::BaseColor, TextureRole::Diffuse],
     };
     roles.into_iter().find_map(|role| material.binding(role))
+}
+
+/// Returns the base-color or diffuse texture supported by a single-layer renderer.
+///
+/// The error identifies the role of a binding that requires unsupported compositing.
+/// Other texture roles do not participate in base color.
+pub fn comparison_base_color_binding(
+    material: &Material,
+) -> Result<Option<&TextureBinding>, TextureRole> {
+    let mut base = None;
+    for binding in &material.bindings {
+        if !matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse) {
+            continue;
+        }
+        if !matches!(
+            binding.blend_op,
+            TextureBlendOp::Replace | TextureBlendOp::Multiply
+        ) || base.replace(binding).is_some()
+        {
+            return Err(binding.role);
+        }
+    }
+    Ok(base)
 }
 
 pub(super) fn base_color(

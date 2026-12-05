@@ -26,7 +26,7 @@ pub use bake::{BakeErrorDetail, BakeOptions, bake_frame};
 pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};
 #[cfg(feature = "derive")]
 pub use baozi_eval_derive::VertexLayout;
-pub use deform::EvaluatedPrimitive;
+pub use deform::{EvaluatedPrimitive, WidePose};
 pub use error::EvalError;
 pub use pose::{SceneEvaluator, ScenePose};
 pub use spatial::{WorldCameraFrame, WorldLightFrame, world_camera_frame, world_light_frame};
