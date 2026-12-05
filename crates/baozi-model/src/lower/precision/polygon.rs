@@ -7,11 +7,11 @@ use crate::error::ModelError;
 use super::{checkpoint, reserve};
 
 // Earcut 0.4 uses 31 bits to encode each source vertex index.
-pub(super) const MAX_POLYGON_CORNERS: usize = i32::MAX as usize + 1;
+pub(crate) const MAX_POLYGON_CORNERS: usize = i32::MAX as usize + 1;
 
 // Match baozi_postprocess::Triangulate::polygons, including the quad diagonal.
 // The exporter triangulates local f64 points before writing f32 positions.
-pub(super) fn triangulate(
+pub(crate) fn triangulate(
     points: &mut [[f64; 3]],
     earcut: &mut Earcut<f64>,
     triangles: &mut Vec<usize>,

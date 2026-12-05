@@ -50,10 +50,12 @@ pub(in crate::recipe) fn resolve(
         Overrides::Typed(overrides) => {
             for (name, value) in overrides {
                 charge_override(&mut override_bytes, name, value.byte_len(), limits)?;
-                check_override(&decls, name, value)?;
+                let decl = declaration(&decls, name)?;
                 ledger.charge_memory(name.len())?;
                 ledger.charge_memory(value.byte_len())?;
-                selected.insert(name.clone(), value.clone().normalized());
+                let value = value.clone().normalized_for(decl.kind);
+                check_override(decl, name, &value)?;
+                selected.insert(name.clone(), value);
             }
         }
         Overrides::Cli(pairs) => {
@@ -70,7 +72,7 @@ pub(in crate::recipe) fn resolve(
                 ledger.charge_memory(raw.len())?;
                 let value = ParamValue::parse_cli_value(decl.kind, raw)
                     .map_err(|e| at(e, &format!("params.{name}")))?;
-                check_override(&decls, name, &value)?;
+                check_override(decl, name, &value)?;
                 selected.insert(name.clone(), value);
             }
         }
@@ -104,13 +106,8 @@ fn declaration<'a>(
         .ok_or_else(|| invalid(format!("params.{name}: unknown parameter override")))
 }
 
-fn check_override(
-    decls: &BTreeMap<String, ParamDecl>,
-    name: &str,
-    value: &ParamValue,
-) -> Result<(), ModelError> {
-    declaration(decls, name)?
-        .validate_value(value)
+fn check_override(decl: &ParamDecl, name: &str, value: &ParamValue) -> Result<(), ModelError> {
+    decl.validate_value(value)
         .map_err(|e| at(e, &format!("params.{name}")))
 }
 

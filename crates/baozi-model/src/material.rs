@@ -279,6 +279,7 @@ impl MaterialDef {
                 roughness: self.clearcoat_roughness.unwrap_or_default(),
             });
         }
+        material.bindings = Vec::with_capacity(self.binding_count());
         for (role, slot) in self.texture_slots() {
             let mut binding = slot
                 .lower(role, textures)
@@ -291,6 +292,10 @@ impl MaterialDef {
             material.bindings.push(binding);
         }
         Ok(material)
+    }
+
+    pub(crate) fn binding_count(&self) -> usize {
+        self.texture_slots().count()
     }
 
     fn texture_slots(&self) -> impl Iterator<Item = (TextureRole, &TextureSlotDef)> {

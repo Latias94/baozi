@@ -83,6 +83,15 @@ impl ManifoldSolid {
     pub fn reconstruct_surface(&self, _smooth_angle_deg: f64) -> Result<Surface, ModelError> {
         Err(unavailable())
     }
+
+    pub(crate) fn reconstruct_surface_with_control(
+        &self,
+        smooth_angle_deg: f64,
+        control: CsgControl<'_>,
+    ) -> Result<Surface, ModelError> {
+        control.check()?;
+        self.reconstruct_surface(smooth_angle_deg)
+    }
 }
 
 fn unavailable() -> ModelError {

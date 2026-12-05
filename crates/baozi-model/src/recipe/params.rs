@@ -82,6 +82,13 @@ impl ParamValue {
         }
     }
 
+    fn normalized_for(self, kind: ParamKind) -> Self {
+        match (kind, self) {
+            (ParamKind::Uint, Self::Int(n)) if n >= 0 => Self::Uint(n as u64),
+            (_, value) => value.normalized(),
+        }
+    }
+
     fn byte_len(&self) -> usize {
         match self {
             Self::String(s) => s.len(),
@@ -181,8 +188,7 @@ impl<'de> Deserialize<'de> for ParamDecl {
         let coerce = |value| match (wire.kind, value) {
             (ParamKind::Float, ParamValue::Int(n)) => ParamValue::Float(n as f64),
             (ParamKind::Float, ParamValue::Uint(n)) => ParamValue::Float(n as f64),
-            (ParamKind::Uint, ParamValue::Int(n)) if n >= 0 => ParamValue::Uint(n as u64),
-            (_, value) => value.normalized(),
+            (kind, value) => value.normalized_for(kind),
         };
         let decl = Self {
             kind: wire.kind,

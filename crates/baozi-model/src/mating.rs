@@ -1,12 +1,13 @@
 //! Finite mating patches in a scene node's local frame.
 
-use baozi_core::{NodeId, Primitive};
+use baozi_core::{AuthoredTransform, MeshInstance, NodeId, Primitive, Scene, TopologyKind};
 
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::ModelError;
+use crate::external::visit_polygon_triangles;
 use crate::math::{
-    Mat4D, Vec3D, add, cross, dot, length, mul_scalar, normalize, sub, transform_point,
+    Mat4D, Vec3D, add, cross, det3, dot, length, mul_scalar, normalize, sub, transform_point,
 };
 use crate::socket::BuiltInAnchor;
 
@@ -144,30 +145,67 @@ pub(crate) fn contains_projected(
 pub(crate) fn visit_triangles(
     primitive: &Primitive,
     transform: &Mat4D,
-    reverse: bool,
+    reverse_winding: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-    mut visit: impl FnMut([Vec3D; 3]),
+    mut visit: impl FnMut([Vec3D; 3], &mut ModelLedger) -> Result<(), ModelError>,
 ) -> Result<(), ModelError> {
     control.check()?;
+    let reflected = det3(transform) < 0.0;
+    let mut emit = |corners: [usize; 3], reverse, ledger: &mut ModelLedger| {
+        let mut points = corners.map(|corner| {
+            let vertex = primitive.vertex_index(corner);
+            transform_point(transform, primitive.positions.get_f64(vertex))
+        });
+        if reverse {
+            points.swap(1, 2);
+        }
+        visit(points, ledger)
+    };
+    if primitive.topology == TopologyKind::Polygons {
+        return visit_polygon_triangles(
+            primitive,
+            reverse_winding,
+            ledger,
+            control,
+            |_, corners, ledger| emit(corners, reflected, ledger),
+        );
+    }
     ledger.charge_work(primitive.face_count())?;
     for face in 0..primitive.face_count() {
         if face.is_multiple_of(256) {
             control.check()?;
         }
         if let Some(corners) = primitive.triangle_corners(face) {
-            let mut points = corners.map(|corner| {
-                let vertex = primitive
-                    .indices
-                    .as_ref()
-                    .map_or(corner, |indices| indices[corner] as usize);
-                transform_point(transform, primitive.positions.get_f64(vertex))
-            });
-            if reverse {
-                points.swap(1, 2);
-            }
-            visit(points);
+            emit(corners, reflected ^ reverse_winding, ledger)?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn mating_visibility(
+    scene: &Scene,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Vec<bool>, ModelError> {
+    control.check()?;
+    ledger.charge_buffer(
+        scene.nodes.len(),
+        2 * size_of::<bool>() + size_of::<(NodeId, Option<NodeId>)>(),
+    )?;
+    ledger.charge_work(scene.nodes.len())?;
+    let visible = scene.compute_effective_visibility();
+    control.check()?;
+    Ok(visible)
+}
+
+pub(crate) fn active_instance(instance: &MeshInstance, visible: &[bool]) -> bool {
+    visible[instance.node.index()] && !instance_transforms(instance).is_empty()
+}
+
+pub(crate) fn instance_transforms(instance: &MeshInstance) -> &[AuthoredTransform] {
+    instance
+        .instance_transforms
+        .as_deref()
+        .unwrap_or(std::slice::from_ref(&AuthoredTransform::IDENTITY))
 }

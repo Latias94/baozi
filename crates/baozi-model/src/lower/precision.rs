@@ -11,7 +11,7 @@ use crate::math::{
     transform_point,
 };
 
-mod polygon;
+pub(crate) mod polygon;
 mod volume;
 
 /// Checks that `f32` delivery preserves welding, triangle area and winding, and the

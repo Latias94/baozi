@@ -1,12 +1,14 @@
 use std::cmp::Ordering;
 
 use baozi_core::{
-    AttributeDomain, Primitive, TangentAttribute, TangentBasis, TexcoordValues, TopologyKind,
+    AttributeDomain, Material, MaterialId, Primitive, TangentAttribute, TangentBasis,
+    TexcoordValues, TextureRole, TopologyKind,
 };
 
 use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
+use crate::external::triangulate_external_primitive;
 use crate::math::{Vec3D, add, canonical_float, cross, dot, is_finite, mul_scalar, normalize, sub};
 
 const UNASSIGNED: usize = usize::MAX;
@@ -66,8 +68,88 @@ impl HalfEdge {
     }
 }
 
-pub(super) fn generate(
+pub(super) fn prepare(
     primitive: &mut Primitive,
+    materials: &[Material],
+    material_override: Option<MaterialId>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    control.check()?;
+    let mut authored_uv = None;
+    if let Some(override_id) = material_override {
+        authored_uv = primitive_materials(primitive)
+            .find_map(|id| {
+                materials[id.index()]
+                    .bindings_for(TextureRole::Normal)
+                    .next()
+            })
+            .map(|binding| binding.uv_set);
+        primitive.material = Some(override_id);
+        primitive.material_variants.clear();
+    }
+    let mut normal_uv = None;
+    for id in primitive_materials(primitive) {
+        let material = &materials[id.index()];
+        for binding in &material.bindings {
+            control.check()?;
+            if primitive.texcoord(binding.uv_set).is_none() {
+                let name = material.name.as_deref().unwrap_or("unnamed");
+                return Err(invalid(format!(
+                    "material {name:?} {:?} binding requires UV set {} on the primitive",
+                    binding.role, binding.uv_set
+                )));
+            }
+            if binding.role == TextureRole::Normal {
+                normal_uv.get_or_insert(binding.uv_set);
+            }
+        }
+    }
+    let Some(uv_set) = normal_uv else {
+        return Ok(());
+    };
+    if primitive.corner_count() == 0 {
+        return Ok(());
+    }
+    // Imported signed frames may lack explicit provenance. Use the source
+    // normal binding when available, or the primary UV for an untextured source.
+    let authored_uv = authored_uv.unwrap_or_else(|| material_override.map_or(uv_set, |_| 0));
+    if primitive
+        .tangents
+        .as_ref()
+        .is_some_and(|tangents| match tangents.basis {
+            TangentBasis::SignInW => uv_set == authored_uv,
+            TangentBasis::MikkTSpace(set) => uv_set == set,
+            _ => false,
+        })
+    {
+        return Ok(());
+    }
+    if primitive
+        .morph_deltas
+        .iter()
+        .any(|target| target.tangents.is_some())
+    {
+        return Err(invalid(format!(
+            "tangent morph targets require an authored tangent basis compatible with UV set {uv_set}"
+        )));
+    }
+    triangulate_external_primitive(primitive, ledger, control)?;
+    generate(primitive, uv_set, ledger, control)
+}
+
+fn primitive_materials(primitive: &Primitive) -> impl Iterator<Item = MaterialId> + '_ {
+    primitive.material.into_iter().chain(
+        primitive
+            .material_variants
+            .iter()
+            .map(|&(_, material)| material),
+    )
+}
+
+fn generate(
+    primitive: &mut Primitive,
+    uv_set: u32,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
@@ -84,9 +166,8 @@ pub(super) fn generate(
         .as_ref()
         .ok_or_else(|| invalid("normal mapping requires normals"))?;
     let uvs = primitive
-        .texcoords
-        .first()
-        .ok_or_else(|| invalid("normal mapping requires UV set 0"))?;
+        .texcoord(uv_set)
+        .ok_or_else(|| invalid(format!("normal mapping requires UV set {uv_set}")))?;
     if normals.values.len() != primitive.domain_len(normals.domain)
         || uvs.values.len() != primitive.domain_len(uvs.domain)
     {
@@ -208,7 +289,7 @@ fn face_corners(
         [u_origin, v_origin],
         [u_first, v_first],
         [u_second, v_second],
-    ] = uv;
+    ] = uv.map(|row| row.map(f64::from));
     let du_first = u_first - u_origin;
     let du_second = u_second - u_origin;
     // Baozi uses image-up bitangents, opposite increasing V in glTF space.
@@ -217,15 +298,17 @@ fn face_corners(
     let determinant = du_first * dv_second - du_second * dv_first;
     let orientation = if area.is_none() || !determinant.is_finite() {
         FaceOrientation::Excluded
-    } else if determinant.abs() <= f32::MIN_POSITIVE {
+    } else if determinant.abs()
+        <= 8.0 * f64::EPSILON * du_first.hypot(dv_first) * du_second.hypot(dv_second)
+    {
         FaceOrientation::DegenerateUv(None)
     } else {
-        FaceOrientation::Signed(determinant.signum())
+        FaceOrientation::Signed(determinant.signum() as f32)
     };
     let direction = if let FaceOrientation::Signed(sign) = orientation {
         let numerator = sub(
-            mul_scalar(relative[1], f64::from(dv_second)),
-            mul_scalar(relative[2], f64::from(dv_first)),
+            mul_scalar(relative[1], dv_second),
+            mul_scalar(relative[2], dv_first),
         );
         normalize(mul_scalar(numerator, f64::from(sign)))
     } else {
@@ -396,7 +479,7 @@ fn buffer<T>(count: usize) -> Result<Vec<T>, ModelError> {
     Ok(buffer)
 }
 
-fn invalid(message: &str) -> ModelError {
+fn invalid(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::InvalidRecipe, message)
 }
 
@@ -428,11 +511,28 @@ mod tests {
 
     fn tangent_values(primitive: &mut Primitive) -> &[[f32; 4]] {
         let mut ledger = ModelLedger::new(&ModelBudget::default());
-        generate(primitive, &mut ledger, CsgControl::default()).unwrap();
+        generate(primitive, 0, &mut ledger, CsgControl::default()).unwrap();
         let tangents = primitive.tangents.as_ref().unwrap();
         assert_eq!(tangents.domain, AttributeDomain::Corner);
         assert_eq!(tangents.basis, TangentBasis::SignInW);
         &tangents.values
+    }
+
+    #[test]
+    fn orthogonal_uvs_keep_the_same_tangent_and_sign_across_scales() {
+        let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        for scale in [1e20, 1.0, 1e-20] {
+            let mut primitive =
+                triangle_mesh(positions, [0, 1, 2], [[0., 0.], [scale, 0.], [0., scale]]);
+            assert_eq!(
+                tangent_values(&mut primitive),
+                [[1., 0., 0., -1.]; 3],
+                "UV scale {scale}"
+            );
+        }
+        let mut collinear =
+            triangle_mesh(positions, [0, 1, 2], [[0., 0.], [1e20, 1e20], [2e20, 2e20]]);
+        assert_eq!(tangent_values(&mut collinear), [[0., 1., 0., 1.]; 3]);
     }
 
     #[test]

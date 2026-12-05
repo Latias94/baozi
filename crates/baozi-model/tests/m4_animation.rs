@@ -254,6 +254,14 @@ fn spin_prefers_exact_dyadic_grids_and_narrows_other_times() {
     };
     *max_step_deg = 180.0;
     recipe.motions.push(motion);
+    let error = build(&recipe, &ModelBudget::default()).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("max_step_deg"));
+
+    let MotionDef::Spin { max_step_deg, .. } = &mut recipe.motions[0] else {
+        unreachable!()
+    };
+    *max_step_deg = 90.0;
     let model = compile(&recipe);
     let channel = &model.scene.animations[0].channels[0];
     assert_eq!(channel.timestamps, [0.0, 0.25, 0.5, 0.75, 1.0]);
@@ -348,22 +356,7 @@ fn multi_axis_euler_matches_the_authored_curve_between_keys() {
             (first[lane] + (last[lane] - first[lane]) * time).to_radians() as f32
         });
         let expected = EulerOrder::Zyx.to_quat(radians).normalize().unwrap();
-        let actual = sample_rotation(channel, time);
-        let actual = if actual.dot(expected) < 0.0 {
-            -actual
-        } else {
-            actual
-        };
-        let chord = |sign: f64| {
-            actual
-                .to_array()
-                .into_iter()
-                .zip(expected.to_array())
-                .map(|(lhs, rhs)| (f64::from(lhs) + sign * f64::from(rhs)).powi(2))
-                .sum::<f64>()
-                .sqrt()
-        };
-        let error = 4.0 * chord(-1.0).atan2(chord(1.0));
+        let error = rotation_error(sample_rotation(channel, time), expected);
         assert!(error <= 0.001, "orientation error {error} rad at {time}s");
     }
 
@@ -375,6 +368,82 @@ fn multi_axis_euler_matches_the_authored_curve_between_keys() {
         sample_rotation(channel, 0.75),
         sample_rotation(channel, 0.0)
     );
+}
+
+fn rotation_error(actual: Quat, expected: Quat) -> f64 {
+    let actual = if actual.dot(expected) < 0.0 {
+        -actual
+    } else {
+        actual
+    };
+    let chord = |sign: f64| {
+        actual
+            .to_array()
+            .into_iter()
+            .zip(expected.to_array())
+            .map(|(lhs, rhs)| (f64::from(lhs) + sign * f64::from(rhs)).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    4.0 * chord(-1.0).atan2(chord(1.0))
+}
+
+#[test]
+fn euler_samples_the_authored_curve_on_the_delivered_time_grid() {
+    let mut recipe = part();
+    let last = [3.0_f64, 1.0, 0.0];
+    let mut angles = track(
+        TrackValues::EulerDeg {
+            order: EulerOrderDef::Xyz,
+            values: vec![[0.0; 3], last],
+        },
+        TrackInterpolation::Linear,
+    );
+    let start = 16_777_216.0;
+    angles.timestamps = vec![start, start + 6.0];
+    recipe.animations.push(angles);
+    let model = compile(&recipe);
+    let channel = &model.scene.animations[0].channels[0];
+    assert_time_grid(channel);
+    assert_eq!(channel.timestamps, [start, start + 4.0, start + 6.0]);
+    for tick in 0_u32..=96 {
+        let offset = f64::from(tick) / 16.0;
+        let expected =
+            EulerOrder::Xyz.to_quat(last.map(|angle| (angle * offset / 6.0).to_radians() as f32));
+        let error = rotation_error(sample_rotation(channel, start + offset), expected);
+        let limit = if matches!(tick, 0 | 64 | 96) {
+            1e-6
+        } else {
+            0.001
+        };
+        assert!(
+            error <= limit,
+            "orientation error {error} rad at offset {offset}s"
+        );
+    }
+}
+
+#[test]
+fn euler_rejects_a_grid_that_cannot_preserve_the_curve_and_its_endpoints() {
+    let start = 16_777_216.0;
+    for (times, last) in [
+        ([start, start + 2.0], [100.0, 130.0, 30.0]),
+        ([start + 1.0, start + 6.0], [3.0, 1.0, 0.0]),
+    ] {
+        let mut recipe = part();
+        let mut angles = track(
+            TrackValues::EulerDeg {
+                order: EulerOrderDef::Xyz,
+                values: vec![[0.0; 3], last],
+            },
+            TrackInterpolation::Linear,
+        );
+        angles.timestamps = times.to_vec();
+        recipe.animations.push(angles);
+        let error = build(&recipe, &ModelBudget::default()).unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+        assert!(error.message.contains("f32"), "{error}");
+    }
 }
 
 #[test]
@@ -484,6 +553,57 @@ fn continuous_scale_inversion_and_zero_orbit_radius_are_rejected() {
     let error = build(&recipe, &ModelBudget::default()).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
     assert!(error.message.contains("perpendicular radius"), "{error}");
+}
+
+#[test]
+fn oscillation_rejects_positive_scale_that_rounds_to_zero() {
+    let mut recipe = part();
+    recipe.roots[0].transform.scale = [2.0_f64.powi(-120), 1.0, 1.0];
+    recipe.motions.push(oscillation(
+        OscillationChannel::Scale {
+            axis: [1.0, 0.0, 0.0],
+        },
+        1.0 - 2.0_f64.powi(-40),
+        -90.0,
+    ));
+    let error = build(&recipe, &ModelBudget::default()).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(
+        error.message.contains("scale") && error.message.contains("f32"),
+        "{error}"
+    );
+
+    // The same amplitude is safe when the normalized direction spreads it over two axes.
+    recipe.motions[0] = oscillation(
+        OscillationChannel::Scale {
+            axis: [1.0, 1.0, 0.0],
+        },
+        1.0 - 2.0_f64.powi(-40),
+        -90.0,
+    );
+    let model = compile(&recipe);
+    let first = vector_key(&model.scene.animations[0].channels[0], 0.0);
+    assert!(first[0] > 0.0 && first[0] < 2.0_f32.powi(-120));
+}
+
+#[test]
+fn orbit_rejects_an_exactly_collinear_large_center() {
+    let mut recipe = part();
+    let mut motion = orbit(true);
+    let MotionDef::Orbit { axis, center, .. } = &mut motion else {
+        unreachable!()
+    };
+    *axis = [1.0, 2.0, 6.0];
+    *center = axis.map(|component| -2.0_f64.powi(32) * component);
+    recipe.motions.push(motion);
+    let error = build(&recipe, &ModelBudget::default()).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("perpendicular radius"), "{error}");
+    let MotionDef::Orbit { center, .. } = &mut recipe.motions[0] else {
+        unreachable!()
+    };
+    center[0] += 0.01;
+    compile(&recipe);
 }
 
 #[test]

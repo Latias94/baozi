@@ -324,6 +324,29 @@ fn loop_charges_pretriangulation_and_each_level_before_expansion() {
 }
 
 #[test]
+fn public_subdivision_rejects_a_deep_crease_selector() {
+    let selector = (0..512).fold(EdgeSelector::All, |inner, _| {
+        EdgeSelector::Not(Box::new(inner))
+    });
+    let error = subdivide_with_control(
+        &make_box([2.0; 3]).unwrap(),
+        1,
+        CatmullClark,
+        &[CreaseRule {
+            selector,
+            weight: 1.0,
+            assertion: SelectorAssertion::None,
+        }],
+        true,
+        &mut ledger(),
+        CsgControl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+    assert!(error.message.contains("nesting"), "{error}");
+}
+
+#[test]
 fn subdivide_rejects_a_two_valent_collinear_vertex() {
     let mut source = make_box([2.0; 3]).unwrap();
     let vertex = VertId(source.positions.len() as u32);
@@ -628,6 +651,49 @@ fn catmull_clark_reaches_csg_with_the_delivered_geometry() {
         diagonal,
     );
     assert_eq!(sides.len(), 2, "CSG changed the selected quad diagonal");
+}
+
+#[cfg(feature = "csg")]
+#[test]
+fn csg_preserves_both_sides_of_the_crease_after_a_large_translation() {
+    use baozi_model::csg::ManifoldSolid;
+    use baozi_model::math::{IDENTITY, translate};
+
+    let (mesh, rule) = sharp_box(1.0);
+    let mesh = refine(&mesh, CatmullClark, &[rule]);
+    let solid =
+        ManifoldSolid::from_mesh(&mesh, &IDENTITY, None, &mut ledger(), CsgControl::default())
+            .unwrap();
+    let offset = f64::from(1_u32 << 28);
+    let normals = |solid: &ManifoldSolid, x| {
+        let surface = solid.reconstruct_surface(180.0).unwrap();
+        let sides = edge_normals(
+            surface.triangles.iter().map(|tri| {
+                (
+                    tri.vertices.map(|id| surface.positions[id as usize]),
+                    tri.normals,
+                )
+            }),
+            [[1., 0., 1.], [5.0 / 9.0; 3]].map(|[a, b, c]| [a + x, b, c]),
+        );
+        let [left, right] = sides[..] else {
+            panic!("expected two sides of the hard edge")
+        };
+        for (a, b) in left.into_iter().zip(right) {
+            assert!(dot(a, b) < 0.99, "CSG smoothed the crease at X offset {x}");
+        }
+        sides
+    };
+    let expected = normals(&solid, 0.0);
+    let shifted = solid.transform(&translate([offset, 0.0, 0.0])).unwrap();
+    let actual = normals(&shifted, offset);
+    for side in expected {
+        assert!(actual.iter().any(|other| {
+            side.into_iter()
+                .zip(other)
+                .all(|(a, &b)| length(sub(a, b)) < 1e-6)
+        }));
+    }
 }
 
 #[cfg(feature = "csg")]

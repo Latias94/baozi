@@ -62,13 +62,13 @@ pub fn subdivide_with_control(
     ledger.check_segments(levels)?;
     mesh.ensure_adjacency_with(&mut || control.check())?;
     prepare::check_valence(mesh, control)?;
-    mesh.validate_surface_mesh_with_control(ledger, control)?;
+    let (_, component_count) = mesh.validate_surface_mesh_with_scratch(ledger, control, 0)?;
     let mut sharpness = prepare::select_creases(mesh, creases, ledger, control)?;
     let mut result = prepare::split_input(mesh, scheme, &mut sharpness, ledger, control)?;
     for level in 1..=levels {
         let source = result.as_ref().unwrap_or(mesh);
         let counts = Counts::refined(source, scheme)?;
-        let scratch = charge_level(source, counts, scheme, ledger, control)?;
+        let scratch = charge_level(source, counts, scheme, component_count, ledger, control)?;
         let mut next = refine(source, counts, scheme, &sharpness, smooth_normals, control)?;
         sharpness = mark_child_edges(source, &mut next, &sharpness, level == levels, control)?;
         next.validate_surface_mesh_with_scratch(ledger, control, scratch)?;
@@ -117,6 +117,7 @@ fn charge_level(
     mesh: &PolyMesh,
     counts: Counts,
     scheme: SubdivisionScheme,
+    component_count: usize,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<usize, ModelError> {
@@ -147,6 +148,7 @@ fn charge_level(
         counts.vertices,
         product(counts.faces, corners_per_face - 2)?,
         corners_per_face,
+        component_count,
     )
 }
 

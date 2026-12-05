@@ -1,6 +1,6 @@
 use baozi_core::{
     AlphaMode, AttributeDomain, BlendMode, ColorInterpretation, ImageData, ShadingModel,
-    TextureChannelSwizzle, TextureRole,
+    TextureBinding, TextureChannelSwizzle, TextureRole,
 };
 use baozi_model::csg::CsgControl;
 use baozi_model::external::NoopAssetResolver;
@@ -153,6 +153,39 @@ fn texture_budget_bills_pixels_scanlines_and_png_cumulatively() {
             ModelErrorKind::BudgetExceeded
         );
     }
+}
+
+#[test]
+fn shared_texture_materials_bill_all_five_bindings_per_material() {
+    let mut input = json!({
+        "schema_version": 1,
+        "textures": {"pixel": {"kind":"metallic_roughness", "width":1, "height":1,
+                                "occlusion":1.0, "roughness":0.5, "metallic":0.0}},
+        "materials": {"a":{}, "b":{}, "c":{}, "d":{}}
+    });
+    let budget = ModelBudget::default();
+    let plain = compile(input.clone(), &budget).unwrap().stats.usage;
+    let slot = json!({"texture":"pixel"});
+    for material in input["materials"].as_object_mut().unwrap().values_mut() {
+        *material = json!({
+            "base_color_texture":slot, "metallic_roughness_texture":slot, "normal_texture":slot,
+            "emissive_texture":slot, "occlusion_texture":slot
+        });
+    }
+    let bound = compile(input.clone(), &budget).unwrap().stats.usage;
+    assert_eq!(bound.textures, 1);
+    assert_eq!(bound.texture_bytes, plain.texture_bytes);
+    let serialized_delta = bound.recipe_bytes - plain.recipe_bytes;
+    let bindings = 4 * 5 * size_of::<TextureBinding>();
+    let expected = plain.memory_bytes + serialized_delta + bindings;
+    assert_eq!(bound.memory_bytes, expected);
+    let tight = ModelBudget {
+        max_memory_bytes: expected - 1,
+        ..budget
+    };
+    let error = compile(input, &tight).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+    assert!(error.message.contains("memory bytes"), "{error}");
 }
 
 #[test]

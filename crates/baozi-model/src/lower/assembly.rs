@@ -5,9 +5,9 @@ use baozi_core::{
 use super::{SceneLowerer, core_matrix, scene_error};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
-use crate::error::{ModelError, ModelErrorKind};
+use crate::error::ModelError;
 use crate::external::{
-    convert_external_material_uvs, convert_external_primitive_uvs, reverse_external_winding,
+    convert_external_material_uvs, convert_external_primitive_uvs, orient_external_primitive,
     scene_space_matrix,
 };
 use crate::material::MaterialSlotId;
@@ -46,7 +46,7 @@ impl SceneLowerer<'_> {
             for primitive in &mut mesh.primitives {
                 self.control.check()?;
                 if reverse {
-                    reverse_external_winding(primitive, &mut self.ledger, self.control)?;
+                    orient_external_primitive(primitive, true, &mut self.ledger, self.control)?;
                 }
                 convert_external_primitive_uvs(space, primitive, self.control)?;
                 if matches!(primitive.positions, Positions::F32(_)) {
@@ -71,27 +71,17 @@ impl SceneLowerer<'_> {
         self.scene
             .roots
             .truncate(self.scene.roots.len() - self.scene[placement_id].children.len());
-        if let Some(slot) = material {
-            let material = MaterialId::new(slot.0);
-            let needs_uv0 = !self.scene[material].bindings.is_empty();
-            let needs_tangents = self.scene[material]
-                .bindings_for(baozi_core::TextureRole::Normal)
-                .next()
-                .is_some();
-            for id in map.meshes {
-                for primitive in &mut self.scene[id].primitives {
-                    if needs_uv0 && primitive.texcoords.is_empty() {
-                        return Err(ModelError::new(
-                            ModelErrorKind::InvalidRecipe,
-                            "procedural material requires UV set 0 on each external primitive",
-                        ));
-                    }
-                    primitive.material = Some(material);
-                    primitive.material_variants.clear();
-                    if needs_tangents {
-                        super::tangents::generate(primitive, &mut self.ledger, self.control)?;
-                    }
-                }
+        let materials = &self.scene.materials;
+        let material = material.map(|slot| MaterialId::new(slot.0));
+        for id in map.meshes {
+            for primitive in &mut self.scene.meshes[id.index()].primitives {
+                super::tangents::prepare(
+                    primitive,
+                    materials,
+                    material,
+                    &mut self.ledger,
+                    self.control,
+                )?;
             }
         }
         Ok(())

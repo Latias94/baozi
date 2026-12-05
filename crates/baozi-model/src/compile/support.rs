@@ -5,7 +5,7 @@ use crate::budget::overflow;
 use crate::error::ModelError;
 use crate::external::{core_affine_to_row_major, scene_space_matrix};
 use crate::math::{IDENTITY, Mat4D, Vec3D, det3, mul, transform_point};
-use crate::mating::{SupportNormal, visit_triangles};
+use crate::mating::{SupportNormal, active_instance, mating_visibility, visit_triangles};
 use crate::mesh::FaceId;
 
 impl Evaluator<'_, '_> {
@@ -54,9 +54,10 @@ impl Evaluator<'_, '_> {
                 self.ledger.charge_geometry(vertices, triangles)?;
                 self.ledger.charge_buffer(vertices, 72)?;
                 self.ledger.charge_buffer(triangles, 256)?;
-                let surface = solid
-                    .transform(&mat)?
-                    .reconstruct_surface(self.options.smooth_angle_deg)?;
+                let surface = solid.transform(&mat)?.reconstruct_surface_with_control(
+                    self.options.smooth_angle_deg,
+                    self.control,
+                )?;
                 for triangle in surface.triangles {
                     self.control.check()?;
                     probe.consider(
@@ -68,26 +69,37 @@ impl Evaluator<'_, '_> {
             }
             Shape::Group(children) => self.probe_children(children, &mat, probe, depth + 1)?,
             Shape::External(scene) => {
+                let visible = mating_visibility(scene, &mut self.ledger, self.control)?;
                 self.ledger
                     .charge_buffer(scene.nodes.len(), 3 * size_of::<Mat4D>())?;
                 self.ledger.charge_work(scene.nodes.len())?;
                 let world = scene.compute_world_transforms();
                 let basis = mul(&mat, &scene_space_matrix(scene.space)?);
                 let reverse = (scene.space.handedness == Some(Handedness::LeftHanded))
-                    ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise))
-                    ^ (det3(&basis) < 0.0);
-                for placement in scene.placements(&world) {
-                    let local = core_affine_to_row_major(placement.transform);
-                    let transform = mul(&basis, &local);
-                    for primitive in &scene[placement.mesh].primitives {
-                        visit_triangles(
-                            primitive,
-                            &transform,
-                            reverse ^ (det3(&local) < 0.0),
-                            &mut self.ledger,
-                            self.control,
-                            |points| probe.consider(points),
-                        )?;
+                    ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
+                self.ledger.charge_work(scene.mesh_instances.len())?;
+                for (id, instance) in scene.mesh_instances_iter() {
+                    self.control.check()?;
+                    if !active_instance(instance, &visible) {
+                        continue;
+                    }
+                    for placement in scene.instance_placements(id, &world) {
+                        self.control.check()?;
+                        let local = core_affine_to_row_major(placement.transform);
+                        let transform = mul(&basis, &local);
+                        for primitive in &scene[placement.mesh].primitives {
+                            visit_triangles(
+                                primitive,
+                                &transform,
+                                reverse,
+                                &mut self.ledger,
+                                self.control,
+                                |points, _| {
+                                    probe.consider(points);
+                                    Ok(())
+                                },
+                            )?;
+                        }
                     }
                 }
             }

@@ -248,17 +248,15 @@ impl EdgeSelector {
     }
 
     fn validate(&self, work: &mut SelectionWork<'_>) -> Result<(), ModelError> {
-        work.step()?;
-        match self {
-            Self::DihedralAngleGt(angle) if !valid_angle(*angle) => Err(invalid_selector(
-                "dihedral threshold must be from 0 to 180 degrees",
-            )),
-            Self::And(selectors) | Self::Or(selectors) => selectors
-                .iter()
-                .try_for_each(|selector| selector.validate(work)),
-            Self::Not(selector) => selector.validate(work),
-            _ => Ok(()),
-        }
+        crate::builder::check_edge_depth(self, 0, |selector| {
+            work.step()?;
+            match selector {
+                Self::DihedralAngleGt(angle) if !valid_angle(*angle) => Err(invalid_selector(
+                    "dihedral threshold must be from 0 to 180 degrees",
+                )),
+                _ => Ok(()),
+            }
+        })
     }
 
     fn matches(

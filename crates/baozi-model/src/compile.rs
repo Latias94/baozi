@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use baozi_core::{Material, PbrMetallicRoughness, Scene, SceneSpace};
+use baozi_core::{Material, PbrMetallicRoughness, Scene, SceneSpace, TextureBinding};
 use sha2::{Digest, Sha256};
 
 use crate::budget::{ModelBudget, ModelLedger, ModelUsage};
@@ -216,6 +216,8 @@ pub fn compile_recipe(
         crate::texture::lower_textures(&recipe.textures, &mut scene, &mut ledger, control)?;
     ledger.charge_buffer(recipe.materials.len(), size_of::<Material>())?;
     for (name, def) in &recipe.materials {
+        control.check()?;
+        ledger.charge_buffer(def.binding_count(), size_of::<TextureBinding>())?;
         let material = def
             .lower(name, &textures)
             .map_err(|err| err.at_node(name))?;

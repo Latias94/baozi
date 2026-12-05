@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::ops::Range;
 
 use baozi_core::{MetadataValue, NodeId, Scene};
@@ -10,11 +10,12 @@ use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::external::core_affine_to_row_major;
 use crate::math::{
-    IDENTITY, Mat4D, Vec3D, cross, det3, dot, invert_affine, length, mul, mul_scalar, normalize,
-    sub, transform_point, transform_vec,
+    IDENTITY, Mat4D, Vec3D, cross, dot, invert_affine, length, mul, mul_scalar, normalize,
+    position_key, sub, transform_point, transform_vec,
 };
 use crate::mating::{
-    MatingPatch, MatingRelation, SupportNormal, contains_projected, visit_triangles,
+    MatingPatch, MatingRelation, SupportNormal, active_instance, contains_projected,
+    instance_transforms, mating_visibility, visit_triangles,
 };
 
 pub(super) struct PendingMating {
@@ -51,10 +52,14 @@ impl SceneLowerer<'_> {
             .charge_buffer(self.pending_mates.len(), size_of::<MatingRelation>())?;
         self.mating_relations
             .reserve_exact(self.pending_mates.len());
-        for pending in std::mem::take(&mut self.pending_mates) {
-            self.control.check()?;
-            let relation = pending.lower(&self.scene, &mut self.ledger, self.control)?;
-            self.mating_relations.push(relation);
+        if !self.pending_mates.is_empty() {
+            let visible = mating_visibility(&self.scene, &mut self.ledger, self.control)?;
+            for pending in std::mem::take(&mut self.pending_mates) {
+                self.control.check()?;
+                let relation =
+                    pending.lower(&self.scene, &visible, &mut self.ledger, self.control)?;
+                self.mating_relations.push(relation);
+            }
         }
         if embed {
             let mut bytes = 0_usize;
@@ -84,11 +89,12 @@ impl PendingMating {
     fn lower(
         self,
         scene: &Scene,
+        visible: &[bool],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<MatingRelation, ModelError> {
-        let target = mesh_nodes(scene, self.target, ledger, control)?;
-        let child = mesh_nodes(scene, self.child, ledger, control)?;
+        let target = mesh_nodes(scene, visible, self.target, ledger, control)?;
+        let child = mesh_nodes(scene, visible, self.child, ledger, control)?;
         let mut walk = FrameWalk {
             scene,
             reference_frames: BTreeMap::new(),
@@ -102,7 +108,10 @@ impl PendingMating {
             Some(normal) => local_normal(&self.exact_to_local, normal)?,
             None => {
                 let mut support = SupportNormal::new(point, preferred);
-                walk.visit(&target, |points| support.consider(points))?;
+                walk.visit(&target, |points, _| {
+                    support.consider(points);
+                    Ok(())
+                })?;
                 support.normal()
             }
         };
@@ -123,20 +132,19 @@ impl PendingMating {
             )
         });
         let gap_in_reference = self.patch.gap * length(mat_t_normal);
-        let mut target_uv = Footprint::default();
-        let mut child_uv = Footprint::default();
-        walk.visit(&target, |points| {
-            target_uv.include(points.map(|p| sub(p, point)), normal, [u, v], 0.0);
-        })?;
-        walk.visit(&child, |points| {
-            child_uv.include(
-                points.map(|p| sub(p, point)),
+        let mut footprint = [[0.0; 2]; 2];
+        if let Some(target_uv) = walk.footprint(&target, point, normal, [u, v], 0.0)?
+            && let Some(child_uv) = walk.footprint(
+                &child,
+                point,
                 mul_scalar(normal, -1.0),
                 [u, v],
                 -gap_in_reference,
-            );
-        })?;
-        let [min, max] = target_uv.intersection(&child_uv).unwrap_or([[0.0; 2]; 2]);
+            )?
+            && let Some(overlap) = intersect_rectangles(target_uv, child_uv)
+        {
+            footprint = overlap;
+        }
         let [target_label, child_label] = self.label_nodes.map(|id| node_label(scene, id));
         let label = format!("{target_label} -> {child_label}");
         walk.ledger.charge_memory(label.len())?;
@@ -148,8 +156,8 @@ impl PendingMating {
             plane_normal_local: normal,
             u_axis_local: u,
             v_axis_local: v,
-            footprint_min_uv: min,
-            footprint_max_uv: max,
+            footprint_min_uv: footprint[0],
+            footprint_max_uv: footprint[1],
             expected_gap_meters: self.patch.gap,
             label,
         })
@@ -166,25 +174,28 @@ fn local_normal(matrix: &Mat4D, normal: Vec3D) -> Result<Vec3D, ModelError> {
 
 fn mesh_nodes(
     scene: &Scene,
+    visible: &[bool],
     range: Range<usize>,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Vec<NodeId>, ModelError> {
     ledger.charge_work(range.len())?;
-    let ids = || {
-        range
-            .clone()
-            .filter(|&index| !scene.nodes[index].mesh_instances.is_empty())
+    let has_active_mesh = |index: usize| {
+        visible[index]
+            && scene.nodes[index]
+                .mesh_instances
+                .iter()
+                .any(|&id| active_instance(&scene[id], visible))
     };
     let count = range.clone().try_fold(0, |count, index| {
         if index.is_multiple_of(1024) {
             control.check()?;
         }
-        Ok(count + usize::from(!scene.nodes[index].mesh_instances.is_empty()))
+        Ok(count + usize::from(has_active_mesh(index)))
     })?;
     ledger.charge_buffer(count, size_of::<NodeId>())?;
     let mut leaves = Vec::with_capacity(count);
-    for index in ids() {
+    for index in range.filter(|&index| has_active_mesh(index)) {
         leaves.push(NodeId::new(u32::try_from(index).map_err(|_| overflow())?));
     }
     Ok(leaves)
@@ -240,23 +251,19 @@ impl FrameWalk<'_, '_> {
     fn visit(
         &mut self,
         nodes: &[NodeId],
-        mut visit: impl FnMut([Vec3D; 3]),
+        mut visit: impl FnMut([Vec3D; 3], &mut ModelLedger) -> Result<(), ModelError>,
     ) -> Result<(), ModelError> {
         for &node in nodes {
             let relative = self.transform_to_reference(node)?;
             for &id in &self.scene[node].mesh_instances {
                 let instance = &self.scene[id];
-                let transforms = instance.instance_transforms.as_deref().map_or(
-                    std::slice::from_ref(&baozi_core::AuthoredTransform::IDENTITY),
-                    |transforms| transforms,
-                );
-                for transform in transforms {
+                for transform in instance_transforms(instance) {
                     let matrix = mul(&relative, &core_affine_to_row_major(transform.to_matrix()));
                     for primitive in &self.scene[instance.mesh].primitives {
                         visit_triangles(
                             primitive,
                             &matrix,
-                            det3(&matrix) < 0.0,
+                            false,
                             self.ledger,
                             self.control,
                             &mut visit,
@@ -267,20 +274,66 @@ impl FrameWalk<'_, '_> {
         }
         Ok(())
     }
+
+    fn footprint(
+        &mut self,
+        nodes: &[NodeId],
+        point: Vec3D,
+        outward: Vec3D,
+        axes: [Vec3D; 2],
+        height: f64,
+    ) -> Result<Option<Rectangle>, ModelError> {
+        let mut patch = Footprint::default();
+        self.visit(nodes, |triangle, ledger| {
+            patch.include(
+                triangle.map(|p| sub(p, point)),
+                outward,
+                axes,
+                height,
+                ledger,
+            )
+        })?;
+        patch.rectangle(self.control)
+    }
 }
+
+type Rectangle = [[f64; 2]; 2];
+type EdgeKey = [[u64; 3]; 2];
 
 #[derive(Default)]
 struct Footprint {
-    bounds: Option<[[f64; 2]; 2]>,
+    triangles: Vec<PatchTriangle>,
+    edges: BTreeMap<EdgeKey, PatchEdge>,
+    origin_triangle: Option<usize>,
+}
+
+struct PatchTriangle {
+    parent: usize,
     supports_origin: bool,
+    uv: [[f64; 2]; 3],
+}
+
+struct PatchEdge {
+    triangle: usize,
+    side: usize,
+    forward: bool,
+    paired: bool,
+    ambiguous: bool,
 }
 
 impl Footprint {
-    fn include(&mut self, triangle: [Vec3D; 3], outward: Vec3D, axes: [Vec3D; 2], height: f64) {
+    fn include(
+        &mut self,
+        triangle: [Vec3D; 3],
+        outward: Vec3D,
+        axes: [Vec3D; 2],
+        height: f64,
+        ledger: &mut ModelLedger,
+    ) -> Result<(), ModelError> {
         let first = sub(triangle[1], triangle[0]);
         let second = sub(triangle[2], triangle[0]);
         let Some(normal) = normalize(cross(first, second)) else {
-            return;
+            return Ok(());
         };
         let tolerance = 2e-6 * length(first).max(length(second)).max(height.abs());
         if dot(normal, outward) < 1.0 - 2e-6
@@ -288,32 +341,142 @@ impl Footprint {
                 .iter()
                 .any(|&point| (dot(point, outward) - height).abs() > tolerance)
         {
-            return;
+            return Ok(());
         }
-        self.supports_origin |=
+        let supports_origin =
             contains_projected(triangle, mul_scalar(outward, height), normal, 2e-6);
-        for point in triangle {
-            let uv = axes.map(|axis| dot(point, axis));
-            let [min, max] = self.bounds.get_or_insert([uv, uv]);
-            for axis in 0..2 {
-                min[axis] = min[axis].min(uv[axis]);
-                max[axis] = max[axis].max(uv[axis]);
+        let id = self.triangles.len();
+        if id == self.triangles.capacity() {
+            let additional = id.max(4);
+            ledger.charge_buffer(additional, size_of::<PatchTriangle>())?;
+            self.triangles
+                .try_reserve_exact(additional)
+                .map_err(|_| overflow())?;
+        }
+        self.triangles.push(PatchTriangle {
+            parent: id,
+            supports_origin,
+            uv: triangle.map(|point| axes.map(|axis| dot(point, axis))),
+        });
+        if supports_origin {
+            self.origin_triangle.get_or_insert(id);
+        }
+        let keys = triangle.map(position_key);
+        for side in 0..3 {
+            let a = keys[side];
+            let b = keys[(side + 1) % 3];
+            let forward = a < b;
+            match self.edges.entry([a.min(b), a.max(b)]) {
+                Entry::Vacant(edge) => {
+                    ledger.charge_buffer(1, size_of::<(EdgeKey, PatchEdge)>() + 32)?;
+                    edge.insert(PatchEdge {
+                        triangle: id,
+                        side,
+                        forward,
+                        paired: false,
+                        ambiguous: false,
+                    });
+                }
+                Entry::Occupied(mut edge) => {
+                    let edge = edge.get_mut();
+                    edge.ambiguous |= edge.paired || edge.forward == forward;
+                    edge.paired = true;
+                    let a = patch_root(&mut self.triangles, edge.triangle);
+                    let b = patch_root(&mut self.triangles, id);
+                    self.triangles[a.max(b)].parent = a.min(b);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn rectangle(mut self, control: CsgControl<'_>) -> Result<Option<Rectangle>, ModelError> {
+        let Some(origin) = self.origin_triangle else {
+            return Ok(None);
+        };
+        let root = patch_root(&mut self.triangles, origin);
+        let mut bounds = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        for id in 0..self.triangles.len() {
+            if id.is_multiple_of(256) {
+                control.check()?;
+            }
+            if patch_root(&mut self.triangles, id) == root {
+                for uv in self.triangles[id].uv {
+                    extend_bounds(&mut bounds, uv);
+                }
+            } else if self.triangles[id].supports_origin {
+                return Ok(None);
+            }
+        }
+        let mut inside = bounds;
+        for (index, edge) in self.edges.values().enumerate() {
+            if index.is_multiple_of(256) {
+                control.check()?;
+            }
+            if patch_root(&mut self.triangles, edge.triangle) != root {
+                continue;
+            }
+            if edge.ambiguous {
+                return Ok(None);
+            }
+            if !edge.paired {
+                let uv = self.triangles[edge.triangle].uv;
+                if !include_boundary(bounds, &mut inside, uv[edge.side], uv[(edge.side + 1) % 3]) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(inside))
+    }
+}
+
+fn patch_root(triangles: &mut [PatchTriangle], mut id: usize) -> usize {
+    while triangles[id].parent != id {
+        triangles[id].parent = triangles[triangles[id].parent].parent;
+        id = triangles[id].parent;
+    }
+    id
+}
+
+fn extend_bounds([min, max]: &mut Rectangle, uv: [f64; 2]) {
+    for axis in 0..2 {
+        min[axis] = min[axis].min(uv[axis]);
+        max[axis] = max[axis].max(uv[axis]);
+    }
+}
+
+// A rectangular exemption requires every boundary to lie on a rectangle side.
+// Interior boundaries would enclose a hole or cut out part of the rectangle.
+fn include_boundary(bounds: Rectangle, inside: &mut Rectangle, a: [f64; 2], b: [f64; 2]) -> bool {
+    for (side, bound) in bounds.into_iter().enumerate() {
+        for axis in 0..2 {
+            let tolerance = 2e-6 * (bounds[1][axis] - bounds[0][axis]);
+            if (a[axis] - bound[axis])
+                .abs()
+                .max((b[axis] - bound[axis]).abs())
+                <= tolerance
+            {
+                inside[side][axis] = if side == 0 {
+                    inside[side][axis].max(a[axis]).max(b[axis])
+                } else {
+                    inside[side][axis].min(a[axis]).min(b[axis])
+                };
+                return true;
             }
         }
     }
+    false
+}
 
-    fn intersection(&self, other: &Self) -> Option<[[f64; 2]; 2]> {
-        if !self.supports_origin {
-            return None;
-        }
-        let [min, max] = self.bounds?;
-        let [other_min, other_max] = other.bounds?;
-        let min = std::array::from_fn(|axis| min[axis].max(other_min[axis]));
-        let max = std::array::from_fn(|axis| max[axis].min(other_max[axis]));
-        (0..2)
-            .all(|axis| min[axis] <= max[axis])
-            .then_some([min, max])
-    }
+fn intersect_rectangles(
+    [min, max]: Rectangle,
+    [other_min, other_max]: Rectangle,
+) -> Option<Rectangle> {
+    let min = std::array::from_fn(|axis| min[axis].max(other_min[axis]));
+    let max = std::array::from_fn(|axis| max[axis].min(other_max[axis]));
+    (0..2)
+        .all(|axis| min[axis] < max[axis])
+        .then_some([min, max])
 }
 
 fn node_label(scene: &Scene, id: NodeId) -> String {

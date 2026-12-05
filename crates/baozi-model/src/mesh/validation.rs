@@ -44,6 +44,7 @@ impl PolyMesh {
         control: CsgControl<'_>,
     ) -> Result<ManifoldSummary, ModelError> {
         self.validate_surface_mesh_with_scratch(ledger, control, 0)
+            .map(|(summary, _)| summary)
     }
 
     // Subdivision can prepay the validator's scratch before building its next mesh.
@@ -52,17 +53,18 @@ impl PolyMesh {
         vertices: usize,
         triangles: usize,
         max_corners: usize,
+        component_count: usize,
     ) -> Result<usize, ModelError> {
-        // An embedded closed component has at least four triangles. Component
-        // storage starts at four records and doubles as needed.
-        let components = (triangles / 4)
+        // Refinement preserves the number of connected components. Storage
+        // starts at four records and doubles as needed.
+        let component_capacity = component_count
             .max(4)
             .checked_next_power_of_two()
             .ok_or_else(overflow)?;
         let bytes = [
             product(vertices, size_of::<usize>())?,
             product(max_corners, 256)?,
-            product(components, 2 * size_of::<Component>())?,
+            product(component_capacity, size_of::<Component>())?,
             product(
                 triangles,
                 size_of::<Triangle>()
@@ -85,7 +87,7 @@ impl PolyMesh {
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
         prepaid_scratch: usize,
-    ) -> Result<ManifoldSummary, ModelError> {
+    ) -> Result<(ManifoldSummary, usize), ModelError> {
         control.check()?;
         let mut work = ValidationWork {
             ledger,
@@ -103,7 +105,7 @@ impl PolyMesh {
             nesting::check_winding(&components, &order, &triangles, &self.positions, &mut work)?;
         check_volume(volume, extent(bounds))?;
         work.control.check()?;
-        Ok(self.manifold_summary(volume))
+        Ok((self.manifold_summary(volume), components.len()))
     }
 
     fn surface_triangles(
@@ -391,4 +393,42 @@ fn extent_axis(bounds: Aabb64) -> usize {
 fn extent(bounds: Aabb64) -> f64 {
     let axis = extent_axis(bounds);
     bounds.max[axis] - bounds.min[axis]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ModelBudget;
+    use crate::ops::subdivide::{SubdivisionScheme, subdivide_with_control};
+    use crate::primitives::make_box;
+
+    #[test]
+    fn one_refined_cube_prepays_only_the_component_capacity_it_uses() {
+        let control = CsgControl::default();
+        let budget = ModelBudget::default();
+        let cube = subdivide_with_control(
+            &make_box([2.0; 3]).unwrap(),
+            1,
+            SubdivisionScheme::CatmullClark,
+            &[],
+            true,
+            &mut ModelLedger::new(&budget),
+            control,
+        )
+        .unwrap();
+        assert_eq!(cube.faces.len(), 24);
+        let mut measured = ModelLedger::new(&budget);
+        cube.validate_surface_mesh_with_control(&mut measured, control)
+            .unwrap();
+        let mut tight = ModelLedger::new(&ModelBudget {
+            max_memory_bytes: measured.usage().memory_bytes,
+            ..budget
+        });
+        let prepaid =
+            PolyMesh::prepay_validation_scratch(&mut tight, cube.positions.len(), 48, 4, 1)
+                .unwrap();
+        cube.validate_surface_mesh_with_scratch(&mut tight, control, prepaid)
+            .unwrap();
+        assert_eq!(tight.usage().memory_bytes, measured.usage().memory_bytes);
+    }
 }

@@ -75,7 +75,14 @@ pub(super) fn polygon_mesh(
             });
         }
     }
-    let normals = smooth_corner_normals(&positions, &indices, &groups, angle, mesh.hard_edges())?;
+    let normals = smooth_corner_normals(
+        &positions,
+        &indices,
+        &groups,
+        angle,
+        mesh.hard_edges(),
+        control,
+    )?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
         triangle.normals = normals;
     }

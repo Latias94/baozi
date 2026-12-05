@@ -26,6 +26,7 @@ mod rig;
 mod tangents;
 
 pub(crate) use normals::smooth_corner_normals;
+pub(crate) use precision::polygon as delivery_polygon;
 pub use precision::validate_f32_quantization_safety;
 pub(crate) use precision::validate_quantization;
 
@@ -107,13 +108,13 @@ impl<'control> SceneLowerer<'control> {
             mesh.name.clone_from(&self.scene[node].name);
         }
         for primitive in &mut mesh.primitives {
-            if primitive.material.is_some_and(|material| {
-                self.scene[material]
-                    .bindings_for(baozi_core::TextureRole::Normal)
-                    .any(|binding| binding.uv_set == 0)
-            }) {
-                tangents::generate(primitive, &mut self.ledger, self.control)?;
-            }
+            tangents::prepare(
+                primitive,
+                &self.scene.materials,
+                None,
+                &mut self.ledger,
+                self.control,
+            )?;
         }
         let id = MeshId::new(u32::try_from(self.scene.meshes.len()).map_err(|_| overflow())?);
         self.scene.meshes.push(mesh);

@@ -1,16 +1,25 @@
 //! Analytic assembly and skin pose checks through the public recipe entry point.
 
 use baozi_core::{
-    AnimationTarget, AnimationValues, AuthoredTransform, MetadataValue, NodeId, Quat, Scene,
+    AnimationTarget, AnimationValues, AuthoredTransform, LogicalMesh, MeshId, MetadataValue, Node,
+    NodeId, Primitive, Quat, Scene, SceneSpace, TopologyKind, Vec3,
 };
 use baozi_model::csg::CsgControl;
-use baozi_model::external::NoopAssetResolver;
+use baozi_model::external::{ExternalAssetResolver, MemoryAssetResolver, NoopAssetResolver};
 use baozi_model::{
     CompileOptions, CompiledModel, ModelBudget, ModelError, ModelErrorKind, Recipe, compile_recipe,
 };
 use serde_json::{Value, json};
 
 fn build(value: &Value, embed: bool) -> Result<CompiledModel, ModelError> {
+    build_with_assets(value, embed, &mut NoopAssetResolver)
+}
+
+fn build_with_assets(
+    value: &Value,
+    embed: bool,
+    resolver: &mut dyn ExternalAssetResolver,
+) -> Result<CompiledModel, ModelError> {
     let budget = ModelBudget::default();
     let recipe = Recipe::from_json_bounded(&serde_json::to_vec(value).unwrap(), &budget)?;
     compile_recipe(
@@ -20,9 +29,48 @@ fn build(value: &Value, embed: bool) -> Result<CompiledModel, ModelError> {
             embed_mating_metadata: embed,
             ..CompileOptions::default()
         },
-        &mut NoopAssetResolver,
+        resolver,
         CsgControl::default(),
     )
+}
+
+#[test]
+fn transformed_group_keeps_the_animation_pivot_above_an_attached_grandchild() {
+    let model = build(&json!({
+        "schema_version": 1,
+        "defs": {
+            "box": {"op":"box", "size":[2,2,2]},
+            "payload": {"op":"box", "size":[1,1,1]},
+            "group": {"op":"group", "children":[{
+                "name":"carrier", "source":"box", "children":[{
+                    "source":"box", "transform":{"translate":[2,0,0]}, "children":[{
+                        "name":"payload", "source":"payload", "attach":{"kind":"on_top", "gap":0.25}
+                    }]
+                }]
+            }]},
+            "shifted": {"op":"transform", "source":"group", "transform":{"translate":[10,0,0]}}
+        },
+        "roots": [{"source":"shifted"}],
+        "motions":[{"kind":"spin", "target":"carrier", "axis":[0,0,1], "start_time":0,
+                    "duration":1, "start_angle_deg":0, "angle_deg":360}]
+    }), false).unwrap();
+    let scene = &model.scene;
+    let carrier = node(scene, "carrier");
+    let payload = model.mating_relations[0].child_leaf_nodes[0];
+    let rest = scene.compute_world_transforms();
+    check(
+        rest[payload].transform_point3_f64([0.0; 3]),
+        [12.0, 1.75, 0.0],
+    );
+    let quarter = scene.compute_world_transforms_with(&local_pose(scene, 0.25));
+    check(
+        quarter[carrier].transform_point3_f64([0.0; 3]),
+        [10.0, 0.0, 0.0],
+    );
+    check(
+        quarter[payload].transform_point3_f64([0.0; 3]),
+        [8.25, 2.0, 0.0],
+    );
 }
 
 fn node(scene: &Scene, name: &str) -> NodeId {
@@ -281,4 +329,142 @@ fn attach_requires_a_parent_and_cannot_be_combined_with_grounding() {
         assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
         assert!(err.message.contains("requires a parent"), "{err}");
     }
+}
+
+fn external_box(quads: bool) -> Scene {
+    let mesh = baozi_model::primitives::make_box([2.0; 3]).unwrap();
+    let topology = if quads {
+        TopologyKind::Polygons
+    } else {
+        TopologyKind::Triangles
+    };
+    let mut primitive = Primitive::new(topology, mesh.positions.into());
+    let mut indices = Vec::new();
+    for face in mesh.faces {
+        let [a, b, c, d] = face.corners.as_chunks::<4>().0[0].map(|corner| corner.vertex.0);
+        if quads {
+            indices.extend([a, b, c, d]);
+        } else {
+            indices.extend([a, b, c, a, c, d]);
+        }
+    }
+    primitive.polygon_face_sizes = quads.then(|| vec![4; 6]);
+    primitive.indices = Some(indices);
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let cube = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let visible = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(visible, cube).unwrap();
+    scene
+}
+
+fn mount_on_external_box(scene: Scene, gap: f64) -> CompiledModel {
+    let mut resolver = MemoryAssetResolver::new();
+    resolver.insert("box", scene);
+    build_with_assets(
+        &json!({
+            "schema_version":1,
+            "defs":{
+                "external":{"op":"external_part", "logical_ref":"box"},
+                "side":{"op":"define_sockets", "source":"external", "sockets":[
+                    {"name":"mount", "origin":[1,0,0], "up":[0,1,0], "forward":[0,0,1]}
+                ]},
+                "child":{"op":"box", "size":[2,6,2]}
+            },
+            "roots":[{"source":"side", "children":[{
+                "source":"child", "attach":{"kind":"socket", "parent_socket":{"named":"mount"},
+                                              "child_socket":{"anchor":"min_x"}, "gap":gap}
+            }]}]
+        }),
+        false,
+        &mut resolver,
+    )
+    .unwrap()
+}
+
+fn check_side_mating(model: &CompiledModel, gap: f64) {
+    let relation = &model.mating_relations[0];
+    let position = model.scene.compute_world_transforms()[relation.child_leaf_nodes[0]]
+        .transform_point3_f64([0.0; 3]);
+    check(position, [2.0 + gap, 0.0, 0.0]);
+    check(relation.plane_normal_local, [1.0, 0.0, 0.0]);
+    check(relation.footprint_min_uv, [-1.0; 2]);
+    check(relation.footprint_max_uv, [1.0; 2]);
+    assert_eq!(relation.target_leaf_nodes.len(), 1);
+}
+
+#[test]
+fn external_quads_and_triangles_produce_the_same_socket_mating() {
+    for quads in [true, false] {
+        check_side_mating(&mount_on_external_box(external_box(quads), 0.25), 0.25);
+    }
+}
+
+#[test]
+fn mating_ignores_hidden_ancestors_and_empty_instance_lists() {
+    let mut scene = external_box(false);
+    let mut hidden = Node::new();
+    hidden.visible = false;
+    let hidden = scene.add_root_node(hidden);
+    let plane = scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f64, 0.0, -5.0], [0.0, 0.0, 5.0], [5.0, 0.0, 0.0]].into(),
+    )]));
+    let child = scene.add_child_node(hidden, Node::new()).unwrap();
+    scene.add_mesh_instance(child, plane).unwrap();
+    let mut adjacent = Node::new();
+    adjacent.transform = AuthoredTransform::Trs {
+        translation: Vec3::new(0.0, 2.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    let adjacent = scene.add_child_node(hidden, adjacent).unwrap();
+    scene.add_mesh_instance(adjacent, MeshId::new(0)).unwrap();
+    let inactive = scene.add_root_node(Node::new());
+    let instance = scene.add_mesh_instance(inactive, plane).unwrap();
+    scene[instance].instance_transforms = Some(Vec::new());
+    for gap in [0.25, 0.0] {
+        check_side_mating(&mount_on_external_box(scene.clone(), gap), gap);
+    }
+}
+
+#[test]
+fn a_socket_mating_footprint_stays_on_its_connected_pedestal() {
+    let mut recipe = json!({
+        "schema_version":1,
+        "defs":{
+            "box":{"op":"box","size":[2,2,2]},
+            "pedestals":{"op":"group","children":[
+                {"source":"box"}, {"source":"box","transform":{"translate":[5,0,0]}}
+            ]},
+            "base":{"op":"define_sockets","source":"pedestals","sockets":[
+                {"name":"first","origin":[0,1,0],"up":[0,1,0],"forward":[0,0,1]}
+            ]},
+            "child":{"op":"define_sockets","source":"pedestals","sockets":[
+                {"name":"first","origin":[0,-1,0],"up":[0,1,0],"forward":[0,0,1]}
+            ]}
+        },
+        "roots":[{"source":"base","children":[{"source":"child","attach":{
+            "kind":"socket","parent_socket":{"named":"first"},"child_socket":{"named":"first"},"gap":0.125
+        }}]}]
+    });
+    let check_footprint = |recipe: &Value, min, max| {
+        let model = build(recipe, false).unwrap();
+        let relation = &model.mating_relations[0];
+        check(relation.plane_normal_local, [0.0, 1.0, 0.0]);
+        check(relation.footprint_min_uv, min);
+        check(relation.footprint_max_uv, max);
+    };
+    check_footprint(&recipe, [-1.0; 2], [1.0; 2]);
+
+    // Sharing an edge extends the patch to the second pedestal.
+    recipe["defs"]["pedestals"]["children"][1]["transform"]["translate"] = json!([2, 0, 0]);
+    check_footprint(&recipe, [-1.0; 2], [3.0, 1.0]);
+
+    // An L-shaped patch cannot use its bounding rectangle as a contact exemption.
+    recipe["defs"]["pedestals"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source":"box", "transform":{"translate":[0,0,2]}}));
+    check_footprint(&recipe, [0.0; 2], [0.0; 2]);
 }

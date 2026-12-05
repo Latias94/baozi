@@ -71,6 +71,36 @@ fn m1_m2_and_m3_v1_recipe_identities_are_byte_identical() {
     }
 }
 
+#[test]
+fn unsigned_seed_overrides_replay_resolved_json_without_losing_type_or_bits() {
+    let budget = ModelBudget::default();
+    for seed in [0, 7, i64::MAX as u64, u64::MAX] {
+        let input = json!({
+            "schema_version":1,
+            "params":{"seed":{"type":"uint", "default":1, "min":0, "max":u64::MAX}},
+            "textures":{"steel":{"kind":"brushed_metal", "width":1, "height":1,
+                "streaks":1, "color_a":[0,0,0,1], "color_b":[1,1,1,1], "seed":{"$param":"seed"}}}
+        });
+        let input = serde_json::to_vec(&input).unwrap();
+        let authored = BTreeMap::from([("seed".into(), ParamValue::Uint(seed))]);
+        let first = Recipe::from_json_with_params(&input, &authored, &budget).unwrap();
+        let encoded = serde_json::to_vec(&first.resolved_params).unwrap();
+        let decoded: BTreeMap<String, ParamValue> = serde_json::from_slice(&encoded).unwrap();
+        if let Ok(signed) = i64::try_from(seed) {
+            assert_eq!(decoded["seed"], ParamValue::Int(signed));
+        }
+        let replay = Recipe::from_json_with_params(&input, &decoded, &budget).unwrap();
+        assert_eq!(replay.resolved_params["seed"], ParamValue::Uint(seed));
+        assert!(
+            matches!(replay.recipe.textures["steel"], TextureDef::BrushedMetal { seed: actual, .. } if actual == seed)
+        );
+        assert_eq!(
+            first.recipe.digest().unwrap(),
+            replay.recipe.digest().unwrap()
+        );
+    }
+}
+
 const TEMPLATE: &str = r#"{
   "schema_version": 1,
   "params": {

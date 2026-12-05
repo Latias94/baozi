@@ -280,6 +280,15 @@ impl ManifoldSolid {
 
     /// Reconstructs the world-space surface with a crease threshold in degrees.
     pub fn reconstruct_surface(&self, smooth_angle_deg: f64) -> Result<Surface, ModelError> {
+        self.reconstruct_surface_with_control(smooth_angle_deg, CsgControl::default())
+    }
+
+    pub(crate) fn reconstruct_surface_with_control(
+        &self,
+        smooth_angle_deg: f64,
+        control: CsgControl<'_>,
+    ) -> Result<Surface, ModelError> {
+        control.check()?;
         if !(0.0..=180.0).contains(&smooth_angle_deg) {
             return Err(ModelError::new(
                 ModelErrorKind::InvalidRecipe,
@@ -293,6 +302,7 @@ impl ManifoldSolid {
             self.manifold.get_mesh_glp::<f64, u32>(-1),
             &self.provenance,
             smooth_angle_deg,
+            control,
         )
     }
 

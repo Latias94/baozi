@@ -12,13 +12,17 @@ use crate::math::{
 };
 use crate::mesh::{VertId, canonical_edge};
 
-use super::{InstanceRunRecord, ProvenanceTable, SourceTriangle, Surface, SurfaceTriangle};
+use super::{
+    CsgControl, InstanceRunRecord, ProvenanceTable, SourceTriangle, Surface, SurfaceTriangle,
+};
 
 pub(super) fn reconstruct(
     mesh: MeshGLP<f64, u32>,
     provenance: &ProvenanceTable,
     smooth_angle_deg: f64,
+    control: CsgControl<'_>,
 ) -> Result<Surface, ModelError> {
+    control.check()?;
     validate_export(&mesh)?;
     let positions: Vec<Vec3D> = mesh
         .vert_properties
@@ -44,6 +48,9 @@ pub(super) fn reconstruct(
             .ok_or_else(|| missing(format!("unregistered original run {original_id}")))?;
         let (local_to_world, world_to_local) = run_matrices(&mesh, run, record)?;
         for triangle in start..end {
+            if triangle.is_multiple_of(256) {
+                control.check()?;
+            }
             let source_id = mesh.face_id[triangle];
             let source = record
                 .leaf
@@ -55,8 +62,8 @@ pub(super) fn reconstruct(
                     ))
                 })?;
             let vertices = mesh.get_tri_verts(triangle);
-            let local =
-                vertices.map(|index| transform_point(&world_to_local, positions[index as usize]));
+            let points = vertices.map(|index| positions[index as usize]);
+            let local = points.map(|point| transform_point(&world_to_local, point));
             let uv0 = local.map(|point| project_uv(source, point, &local_to_world));
             if !uv0.into_iter().flatten().all(f32::is_finite) {
                 return Err(ModelError::new(
@@ -76,12 +83,18 @@ pub(super) fn reconstruct(
             });
             indices.push(vertices);
             groups.push((original_id, source.meta.smoothing_group));
-            restore_hard_edges(&mut hard_edges, source, vertices, local);
+            restore_hard_edges(&mut hard_edges, source, vertices, points, &local_to_world);
         }
     }
     let boolean_seam_edge_count = count_seams(&triangles)?;
-    let normals =
-        smooth_corner_normals(&positions, &indices, &groups, smooth_angle_deg, &hard_edges)?;
+    let normals = smooth_corner_normals(
+        &positions,
+        &indices,
+        &groups,
+        smooth_angle_deg,
+        &hard_edges,
+        control,
+    )?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
         triangle.normals = normals;
     }
@@ -96,7 +109,8 @@ fn restore_hard_edges(
     hard_edges: &mut BTreeSet<[VertId; 2]>,
     source: &SourceTriangle,
     vertices: [u32; 3],
-    local: [Vec3D; 3],
+    points: [Vec3D; 3],
+    local_to_world: &Mat4D,
 ) {
     for (side, _) in source
         .hard_edges
@@ -104,8 +118,8 @@ fn restore_hard_edges(
         .enumerate()
         .filter(|(_, hard)| **hard)
     {
-        let a = source.local_positions[side];
-        let b = source.local_positions[(side + 1) % 3];
+        let [a, b] = [side, (side + 1) % 3]
+            .map(|corner| transform_point(local_to_world, source.local_positions[corner]));
         let edge = sub(b, a);
         let Some(unit) = normalize(edge) else {
             continue;
@@ -113,17 +127,20 @@ fn restore_hard_edges(
         let extent = length(edge);
         let tolerance = extent * 1e-8
             + 32.0 * f64::EPSILON * a.into_iter().chain(b).map(f64::abs).fold(0.0, f64::max);
+        // Do not let a large translation's error bound reach the opposite corner.
+        let opposite = transform_point(local_to_world, source.local_positions[(side + 2) % 3]);
+        let tolerance = tolerance.min(0.25 * length(cross(unit, sub(opposite, a))));
         let on_segment = |point| {
             let offset = sub(point, a);
             let along = dot(unit, offset);
             (-tolerance..=extent + tolerance).contains(&along)
                 && length(cross(unit, offset)) <= tolerance
         };
-        // A cut creates new corner IDs, but both ends of a retained subsegment
-        // still lie on the marked edge in the source triangle's bind space.
+        // Compare in output space to avoid a lossy inverse round trip. A cut
+        // can replace corner IDs while keeping a subsegment of the source edge.
         for start in 0..3 {
             let end = (start + 1) % 3;
-            if on_segment(local[start]) && on_segment(local[end]) {
+            if on_segment(points[start]) && on_segment(points[end]) {
                 hard_edges.insert(canonical_edge(
                     VertId(vertices[start]),
                     VertId(vertices[end]),

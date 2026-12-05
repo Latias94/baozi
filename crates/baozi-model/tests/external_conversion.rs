@@ -1,8 +1,9 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, AuthoredTransform, FrontFaceWinding, Handedness, Image, ImageData,
-    LogicalMesh, Material, MetadataValue, Node, Primitive, Scene, SceneSpace, TexcoordChannel,
-    TexcoordValues, Texture, TextureBinding, TextureRole, TextureTransform, TopologyKind, UvOrigin,
+    LogicalMesh, Material, MetadataValue, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node,
+    Primitive, Scene, SceneSpace, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues,
+    Texture, TextureBinding, TextureRole, TextureTransform, TopologyKind, TypedAttribute, UvOrigin,
     Vec2, Vec3,
 };
 use baozi_model::csg::CsgControl;
@@ -69,9 +70,7 @@ fn build(scene: Scene, recipe: &Recipe, budget: &ModelBudget) -> Result<Compiled
     )
 }
 
-#[test]
-fn recipe_normal_override_validates_external_uv0_and_builds_corner_tangents() {
-    let budget = ModelBudget::default();
+fn normal_override() -> Recipe {
     let mut recipe = external_recipe(false, 1);
     recipe.materials.insert(
         "coating".into(),
@@ -89,21 +88,35 @@ fn recipe_normal_override_validates_external_uv0_and_builds_corner_tangents() {
         .unwrap(),
     );
     recipe.roots[0].material = Some("coating".into());
+    recipe
+}
+
+fn triangle_with_uv() -> Primitive {
     let mut primitive = Primitive::new(
         TopologyKind::Triangles,
         vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
     );
-    primitive.normals = Some(baozi_core::TypedAttribute::new(
+    primitive.normals = Some(TypedAttribute::new(
         AttributeDomain::Vertex,
         vec![[0.0, 0.0, 1.0]; 3],
     ));
-    let err = build(scene_with_primitive(primitive.clone()), &recipe, &budget).unwrap_err();
-    assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
-    assert!(err.message.contains("UV set 0"));
     primitive.texcoords.push(TexcoordChannel::new(
         AttributeDomain::Vertex,
         TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
     ));
+    primitive
+}
+
+#[test]
+fn recipe_normal_override_validates_external_uv0_and_builds_corner_tangents() {
+    let budget = ModelBudget::default();
+    let recipe = normal_override();
+    let primitive = triangle_with_uv();
+    let mut missing_uv = primitive.clone();
+    missing_uv.texcoords.clear();
+    let err = build(scene_with_primitive(missing_uv), &recipe, &budget).unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
+    assert!(err.message.contains("UV set 0"));
     let model = build(scene_with_primitive(primitive), &recipe, &budget).unwrap();
     let tangents = model.scene.meshes[0].primitives[0]
         .tangents
@@ -111,6 +124,143 @@ fn recipe_normal_override_validates_external_uv0_and_builds_corner_tangents() {
         .unwrap();
     assert_eq!(tangents.domain, AttributeDomain::Corner);
     assert_eq!(tangents.values, [[1.0, 0.0, 0.0, -1.0]; 3]);
+}
+
+#[test]
+fn normal_override_preserves_compatible_vertex_tangents_and_their_morph() {
+    let delta = [0.0, 0.5, 0.0];
+    for basis in [TangentBasis::SignInW, TangentBasis::MikkTSpace(0)] {
+        let mut primitive = triangle_with_uv();
+        let tangents = TangentAttribute::new(
+            AttributeDomain::Vertex,
+            vec![[1.0, 0.0, 0.0, -1.0]; 3],
+            basis,
+        );
+        primitive.tangents = Some(tangents.clone());
+        primitive.morph_deltas.push(
+            MorphTargetDeltas::default()
+                .with_tangents(Some(MorphDelta::Dense(vec![delta, [0.0; 3], [0.0; 3]]))),
+        );
+        let mut source = scene_with_primitive(primitive);
+        source.meshes[0]
+            .morph_targets
+            .push(MorphTargetInfo::default());
+        source.meshes[0].default_morph_weights = vec![0.5];
+        source.validate().unwrap();
+        let model = build(source, &normal_override(), &ModelBudget::default()).unwrap();
+        let mesh = &model.scene.meshes[0];
+        let primitive = &mesh.primitives[0];
+        assert_eq!(primitive.tangents.as_ref(), Some(&tangents));
+        let Some(MorphDelta::Dense(rows)) = &primitive.morph_deltas[0].tangents else {
+            panic!("expected dense vertex tangent offsets");
+        };
+        assert_eq!(rows, &[delta, [0.0; 3], [0.0; 3]]);
+        let base = primitive.tangents.as_ref().unwrap().values[0];
+        let posed =
+            std::array::from_fn(|axis| base[axis] + mesh.default_morph_weights[0] * rows[0][axis]);
+        assert_eq!(posed, [1.0, 0.25, 0.0]);
+    }
+}
+
+#[test]
+fn normal_override_expands_strips_and_fans_with_either_winding() {
+    for (topology, forward, backward) in [
+        (TopologyKind::TriangleStrip, [0, 1, 3, 2], [0, 3, 1, 2]),
+        (TopologyKind::TriangleFan, [0, 1, 2, 3], [0, 3, 2, 1]),
+    ] {
+        for (winding, indices) in [
+            (FrontFaceWinding::CounterClockwise, forward),
+            (FrontFaceWinding::Clockwise, backward),
+        ] {
+            let uv = [[0.0_f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+            let mut primitive =
+                Primitive::new(topology, uv.map(|[u, v]| [u, v, 0.0]).to_vec().into());
+            primitive.indices = Some(indices.to_vec());
+            primitive.normals = Some(TypedAttribute::new(
+                AttributeDomain::Corner,
+                vec![[0.0, 0.0, 1.0]; 4],
+            ));
+            primitive.texcoords.push(TexcoordChannel::new(
+                AttributeDomain::Corner,
+                TexcoordValues::Vec2(indices.map(|index| uv[index as usize]).to_vec()),
+            ));
+            primitive.smoothing_groups = Some(vec![3, 5]);
+            let mut source = scene_with_primitive(primitive);
+            source.space.front_face_winding = Some(winding);
+            let model = build(source, &normal_override(), &ModelBudget::default()).unwrap();
+            let primitive = &model.scene.meshes[0].primitives[0];
+            assert_eq!(primitive.topology, TopologyKind::Triangles);
+            assert_eq!(primitive.smoothing_groups.as_deref(), Some(&[3, 5][..]));
+            let output = primitive.indices.as_ref().unwrap();
+            let TexcoordValues::Vec2(rows) = &primitive.texcoords[0].values else {
+                panic!("expected two-component corner UVs");
+            };
+            assert_eq!(
+                *rows,
+                output.iter().map(|&id| uv[id as usize]).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                primitive.tangents.as_ref().unwrap().values,
+                [[1.0, 0.0, 0.0, -1.0]; 6]
+            );
+        }
+    }
+}
+
+fn bind_external_texture(scene: &mut Scene, role: TextureRole, uv_set: u32) {
+    let image = scene.add_image(Image::new(ImageData::Pixels {
+        width: 1,
+        height: 1,
+        format: baozi_core::PixelFormat::Rgba8,
+        bytes: [128, 128, 255, 255].into(),
+    }));
+    let texture = scene.add_texture(Texture::new(image));
+    let mut binding = TextureBinding::new(role, texture);
+    binding.uv_set = uv_set;
+    let mut material = Material::default();
+    material.name = Some("imported".into());
+    material.bindings.push(binding);
+    let material = scene.add_material(material);
+    scene.meshes[0].primitives[0].material = Some(material);
+}
+
+#[test]
+fn retained_external_normal_map_gets_missing_tangents() {
+    let mut scene = scene_with_primitive(triangle_with_uv());
+    bind_external_texture(&mut scene, TextureRole::Normal, 0);
+    let model = build(scene, &external_recipe(false, 1), &ModelBudget::default()).unwrap();
+    let primitive = &model.scene.meshes[0].primitives[0];
+    let material = &model.scene[primitive.material.unwrap()];
+    assert_eq!(material.name.as_deref(), Some("imported"));
+    assert_eq!(material.bindings[0].uv_set, 0);
+    let tangents = primitive
+        .tangents
+        .as_ref()
+        .expect("UV0 normal map requires tangents");
+    assert_eq!(tangents.values, [[1.0, 0.0, 0.0, -1.0]; 3]);
+}
+
+#[test]
+fn external_solid_rejects_any_final_binding_to_discarded_uv1() {
+    for role in [TextureRole::Normal, TextureRole::BaseColor] {
+        let mut scene = tetrahedron();
+        let channel = TexcoordChannel::new(
+            AttributeDomain::Vertex,
+            TexcoordValues::Vec2(vec![[0.0; 2]; 4]),
+        );
+        scene.meshes[0].primitives[0].texcoords = vec![channel.clone(), channel];
+        bind_external_texture(&mut scene, role, 1);
+        let mut recipe = external_recipe(true, 1);
+        let error = build(scene.clone(), &recipe, &ModelBudget::default()).unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+        assert!(
+            error.message.contains("imported") && error.message.contains("UV set 1"),
+            "{error}"
+        );
+        recipe.materials.insert("plain".into(), Default::default());
+        recipe.roots[0].material = Some("plain".into());
+        build(scene, &recipe, &ModelBudget::default()).unwrap();
+    }
 }
 
 #[test]

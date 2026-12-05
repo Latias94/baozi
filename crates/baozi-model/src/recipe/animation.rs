@@ -114,7 +114,7 @@ pub enum MotionDef {
         start_angle_deg: f64,
         /// Signed rotation from start to end in degrees.
         angle_deg: f64,
-        /// Positive step limit in degrees, capped at 90 degrees.
+        /// Step limit in degrees, in `(0, 90]`.
         #[serde(
             default = "default_max_step_deg",
             skip_serializing_if = "default_spin_step"

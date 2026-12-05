@@ -247,20 +247,18 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
         });
         (local, 2, &node.children)
     }
-    check_tree(&recipe.roots, 2, placement)?;
+    check_tree(&recipe.roots, 2, |node| Ok(placement(node)))?;
     for node in recipe.defs.values() {
         match node {
-            NodeDef::Group { children } => check_tree(children, 4, placement)?,
+            NodeDef::Group { children } => check_tree(children, 4, |node| Ok(placement(node)))?,
             NodeDef::Shell {
                 open_faces: Some(selector),
                 ..
             }
             | NodeDef::PaintMaterial { selector, .. }
             | NodeDef::TagFaces { selector, .. } => {
-                check_tree(
-                    std::slice::from_ref(selector),
-                    3,
-                    |selector| match selector {
+                check_tree(std::slice::from_ref(selector), 3, |selector| {
+                    Ok(match selector {
                         FaceSelector::Not(inner) => (0, 1, std::slice::from_ref(inner.as_ref())),
                         FaceSelector::And(items) | FaceSelector::Or(items) => (1, 2, items),
                         FaceSelector::Facing { .. } | FaceSelector::InBox { .. } => (3, 0, &[]),
@@ -268,15 +266,15 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
                         | FaceSelector::Tag(_)
                         | FaceSelector::Material(_) => (1, 0, &[]),
                         FaceSelector::All => (0, 0, &[]),
-                    },
-                )?;
+                    })
+                })?;
             }
             NodeDef::BevelEdges { selector, .. } => {
-                check_edge_depth(selector, 3)?;
+                check_edge_depth(selector, 3, |_| Ok(()))?;
             }
             NodeDef::Subdivide { creases, .. } => {
                 for rule in creases {
-                    check_edge_depth(&rule.selector, 5)?;
+                    check_edge_depth(&rule.selector, 5, |_| Ok(()))?;
                 }
             }
             _ => {}
@@ -285,30 +283,33 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
     Ok(())
 }
 
-fn check_edge_depth(selector: &EdgeSelector, depth: usize) -> Result<(), ModelError> {
-    check_tree(
-        std::slice::from_ref(selector),
-        depth,
-        |selector| match selector {
+pub(crate) fn check_edge_depth(
+    selector: &EdgeSelector,
+    depth: usize,
+    mut visit: impl FnMut(&EdgeSelector) -> Result<(), ModelError>,
+) -> Result<(), ModelError> {
+    check_tree(std::slice::from_ref(selector), depth, |selector| {
+        visit(selector)?;
+        Ok(match selector {
             EdgeSelector::Not(inner) => (0, 1, std::slice::from_ref(inner.as_ref())),
             EdgeSelector::And(items) | EdgeSelector::Or(items) => (1, 2, items),
             EdgeSelector::FaceTag { .. } => (2, 0, &[]),
             EdgeSelector::DihedralAngleGt(_) => (1, 0, &[]),
             EdgeSelector::All | EdgeSelector::Convex | EdgeSelector::Concave => (0, 0, &[]),
-        },
-    )
+        })
+    })
 }
 
 // Inspect the deepest local JSON value and the offset to any recursive children.
 fn check_tree<'a, T>(
     mut siblings: &'a [T],
     mut depth: usize,
-    inspect: impl Fn(&'a T) -> (usize, usize, &'a [T]),
+    mut inspect: impl FnMut(&'a T) -> Result<(usize, usize, &'a [T]), ModelError>,
 ) -> Result<(), ModelError> {
     let mut pending = Vec::new();
     loop {
         if let Some((node, rest)) = siblings.split_first() {
-            let (local, offset, children) = inspect(node);
+            let (local, offset, children) = inspect(node)?;
             check_json_depth(depth + local)?;
             siblings = rest;
             if !children.is_empty() {

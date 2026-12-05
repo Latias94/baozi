@@ -162,16 +162,21 @@ struct Keyframes<T> {
 
 impl<T> Keyframes<T> {
     fn push(&mut self, authored_time: f64, value: T) -> Result<(), ModelError> {
-        let time = f64::from(authored_time as f32);
-        if !time.is_finite() || self.times.last().is_some_and(|&previous| time <= previous) {
-            return Err(invalid_animation(format!(
-                "procedural key time {authored_time} must be finite and strictly increasing after f32 quantization",
-            )));
-        }
+        let time = delivered_time(authored_time, self.times.last().copied())?;
         self.times.push(time);
         self.values.push(value);
         Ok(())
     }
+}
+
+fn delivered_time(authored_time: f64, previous: Option<f64>) -> Result<f64, ModelError> {
+    let time = f64::from(authored_time as f32);
+    if !time.is_finite() || previous.is_some_and(|previous| time <= previous) {
+        return Err(invalid_animation(format!(
+            "procedural key time {authored_time} must be finite and strictly increasing after f32 quantization",
+        )));
+    }
+    Ok(time)
 }
 
 impl Keyframes<[f32; 4]> {

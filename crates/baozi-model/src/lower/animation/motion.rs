@@ -42,17 +42,13 @@ impl SceneLowerer<'_> {
             } => {
                 let axis = unit_axis(axis)?;
                 let time = MotionTime::new(start_time, duration)?;
-                if !start_angle_deg.is_finite()
-                    || !angle_deg.is_finite()
-                    || !max_step_deg.is_finite()
-                    || max_step_deg <= 0.0
-                {
+                let valid_step = 0.0 < max_step_deg && max_step_deg <= 90.0;
+                if !(start_angle_deg.is_finite() && angle_deg.is_finite() && valid_step) {
                     return Err(invalid_animation(
-                        "spin angles must be finite and max_step_deg must be positive",
+                        "spin angles must be finite and max_step_deg must be in (0, 90]",
                     ));
                 }
-                let min_steps =
-                    checked_steps((angle_deg.abs() / max_step_deg).max(angle_deg.abs() / 90.0))?;
+                let min_steps = checked_steps(angle_deg.abs() / max_step_deg)?;
                 let steps = time.prefer_dyadic(min_steps);
                 let base = unit_rotation(rotation)?;
                 let spin = self.motion_rotation(node, time, steps, |fraction| {
@@ -86,7 +82,12 @@ impl SceneLowerer<'_> {
                         AnimationTarget::NodeTranslation(node),
                         time,
                         wave.steps,
-                        |fraction| add(translation, mul_scalar(wave.axis, wave.offset(fraction))),
+                        |fraction| {
+                            Ok(add(
+                                translation,
+                                mul_scalar(wave.axis, wave.offset(fraction)),
+                            ))
+                        },
                     )?,
                     OscillationChannel::Scale { .. } => {
                         wave.check_scale(scale)?;
@@ -94,12 +95,7 @@ impl SceneLowerer<'_> {
                             AnimationTarget::NodeScale(node),
                             time,
                             wave.steps,
-                            |fraction| {
-                                let offset = wave.offset(fraction);
-                                std::array::from_fn(|lane| {
-                                    scale[lane] * wave.axis[lane].mul_add(offset, 1.0)
-                                })
-                            },
+                            |fraction| wave.scale_sample(scale, fraction),
                         )?
                     }
                 };
@@ -123,7 +119,7 @@ impl SceneLowerer<'_> {
                     AnimationTarget::NodeTranslation(node),
                     time,
                     steps,
-                    |fraction| orbit.position(fraction),
+                    |fraction| Ok(orbit.position(fraction)),
                 )?;
                 let oriented = orbit
                     .orientation
@@ -169,13 +165,13 @@ impl SceneLowerer<'_> {
         target: AnimationTarget,
         time: MotionTime,
         steps: usize,
-        sample: impl Fn(f64) -> Vec3D,
+        sample: impl Fn(f64) -> Result<Vec3D, ModelError>,
     ) -> Result<AnimationChannel, ModelError> {
         let mut keys = self.keyframes(steps.checked_add(1).ok_or_else(overflow)?)?;
         for index in 0..=steps {
             self.control.check()?;
             let fraction = index as f64 / steps as f64;
-            let value = sample(fraction).map(|lane| lane as f32);
+            let value = sample(fraction)?.map(|lane| lane as f32);
             if !value.into_iter().all(f32::is_finite) {
                 return Err(invalid_animation("procedural sample is not finite in f32"));
             }
@@ -286,18 +282,34 @@ impl Oscillation {
     }
 
     fn check_scale(&self, base: Vec3D) -> Result<(), ModelError> {
-        let multiplier = 1.0 - self.amplitude.abs();
-        if multiplier <= 0.0
-            || base
-                .into_iter()
-                .zip(self.axis)
-                .any(|(scale, axis)| axis != 0.0 && scale * multiplier <= 0.0)
-        {
+        let minima = std::array::from_fn(|lane| {
+            let multiplier = (-self.axis[lane].abs()).mul_add(self.amplitude.abs(), 1.0);
+            base[lane] * multiplier
+        });
+        if !self.positive_scale(base) || !self.positive_scale(minima) {
             return Err(invalid_animation(
-                "scale oscillation requires positive affected scale components at its continuous extremes",
+                "scale oscillation requires positive f32 scale on affected axes at its continuous extremes",
             ));
         }
         Ok(())
+    }
+
+    fn scale_sample(&self, base: Vec3D, fraction: f64) -> Result<Vec3D, ModelError> {
+        let offset = self.offset(fraction);
+        let scale = std::array::from_fn(|lane| base[lane] * self.axis[lane].mul_add(offset, 1.0));
+        if !self.positive_scale(scale) {
+            return Err(invalid_animation(
+                "scale oscillation produced a nonpositive f32 key",
+            ));
+        }
+        Ok(scale)
+    }
+
+    fn positive_scale(&self, scale: Vec3D) -> bool {
+        scale
+            .into_iter()
+            .zip(self.axis)
+            .all(|(scale, axis)| axis == 0.0 || (scale as f32) > 0.0)
     }
 }
 
@@ -314,15 +326,15 @@ impl Orbit {
     fn new(
         start: Vec3D,
         center: Vec3D,
-        axis: Vec3D,
+        authored_axis: Vec3D,
         angle_deg: f64,
         orient_to_tangent: bool,
     ) -> Result<Self, ModelError> {
         if !is_finite(center) || !angle_deg.is_finite() {
             return Err(invalid_animation("orbit center and angle must be finite"));
         }
-        let axis = unit_axis(axis)?;
-        let normal_tangent = cross(axis, sub(start, center));
+        let axis = unit_axis(authored_axis)?;
+        let normal_tangent = orbit_tangent(authored_axis, sub(start, center));
         let radius = cross(normal_tangent, axis);
         let distance = length(radius);
         if !distance.is_finite() || distance <= 1e-9 {
@@ -362,6 +374,33 @@ impl Orbit {
                 mul_scalar(self.normal_tangent, radians.sin()),
             ),
         )
+    }
+}
+
+fn orbit_tangent(axis: Vec3D, offset: Vec3D) -> Vec3D {
+    let extent = |vector: Vec3D| vector.map(f64::abs).into_iter().fold(0.0, f64::max);
+    let scale = extent(offset);
+    if scale == 0.0 || !is_finite(offset) {
+        return [0.0; 3];
+    }
+    let axis_extent = extent(axis);
+    let axis = axis.map(|value| value / axis_extent);
+    let offset = offset.map(|value| value / scale);
+    let tangent = cross(axis, offset);
+    // Check the error of each cross-product component in scaled coordinates.
+    // A long axial offset can otherwise produce a spurious transverse radius.
+    let parallel = [(1, 2), (2, 0), (0, 1)]
+        .into_iter()
+        .zip(tangent)
+        .all(|((i, j), value)| {
+            let terms = (axis[i] * offset[j]).abs() + (axis[j] * offset[i]).abs();
+            value.abs() <= 8.0 * f64::EPSILON * terms
+        });
+    if parallel {
+        [0.0; 3]
+    } else {
+        let norm = length(axis);
+        tangent.map(|value| (value / norm) * scale)
     }
 }
 

@@ -108,7 +108,9 @@ impl SceneLowerer<'_> {
         mut context: Context<'a>,
     ) -> Result<(Context<'a>, NodeId), ModelError> {
         let exact = mul(&context.exact, &placement.mat);
-        let needs_frame = placement.mount.is_some()
+        // Keep inherited transforms outside the local TRS that animation can replace.
+        let needs_frame = placement.name.is_some()
+            || placement.mount.is_some()
             || placement.skin.is_some()
             || placement.children.iter().any(|child| child.mount.is_some());
         if needs_frame && context.pending != IDENTITY {
@@ -271,7 +273,7 @@ impl SceneLowerer<'_> {
                 self.bill_surface(solid.geometry_counts())?;
                 let mut surface = solid
                     .transform(geometry_exact)?
-                    .reconstruct_surface(self.smooth_angle_deg)?;
+                    .reconstruct_surface_with_control(self.smooth_angle_deg, self.control)?;
                 self.seams = self
                     .seams
                     .checked_add(surface.boolean_seam_edge_count)
