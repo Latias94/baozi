@@ -412,9 +412,11 @@ impl Matrix {
             return None;
         }
         let mut inverse = Self::from(Mat4::IDENTITY);
-        for col in 0..3 {
-            for row in 0..3 {
-                inverse.0[col][row] = cofactors[row][col] / det / scale[row];
+        for (col, out_col) in inverse.0[..3].iter_mut().enumerate() {
+            for (row, (out_cell, cofactor_row)) in
+                out_col[..3].iter_mut().zip(cofactors.iter()).enumerate()
+            {
+                *out_cell = cofactor_row[col] / det / scale[row];
             }
         }
         let [x, y, z, _] = self.0[3];
