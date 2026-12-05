@@ -8,8 +8,8 @@ use baozi_core::{AlphaMode, BlendMode, Mat4, SceneSpace};
 use rawzip::{CompressionMethod, ZipArchiveWriter};
 
 use crate::{
-    CornerTruth, Coverage, InstanceGroundTruth, OrientedFaceTruth, SemanticGroundTruth,
-    StructuredCase, assert_export_losses, verify_glb_roundtrip,
+    CornerTruth, Coverage, FaceMaterialTruth, InstanceGroundTruth, OrientedFaceTruth,
+    SemanticGroundTruth, StructuredCase, assert_export_losses, verify_glb_roundtrip,
 };
 
 const UNITS: [(&str, f64); 4] = [
@@ -106,10 +106,14 @@ impl<'a> Arbitrary<'a> for Structured3mf {
 impl StructuredCase for Structured3mf {
     fn verify(&self) -> Coverage {
         let scene = import(&self.source());
-        let truth = self.truth();
+        let truth = self.truth(false);
+        let effective = self.truth(true);
         self.verify_native(&scene);
         self.verify_paint(&scene);
         truth.verify(&scene).expect("authored 3MF semantics");
+        effective
+            .verify_3mf_orientation(&scene)
+            .expect("authored effective 3MF solid");
 
         let (bytes, report) = Exporter::default()
             .with_mode(ExportMode::Strict)
@@ -120,6 +124,9 @@ impl StructuredCase for Structured3mf {
         self.verify_native(&restored);
         self.verify_paint(&restored);
         truth.verify(&restored).expect("3MF roundtrip semantics");
+        effective
+            .verify_3mf_orientation(&restored)
+            .expect("roundtrip effective 3MF solid");
 
         let glb = verify_glb_roundtrip(&scene, &truth);
         self.verify_paint(&glb);
@@ -215,13 +222,19 @@ impl Structured3mf {
         zip(&model)
     }
 
-    fn truth(&self) -> SemanticGroundTruth {
+    fn truth(&self, effective_winding: bool) -> SemanticGroundTruth {
         let (_, units) = UNITS[self.unit_index];
-        let materials = self.palette.map(linear_color);
+        let materials = self.palette.map(|color| FaceMaterialTruth {
+            base_color: linear_color(color),
+            metallic_roughness: [0.0, 1.0],
+            alpha_mode: paint_alpha(color[3]),
+            texture_slots: Vec::new(),
+        });
         let vertices = self.vertices();
-        let instances = self.build_transforms().map(|build| {
+        let builds = self.build_transforms();
+        let instances = std::array::from_fn::<_, 2, _>(|index| {
             let corners = vertices.map(|vertex| {
-                let [world_x, world_y, world_z] = build.point(COMPONENT.point(vertex));
+                let [world_x, world_y, world_z] = builds[index].point(COMPONENT.point(vertex));
                 CornerTruth {
                     position_m: [world_x * units, world_z * units, -world_y * units],
                     ..CornerTruth::default()
@@ -230,15 +243,21 @@ impl Structured3mf {
             InstanceGroundTruth::from_faces(
                 FACES
                     .into_iter()
-                    .map(|(face, material)| OrientedFaceTruth {
-                        corners: face.map(|corner| corners[corner].clone()).to_vec(),
-                        material_rgba: materials[material],
+                    .map(|(mut face, material)| {
+                        if effective_winding && index == 1 {
+                            face.swap(1, 2);
+                        }
+                        OrientedFaceTruth {
+                            corners: face.map(|corner| corners[corner].clone()).into(),
+                            material: Some(materials[material].clone()),
+                        }
                     })
                     .collect(),
             )
         });
         let volume = self.dimensions.into_iter().product::<f64>() * 9.0 * units.powi(3);
-        for (instance, sign) in instances.iter().zip([1.0, -1.0]) {
+        let signs = [1.0, if effective_winding { 1.0 } else { -1.0 }];
+        for (instance, sign) in instances.iter().zip(signs) {
             let actual = instance
                 .signed_volume_m3
                 .expect("closed, oriented tetrahedron");
@@ -304,13 +323,16 @@ impl Structured3mf {
                 })
                 .unwrap_or_else(|| panic!("missing base material {expected:?}"));
             assert_eq!((pbr.metallic, pbr.roughness), (0.0, 1.0));
-            let alpha = if color[3] == u8::MAX {
-                AlphaMode::Opaque
-            } else {
-                AlphaMode::Blend(BlendMode::Alpha)
-            };
-            assert_eq!(material.alpha_mode, alpha);
+            assert_eq!(material.alpha_mode, paint_alpha(color[3]));
         }
+    }
+}
+
+fn paint_alpha(alpha: u8) -> AlphaMode {
+    if alpha == u8::MAX {
+        AlphaMode::Opaque
+    } else {
+        AlphaMode::Blend(BlendMode::Alpha)
     }
 }
 
@@ -361,4 +383,59 @@ fn zip(model: &str) -> Vec<u8> {
 
 pub(crate) fn cohort_scene() -> Scene {
     import(&Structured3mf::from_byte(0).source())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baozi_core::Positions;
+
+    fn bake_reflection(scene: &mut Scene, case: &Structured3mf, flip_winding: bool) {
+        let root = scene.roots[1];
+        let leaf = scene[root].children[0];
+        let instance = scene[leaf].mesh_instances[0];
+        let mut baked = scene[scene[instance].mesh].clone();
+        let reflection = case.build_transforms()[1];
+        for primitive in &mut baked.primitives {
+            let positions = &primitive.positions;
+            primitive.positions = Positions::F64(
+                (0..positions.len())
+                    .map(|index| reflection.point(COMPONENT.point(positions.get_f64(index))))
+                    .collect(),
+            );
+            if flip_winding {
+                for face in primitive.indices.as_mut().unwrap().as_chunks_mut::<3>().0 {
+                    face.swap(1, 2);
+                }
+            }
+        }
+        scene[instance].mesh = scene.add_mesh(baked);
+        scene[root].transform = Default::default();
+        scene[leaf].transform = Default::default();
+    }
+
+    #[test]
+    fn preserved_reflection_and_baked_reversed_winding_have_the_same_effective_volume() {
+        let case = Structured3mf::from_byte(0);
+        let mut scene = import(&case.source());
+        let effective = case.truth(true);
+        case.verify_native(&scene);
+        effective.verify_3mf_orientation(&scene).unwrap();
+        bake_reflection(&mut scene, &case, true);
+        effective.verify_3mf_orientation(&scene).unwrap();
+    }
+
+    #[test]
+    fn baked_reflection_without_winding_flip_fails_positive_solid_volume() {
+        let case = Structured3mf::from_byte(0);
+        let mut scene = import(&case.source());
+        bake_reflection(&mut scene, &case, false);
+        assert_eq!(
+            case.truth(true)
+                .verify_3mf_orientation(&scene)
+                .unwrap_err()
+                .check,
+            crate::OracleCheck::Volume
+        );
+    }
 }

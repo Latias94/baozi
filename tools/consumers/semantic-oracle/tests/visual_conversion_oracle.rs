@@ -16,8 +16,9 @@ use baozi_eval::preview::{
 use baozi_eval::{SceneEvaluator, ScenePose};
 use baozi_postprocess::{PackUvs, PassContext, PostProcessPass, UvPackDestination};
 use semantic_oracle::cohort::{DownstreamSource, GltfLayout, build_downstream_cohort};
+use semantic_oracle::generators::model_recipe::collapsed_or_flipped_uv_triangle;
 use semantic_oracle::generators::{StructuredPly, StructuredStl};
-use semantic_oracle::run_case;
+use semantic_oracle::{OracleCheck, run_case};
 
 const MODES: [VisualDiffMode; 2] = [VisualDiffMode::Albedo, VisualDiffMode::Normals];
 const QUAD_VIEWS: [PreviewView; 4] = [
@@ -26,6 +27,8 @@ const QUAD_VIEWS: [PreviewView; 4] = [
     PreviewView::Top,
     PreviewView::Iso,
 ];
+const XY_PLANE_VIEWS: &[PreviewView] = &[PreviewView::Front, PreviewView::Iso];
+const XZ_PLANE_VIEWS: &[PreviewView] = &[PreviewView::Top, PreviewView::Iso];
 
 #[test]
 fn downstream_sources_keep_their_visuals_in_glb() {
@@ -36,19 +39,34 @@ fn downstream_sources_keep_their_visuals_in_glb() {
             case,
             "obj_mtl_multi_material" | "threemf_reflected_mm" | "usda_instanced"
         );
+        let views = match case {
+            "usda_instanced" => XZ_PLANE_VIEWS,
+            "skinned_animated_gltf" => XY_PLANE_VIEWS,
+            _ => &QUAD_VIEWS,
+        };
         for mode in MODES {
             let result = compare_scenes(case, &source.scene, &restored, mode);
             if has_blend && mode == VisualDiffMode::Albedo {
-                assert_blended_albedo(case, [&source.scene, &restored], &result);
+                assert_blended_albedo(&source, &restored, &result, views);
             } else {
-                assert_match(case, &result);
+                assert_match(case, &result, views);
             }
         }
     }
 }
 
-fn assert_blended_albedo(case: &str, scenes: [&Scene; 2], result: &VisualDiffOutput) {
-    assert_sampled(case, result);
+fn assert_blended_albedo(
+    source: &DownstreamSource,
+    restored: &Scene,
+    result: &VisualDiffOutput,
+    views: &[PreviewView],
+) {
+    let case = source.case_id;
+    source
+        .truth
+        .verify(restored)
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+    assert_sampled(case, result, views);
     assert_eq!(
         result.verdict,
         VisualDiffVerdict::Inconclusive,
@@ -70,7 +88,7 @@ fn assert_blended_albedo(case: &str, scenes: [&Scene; 2], result: &VisualDiffOut
     }
 
     // The opaque projection checks fixture albedo independently of blend compositing.
-    let [left, right] = scenes.map(|scene| {
+    let [left, right] = [&source.scene, restored].map(|scene| {
         let mut opaque = scene.clone();
         for material in &mut opaque.materials {
             if matches!(material.alpha_mode, AlphaMode::Blend(_)) {
@@ -83,7 +101,46 @@ fn assert_blended_albedo(case: &str, scenes: [&Scene; 2], result: &VisualDiffOut
     assert_match(
         &case,
         &compare_scenes(&case, &left, &right, VisualDiffMode::Albedo),
+        views,
     );
+}
+
+#[test]
+fn rejects_a_single_blended_face_with_changed_blend_mode_or_alpha() {
+    let source = cohort_source("threemf_reflected_mm");
+    let restored = cohort_glb(&source);
+    source.truth.verify(&restored).unwrap();
+    let (part, material) = restored.meshes[0]
+        .primitives
+        .iter()
+        .enumerate()
+        .find_map(|(index, primitive)| {
+            let id = primitive.material?;
+            (matches!(restored[id].alpha_mode, AlphaMode::Blend(_)) && primitive.face_count() > 1)
+                .then_some((index, id))
+        })
+        .expect("fixture needs multiple blended faces in a primitive");
+
+    for change_blend_mode in [true, false] {
+        let mut scene = restored.clone();
+        let mut changed = scene[material].clone();
+        if change_blend_mode {
+            changed.alpha_mode = AlphaMode::Opaque;
+        } else {
+            changed.pbr_metallic_roughness.as_mut().unwrap().base_color[3] *= 0.5;
+        }
+        let material = scene.add_material(changed);
+        let primitives = &mut scene.meshes[0].primitives;
+        let mut one_face = primitives[part].clone();
+        one_face.indices.as_mut().unwrap().truncate(3);
+        primitives[part].indices.as_mut().unwrap().drain(..3);
+        one_face.material = Some(material);
+        primitives.push(one_face);
+        assert_eq!(
+            source.truth.verify(&scene).unwrap_err().check,
+            OracleCheck::Faces
+        );
+    }
 }
 
 #[test]
@@ -116,7 +173,12 @@ fn skinned_glb_keeps_sampled_poses() {
                 &cancel,
             )
             .unwrap_or_else(|error| panic!("{case} {mode:?}: {error}"));
-            assert_match(&case, &result);
+            let views: &[PreviewView] = if time == 0.0 {
+                XY_PLANE_VIEWS
+            } else {
+                &QUAD_VIEWS
+            };
+            assert_match(&case, &result, views);
             for coverage in [&result.left_coverage, &result.right_coverage] {
                 // The fully tip-weighted corner moves out of the rest plane in +Z.
                 assert_eq!(coverage.visible_bounds_m.unwrap().max[2], time, "{case}");
@@ -169,8 +231,30 @@ fn packing_changes_uvs_without_changing_the_m2_visuals() {
                 repacked.values, old.texcoords[0].values,
                 "{case} copied the input UVs"
             );
+            assert_eq!(
+                collapsed_or_flipped_uv_triangle(old, new, written_set),
+                None,
+                "{case} collapsed or flipped a packed UV triangle"
+            );
         }
         assert_scene_match(&case, &source.scene, &packed);
+    }
+}
+
+#[test]
+fn repacked_uv_triangle_check_rejects_collapsed_and_flipped_uvs() {
+    let source = cohort_source("m2_procedural_packed");
+    let old = &source.scene.meshes[0].primitives[0];
+    assert_eq!(collapsed_or_flipped_uv_triangle(old, old, 1), None);
+    for collapse in [true, false] {
+        let mut packed = old.clone();
+        let TexcoordValues::Vec2(values) = &mut packed.texcoords[1].values else {
+            panic!("packed UV set must be two-dimensional");
+        };
+        for uv in values {
+            uv[0] = if collapse { 0.5 } else { 1.0 - uv[0] };
+        }
+        assert_eq!(collapsed_or_flipped_uv_triangle(old, &packed, 1), Some(0));
     }
 }
 
@@ -266,6 +350,7 @@ fn rejects_millimeters_misread_as_meters() {
     assert_match(
         source.case_id,
         &compare_scenes(source.case_id, &source.scene, &restored, mode),
+        &QUAD_VIEWS,
     );
     let mut wrong_units = source.scene;
     assert_eq!(wrong_units.space.unit_scale_to_meters, Some(0.001));
@@ -305,6 +390,7 @@ fn rejects_reversed_winding_with_unchanged_normals() {
     assert_match(
         source.case_id,
         &compare_scenes(source.case_id, &source.scene, &restored, mode),
+        &QUAD_VIEWS,
     );
     let cube = &mut restored.meshes[0].primitives[0];
     assert!(cube.normals.is_some());
@@ -315,7 +401,7 @@ fn rejects_reversed_winding_with_unchanged_normals() {
         triangle.swap(1, 2);
     }
     let result = compare_scenes("reversed winding", &source.scene, &restored, mode);
-    assert_sampled("reversed winding", &result);
+    assert_sampled("reversed winding", &result, &QUAD_VIEWS);
     assert_eq!(result.verdict, VisualDiffVerdict::Different, "{result:?}");
     assert!(
         result
@@ -340,6 +426,7 @@ fn rejects_flipped_v_on_an_asymmetric_texture() {
     assert_match(
         source.case_id,
         &compare_scenes(source.case_id, &source.scene, &restored, mode),
+        &QUAD_VIEWS,
     );
     let set = restored.materials[0]
         .binding(TextureRole::BaseColor)
@@ -354,7 +441,7 @@ fn rejects_flipped_v_on_an_asymmetric_texture() {
         uv[1] = 1.0 - uv[1];
     }
     let result = compare_scenes("flipped texture V", &source.scene, &restored, mode);
-    assert_albedo_difference("flipped texture V", &result);
+    assert_albedo_difference("flipped texture V", &result, &QUAD_VIEWS);
     assert!(
         result
             .failure_reasons
@@ -371,6 +458,7 @@ fn rejects_decoding_linear_base_color_as_srgb() {
     assert_match(
         source.case_id,
         &compare_scenes(source.case_id, &source.scene, &restored, mode),
+        XY_PLANE_VIEWS,
     );
     let factors = restored.materials[0]
         .pbr_metallic_roughness
@@ -380,7 +468,7 @@ fn rejects_decoding_linear_base_color_as_srgb() {
     let [r, g, b] = ColorInterpretation::srgb_to_linear_rgb([r, g, b]);
     factors.base_color = [r, g, b, alpha];
     let result = compare_scenes("double-decoded base color", &source.scene, &restored, mode);
-    assert_albedo_difference("double-decoded base color", &result);
+    assert_albedo_difference("double-decoded base color", &result, XY_PLANE_VIEWS);
 }
 
 fn cohort_source(case: &str) -> DownstreamSource {
@@ -515,12 +603,12 @@ fn compare_scenes(
 
 fn assert_scene_match(case: &str, left: &Scene, right: &Scene) {
     for mode in MODES {
-        assert_match(case, &compare_scenes(case, left, right, mode));
+        assert_match(case, &compare_scenes(case, left, right, mode), &QUAD_VIEWS);
     }
 }
 
-fn assert_match(case: &str, result: &VisualDiffOutput) {
-    assert_sampled(case, result);
+fn assert_match(case: &str, result: &VisualDiffOutput, views: &[PreviewView]) {
+    assert_sampled(case, result, views);
     assert_eq!(
         result.verdict,
         VisualDiffVerdict::Match,
@@ -529,7 +617,7 @@ fn assert_match(case: &str, result: &VisualDiffOutput) {
     assert!(result.failure_reasons.is_empty(), "{case}: {result:?}");
 }
 
-fn assert_sampled(case: &str, result: &VisualDiffOutput) {
+fn assert_sampled(case: &str, result: &VisualDiffOutput, views: &[PreviewView]) {
     assert_eq!(
         result
             .panels
@@ -543,18 +631,25 @@ fn assert_sampled(case: &str, result: &VisualDiffOutput) {
         assert!(coverage.rendered_triangles > 0, "{case}: {coverage:?}");
         assert_eq!(coverage.skipped_polygon_faces, 0, "{case}: {coverage:?}");
     }
-    assert!(
-        result.panels.iter().any(|panel| {
-            panel.interior_pixels > 0
+    for view in views {
+        let panel = result
+            .panels
+            .iter()
+            .find(|panel| panel.view == *view)
+            .unwrap();
+        assert!(
+            panel.left_covered_pixels > 0
+                && panel.right_covered_pixels > 0
+                && panel.intersection_pixels > 0
                 && panel.delta_e_p99.is_some()
-                && panel.depth_delta_p99_fraction.is_some()
-        }),
-        "{case}: comparison needs shared interior pixels: {result:?}"
-    );
+                && panel.depth_delta_p99_fraction.is_some(),
+            "{case}: {view:?} needs shared surface samples: {panel:?}"
+        );
+    }
 }
 
-fn assert_albedo_difference(case: &str, result: &VisualDiffOutput) {
-    assert_sampled(case, result);
+fn assert_albedo_difference(case: &str, result: &VisualDiffOutput, views: &[PreviewView]) {
+    assert_sampled(case, result, views);
     assert_eq!(
         result.verdict,
         VisualDiffVerdict::Different,

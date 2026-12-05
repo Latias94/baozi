@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 
 use baozi::export::UsdEncoding;
-use baozi::{AssetPath, ExportReport, ExportedAssets, Importer, MemoryAssetIo, Scene};
+use baozi::scene::AuthoredTransform;
+use baozi::{AssetPath, ExportReport, ExportedAssets, ImportMode, Importer, MemoryAssetIo, Scene};
 use semantic_oracle::cohort::{GltfLayout, build_downstream_cohort};
+use semantic_oracle::{OracleCheck, SemanticGroundTruth};
 
 const IDS: [&str; 6] = [
     "m2_procedural_packed",
@@ -32,49 +34,105 @@ fn usd_cells_have_stable_metadata_and_reimport() {
         exact_losses(&report, cell.expected_loss_codes, &cell.case_id);
         let (again, _) = source.export_usd(cell.encoding).unwrap();
         assert_eq!(assets, again, "{}", cell.case_id);
-        let scene = reimport(&assets);
-        let measured = semantic_oracle::SemanticGroundTruth::from_scene(&scene).unwrap();
+        source
+            .verify_usd_reimport(cell, &assets)
+            .unwrap_or_else(|error| panic!("{}: {error}", cell.case_id));
+    }
+}
+
+#[test]
+fn usd_animation_probes_reject_the_static_mesh_and_materials_in_all_encodings() {
+    let mut source = build_downstream_cohort()
+        .sources
+        .into_iter()
+        .find(|source| source.case_id == "skinned_animated_gltf")
+        .unwrap();
+    source.scene.animations.clear();
+    source.scene.skins.clear();
+    for instance in &mut source.scene.mesh_instances {
+        instance.skin = None;
+    }
+    for mesh in &mut source.scene.meshes {
+        for primitive in &mut mesh.primitives {
+            primitive.influences = None;
+        }
+    }
+    for cell in &source.usd_cells {
+        assert_eq!(cell.animation_probes.len(), 9, "{}", cell.case_id);
+        let (assets, report) = source.export_usd(cell.encoding).unwrap();
+        exact_losses(&report, &[], &cell.case_id);
+        let mut static_cell = cell.clone();
+        static_cell.animation_probes.clear();
+        source.verify_usd_reimport(&static_cell, &assets).unwrap();
+        let error = source.verify_usd_reimport(cell, &assets).unwrap_err();
         assert_eq!(
-            measured.instances.len(),
-            cell.expected_mesh_count,
-            "{}",
-            cell.case_id
-        );
-        let (min, max) = measured
-            .instances
-            .iter()
-            .map(|instance| instance.world_bounds_m)
-            .reduce(|(a, b), (c, d)| {
-                (
-                    std::array::from_fn(|i| a[i].min(c[i])),
-                    std::array::from_fn(|i| b[i].max(d[i])),
-                )
-            })
-            .unwrap();
-        let (expected_min, expected_max) = cell.expected_world_bounds_m;
-        assert!(
-            min.into_iter()
-                .chain(max)
-                .zip(expected_min.into_iter().chain(expected_max))
-                .all(|(actual, expected)| (actual - expected).abs() < 1e-5),
-            "{}: expected {:?}, got {:?}",
-            cell.case_id,
-            cell.expected_world_bounds_m,
-            (min, max)
-        );
-        assert_eq!(
-            scene.materials.len(),
-            cell.expected_material_count,
-            "{}",
-            cell.case_id
-        );
-        assert_eq!(
-            scene.images.len(),
-            cell.expected_texture_count,
-            "{}",
+            error.check,
+            OracleCheck::Animation,
+            "{}: {error}",
             cell.case_id
         );
     }
+}
+
+#[test]
+fn usd_instance_checks_reject_an_interior_placement_moved_within_the_same_bounds() {
+    let mut source = build_downstream_cohort()
+        .sources
+        .into_iter()
+        .find(|source| source.case_id == "usda_instanced")
+        .unwrap();
+    let transforms = source
+        .scene
+        .mesh_instances
+        .iter_mut()
+        .find_map(|instance| instance.instance_transforms.as_mut())
+        .unwrap();
+    let mut interior = transforms[0].to_matrix();
+    interior.columns[3][0] += 0.25;
+    transforms[0] = AuthoredTransform::Matrix(interior);
+    let union = |truth: &SemanticGroundTruth| {
+        truth
+            .instances
+            .iter()
+            .map(|instance| instance.world_bounds_m)
+            .reduce(|(min, max), (a, b)| {
+                (
+                    std::array::from_fn(|i| min[i].min(a[i])),
+                    std::array::from_fn(|i| max[i].max(b[i])),
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        union(&source.truth),
+        union(&SemanticGroundTruth::from_scene(&source.scene).unwrap())
+    );
+
+    for cell in &source.usd_cells {
+        let (assets, report) = source.export_usd(cell.encoding).unwrap();
+        exact_losses(&report, cell.expected_loss_codes, &cell.case_id);
+        assert_eq!(
+            source.verify_usd_reimport(cell, &assets).unwrap_err().check,
+            OracleCheck::Bounds
+        );
+    }
+}
+
+#[test]
+fn usd_reimport_rejects_a_prim_that_lenient_import_would_skip() {
+    let cohort = build_downstream_cohort();
+    let source = &cohort.sources[0];
+    let cell = &source.usd_cells[0];
+    let (mut assets, _) = source.export_usd(cell.encoding).unwrap();
+    assets
+        .primary
+        .extend_from_slice(b"\ndef UnsupportedPrim \"Unexpected\" {}\n");
+    let error = source.verify_usd_reimport(cell, &assets).unwrap_err();
+    assert_eq!(error.check, OracleCheck::Scene);
+    assert!(
+        error.detail.contains("unsupported UnsupportedPrim"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -89,13 +147,18 @@ fn three_gltf_layouts_are_stable_and_keep_the_source_semantics() {
             exact_losses(&report, &source.truth.expected_loss_codes, &case);
             let (again, _) = source.export_gltf(layout).unwrap();
             assert_eq!(assets, again, "{case}");
+            let mut sidecars: Vec<_> = assets
+                .sidecars
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
+            sidecars.sort_unstable();
+            assert_eq!(sidecars, source.expected_gltf_sidecars(layout), "{case}");
             match layout {
                 GltfLayout::Glb => {
                     assert!(assets.primary.starts_with(b"glTF"));
-                    assert!(assets.sidecars.is_empty());
                 }
                 GltfLayout::Embedded => {
-                    assert!(assets.sidecars.is_empty());
                     let json: serde_json::Value = serde_json::from_slice(&assets.primary).unwrap();
                     assert!(
                         json["buffers"][0]["uri"]
@@ -104,22 +167,7 @@ fn three_gltf_layouts_are_stable_and_keep_the_source_semantics() {
                             .starts_with("data:")
                     );
                 }
-                GltfLayout::Separate => {
-                    assert!(
-                        assets
-                            .sidecars
-                            .iter()
-                            .any(|(name, _)| name.ends_with(".bin"))
-                    );
-                    if source.case_id == "textured_glb_asset" {
-                        assert!(
-                            assets
-                                .sidecars
-                                .iter()
-                                .any(|(name, _)| name.ends_with(".png"))
-                        );
-                    }
-                }
+                GltfLayout::Separate => {}
             }
             source
                 .truth
@@ -137,6 +185,7 @@ fn reimport(assets: &ExportedAssets) -> Scene {
     }
     io.insert(primary.clone(), assets.primary.clone());
     Importer::default()
+        .with_mode(ImportMode::Strict)
         .read_asset(&io, &primary)
         .unwrap_or_else(|error| panic!("{}: {error}", assets.primary_name))
         .scene

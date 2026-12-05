@@ -44,33 +44,49 @@ mod tests {
         )));
     }
 
+    fn assert_format_seed(bytes: &[u8], expected_selector: u8) {
+        assert_eq!(bytes.first(), Some(&expected_selector));
+        assert!(formats_oracle(bytes));
+    }
+
     #[test]
-    fn structured_format_seeds_run_the_oracles() {
-        let seeds: [(&str, &[u8]); 5] = [
-            (
-                "OBJ",
-                include_bytes!("../corpus/structured_formats_oracle/obj.bin"),
-            ),
-            (
-                "PLY",
-                include_bytes!("../corpus/structured_formats_oracle/ply.bin"),
-            ),
-            (
-                "STL",
-                include_bytes!("../corpus/structured_formats_oracle/stl.bin"),
-            ),
-            (
-                "USDA",
-                include_bytes!("../corpus/structured_formats_oracle/usda.bin"),
-            ),
-            (
-                "3MF",
-                include_bytes!("../corpus/structured_formats_oracle/threemf.bin"),
-            ),
-        ];
-        for (format, bytes) in seeds {
-            assert!(formats_oracle(bytes), "{format} seed did not decode");
-        }
+    fn structured_obj_seed_uses_obj_selector() {
+        assert_format_seed(
+            include_bytes!("../corpus/structured_formats_oracle/obj.bin"),
+            0,
+        );
+    }
+
+    #[test]
+    fn structured_ply_seed_uses_ply_selector() {
+        assert_format_seed(
+            include_bytes!("../corpus/structured_formats_oracle/ply.bin"),
+            1,
+        );
+    }
+
+    #[test]
+    fn structured_stl_seed_uses_stl_selector() {
+        assert_format_seed(
+            include_bytes!("../corpus/structured_formats_oracle/stl.bin"),
+            2,
+        );
+    }
+
+    #[test]
+    fn structured_usda_seed_uses_usda_selector() {
+        assert_format_seed(
+            include_bytes!("../corpus/structured_formats_oracle/usda.bin"),
+            3,
+        );
+    }
+
+    #[test]
+    fn structured_3mf_seed_uses_3mf_selector() {
+        assert_format_seed(
+            include_bytes!("../corpus/structured_formats_oracle/threemf.bin"),
+            4,
+        );
     }
 
     #[test]

@@ -70,14 +70,10 @@ fn verify_draw(
         .collect();
     let authored = uv_corners(source, 0);
     let packed = uv_corners(packed, 1);
+    let reversed = changed_uv_orientation(triangles.iter().copied(), &authored, &packed);
+    assert_eq!(reversed, None, "UV1 collapsed or flipped a source triangle");
     let mut edges = BTreeMap::<[usize; 2], Vec<EdgeUse>>::new();
     for (face, corners) in triangles.iter().enumerate() {
-        let old = corners.map(|corner| authored[corner]);
-        let new = corners.map(|corner| packed[corner]);
-        assert!(
-            (orient(old) * orient(new)) > 0.0,
-            "UV1 collapsed or flipped source triangle {face}"
-        );
         for offset in 0..3 {
             let mut pair = [corners[offset], corners[(offset + 1) % 3]];
             let mut vertices = pair.map(|corner| source.vertex_index(corner));
@@ -136,6 +132,36 @@ fn verify_draw(
         .into_iter()
         .filter(|&(left, right)| chart_for_face[left] != chart_for_face[right])
         .count();
+}
+
+/// Finds the first triangle whose packed UVs lose the area or orientation of UV0.
+pub fn collapsed_or_flipped_uv_triangle(
+    source: &Primitive,
+    packed: &Primitive,
+    set: usize,
+) -> Option<usize> {
+    assert_eq!(source.topology, TopologyKind::Triangles);
+    assert_eq!(source.topology, packed.topology);
+    assert_eq!(source.indices, packed.indices);
+    assert_eq!(source.corner_count(), packed.corner_count());
+    changed_uv_orientation(
+        (0..source.face_count())
+            .map(|face| source.triangle_corners(face).expect("recipe triangle")),
+        &uv_corners(source, 0),
+        &uv_corners(packed, set),
+    )
+}
+
+fn changed_uv_orientation(
+    mut triangles: impl Iterator<Item = [usize; 3]>,
+    authored: &[Point],
+    packed: &[Point],
+) -> Option<usize> {
+    triangles.position(|corners| {
+        orient(corners.map(|corner| authored[corner]))
+            * orient(corners.map(|corner| packed[corner]))
+            <= 0.0
+    })
 }
 
 fn uv_corners(draw: &Primitive, set: usize) -> Vec<Point> {

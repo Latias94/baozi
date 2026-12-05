@@ -5,11 +5,15 @@ use baozi_core::{
 use baozi_eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 
 use super::{
-    CornerTruth, InstanceGroundTruth, OracleCheck, OracleError, OrientedFaceTruth,
+    CornerTruth, FaceMaterialTruth, InstanceGroundTruth, OracleCheck, OracleError,
+    OrientedFaceTruth,
     geometry::{cross, dot},
 };
 
-pub(super) fn instances(scene: &Scene) -> Result<Vec<InstanceGroundTruth>, OracleError> {
+pub(super) fn instances(
+    scene: &Scene,
+    correct_reflected_winding: bool,
+) -> Result<Vec<InstanceGroundTruth>, OracleError> {
     scene.validate().map_err(invalid)?;
     let space = MetricSpace::new(scene.space)?;
     let evaluator = SceneEvaluator::new();
@@ -50,6 +54,9 @@ pub(super) fn instances(scene: &Scene) -> Result<Vec<InstanceGroundTruth>, Oracl
                 },
             );
             for (placement_index, placement) in placements.into_iter().enumerate() {
+                let mut space = space;
+                // 3MF Core §3.3 preserves the sign of the solid volume under reflections.
+                space.reverse ^= correct_reflected_winding && placement.determinant() < 0.0;
                 let mut faces = Vec::new();
                 for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
                     let positions = if let Some(pose) = pose
@@ -126,7 +133,11 @@ impl MetricSpace {
     }
 
     pub(super) fn point(self, point: [f64; 3]) -> [f64; 3] {
-        self.basis.map(|axis| dot(axis, point) * self.units)
+        self.vector(point).map(|coordinate| coordinate * self.units)
+    }
+
+    fn vector(self, vector: [f64; 3]) -> [f64; 3] {
+        self.basis.map(|axis| dot(axis, vector))
     }
 
     pub(super) fn local_point(self, meters: [f64; 3]) -> [f64; 3] {
@@ -162,6 +173,11 @@ impl Affine {
     fn point(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
         self.0.map(|[a, b, c, t]| a * x + b * y + c * z + t)
     }
+
+    fn determinant(self) -> f64 {
+        let [x, y, z] = self.0.map(|[a, b, c, _]| [a, b, c]);
+        dot(x, cross(y, z))
+    }
 }
 
 fn primitive_faces(
@@ -171,10 +187,10 @@ fn primitive_faces(
     world_positions: &[[f64; 3]],
     output: &mut Vec<OrientedFaceTruth>,
 ) -> Result<(), OracleError> {
-    let material_rgba = primitive
+    let material = primitive
         .material
         .and_then(|material| scene.material(material))
-        .map_or([1.0; 4], base_color);
+        .map(face_material);
     let mut offset = 0;
     for face in 0..primitive.face_count() {
         let indices: Vec<_> = match primitive.topology {
@@ -229,6 +245,9 @@ fn primitive_faces(
                 uv0: uv(0)?,
                 uv1: uv(1)?,
                 color_rgba,
+                normal: primitive.normals.as_ref().map(|normals| {
+                    space.vector(normals.values[row(normals.domain)].map(f64::from))
+                }),
             });
         }
         if space.reverse {
@@ -236,22 +255,39 @@ fn primitive_faces(
         }
         output.push(OrientedFaceTruth {
             corners,
-            material_rgba,
+            material: material.clone(),
         });
     }
     Ok(())
 }
 
-fn base_color(material: &Material) -> [f64; 4] {
-    if let Some(pbr) = material.pbr_metallic_roughness {
-        pbr.base_color.map(f64::from)
+fn face_material(material: &Material) -> FaceMaterialTruth {
+    let (base_color, metallic_roughness) = if let Some(pbr) = material.pbr_metallic_roughness {
+        (
+            pbr.base_color.map(f64::from),
+            [pbr.metallic, pbr.roughness].map(f64::from),
+        )
     } else if let Some(specular) = material.pbr_specular_glossiness {
-        specular.diffuse.map(f64::from)
+        (
+            specular.diffuse.map(f64::from),
+            [0.0, 1.0 - f64::from(specular.glossiness)],
+        )
     } else if let Some(legacy) = material.legacy {
         let [r, g, b] = legacy.diffuse;
-        [r, g, b, legacy.opacity].map(f64::from)
+        let roughness = (2.0 / (2.0 + f64::from(legacy.shininess))).sqrt();
+        ([r, g, b, legacy.opacity].map(f64::from), [0.0, roughness])
     } else {
-        [1.0; 4]
+        ([1.0; 4], [1.0; 2])
+    };
+    FaceMaterialTruth {
+        base_color,
+        metallic_roughness,
+        alpha_mode: material.alpha_mode,
+        texture_slots: material
+            .bindings
+            .iter()
+            .map(|binding| (binding.role, binding.uv_set))
+            .collect(),
     }
 }
 

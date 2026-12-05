@@ -10,8 +10,8 @@ use baozi::{AssetPath, ExportMode, ExportReport, Exporter, ImportError, ImportMo
 use baozi::{Importer, MemoryAssetIo, Scene};
 
 pub use truth::{
-    AnimationProbeTruth, CornerTruth, InstanceGroundTruth, OracleCheck, OracleError,
-    OrientedFaceTruth, SemanticGroundTruth, SkinnedVertexTruth,
+    AnimationProbeTruth, CornerTruth, FaceMaterialTruth, InstanceGroundTruth, OracleCheck,
+    OracleError, OrientedFaceTruth, SemanticGroundTruth, SkinnedVertexTruth,
 };
 
 /// Branches reached after verifying the generated asset and its roundtrips.

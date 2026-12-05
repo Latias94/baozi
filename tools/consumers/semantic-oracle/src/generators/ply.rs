@@ -121,14 +121,19 @@ impl StructuredCase for StructuredPly {
             .verify(&source)
             .expect("analytical PLY import semantics");
         if self.precision_probe {
-            let (glb, report) = Exporter::default()
-                .with_mode(ExportMode::Lenient)
-                .export_to_bytes("precision.glb", &source)
-                .expect("GLB export with declared F64-to-F32 loss");
-            assert_export_losses(&report, &truth.expected_loss_codes);
-            assert!(glb.starts_with(b"glTF"));
-        } else {
-            verify_glb_roundtrip(&source, &truth);
+            truth = quantized_glb_truth(&vertices, truth.expected_loss_codes);
+        }
+        let glb = verify_glb_roundtrip(&source, &truth);
+        if self.precision_probe {
+            let primitive = surface(&glb);
+            let Positions::F32(points) = &primitive.positions else {
+                panic!("GLB positions must be stored as f32");
+            };
+            assert!(points.iter().all(|point| {
+                vertices
+                    .iter()
+                    .any(|vertex| *point == vertex.position.map(|value| value as f32))
+            }));
         }
         Coverage {
             binary_big_endian: u32::from(matches!(self.encoding, Encoding::Binary(Endian::Big))),
@@ -378,10 +383,23 @@ fn truth(vertices: &[Vertex]) -> SemanticGroundTruth {
                     }
                 })
                 .collect(),
-            material_rgba: [1.0; 4],
+            material: None,
         })
         .collect();
     SemanticGroundTruth::new(vec![InstanceGroundTruth::from_faces(faces)])
+}
+
+fn quantized_glb_truth(
+    vertices: &[Vertex; POINTS.len()],
+    expected_loss_codes: Vec<&'static str>,
+) -> SemanticGroundTruth {
+    let quantized = vertices.map(|mut vertex| {
+        vertex.position = vertex.position.map(|value| f64::from(value as f32));
+        vertex
+    });
+    let mut truth = truth(&quantized);
+    truth.expected_loss_codes = expected_loss_codes;
+    truth
 }
 
 fn linear_rgb(sample: f64) -> f64 {

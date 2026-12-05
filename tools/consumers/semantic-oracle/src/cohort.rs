@@ -1,10 +1,12 @@
 //! Stable inputs for external glTF and OpenUSD interoperability checks.
 
 use baozi::export::{GltfBufferLayout, GltfImageLayout, UsdEncoding};
-use baozi::{ExportError, ExportMode, ExportReport, ExportedAssets, Exporter, Scene};
+use baozi::{
+    ExportError, ExportMode, ExportReport, ExportedAssets, Exporter, ImportMode, Importer, Scene,
+};
 
 use crate::generators::{gltf, model_recipe, obj, threemf, usda};
-use crate::{AnimationProbeTruth, SemanticGroundTruth};
+use crate::{AnimationProbeTruth, OracleCheck, OracleError, SemanticGroundTruth, read_asset};
 
 /// The downstream source assets and their three USD cells apiece.
 pub struct DownstreamCohort {
@@ -35,10 +37,6 @@ pub struct UsdCohortCell {
     pub encoding: UsdEncoding,
     pub expected_loss_codes: &'static [&'static str],
     pub arkit_eligible: bool,
-    /// Bounds in meters after mapping the stage's up and front axes to glTF axes.
-    pub expected_world_bounds_m: ([f64; 3], [f64; 3]),
-    /// Number of authored USD Mesh prims, including each expanded placement.
-    pub expected_mesh_count: usize,
     /// Number of authored USD Material prims.
     pub expected_material_count: usize,
     /// Number of distinct referenced texture image assets.
@@ -75,6 +73,59 @@ impl DownstreamSource {
             .export_to_memory(&cell.case_id, &self.scene)
     }
 
+    /// Checks each imported placement, resource, and animation probe for one USD cell.
+    pub fn verify_usd_reimport(
+        &self,
+        cell: &UsdCohortCell,
+        assets: &ExportedAssets,
+    ) -> Result<(), OracleError> {
+        let importer = Importer::default().with_mode(ImportMode::Strict);
+        let sidecars: Vec<_> = assets
+            .sidecars
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_ref()))
+            .collect();
+        let report = read_asset(&importer, &assets.primary_name, &assets.primary, &sidecars)
+            .map_err(|error| OracleError::new(OracleCheck::Scene, error.to_string()))?;
+        if report.format.id != "usd"
+            || !report.diagnostics.is_empty()
+            || report.missing_assets().next().is_some()
+            || report.failed_assets().next().is_some()
+        {
+            return Err(OracleError::new(
+                OracleCheck::Scene,
+                format!(
+                    "invalid USD reimport: format {}, diagnostics {:?}, resources {:?}",
+                    report.format.id, report.diagnostics, report.observed_assets,
+                ),
+            ));
+        }
+        let mut scene = report.scene;
+        let (materials, images) = (scene.materials.len(), scene.images.len());
+        if (materials, images) != (cell.expected_material_count, cell.expected_texture_count) {
+            return Err(OracleError::new(
+                OracleCheck::Scene,
+                format!(
+                    "expected {} materials and {} images, got {materials} and {images}",
+                    cell.expected_material_count, cell.expected_texture_count,
+                ),
+            ));
+        }
+        if self.case_id == "threemf_reflected_mm" {
+            // USD import synthesizes geometric normals when this fixture has none authored.
+            for primitive in scene
+                .meshes
+                .iter_mut()
+                .flat_map(|mesh| &mut mesh.primitives)
+            {
+                primitive.normals = None;
+            }
+        }
+        let mut truth = self.truth.clone();
+        truth.animation_probes.clone_from(&cell.animation_probes);
+        truth.verify(&scene)
+    }
+
     /// Encodes the scene with stable names and returns any separate buffers or images.
     pub fn export_gltf(
         &self,
@@ -107,6 +158,18 @@ impl DownstreamSource {
             .with_option(buffers)
             .with_option(images)
             .export_to_memory(&format!("{}.{}", self.case_id, extension), &self.scene)
+    }
+
+    /// Sidecars required by the fixture and selected layout, independent of export output.
+    pub fn expected_gltf_sidecars(&self, layout: GltfLayout) -> Vec<String> {
+        if layout != GltfLayout::Separate {
+            return Vec::new();
+        }
+        let mut names = vec![format!("{}.bin", self.case_id)];
+        if self.case_id == "textured_glb_asset" {
+            names.push(format!("{}_image_0.png", self.case_id));
+        }
+        names
     }
 }
 
@@ -180,17 +243,6 @@ fn source(
         SemanticGroundTruth::from_scene(&scene).unwrap_or_else(|error| panic!("{id}: {error}"));
     truth.animation_probes = probes;
     truth.expected_loss_codes = gltf_losses.to_vec();
-    let bounds = truth
-        .instances
-        .iter()
-        .map(|instance| instance.world_bounds_m)
-        .reduce(|(min, max), (bmin, bmax)| {
-            (
-                std::array::from_fn(|i| min[i].min(bmin[i])),
-                std::array::from_fn(|i| max[i].max(bmax[i])),
-            )
-        })
-        .expect("cohort has visible geometry");
     let usd_cells = [
         ("usda", UsdEncoding::Usda),
         ("usdc", UsdEncoding::Usdc),
@@ -201,8 +253,6 @@ fn source(
         encoding,
         expected_loss_codes: usd_losses,
         arkit_eligible: encoding == UsdEncoding::Usdz && arkit_package,
-        expected_world_bounds_m: bounds,
-        expected_mesh_count: truth.instances.len(),
         expected_material_count: scene.materials.len(),
         expected_texture_count: scene.images.len(),
         animation_probes: truth.animation_probes.clone(),

@@ -1,4 +1,5 @@
 mod atlas;
+pub use atlas::collapsed_or_flipped_uv_triangle;
 mod graph;
 
 use std::collections::BTreeMap;
@@ -157,6 +158,7 @@ fn verify_3mf(scene: &Scene, mut truth: SemanticGroundTruth) {
         for corner in &mut face.corners {
             corner.uv0 = None;
             corner.uv1 = None;
+            corner.normal = None;
         }
     }
     let imported = Importer::default()

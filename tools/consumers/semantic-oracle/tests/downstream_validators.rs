@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -17,6 +17,19 @@ use serde_json::Value;
 
 #[test]
 fn openusd_validates_the_complete_cohort() {
+    let cohort = build_downstream_cohort();
+    let cells: Vec<_> = cohort
+        .usd_cells()
+        .map(|(source, cell)| {
+            let (assets, _) = source.export_usd(cell.encoding).unwrap();
+            source
+                .verify_usd_reimport(cell, &assets)
+                .unwrap_or_else(|error| panic!("{}: {error}", cell.case_id));
+            (cell, assets)
+        })
+        .collect();
+    assert_eq!(cells.len(), 18);
+
     let checker = executable("BAOZI_USDCHECKER", "usdchecker");
     let cat = executable("BAOZI_USDCAT", "usdcat");
     let (Some(checker), Some(cat)) = (checker, cat) else {
@@ -29,6 +42,9 @@ fn openusd_validates_the_complete_cohort() {
     let scratch = Scratch::new();
     let version = scratch.run(Command::new(&checker).arg("--version"));
     eprintln!("usdchecker: {}", output_text(&version).trim());
+    let help = scratch.run(Command::new(&checker).arg("--help"));
+    assert!(help.status.success(), "{}", output_text(&help));
+    let supports_arkit = output_text(&help).contains("--arkit");
 
     let negative = scratch.0.join("missing-metadata.usda");
     fs::write(&negative, "#usda 1.0\ndef Xform \"Root\" {}\n").unwrap();
@@ -42,22 +58,23 @@ fn openusd_validates_the_complete_cohort() {
         "usdchecker must reject a readable stage missing metadata: {diagnostics}"
     );
 
-    let cohort = build_downstream_cohort();
     let mut results = Vec::new();
     let mut arkit = 0;
     let mut packages = 0;
-    assert_eq!(cohort.usd_cells().count(), 18);
-    for (source, cell) in cohort.usd_cells() {
+    for (cell, assets) in cells {
         let dir = scratch.0.join(&cell.case_id);
-        let (assets, _) = source.export_usd(cell.encoding).unwrap();
         let file = write_assets(&dir, &assets);
         for (tool, option) in [(&cat, "--loadOnly"), (&checker, "--strict")] {
             let output = scratch.run(Command::new(tool).arg(option).arg(&file));
             results.push((format!("{} {option}", cell.case_id), output));
         }
-        if cell.arkit_eligible {
-            let output = scratch.run(Command::new(&checker).arg("--arkit").arg(&file));
-            results.push((format!("{} --arkit", cell.case_id), output));
+        if cell.arkit_eligible && supports_arkit {
+            let output = scratch.run(
+                Command::new(&checker)
+                    .args(["--arkit", "--strict"])
+                    .arg(&file),
+            );
+            results.push((format!("{} --arkit --strict", cell.case_id), output));
             arkit += 1;
         }
         if cell.encoding == UsdEncoding::Usdz {
@@ -65,7 +82,7 @@ fn openusd_validates_the_complete_cohort() {
             packages += 1;
         }
     }
-    assert_eq!((arkit, packages), (5, 6));
+    assert_eq!((arkit, packages), (if supports_arkit { 5 } else { 0 }, 6));
     let failures: Vec<_> = results
         .iter()
         .filter(|(_, output)| !output.status.success())
@@ -136,11 +153,32 @@ fn verify_usdz(
 
 #[test]
 fn khronos_validates_all_three_gltf_layouts() {
+    let cohort = build_downstream_cohort();
+    let mut cells = Vec::new();
+    for source in cohort.sources {
+        for layout in [GltfLayout::Glb, GltfLayout::Embedded, GltfLayout::Separate] {
+            let case = format!("{}-{layout:?}", source.case_id);
+            let (assets, _) = source.export_gltf(layout).unwrap();
+            check_asset_names(&assets).unwrap_or_else(|error| panic!("{case}: {error}"));
+            if layout == GltfLayout::Glb {
+                check_glb_padding(&assets.primary)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+            }
+            let expected = source.expected_gltf_sidecars(layout);
+            let mut names: Vec<_> = assets
+                .sidecars
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, expected, "{case}: exported sidecars");
+            cells.push((case, assets, expected));
+        }
+    }
+    assert_eq!(cells.len(), 18);
+
     let node = executable("BAOZI_NODE", "node");
-    let module = env::var_os("BAOZI_GLTF_VALIDATOR")
-        .map(PathBuf::from)
-        .and_then(|path| path.canonicalize().ok())
-        .filter(|path| path.join("package.json").is_file());
+    let module = validator_module();
     let (Some(node), Some(module)) = (node, module) else {
         unavailable(
             "BAOZI_REQUIRE_GLTF_VALIDATOR",
@@ -150,41 +188,100 @@ fn khronos_validates_all_three_gltf_layouts() {
     };
 
     let scratch = Scratch::new();
-    let cohort = build_downstream_cohort();
-    let mut count = 0;
+    let count = cells.len();
     let mut version = None;
-    for source in cohort.sources {
-        for layout in [GltfLayout::Glb, GltfLayout::Embedded, GltfLayout::Separate] {
-            let case = format!("{}-{layout:?}", source.case_id);
-            let (assets, _) = source.export_gltf(layout).unwrap();
-            let file = write_assets(&scratch.0.join(&case), &assets);
-            let output = scratch.run(
-                Command::new(&node)
-                    .args(["-e", KHRONOS])
-                    .arg(&module)
-                    .arg(file),
-            );
-            assert!(output.status.success(), "{case}: {}", output_text(&output));
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            let issues = &report["issues"];
-            assert_eq!(issues["numErrors"], 0, "{case}: {issues:#}");
-            assert!(
-                issues["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|issue| issue["code"] != "IO_ERROR"),
-                "{case}: {issues:#}"
-            );
-            let mut expected: Vec<_> = assets.sidecars.iter().map(|(name, _)| name).collect();
-            expected.sort();
-            assert_eq!(report["external"], serde_json::json!(expected), "{case}");
-            version = report["version"].as_str().map(str::to_owned);
-            count += 1;
-        }
+    for (case, assets, expected) in cells {
+        let file = write_assets(&scratch.0.join(&case), &assets);
+        let report = khronos_report(&scratch, &node, &module, &file);
+        check_khronos_issues(&report["issues"]).unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(report["external"], serde_json::json!(expected), "{case}");
+        version = report["version"].as_str().map(str::to_owned);
     }
-    assert_eq!(count, 18);
     eprintln!("gltf-validator {}: {count}/18", version.unwrap());
+}
+
+fn khronos_report(scratch: &Scratch, node: &Path, module: &Path, file: &Path) -> Value {
+    let output = scratch.run(
+        Command::new(node)
+            .args(["-e", KHRONOS])
+            .arg(module)
+            .arg(file),
+    );
+    assert!(
+        output.status.success(),
+        "{}: {}",
+        file.display(),
+        output_text(&output)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn check_khronos_issues(issues: &Value) -> Result<(), String> {
+    if issues["numErrors"] != 0
+        || issues["messages"].as_array().unwrap().iter().any(|issue| {
+            matches!(
+                issue["code"].as_str(),
+                Some("IO_ERROR" | "BUFFER_GLB_CHUNK_TOO_BIG")
+            )
+        })
+    {
+        return Err(format!("{issues:#}"));
+    }
+    Ok(())
+}
+
+fn check_glb_padding(bytes: &[u8]) -> Result<(), String> {
+    let glb = gltf::binary::Glb::from_slice(bytes).map_err(|error| error.to_string())?;
+    let document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
+    let buffer = &document["buffers"][0];
+    let declared = buffer["byteLength"]
+        .as_u64()
+        .and_then(|length| usize::try_from(length).ok())
+        .ok_or("missing GLB buffer.byteLength")?;
+    let binary = glb.bin.as_deref().ok_or("missing GLB BIN chunk")?;
+    let padding = binary
+        .get(declared..)
+        .ok_or("GLB BIN chunk is shorter than buffer.byteLength")?;
+    if padding.len() > 3 || padding.iter().any(|&byte| byte != 0) {
+        return Err(format!(
+            "invalid GLB BIN padding of {} bytes",
+            padding.len()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_glb_with_more_than_three_zero_padding_bytes() {
+    let (mut assets, _) = build_downstream_cohort().sources[0]
+        .export_gltf(GltfLayout::Glb)
+        .unwrap();
+    check_glb_padding(&assets.primary).unwrap();
+    let glb = &mut assets.primary;
+    let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let bin_length = &mut glb[20 + json_length..24 + json_length];
+    let padded = u32::from_le_bytes((*bin_length).try_into().unwrap()) + 4;
+    bin_length.copy_from_slice(&padded.to_le_bytes());
+    glb.extend([0; 4]);
+    let length = glb.len() as u32;
+    glb[8..12].copy_from_slice(&length.to_le_bytes());
+    assert!(
+        check_glb_padding(glb)
+            .unwrap_err()
+            .contains("invalid GLB BIN padding")
+    );
+
+    if let (Some(node), Some(module)) = (executable("BAOZI_NODE", "node"), validator_module()) {
+        let scratch = Scratch::new();
+        let file = write_assets(&scratch.0.join("padded"), &assets);
+        let report = khronos_report(&scratch, &node, &module, &file);
+        assert_eq!(report["issues"]["numErrors"], 0);
+        assert!(
+            check_khronos_issues(&report["issues"])
+                .unwrap_err()
+                .contains("BUFFER_GLB_CHUNK_TOO_BIG")
+        );
+    }
 }
 
 const KHRONOS: &str = r#"
@@ -222,6 +319,7 @@ validator.validateBytes(new Uint8Array(fs.readFileSync(file)), {
 "#;
 
 fn write_assets(dir: &Path, assets: &ExportedAssets) -> PathBuf {
+    check_asset_names(assets).unwrap_or_else(|error| panic!("{error}"));
     fs::create_dir(dir).unwrap();
     let primary = dir.join(&assets.primary_name);
     fs::write(&primary, &assets.primary).unwrap();
@@ -231,6 +329,54 @@ fn write_assets(dir: &Path, assets: &ExportedAssets) -> PathBuf {
         fs::write(path, bytes).unwrap();
     }
     primary
+}
+
+fn check_asset_names(assets: &ExportedAssets) -> Result<(), String> {
+    for name in
+        std::iter::once(&assets.primary_name).chain(assets.sidecars.iter().map(|(name, _)| name))
+    {
+        if name.is_empty()
+            || name.contains(['\\', ':'])
+            || Path::new(name)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(format!("invalid exported asset name {name:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_absolute_and_parent_components_before_writing_assets() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("cell");
+    for name in ["/absolute.bin", "nested/../escape.bin", "C:\\absolute.bin"] {
+        for (primary, sidecar) in [(name, "texture.png"), ("asset.gltf", name)] {
+            let assets = ExportedAssets::new(primary, vec![1], vec![(sidecar.into(), vec![2])]);
+            let result = std::panic::catch_unwind(|| write_assets(&dir, &assets));
+            assert!(result.is_err());
+            assert!(
+                !dir.exists(),
+                "no assets may be written with invalid name {name}"
+            );
+        }
+    }
+}
+
+fn validator_module() -> Option<PathBuf> {
+    env::var_os("BAOZI_GLTF_VALIDATOR").map(|value| {
+        let path = PathBuf::from(value);
+        path.canonicalize()
+            .ok()
+            .filter(|path| path.join("package.json").is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "invalid BAOZI_GLTF_VALIDATOR module directory: {}",
+                    path.display()
+                )
+            })
+    })
 }
 
 fn executable(variable: &str, name: &str) -> Option<PathBuf> {
@@ -243,10 +389,13 @@ fn executable(variable: &str, name: &str) -> Option<PathBuf> {
         }
     };
     if let Some(path) = env::var_os(variable) {
-        return file(path)
+        let configured = file(path);
+        let executable = configured
             .canonicalize()
             .ok()
-            .filter(|path| is_executable(path));
+            .filter(|path| is_executable(path))
+            .unwrap_or_else(|| panic!("invalid {variable} executable: {}", configured.display()));
+        return Some(executable);
     }
     let name = file(name.into());
     env::split_paths(&env::var_os("PATH")?)

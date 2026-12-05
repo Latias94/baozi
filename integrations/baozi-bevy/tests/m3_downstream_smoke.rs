@@ -37,8 +37,11 @@ use bevy::gltf::{
     GltfMeshExtras, GltfMeshName, GltfPlugin, GltfSceneExtras, GltfSceneName,
 };
 use bevy::image::ImagePlugin;
-use bevy::mesh::{MeshPlugin, MeshVertexAttribute, VertexAttributeValues};
+use bevy::mesh::{MeshPlugin, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
+use bevy::pbr::PbrPlugin;
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use bevy::shader::{Shader, ShaderLoader};
 use bevy::transform::components::TransformTreeChanged;
 use bevy::world_serialization::{WorldInstance, WorldSerializationPlugin};
 
@@ -72,65 +75,69 @@ const PNG: &[u8] = &[
     4, 2, 128, 60, 158, 3, 128, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
+struct ExpectedPrimitive {
+    name: &'static str,
+    triangle: [[f32; 3]; 3],
+    base_color: LinearRgba,
+    base_color_texel: Option<[u8; 4]>,
+}
+
+// Positions and material properties come from the OBJ, MTL, and PNG fixtures.
+const TEXTURED_OBJ_PRIMITIVES: &[ExpectedPrimitive] = &[
+    ExpectedPrimitive {
+        name: "paint",
+        triangle: [[-2.0, 1.0, -1.0], [2.0, 1.0, -1.0], [2.0, 3.0, 0.0]],
+        base_color: LinearRgba::WHITE,
+        base_color_texel: Some([64, 128, 192, 255]),
+    },
+    ExpectedPrimitive {
+        name: "trim",
+        triangle: [[-2.0, 1.0, -1.0], [2.0, 3.0, 0.0], [-2.0, 3.0, 0.0]],
+        base_color: LinearRgba::BLUE,
+        base_color_texel: None,
+    },
+];
+
 #[test]
 fn baozi_asset_server_spawns_fresh_downstream_exports() {
     let cases = [procedural(), z_up_centimeters(), textured_obj()];
-    let mut app = headless(&cases);
-    app.add_plugins(BaoziPlugin::default());
-    app.finish();
-    app.cleanup();
+    let mut app = headless_baozi(&cases);
     for case in &cases {
         let scene = load_world(&mut app, format!("smoke://{}", case.name));
         let root = spawn_world(&mut app, scene);
-        // The default Baozi loader maps glTF's +Z front to Bevy's -Z front.
-        let (min, max) = case.bounds;
-        let bounds = ([-max[0], min[1], -max[2]], [-min[0], max[1], -min[2]]);
-        verify_draws(app.world(), root, case, bounds);
+        verify_baozi_draws(app.world(), root, case);
     }
 }
 
 #[test]
 fn bevy_native_gltf_plugin_spawns_fresh_downstream_exports() {
     let cases = [procedural(), z_up_centimeters(), textured_obj()];
-    let mut app = headless(&cases);
-    app.add_plugins((
-        WorldSerializationPlugin,
-        AnimationPlugin,
-        ImagePlugin::default(),
-        MeshPlugin,
-        GltfPlugin::default(),
-    ))
-    .init_asset::<StandardMaterial>()
-    .register_type::<Name>()
-    .register_type::<Transform>()
-    .register_type::<GlobalTransform>()
-    .register_type::<TransformTreeChanged>()
-    .register_type::<ChildOf>()
-    .register_type::<Children>()
-    .register_type::<Visibility>()
-    .register_type::<InheritedVisibility>()
-    .register_type::<ViewVisibility>()
-    .register_type::<Aabb>()
-    .register_type::<Mesh3d>()
-    .register_type::<MeshMaterial3d<StandardMaterial>>()
-    .register_type::<GltfSceneName>()
-    .register_type::<GltfMeshName>()
-    .register_type::<GltfMaterialName>()
-    .register_type::<GltfExtras>()
-    .register_type::<GltfSceneExtras>()
-    .register_type::<GltfMeshExtras>()
-    .register_type::<GltfMaterialExtras>();
-    app.finish();
-    app.cleanup();
+    let mut app = headless_native_gltf(&cases);
     for case in &cases {
-        let asset_path = format!("smoke://{}", case.name);
-        let gltf_handle = load_asset::<Gltf>(&mut app, asset_path.clone());
-        let scene_path = GltfAssetLabel::Scene(0).from_asset(asset_path).to_string();
-        let scene = load_world(&mut app, scene_path);
-        let root = spawn_world(&mut app, scene);
-        // Native Bevy GltfPlugin preserves glTF coordinates by default (no 180-deg Y flip).
+        let (root, gltf_handle) = spawn_native_gltf(&mut app, case);
         verify_native_gltf_draws(app.world(), root, &gltf_handle, case);
     }
+}
+
+#[test]
+#[should_panic(expected = "material binding")]
+fn baozi_asset_server_rejects_swapped_primitive_materials() {
+    let case = textured_obj();
+    let mut app = headless_baozi(std::slice::from_ref(&case));
+    let scene = load_world(&mut app, format!("smoke://{}", case.name));
+    let root = spawn_world(&mut app, scene);
+    swap_draw_materials(app.world_mut());
+    verify_baozi_draws(app.world(), root, &case);
+}
+
+#[test]
+#[should_panic(expected = "material binding")]
+fn bevy_native_gltf_plugin_rejects_swapped_primitive_materials() {
+    let case = textured_obj();
+    let mut app = headless_native_gltf(std::slice::from_ref(&case));
+    let (root, gltf_handle) = spawn_native_gltf(&mut app, &case);
+    swap_draw_materials(app.world_mut());
+    verify_native_gltf_draws(app.world(), root, &gltf_handle, &case);
 }
 
 struct Case {
@@ -141,6 +148,7 @@ struct Case {
     explicit_materials: usize,
     uv1: bool,
     textured_draws: usize,
+    expected_primitives: &'static [ExpectedPrimitive],
 }
 
 fn procedural() -> Case {
@@ -239,6 +247,7 @@ fn procedural() -> Case {
         explicit_materials: 3,
         uv1: true,
         textured_draws: 0,
+        expected_primitives: &[],
     }
 }
 
@@ -256,6 +265,7 @@ fn z_up_centimeters() -> Case {
         explicit_materials: 0,
         uv1: false,
         textured_draws: 0,
+        expected_primitives: &[],
     }
 }
 
@@ -276,6 +286,7 @@ fn textured_obj() -> Case {
         explicit_materials: 2,
         uv1: false,
         textured_draws: 1,
+        expected_primitives: TEXTURED_OBJ_PRIMITIVES,
     }
 }
 
@@ -299,6 +310,50 @@ fn headless(cases: &[Case]) -> App {
             AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
         )
         .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin));
+    app
+}
+
+fn headless_baozi(cases: &[Case]) -> App {
+    let mut app = headless(cases);
+    app.add_plugins(BaoziPlugin::default());
+    app.finish();
+    app.cleanup();
+    app
+}
+
+fn headless_native_gltf(cases: &[Case]) -> App {
+    let mut app = headless(cases);
+    // PBR registers Bevy's glTF material handler without a render sub-app.
+    app.init_asset::<Shader>()
+        .init_asset_loader::<ShaderLoader>()
+        .add_plugins((
+            WorldSerializationPlugin,
+            AnimationPlugin,
+            ImagePlugin::default(),
+            MeshPlugin,
+            GltfPlugin::default(),
+            PbrPlugin::default(),
+        ))
+        .register_type::<Name>()
+        .register_type::<Transform>()
+        .register_type::<GlobalTransform>()
+        .register_type::<TransformTreeChanged>()
+        .register_type::<ChildOf>()
+        .register_type::<Children>()
+        .register_type::<Visibility>()
+        .register_type::<InheritedVisibility>()
+        .register_type::<ViewVisibility>()
+        .register_type::<Aabb>()
+        .register_type::<Mesh3d>()
+        .register_type::<GltfSceneName>()
+        .register_type::<GltfMeshName>()
+        .register_type::<GltfMaterialName>()
+        .register_type::<GltfExtras>()
+        .register_type::<GltfSceneExtras>()
+        .register_type::<GltfMeshExtras>()
+        .register_type::<GltfMaterialExtras>();
+    app.finish();
+    app.cleanup();
     app
 }
 
@@ -333,6 +388,28 @@ fn spawn_world(app: &mut App, scene: Handle<WorldAsset>) -> Entity {
     root
 }
 
+fn spawn_native_gltf(app: &mut App, case: &Case) -> (Entity, Handle<Gltf>) {
+    let asset_path = format!("smoke://{}", case.name);
+    let gltf = load_asset::<Gltf>(app, asset_path.clone());
+    let scene_path = GltfAssetLabel::Scene(0).from_asset(asset_path).to_string();
+    let scene = load_world(app, scene_path);
+    (spawn_world(app, scene), gltf)
+}
+
+fn swap_draw_materials(world: &mut World) {
+    let bindings: Vec<_> = world
+        .query_filtered::<(Entity, &MeshMaterial3d<StandardMaterial>), With<Mesh3d>>()
+        .iter(world)
+        .map(|(entity, material)| (entity, material.clone()))
+        .collect();
+    let [(first, first_material), (second, second_material)] = bindings.as_slice() else {
+        panic!("expected two textured OBJ draw entities with materials");
+    };
+    assert_ne!(first_material, second_material);
+    world.entity_mut(*first).insert(second_material.clone());
+    world.entity_mut(*second).insert(first_material.clone());
+}
+
 fn advance(app: &mut App, operation: &str, ready: impl Fn(&World) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -348,11 +425,18 @@ fn advance(app: &mut App, operation: &str, ready: impl Fn(&World) -> bool) {
     }
 }
 
-fn verify_draws(world: &World, root: Entity, case: &Case, bounds: ([f32; 3], [f32; 3])) {
+fn verify_baozi_draws(world: &World, root: Entity, case: &Case) {
+    // The default Baozi loader maps glTF's +Z front to Bevy's -Z front.
+    verify_draws(world, root, case, Vec3::new(-1.0, 1.0, -1.0), "Baozi");
+}
+
+fn verify_draws(world: &World, root: Entity, case: &Case, axis_sign: Vec3, loader: &str) {
+    let label = format!("{loader} {}", case.name);
     let meshes = world.resource::<Assets<Mesh>>();
     let materials = world.resource::<Assets<StandardMaterial>>();
     let images = world.resource::<Assets<Image>>();
     let mut material_ids = HashSet::new();
+    let mut matched_primitives = HashSet::new();
     let mut draws = 0;
     let mut textured_draws = 0;
     let mut min = Vec3::splat(f32::INFINITY);
@@ -365,61 +449,144 @@ fn verify_draws(world: &World, root: Entity, case: &Case, bounds: ([f32; 3], [f3
         let Some(Mesh3d(mesh)) = world.get::<Mesh3d>(entity) else {
             continue;
         };
-        let material = &world
-            .get::<MeshMaterial3d<StandardMaterial>>(entity)
-            .unwrap()
-            .0;
+        let Some(MeshMaterial3d(material_handle)) =
+            world.get::<MeshMaterial3d<StandardMaterial>>(entity)
+        else {
+            panic!("{label}: entity {entity} has no MeshMaterial3d");
+        };
         let mesh = meshes.get(mesh).unwrap();
         let transform = world.get::<GlobalTransform>(entity).unwrap();
-        material_ids.insert(material.id());
-        if let Some(image) = &materials.get(material).unwrap().base_color_texture {
-            assert_eq!(
-                images.get(image).unwrap().size(),
-                UVec2::ONE,
-                "{}",
-                case.name
-            );
-            textured_draws += 1;
-        }
-        verify_uv(mesh, Mesh::ATTRIBUTE_UV_0, case.name);
+        material_ids.insert(material_handle.id());
+        let material = materials
+            .get(material_handle)
+            .expect("loaded draw material");
+        verify_uv(mesh, Mesh::ATTRIBUTE_UV_0, &label);
         if case.uv1 {
-            verify_uv(mesh, Mesh::ATTRIBUTE_UV_1, case.name);
+            verify_uv(mesh, Mesh::ATTRIBUTE_UV_1, &label);
         }
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
-            panic!("{}: drawable has no float3 positions", case.name);
+            panic!("{label}: drawable has no float3 positions");
         };
         for position in positions {
-            let point = transform.transform_point(Vec3::from_array(*position));
-            assert!(point.is_finite(), "{}: {point}", case.name);
+            let point = transform.transform_point(Vec3::from_array(*position)) * axis_sign;
+            assert!(point.is_finite(), "{label}: {point}");
             min = min.min(point);
             max = max.max(point);
         }
+        if !case.expected_primitives.is_empty() {
+            let triangle = draw_triangle(mesh, positions, transform, axis_sign, &label);
+            let expected = case
+                .expected_primitives
+                .iter()
+                .find(|expected| {
+                    expected.triangle.iter().all(|position| {
+                        triangle
+                            .iter()
+                            .any(|point| point.abs_diff_eq(Vec3::from_array(*position), 1e-5))
+                    })
+                })
+                .unwrap_or_else(|| panic!("{label}: unexpected primitive geometry {triangle:?}"));
+            assert!(
+                matched_primitives.insert(expected.name),
+                "{label}: duplicate {} primitive",
+                expected.name
+            );
+            verify_material_binding(material, images, expected, &label);
+        }
+        textured_draws += usize::from(material.base_color_texture.is_some());
         draws += 1;
     }
-    assert_eq!(draws, case.draws, "{}: mesh count", case.name);
+    assert_eq!(draws, case.draws, "{label}: mesh count");
     assert_eq!(
         material_ids.len(),
         case.draws,
-        "{}: material count",
-        case.name
+        "{label}: bound material count"
     );
     assert_eq!(
         textured_draws, case.textured_draws,
-        "{}: textured draws",
-        case.name
+        "{label}: textured draws"
     );
-    for (actual, expected) in [(min, bounds.0), (max, bounds.1)] {
+    assert_eq!(
+        matched_primitives.len(),
+        case.expected_primitives.len(),
+        "{label}: matched primitives"
+    );
+    for (actual, expected) in [(min, case.bounds.0), (max, case.bounds.1)] {
         assert!(
             actual.abs_diff_eq(Vec3::from_array(expected), 1e-5),
-            "{}: expected {expected:?}, got {actual}",
-            case.name
+            "{label}: expected {expected:?}, got {actual}"
         );
     }
     eprintln!(
-        "{}: {draws} draws, UV1={}, bounds {min} to {max}",
-        case.name, case.uv1
+        "{label}: {draws} draws, UV1={}, glTF-space bounds {min} to {max}",
+        case.uv1
+    );
+}
+
+fn draw_triangle(
+    mesh: &Mesh,
+    positions: &[[f32; 3]],
+    transform: &GlobalTransform,
+    axis_sign: Vec3,
+    label: &str,
+) -> [Vec3; 3] {
+    assert_eq!(
+        mesh.primitive_topology(),
+        PrimitiveTopology::TriangleList,
+        "{label}: primitive topology"
+    );
+    let indices: Vec<_> = match mesh.indices() {
+        Some(indices) => indices.iter().collect(),
+        None => (0..positions.len()).collect(),
+    };
+    let [a, b, c] = indices.as_slice() else {
+        panic!("{label}: expected a single triangle in the draw");
+    };
+    [*a, *b, *c]
+        .map(|index| transform.transform_point(Vec3::from_array(positions[index])) * axis_sign)
+}
+
+fn verify_material_binding(
+    material: &StandardMaterial,
+    images: &Assets<Image>,
+    expected: &ExpectedPrimitive,
+    label: &str,
+) {
+    let binding = format!("{label}: {} material binding", expected.name);
+    match expected.base_color_texel {
+        Some(texel) => {
+            let image = material
+                .base_color_texture
+                .as_ref()
+                .and_then(|handle| images.get(handle))
+                .unwrap_or_else(|| panic!("{binding}: missing loaded base-color image"));
+            assert_eq!(image.size(), UVec2::ONE, "{binding}: image size");
+            assert_eq!(
+                image.texture_descriptor.format,
+                TextureFormat::Rgba8UnormSrgb,
+                "{binding}: image format"
+            );
+            assert_eq!(
+                image.data.as_deref(),
+                Some(texel.as_slice()),
+                "{binding}: texel"
+            );
+        }
+        None => assert!(
+            material.base_color_texture.is_none()
+                && material.emissive_texture.is_none()
+                && material.metallic_roughness_texture.is_none()
+                && material.normal_map_texture.is_none()
+                && material.occlusion_texture.is_none(),
+            "{binding}: unexpected texture"
+        ),
+    }
+    assert_eq!(
+        material.base_color.to_linear(),
+        expected.base_color,
+        "{binding}: base color"
     );
 }
 
@@ -427,7 +594,6 @@ fn verify_native_gltf_draws(world: &World, root: Entity, gltf_handle: &Handle<Gl
     let gltfs = world.resource::<Assets<Gltf>>();
     let gltf_meshes = world.resource::<Assets<GltfMesh>>();
     let gltf_materials = world.resource::<Assets<GltfMaterial>>();
-    let meshes = world.resource::<Assets<Mesh>>();
     let images = world.resource::<Assets<Image>>();
     let gltf = gltfs.get(gltf_handle).unwrap();
 
@@ -463,51 +629,8 @@ fn verify_native_gltf_draws(world: &World, root: Entity, gltf_handle: &Handle<Gl
         case.name
     );
 
-    let mut draws = 0;
-    let mut min = Vec3::splat(f32::INFINITY);
-    let mut max = Vec3::splat(f32::NEG_INFINITY);
-    let mut pending = vec![root];
-    while let Some(entity) = pending.pop() {
-        if let Some(children) = world.get::<Children>(entity) {
-            pending.extend(children.iter());
-        }
-        let Some(Mesh3d(mesh)) = world.get::<Mesh3d>(entity) else {
-            continue;
-        };
-        let mesh = meshes.get(mesh).unwrap();
-        let transform = world.get::<GlobalTransform>(entity).unwrap();
-        verify_uv(mesh, Mesh::ATTRIBUTE_UV_0, case.name);
-        if case.uv1 {
-            verify_uv(mesh, Mesh::ATTRIBUTE_UV_1, case.name);
-        }
-        let Some(VertexAttributeValues::Float32x3(positions)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            panic!(
-                "native glTF {}: drawable has no float3 positions",
-                case.name
-            );
-        };
-        for position in positions {
-            let point = transform.transform_point(Vec3::from_array(*position));
-            assert!(point.is_finite(), "native glTF {}: {point}", case.name);
-            min = min.min(point);
-            max = max.max(point);
-        }
-        draws += 1;
-    }
-    assert_eq!(draws, case.draws, "native glTF {}: mesh count", case.name);
-    for (actual, expected) in [(min, case.bounds.0), (max, case.bounds.1)] {
-        assert!(
-            actual.abs_diff_eq(Vec3::from_array(expected), 1e-5),
-            "native glTF {}: expected {expected:?}, got {actual}",
-            case.name
-        );
-    }
-    eprintln!(
-        "native glTF {}: {draws} draws, UV1={}, bounds {min} to {max}",
-        case.name, case.uv1
-    );
+    // Native Bevy GltfPlugin preserves glTF coordinates by default.
+    verify_draws(world, root, case, Vec3::ONE, "native glTF");
 }
 
 fn verify_uv(mesh: &Mesh, attribute: MeshVertexAttribute, case: &str) {

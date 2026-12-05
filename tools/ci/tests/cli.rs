@@ -49,6 +49,21 @@ fn dry_run_uses_explicit_toolchain_and_libtest_fallback() {
 }
 
 #[test]
+fn required_fidelity_runs_the_khronos_cohort() {
+    let output = run(&["fidelity", "--dry-run", "--require-gltf-validator"]);
+    assert!(output.status.success(), "{output:?}");
+    let plan = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        plan.contains(concat!(
+            "BAOZI_REQUIRE_GLTF_VALIDATOR=1 cargo nextest run --locked ",
+            "-p baozi-semantic-oracle-consumer --test downstream_validators ",
+            "-- khronos_validates_all_three_gltf_layouts"
+        )),
+        "{plan}"
+    );
+}
+
+#[test]
 fn help_and_invalid_arguments_have_distinct_exit_statuses() {
     let help = run(&["-h"]);
     assert!(help.status.success());

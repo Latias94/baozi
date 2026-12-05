@@ -4,12 +4,12 @@ use std::fmt::Write;
 
 use arbitrary::{Arbitrary, Unstructured};
 use baozi::formats::obj::ObjOptions;
-use baozi::scene::{AttributeDomain, UvOrigin};
+use baozi::scene::{AlphaMode, AttributeDomain, BlendMode, UvOrigin};
 use baozi::{ImportError, ImportErrorKind, ImportMode, ImportReport, Importer, Scene, SceneSpace};
 
 use crate::{
-    CornerTruth, Coverage, InstanceGroundTruth, OrientedFaceTruth, SemanticGroundTruth,
-    StructuredCase, read_asset, verify_glb_roundtrip,
+    CornerTruth, Coverage, FaceMaterialTruth, InstanceGroundTruth, OrientedFaceTruth,
+    SemanticGroundTruth, StructuredCase, read_asset, verify_glb_roundtrip,
 };
 
 const RING: [[f64; 2]; 5] = [[0.0, 0.0], [3.0, 0.0], [4.0, 2.0], [2.0, 4.0], [0.0, 2.0]];
@@ -136,8 +136,13 @@ impl ObjAsset {
         for [u, v] in uvs {
             writeln!(geometry, "vt {u} {v}").unwrap();
         }
-        for value in NORMALS {
-            let [x, y, z] = unit(value);
+        let normals: Vec<_> = FACES
+            .into_iter()
+            .flat_map(|(vertices, normal)| {
+                (0..vertices.len()).map(move |corner| corner_normal(NORMALS[normal], corner))
+            })
+            .collect();
+        for &[x, y, z] in normals.iter().rev() {
             writeln!(geometry, "vn {x} {y} {z}").unwrap();
         }
         let mut materials = String::from("newmtl unused\nKd 0 0 1\nd 1\n");
@@ -150,7 +155,8 @@ impl ObjAsset {
         }
 
         let mut faces = Vec::with_capacity(FACES.len());
-        for (face, (vertices, normal)) in FACES.into_iter().enumerate() {
+        let mut normal_index = normals.len();
+        for (face, (vertices, _)) in FACES.into_iter().enumerate() {
             let (name, rgba) = MATERIALS[(face + usize::from(selector >> 7)) % MATERIALS.len()];
             write!(geometry, "usemtl {name}\nf").unwrap();
             let mut corners = Vec::with_capacity(vertices.len());
@@ -162,7 +168,8 @@ impl ObjAsset {
                 };
                 let relative = (face + corner + usize::from(selector >> 6)).is_multiple_of(2);
                 let v = obj_index(vertex, points.len(), relative);
-                let vn = obj_index(normal, NORMALS.len(), relative);
+                normal_index -= 1;
+                let vn = obj_index(normal_index, normals.len(), relative);
                 let [u, v_raw] = if selector & 1 != 0 && (face, corner) == (2, 1) {
                     write!(geometry, " {v}//{vn}").unwrap();
                     [0.0, 0.0]
@@ -174,13 +181,19 @@ impl ObjAsset {
                 corners.push(CornerTruth {
                     position_m: points[vertex].map(|value| value * scale),
                     uv0: Some([u, 1.0 - v_raw]),
+                    normal: Some(normals[normals.len() - 1 - normal_index]),
                     ..Default::default()
                 });
             }
             geometry.push('\n');
             faces.push(OrientedFaceTruth {
                 corners,
-                material_rgba: rgba,
+                material: Some(FaceMaterialTruth {
+                    base_color: rgba,
+                    metallic_roughness: [0.0, 1.0],
+                    alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
+                    texture_slots: Vec::new(),
+                }),
             });
         }
         let partial_uv_line = geometry
@@ -233,7 +246,12 @@ impl ObjAsset {
         self.truth
             .verify(&scene)
             .expect("analytical OBJ import semantics");
-        verify_normals(&scene);
+        for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+            assert_eq!(
+                primitive.normals.as_ref().unwrap().domain,
+                AttributeDomain::Corner
+            );
+        }
         scene
     }
 }
@@ -246,36 +264,13 @@ fn obj_index(index: usize, count: usize, relative: bool) -> isize {
     }
 }
 
-fn verify_normals(scene: &Scene) {
-    for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-        let normals = primitive.normals.as_ref().expect("OBJ corner normals");
-        assert_eq!(normals.domain, AttributeDomain::Corner);
-        let mut start = 0;
-        for face in 0..primitive.face_count() {
-            let len = primitive
-                .polygon_face_sizes
-                .as_ref()
-                .map_or(3, |sizes| sizes[face] as usize);
-            let [first, second, third] = [start, start + 1, start + 2]
-                .map(|corner| primitive.positions.get_f64(primitive.vertex_index(corner)));
-            let [ax, ay, az] = std::array::from_fn(|axis| second[axis] - first[axis]);
-            let [bx, by, bz] = std::array::from_fn(|axis| third[axis] - first[axis]);
-            let expected = unit([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]);
-            for normal in &normals.values[start..start + len] {
-                assert!(
-                    normal
-                        .iter()
-                        .zip(expected)
-                        .all(|(&value, target)| (f64::from(value) - target).abs() < 1e-6),
-                    "OBJ normal index resolved to {normal:?}, expected {expected:?}"
-                );
-            }
-            start += len;
-        }
-    }
-}
-
-fn unit(value: [f64; 3]) -> [f64; 3] {
-    let magnitude = value.iter().map(|lane| lane * lane).sum::<f64>().sqrt();
-    value.map(|lane| lane / magnitude)
+fn corner_normal(mut face_normal: [f64; 3], corner: usize) -> [f64; 3] {
+    let tangent_axis = if face_normal[2] == 0.0 { 2 } else { 0 };
+    face_normal[tangent_axis] = (corner + 1) as f64 * 0.125;
+    let magnitude = face_normal
+        .iter()
+        .map(|lane| lane * lane)
+        .sum::<f64>()
+        .sqrt();
+    face_normal.map(|lane| lane / magnitude)
 }

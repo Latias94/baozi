@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    CornerTruth, InstanceGroundTruth, OracleCheck, OracleError, OrientedFaceTruth,
+    CornerTruth, FaceMaterialTruth, InstanceGroundTruth, OracleCheck, OracleError,
+    OrientedFaceTruth,
     geometry::{area_vector, dot, ring_edges},
 };
 
@@ -16,15 +17,17 @@ pub(super) fn instances(
             actual.len(),
         ));
     }
-    let mut remaining: Vec<_> = actual.iter().collect();
+    let mut candidates = Vec::with_capacity(expected.len());
+    let mut assigned = vec![None; actual.len()];
+    let mut visited = vec![false; actual.len()];
     for (index, expected) in expected.iter().enumerate() {
-        if let Some(found) = remaining
+        let matches: Vec<_> = actual
             .iter()
-            .position(|actual| instance(expected, actual).is_ok())
-        {
-            remaining.swap_remove(found);
-        } else {
-            let nearest = remaining
+            .enumerate()
+            .filter_map(|(index, actual)| instance(expected, actual).is_ok().then_some(index))
+            .collect();
+        if matches.is_empty() {
+            let nearest = actual
                 .iter()
                 .min_by(|a, b| {
                     bounds_distance(expected, a).total_cmp(&bounds_distance(expected, b))
@@ -34,8 +37,39 @@ pub(super) fn instances(
             error.detail = format!("instance {index}, {}", error.detail);
             return Err(error);
         }
+        candidates.push(matches);
+        visited.fill(false);
+        if !assign_instance(index, &candidates, &mut assigned, &mut visited) {
+            return Err(OracleError::new(
+                OracleCheck::InstanceCount,
+                format!(
+                    "instance {index} has no one-to-one assignment among compatible placements"
+                ),
+            ));
+        }
     }
     Ok(())
+}
+
+fn assign_instance(
+    expected: usize,
+    candidates: &[Vec<usize>],
+    assigned: &mut [Option<usize>],
+    visited: &mut [bool],
+) -> bool {
+    for &actual in &candidates[expected] {
+        if std::mem::replace(&mut visited[actual], true) {
+            continue;
+        }
+        // An already assigned candidate can be reused if its previous placement can move.
+        if assigned[actual]
+            .is_none_or(|other| assign_instance(other, candidates, assigned, visited))
+        {
+            assigned[actual] = Some(expected);
+            return true;
+        }
+    }
+    false
 }
 
 fn bounds_distance(expected: &InstanceGroundTruth, actual: &InstanceGroundTruth) -> f64 {
@@ -119,7 +153,7 @@ fn faces(expected: &[OrientedFaceTruth], actual: &[OrientedFaceTruth]) -> Result
 
 fn same_ring(a: &OrientedFaceTruth, b: &OrientedFaceTruth) -> bool {
     a.corners.len() == b.corners.len()
-        && attributes_close(a.material_rgba, b.material_rgba)
+        && materials_close(a.material.as_ref(), b.material.as_ref())
         && (0..b.corners.len()).any(|shift| {
             a.corners
                 .iter()
@@ -142,8 +176,10 @@ fn consume_triangulations(
             .enumerate()
             .filter_map(|(index, triangle)| {
                 if triangle.corners.len() != 3
-                    || !attributes_close(polygon.material_rgba, triangle.material_rgba)
-                    || dot(normal, area_vector(triangle)) <= 0.0
+                    || !materials_close(polygon.material.as_ref(), triangle.material.as_ref())
+                    // Exact edge cancellation below still checks orientation when narrowing
+                    // coordinates to f32 has collapsed a face or a triangle to zero area.
+                    || dot(normal, area_vector(triangle)) < 0.0
                 {
                     return None;
                 }
@@ -195,6 +231,30 @@ fn corner_close(a: &CornerTruth, b: &CornerTruth) -> bool {
         && optional_attributes_close(a.uv0, b.uv0)
         && optional_attributes_close(a.uv1, b.uv1)
         && optional_attributes_close(a.color_rgba, b.color_rgba)
+        && optional_attributes_close(a.normal, b.normal)
+}
+
+fn materials_close(a: Option<&FaceMaterialTruth>, b: Option<&FaceMaterialTruth>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            attributes_close(a.base_color, b.base_color)
+                && attributes_close(a.metallic_roughness, b.metallic_roughness)
+                && a.alpha_mode == b.alpha_mode
+                && a.texture_slots.len() == b.texture_slots.len()
+                && a.texture_slots.iter().all(|slot| {
+                    a.texture_slots
+                        .iter()
+                        .filter(|entry| *entry == slot)
+                        .count()
+                        == b.texture_slots
+                            .iter()
+                            .filter(|entry| *entry == slot)
+                            .count()
+                })
+        }
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn optional_attributes_close<const N: usize>(a: Option<[f64; N]>, b: Option<[f64; N]>) -> bool {

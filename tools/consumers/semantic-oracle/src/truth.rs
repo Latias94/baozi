@@ -7,7 +7,7 @@ mod sample;
 
 use std::fmt;
 
-use baozi_core::Scene;
+use baozi_core::{AlphaMode, PbrMetallicRoughness, Scene, TextureRole};
 
 pub use animation::{AnimationProbeTruth, SkinnedVertexTruth};
 
@@ -18,13 +18,35 @@ pub struct CornerTruth {
     pub uv0: Option<[f64; 2]>,
     pub uv1: Option<[f64; 2]>,
     pub color_rgba: Option<[f64; 4]>,
+    /// Authored mesh-local normal, with the scene axes mapped to the comparison space.
+    pub normal: Option<[f64; 3]>,
+}
+
+/// Factors and texture slots that survive the fixture formats' shading translations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceMaterialTruth {
+    pub base_color: [f64; 4],
+    pub metallic_roughness: [f64; 2],
+    pub alpha_mode: AlphaMode,
+    pub texture_slots: Vec<(TextureRole, u32)>,
+}
+
+impl FaceMaterialTruth {
+    pub(crate) fn from_pbr(pbr: PbrMetallicRoughness, alpha_mode: AlphaMode) -> Self {
+        Self {
+            base_color: pbr.base_color.map(f64::from),
+            metallic_roughness: [pbr.metallic, pbr.roughness].map(f64::from),
+            alpha_mode,
+            texture_slots: Vec::new(),
+        }
+    }
 }
 
 /// A triangle or planar polygon with its authored orientation and material binding.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrientedFaceTruth {
     pub corners: Vec<CornerTruth>,
-    pub material_rgba: [f64; 4],
+    pub material: Option<FaceMaterialTruth>,
 }
 
 /// Measurements for one visible placement. Batched instances contribute one entry per placement.
@@ -60,7 +82,7 @@ impl SemanticGroundTruth {
 
     /// Samples a scene for comparisons such as cross-encoding export parity.
     pub fn from_scene(scene: &Scene) -> Result<Self, OracleError> {
-        sample::instances(scene).map(Self::new)
+        sample::instances(scene, false).map(Self::new)
     }
 
     /// Checks the geometry and all animation probes in a single-scene asset.
@@ -83,8 +105,12 @@ impl SemanticGroundTruth {
                 ),
             ));
         }
-        compare::instances(&self.instances, &sample::instances(scene)?)?;
+        compare::instances(&self.instances, &sample::instances(scene, false)?)?;
         animation::verify(scene, &self.animation_probes)
+    }
+
+    pub(crate) fn verify_3mf_orientation(&self, scene: &Scene) -> Result<(), OracleError> {
+        compare::instances(&self.instances, &sample::instances(scene, true)?)
     }
 }
 
@@ -110,7 +136,7 @@ pub struct OracleError {
 }
 
 impl OracleError {
-    fn new(check: OracleCheck, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(check: OracleCheck, detail: impl Into<String>) -> Self {
         Self {
             check,
             detail: detail.into(),

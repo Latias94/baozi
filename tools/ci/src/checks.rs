@@ -303,10 +303,26 @@ impl Plan<'_> {
     }
 
     fn fidelity(&mut self) {
+        let validator = configured_path("BAOZI_GLTF_VALIDATOR");
+        let require_validator = self.options.require_gltf_validator || validator.is_some();
         self.test_on(
             self.options.toolchain.as_deref(),
             &["-p", "baozi", "--test", "gltf_export", "--all-features"],
         );
+        let cohort = self.test_on(
+            self.options.toolchain.as_deref(),
+            &[
+                "-p",
+                "baozi-semantic-oracle-consumer",
+                "--test",
+                "downstream_validators",
+                "--",
+                "khronos_validates_all_three_gltf_layouts",
+            ],
+        );
+        if require_validator {
+            cohort.env("BAOZI_REQUIRE_GLTF_VALIDATOR", "1");
+        }
         self.cargo(&[
             "test",
             "--locked",
@@ -329,8 +345,6 @@ impl Plan<'_> {
                 .unwrap_or_else(|| env::temp_dir().join("agent-scratch/artifacts/baozi"))
                 .join("baozi-corpus-fidelity")
         });
-        let validator = configured_path("BAOZI_GLTF_VALIDATOR");
-        let require_validator = self.options.require_gltf_validator || validator.is_some();
         let corpus = self.python(&[
             "scripts/run_wild_corpus.py",
             "--timeout",

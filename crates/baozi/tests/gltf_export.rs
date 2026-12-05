@@ -3,11 +3,15 @@
 
 use baozi_core::SharedBytes;
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use baozi::export::ExportedAssets;
 use baozi::export::formats::{
     GltfBufferLayout, GltfCompression, GltfExportExtension, GltfExportExtensionContext,
     GltfExportExtensions, GltfExtensionTarget, GltfImageLayout,
@@ -611,7 +615,6 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
     );
     assert_eq!(document["buffers"][0]["byteLength"], 39);
     assert_eq!(glb.last(), Some(&0));
-    khronos("triangle.glb", &glb);
     let read = importer();
     assert_eq!(
         without_source_indices(read.read_bytes("mesh.glb", &glb).unwrap().scene).meshes,
@@ -627,7 +630,6 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
             .unwrap()
             .starts_with("data:application/octet-stream;base64,")
     );
-    khronos("triangle.gltf", &gltf);
     assert_eq!(
         without_source_indices(read.read_bytes("mesh.gltf", &gltf).unwrap().scene).meshes,
         scene.meshes
@@ -664,6 +666,46 @@ fn glb_layout_and_json_sidecar_encodings_round_trip() {
             ..
         }
     ));
+    khronos("triangle.glb", &glb);
+    khronos("triangle.gltf", &gltf);
+}
+
+fn glb_with_excess_bin_padding() -> Vec<u8> {
+    let (mut glb, _) = exporter()
+        .export_to_bytes("oversized-bin.glb", &triangle_scene(primitive()))
+        .unwrap();
+    let json_size = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let bin_header = 20 + json_size;
+    let bin_size_field = bin_header..bin_header + 4;
+    let bin_size = u32::from_le_bytes(glb[bin_size_field.clone()].try_into().unwrap());
+
+    glb.extend_from_slice(&[0; 4]);
+    let total_size = u32::try_from(glb.len()).unwrap();
+    glb[8..12].copy_from_slice(&total_size.to_le_bytes());
+    glb[bin_size_field].copy_from_slice(&(bin_size + 4).to_le_bytes());
+    glb
+}
+
+#[test]
+#[should_panic(expected = "invalid GLB BIN padding")]
+fn glb_rejects_excess_zero_bin_padding() {
+    assert_glb(&glb_with_excess_bin_padding());
+}
+
+#[test]
+#[should_panic(expected = "rejected Khronos diagnostic BUFFER_GLB_CHUNK_TOO_BIG")]
+fn khronos_rejects_glb_bin_padding_warning() {
+    let name = "oversized-bin.glb";
+    let report = if let Some(module) = khronos_module() {
+        khronos_report(&module, name, &glb_with_excess_bin_padding(), None)
+    } else {
+        json!({"issues": {
+            "numErrors": 0,
+            "messages": [{"code": "BUFFER_GLB_CHUNK_TOO_BIG", "severity": 1}],
+        }})
+    };
+    assert_eq!(report["issues"]["numErrors"], 0, "{report:#}");
+    assert_khronos_clean(name, &report);
 }
 
 #[cfg(all(feature = "model-csg", feature = "postprocess"))]
@@ -673,9 +715,6 @@ fn khronos_validates_compiled_multi_material_solid() {
     use baozi::model::{csg::CsgControl, external::NoopAssetResolver};
     use baozi::postprocess::{NarrowPositionsToF32, PassContext, PostProcessPass};
 
-    let Some(module) = khronos_module() else {
-        return;
-    };
     let budget = ModelBudget::default();
     let recipe = Recipe::from_json_bounded(
         br#"{
@@ -741,7 +780,7 @@ fn khronos_validates_compiled_multi_material_solid() {
         .collect();
     materials.sort_unstable();
     assert_eq!(materials, ["body", "cut", "foot"]);
-    validate_khronos(&module, name, &bytes, None);
+    khronos(name, &bytes);
 }
 
 #[cfg(feature = "postprocess")]
@@ -749,9 +788,6 @@ fn khronos_validates_compiled_multi_material_solid() {
 fn khronos_validates_packed_uv_destinations() {
     use baozi::postprocess::{PackUvs, PassContext, PostProcessPass, UvPackDestination};
 
-    let Some(module) = khronos_module() else {
-        return;
-    };
     let source_uvs = TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
     let mut triangle = primitive();
     triangle.texcoords.push(TexcoordChannel::new(
@@ -770,7 +806,6 @@ fn khronos_validates_packed_uv_destinations() {
             .run(&mut scene, &mut PassContext::new())
             .unwrap();
         let (bytes, _) = exporter().export_to_bytes(name, &scene).unwrap();
-        validate_khronos(&module, name, &bytes, None);
 
         let imported = importer().read_bytes(name, &bytes).unwrap().scene;
         let channels = &imported.meshes[0].primitives[0].texcoords;
@@ -783,6 +818,7 @@ fn khronos_validates_packed_uv_destinations() {
         if set > 0 {
             assert_eq!(channels[0].values, source_uvs, "{name}");
         }
+        khronos(name, &bytes);
     }
 }
 
@@ -1179,9 +1215,9 @@ fn gltf_emits_zero_scale_as_trs_and_diagnoses_shear() {
     let doc = assert_glb(&glb);
     assert_eq!(doc["nodes"][0]["scale"], json!([0.0, 2.0, 3.0]));
     assert!(doc["nodes"][0]["matrix"].is_null());
-    khronos("zero-scale.glb", &glb);
     let copy = importer().read_bytes("zero-scale.glb", &glb).unwrap().scene;
     assert_eq!(copy.compute_bounds(), scene.compute_bounds());
+    khronos("zero-scale.glb", &glb);
 
     scene.nodes[0].transform = AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
         [1.0e8, 0.0, 0.0, 0.0],
@@ -1201,8 +1237,8 @@ fn gltf_emits_zero_scale_as_trs_and_diagnoses_shear() {
         .export_to_bytes("shear.glb", &scene)
         .unwrap();
     assert_eq!(report.diagnostics[0].code, "gltf.node_shear");
-    khronos("shear.glb", &glb);
     assert!(importer().read_bytes("shear.glb", &glb).is_ok());
+    khronos("shear.glb", &glb);
 }
 
 #[test]
@@ -1418,7 +1454,6 @@ fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
         document["extensions"]["KHR_lights_punctual"]["lights"][0]["spot"]["outerConeAngle"],
         std::f64::consts::FRAC_PI_2
     );
-    khronos("instanced.glb", &glb);
     let copy = without_source_indices(importer().read_bytes("instanced.glb", &glb).unwrap().scene);
     assert_eq!(copy.nodes, scene.nodes);
     assert_eq!(copy.mesh_instances, scene.mesh_instances);
@@ -1428,6 +1463,7 @@ fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
     assert_eq!(copy.material_variants, scene.material_variants);
     assert_eq!(copy.meshes[0].primitives[0], scene.meshes[0].primitives[0]);
     assert_eq!(copy.metadata["extras"], scene.metadata["extras"]);
+    khronos("instanced.glb", &glb);
 }
 
 #[test]
@@ -1676,13 +1712,13 @@ fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() 
     assert_eq!(document["images"][0]["mimeType"], "image/png");
     assert!(document["images"][0]["uri"].is_null());
     assert_eq!(document["extensionsUsed"].as_array().unwrap().len(), 10);
-    khronos("material.glb", &glb);
     let copy = without_source_indices(importer().read_bytes("material.glb", &glb).unwrap().scene);
     assert_eq!(copy.materials, scene.materials);
     let ImageData::Encoded { bytes, .. } = &copy.images[0].data else {
         panic!("expected encoded PNG");
     };
     assert_eq!(bytes.as_ref(), png);
+    khronos("material.glb", &glb);
 
     scene.meshes[0].primitives[0].texcoords.clear();
     let error = exporter()
@@ -1699,9 +1735,9 @@ fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() 
         .export_to_bytes("missing-uv.glb", &scene)
         .unwrap();
     assert_eq!(report.diagnostics[0].code, "gltf.material_uv");
-    khronos("missing-uv.glb", &glb);
     let copy = importer().read_bytes("missing-uv.glb", &glb).unwrap().scene;
     assert!(copy.materials[0].bindings.is_empty());
+    khronos("missing-uv.glb", &glb);
 }
 
 const TEXTURE_PNG: &str =
@@ -1754,20 +1790,52 @@ fn textured_triangle(bytes: &[u8], media_type: &str) -> Scene {
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 #[test]
 fn khronos_validates_separate_buffer_and_texture() {
+    let stem = "textured";
+    let name = format!("{stem}.gltf");
+    let buffer_name = format!("{stem}.bin");
+    let image_name = format!("{stem}_image_0.png");
+    let expected_sidecars = [&buffer_name, &image_name];
+    let png = STANDARD.decode(TEXTURE_PNG).unwrap();
+    let (assets, export) = exporter()
+        .with_option(GltfBufferLayout::Separate)
+        .with_option(GltfImageLayout::SeparateFiles)
+        .export_to_memory(&name, &textured_triangle(&png, "image/png"))
+        .unwrap();
+    assert_eq!(assets.primary_name, name);
+    for mut sidecars in [
+        assets
+            .sidecars
+            .iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        export.written_sidecars.iter().collect(),
+    ] {
+        sidecars.sort_unstable();
+        assert_eq!(sidecars, expected_sidecars);
+    }
+    let directory = tempfile::tempdir().unwrap();
+    write_validation_assets(directory.path(), &assets).unwrap();
+    let bytes = std::fs::read(directory.path().join(&name)).unwrap();
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(document["buffers"][0]["uri"], buffer_name);
+    assert_eq!(document["images"][0]["uri"], image_name);
+    let buffer_length = directory
+        .path()
+        .join(&buffer_name)
+        .metadata()
+        .unwrap()
+        .len();
+    assert_eq!(document["buffers"][0]["byteLength"], buffer_length);
+    assert_eq!(
+        std::fs::read(directory.path().join(&image_name)).unwrap(),
+        png
+    );
+
     let Some(module) = khronos_module() else {
         return;
     };
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("textured.gltf");
-    let png = STANDARD.decode(TEXTURE_PNG).unwrap();
-    let export = exporter()
-        .with_option(GltfBufferLayout::Separate)
-        .with_option(GltfImageLayout::SeparateFiles)
-        .export_to_file(&path, &textured_triangle(&png, "image/png"))
-        .unwrap();
-    assert_eq!(export.written_sidecars.len(), 2);
-
-    let report = khronos_with_sidecars(&module, &path);
+    let report = validate_khronos(&module, &name, &bytes, Some(directory.path()));
+    assert_eq!(report["externalReads"], json!(expected_sidecars));
     let resources = report["info"]["resources"].as_array().unwrap();
     let resource = |pointer: &str| {
         let resource = resources
@@ -1778,18 +1846,47 @@ fn khronos_validates_separate_buffer_and_texture() {
         resource
     };
     let buffer = resource("/buffers/0");
-    assert_eq!(buffer["uri"], "textured.bin");
-    assert_eq!(
-        buffer["byteLength"],
-        std::fs::metadata(directory.path().join("textured.bin"))
-            .unwrap()
-            .len()
-    );
+    assert_eq!(buffer["uri"], buffer_name);
+    assert_eq!(buffer["byteLength"], buffer_length);
     let image = resource("/images/0");
-    assert_eq!(image["uri"], "textured_image_0.png");
+    assert_eq!(image["uri"], image_name);
     assert_eq!(image["mimeType"], "image/png");
     assert_eq!(image["image"]["width"], 1);
     assert_eq!(image["image"]["height"], 1);
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn validation_assets_reject_escaping_names_before_writing() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("export");
+    std::fs::create_dir(&root).unwrap();
+    let absolute = directory.path().join("outside.gltf");
+    for name in [
+        absolute.to_str().unwrap(),
+        "../outside.gltf",
+        "nested/../inside.gltf",
+        r"nested\..\inside.gltf",
+        r"C:\outside.gltf",
+    ] {
+        for (primary, sidecars) in [
+            (name, vec!["valid.bin"]),
+            ("valid.gltf", vec!["valid.bin", name]),
+        ] {
+            let assets = ExportedAssets::new(
+                primary,
+                vec![1],
+                sidecars
+                    .into_iter()
+                    .map(|name| (name.to_owned(), vec![2]))
+                    .collect(),
+            );
+            let error = write_validation_assets(&root, &assets).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+            assert!(root.read_dir().unwrap().next().is_none(), "{name:?}");
+            assert!(!absolute.exists(), "{name:?}");
+        }
+    }
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -2190,7 +2287,6 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
         document.pointer("/nodes/1/extensions/VRMC_node_constraint/constraint/rotation/source"),
         Some(&json!(0))
     );
-    khronos("avatar.glb", &glb);
     let copy = importer().read_bytes("avatar.glb", &glb).unwrap().scene;
     let vrm = copy.vrm.as_deref().unwrap();
     assert_eq!(vrm.human_bone("head"), Some(NodeId(1)));
@@ -2253,6 +2349,7 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
             0
         );
     }
+    khronos("avatar.glb", &glb);
 }
 
 fn assert_glb(glb: &[u8]) -> Value {
@@ -2272,7 +2369,12 @@ fn assert_glb(glb: &[u8]) -> Value {
         assert_eq!(&glb[json_end + 4..json_end + 8], b"BIN\0");
         assert_eq!(len % 4, 0);
         assert_eq!(len + json_end + 8, glb.len());
-        let declared = document["buffers"][0]["byteLength"].as_u64().unwrap() as usize;
+        let declared =
+            usize::try_from(document["buffers"][0]["byteLength"].as_u64().unwrap()).unwrap();
+        assert!(
+            matches!(len.checked_sub(declared), Some(0..=3)),
+            "invalid GLB BIN padding: chunk length {len}, declared buffer length {declared}"
+        );
         assert!(glb[json_end + 8 + declared..].iter().all(|&byte| byte == 0));
         for view in document["bufferViews"].as_array().unwrap() {
             let offset = view["byteOffset"].as_u64().unwrap() as usize;
@@ -2286,7 +2388,6 @@ fn assert_glb(glb: &[u8]) -> Value {
 }
 
 fn validate_gltf_output(name: &str, bytes: &[u8]) -> Scene {
-    khronos(name, bytes);
     let report = baozi::Importer::default()
         .with_mode(ImportMode::Strict)
         .read_bytes(name, bytes)
@@ -2296,6 +2397,7 @@ fn validate_gltf_output(name: &str, bytes: &[u8]) -> Scene {
         "{name}: {:?}",
         report.diagnostics
     );
+    khronos(name, bytes);
     report.scene
 }
 
@@ -2306,34 +2408,63 @@ fn khronos(name: &str, bytes: &[u8]) {
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-fn khronos_with_sidecars(module: &OsStr, path: &Path) -> Value {
-    let name = path.file_name().unwrap().to_str().unwrap();
-    let bytes = std::fs::read(path).unwrap();
-    validate_khronos(module, name, &bytes, path.parent())
-}
-
-fn khronos_module() -> Option<OsString> {
-    let module = std::env::var_os("BAOZI_GLTF_VALIDATOR").filter(|module| !module.is_empty());
-    assert!(
-        module.is_some()
-            || std::env::var_os("BAOZI_REQUIRE_GLTF_VALIDATOR").as_deref() != Some(OsStr::new("1")),
-        "BAOZI_GLTF_VALIDATOR must be set when BAOZI_REQUIRE_GLTF_VALIDATOR=1"
+fn write_validation_assets(root: &Path, assets: &ExportedAssets) -> io::Result<()> {
+    let outputs = std::iter::once((assets.primary_name.as_str(), assets.primary.as_slice())).chain(
+        assets
+            .sidecars
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
     );
-    module
+    for (name, _) in outputs.clone() {
+        // Export bundles use sibling filenames across all platforms.
+        if matches!(name, "" | "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid exported filename {name:?}"),
+            ));
+        }
+    }
+    for (name, bytes) in outputs {
+        std::fs::write(root.join(name), bytes)?;
+    }
+    Ok(())
 }
 
-fn validate_khronos(module: &OsStr, name: &str, bytes: &[u8], root: Option<&Path>) -> Value {
+fn khronos_module() -> Option<PathBuf> {
+    let Some(configured) = std::env::var_os("BAOZI_GLTF_VALIDATOR") else {
+        assert_ne!(
+            std::env::var_os("BAOZI_REQUIRE_GLTF_VALIDATOR").as_deref(),
+            Some(OsStr::new("1")),
+            "BAOZI_GLTF_VALIDATOR must be set when BAOZI_REQUIRE_GLTF_VALIDATOR=1"
+        );
+        return None;
+    };
+    assert!(!configured.is_empty(), "BAOZI_GLTF_VALIDATOR is empty");
+    let module = Path::new(&configured)
+        .canonicalize()
+        .unwrap_or_else(|error| {
+            panic!("invalid BAOZI_GLTF_VALIDATOR path {configured:?}: {error}")
+        });
+    Some(module)
+}
+
+fn validator_command() -> Command {
+    Command::new(std::env::var_os("BAOZI_NODE").unwrap_or_else(|| "node".into()))
+}
+
+fn validate_khronos(module: &Path, name: &str, bytes: &[u8], root: Option<&Path>) -> Value {
     let report = khronos_report(module, name, bytes, root);
     assert_khronos_clean(name, &report);
     report
 }
 
-fn khronos_report(module: &OsStr, name: &str, bytes: &[u8], root: Option<&Path>) -> Value {
+fn khronos_report(module: &Path, name: &str, bytes: &[u8], root: Option<&Path>) -> Value {
     let script = r#"
         const fs = require('node:fs');
         const path = require('node:path');
         const [modulePath, name, exportRoot] = process.argv.slice(1);
         const options = { uri: name, maxIssues: 0 };
+        const externalReads = new Set();
         if (exportRoot !== undefined) {
             const root = fs.realpathSync.native(exportRoot);
             const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
@@ -2352,43 +2483,125 @@ fn khronos_report(module: &OsStr, name: &str, bytes: &[u8], root: Option<&Path>)
                     throw new Error(`Resource is not a regular file: ${uri}`);
                 }
                 // Copy out of the Node buffer pool to give the validator an exact backing buffer.
-                return new Uint8Array(fs.readFileSync(file));
+                const bytes = fs.readFileSync(file);
+                externalReads.add(segments.join('/'));
+                return new Uint8Array(bytes);
             };
         }
         require(modulePath).validateBytes(new Uint8Array(fs.readFileSync(0)), options)
-            .then((report) => process.stdout.write(JSON.stringify(report)))
+            .then((report) => {
+                report.externalReads = [...externalReads].sort();
+                process.stdout.write(JSON.stringify(report));
+            })
             .catch((error) => { console.error(error); process.exitCode = 1; });
     "#;
-    let mut process = Command::new("node")
+    let mut command = validator_command();
+    command
         .args(["-e", script, "--"])
         .arg(module)
         .arg(name)
-        .args(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start Node for Khronos glTF Validator");
-    let written = process.stdin.take().unwrap().write_all(bytes);
-    let output = process.wait_with_output().unwrap();
+        .args(root);
+    let output = run_node(&mut command, bytes, Duration::from_secs(30))
+        .unwrap_or_else(|error| panic!("Khronos Validator failed to run for {name}: {error}"));
     assert!(
         output.status.success(),
         "Khronos Validator failed for {name}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    written.unwrap();
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn khronos_node_times_out_during_input_and_exit() {
+    if khronos_module().is_none() {
+        return;
+    }
+    let large_input = vec![0; 2 * 1024 * 1024];
+    let timeout = Duration::from_millis(500);
+    let stall_after_input = "require('node:fs').readFileSync(0); setTimeout(() => {}, 3000)";
+    for (phase, script, bytes) in [
+        (
+            "stdin",
+            "setTimeout(() => {}, 3000)",
+            large_input.as_slice(),
+        ),
+        ("exit", stall_after_input, b"input".as_slice()),
+    ] {
+        let error = run_node(validator_command().args(["-e", script]), bytes, timeout).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{phase}: {error}");
+    }
+}
+
+fn run_node(command: &mut Command, bytes: &[u8], timeout: Duration) -> io::Result<Output> {
+    let deadline = Instant::now() + timeout;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("start Node ({:?}): {error}", command.get_program()),
+            )
+        })?;
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    thread::scope(|scope| {
+        let input = scope.spawn(move || stdin.write_all(bytes));
+        let output = scope.spawn(move || read_pipe(stdout));
+        let errors = scope.spawn(move || read_pipe(stderr));
+
+        let status = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("Node timed out after {timeout:?}"),
+                ));
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => {}
+                Err(error) => break Err(error),
+            }
+            thread::sleep(remaining.min(Duration::from_millis(5)));
+        };
+        if status.is_err() {
+            // Closing Node's pipe ends releases the scoped I/O threads.
+            let _ = child.kill();
+            child.wait()?;
+        }
+        let status = status?;
+        let written = input.join().unwrap();
+        let stdout = output.join().unwrap()?;
+        let stderr = errors.join().unwrap()?;
+        if status.success() {
+            written?;
+        }
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+}
+
+fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn assert_khronos_clean(name: &str, report: &Value) {
     let issues = &report["issues"];
     assert_eq!(issues["numErrors"], 0, "{name}: {issues:#}");
-    assert!(
-        issues["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|issue| issue["code"] != "IO_ERROR"),
-        "{name}: {issues:#}"
-    );
+    for issue in issues["messages"].as_array().unwrap() {
+        let code = issue["code"].as_str().unwrap();
+        assert!(
+            !matches!(code, "IO_ERROR" | "BUFFER_GLB_CHUNK_TOO_BIG"),
+            "{name}: rejected Khronos diagnostic {code}: {issues:#}"
+        );
+    }
 }

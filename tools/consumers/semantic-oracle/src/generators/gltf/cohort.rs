@@ -118,16 +118,21 @@ pub(crate) fn textured_cohort_scene() -> Scene {
         "images": [{"name": "Asymmetric tile", "bufferView": image_view, "mimeType": "image/png"}],
     }));
     let scene = import_cohort(&asset);
+    let mut paint = CUBE_MATERIAL.truth();
+    paint.texture_slots.push((TextureRole::BaseColor, 0));
     let faces = triangles
         .into_iter()
         .map(|triangle| OrientedFaceTruth {
             corners: triangle
                 .map(|index| {
                     let vertex = vertices[index];
-                    corner(vertex, vertex.position.map(f64::from), false)
+                    CornerTruth {
+                        normal: Some(normals[index].map(f64::from)),
+                        ..corner(vertex, vertex.position.map(f64::from), false)
+                    }
                 })
                 .into(),
-            material_rgba: CUBE_MATERIAL.factors.base_color.map(f64::from),
+            material: Some(paint.clone()),
         })
         .collect();
     let truth = SemanticGroundTruth::new(vec![InstanceGroundTruth::from_faces(faces)]);
@@ -209,10 +214,11 @@ pub(crate) fn skinned_cohort_scene() -> (Scene, Vec<AnimationProbeTruth>) {
             corners: triangle
                 .map(|index| CornerTruth {
                     position_m: SKIN_POINTS[index].map(f64::from),
+                    normal: Some([0.0, 0.0, 1.0]),
                     ..CornerTruth::default()
                 })
                 .into(),
-            material_rgba: SKIN_MATERIAL.factors.base_color.map(f64::from),
+            material: Some(SKIN_MATERIAL.truth()),
         })
         .collect();
     let mut truth = SemanticGroundTruth::new(vec![InstanceGroundTruth::from_faces(faces)]);
@@ -252,6 +258,7 @@ fn probe(
         clip_index: 0,
         time_seconds,
         node_name: node.into(),
+        skin_joint: skinned_vertex.is_none(),
         world_from_local: BASIS_POINTS
             .map(|point| std::array::from_fn(|axis| point[axis] + translation[axis])),
         skinned_vertex,

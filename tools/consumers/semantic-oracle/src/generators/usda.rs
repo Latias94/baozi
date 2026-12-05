@@ -5,8 +5,8 @@ use baozi::{ExportErrorKind, ExportMode, Exporter, ImportMode, Importer, Scene};
 use baozi_core::{AlphaMode, Axis, BlendMode, SceneSpace, UvOrigin};
 
 use crate::{
-    CornerTruth, Coverage, InstanceGroundTruth, OrientedFaceTruth, SemanticGroundTruth,
-    StructuredCase, assert_export_losses, verify_glb_roundtrip,
+    CornerTruth, Coverage, FaceMaterialTruth, InstanceGroundTruth, OrientedFaceTruth,
+    SemanticGroundTruth, StructuredCase, assert_export_losses, verify_glb_roundtrip,
 };
 
 const STAGE_SHIFT: [f64; 3] = [3.0, -7.0, 11.0];
@@ -232,13 +232,27 @@ def Xform "Stage" {{
                     CornerTruth {
                         position_m: axes.map(|coordinate| coordinate * self.units),
                         uv0: Some([source_u, 1.0 - source_v]),
+                        normal: Some(if self.z_up {
+                            [0.0, 1.0, 0.0]
+                        } else {
+                            [0.0, 0.0, 1.0]
+                        }),
                         ..CornerTruth::default()
                     }
                 })
                 .collect();
             InstanceGroundTruth::from_faces(vec![OrientedFaceTruth {
                 corners,
-                material_rgba: paint.rgba,
+                material: Some(FaceMaterialTruth {
+                    base_color: paint.rgba,
+                    metallic_roughness: [paint.metallic, paint.roughness].map(f64::from),
+                    alpha_mode: if paint.rgba[3] == 1.0 {
+                        AlphaMode::Opaque
+                    } else {
+                        AlphaMode::Blend(BlendMode::Alpha)
+                    },
+                    texture_slots: Vec::new(),
+                }),
             }])
         };
         let mut instances = vec![face(&COPPER, &|point| add(RIGHT_SHIFT, point))];

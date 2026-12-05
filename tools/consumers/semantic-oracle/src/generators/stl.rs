@@ -163,15 +163,17 @@ impl Solid {
     fn truth(&self) -> SemanticGroundTruth {
         let faces = FACES
             .into_iter()
-            .map(|face| OrientedFaceTruth {
+            .zip(self.normals)
+            .map(|(face, normal)| OrientedFaceTruth {
                 corners: face
                     .map(|vertex| CornerTruth {
                         position_m: self.points[vertex]
                             .map(|value| f64::from(value) * self.meters_per_unit),
+                        normal: Some(normal.map(f64::from)),
                         ..Default::default()
                     })
                     .into(),
-                material_rgba: [1.0; 4],
+                material: None,
             })
             .collect();
         let mut instance = InstanceGroundTruth::from_faces(faces);

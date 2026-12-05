@@ -124,11 +124,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
-      - name: Install the Khronos glTF Validator
+      - name: Install the Khronos glTF Validator and Three.js
         run: |
-          validator_dir=$(mktemp -d "$RUNNER_TEMP/baozi-gltf-validator.XXXXXX")
-          npm --prefix "$validator_dir" install --no-save --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
-          echo "BAOZI_GLTF_VALIDATOR=$validator_dir/node_modules/gltf-validator" >> "$GITHUB_ENV"
+          downstream_dir=$(mktemp -d "$RUNNER_TEMP/baozi-downstream.XXXXXX")
+          npm --prefix "$downstream_dir" install --no-save --no-audit --no-fund gltf-validator@2.0.0-dev.3.10 three@0.174.0
+          echo "BAOZI_GLTF_VALIDATOR=$downstream_dir/node_modules/gltf-validator" >> "$GITHUB_ENV"
+          echo "BAOZI_THREE_PATH=$downstream_dir/node_modules/three" >> "$GITHUB_ENV"
+      - run: python3 -m unittest scripts/tests/test_verify_downstream_oracles.py
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          BAOZI_REQUIRE_THREEJS: "1"
       - run: cargo run --locked -p ci -- fidelity --require-gltf-validator
         env:
           BAOZI_FIDELITY_REPORT_DIR: ${{ runner.temp }}/baozi-corpus-fidelity
@@ -140,3 +145,22 @@ jobs:
           path: ${{ runner.temp }}/baozi-corpus-fidelity/report.*
           if-no-files-found: ignore
           retention-days: 14
+
+  openusd-cohort:
+    name: OpenUSD downstream cohort
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: 1.95.0
+          cache-key: macos-msrv
+          tools: cargo-nextest
+      - run: >-
+          cargo nextest run --locked -p baozi-semantic-oracle-consumer
+          --test downstream_validators -- openusd_validates_the_complete_cohort
+        env:
+          BAOZI_REQUIRE_USDCHECKER: "1"

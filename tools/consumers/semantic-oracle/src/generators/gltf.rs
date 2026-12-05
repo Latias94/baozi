@@ -345,10 +345,7 @@ impl Authored {
                         });
                         OrientedFaceTruth {
                             corners: corners.into(),
-                            material_rgba: self.materials[material_index(face)]
-                                .factors
-                                .base_color
-                                .map(f64::from),
+                            material: Some(self.materials[material_index(face)].truth()),
                         }
                     })
                     .collect();
@@ -380,6 +377,7 @@ impl Authored {
                     clip_index: 0,
                     time_seconds: time,
                     node_name: child.name.into(),
+                    skin_joint: false,
                     world_from_local: BASIS_POINTS
                         .map(|point| self.world_point(node_index, point, translation)),
                     skinned_vertex: None,
@@ -420,6 +418,7 @@ fn corner(vertex: Vertex, position_m: [f64; 3], color16: bool) -> CornerTruth {
         uv0: Some(normalized8(vertex.uv0)),
         uv1: Some(normalized16(vertex.uv1)),
         color_rgba: Some(color),
+        normal: None,
     }
 }
 
@@ -511,6 +510,10 @@ impl MaterialSpec {
             alpha,
             double_sided,
         }
+    }
+
+    fn truth(self) -> crate::FaceMaterialTruth {
+        crate::FaceMaterialTruth::from_pbr(self.factors, self.alpha)
     }
 
     fn gltf_material(self) -> Value {

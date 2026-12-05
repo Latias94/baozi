@@ -6,7 +6,13 @@ assets and manifest, or --cohort-dir to validate a prepared directory containing
 manifest.json. The version 1 manifest lists cases with unique `id` and relative
 `path` fields. USDZ cases can declare `arkit_eligible`. GLB cases declare `class`
 (geometry-only, textured or draco-required) and `expected` mesh and material
-counts, uv0/uv1 presence, bounds_m (min and max), and image MIME types and sizes.
+counts, uv0/uv1 presence, and bounds_m (min and max). Each expected primitive
+identifies `mesh` and `primitive` indices, its `triangles` count, mesh-local
+`uv_probes` (position and UVs in channel order), and `texture_bindings` by glTF
+slot (image index and channel). The independent `images` list gives MIME type,
+size, and row-major RGBA8 pixels for PNG or RGB8 pixels and per-channel tolerance
+for JPEG. Cached `visual_diff` rows map both compared case IDs to SHA-256 hashes
+under `assets`.
 """
 
 import argparse
@@ -17,6 +23,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -29,6 +36,8 @@ TOOLS = ("usdchecker", "threejs", "gltf-validator", "blender", "f3d", "godot")
 USD_SUFFIXES = (".usda", ".usdc", ".usdz")
 CLASSES = ("geometry-only", "textured", "draco-required")
 MANIFEST = "manifest.json"
+DRACO_EXTENSION = "KHR_draco_mesh_compression"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 class OracleError(Exception):
@@ -79,21 +88,31 @@ def baozi_bin(explicit):
             or executable(str(target / "release/baozi")))
 
 
-def command(argv, timeout, *, check=True):
+def redact_paths(text, paths=()):
+    absolute = {path for path in map(Path, paths) if path.is_absolute()}
+    for path in sorted(absolute, key=lambda path: len(str(path)), reverse=True):
+        text = text.replace(path.as_uri(), "<path>").replace(str(path), "<path>")
+    prefix = r"(?:file:(?=/)|[A-Za-z]:[/\\]|\\\\|/)"
+    text = re.sub(rf"""(?P<quote>['"]){prefix}(?:(?!(?P=quote))[^\r\n])*(?P=quote)""",
+                  r"\g<quote><path>\g<quote>", text)
+    return re.sub(rf"""(?<![\w:./\\]){prefix}[^\s'"<>()\[\]{{}},;]*""", "<path>", text)
+
+
+def command(argv, timeout, *, check=True, input_text=None):
     try:
         result = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", timeout=timeout, check=False)
+                                errors="replace", timeout=timeout, check=False, input=input_text)
     except subprocess.TimeoutExpired as error:
         raise OracleError(f"{Path(argv[0]).name} timed out after {timeout:g}s") from error
     if check and result.returncode:
-        output = (result.stderr.strip() + "\n" + result.stdout.strip()).strip()
+        output = redact_paths((result.stderr.strip() + "\n" + result.stdout.strip()).strip(), argv)
         raise OracleError(f"{Path(argv[0]).name} exited {result.returncode}: {output[-4000:]}")
     return result
 
 
 def version(exe, timeout):
     result = command([exe, "--version"], timeout, check=False)
-    text = result.stdout.strip() or result.stderr.strip()
+    text = redact_paths(result.stdout.strip() or result.stderr.strip(), [exe])
     if result.returncode == 0 and text:
         return text.splitlines()[0]
     if Path(exe).stem in ("usdcat", "usdchecker"):
@@ -138,17 +157,161 @@ usemtl trim
 f 1/1 3/3 4/4
 """
 MTL_FIXTURE = "newmtl paint\nKd 1 1 1\nmap_Kd paint.png\nnewmtl trim\nKd 0 0 1\n"
+PAINT_RGBA = [220, 31, 48, 255, 41, 140, 220, 255, 32, 211, 104, 255, 245, 211, 53, 255]
+# The source swatches encoded with libjpeg (quality 85, 4:4:4) and independently decoded as RGB.
+PAINT_JPEG_RGB = [218, 25, 28, 56, 148, 211, 37, 221, 97, 232, 212, 89]
 
 
 def fixture_png():
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    return (b"\x89PNG\r\n\x1a\n"
+    pixels = bytes(value for index, value in enumerate(PAINT_RGBA) if index % 4 != 3)
+    return (PNG_SIGNATURE
             + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes([0, 220, 31, 48, 41, 140, 220,
-                                                  0, 32, 211, 104, 245, 211, 53])))
+            + chunk(b"IDAT", zlib.compress(b"\0" + pixels[:6] + b"\0" + pixels[6:]))
             + chunk(b"IEND", b""))
+
+
+PNG_LAYOUTS = {0: (1, (1, 2, 4, 8, 16)), 2: (3, (8, 16)), 3: (1, (1, 2, 4, 8)),
+               4: (2, (8, 16)), 6: (4, (8, 16))}
+ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+         (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+
+
+def png_chunks(data):
+    offset = len(PNG_SIGNATURE)
+    while offset + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + length
+        if end + 4 > len(data):
+            raise OracleError("truncated PNG chunk")
+        if zlib.crc32(data[offset + 4:end]) != struct.unpack_from(">I", data, end)[0]:
+            raise OracleError(f"invalid PNG {kind!r} CRC")
+        yield kind, data[offset + 8:end]
+        offset = end + 4
+        if kind == b"IEND" and length == 0 and offset == len(data):
+            return
+    raise OracleError("invalid or missing PNG IEND")
+
+
+def unfilter_png(row, previous, pixel_bytes, filter_type):
+    if filter_type == 0:
+        return
+    if filter_type > 4:
+        raise OracleError("invalid PNG row filter")
+    for index, value in enumerate(row):
+        left = row[index - pixel_bytes] if index >= pixel_bytes else 0
+        above = previous[index]
+        if filter_type == 1:
+            predictor = left
+        elif filter_type == 2:
+            predictor = above
+        elif filter_type == 3:
+            predictor = (left + above) // 2
+        else:
+            corner = previous[index - pixel_bytes] if index >= pixel_bytes else 0
+            estimate = left + above - corner
+            a, b, c = abs(estimate - left), abs(estimate - above), abs(estimate - corner)
+            predictor = left if a <= b and a <= c else above if b <= c else corner
+        row[index] = (value + predictor) & 255
+
+
+def png_rgba_row(row, columns, depth, color, channels, palette, transparent):
+    if depth == 8 and color == 6:
+        return row
+    maximum = (1 << depth) - 1
+    count = columns * channels
+    if depth == 8:
+        samples = row
+    elif depth == 16:
+        samples = struct.unpack(f">{count}H", row)
+    else:
+        samples = [(row[bit // 8] >> (8 - depth - bit % 8)) & maximum for bit in range(0, count * depth, depth)]
+    rgba = bytearray()
+    for start in range(0, count, channels):
+        pixel = tuple(samples[start:start + channels])
+        if color == 3:
+            index = pixel[0]
+            if index >= len(palette) // 3:
+                raise OracleError("PNG palette index out of range")
+            rgba.extend(palette[3 * index:3 * index + 3])
+            rgba.append(transparent[index] if transparent is not None and index < len(transparent) else 255)
+            continue
+        values = [(value * 255 + maximum // 2) // maximum for value in pixel]
+        rgba.extend(values[:3] if color in (2, 6) else values[:1] * 3)
+        rgba.append(values[-1] if color in (4, 6) else 0 if pixel == transparent else 255)
+    return rgba
+
+
+def decode_png(data):
+    """Decode row-major RGBA8, scaling sample depths and preserving straight alpha."""
+    if len(data) < 33 or not data.startswith(PNG_SIGNATURE) or data[8:16] != b"\0\0\0\rIHDR":
+        raise OracleError("invalid PNG IHDR")
+    width, height, depth, color, compression, filter_method, interlace = struct.unpack_from(">IIBBBBB", data, 16)
+    channels, depths = PNG_LAYOUTS.get(color, (0, ()))
+    if (not 0 < width * height <= 32 * 1024 * 1024 or depth not in depths
+            or compression or filter_method or interlace not in (0, 1)):
+        raise OracleError("invalid PNG layout")
+    parts = []
+    palette = transparent = None
+    for kind, contents in png_chunks(data):
+        if kind == b"IDAT":
+            parts.append(contents)
+        elif kind == b"PLTE":
+            if (palette is not None or parts or color in (0, 4) or not 0 < len(contents) <= 768
+                    or len(contents) % 3 or (color == 3 and len(contents) > 3 * (1 << depth))):
+                raise OracleError("invalid PNG palette")
+            palette = contents
+        elif kind == b"tRNS":
+            if transparent is not None or parts:
+                raise OracleError("invalid PNG transparency")
+            if color == 3 and palette and 0 < len(contents) <= len(palette) // 3:
+                transparent = contents
+            elif color in (0, 2) and len(contents) == 2 * channels:
+                transparent = struct.unpack(f">{channels}H", contents)
+                if max(transparent) >= 1 << depth:
+                    raise OracleError("PNG transparency sample out of range")
+            else:
+                raise OracleError("invalid PNG transparency")
+    if not parts or (color == 3 and palette is None):
+        raise OracleError("missing PNG pixel payload or palette")
+
+    passes = []
+    for x, y, dx, dy in ADAM7 if interlace else ((0, 0, 1, 1),):
+        columns = (width - x + dx - 1) // dx
+        lines = (height - y + dy - 1) // dy
+        if columns > 0 and lines > 0:
+            stride = (columns * channels * depth + 7) // 8
+            passes.append((x, y, dx, dy, columns, lines, stride))
+    size = sum((stride + 1) * lines for _, _, _, _, _, lines, stride in passes)
+    decoder = zlib.decompressobj()
+    try:
+        scanlines = decoder.decompress(b"".join(parts), size + 1)
+    except zlib.error as error:
+        raise OracleError(f"invalid PNG compression: {error}") from error
+    if len(scanlines) != size or not decoder.eof or decoder.unused_data:
+        raise OracleError("invalid PNG scanline payload length")
+
+    rgba = bytearray(width * height * 4)
+    pixel_bytes = (channels * depth + 7) // 8
+    offset = 0
+    for x, y, dx, dy, columns, lines, stride in passes:
+        previous = bytearray(stride)
+        for line in range(lines):
+            row = bytearray(scanlines[offset + 1:offset + 1 + stride])
+            unfilter_png(row, previous, pixel_bytes, scanlines[offset])
+            offset += stride + 1
+            previous = row
+            pixels = png_rgba_row(row, columns, depth, color, channels, palette, transparent)
+            target = ((y + line * dy) * width + x) * 4
+            if dx == 1:
+                rgba[target:target + len(pixels)] = pixels
+            else:
+                for source in range(0, len(pixels), 4):
+                    rgba[target:target + 4] = pixels[source:source + 4]
+                    target += 4 * dx
+    return width, height, rgba
 
 
 def textured_gltf():
@@ -186,7 +349,6 @@ def write_draco_case(path):
         "AAAAAAAAAAAAAABAAACAPwAAAAAAAAAAAACAPwAAAAAAAABAAAAAAAAAAAAAAAAAAAAA"
         "AAAAgD8AAIA/AAAAAAAAgD8AAIA/AAAAAA=="
     )
-    extension = "KHR_draco_mesh_compression"
     document, _ = textured_gltf()
     del document["images"], document["textures"]
     document["materials"] = [{"name": "plate"}]
@@ -197,9 +359,9 @@ def write_draco_case(path):
     document["accessors"].append({"componentType": 5123, "count": 6, "type": "SCALAR"})
     document["meshes"][0]["primitives"][0].update({
         "mode": 4, "indices": 2,
-        "extensions": {extension: {"bufferView": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 1}}},
+        "extensions": {DRACO_EXTENSION: {"bufferView": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 1}}},
     })
-    document.update(extensionsUsed=[extension], extensionsRequired=[extension])
+    document.update(extensionsUsed=[DRACO_EXTENSION], extensionsRequired=[DRACO_EXTENSION])
     write_glb(path, document, payload)
 
 
@@ -248,10 +410,29 @@ def tray_recipe():
     }
 
 
-def expected(meshes, bounds, *, uv1=False, mime=None):
-    images = [{"mime": mime, "width": 2, "height": 2}] if mime else []
-    return {"meshes": meshes, "materials": meshes, "uv0": True, "uv1": uv1,
-            "bounds_m": bounds, "images": images}
+def expected(bounds, *primitives, uv1=False, images=()):
+    return {"meshes": len(primitives), "materials": len(primitives), "uv0": True, "uv1": uv1,
+            "bounds_m": bounds, "images": list(images), "primitives": list(primitives)}
+
+
+def primitive_expectation(index, triangles, *probes, bindings=None):
+    return {"mesh": 0, "primitive": index, "triangles": triangles, "texture_bindings": bindings or {},
+            "uv_probes": [{"position": position, "uvs": uvs} for position, *uvs in probes]}
+
+
+def plate_expectation(*, textured=False):
+    bindings = {"baseColorTexture": {"image": 0, "channel": 0}} if textured else {}
+    images = [{"mime": "image/png", "width": 2, "height": 2, "rgba": PAINT_RGBA}] if textured else []
+    plate = primitive_expectation(0, 2, ([2, 1, 0], [1, 1]), ([0, 1, 0], [0, 1]), bindings=bindings)
+    return expected([[2, 3, 4], [4, 4, 4]], plate, images=images)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def export_cohort(root, baozi, timeout):
@@ -266,12 +447,24 @@ def export_cohort(root, baozi, timeout):
     document, payload = textured_gltf()
     (inputs / "textured.gltf").write_text(json.dumps(document), encoding="utf-8")
     (inputs / "plate.bin").write_bytes(payload)
-    fixtures = (
-        ("tray", "tray.json", expected(3, [[0.5, -0.125, -3.5], [3.5, 3.125, 0.5]], uv1=True)),
-        ("gltf_paint", "textured.gltf", expected(1, [[2, 3, 4], [4, 4, 4]], mime="image/png")),
-        ("obj_paint", "plate.obj", expected(2, [[-2, 1, -1], [2, 3, 0]], mime="image/jpeg")),
-        ("usd_cm", "plate.usda", expected(1, [[1, 3, -3], [3, 3.5, -2]])),
+    tray = expected(
+        [[0.5, -0.125, -3.5], [3.5, 3.125, 0.5]],
+        primitive_expectation(0, 80, ([-2, 0, -1.5], [-2, 1.5], [0.00390625, 0.34765625])),
+        primitive_expectation(1, 16, ([-0.375, -0.75, -0.3125], [5.25, 0], [0.99609363, 0.00390625])),
+        primitive_expectation(2, 36, ([2, 1.1875, -0.5], [0.6875, 0], [0.24999779, 0.8984375])),
+        uv1=True,
     )
+    obj = expected(
+        [[-2, 1, -1], [2, 3, 0]],
+        primitive_expectation(0, 1, ([2, 1, -1], [1, 1]),
+                              bindings={"baseColorTexture": {"image": 0, "channel": 0}}),
+        primitive_expectation(1, 1, ([-2, 3, 0], [0, 0]), ([2, 3, 0], [1, 0])),
+        images=[{"mime": "image/jpeg", "width": 2, "height": 2, "rgb": PAINT_JPEG_RGB, "tolerance": 16}],
+    )
+    usd = expected([[1, 3, -3], [3, 3.5, -2]],
+                   primitive_expectation(0, 2, ([2, 0, 0], [1, 1]), ([2, 0.5, -1], [1, 0])))
+    fixtures = (("tray", "tray.json", tray), ("gltf_paint", "textured.gltf", plate_expectation(textured=True)),
+                ("obj_paint", "plate.obj", obj), ("usd_cm", "plate.usda", usd))
     cases = []
     visual_diff = []
     for name, source, truth in fixtures:
@@ -295,19 +488,98 @@ def export_cohort(root, baozi, timeout):
             output = folder / (layout + ".gltf")
             command([baozi, "convert", glb, output, "--gltf-buffer", layout, "--gltf-images", layout], timeout)
             cases.append({"id": name + "/" + layout, "path": output.relative_to(root).as_posix()})
-        diff = command([baozi, "diff", glb, folder / "embedded.gltf", "--visual-only", "--visual-mode",
+        embedded = folder / "embedded.gltf"
+        assets = {name + "/glb": file_sha256(glb), name + "/embedded": file_sha256(embedded)}
+        diff = command([baozi, "diff", glb, embedded, "--visual-only", "--visual-mode",
                         "albedo", "--visual-view", "iso", "--visual-size", "96", "--json"], timeout)
         report = json.loads(diff.stdout)
         if report.get("scope") != ["visual"] or report.get("visual", {}).get("verdict") != "match":
             raise OracleError(f"{name}: visual-only comparison did not match")
-        visual_diff.append({"id": name, "verdict": "match"})
+        visual_diff.append({"id": name, "verdict": "match", "assets": assets})
     draco = root / "draco.glb"
     write_draco_case(draco)
     cases.append({"id": "draco/glb", "path": draco.name, "class": "draco-required",
-                  "expected": expected(1, [[2, 3, 4], [4, 4, 4]])})
+                  "expected": plate_expectation()})
     manifest = {"schema_version": 1, "cases": cases, "required_cells": [case["id"] for case in cases],
                 "visual_diff": visual_diff}
     (root / MANIFEST).write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+
+
+def read_glb_document(stream):
+    header = stream.read(20)
+    if len(header) != 20:
+        raise OracleError("truncated GLB header")
+    magic, version, length, json_length, kind = struct.unpack("<4sIII4s", header)
+    if (magic != b"glTF" or version != 2 or length != os.fstat(stream.fileno()).st_size
+            or kind != b"JSON" or not 0 < json_length <= length - len(header)):
+        raise OracleError("invalid GLB header or JSON chunk")
+    document = json.loads(stream.read(json_length))
+    for index, buffer in enumerate(document.get("buffers", [])):
+        uri = buffer.get("uri")
+        if "uri" in buffer and (not isinstance(uri, str) or not uri.lower().startswith("data:")):
+            raise OracleError(f"GLB buffer {index} has an external URI")
+    return document
+
+
+def glb_image_bytes(stream, document, image, binary_start, binary_length):
+    if "bufferView" in image:
+        view_index = image["bufferView"]
+        views = document.get("bufferViews", [])
+        if type(view_index) is not int or not 0 <= view_index < len(views):
+            raise OracleError("invalid GLB image bufferView index")
+        view = views[view_index]
+        buffers = document.get("buffers", [])
+        start, size = view.get("byteOffset", 0), view["byteLength"]
+        if (view["buffer"] != 0 or not buffers or "uri" in buffers[0]
+                or type(start) is not int or type(size) is not int or start < 0 or size <= 0
+                or start + size > min(buffers[0]["byteLength"], binary_length)):
+            raise OracleError("GLB image is outside the BIN buffer")
+        stream.seek(binary_start + start)
+        data = stream.read(size)
+        if len(data) != size:
+            raise OracleError("truncated GLB image bufferView")
+        return image.get("mimeType"), data
+    match = re.fullmatch(r"data:(image/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})", image.get("uri", ""))
+    if not match:
+        raise OracleError("GLB image requires embedded PNG or JPEG data")
+    return match[1], base64.b64decode(match[2], validate=True)
+
+
+def glb_images(path):
+    images = []
+    with path.open("rb") as stream:
+        document = read_glb_document(stream)
+        header = stream.read(8)
+        binary_length = struct.unpack_from("<I", header)[0] if header[4:] == b"BIN\0" else 0
+        binary_start = stream.tell()
+        for image in document.get("images", []):
+            mime, data = glb_image_bytes(stream, document, image, binary_start, binary_length)
+            if mime not in ("image/png", "image/jpeg"):
+                raise OracleError(f"unsupported embedded image MIME type: {mime}")
+            result = {"mime": mime, "key": mime + ":" + hashlib.sha256(data).hexdigest()}
+            if mime == "image/png":
+                width, height, rgba = decode_png(data)
+                result.update(width=width, height=height, rgba=base64.b64encode(rgba).decode("ascii"))
+            images.append(result)
+    return images
+
+
+def verify_visual_cache(rows, cases):
+    if not isinstance(rows, list):
+        raise OracleError("expected visual_diff to be a list")
+    files = {case["id"]: case["file"] for case in cases}
+    verified = []
+    for row in rows:
+        name = row["id"]
+        assets = row.get("assets")
+        if row.get("verdict") != "match" or not isinstance(assets, dict) or len(assets) != 2:
+            raise OracleError(f"{name}: cached visual diff requires a match and two asset SHA-256 hashes")
+        for case_id, digest in assets.items():
+            path = files.get(case_id)
+            if path is None or file_sha256(path) != digest:
+                raise OracleError(f"{name}: stale visual diff for {case_id}")
+        verified.append({"id": name, "verdict": "match", "assets": assets})
+    return verified
 
 
 def read_cohort(root):
@@ -333,26 +605,40 @@ def read_cohort(root):
             raise OracleError(f"{case_id}: unsupported format {suffix}")
         if row.get("arkit_eligible", False) and suffix != ".usdz":
             raise OracleError(f"{case_id}: ARKit eligibility requires USDZ")
-        if suffix == ".glb" and (row.get("class") not in CLASSES or not isinstance(row.get("expected"), dict)):
-            raise OracleError(f"{case_id}: GLB requires a class and explicit expected results")
+        if suffix == ".glb":
+            if row.get("class") not in CLASSES or not isinstance(row.get("expected"), dict):
+                raise OracleError(f"{case_id}: GLB requires a class and explicit expected results")
+            try:
+                with path.open("rb") as stream:
+                    read_glb_document(stream)
+            except (OracleError, ValueError, TypeError, AttributeError) as error:
+                raise OracleError(f"{case_id}: {error}") from error
         ids.add(case_id)
         paths.add(path)
         cases.append({**row, "file": path})
     missing = set(manifest.get("required_cells", [])) - ids
     if missing:
         raise OracleError("missing declared cells: " + ", ".join(sorted(missing)))
+    if not cases:
+        raise OracleError("empty cohort")
     return cases, {"cases": len(cases), "manifest_sha256": hashlib.sha256(raw).hexdigest(),
-                   "visual_diff": manifest.get("visual_diff", [])}
+                   "visual_diff": verify_visual_cache(manifest.get("visual_diff", []), cases)}
 
 
-def probe(tool, args):
+def probe(tool, args, *, arkit_eligible=False):
     timeout = args.timeout
     if tool == "usdchecker":
         checker = executable("usdchecker", "BAOZI_USDCHECKER")
         cat = executable("usdcat", "BAOZI_USDCAT")
         if not (checker and cat):
             return None, "usdchecker and usdcat are unavailable or incomplete"
-        return (checker, cat), {"usdchecker": version(checker, timeout), "usdcat": version(cat, timeout)}
+        versions = {"usdchecker": version(checker, timeout), "usdcat": version(cat, timeout)}
+        supports_arkit = False
+        if arkit_eligible:
+            help_text = command([checker, "--help"], timeout)
+            supports_arkit = bool(re.search(r"(?m)^\s*(?:-\w,\s*)?--arkit\b",
+                                            help_text.stdout + "\n" + help_text.stderr))
+        return (checker, cat, supports_arkit), versions
     if tool in ("threejs", "gltf-validator"):
         node = executable("node", "BAOZI_NODE")
         if tool == "threejs":
@@ -386,18 +672,21 @@ def applicable(tool, case):
 def check_case(tool, tools, case, timeout, scratch):
     file = case["file"]
     if tool == "usdchecker":
-        checker, cat = tools
+        checker, cat, supports_arkit = tools
         command([cat, "--loadOnly", file], timeout)
+        if case.get("arkit_eligible") and supports_arkit:
+            command([checker, "--arkit", "--strict", file], timeout)
+            return {"checks": ["loadOnly", "strict", "arkit"]}
         command([checker, "--strict", file], timeout)
-        checks = ["loadOnly", "strict"]
+        result = {"checks": ["loadOnly", "strict"]}
         if case.get("arkit_eligible"):
-            command([checker, "--arkit", file], timeout)
-            checks.append("arkit")
-        return {"checks": checks}
+            result["arkit_skipped"] = "usdchecker does not support --arkit"
+        return result
     if tool == "threejs":
         node, module = tools
+        evidence = {"expected": case["expected"], "images": glb_images(file)}
         result = command([node, "--input-type=module", "-e", THREE_JS, module, file,
-                          case["class"], json.dumps(case["expected"])], timeout)
+                          case["class"]], timeout, input_text=json.dumps(evidence))
         return json.loads(result.stdout)
     if tool == "gltf-validator":
         node, module = tools
@@ -448,120 +737,19 @@ THREE_JS = r"""
 import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { inflateSync } from 'node:zlib';
 
-const [moduleDir, file, kind, expectedJson] = process.argv.slice(1);
-const expected = JSON.parse(expectedJson);
+const [moduleDir, file, kind] = process.argv.slice(1);
+const {expected, images} = JSON.parse(readFileSync(0, 'utf8'));
+const dracoExtension = 'KHR_draco_mesh_compression';
 const moduleUrl = path => pathToFileURL(join(moduleDir, path)).href;
 globalThis.self = globalThis;
 const { Box3 } = await import(moduleUrl('build/three.module.js'));
 const { GLTFLoader } = await import(moduleUrl('examples/jsm/loaders/GLTFLoader.js'));
-
-function glbChunks(bytes) {
-  assert.ok(bytes.length >= 20 && bytes.toString('ascii', 0, 4) === 'glTF', 'Expected a GLB');
-  assert.equal(bytes.readUInt32LE(4), 2, 'GLB version');
-  assert.equal(bytes.readUInt32LE(8), bytes.length, 'GLB length');
-  const jsonEnd = 20 + bytes.readUInt32LE(12);
-  assert.ok(jsonEnd <= bytes.length && bytes.toString('ascii', 16, 20) === 'JSON', 'GLB JSON chunk');
-  const document = JSON.parse(bytes.toString('utf8', 20, jsonEnd));
-  if (jsonEnd === bytes.length) return [document, Buffer.alloc(0)];
-  const start = jsonEnd + 8;
-  assert.ok(start <= bytes.length && bytes.toString('ascii', jsonEnd + 4, start) === 'BIN\0', 'GLB BIN chunk');
-  const end = start + bytes.readUInt32LE(jsonEnd);
-  assert.ok(end <= bytes.length, 'Truncated GLB BIN chunk');
-  return [document, bytes.subarray(start, end)];
-}
-
-function imageBytes(document, binary, index) {
-  const image = document.images?.[index];
-  assert.ok(image, `Missing image ${index}`);
-  if (image.bufferView !== undefined) {
-    const view = document.bufferViews[image.bufferView];
-    assert.ok(view?.buffer === 0 && !document.buffers[0].uri, `Image ${index} is outside the GLB BIN chunk`);
-    const start = view.byteOffset ?? 0;
-    const end = start + view.byteLength;
-    assert.ok(Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end > start &&
-              end <= document.buffers[0].byteLength && end <= binary.length, `Invalid image ${index} bufferView`);
-    return [image.mimeType, binary.subarray(start, end)];
-  }
-  const data = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image.uri ?? '');
-  assert.ok(data, `Image ${index} is missing embedded PNG/JPEG data`);
-  return [data[1], Buffer.from(data[2], 'base64')];
-}
-
-function boundedPixels(width, height, format) {
-  assert.ok(width > 0 && height > 0 && width * height <= 32 * 1024 * 1024, `${format}: invalid image size`);
-}
-
-function crc32(bytes) {
-  let crc = -1;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
-  }
-  return (crc ^ -1) >>> 0;
-}
-
-function paeth(a, b, c) {
-  const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
-  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-}
-
-function decodePng(bytes) {
-  assert.ok(bytes.length >= 33 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) &&
-            bytes.readUInt32BE(8) === 13 && bytes.toString('ascii', 12, 16) === 'IHDR', 'Invalid PNG IHDR');
-  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
-  boundedPixels(width, height, 'PNG');
-  const depth = bytes[24], color = bytes[25], interlace = bytes[28];
-  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[color];
-  const depths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }[color];
-  assert.ok(depths?.includes(depth) && bytes[26] === 0 && bytes[27] === 0 && interlace <= 1, 'Invalid PNG layout');
-  const idat = [];
-  let ended = false, palette = false;
-  for (let offset = 8; offset + 12 <= bytes.length;) {
-    const length = bytes.readUInt32BE(offset), start = offset + 8, end = start + length;
-    const kind = bytes.toString('ascii', offset + 4, start);
-    assert.ok(end + 4 <= bytes.length, 'Truncated PNG chunk');
-    assert.equal(crc32(bytes.subarray(offset + 4, end)), bytes.readUInt32BE(end), `PNG ${kind} CRC`);
-    if (kind === 'IDAT') idat.push(bytes.subarray(start, end));
-    if (kind === 'PLTE') palette = length > 0 && length % 3 === 0 && length <= 768;
-    offset = end + 4;
-    if (kind === 'IEND') {
-      ended = length === 0 && offset === bytes.length;
-      break;
-    }
-  }
-  assert.ok(ended && idat.some(chunk => chunk.length) && (color !== 3 || palette), 'Missing PNG pixel payload or IEND');
-  const passes = interlace ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4],
-                              [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] : [[0, 0, 1, 1]];
-  const rows = passes.map(([x, y, dx, dy]) => {
-    const columns = Math.max(0, Math.ceil((width - x) / dx));
-    return [Math.ceil(columns * channels * depth / 8), Math.max(0, Math.ceil((height - y) / dy))];
-  }).filter(([stride, lines]) => stride && lines);
-  const size = rows.reduce((sum, [stride, lines]) => sum + (stride + 1) * lines, 0);
-  const data = inflateSync(Buffer.concat(idat), { maxOutputLength: size });
-  assert.equal(data.length, size, 'PNG scanline payload length');
-  const pixels = Buffer.alloc(rows.reduce((sum, [stride, lines]) => sum + stride * lines, 0));
-  const bytesPerPixel = Math.ceil(channels * depth / 8);
-  let input = 0, output = 0;
-  for (const [stride, lines] of rows) {
-    for (let y = 0; y < lines; y++) {
-      const filter = data[input++];
-      assert.ok(filter <= 4, 'Invalid PNG row filter');
-      for (let x = 0; x < stride; x++) {
-        const a = x < bytesPerPixel ? 0 : pixels[output - bytesPerPixel];
-        const b = y === 0 ? 0 : pixels[output - stride];
-        const c = x < bytesPerPixel || y === 0 ? 0 : pixels[output - stride - bytesPerPixel];
-        pixels[output++] = data[input++] + [0, a, b, (a + b) >>> 1, paeth(a, b, c)][filter];
-      }
-    }
-  }
-  return { width, height, data: pixels };
-}
 
 async function decodeJpeg(bytes) {
   assert.ok(bytes.length >= 8 && bytes.readUInt16BE(0) === 0xffd8 &&
@@ -585,7 +773,7 @@ async function decodeJpeg(bytes) {
     offset += length;
   }
   assert.ok(scan, 'Missing JPEG scan payload');
-  boundedPixels(width, height, 'JPEG SOF');
+  assert.ok(width > 0 && height > 0 && width * height <= 32 * 1024 * 1024, 'Invalid JPEG size');
   // Three ships the PDF.js JPEG decoder for its TIFF loader.
   const { default: UTIF } = await import(moduleUrl('examples/jsm/libs/utif.module.js'));
   const decoder = new UTIF.JpegDecoder();
@@ -597,20 +785,27 @@ async function decodeJpeg(bytes) {
 }
 
 const decoded = new Map();
-async function bitmap(mime, bytes) {
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  const key = `${mime}:${digest}`;
-  if (!decoded.has(key)) {
-    assert.ok(mime === 'image/png' || mime === 'image/jpeg', `Unsupported image MIME type: ${mime}`);
-    const pixels = mime === 'image/png' ? decodePng(bytes) : await decodeJpeg(bytes);
-    assert.ok(pixels.data.length > 0, 'Empty decoded pixel payload');
-    decoded.set(key, { ...pixels, key });
-  }
-  return decoded.get(key);
+const imagesByDigest = new Map(images.map(image => [image.key, image]));
+function pixelsMatch(actual, reference, tolerance) {
+  return Array.isArray(reference) && actual.length === reference.length && reference.every((value, index) =>
+    Number.isInteger(value) && value >= 0 && value <= 255 && Math.abs(actual[index] - value) <= tolerance);
 }
 
 // Keep GLTFLoader's Blob URL, ImageBitmapLoader and Texture paths active under Node.
-globalThis.createImageBitmap = async blob => bitmap(blob.type, Buffer.from(await blob.arrayBuffer()));
+globalThis.createImageBitmap = async blob => {
+  const bytes = Buffer.from(await blob.arrayBuffer());
+  const key = `${blob.type}:${createHash('sha256').update(bytes).digest('hex')}`;
+  const image = imagesByDigest.get(key);
+  assert.ok(image, 'GLTFLoader requested an unexpected image');
+  if (!decoded.has(key)) {
+    // PNG decoding is shared with the F3D check. Only return pixels for the actual Blob digest.
+    const pixels = blob.type === 'image/png'
+      ? { width: image.width, height: image.height, data: Buffer.from(image.rgba, 'base64') }
+      : await decodeJpeg(bytes);
+    decoded.set(key, { ...pixels, key });
+  }
+  return decoded.get(key);
+};
 
 function dracoWorkerSupport(reject) {
   globalThis.Worker = class {
@@ -645,17 +840,54 @@ const materialSlots = {
   EXT_materials_bump: { bumpTexture: 'bumpMap' },
 };
 
-function bindings(definition) {
+function materialBindings(definition) {
   const pbr = definition?.pbrMetallicRoughness ?? {};
-  const slots = [['map', pbr.baseColorTexture], ['normalMap', definition?.normalTexture],
-                 ['aoMap', definition?.occlusionTexture], ['emissiveMap', definition?.emissiveTexture],
-                 ['roughnessMap', pbr.metallicRoughnessTexture], ['metalnessMap', pbr.metallicRoughnessTexture]];
+  const slots = [
+    ['baseColorTexture', ['map'], pbr.baseColorTexture],
+    ['normalTexture', ['normalMap'], definition?.normalTexture],
+    ['occlusionTexture', ['aoMap'], definition?.occlusionTexture],
+    ['emissiveTexture', ['emissiveMap'], definition?.emissiveTexture],
+    ['metallicRoughnessTexture', ['roughnessMap', 'metalnessMap'], pbr.metallicRoughnessTexture],
+  ];
   for (const [extension, properties] of Object.entries(materialSlots)) {
-    for (const [property, slot] of Object.entries(properties)) {
-      slots.push([slot, definition?.extensions?.[extension]?.[property]]);
+    for (const [slot, map] of Object.entries(properties)) {
+      slots.push([slot, [map], definition?.extensions?.[extension]?.[slot]]);
     }
   }
-  return slots.filter(([, info]) => info !== undefined);
+  return slots;
+}
+
+function uvName(channel) {
+  return channel ? `uv${channel}` : 'uv';
+}
+
+function verifyBindings(mesh, definition, truth, textures, boundImages) {
+  const slots = materialBindings(definition);
+  const observed = {};
+  for (const [slot, , info] of slots) {
+    if (info !== undefined) {
+      const channel = info.extensions?.KHR_texture_transform?.texCoord ?? info.texCoord ?? 0;
+      observed[slot] = {image: textures[info.index]?.source, channel};
+    }
+  }
+  assert.deepEqual(observed, truth, `${mesh.name}: material bindings differ`);
+  for (const [slot, maps] of slots) {
+    const binding = truth[slot];
+    if (binding === undefined) {
+      assert.ok(maps.every(map => !mesh.material[map]?.isTexture), `${mesh.name}: unexpected ${slot} binding`);
+      continue;
+    }
+    const {image, channel} = binding;
+    assert.ok(images[image] && Number.isInteger(channel) && channel >= 0 &&
+              mesh.geometry.hasAttribute(uvName(channel)), `${mesh.name}: invalid ${slot} image or UV channel`);
+    for (const map of maps) {
+      const texture = mesh.material[map];
+      assert.ok(texture?.isTexture && texture.image?.key === images[image].key && texture.channel === channel,
+                `${mesh.name}: missing or incorrect ${slot} binding to image ${image} on UV${channel}`);
+    }
+    boundImages.add(image);
+  }
+  return Object.keys(observed).length;
 }
 
 function verifyUv(mesh, name, required) {
@@ -669,28 +901,78 @@ function verifyUv(mesh, name, required) {
   }
 }
 
+function matchesAttribute(attribute, index, values, size) {
+  return attribute?.itemSize === size && values.length === size && values.every((value, axis) =>
+    Number.isFinite(value) && Math.abs(attribute.getComponent(index, axis) - value) <= 1e-5);
+}
+
+function verifyTriangles(mesh, truth) {
+  const {geometry} = mesh;
+  const positions = geometry.getAttribute('position');
+  assert.equal(positions?.itemSize, 3, `${mesh.name}: position shape`);
+  const indices = geometry.getIndex();
+  const elements = indices?.count ?? positions.count;
+  const {start, count} = geometry.drawRange;
+  assert.ok(Number.isSafeInteger(start) && start >= 0 && start <= elements &&
+            (count === Infinity || (Number.isSafeInteger(count) && count >= 0)), `${mesh.name}: invalid draw range`);
+  const end = Math.min(elements, start + count);
+  const triangles = (end - start) / 3;
+  assert.ok(Number.isSafeInteger(triangles) && triangles > 0, `${mesh.name}: invalid triangle draw count`);
+  assert.equal(triangles, truth.triangles, `${mesh.name}: triangle count`);
+  assert.ok(Array.isArray(truth.uv_probes) &&
+            (truth.uv_probes.length > 0 || !(expected.uv0 || expected.uv1 || Object.keys(truth.texture_bindings).length)),
+            `${mesh.name}: expected position-to-UV probes`);
+  const missing = new Set(truth.uv_probes);
+  for (let item = start; item < end; item++) {
+    const index = indices ? indices.getX(item) : item;
+    assert.ok(Number.isInteger(index) && index >= 0 && index < positions.count, `${mesh.name}: invalid draw index`);
+    for (const probe of missing) {
+      if (matchesAttribute(positions, index, probe.position, 3) && probe.uvs.length > 0 &&
+          probe.uvs.every((uv, channel) => matchesAttribute(geometry.getAttribute(uvName(channel)), index, uv, 2))) {
+        missing.delete(probe);
+      }
+    }
+  }
+  assert.equal(missing.size, 0, `${mesh.name}: position-to-UV probes did not match ${JSON.stringify([...missing])}`);
+  return triangles;
+}
+
+function verifyImages() {
+  assert.equal(images.length, expected.images.length, 'Embedded image count');
+  return images.map(({mime, key}, image) => {
+    const pixels = decoded.get(key);
+    assert.ok(pixels, `Image ${image} has no material binding or loaded texture`);
+    const {width, height, data} = pixels;
+    const reference = expected.images[image];
+    assert.deepEqual([mime, width, height], [reference.mime, reference.width, reference.height], `Image ${image} layout`);
+    if (mime === 'image/png') {
+      assert.ok(pixelsMatch(data, reference.rgba, 0), `Image ${image}: PNG RGBA pixels differ`);
+    } else {
+      const tolerance = reference.tolerance;
+      assert.ok(Number.isInteger(tolerance) && tolerance >= 0 && tolerance < 255, `Image ${image}: invalid JPEG tolerance`);
+      assert.ok(pixelsMatch(data, reference.rgb, tolerance), `Image ${image}: JPEG RGB pixels differ`);
+    }
+    return {image, mime, width, height, payload_bytes: data.length};
+  });
+}
+
 async function verify() {
   const bytes = await readFile(file);
-  const [document, binary] = glbChunks(bytes);
-  const dracoRequired = document.extensionsRequired?.includes('KHR_draco_mesh_compression') ?? false;
+  const document = JSON.parse(bytes.toString('utf8', 20, 20 + bytes.readUInt32LE(12)));
+  const dracoRequired = document.extensionsRequired?.includes(dracoExtension) ?? false;
   assert.equal(dracoRequired, kind === 'draco-required', 'Draco-required classification');
   const textures = document.textures ?? [];
-  const images = new Map();
-  for (const texture of textures) {
-    if (!images.has(texture.source)) images.set(texture.source, await bitmap(...imageBytes(document, binary, texture.source)));
-  }
-  const dimensions = [...images].sort(([a], [b]) => a - b).map(([image, pixels]) => ({
-    image, mime: document.images[image].mimeType ?? pixels.key.split(':')[0],
-    width: pixels.width, height: pixels.height, payload_bytes: pixels.data.length,
-  }));
-  assert.deepEqual(dimensions.map(({mime, width, height}) => ({mime, width, height})), expected.images, 'Embedded images');
-  if (kind !== 'draco-required') assert.equal(images.size > 0, kind === 'textured', 'Texture classification');
+  if (kind !== 'draco-required') assert.equal(images.length > 0, kind === 'textured', 'Texture classification');
+  const primitives = new Map(expected.primitives.map(truth => [`${truth.mesh}:${truth.primitive}`, truth]));
+  assert.ok(primitives.size > 0 && primitives.size === expected.primitives.length, 'Invalid expected primitives');
 
   const loader = new GLTFLoader();
+  const decodedDracoBuffers = new Set();
+  let dracoDecodes = 0;
   let draco;
   let rejectWorker;
   const workerFailure = new Promise((_, reject) => { rejectWorker = reject; });
-  if (dracoRequired || document.extensionsUsed?.includes('KHR_draco_mesh_compression')) {
+  if (dracoRequired || document.extensionsUsed?.includes(dracoExtension)) {
     dracoWorkerSupport(rejectWorker);
     const { DRACOLoader } = await import(moduleUrl('examples/jsm/loaders/DRACOLoader.js'));
     draco = new DRACOLoader().setWorkerLimit(1);
@@ -699,19 +981,28 @@ async function verify() {
       const data = await readFile(join(moduleDir, 'examples/jsm/libs/draco/gltf', name));
       return type === 'text' ? data.toString('utf8') : new Uint8Array(data).buffer;
     };
+    const decodeDracoFile = draco.decodeDracoFile.bind(draco);
+    draco.decodeDracoFile = (buffer, onLoad, ...options) => decodeDracoFile(buffer, geometry => {
+      decodedDracoBuffers.add(buffer);
+      dracoDecodes++;
+      return onLoad(geometry);
+    }, ...options);
     loader.setDRACOLoader(draco);
   }
   try {
     const result = await Promise.race([loader.parseAsync(new Uint8Array(bytes).buffer, ''), workerFailure]);
     assert.ok(result.scene, 'GLTFLoader returned no scene');
-    const textureImages = textures.map(texture => images.get(texture.source));
-    for (const [index, pixels] of textureImages.entries()) {
+    for (const [index, {source}] of textures.entries()) {
       const texture = await result.parser.getDependency('texture', index);
-      assert.equal(texture?.image?.key, pixels.key, `Texture ${index} was dropped or loaded from the wrong image`);
+      assert.ok(images[source] && texture?.image?.key === images[source].key,
+                `Texture ${index} was dropped or loaded from the wrong image`);
     }
+    const dimensions = verifyImages();
     const materials = new Set();
     const boundImages = new Set();
-    let meshes = 0, textureBindings = 0;
+    const activeDracoViews = new Set();
+    const seenPrimitives = new Set();
+    let meshes = 0, triangles = 0, textureBindings = 0;
     result.scene.traverse(mesh => {
       if (!mesh.isMesh) return;
       meshes++;
@@ -720,21 +1011,34 @@ async function verify() {
       verifyUv(mesh, 'uv', expected.uv0);
       verifyUv(mesh, 'uv1', expected.uv1);
       const source = result.parser.associations.get(mesh);
-      const primitive = document.meshes[source?.meshes]?.primitives[source?.primitives];
-      assert.ok(primitive, `${mesh.name}: missing glTF primitive association`);
-      for (const [slot, info] of bindings(document.materials?.[primitive.material])) {
-        const texture = mesh.material[slot];
-        const channel = info.extensions?.KHR_texture_transform?.texCoord ?? info.texCoord ?? 0;
-        assert.ok(texture?.isTexture && texture.image?.key === textureImages[info.index]?.key &&
-                  texture.channel === channel && mesh.geometry.hasAttribute(channel ? `uv${channel}` : 'uv'),
-                  `${mesh.name}: missing or incorrect ${slot} binding to texture ${info.index} on UV${channel}`);
-        boundImages.add(textures[info.index].source);
-        textureBindings++;
+      const primitive = document.meshes?.[source?.meshes]?.primitives[source?.primitives];
+      const id = `${source?.meshes}:${source?.primitives}`;
+      const truth = primitives.get(id);
+      assert.ok(primitive && truth, `${mesh.name}: unexpected glTF primitive ${id}`);
+      seenPrimitives.add(id);
+      triangles += verifyTriangles(mesh, truth);
+      textureBindings += verifyBindings(mesh, document.materials?.[primitive.material], truth.texture_bindings,
+                                        textures, boundImages);
+      const compression = primitive.extensions?.[dracoExtension];
+      if (compression) {
+        const view = document.bufferViews?.[compression.bufferView];
+        assert.ok(Number.isInteger(compression.bufferView) && view?.byteLength > 0 &&
+                  Number.isInteger(compression.attributes?.POSITION) && compression.attributes.POSITION >= 0,
+                  `${mesh.name}: incomplete Draco primitive extension`);
+        activeDracoViews.add(compression.bufferView);
       }
     });
     assert.equal(meshes, expected.meshes, 'Scene mesh count');
     assert.equal(materials.size, expected.materials, 'Scene material count');
-    assert.ok(meshes > 0, 'Scene has no drawables');
+    assert.equal(seenPrimitives.size, primitives.size, 'Expected primitives in the active scene');
+    if (dracoRequired) {
+      assert.ok(activeDracoViews.size > 0, 'No Draco primitive in the active scene');
+      assert.ok(dracoDecodes > 0, 'DRACOLoader did not successfully decode any geometry');
+    }
+    for (const view of activeDracoViews) {
+      assert.ok(decodedDracoBuffers.has(await result.parser.getDependency('bufferView', view)),
+                `DRACOLoader did not decode active scene bufferView ${view}`);
+    }
     for (const image of images.keys()) {
       assert.ok(boundImages.has(image), `Image ${image} has no material binding in the scene`);
     }
@@ -744,8 +1048,8 @@ async function verify() {
     assert.ok(bounds.every((point, side) => point.every((value, axis) =>
       Number.isFinite(value) && Math.abs(value - expected.bounds_m[side][axis]) <= 1e-5)),
       `World bounds ${JSON.stringify(bounds)} differ from ${JSON.stringify(expected.bounds_m)}`);
-    return {meshes, materials: materials.size, uv0: expected.uv0, uv1: expected.uv1, bounds_m: bounds,
-            textures: dimensions, texture_bindings: textureBindings};
+    return {meshes, materials: materials.size, uv0: expected.uv0, uv1: expected.uv1, bounds_m: bounds, triangles,
+            textures: dimensions, texture_bindings: textureBindings, draco_decodes: dracoDecodes};
   } finally {
     draco?.dispose();
   }
@@ -791,12 +1095,17 @@ def check_import(tool, exe, file, timeout, scratch):
         root = Path(folder)
         if tool == "f3d":
             render = root / "render.png"
-            result = command([exe, "--no-config", "--resolution=128,128", "--output=" + str(render), file], timeout)
-            if (not render.is_file() or render.stat().st_size <= 33
-                    or not render.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-                    or "error:" in (result.stdout + result.stderr).lower()):
+            result = command([exe, "--no-config", "--no-background", "--resolution=128,128",
+                              "--output=" + str(render), file], timeout)
+            if not render.is_file() or "error:" in (result.stdout + result.stderr).lower():
                 raise OracleError("F3D did not load the GLB and produce a PNG render")
-            return {"checks": ["GLB render"]}
+            width, height, rgba = decode_png(render.read_bytes())
+            if (width, height) != (128, 128):
+                raise OracleError("F3D render is not 128 by 128 pixels")
+            foreground = sum(alpha > 0 for alpha in rgba[3::4])
+            if not width * height // 100 <= foreground < width * height:
+                raise OracleError(f"F3D render has invalid foreground occupancy ({foreground}/{width * height} pixels)")
+            return {"checks": ["GLB render", "foreground occupancy"], "foreground_pixels": foreground}
         (root / "project.godot").write_text('config_version=5\n[application]\nconfig/name="Oracle"\n', encoding="utf-8")
         (root / "verify.gd").write_text(GODOT_IMPORT, encoding="utf-8")
         shutil.copyfile(file, root / "asset.glb")
@@ -815,13 +1124,13 @@ def tool_report(tool, args, cases, scratch):
         report.update(status="failed" if required else "skipped", reason="no applicable cases")
         return report
     try:
-        settings, info = probe(tool, args)
+        settings, info = probe(tool, args, arkit_eligible=any(case.get("arkit_eligible") for case in selected))
         if settings is None:
             report.update(status="failed" if required else "skipped", reason=info)
             return report
         report["version"] = info
     except (OracleError, OSError, ValueError, KeyError) as error:
-        report.update(status="failed", reason=str(error))
+        report.update(status="failed", reason=redact_paths(str(error)))
         return report
     for case in selected:
         row = {"id": case["id"], "path": case["path"], "status": "passed"}
@@ -830,8 +1139,8 @@ def tool_report(tool, args, cases, scratch):
         report["executed"] += 1
         try:
             row.update(check_case(tool, settings, case, args.timeout, scratch))
-        except (OracleError, OSError, ValueError) as error:
-            row.update(status="failed", reason=str(error))
+        except (OracleError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
+            row.update(status="failed", reason=redact_paths(str(error)))
         report[row["status"]] += 1
         report["cases"].append(row)
     report["status"] = "failed" if report["failed"] else "passed"
@@ -857,10 +1166,13 @@ def main(argv=None):
             cases, cohort = read_cohort(root)
             report["cohort"] = {"source": source, **cohort}
         except (OracleError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            report["errors"].append(str(error))
+            report["errors"].append(redact_paths(str(error)))
         else:
             report["tools"] = {tool: tool_report(tool, args, cases, scratch) for tool in TOOLS}
-            if all(tool["status"] != "failed" for tool in report["tools"].values()):
+            statuses = {tool["status"] for tool in report["tools"].values()}
+            if statuses == {"skipped"}:
+                report.update(status="skipped", errors=["no downstream tool cases executed"])
+            elif "failed" not in statuses:
                 report["status"] = "passed"
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
@@ -872,7 +1184,7 @@ def main(argv=None):
             for row in tool["cases"]:
                 if row["status"] == "failed":
                     print(f"  {row['id']}: {row['reason']}")
-    return int(report["status"] == "failed")
+    return int(report["status"] != "passed")
 
 
 if __name__ == "__main__":

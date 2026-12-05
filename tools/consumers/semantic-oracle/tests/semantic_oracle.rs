@@ -3,9 +3,9 @@
 use std::time::Instant;
 
 use baozi_core::{
-    AttributeDomain, ColorChannel, ColorInterpretation, LogicalMesh, Material, Node,
-    PbrMetallicRoughness, Primitive, Scene, SceneSpace, TexcoordChannel, TexcoordValues,
-    TopologyKind,
+    AttributeDomain, AuthoredTransform, ColorChannel, ColorInterpretation, LogicalMesh, Material,
+    Node, PbrMetallicRoughness, Primitive, Quat, Scene, SceneSpace, TexcoordChannel,
+    TexcoordValues, TopologyKind, Vec3,
 };
 use semantic_oracle::{
     CornerTruth, Coverage, InstanceGroundTruth, OracleCheck, OrientedFaceTruth,
@@ -114,9 +114,10 @@ fn triangle() -> (Scene, SemanticGroundTruth) {
                     uv0: Some(UV[index].map(f64::from)),
                     uv1: Some(UV1[index].map(f64::from)),
                     color_rgba: Some(LINEAR),
+                    normal: None,
                 })
                 .collect(),
-            material_rgba: [1.0; 4],
+            material: None,
         },
     ])]);
     assert_eq!(truth.instances[0].surface_area_m2, 3.0);
@@ -205,6 +206,64 @@ fn rejects_swapped_materials_with_identical_palette() {
 }
 
 #[test]
+fn rejects_swapped_same_color_materials_with_different_roughness() {
+    let (mut scene, _) = triangle();
+    let [smooth, rough] = [0.25, 0.75].map(|roughness| {
+        scene.add_material(Material::pbr_metallic_roughness(PbrMetallicRoughness {
+            roughness,
+            ..Default::default()
+        }))
+    });
+    let primitives = &mut scene.meshes[0].primitives;
+    primitives[0].material = Some(smooth);
+    let mut other = primitives[0].clone();
+    other.material = Some(rough);
+    other.positions = other
+        .positions
+        .to_f32_vec()
+        .into_iter()
+        .map(|[x, y, z]| [x, y, z + 1.0])
+        .collect::<Vec<_>>()
+        .into();
+    primitives.push(other);
+    let truth = SemanticGroundTruth::from_scene(&scene).unwrap();
+    scene.meshes[0].primitives[0].material = Some(rough);
+    scene.meshes[0].primitives[1].material = Some(smooth);
+    assert_eq!(truth.verify(&scene).unwrap_err().check, OracleCheck::Faces);
+}
+
+#[test]
+fn rejects_an_explicit_default_material_on_an_unbound_face() {
+    let (mut scene, truth) = triangle();
+    let material = scene.add_material(Material::pbr_metallic_roughness(Default::default()));
+    scene.meshes[0].primitives[0].material = Some(material);
+    assert_eq!(truth.verify(&scene).unwrap_err().check, OracleCheck::Faces);
+}
+
+#[test]
+fn matches_overlapping_instance_candidates_in_either_order() {
+    let (mut scene, _) = triangle();
+    let first = scene.roots[0];
+    let mesh = scene.mesh_instances[0].mesh;
+    let second = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(second, mesh).unwrap();
+    let at = |z| AuthoredTransform::Trs {
+        translation: Vec3::new(0.0, 0.0, z),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    scene[second].transform = at(1.5e-6);
+    let truth = SemanticGroundTruth::from_scene(&scene).unwrap();
+
+    scene[first].transform = at(0.75e-6);
+    scene[second].transform = at(0.0);
+    for roots in [vec![first, second], vec![second, first]] {
+        scene.roots = roots;
+        truth.verify(&scene).unwrap();
+    }
+}
+
+#[test]
 fn deterministic_stream_uses_fixed_little_endian_words() {
     let bytes = deterministic_bytes(0);
     let expected = [
@@ -244,7 +303,7 @@ fn accepts_a_different_diagonal_face_order_and_corner_start() {
                     ..CornerTruth::default()
                 })
                 .collect(),
-            material_rgba: [1.0; 4],
+            material: None,
         },
     ])]);
     let mut primitive = Primitive::new(TopologyKind::Triangles, points.to_vec().into());
