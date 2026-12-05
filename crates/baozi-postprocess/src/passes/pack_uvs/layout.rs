@@ -145,11 +145,21 @@ impl<'a, 'context, 'ctx> Atlas<'a, 'context, 'ctx> {
         group: &[(usize, usize)],
         islands: &[Island],
     ) -> Result<(), PostProcessError> {
+        let mut ref_exp2 = i32::MIN;
+        for &(_, index) in group {
+            self.work.tick(1)?;
+            ref_exp2 = ref_exp2.max(islands[index].density_exp2);
+        }
         let mut largest = 0.0_f64;
         for &(_, index) in group {
             self.work.tick(1)?;
-            let [width, height] = islands[index].extent();
+            let [width, height] = islands[index].extent_shifted(ref_exp2);
             largest = largest.max(width.max(height));
+        }
+        if !largest.is_finite() || largest <= 0.0 {
+            return Err(PostProcessError::invalid(
+                "UV packing encountered zero or unrepresentable mesh-local island area",
+            ));
         }
         let side = self.pass.target_resolution;
         let content_size = f64::from(side - self.pass.padding_px * 2);
@@ -185,7 +195,15 @@ impl<'a, 'context, 'ctx> Atlas<'a, 'context, 'ctx> {
                 continue;
             }
             attempts -= 1;
-            if self.attempt(group, islands, largest, scale, guard, &mut attempts)? {
+            if self.attempt(
+                group,
+                islands,
+                ref_exp2,
+                largest,
+                scale,
+                guard,
+                &mut attempts,
+            )? {
                 std::mem::swap(&mut self.best, &mut self.trial);
                 best = scale;
                 if best >= upper {
@@ -205,10 +223,12 @@ impl<'a, 'context, 'ctx> Atlas<'a, 'context, 'ctx> {
         self.verify(side)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn attempt(
         &mut self,
         group: &[(usize, usize)],
         islands: &[Island],
+        ref_exp2: i32,
         largest: f64,
         scale: f64,
         guard: f64,
@@ -224,7 +244,7 @@ impl<'a, 'context, 'ctx> Atlas<'a, 'context, 'ctx> {
         for (index, &(_, island)) in group.iter().enumerate() {
             self.work.tick(1)?;
             let extent = islands[island]
-                .extent()
+                .extent_shifted(ref_exp2)
                 .map(|length| length / largest * scale);
             let [width, height] =
                 extent.map(|length| (length + guard).ceil().max(1.0).min(content) as u32 + padding);

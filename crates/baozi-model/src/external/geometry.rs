@@ -93,9 +93,7 @@ pub(crate) fn extract_closed_solid_with_control(
         control,
         |source, ledger| builder.append(source, material_override, flip, ledger, control),
     )?;
-    let result = builder.finish(scene);
-    control.check()?;
-    result
+    builder.finish(scene, ledger, control)
 }
 
 #[derive(Clone, Copy)]
@@ -488,22 +486,35 @@ impl SolidBuilder {
         Ok(corners)
     }
 
-    fn finish(self, scene: &Scene) -> Result<PolyMesh, ModelError> {
+    fn finish(
+        self,
+        scene: &Scene,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<PolyMesh, ModelError> {
+        control.check()?;
         if self.faces.is_empty() {
             return Err(non_manifold(
                 "external solid contains no active surface primitives",
             ));
         }
         let mesh = PolyMesh::new(self.positions, self.faces, TagInterner::default())?;
-        mesh.validate_closed_manifold().map_err(|error| {
-            let face = first_invalid_face(&mesh);
+        if let Err(error) = mesh.validate_surface_mesh_with_control(ledger, control) {
+            if error.kind != ModelErrorKind::NonManifoldInput {
+                return Err(error);
+            }
+            let face = first_invalid_face(&mesh, control)?;
             let source_index = self
                 .sources
                 .partition_point(|source| source.first_face <= face)
                 - 1;
             let source = &self.sources[source_index];
-            primitive_context(error, &node_label(scene, source.node), source.primitive)
-        })?;
+            return Err(primitive_context(
+                error,
+                &node_label(scene, source.node),
+                source.primitive,
+            ));
+        }
         Ok(mesh)
     }
 }
@@ -551,21 +562,23 @@ fn distinct_vertices(corners: &[Corner]) -> bool {
     corners.iter().all(|corner| vertices.insert(corner.vertex))
 }
 
-fn first_invalid_face(mesh: &PolyMesh) -> usize {
+fn first_invalid_face(mesh: &PolyMesh, control: CsgControl<'_>) -> Result<usize, ModelError> {
     for index in 0..mesh.faces.len() {
+        control.check()?;
         if mesh.face_area(FaceId(index as u32)).is_err() {
-            return index;
+            return Ok(index);
         }
     }
     for (index, _) in mesh.edges().iter().enumerate() {
+        control.check()?;
         if let Some(&[id, ..]) = mesh.edge_half_edges(EdgeId(index as u32)) {
             let half_edge = &mesh.half_edges()[id.0 as usize];
             if half_edge.twin.is_none() {
-                return half_edge.face.0 as usize;
+                return Ok(half_edge.face.0 as usize);
             }
         }
     }
-    0
+    Ok(0)
 }
 
 fn non_manifold(message: impl Into<String>) -> ModelError {

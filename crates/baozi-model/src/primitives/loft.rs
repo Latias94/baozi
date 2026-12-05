@@ -88,7 +88,7 @@ impl Ring {
         ledger: &ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
-        s.profile.validate(ledger.budget())?;
+        s.profile.validate_with_control(ledger.budget(), control)?;
         let t = s.transform;
         let mat = trs(t.translate, t.rotate_deg, t.scale);
         invert_affine(&mat)?;
@@ -119,7 +119,7 @@ impl Ring {
             outer: projected,
             holes: Vec::new(),
         }
-        .validate(ledger.budget())?;
+        .validate_with_control(ledger.budget(), control)?;
         Ok(Self {
             points,
             sketch,
@@ -173,105 +173,127 @@ pub fn make_loft(
     ledger: &mut ModelLedger,
     cancel: Option<&CancellationToken>,
 ) -> Result<PolyMesh, ModelError> {
-    let control = CsgControl {
-        cancel,
-        deadline: None,
-    };
-    control.check()?;
-    let r = sections.len();
-    if r < 2 + usize::from(closed) {
-        return Err(invalid_primitive("too few loft sections"));
-    }
-    let n = resample_segments.map_or(sections[0].profile.outer.len(), |n| n as usize);
-    if let Some(n) = resample_segments {
-        ledger.check_segments(n)?;
-    }
-    for s in sections {
+    PolyMesh::make_loft_with_control(
+        sections,
+        closed,
+        resample_segments,
+        material,
+        ledger,
+        CsgControl {
+            cancel,
+            deadline: None,
+        },
+    )
+}
+
+impl PolyMesh {
+    pub(crate) fn make_loft_with_control(
+        sections: &[LoftSection],
+        closed: bool,
+        resample_segments: Option<u32>,
+        material: MaterialSlotId,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
         control.check()?;
-        if !s.profile.holes.is_empty() {
-            return Err(invalid_primitive("loft sections cannot contain holes"));
+        let r = sections.len();
+        if r < 2 + usize::from(closed) {
+            return Err(invalid_primitive("too few loft sections"));
         }
-        let m = s.profile.outer.len();
-        if n < 3 || m > n || (resample_segments.is_none() && m != n) {
-            return Err(invalid_primitive(
-                "loft sampling must retain all corners and produce equal ring sizes",
-            ));
+        let n = resample_segments.map_or(sections[0].profile.outer.len(), |n| n as usize);
+        if let Some(n) = resample_segments {
+            ledger.check_segments(n)?;
         }
-        if s.seam_index.is_some_and(|i| i >= n) {
-            return Err(invalid_primitive("loft seam index out of range"));
-        }
-    }
-    let square_work = product(r, product(n, n)?)?;
-    // Original and realized profile validation, sample allocation, and shift comparisons.
-    ledger.charge_work(product(4, square_work)?)?;
-    let mut mesh = SectionMesh::new(n, 0, r, closed, material, ledger)?;
-    let mut rings = Vec::with_capacity(r);
-    for s in sections {
-        control.check()?;
-        rings.push(Ring::new(s, n, ledger, control)?);
-    }
-    let links = r - usize::from(!closed);
-    let mut offsets = vec![0; r];
-    for i in 0..links {
-        let next = (i + 1) % r;
-        let shift = rings[i].shift_to(&rings[next], control)?;
-        let offset = (offsets[i] + shift) % n;
-        if next == 0 && offset != 0 {
-            return Err(invalid_primitive(
-                "closed loft correspondences do not return to the starting seam",
-            ));
-        }
-        offsets[next] = offset;
-    }
-    // Anchor the UV seam at the first supplied index even when earlier links are automatic.
-    let anchor = rings
-        .iter()
-        .enumerate()
-        .find_map(|(i, ring)| ring.seam.map(|s| (s + n - offsets[i]) % n))
-        .unwrap_or(0);
-    let mut us = Vec::with_capacity(r);
-    for (ring, offset) in rings.iter_mut().zip(offsets) {
-        let shift = (anchor + offset) % n;
-        ring.points.rotate_left(shift);
-        ring.sketch.rotate_left(shift);
-        let mut u = vec![0.0; n + 1];
-        for (j, &p) in ring.points.iter().enumerate() {
+        for s in sections {
             control.check()?;
-            mesh.push(p);
-            u[j + 1] = u[j] + length(sub(ring.points[(j + 1) % n], p));
+            if !s.profile.holes.is_empty() {
+                return Err(invalid_primitive("loft sections cannot contain holes"));
+            }
+            let m = s.profile.outer.len();
+            if n < 3 || m > n || (resample_segments.is_none() && m != n) {
+                return Err(invalid_primitive(
+                    "loft sampling must retain all corners and produce equal ring sizes",
+                ));
+            }
+            if s.seam_index.is_some_and(|i| i >= n) {
+                return Err(invalid_primitive("loft seam index out of range"));
+            }
         }
-        us.push(u);
-    }
-    let mut v = vec![0.0; n];
-    let mut next_v = vec![0.0; n];
-    for i in 0..links {
-        let next = (i + 1) % r;
-        for j in 0..n {
+        let square_work = product(r, product(n, n)?)?;
+        // Original and realized profile validation, sample allocation, and shift comparisons.
+        ledger.charge_work(product(4, square_work)?)?;
+        let mut mesh = SectionMesh::new(n, 0, r, closed, material, ledger)?;
+        let mut rings = Vec::with_capacity(r);
+        for s in sections {
             control.check()?;
-            next_v[j] = v[j] + length(sub(rings[next].points[j], rings[i].points[j]));
+            rings.push(Ring::new(s, n, ledger, control)?);
         }
-        for j in 0..n {
-            control.check()?;
-            let k = (j + 1) % n;
-            mesh.quad(
-                [i * n + j, i * n + k, next * n + k, next * n + j],
-                [
-                    [us[i][j], v[j]],
-                    [us[i][j + 1], v[k]],
-                    [us[next][j + 1], next_v[k]],
-                    [us[next][j], next_v[j]],
-                ],
-                "loft_side",
-                false,
-            )?;
+        let links = r - usize::from(!closed);
+        let mut offsets = vec![0; r];
+        for i in 0..links {
+            let next = (i + 1) % r;
+            let shift = rings[i].shift_to(&rings[next], control)?;
+            let offset = (offsets[i] + shift) % n;
+            if next == 0 && offset != 0 {
+                return Err(invalid_primitive(
+                    "closed loft correspondences do not return to the starting seam",
+                ));
+            }
+            offsets[next] = offset;
         }
-        std::mem::swap(&mut v, &mut next_v);
+        // Anchor the UV seam at the first supplied index even when earlier links are automatic.
+        let anchor = rings
+            .iter()
+            .enumerate()
+            .find_map(|(i, ring)| ring.seam.map(|s| (s + n - offsets[i]) % n))
+            .unwrap_or(0);
+        let mut us = Vec::with_capacity(r);
+        for (ring, offset) in rings.iter_mut().zip(offsets) {
+            let shift = (anchor + offset) % n;
+            ring.points.rotate_left(shift);
+            ring.sketch.rotate_left(shift);
+            let mut u = vec![0.0; n + 1];
+            for (j, &p) in ring.points.iter().enumerate() {
+                control.check()?;
+                mesh.push(p);
+                u[j + 1] = u[j] + length(sub(ring.points[(j + 1) % n], p));
+            }
+            us.push(u);
+        }
+        let mut v = vec![0.0; n];
+        let mut next_v = vec![0.0; n];
+        for i in 0..links {
+            let next = (i + 1) % r;
+            for j in 0..n {
+                control.check()?;
+                next_v[j] = v[j] + length(sub(rings[next].points[j], rings[i].points[j]));
+            }
+            for j in 0..n {
+                control.check()?;
+                let k = (j + 1) % n;
+                mesh.quad(
+                    [i * n + j, i * n + k, next * n + k, next * n + j],
+                    [
+                        [us[i][j], v[j]],
+                        [us[i][j + 1], v[k]],
+                        [us[next][j + 1], next_v[k]],
+                        [us[next][j], next_v[j]],
+                    ],
+                    "loft_side",
+                    false,
+                )?;
+            }
+            std::mem::swap(&mut v, &mut next_v);
+        }
+        if !closed {
+            for (i, tag) in [(0, "loft_cap_start"), (r - 1, "loft_cap_end")] {
+                control.check()?;
+                let triangles = triangulate_loops(&rings[i].sketch, &[]);
+                control.check()?;
+                let triangles = triangles.map_err(invalid_primitive)?;
+                mesh.cap(i * n, &triangles, rings[i].basis, i == 0, tag, control)?;
+            }
+        }
+        mesh.finish(true, ledger, control)
     }
-    if !closed {
-        for (i, tag) in [(0, "loft_cap_start"), (r - 1, "loft_cap_end")] {
-            let tris = triangulate_loops(&rings[i].sketch, &[]).map_err(invalid_primitive)?;
-            mesh.cap(i * n, &tris, rings[i].basis, i == 0, tag, control)?;
-        }
-    }
-    mesh.finish(true, ledger, control)
 }

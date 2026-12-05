@@ -29,22 +29,29 @@ impl PolyMesh {
         ledger: &mut ModelLedger,
         cancel: Option<&CancellationToken>,
     ) -> Result<ManifoldSummary, ModelError> {
+        self.validate_surface_mesh_with_control(
+            ledger,
+            CsgControl {
+                cancel,
+                ..CsgControl::default()
+            },
+        )
+    }
+
+    pub(crate) fn validate_surface_mesh_with_control(
+        &self,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<ManifoldSummary, ModelError> {
+        control.check()?;
         let mut work = ValidationWork {
             ledger,
-            control: CsgControl {
-                cancel,
-                deadline: None,
-            },
+            control,
             until_poll: 0,
         };
-        work.step(self.positions.len())?;
-        work.step(self.half_edges().len())?;
         work.ledger
             .charge_buffer(self.positions.len(), size_of::<usize>())?;
-        self.validate_closed_topology()?;
-        let bounds = self
-            .aabb()
-            .ok_or_else(|| non_manifold("mesh has no vertices"))?;
+        let bounds = self.validate_closed_topology(&mut || work.step(1))?;
         let triangles = self.surface_triangles(&mut work)?;
         let neighbors = triangle_neighbors(&triangles, &mut work)?;
         intersection::check_intersections(&triangles, &self.positions, bounds, &mut work)?;
@@ -89,7 +96,7 @@ impl PolyMesh {
                     )));
                 }
             }
-            let local = self.triangulate_face(id)?;
+            let local = self.triangulate_face_with_control(id, work.control)?;
             check_face_coverage(id, n, &local, work)?;
             for indices in local {
                 work.step(1)?;

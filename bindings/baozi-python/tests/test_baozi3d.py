@@ -10,7 +10,7 @@ import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Union, get_type_hints
 
 import numpy as np
 import pytest
@@ -1099,6 +1099,11 @@ def test_numpy_accessor_lookup_recovers_after_failures():
         # A NumPy version may expose asarray through its multiarray implementation.
         assert primitive.positions().shape == (3, 3)
     """)
+
+
+def test_pipeline_options_have_runtime_type_hints():
+    hints = get_type_hints(baozi3d.PipelineOptions)
+    assert hints["pack_uvs"] == Union[baozi3d.PackUvsOptions, bool, None]
 
 
 def test_pack_uvs_preserves_bound_uvs_and_rejects_their_replacement():

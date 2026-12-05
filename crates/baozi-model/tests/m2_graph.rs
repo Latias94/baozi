@@ -350,6 +350,53 @@ fn modifiers_require_polygon_runtime_shapes() {
     }
 }
 
+#[test]
+fn external_solid_rejects_intersections_and_non_finite_corner_uvs() {
+    use baozi_core::TexcoordValues;
+
+    let mut source = parse(&json!({
+        "schema_version": 1,
+        "defs": {"box": {"op": "box", "size": [2, 2, 2]}},
+        "roots": [{"source": "box"}]
+    }));
+    let mut invalid_uv = compile(&source).unwrap().scene;
+    let TexcoordValues::Vec2(uvs) = &mut invalid_uv.meshes[0].primitives[0].texcoords[0].values
+    else {
+        panic!("box must have two-component corner UVs");
+    };
+    uvs[0][0] = f32::NAN;
+    source.roots.push(InstanceNode {
+        transform: TransformDef {
+            translate: [0.5, 0.25, 0.125],
+            ..Default::default()
+        },
+        ..InstanceNode::new("box")
+    });
+    let overlap = compile(&source).unwrap().scene;
+    let recipe = parse(&json!({
+        "schema_version": 1,
+        "defs": {"solid": {"op": "external_solid", "logical_ref": "bad"}},
+        "roots": [{"source": "solid"}]
+    }));
+    for (scene, kind, message) in [
+        (overlap, ModelErrorKind::NonManifoldInput, "intersect"),
+        (invalid_uv, ModelErrorKind::ExternalAssetError, "non-finite"),
+    ] {
+        let mut assets = MemoryAssetResolver::new();
+        assets.insert("bad", scene);
+        let error = compile_recipe(
+            &recipe,
+            &ModelBudget::default(),
+            &CompileOptions::default(),
+            &mut assets,
+            CsgControl::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, kind);
+        assert!(error.message.contains(message), "{error}");
+    }
+}
+
 // These operands and their differences each lower to one identity-placed mesh.
 fn volume(model: &CompiledModel) -> f64 {
     use baozi_model::math::{cross, dot};

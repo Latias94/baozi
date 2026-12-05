@@ -7,11 +7,13 @@ use earcut::Earcut;
 use serde::{Deserialize, Serialize};
 
 use crate::budget::ModelBudget;
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 
 type Point = [f64; 2];
 const EDGE_CLEARANCE: f64 = 1.0 - 1e-6;
 const MAX_TRIANGULATION_POINTS: usize = 1_000_000;
+const POLL_INTERVAL: usize = 256;
 
 /// A counterclockwise outer boundary and clockwise interior holes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,7 +97,7 @@ impl Profile2D {
             let angle = TAU * f64::from(step) / f64::from(sides);
             [radius * angle.cos(), radius * angle.sin()]
         }));
-        validate_loop(&outer, true)?;
+        validate_loop(&outer, true, CsgControl::default())?;
         Ok(Self {
             outer,
             holes: Vec::new(),
@@ -110,7 +112,7 @@ impl Profile2D {
     /// Creates and validates a profile while preserving input loop order and winding.
     pub fn from_loops(outer: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>) -> Result<Self, ModelError> {
         let profile = Self { outer, holes };
-        profile.validate_geometry()?;
+        validate_loops(&profile.outer, &profile.holes, CsgControl::default())?;
         Ok(profile)
     }
 
@@ -166,6 +168,15 @@ impl Profile2D {
 
     /// Validates point count, loop orientation and simplicity, and strict hole containment.
     pub fn validate(&self, budget: &ModelBudget) -> Result<(), ModelError> {
+        self.validate_with_control(budget, CsgControl::default())
+    }
+
+    pub(crate) fn validate_with_control(
+        &self,
+        budget: &ModelBudget,
+        control: CsgControl<'_>,
+    ) -> Result<(), ModelError> {
+        control.check()?;
         let count = self.point_count()?;
         if count > budget.max_profile_points {
             return Err(ModelError::new(
@@ -176,22 +187,34 @@ impl Profile2D {
                 ),
             ));
         }
-        self.validate_geometry()
+        validate_loops(&self.outer, &self.holes, control)
     }
 
     /// Triangulates the filled region, retaining every outer and hole boundary edge.
     pub fn triangulate(&self) -> Result<ProfileTriangulation, ModelError> {
+        self.triangulate_with_control(CsgControl::default())
+    }
+
+    pub(crate) fn triangulate_with_control(
+        &self,
+        control: CsgControl<'_>,
+    ) -> Result<ProfileTriangulation, ModelError> {
+        control.check()?;
         let count = self.point_count()?;
         check_point_capacity(count)?;
-        self.validate_geometry()?;
+        validate_loops(&self.outer, &self.holes, control)?;
         let mut positions = point_buffer(count)?;
         positions.extend_from_slice(&self.outer);
         let mut hole_indices = Vec::with_capacity(self.holes.len());
         for hole in &self.holes {
+            control.check()?;
             hole_indices.push(positions.len());
             positions.extend_from_slice(hole);
         }
-        let triangles = triangulate_loops(&positions, &hole_indices).map_err(|message| {
+        control.check()?;
+        let triangles = triangulate_loops(&positions, &hole_indices);
+        control.check()?;
+        let triangles = triangles.map_err(|message| {
             invalid_profile(format!("profile triangulation failed: {message}"))
         })?;
         Ok(ProfileTriangulation {
@@ -204,10 +227,6 @@ impl Profile2D {
         self.holes.iter().try_fold(self.outer.len(), |total, hole| {
             total.checked_add(hole.len()).ok_or_else(point_overflow)
         })
-    }
-
-    fn validate_geometry(&self) -> Result<(), ModelError> {
-        validate_loops(&self.outer, &self.holes)
     }
 
     fn corner(&self, index: usize) -> Result<BevelCorner, ModelError> {
@@ -241,7 +260,8 @@ impl Profile2D {
         outer.extend_from_slice(&self.outer[..index]);
         outer.extend(points);
         outer.extend_from_slice(&self.outer[index + 1..]);
-        validate_loops(&outer, &self.holes).map_err(|error| invalid_bevel(error.message))?;
+        validate_loops(&outer, &self.holes, CsgControl::default())
+            .map_err(|error| invalid_bevel(error.message))?;
         self.outer = outer;
         Ok(())
     }
@@ -359,19 +379,23 @@ fn edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
         .zip(points.iter().copied().cycle().skip(1))
 }
 
-fn validate_loops(outer: &[Point], holes: &[Vec<Point>]) -> Result<(), ModelError> {
-    validate_loop(outer, true)?;
+fn validate_loops(
+    outer: &[Point],
+    holes: &[Vec<Point>],
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    validate_loop(outer, true, control)?;
     for (index, hole) in holes.iter().enumerate() {
-        validate_loop(hole, false)?;
-        if loops_intersect(outer, hole) || !contains_point(outer, hole[0]) {
+        validate_loop(hole, false, control)?;
+        if loops_intersect(outer, hole, control)? || !contains_point(outer, hole[0], control)? {
             return Err(invalid_profile(format!(
                 "hole {index} is not strictly inside the outer loop"
             )));
         }
         for (other_index, other) in holes[..index].iter().enumerate() {
-            if loops_intersect(other, hole)
-                || contains_point(other, hole[0])
-                || contains_point(hole, other[0])
+            if loops_intersect(other, hole, control)?
+                || contains_point(other, hole[0], control)?
+                || contains_point(hole, other[0], control)?
             {
                 return Err(invalid_profile(format!(
                     "holes {other_index} and {index} overlap or touch"
@@ -379,10 +403,11 @@ fn validate_loops(outer: &[Point], holes: &[Vec<Point>]) -> Result<(), ModelErro
             }
         }
     }
-    Ok(())
+    control.check()
 }
 
-fn validate_loop(points: &[Point], outer: bool) -> Result<(), ModelError> {
+fn validate_loop(points: &[Point], outer: bool, control: CsgControl<'_>) -> Result<(), ModelError> {
+    control.check()?;
     if points.len() < 3 || points.iter().flatten().any(|value| !value.is_finite()) {
         return Err(invalid_profile(
             "each loop requires at least three finite points",
@@ -395,6 +420,7 @@ fn validate_loop(points: &[Point], outer: bool) -> Result<(), ModelError> {
         ));
     }
     for (index, (a, b)) in edges(points).enumerate() {
+        control.check()?;
         let c = points[(index + 2) % points.len()];
         if a == b || (turn(a, b, c) == 0.0 && dot2(delta(a, b), delta(c, b)) > 0.0) {
             return Err(invalid_profile(
@@ -402,21 +428,32 @@ fn validate_loop(points: &[Point], outer: bool) -> Result<(), ModelError> {
             ));
         }
         let end = points.len() - usize::from(index == 0);
-        if edges(points)
-            .take(end)
-            .skip(index + 2)
-            .any(|(c, d)| intersects(a, b, c, d))
-        {
-            return Err(invalid_profile(
-                "loop contains intersecting nonadjacent edges",
-            ));
+        for other in index + 2..end {
+            if other.is_multiple_of(POLL_INTERVAL) {
+                control.check()?;
+            }
+            if intersects(a, b, points[other], points[(other + 1) % points.len()]) {
+                return Err(invalid_profile(
+                    "loop contains intersecting nonadjacent edges",
+                ));
+            }
         }
     }
     Ok(())
 }
 
-fn loops_intersect(a: &[Point], b: &[Point]) -> bool {
-    edges(a).any(|(x, y)| edges(b).any(|(z, w)| intersects(x, y, z, w)))
+fn loops_intersect(a: &[Point], b: &[Point], control: CsgControl<'_>) -> Result<bool, ModelError> {
+    for (x, y) in edges(a) {
+        for (index, (z, w)) in edges(b).enumerate() {
+            if index.is_multiple_of(POLL_INTERVAL) {
+                control.check()?;
+            }
+            if intersects(x, y, z, w) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
@@ -431,14 +468,21 @@ fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
     straddles(turn(a, b, c), turn(a, b, d)) && straddles(turn(c, d, a), turn(c, d, b))
 }
 
-fn contains_point(points: &[Point], point: Point) -> bool {
+fn contains_point(
+    points: &[Point],
+    point: Point,
+    control: CsgControl<'_>,
+) -> Result<bool, ModelError> {
     let mut inside = false;
-    for (a, b) in edges(points) {
+    for (index, (a, b)) in edges(points).enumerate() {
+        if index.is_multiple_of(POLL_INTERVAL) {
+            control.check()?;
+        }
         if (a[1] > point[1]) != (b[1] > point[1]) && ((turn(a, b, point) > 0.0) == (b[1] > a[1])) {
             inside = !inside;
         }
     }
-    inside
+    Ok(inside)
 }
 
 pub(crate) fn triangulate_loops(
@@ -577,4 +621,44 @@ fn split_unpaired_edges(
         }
     }
     refined
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn profile_scan_returns_deadline_before_a_late_crossing() {
+        const POINTS: usize = 32_768;
+        let mut outer: Vec<_> = (0..POINTS)
+            .map(|i| {
+                let angle = TAU * (i as f64 + 0.5) / POINTS as f64;
+                [angle.cos(), angle.sin()]
+            })
+            .collect();
+        // Crossing near the middle of the ring keeps it away from the first edges scanned.
+        outer.swap(POINTS / 2, POINTS / 2 + 1);
+        let profile = Profile2D {
+            outer,
+            holes: Vec::new(),
+        };
+        let budget = ModelBudget {
+            max_profile_points: POINTS,
+            ..Default::default()
+        };
+        let control = CsgControl {
+            deadline: Some(Instant::now() + Duration::from_millis(50)),
+            ..Default::default()
+        };
+        control.check().unwrap();
+        assert_eq!(
+            profile
+                .validate_with_control(&budget, control)
+                .unwrap_err()
+                .kind,
+            ModelErrorKind::DeadlineExceeded
+        );
+    }
 }

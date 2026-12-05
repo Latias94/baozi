@@ -67,14 +67,14 @@ impl Evaluator<'_, '_> {
                 assertion,
             } => {
                 let (mesh, sockets) = self.modifier_input(source, None)?;
-                let mesh = ops::make_shell(
+                let mesh = ops::shell::make_shell_with_control(
                     &mesh,
                     *thickness,
                     *direction,
                     open_faces.as_ref(),
                     assertion,
                     &mut self.ledger,
-                    self.control.cancel,
+                    self.control,
                 )?;
                 Ok(Evaluated {
                     sockets,
@@ -87,12 +87,12 @@ impl Evaluator<'_, '_> {
                 segments,
             } => {
                 let (mesh, sockets) = self.modifier_input(source, Some(*deform))?;
-                let mesh = ops::make_deform(
+                let mesh = ops::deform::make_deform_with_control(
                     &mesh,
                     *deform,
                     *segments,
                     &mut self.ledger,
-                    self.control.cancel,
+                    self.control,
                 )?;
                 Ok(Evaluated {
                     sockets,
@@ -107,19 +107,20 @@ impl Evaluator<'_, '_> {
                 assertion,
             } => {
                 let (mesh, sockets) = self.modifier_input(source, None)?;
-                let mesh = ops::make_bevel_edges(
+                let replacement = ops::bevel_edges::bevel_replacement_with_control(
                     &mesh,
                     selector,
                     *width,
                     *segments,
                     assertion,
                     &mut self.ledger,
-                    self.control.cancel,
+                    self.control,
                 )?;
-                Ok(Evaluated {
-                    sockets,
-                    ..polygon(mesh)
-                })
+                let value = match replacement {
+                    Some(mesh) => polygon(mesh),
+                    None => polygon_arc(mesh),
+                };
+                Ok(Evaluated { sockets, ..value })
             }
             NodeDef::PaintMaterial {
                 source,
@@ -132,11 +133,15 @@ impl Evaluator<'_, '_> {
                 let Shape::Polygon(mesh, counts) = &mut value.shape else {
                     return Err(needs_polygon());
                 };
+                let faces = selector.select_with_control(mesh, &mut self.ledger, self.control)?;
+                assertion.check(faces.len())?;
+                if faces.is_empty() {
+                    return Ok(value);
+                }
                 bill_mesh_copy(&mut self.ledger, *counts)?;
                 let mesh = Arc::make_mut(mesh);
-                let faces = selector.select(mesh)?;
-                assertion.check(faces.len())?;
                 for id in faces {
+                    self.control.check()?;
                     mesh.faces[id.0 as usize].meta.material = slot;
                 }
                 Ok(value)
@@ -151,12 +156,16 @@ impl Evaluator<'_, '_> {
                 let Shape::Polygon(mesh, counts) = &mut value.shape else {
                     return Err(needs_polygon());
                 };
+                let faces = selector.select_with_control(mesh, &mut self.ledger, self.control)?;
+                assertion.check(faces.len())?;
+                if faces.is_empty() {
+                    return Ok(value);
+                }
                 bill_mesh_copy(&mut self.ledger, *counts)?;
                 let mesh = Arc::make_mut(mesh);
-                let faces = selector.select(mesh)?;
-                assertion.check(faces.len())?;
                 let tag = mesh.tags.intern(tag);
                 for id in faces {
+                    self.control.check()?;
                     let tags = &mut mesh.faces[id.0 as usize].meta.tags;
                     if !tags.contains(&tag) {
                         tags.push(tag);
@@ -333,9 +342,11 @@ impl Evaluator<'_, '_> {
                 1 + corners.checked_ilog2().unwrap_or(0) as usize,
             )?)?;
             for face in &mesh.faces {
+                self.control.check()?;
                 self.ledger.charge_buffer(face.meta.tags.len(), 8)?;
             }
             for name in mesh.tags.names() {
+                self.control.check()?;
                 self.ledger.charge_buffer(name.len(), 2)?;
             }
             Arc::make_mut(&mut mesh).transform(&source.mat)?;
@@ -358,7 +369,8 @@ impl Evaluator<'_, '_> {
             let bounds = mesh.aabb().ok_or_else(|| {
                 ModelError::new(ModelErrorKind::InvalidRecipe, "empty deform source")
             })?;
-            sockets = ops::deform_sockets(&sockets, bounds, deform)?;
+            sockets =
+                ops::deform::deform_sockets_with_control(&sockets, bounds, deform, self.control)?;
         }
         let sockets = sockets.into_iter().map(|s| (s.name.clone(), s)).collect();
         Ok((mesh, Arc::new(sockets)))
@@ -500,6 +512,10 @@ fn needs_polygon() -> ModelError {
 }
 
 fn polygon(mesh: PolyMesh) -> Evaluated {
+    polygon_arc(Arc::new(mesh))
+}
+
+fn polygon_arc(mesh: Arc<PolyMesh>) -> Evaluated {
     let counts = (
         mesh.positions.len(),
         mesh.faces
@@ -508,7 +524,7 @@ fn polygon(mesh: PolyMesh) -> Evaluated {
             .sum(),
     );
     let bounds = mesh.aabb();
-    Evaluated::new(Shape::Polygon(Arc::new(mesh), counts), bounds)
+    Evaluated::new(Shape::Polygon(mesh, counts), bounds)
 }
 
 fn group(children: Vec<Placement>) -> Evaluated {

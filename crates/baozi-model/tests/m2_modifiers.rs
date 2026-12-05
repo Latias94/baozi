@@ -3,7 +3,7 @@
 use baozi_core::CancellationToken;
 use baozi_model::material::MaterialSlotId;
 use baozi_model::math::{dot, length, sub};
-use baozi_model::mesh::{Face, FaceId, PolyMesh, VertId};
+use baozi_model::mesh::{Corner, EdgeId, Face, FaceId, PolyMesh, VertId};
 use baozi_model::ops::{
     Axis, DeformKind, ShellDirection, deform_sockets, make_deform, make_shell, slice_along_axis,
 };
@@ -256,6 +256,103 @@ fn slice_reuses_on_plane_edges_and_interpolates_each_faces_uvs() {
     let again = slice_along_axis(&sliced, Axis::X, 4, &mut ledger(), None).unwrap();
     assert_eq!(again, sliced);
 }
+
+fn box_with_non_affine_top_uvs(retain_basis: bool) -> PolyMesh {
+    let mut mesh = make_box([2.; 3]).unwrap();
+    let top = facing([0., 1., 0.]).select(&mesh).unwrap()[0];
+    mesh.set_face_tessellation(top, vec![[0, 1, 2], [0, 2, 3]])
+        .unwrap();
+    let face = &mut mesh.faces[top.0 as usize];
+    face.meta.material = MaterialSlotId(7);
+    if !retain_basis {
+        face.meta.uv_basis = None;
+    }
+    for (corner, u) in face.corners.iter_mut().zip([0., 0., 1., 0.]) {
+        corner.uv0 = [u, 0.];
+    }
+    mesh
+}
+
+#[test]
+fn slice_preserves_piecewise_uvs_at_the_source_diagonal() {
+    for retain_basis in [false, true] {
+        let source = box_with_non_affine_top_uvs(retain_basis);
+        let sliced = slice_along_axis(&source, Axis::X, 2, &mut ledger(), None).unwrap();
+        near(volume(&sliced), 8.);
+        let center = sliced
+            .positions
+            .iter()
+            .position(|&position| position == [0., 1., 0.])
+            .unwrap();
+        let at_center: Vec<_> = sliced
+            .faces
+            .iter()
+            .filter(|face| face.meta.material == MaterialSlotId(7))
+            .flat_map(|face| &face.corners)
+            .filter(|corner| corner.vertex == VertId(center as u32))
+            .collect();
+        assert_eq!(at_center.len(), 4);
+        assert!(at_center.iter().all(|corner| corner.uv0 == [0.5, 0.]));
+        let diagonals: Vec<_> = sliced
+            .edges()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| sliced.is_construction_edge(EdgeId(*i as u32)))
+            .collect();
+        assert_eq!(diagonals.len(), 2);
+        assert!(
+            diagonals
+                .iter()
+                .all(|(_, edge)| edge.vertices.contains(&VertId(center as u32)))
+        );
+    }
+}
+
+#[test]
+fn slice_distinguishes_nearby_vertices_from_exact_cut_planes() {
+    let mut source = slice_along_axis(&rod(), Axis::X, 2, &mut ledger(), None).unwrap();
+    let near_plane = 4e-10;
+    for point in &mut source.positions {
+        if point[0] == 0.0 {
+            point[0] = near_plane;
+        }
+    }
+    let sliced = slice_along_axis(&source, Axis::X, 2, &mut ledger(), None).unwrap();
+    assert_eq!(sliced.positions[..source.positions.len()], source.positions);
+    assert_eq!(sliced.positions[source.positions.len()..].len(), 4);
+    assert!(
+        sliced.positions[source.positions.len()..]
+            .iter()
+            .all(|point| point[0] == 0.0)
+    );
+    let deformed = make_deform(&source, twist(60.), Some(2), &mut ledger(), None).unwrap();
+    assert!(volume(&deformed) > 0.0);
+}
+
+#[test]
+fn slice_accepts_small_spans_but_rejects_unrepresentable_cut_planes() {
+    let tiny = make_box([1e-17; 3]).unwrap();
+    let sliced = slice_along_axis(&tiny, Axis::X, 2, &mut ledger(), None).unwrap();
+    assert_eq!(sliced.positions.len(), 12);
+    near(volume(&sliced) / volume(&tiny), 1.0);
+    assert_eq!(
+        make_deform(&tiny, bend(0.), Some(2), &mut ledger(), None).unwrap(),
+        tiny
+    );
+
+    let mut narrow = rod();
+    for point in &mut narrow.positions {
+        point[0] = if point[0] < 0. {
+            1.0
+        } else {
+            1.0_f64.next_up()
+        };
+    }
+    let err = slice_along_axis(&narrow, Axis::X, 2, &mut ledger(), None).unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
+    assert!(err.message.contains("indistinguishable"));
+}
+
 fn rod() -> PolyMesh {
     make_box([8., 1., 1.]).unwrap()
 }
@@ -279,6 +376,52 @@ fn taper() -> DeformKind {
         scale_end: [0.5, 0.4],
     }
 }
+
+#[test]
+fn identity_deformations_keep_original_geometry_and_corner_uvs_with_segments() {
+    let source = box_with_non_affine_top_uvs(false);
+    for kind in [
+        bend(0.),
+        twist(0.),
+        DeformKind::Taper {
+            axis: Axis::X,
+            scale_start: [1.; 2],
+            scale_end: [1.; 2],
+        },
+    ] {
+        assert_eq!(
+            make_deform(&source, kind, Some(2), &mut ledger(), None).unwrap(),
+            source
+        );
+    }
+}
+
+#[test]
+fn deform_orientation_survives_large_and_small_area_vectors() {
+    for scale in [1e80, 1e-85] {
+        let positions = vec![[0.; 3], [scale, 0., 0.], [0., scale, 0.], [0., 0., scale]];
+        let faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+            .map(|triangle| Face {
+                corners: triangle
+                    .map(|vertex| Corner {
+                        vertex: VertId(vertex),
+                        uv0: [0.; 2],
+                    })
+                    .into(),
+                meta: Default::default(),
+            })
+            .into();
+        let source = PolyMesh::new(positions, faces, Default::default()).unwrap();
+        let kind = DeformKind::Taper {
+            axis: Axis::X,
+            scale_start: [2.; 2],
+            scale_end: [2.; 2],
+        };
+        let deformed = make_deform(&source, kind, None, &mut ledger(), None).unwrap();
+        near(volume(&deformed) / volume(&source), 4.0);
+    }
+}
+
 #[test]
 fn signed_bends_and_twists_keep_slab_faces_and_uvs() {
     let source = rod();
@@ -490,7 +633,6 @@ fn reject_nonplanar_concave_disconnected_and_rank_deficient_shell_sources() {
 }
 
 fn pyramid(half_width: f64) -> PolyMesh {
-    use baozi_model::mesh::Corner;
     let positions = vec![
         [-half_width, -1., -1.],
         [half_width, -1., -1.],

@@ -1,13 +1,30 @@
+use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::math::{Vec3D, cross, dot, length, normalize, sub};
 use crate::profile::triangulate_loops;
 
-use super::{Corner, Face, FaceId, PolyMesh, checked_point, non_manifold};
+use super::{Corner, EdgeId, Face, FaceId, HalfEdge, PolyMesh, checked_point, non_manifold};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum FaceSurface {
     Planar,
     Tessellated { local_tris: Box<[[u32; 3]]> },
+}
+
+pub(crate) enum BoundaryNormals {
+    Planar(Vec3D),
+    Tessellated(Vec<Option<Vec3D>>),
+}
+
+impl BoundaryNormals {
+    pub(crate) fn normal_at(&self, corner: usize) -> Result<Vec3D, ModelError> {
+        match self {
+            Self::Planar(normal) => Ok(*normal),
+            Self::Tessellated(normals) => normals.get(corner).copied().flatten().ok_or_else(|| {
+                non_manifold("tessellation does not cover the requested boundary edge")
+            }),
+        }
+    }
 }
 
 impl PolyMesh {
@@ -21,8 +38,8 @@ impl PolyMesh {
         local_tris: Vec<[u32; 3]>,
     ) -> Result<(), ModelError> {
         let boundary = self.face(face)?;
-        self.ensure_tessellation_boundary(face, boundary)?;
-        self.check_tessellation(face, boundary, &local_tris)?;
+        self.ensure_tessellation_boundary(face, boundary, &mut || Ok(()))?;
+        self.check_tessellation(face, boundary, &local_tris, &mut || Ok(()))?;
         self.face_surfaces[face.0 as usize] = FaceSurface::Tessellated {
             local_tris: local_tris.into_boxed_slice(),
         };
@@ -33,13 +50,22 @@ impl PolyMesh {
     /// Planar faces are triangulated on demand. Stored tessellations require the same
     /// ordered boundary vertex IDs as when they were assigned.
     pub fn triangulate_face(&self, id: FaceId) -> Result<Vec<[usize; 3]>, ModelError> {
-        if let Some(triangles) = self.tessellated_face(id)? {
+        self.triangulate_face_with_control(id, CsgControl::default())
+    }
+
+    pub(crate) fn triangulate_face_with_control(
+        &self,
+        id: FaceId,
+        control: CsgControl<'_>,
+    ) -> Result<Vec<[usize; 3]>, ModelError> {
+        control.check()?;
+        if let Some(triangles) = self.tessellated_face_with(id, &mut || control.check())? {
             return Ok(triangles
                 .iter()
                 .map(|triangle| triangle.map(|i| i as usize))
                 .collect());
         }
-        self.triangulate_planar_face(id, self.face(id)?)
+        self.triangulate_planar_face(id, self.face(id)?, control)
     }
 
     pub(crate) fn triangulated_corners(
@@ -53,7 +79,7 @@ impl PolyMesh {
             .map(|triangle| triangle.map(|corner| face.corners[corner])))
     }
 
-    pub(super) fn has_tessellation(&self, id: FaceId) -> bool {
+    pub(crate) fn has_tessellation(&self, id: FaceId) -> bool {
         matches!(
             self.face_surfaces.get(id.0 as usize),
             Some(FaceSurface::Tessellated { .. })
@@ -63,7 +89,7 @@ impl PolyMesh {
     pub(super) fn ensure_tessellation_boundaries(&self) -> Result<(), ModelError> {
         for (index, surface) in self.face_surfaces.iter().enumerate() {
             if let FaceSurface::Tessellated { .. } = surface {
-                self.tessellated_face(FaceId(index as u32))?;
+                self.tessellated_face_with(FaceId(index as u32), &mut || Ok(()))?;
             }
         }
         Ok(())
@@ -80,31 +106,44 @@ impl PolyMesh {
         }
     }
 
-    fn tessellated_face(&self, id: FaceId) -> Result<Option<&[[u32; 3]]>, ModelError> {
+    pub(crate) fn tessellated_face_with(
+        &self,
+        id: FaceId,
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<Option<&[[u32; 3]]>, ModelError> {
         let Some(FaceSurface::Tessellated { local_tris }) = self.face_surfaces.get(id.0 as usize)
         else {
             return Ok(None);
         };
         let face = self.face(id)?;
-        self.ensure_tessellation_boundary(id, face)?;
-        self.check_tessellation(id, face, local_tris)?;
+        self.ensure_tessellation_boundary(id, face, step)?;
+        self.check_tessellation(id, face, local_tris, step)?;
         Ok(Some(local_tris))
     }
 
-    fn ensure_tessellation_boundary(&self, id: FaceId, face: &Face) -> Result<(), ModelError> {
+    fn ensure_tessellation_boundary(
+        &self,
+        id: FaceId,
+        face: &Face,
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
+        let stale = || {
+            non_manifold(format!(
+                "face {} tessellation boundary is out of sync with adjacency",
+                id.0
+            ))
+        };
         let half_edges = self.half_edges();
         let start = half_edges.partition_point(|edge| edge.face < id);
         let edges = &half_edges[start..];
-        if edges.partition_point(|edge| edge.face == id) != face.corners.len()
-            || !edges
-                .iter()
-                .zip(&face.corners)
-                .all(|(edge, corner)| edge.origin == corner.vertex)
-        {
-            return Err(non_manifold(format!(
-                "face {} tessellation boundary is out of sync with adjacency",
-                id.0
-            )));
+        if edges.partition_point(|edge| edge.face == id) != face.corners.len() {
+            return Err(stale());
+        }
+        for (edge, corner) in edges.iter().zip(&face.corners) {
+            step()?;
+            if edge.origin != corner.vertex {
+                return Err(stale());
+            }
         }
         Ok(())
     }
@@ -114,6 +153,7 @@ impl PolyMesh {
         id: FaceId,
         face: &Face,
         triangles: &[[u32; 3]],
+        step: &mut impl FnMut() -> Result<(), ModelError>,
     ) -> Result<(), ModelError> {
         if face.corners.len().checked_sub(2) != Some(triangles.len()) {
             return Err(non_manifold(format!(
@@ -122,6 +162,7 @@ impl PolyMesh {
             )));
         }
         for triangle in triangles {
+            step()?;
             let [Some(a), Some(b), Some(c)] = triangle.map(|i| face.corners.get(i as usize)) else {
                 return Err(non_manifold(format!(
                     "face {} tessellation references an invalid corner",
@@ -145,26 +186,72 @@ impl PolyMesh {
         Ok(())
     }
 
-    pub(crate) fn face_matches_normal(
+    /// Returns the angle between the incident surface triangles in degrees, with zero for flat edges.
+    pub fn edge_dihedral_angle_deg(&self, id: EdgeId) -> Result<f64, ModelError> {
+        let [first, second] = self.edge_pair(id)?;
+        let [a, b] = [first, second].map(|edge| {
+            self.boundary_normals(edge.face, &mut || Ok(()))?
+                .normal_at(self.boundary_corner(edge))
+        });
+        Ok(self.signed_dihedral_from_normals(first, a?, b?)?.abs())
+    }
+
+    pub(crate) fn signed_dihedral_from_normals(
+        &self,
+        first: &HalfEdge,
+        normal_a: Vec3D,
+        normal_b: Vec3D,
+    ) -> Result<f64, ModelError> {
+        let end = checked_point(&self.positions, first.destination)?;
+        let start = checked_point(&self.positions, first.origin)?;
+        let direction = normalize(sub(end, start)).ok_or_else(|| {
+            non_manifold(format!("edge {} has no finite direction", first.edge.0))
+        })?;
+        let sine = dot(cross(normal_a, normal_b), direction);
+        Ok(sine.atan2(dot(normal_a, normal_b)).to_degrees())
+    }
+
+    pub(crate) fn boundary_normals(
         &self,
         id: FaceId,
-        test: impl Fn(Vec3D) -> bool,
-    ) -> Result<bool, ModelError> {
-        if self.has_tessellation(id) {
-            for corners in self.triangulated_corners(id)? {
-                let normal = normalize(self.triangle_area_vector(id, corners)?)
-                    .ok_or_else(|| invalid_triangle_area(id))?;
-                if !test(normal) {
-                    return Ok(false);
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<BoundaryNormals, ModelError> {
+        let Some(triangles) = self.tessellated_face_with(id, step)? else {
+            return Ok(BoundaryNormals::Planar(self.face_normal_with(id, step)?));
+        };
+        let corners = &self.face(id)?.corners;
+        let mut normals = vec![None; corners.len()];
+        for &triangle in triangles {
+            step()?;
+            let triangle = triangle.map(|corner| corner as usize);
+            let normal = normalize(self.triangle_area_vector(id, triangle.map(|i| corners[i]))?)
+                .ok_or_else(|| invalid_triangle_area(id))?;
+            for i in 0..3 {
+                let from = triangle[i];
+                let to = triangle[(i + 1) % 3];
+                if (from + 1) % corners.len() == to && normals[from].replace(normal).is_some() {
+                    return Err(non_manifold(
+                        "tessellation repeats a directed boundary edge",
+                    ));
                 }
             }
-            Ok(true)
+        }
+        Ok(BoundaryNormals::Tessellated(normals))
+    }
+
+    pub(crate) fn boundary_corner(&self, half_edge: &HalfEdge) -> usize {
+        let start = self
+            .half_edges()
+            .partition_point(|edge| edge.face < half_edge.face);
+        let next = half_edge.next.0 as usize;
+        if next == start {
+            self.faces[half_edge.face.0 as usize].corners.len() - 1
         } else {
-            Ok(test(self.face_normal(id)?))
+            next - start - 1
         }
     }
 
-    pub(super) fn triangle_area_vector(
+    pub(crate) fn triangle_area_vector(
         &self,
         id: FaceId,
         corners: [Corner; 3],
@@ -183,8 +270,9 @@ impl PolyMesh {
         &self,
         id: FaceId,
         face: &Face,
+        control: CsgControl<'_>,
     ) -> Result<Vec<[usize; 3]>, ModelError> {
-        let normal = self.face_normal(id)?;
+        let normal = self.face_normal_with(id, &mut || control.check())?;
         if face.corners.len() == 3 {
             return Ok(vec![[0, 1, 2]]);
         }
@@ -203,6 +291,7 @@ impl PolyMesh {
             .corners
             .iter()
             .map(|corner| {
+                control.check()?;
                 let point = sub(checked_point(&self.positions, corner.vertex)?, origin);
                 if dot(point, normal).abs() > length(point) * 1e-9 {
                     return Err(non_manifold(format!("face {} is not planar", id.0)));
@@ -210,7 +299,9 @@ impl PolyMesh {
                 Ok([point[axes[0]], point[axes[1]]])
             })
             .collect();
-        triangulate_loops(&points?, &[]).map_err(|message| {
+        let triangles = triangulate_loops(&points?, &[]);
+        control.check()?;
+        triangles.map_err(|message| {
             non_manifold(format!("face {} triangulation failed: {message}", id.0))
         })
     }

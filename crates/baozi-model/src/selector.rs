@@ -2,10 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ModelLedger;
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
-use crate::math::{Vec3D, dot, is_finite, normalize};
-use crate::mesh::{EdgeId, Face, FaceId, PolyMesh};
+use crate::math::{Vec3D, dot, is_finite, length, normalize};
+use crate::mesh::{BoundaryNormals, EdgeId, Face, FaceId, HalfEdge, PolyMesh};
 
 /// Predicate over logical polygon faces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,18 +47,43 @@ pub enum FaceSelector {
 impl FaceSelector {
     /// Returns matching face IDs in arena order.
     pub fn select(&self, mesh: &PolyMesh) -> Result<Vec<FaceId>, ModelError> {
-        self.validate()?;
+        self.select_with_work(mesh, SelectionWork::default())
+    }
+
+    pub(crate) fn select_with_control(
+        &self,
+        mesh: &PolyMesh,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Vec<FaceId>, ModelError> {
+        self.select_with_work(mesh, SelectionWork::new(ledger, control))
+    }
+
+    fn select_with_work(
+        &self,
+        mesh: &PolyMesh,
+        mut work: SelectionWork<'_>,
+    ) -> Result<Vec<FaceId>, ModelError> {
+        self.validate(&mut work)?;
         let mut matches = Vec::new();
         for (index, face) in mesh.faces.iter().enumerate() {
             let id = FaceId(selector_index(index)?);
-            if self.matches(mesh, id, face)? {
-                matches.push(id);
+            let mut target = FaceMatch {
+                mesh,
+                id,
+                face,
+                measurements: None,
+            };
+            if self.matches(&mut target, &mut work)? {
+                work.push(&mut matches, id)?;
             }
         }
+        work.control.check()?;
         Ok(matches)
     }
 
-    fn validate(&self) -> Result<(), ModelError> {
+    fn validate(&self, work: &mut SelectionWork<'_>) -> Result<(), ModelError> {
+        work.step()?;
         match self {
             Self::Facing { dir, angle_tol_deg }
                 if normalize(*dir).is_none() || !valid_angle(*angle_tol_deg) =>
@@ -75,34 +102,45 @@ impl FaceSelector {
             Self::AreaGt(area) if !area.is_finite() || *area < 0.0 => Err(invalid_selector(
                 "area threshold must be finite and nonnegative",
             )),
-            Self::And(selectors) | Self::Or(selectors) => {
-                selectors.iter().try_for_each(Self::validate)
-            }
-            Self::Not(selector) => selector.validate(),
+            Self::And(selectors) | Self::Or(selectors) => selectors
+                .iter()
+                .try_for_each(|selector| selector.validate(work)),
+            Self::Not(selector) => selector.validate(work),
             _ => Ok(()),
         }
     }
 
-    fn matches(&self, mesh: &PolyMesh, id: FaceId, face: &Face) -> Result<bool, ModelError> {
+    fn matches(
+        &self,
+        target: &mut FaceMatch<'_>,
+        work: &mut SelectionWork<'_>,
+    ) -> Result<bool, ModelError> {
+        work.step()?;
         match self {
             Self::All => Ok(true),
             Self::Facing { dir, angle_tol_deg } => {
                 let direction =
                     normalize(*dir).ok_or_else(|| invalid_selector("invalid facing direction"))?;
                 let minimum = angle_tol_deg.to_radians().cos() - 4.0 * f64::EPSILON;
-                mesh.face_matches_normal(id, |normal| {
-                    dot(normal, direction).clamp(-1.0, 1.0) >= minimum
-                })
+                for &normal in target.measure(work)?.normals.as_slice() {
+                    work.step()?;
+                    if dot(normal, direction).clamp(-1.0, 1.0) < minimum {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             }
             Self::InBox { min, max } => {
-                for corner in &face.corners {
-                    let point = mesh
+                for corner in &target.face.corners {
+                    work.step()?;
+                    let point = target
+                        .mesh
                         .positions
                         .get(corner.vertex.0 as usize)
                         .ok_or_else(|| {
                             ModelError::new(
                                 ModelErrorKind::NonManifoldInput,
-                                format!("face {} references an invalid vertex", id.0),
+                                format!("face {} references an invalid vertex", target.id.0),
                             )
                         })?;
                     if !(0..3).all(|axis| point[axis] >= min[axis] && point[axis] <= max[axis]) {
@@ -111,12 +149,18 @@ impl FaceSelector {
                 }
                 Ok(true)
             }
-            Self::Tag(tag) => Ok(has_tag(mesh, face, tag)),
-            Self::Material(material) => Ok(face.meta.material == *material),
-            Self::AreaGt(area) => Ok(mesh.face_area(id)? > *area),
-            Self::And(selectors) => every(selectors, |selector| selector.matches(mesh, id, face)),
-            Self::Or(selectors) => any(selectors, |selector| selector.matches(mesh, id, face)),
-            Self::Not(selector) => Ok(!selector.matches(mesh, id, face)?),
+            Self::Tag(tag) => has_tag(target.mesh, target.face, tag, work),
+            Self::Material(material) => Ok(target.face.meta.material == *material),
+            Self::AreaGt(area) => {
+                let measured = target.measure(work)?.area;
+                if !measured.is_finite() || measured <= 0.0 {
+                    return Err(invalid_face_area(target.id));
+                }
+                Ok(measured > *area)
+            }
+            Self::And(selectors) => every(selectors, |selector| selector.matches(target, work)),
+            Self::Or(selectors) => any(selectors, |selector| selector.matches(target, work)),
+            Self::Not(selector) => Ok(!selector.matches(target, work)?),
         }
     }
 }
@@ -162,62 +206,87 @@ pub enum EdgeSelector {
 impl EdgeSelector {
     /// Returns matching logical edge IDs in arena order.
     pub fn select(&self, mesh: &PolyMesh) -> Result<Vec<EdgeId>, ModelError> {
-        self.validate()?;
-        mesh.ensure_adjacency()?;
+        self.select_with_work(mesh, SelectionWork::default())
+    }
+
+    pub(crate) fn select_with_control(
+        &self,
+        mesh: &PolyMesh,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Vec<EdgeId>, ModelError> {
+        self.select_with_work(mesh, SelectionWork::new(ledger, control))
+    }
+
+    fn select_with_work(
+        &self,
+        mesh: &PolyMesh,
+        mut work: SelectionWork<'_>,
+    ) -> Result<Vec<EdgeId>, ModelError> {
+        self.validate(&mut work)?;
+        mesh.ensure_adjacency_with(&mut || work.step())?;
+        let mut normals = Vec::new();
         let mut matches = Vec::new();
         for index in 0..mesh.edges().len() {
+            work.step()?;
             let id = EdgeId(selector_index(index)?);
             if mesh.is_construction_edge(id) {
                 continue;
             }
-            let [first, second] = mesh.edge_pair(id)?;
-            if self.matches(mesh, id, [first.face, second.face])? {
-                matches.push(id);
+            let mut target = EdgeMatch {
+                mesh,
+                pair: mesh.edge_pair(id)?,
+                normals: &mut normals,
+                angle: None,
+            };
+            if self.matches(&mut target, &mut work)? {
+                work.push(&mut matches, id)?;
             }
         }
+        work.control.check()?;
         Ok(matches)
     }
 
-    fn validate(&self) -> Result<(), ModelError> {
+    fn validate(&self, work: &mut SelectionWork<'_>) -> Result<(), ModelError> {
+        work.step()?;
         match self {
             Self::DihedralAngleGt(angle) if !valid_angle(*angle) => Err(invalid_selector(
                 "dihedral threshold must be from 0 to 180 degrees",
             )),
-            Self::And(selectors) | Self::Or(selectors) => {
-                selectors.iter().try_for_each(Self::validate)
-            }
-            Self::Not(selector) => selector.validate(),
+            Self::And(selectors) | Self::Or(selectors) => selectors
+                .iter()
+                .try_for_each(|selector| selector.validate(work)),
+            Self::Not(selector) => selector.validate(work),
             _ => Ok(()),
         }
     }
 
     fn matches(
         &self,
-        mesh: &PolyMesh,
-        id: EdgeId,
-        [first, second]: [FaceId; 2],
+        target: &mut EdgeMatch<'_, '_>,
+        work: &mut SelectionWork<'_>,
     ) -> Result<bool, ModelError> {
         const FLAT_ANGLE_TOLERANCE_DEG: f64 = 1e-9;
+        work.step()?;
         match self {
             Self::All => Ok(true),
-            Self::DihedralAngleGt(angle) => Ok(mesh.signed_dihedral(id)?.abs() > *angle),
-            Self::Convex => Ok(mesh.signed_dihedral(id)? > FLAT_ANGLE_TOLERANCE_DEG),
-            Self::Concave => Ok(mesh.signed_dihedral(id)? < -FLAT_ANGLE_TOLERANCE_DEG),
+            Self::DihedralAngleGt(angle) => Ok(target.angle(work)?.abs() > *angle),
+            Self::Convex => Ok(target.angle(work)? > FLAT_ANGLE_TOLERANCE_DEG),
+            Self::Concave => Ok(target.angle(work)? < -FLAT_ANGLE_TOLERANCE_DEG),
             Self::FaceTag { tag, match_mode } => {
-                let first = has_tag(mesh, &mesh.faces[first.0 as usize], tag);
-                let second = has_tag(mesh, &mesh.faces[second.0 as usize], tag);
-                Ok(match match_mode {
-                    AdjacentFaceMatch::Any => first || second,
-                    AdjacentFaceMatch::Both => first && second,
-                })
+                let [first, second] = target
+                    .pair
+                    .map(|edge| &target.mesh.faces[edge.face.0 as usize]);
+                let first = has_tag(target.mesh, first, tag, work)?;
+                match match_mode {
+                    AdjacentFaceMatch::Any if first => Ok(true),
+                    AdjacentFaceMatch::Both if !first => Ok(false),
+                    _ => has_tag(target.mesh, second, tag, work),
+                }
             }
-            Self::And(selectors) => every(selectors, |selector| {
-                selector.matches(mesh, id, [first, second])
-            }),
-            Self::Or(selectors) => any(selectors, |selector| {
-                selector.matches(mesh, id, [first, second])
-            }),
-            Self::Not(selector) => Ok(!selector.matches(mesh, id, [first, second])?),
+            Self::And(selectors) => every(selectors, |selector| selector.matches(target, work)),
+            Self::Or(selectors) => any(selectors, |selector| selector.matches(target, work)),
+            Self::Not(selector) => Ok(!selector.matches(target, work)?),
         }
     }
 }
@@ -260,10 +329,179 @@ impl SelectorAssertion {
     }
 }
 
-fn has_tag(mesh: &PolyMesh, face: &Face, tag: &str) -> bool {
-    mesh.tags
-        .get(tag)
-        .is_some_and(|id| face.meta.tags.contains(&id))
+#[derive(Default)]
+struct SelectionWork<'a> {
+    ledger: Option<&'a mut ModelLedger>,
+    control: CsgControl<'a>,
+    until_poll: usize,
+}
+
+impl<'a> SelectionWork<'a> {
+    fn new(ledger: &'a mut ModelLedger, control: CsgControl<'a>) -> Self {
+        Self {
+            ledger: Some(ledger),
+            control,
+            until_poll: 0,
+        }
+    }
+
+    fn step(&mut self) -> Result<(), ModelError> {
+        if self.until_poll == 0 {
+            self.control.check()?;
+            self.until_poll = 256;
+        }
+        self.until_poll -= 1;
+        if let Some(ledger) = &mut self.ledger {
+            ledger.charge_work(1)?;
+        }
+        Ok(())
+    }
+
+    fn reserve<T>(&mut self, count: usize) -> Result<(), ModelError> {
+        if let Some(ledger) = &mut self.ledger {
+            ledger.charge_buffer(count, size_of::<T>())?;
+        }
+        Ok(())
+    }
+
+    fn push<T>(&mut self, items: &mut Vec<T>, item: T) -> Result<(), ModelError> {
+        if items.len() == items.capacity() {
+            let capacity = items
+                .capacity()
+                .checked_mul(2)
+                .ok_or_else(crate::budget::overflow)?
+                .max(4);
+            self.reserve::<T>(capacity)?;
+            items
+                .try_reserve_exact(capacity - items.len())
+                .map_err(|_| crate::budget::overflow())?;
+        }
+        items.push(item);
+        Ok(())
+    }
+}
+
+struct FaceMatch<'a> {
+    mesh: &'a PolyMesh,
+    id: FaceId,
+    face: &'a Face,
+    measurements: Option<FaceMeasurements>,
+}
+
+struct FaceMeasurements {
+    area: f64,
+    normals: FaceNormals,
+}
+
+enum FaceNormals {
+    One(Vec3D),
+    Many(Vec<Vec3D>),
+}
+
+impl FaceNormals {
+    fn as_slice(&self) -> &[Vec3D] {
+        match self {
+            Self::One(normal) => std::slice::from_ref(normal),
+            Self::Many(normals) => normals,
+        }
+    }
+}
+
+impl FaceMatch<'_> {
+    fn measure(&mut self, work: &mut SelectionWork<'_>) -> Result<&FaceMeasurements, ModelError> {
+        if let Some(ref measurements) = self.measurements {
+            return Ok(measurements);
+        }
+        let invalid = || invalid_face_area(self.id);
+        let (area, normals) = if let Some(triangles) = self
+            .mesh
+            .tessellated_face_with(self.id, &mut || work.step())?
+        {
+            work.reserve::<Vec3D>(triangles.len())?;
+            let mut normals = Vec::with_capacity(triangles.len());
+            let mut area = 0.0;
+            for triangle in triangles {
+                work.step()?;
+                let corners = triangle.map(|i| self.face.corners[i as usize]);
+                let vector = self.mesh.triangle_area_vector(self.id, corners)?;
+                area += length(vector) * 0.5;
+                normals.push(normalize(vector).ok_or_else(invalid)?);
+            }
+            (area, FaceNormals::Many(normals))
+        } else {
+            let vector = self
+                .mesh
+                .face_area_vector_with(self.id, &mut || work.step())?;
+            (
+                length(vector) * 0.5,
+                FaceNormals::One(normalize(vector).ok_or_else(invalid)?),
+            )
+        };
+        Ok(self.measurements.insert(FaceMeasurements { area, normals }))
+    }
+}
+
+fn invalid_face_area(id: FaceId) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::NonManifoldInput,
+        format!("face {} has zero or non-finite area", id.0),
+    )
+}
+
+struct EdgeMatch<'mesh, 'cache> {
+    mesh: &'mesh PolyMesh,
+    pair: [&'mesh HalfEdge; 2],
+    normals: &'cache mut Vec<Option<BoundaryNormals>>,
+    angle: Option<f64>,
+}
+
+impl EdgeMatch<'_, '_> {
+    fn angle(&mut self, work: &mut SelectionWork<'_>) -> Result<f64, ModelError> {
+        if let Some(angle) = self.angle {
+            return Ok(angle);
+        }
+        if self.normals.is_empty() {
+            work.reserve::<Option<BoundaryNormals>>(self.mesh.faces.len())?;
+            self.normals.resize_with(self.mesh.faces.len(), || None);
+        }
+        let [a, b] = self.pair.map(|edge| {
+            let cached = &mut self.normals[edge.face.0 as usize];
+            if cached.is_none() {
+                if self.mesh.has_tessellation(edge.face) {
+                    work.reserve::<Option<Vec3D>>(
+                        self.mesh.faces[edge.face.0 as usize].corners.len(),
+                    )?;
+                }
+                *cached = Some(self.mesh.boundary_normals(edge.face, &mut || work.step())?);
+            }
+            cached
+                .as_ref()
+                .expect("boundary normals were cached")
+                .normal_at(self.mesh.boundary_corner(edge))
+        });
+        let angle = self
+            .mesh
+            .signed_dihedral_from_normals(self.pair[0], a?, b?)?;
+        self.angle = Some(angle);
+        Ok(angle)
+    }
+}
+
+fn has_tag(
+    mesh: &PolyMesh,
+    face: &Face,
+    tag: &str,
+    work: &mut SelectionWork<'_>,
+) -> Result<bool, ModelError> {
+    if let Some(id) = mesh.tags.get(tag) {
+        for &candidate in &face.meta.tags {
+            work.step()?;
+            if candidate == id {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn every<T>(
@@ -305,4 +543,34 @@ fn selector_index(index: usize) -> Result<u32, ModelError> {
             "selector index capacity exceeded",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ModelBudget, primitives::make_box};
+
+    #[test]
+    fn selector_work_limit_counts_nested_predicate_visits() {
+        let mesh = make_box([2.0; 3]).unwrap();
+        let budget = ModelBudget {
+            max_triangles: 0,
+            ..ModelBudget::default()
+        };
+        let faces = FaceSelector::Or(vec![FaceSelector::Tag("absent".into()); 700]);
+        let edges = EdgeSelector::Or(vec![EdgeSelector::Concave; 700]);
+        assert!(faces.select(&mesh).unwrap().is_empty());
+        assert!(edges.select(&mesh).unwrap().is_empty());
+        let control = CsgControl::default();
+        let face_error = faces
+            .select_with_control(&mesh, &mut ModelLedger::new(&budget), control)
+            .unwrap_err();
+        let edge_error = edges
+            .select_with_control(&mesh, &mut ModelLedger::new(&budget), control)
+            .unwrap_err();
+        for error in [face_error, edge_error] {
+            assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+            assert!(error.message.contains("work steps"));
+        }
+    }
 }

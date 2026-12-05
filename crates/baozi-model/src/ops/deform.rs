@@ -1,8 +1,10 @@
 //! Spatial deformation of a solid and its named attachment frames.
 
-use super::{charge_mesh, charge_tags, invalid, poll, slice_along_axis};
+use super::slice::{check_slice_segments, slice_along_axis_with_control};
+use super::{charge_mesh, charge_tags, invalid};
 use crate::budget::product;
-use crate::math::{Vec3D, add, cross, dot, is_finite, mul_scalar, sub};
+use crate::csg::CsgControl;
+use crate::math::{Vec3D, add, cross, dot, is_finite, mul_scalar, normalize, sub};
 use crate::mesh::{FaceId, PolyMesh};
 use crate::socket::{Aabb64, Socket, SocketFrame};
 use crate::{ModelError, ModelLedger};
@@ -122,7 +124,7 @@ impl Mapping {
             || !is_finite(bounds.max)
             || (0..3).any(|i| bounds.min[i] > bounds.max[i])
             || !span.is_finite()
-            || span <= f64::EPSILON
+            || span <= 0.0
         {
             return Err(invalid(
                 "deform requires ordered finite bounds and positive axial span",
@@ -277,46 +279,71 @@ pub fn make_deform(
     ledger: &mut ModelLedger,
     cancel: Option<&CancellationToken>,
 ) -> Result<PolyMesh, ModelError> {
-    poll(cancel)?;
+    make_deform_with_control(
+        source,
+        deform,
+        segments,
+        ledger,
+        CsgControl {
+            cancel,
+            deadline: None,
+        },
+    )
+}
+
+pub(crate) fn make_deform_with_control(
+    source: &PolyMesh,
+    deform: DeformKind,
+    segments: Option<u32>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
+    control.check()?;
     let map = Mapping::new(
         source
             .aabb()
             .ok_or_else(|| invalid("empty or non-finite mesh"))?,
         deform,
     )?;
-    let mut mesh = if let Some(n) = segments {
-        slice_along_axis(source, map.axis, n, ledger, cancel)?
+    let identity = map.identity();
+    let mut mesh = if let Some(n) = segments.filter(|_| !identity) {
+        slice_along_axis_with_control(source, map.axis, n, ledger, control)?
     } else {
-        source.validate_surface_mesh(ledger, cancel)?;
+        if let Some(n) = segments {
+            check_slice_segments(n, ledger)?;
+        }
+        source.validate_surface_mesh_with_control(ledger, control)?;
         charge_mesh(
             ledger,
             source.positions.len(),
             source.faces.len(),
             source.half_edges().len(),
         )?;
-        charge_tags(source, ledger)?;
+        charge_tags(source, ledger, control)?;
         for face in &source.faces {
+            control.check()?;
             ledger.charge_buffer(face.meta.tags.len(), 4)?;
         }
         source.clone()
     };
-    if map.identity() {
-        mesh.validate_surface_mesh(ledger, cancel)?;
+    control.check()?;
+    if identity {
         return Ok(mesh);
     }
     ledger.charge_buffer(mesh.positions.len(), size_of::<Vec3D>())?;
     let mut positions = Vec::with_capacity(mesh.positions.len());
     for &p in &mesh.positions {
-        poll(cancel)?;
+        control.check()?;
         positions.push(map.sample(p)?.point);
     }
     let a = map.axis.index();
     for i in 0..mesh.faces.len() {
-        poll(cancel)?;
+        control.check()?;
         let face = &mesh.faces[i];
         let id = FaceId(i as u32);
         let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
         for c in &face.corners {
+            control.check()?;
             let s = mesh.positions[c.vertex.0 as usize][a];
             min = min.min(s);
             max = max.max(s);
@@ -325,9 +352,9 @@ pub fn make_deform(
         let n = face.corners.len();
         ledger.charge_work(product(n, n)?)?;
         ledger.charge_buffer(n, 256)?;
-        let triangles = mesh.triangulate_face(id)?;
+        let triangles = mesh.triangulate_face_with_control(id, control)?;
         for &tri in &triangles {
-            poll(cancel)?;
+            control.check()?;
             let indices = tri.map(|c| face.corners[c].vertex.0 as usize);
             let [p, q, r] = indices.map(|v| mesh.positions[v]);
             let [x, y, z] = indices.map(|v| positions[v]);
@@ -336,9 +363,9 @@ pub fn make_deform(
             let mut center = add(p, add(mul_scalar(pq, 1. / 3.), mul_scalar(pr, 1. / 3.)));
             center[a] = center[a].clamp(min, max);
             let sample = map.sample(center)?;
-            let expected = cross(sample.tangent(pq), sample.tangent(pr));
-            let orientation = dot(expected, cross(sub(y, x), sub(z, x)));
-            if !orientation.is_finite() || orientation <= 0. {
+            let expected = normalize(cross(sample.tangent(pq), sample.tangent(pr)));
+            let actual = normalize(cross(sub(y, x), sub(z, x)));
+            if !expected.zip(actual).is_some_and(|(a, b)| dot(a, b) > 0.0) {
                 return Err(invalid(format!("deform inverts a triangle of face {i}")));
             }
         }
@@ -352,7 +379,7 @@ pub fn make_deform(
         mesh.faces[i].meta.uv_basis = None;
     }
     mesh.positions = positions;
-    mesh.validate_surface_mesh(ledger, cancel)?;
+    mesh.validate_surface_mesh_with_control(ledger, control)?;
     Ok(mesh)
 }
 
@@ -363,10 +390,21 @@ pub fn deform_sockets(
     source_bounds: Aabb64,
     deform: DeformKind,
 ) -> Result<Vec<Socket>, ModelError> {
+    deform_sockets_with_control(sockets, source_bounds, deform, CsgControl::default())
+}
+
+pub(crate) fn deform_sockets_with_control(
+    sockets: &[Socket],
+    source_bounds: Aabb64,
+    deform: DeformKind,
+    control: CsgControl<'_>,
+) -> Result<Vec<Socket>, ModelError> {
+    control.check()?;
     let map = Mapping::new(source_bounds, deform)?;
     sockets
         .iter()
         .map(|socket| {
+            control.check()?;
             let sample = map
                 .sample(socket.origin)
                 .map_err(|err| err.at_node(&socket.name))?;

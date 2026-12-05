@@ -10,8 +10,9 @@ pub(super) enum Numeric {
 }
 
 pub(super) fn exact_float(n: i64) -> Result<f64, ModelError> {
-    if n.unsigned_abs() <= (1_u64 << 53) {
-        Ok(n as f64)
+    let promoted = n as f64;
+    if promoted.is_finite() && (promoted as i128) == i128::from(n) {
+        Ok(promoted)
     } else {
         Err(invalid(
             "integer cannot be promoted to float without precision loss",

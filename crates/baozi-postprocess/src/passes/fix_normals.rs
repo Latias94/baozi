@@ -134,6 +134,9 @@ struct Shell {
     bounds: nesting::Bounds,
     frame: PositionFrame,
     volume: SignedSum,
+    keep_area: f64,
+    flip_area: f64,
+    has_edits: bool,
 }
 
 struct ClosedShells<Id> {
@@ -169,10 +172,17 @@ fn shell_repairs<Id: RowIndex>(
             if invalid_normals {
                 return Err(PostProcessError::invalid("invalid triangle normal count"));
             }
-            let area =
-                shell
-                    .frame
-                    .face_area(primitive, face, invert_cross ^ face_reversed[global_face]);
+            let reversed = face_reversed[global_face];
+            let area = shell
+                .frame
+                .face_area(primitive, face, invert_cross ^ reversed);
+            let mag = area[0].hypot(area[1]).hypot(area[2]);
+            if reversed {
+                shell.flip_area += mag;
+                shell.has_edits = true;
+            } else {
+                shell.keep_area += mag;
+            }
             let point = primitive
                 .positions
                 .get_f64(primitive.vertex_index(3 * face));
@@ -186,7 +196,11 @@ fn shell_repairs<Id: RowIndex>(
                         alignment.add(dot(normal, area));
                     }
                 }
-                normal_alignment[global_face] = alignment.negative();
+                let negative = alignment.negative();
+                if negative == Some(true) {
+                    shell.has_edits = true;
+                }
+                normal_alignment[global_face] = negative;
             }
         }
     }
@@ -328,6 +342,9 @@ fn closed_shells<Id: RowIndex>(
                 scale: if scale > 0.0 { scale } else { 1.0 },
             },
             volume: SignedSum::default(),
+            keep_area: 0.0,
+            flip_area: 0.0,
+            has_edits: false,
         });
     }
     Ok(ClosedShells {

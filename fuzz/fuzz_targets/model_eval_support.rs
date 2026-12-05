@@ -13,7 +13,7 @@ use baozi::eval::{
 };
 use baozi::import::ImportErrorKind;
 use baozi::model::{
-    CompileOptions, CompiledModel, ModelBudget, ModelError, ModelErrorKind, Recipe, compile_recipe,
+    CompileOptions, CompiledModel, ModelBudget, ModelError, Recipe, compile_recipe,
     csg::CsgControl, external::NoopAssetResolver, recipe::ParamValue,
 };
 use baozi::scene::{LogicalMesh, TopologyKind};
@@ -54,10 +54,11 @@ pub fn fuzz_model_recipe_compile(data: &[u8]) {
 fn compile_and_audit(recipe: &Recipe) -> Result<CompiledModel, ModelError> {
     let canonical = recipe.to_canonical_json().unwrap();
     let digest = recipe.digest().unwrap();
-    match Recipe::from_json_bounded(canonical.as_bytes(), &RECIPE_BUDGET) {
-        Ok(roundtrip) => assert_eq!(roundtrip.digest().unwrap(), digest),
-        // Making defaults explicit can push an otherwise valid input over the byte limit.
-        Err(error) => assert_eq!(error.kind, ModelErrorKind::BudgetExceeded),
+    // Making defaults explicit can push an otherwise valid input over the byte limit.
+    if canonical.len() <= RECIPE_BUDGET.max_recipe_bytes {
+        let roundtrip = Recipe::from_json_bounded(canonical.as_bytes(), &RECIPE_BUDGET)
+            .expect("canonical recipe within the byte budget must reparse");
+        assert_eq!(roundtrip.digest().unwrap(), digest);
     }
     let compiled = compile_recipe(
         recipe,
@@ -179,6 +180,7 @@ fn audit_and_preview(scene: &Scene) -> (Option<Result<AuditReport, EvalError>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use baozi::model::ModelErrorKind;
 
     #[test]
     fn model_seeds_compile() {
@@ -189,6 +191,36 @@ mod tests {
         ] {
             let recipe = Recipe::from_json_bounded(seed, &RECIPE_BUDGET).unwrap();
             compile_and_audit(&recipe).unwrap();
+        }
+    }
+
+    #[test]
+    fn canonical_recipe_roundtrip_preserves_digest() {
+        let seed = include_bytes!("../corpus/model_recipe_compile/box.json");
+        let recipe = Recipe::from_json_bounded(seed, &RECIPE_BUDGET).unwrap();
+        let canonical = recipe.to_canonical_json().unwrap();
+        assert!(canonical.len() <= RECIPE_BUDGET.max_recipe_bytes);
+        let roundtrip = Recipe::from_json_bounded(canonical.as_bytes(), &RECIPE_BUDGET).unwrap();
+        let digest = recipe.digest().unwrap();
+        assert_eq!(roundtrip.digest().unwrap(), digest);
+        assert_eq!(compile_and_audit(&recipe).unwrap().recipe_digest, digest);
+    }
+
+    #[test]
+    fn explicit_defaults_can_exceed_canonical_byte_budget() {
+        let prefix = r#"{"schema_version":1,"name":""#;
+        let suffix = r#"","defs":{"box":{"op":"box","size":[1,1,1]}},"roots":[{"source":"box"}]}"#;
+        let name = "x".repeat(RECIPE_BUDGET.max_recipe_bytes - prefix.len() - suffix.len());
+        let input = format!("{prefix}{name}{suffix}");
+        let recipe = Recipe::from_json_bounded(input.as_bytes(), &RECIPE_BUDGET).unwrap();
+        let canonical = recipe.to_canonical_json().unwrap();
+        assert!(canonical.len() > RECIPE_BUDGET.max_recipe_bytes);
+        for error in [
+            Recipe::from_json_bounded(canonical.as_bytes(), &RECIPE_BUDGET).unwrap_err(),
+            compile_and_audit(&recipe).expect_err("canonical compile byte limit"),
+        ] {
+            assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+            assert!(error.message.contains("recipe") && error.message.contains("byte"));
         }
     }
 

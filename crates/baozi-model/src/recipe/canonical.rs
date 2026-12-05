@@ -1,50 +1,50 @@
 use serde::Serialize;
-use serde_json::ser::{CompactFormatter, Formatter};
+use serde::ser::{self, SerializeSeq, SerializeStruct};
 use serde_json::value::RawValue;
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
-use super::{InstanceNode, NodeDef, Recipe, SCHEMA_VERSION, TrackValues, TransformDef};
+use super::{InstanceNode, NodeDef, Recipe, SCHEMA_VERSION};
 use crate::budget::ModelLedger;
+use crate::builder::{check_json_depth, check_recipe_depth};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::ops::DeformKind;
-use crate::profile::Profile2D;
-use crate::selector::{EdgeSelector, FaceSelector};
 
-pub(super) fn parse_raw(
-    bytes: &[u8],
-    ledger: &mut ModelLedger,
-    max_params: usize,
-) -> Result<Value, ModelError> {
+pub(super) fn parse_raw(bytes: &[u8], ledger: &mut ModelLedger) -> Result<Value, ModelError> {
     ledger.charge_recipe_bytes(bytes.len())?;
     ledger.charge_memory(bytes.len())?;
     let mut parser = JsonParser {
         remaining: bytes,
         ledger,
-        max_params,
     };
-    let value = parser.value(0, false)?;
+    let value = parser.value(0, Position::Root)?;
     parser.space();
     if !parser.remaining.is_empty() {
         return Err(parser.invalid());
     }
+    let version = value.get("schema_version");
+    if let Some(version) = version.and_then(Value::as_u64) {
+        check_version(version)?;
+    } else if let Some(version) = version.and_then(Value::as_i64) {
+        return Err(unsupported_version(version));
+    } else {
+        return Err(ModelError::new(
+            ModelErrorKind::InvalidRecipe,
+            "schema_version must be an integer",
+        ));
+    }
     Ok(value)
 }
 
-pub(super) fn finish(value: Value, ledger: &mut ModelLedger) -> Result<Recipe, ModelError> {
-    if let Some(version) = value.get("schema_version").and_then(Value::as_u64) {
-        check_version(version)?;
-    }
-    let recipe: Recipe = serde_json::from_value(value).map_err(invalid_json)?;
-    charge_recipe_structure(&recipe, ledger)?;
-    normalize(recipe)
+pub(super) fn finish(value: Value) -> Result<Recipe, ModelError> {
+    normalize(serde_json::from_value(value).map_err(invalid_json)?)
 }
 
 pub(crate) fn charge_recipe_structure(
     recipe: &Recipe,
     ledger: &mut ModelLedger,
 ) -> Result<(), ModelError> {
+    check_recipe_depth(recipe)?;
     ledger.charge_nodes(recipe.defs.len())?;
     charge_placements(&recipe.roots, 1, ledger)?;
     for node in recipe.defs.values() {
@@ -79,10 +79,36 @@ fn check_version(version: u64) -> Result<(), ModelError> {
     if version == u64::from(SCHEMA_VERSION) {
         Ok(())
     } else {
-        Err(ModelError::new(
-            ModelErrorKind::UnsupportedSchemaVersion,
-            format!("recipe schema version {version}; supported version is {SCHEMA_VERSION}"),
-        ))
+        Err(unsupported_version(version))
+    }
+}
+
+fn unsupported_version(version: impl std::fmt::Display) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::UnsupportedSchemaVersion,
+        format!("recipe schema version {version}; supported version is {SCHEMA_VERSION}"),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Position {
+    Root,
+    Defs,
+    Def,
+    Placements(usize),
+    Placement(usize),
+    Other,
+}
+
+impl Position {
+    fn field(self, key: &str) -> Self {
+        match (self, key) {
+            (Self::Root, "defs") => Self::Defs,
+            (Self::Root, "roots") | (Self::Def, "children") => Self::Placements(1),
+            (Self::Defs, _) => Self::Def,
+            (Self::Placement(depth), "children") => Self::Placements(depth + 1),
+            _ => Self::Other,
+        }
     }
 }
 
@@ -90,7 +116,6 @@ fn check_version(version: u64) -> Result<(), ModelError> {
 struct JsonParser<'a, 'b> {
     remaining: &'a [u8],
     ledger: &'b mut ModelLedger,
-    max_params: usize,
 }
 
 impl JsonParser<'_, '_> {
@@ -147,18 +172,19 @@ impl JsonParser<'_, '_> {
         Err(self.invalid())
     }
 
-    fn value(&mut self, depth: usize, params: bool) -> Result<Value, ModelError> {
-        if depth >= 256 {
-            return Err(ModelError::new(
-                ModelErrorKind::BudgetExceeded,
-                "recipe JSON nesting exceeds 256 levels",
-            ));
+    fn value(&mut self, depth: usize, position: Position) -> Result<Value, ModelError> {
+        check_json_depth(depth)?;
+        if matches!(position, Position::Def | Position::Placement(_)) {
+            self.ledger.charge_nodes(1)?;
+        }
+        if let Position::Placement(depth) = position {
+            self.ledger.check_depth(depth)?;
         }
         self.ledger.charge_memory(size_of::<Value>())?;
         self.space();
         match self.remaining.first() {
-            Some(b'{') => self.object(depth, params),
-            Some(b'[') => self.array(depth),
+            Some(b'{') => self.object(depth, position),
+            Some(b'[') => self.array(depth, position),
             Some(b'"') => self.string().map(Value::String),
             Some(b'-' | b'0'..=b'9') => {
                 let end = self
@@ -190,17 +216,11 @@ impl JsonParser<'_, '_> {
         Ok(value)
     }
 
-    fn object(&mut self, depth: usize, params: bool) -> Result<Value, ModelError> {
+    fn object(&mut self, depth: usize, position: Position) -> Result<Value, ModelError> {
         self.expect(b'{')?;
         let mut object = Map::new();
         if !self.take(b'}') {
             loop {
-                if params && object.len() >= self.max_params {
-                    return Err(ModelError::new(
-                        ModelErrorKind::BudgetExceeded,
-                        "parameter declaration count exceeds limit",
-                    ));
-                }
                 let key = self.string()?;
                 if object.contains_key(&key) {
                     return Err(ModelError::new(
@@ -210,7 +230,7 @@ impl JsonParser<'_, '_> {
                 }
                 self.expect(b':')?;
                 self.ledger.charge_memory(size_of::<String>())?;
-                let value = self.value(depth + 1, depth == 0 && key == "params")?;
+                let value = self.value(depth + 1, position.field(&key))?;
                 object.insert(key, value);
                 if self.take(b'}') {
                     break;
@@ -221,12 +241,16 @@ impl JsonParser<'_, '_> {
         Ok(Value::Object(object))
     }
 
-    fn array(&mut self, depth: usize) -> Result<Value, ModelError> {
+    fn array(&mut self, depth: usize, position: Position) -> Result<Value, ModelError> {
         self.expect(b'[')?;
         let mut array = Vec::new();
+        let element = match position {
+            Position::Placements(depth) => Position::Placement(depth),
+            _ => Position::Other,
+        };
         if !self.take(b']') {
             loop {
-                array.push(self.value(depth + 1, false)?);
+                array.push(self.value(depth + 1, element)?);
                 if self.take(b']') {
                     break;
                 }
@@ -253,50 +277,343 @@ fn parse_number(token: &str) -> Result<Number, ModelError> {
 }
 
 pub(super) fn json(recipe: &Recipe) -> Result<String, ModelError> {
-    let normalized = normalize(recipe.clone())?;
-    let mut value = serde_json::to_value(normalized).map_err(invalid_json)?;
-    value.sort_all_objects();
-    serde_json::to_string(&value).map_err(invalid_json)
+    encode(recipe, None)
 }
 
 pub(super) fn json_bounded(
     recipe: &Recipe,
     ledger: &mut ModelLedger,
 ) -> Result<String, ModelError> {
-    // Key ordering does not affect compact JSON length. Match the canonical
-    // Value representation of floating-point numbers during a counting pass.
-    let remaining = ledger
-        .budget()
-        .max_recipe_bytes
-        .saturating_sub(ledger.usage().recipe_bytes)
-        .min(
-            ledger
-                .budget()
-                .max_memory_bytes
-                .saturating_sub(ledger.usage().memory_bytes),
-        );
-    let mut preflight = CountingWriter { remaining };
-    recipe
-        .serialize(&mut serde_json::Serializer::with_formatter(
-            &mut preflight,
-            CanonicalNumbers,
-        ))
-        .map_err(bounded_json_error)?;
-    let size = remaining - preflight.remaining;
-    ledger.charge_recipe_bytes(size)?;
-    ledger.charge_memory(size)?;
-    json(recipe)
+    encode(recipe, Some(ledger))
 }
 
-struct CanonicalNumbers;
+fn encode(recipe: &Recipe, ledger: Option<&mut ModelLedger>) -> Result<String, ModelError> {
+    check_version(u64::from(recipe.schema_version))?;
+    check_recipe_depth(recipe)?;
+    for (name, material) in &recipe.materials {
+        material.validate().map_err(|error| error.at_node(name))?;
+    }
+    let limit = ledger.as_ref().map_or(usize::MAX, |ledger| {
+        let budget = ledger.budget();
+        let usage = ledger.usage();
+        budget
+            .max_recipe_bytes
+            .saturating_sub(usage.recipe_bytes)
+            .min(budget.max_memory_bytes.saturating_sub(usage.memory_bytes))
+    });
+    let mut counter = CountingWriter { remaining: limit };
+    write_canonical(&mut counter, recipe).map_err(bounded_json_error)?;
+    let len = limit - counter.remaining;
+    if let Some(ledger) = ledger {
+        ledger.charge_recipe_bytes(len)?;
+        ledger.charge_memory(len)?;
+    }
+    // Transfer the exact-capacity UTF-8 buffer directly to the String.
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(len)
+        .map_err(|error| ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string()))?;
+    write_canonical(&mut output, recipe).map_err(invalid_json)?;
+    String::from_utf8(output)
+        .map_err(|error| ModelError::new(ModelErrorKind::InvalidRecipe, error.to_string()))
+}
 
-impl Formatter for CanonicalNumbers {
-    fn write_f32<W: ?Sized + Write>(&mut self, writer: &mut W, value: f32) -> io::Result<()> {
-        self.write_f64(writer, f64::from(value))
+// Serde supplies the recipe's field names and shape. Derived structs may visit
+// fields out of order, so replay just their shallow fields to stream one sorted
+// field at a time. Skipped fields never visit their nested values. The recipe's
+// dynamic maps are BTreeMaps and can be streamed in their existing key order.
+fn write_canonical<W: Write, T: Serialize + ?Sized>(
+    output: &mut W,
+    value: &T,
+) -> serde_json::Result<()> {
+    let mut writer = CanonicalWriter {
+        output,
+        key: None,
+        next_key: None,
+        end: b"",
+        first: true,
+    };
+    value.serialize(&mut writer)?;
+    while let Some(key) = writer.next_key.take() {
+        writer.key = Some(key);
+        value.serialize(&mut writer)?;
+    }
+    writer
+        .output
+        .write_all(writer.end)
+        .map_err(serde_json::Error::io)
+}
+
+struct CanonicalWriter<'a, W> {
+    output: &'a mut W,
+    key: Option<&'static str>,
+    next_key: Option<&'static str>,
+    end: &'static [u8],
+    first: bool,
+}
+
+impl<W: Write> CanonicalWriter<'_, W> {
+    fn raw(&mut self, text: &[u8]) -> serde_json::Result<()> {
+        self.output.write_all(text).map_err(serde_json::Error::io)
     }
 
-    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
-        CompactFormatter.write_f64(writer, if value == 0.0 { 0.0 } else { value })
+    fn separator(&mut self) -> serde_json::Result<()> {
+        if !std::mem::replace(&mut self.first, false) {
+            self.raw(b",")?;
+        }
+        Ok(())
+    }
+
+    fn member<T: Serialize + ?Sized>(&mut self, key: &T) -> serde_json::Result<()> {
+        self.separator()?;
+        serde_json::to_writer(&mut *self.output, key)?;
+        self.raw(b":")
+    }
+
+    fn variant(&mut self, name: &str) -> serde_json::Result<()> {
+        self.raw(b"{")?;
+        serde_json::to_writer(&mut *self.output, name)?;
+        self.raw(b":")
+    }
+}
+
+macro_rules! serialize_scalars {
+    ($($method:ident($ty:ty)),+ $(,)?) => {$(
+        fn $method(self, value: $ty) -> serde_json::Result<()> {
+            serde_json::to_writer(&mut *self.output, &value)
+        }
+    )+};
+}
+
+impl<W: Write> ser::Serializer for &mut CanonicalWriter<'_, W> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = ser::Impossible<(), Self::Error>;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    serialize_scalars!(
+        serialize_bool(bool),
+        serialize_i8(i8),
+        serialize_i16(i16),
+        serialize_i32(i32),
+        serialize_i64(i64),
+        serialize_i128(i128),
+        serialize_u8(u8),
+        serialize_u16(u16),
+        serialize_u32(u32),
+        serialize_u64(u64),
+        serialize_u128(u128),
+        serialize_char(char),
+        serialize_str(&str),
+        serialize_bytes(&[u8]),
+    );
+
+    fn serialize_f32(self, value: f32) -> serde_json::Result<()> {
+        self.serialize_f64(f64::from(value))
+    }
+
+    fn serialize_f64(self, value: f64) -> serde_json::Result<()> {
+        if !value.is_finite() {
+            return Err(ser::Error::custom("recipe floats must be finite"));
+        }
+        serde_json::to_writer(&mut *self.output, &if value == 0.0 { 0.0 } else { value })
+    }
+
+    fn serialize_none(self) -> serde_json::Result<()> {
+        self.serialize_unit()
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> serde_json::Result<()> {
+        value.serialize(self)
+    }
+
+    fn serialize_unit(self) -> serde_json::Result<()> {
+        self.raw(b"null")
+    }
+
+    fn serialize_unit_struct(self, _: &'static str) -> serde_json::Result<()> {
+        self.serialize_unit()
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        name: &'static str,
+    ) -> serde_json::Result<()> {
+        self.serialize_str(name)
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        name: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        self.variant(name)?;
+        write_canonical(self.output, value)?;
+        self.raw(b"}")
+    }
+
+    fn serialize_seq(self, _: Option<usize>) -> serde_json::Result<Self> {
+        self.raw(b"[")?;
+        self.end = b"]";
+        Ok(self)
+    }
+
+    fn serialize_tuple(self, len: usize) -> serde_json::Result<Self> {
+        self.serialize_seq(Some(len))
+    }
+
+    fn serialize_tuple_struct(self, _: &'static str, len: usize) -> serde_json::Result<Self> {
+        self.serialize_tuple(len)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self::SerializeTupleVariant> {
+        Err(ser::Error::custom(
+            "tuple variants are outside the recipe schema",
+        ))
+    }
+
+    fn serialize_map(self, _: Option<usize>) -> serde_json::Result<Self> {
+        self.raw(b"{")?;
+        self.end = b"}";
+        Ok(self)
+    }
+
+    fn serialize_struct(self, _: &'static str, _: usize) -> serde_json::Result<Self> {
+        if self.key.is_none() {
+            self.raw(b"{")?;
+            self.end = b"}";
+        }
+        Ok(self)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        name: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self> {
+        if self.key.is_none() {
+            self.variant(name)?;
+            self.raw(b"{")?;
+            self.end = b"}}";
+        }
+        Ok(self)
+    }
+}
+
+impl<W: Write> SerializeSeq for &mut CanonicalWriter<'_, W> {
+    type Ok = ();
+    type Error = serde_json::Error;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> serde_json::Result<()> {
+        self.separator()?;
+        write_canonical(self.output, value)
+    }
+
+    fn end(self) -> serde_json::Result<()> {
+        Ok(())
+    }
+}
+
+macro_rules! forward_elements {
+    ($($compound:ident => $method:ident),+ $(,)?) => {$(
+        impl<W: Write> ser::$compound for &mut CanonicalWriter<'_, W> {
+            type Ok = ();
+            type Error = serde_json::Error;
+
+            fn $method<T: Serialize + ?Sized>(&mut self, value: &T) -> serde_json::Result<()> {
+                SerializeSeq::serialize_element(self, value)
+            }
+
+            fn end(self) -> serde_json::Result<()> {
+                Ok(())
+            }
+        }
+    )+};
+}
+
+forward_elements!(SerializeTuple => serialize_element, SerializeTupleStruct => serialize_field);
+
+impl<W: Write> ser::SerializeMap for &mut CanonicalWriter<'_, W> {
+    type Ok = ();
+    type Error = serde_json::Error;
+
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> serde_json::Result<()> {
+        self.member(key)
+    }
+
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> serde_json::Result<()> {
+        write_canonical(self.output, value)
+    }
+
+    fn end(self) -> serde_json::Result<()> {
+        Ok(())
+    }
+}
+
+impl<W: Write> SerializeStruct for &mut CanonicalWriter<'_, W> {
+    type Ok = ();
+    type Error = serde_json::Error;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        if self.key == Some(key) {
+            self.member(key)?;
+            write_canonical(self.output, value)?;
+        } else if self.key.is_none_or(|current| current < key)
+            && self.next_key.is_none_or(|next| key < next)
+        {
+            self.next_key = Some(key);
+        }
+        Ok(())
+    }
+
+    fn end(self) -> serde_json::Result<()> {
+        Ok(())
+    }
+}
+
+impl<W: Write> ser::SerializeStructVariant for &mut CanonicalWriter<'_, W> {
+    type Ok = ();
+    type Error = serde_json::Error;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        SerializeStruct::serialize_field(self, key, value)
+    }
+
+    fn end(self) -> serde_json::Result<()> {
+        Ok(())
     }
 }
 
@@ -332,217 +649,14 @@ fn nonfinite() -> ModelError {
     )
 }
 
-// Visit the typed numbers before serde_json can encode a non-finite Option as null.
-fn normalize_numbers<'a, T: 'a + Copy + Into<f64> + From<f32>>(
-    values: impl IntoIterator<Item = &'a mut T>,
-) -> Result<(), ModelError> {
-    for value in values {
-        let n = (*value).into();
-        if !n.is_finite() {
-            return Err(nonfinite());
-        }
-        if n == 0.0 {
-            *value = T::from(0.0);
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn normalize(mut recipe: Recipe) -> Result<Recipe, ModelError> {
     check_version(u64::from(recipe.schema_version))?;
-    for (name, material) in &mut recipe.materials {
-        material.validate().map_err(|error| error.at_node(name))?;
-        normalize_numbers(
-            material
-                .base_color
-                .iter_mut()
-                .chain(&mut material.emissive)
-                .chain([&mut material.metallic, &mut material.roughness]),
-        )?;
+    if let Err(error) = check_recipe_depth(&recipe) {
+        crate::builder::discard_deep_recipe(recipe);
+        return Err(error);
     }
-    for (name, node) in &mut recipe.defs {
-        normalize_node(node).map_err(|error| error.at_node(name))?;
-    }
-    normalize_placements(&mut recipe.roots)?;
-    for track in &mut recipe.animations {
-        normalize_numbers(&mut track.timestamps)?;
-        match &mut track.values {
-            TrackValues::Translation(values) | TrackValues::Scale(values) => {
-                normalize_numbers(values.iter_mut().flatten())?
-            }
-            TrackValues::Rotation(values) => normalize_numbers(values.iter_mut().flatten())?,
-        }
-    }
+    crate::builder::normalize_fields(&mut recipe)?;
     Ok(recipe)
-}
-
-fn normalize_transform(transform: &mut TransformDef) -> Result<(), ModelError> {
-    normalize_numbers(
-        transform
-            .translate
-            .iter_mut()
-            .chain(&mut transform.rotate_deg)
-            .chain(&mut transform.scale),
-    )
-}
-
-fn normalize_placements(placements: &mut [InstanceNode]) -> Result<(), ModelError> {
-    for placement in placements {
-        normalize_transform(&mut placement.transform)?;
-        normalize_placements(&mut placement.children)?;
-    }
-    Ok(())
-}
-
-fn normalize_selector(selector: &mut FaceSelector) -> Result<(), ModelError> {
-    match selector {
-        FaceSelector::Facing { dir, angle_tol_deg } => {
-            normalize_numbers(dir.iter_mut().chain([angle_tol_deg]))
-        }
-        FaceSelector::InBox { min, max } => normalize_numbers(min.iter_mut().chain(max)),
-        FaceSelector::AreaGt(area) => normalize_numbers([area]),
-        FaceSelector::And(selectors) | FaceSelector::Or(selectors) => {
-            selectors.iter_mut().try_for_each(normalize_selector)
-        }
-        FaceSelector::Not(selector) => normalize_selector(selector),
-        FaceSelector::All | FaceSelector::Tag(_) | FaceSelector::Material(_) => Ok(()),
-    }
-}
-
-fn normalize_edge_selector(selector: &mut EdgeSelector) -> Result<(), ModelError> {
-    match selector {
-        EdgeSelector::DihedralAngleGt(angle) => normalize_numbers([angle]),
-        EdgeSelector::And(selectors) | EdgeSelector::Or(selectors) => {
-            selectors.iter_mut().try_for_each(normalize_edge_selector)
-        }
-        EdgeSelector::Not(inner) => normalize_edge_selector(inner),
-        EdgeSelector::All
-        | EdgeSelector::Convex
-        | EdgeSelector::Concave
-        | EdgeSelector::FaceTag { .. } => Ok(()),
-    }
-}
-
-fn normalize_profile(profile: &mut Profile2D) -> Result<(), ModelError> {
-    normalize_numbers(
-        profile
-            .outer
-            .iter_mut()
-            .chain(profile.holes.iter_mut().flatten())
-            .flatten(),
-    )
-}
-
-fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
-    match node {
-        NodeDef::Box { size } => normalize_numbers(size),
-        NodeDef::ChamferedBox { size, chamfer } => {
-            normalize_numbers(size.iter_mut().chain([chamfer]))
-        }
-        NodeDef::Cylinder {
-            radius_bottom,
-            radius_top,
-            height,
-            ..
-        } => normalize_numbers([radius_bottom, radius_top, height]),
-        NodeDef::Cone { radius, height, .. } => normalize_numbers([radius, height]),
-        NodeDef::Sphere { radius, .. } => normalize_numbers([radius]),
-        NodeDef::Capsule {
-            radius,
-            cylinder_height,
-            ..
-        } => normalize_numbers([radius, cylinder_height]),
-        NodeDef::Torus {
-            major_radius,
-            minor_radius,
-            ..
-        } => normalize_numbers([major_radius, minor_radius]),
-        NodeDef::Extrude {
-            profile,
-            height,
-            top_chamfer,
-            bottom_chamfer,
-        } => {
-            normalize_profile(profile)?;
-            normalize_numbers(
-                [height]
-                    .into_iter()
-                    .chain(top_chamfer)
-                    .chain(bottom_chamfer),
-            )
-        }
-        NodeDef::Sweep {
-            profile,
-            path,
-            scale_end,
-        } => {
-            normalize_profile(profile)?;
-            normalize_numbers(
-                path.points
-                    .iter_mut()
-                    .chain(&mut path.up_hint)
-                    .flatten()
-                    .chain([&mut path.twist_deg])
-                    .chain(scale_end),
-            )
-        }
-        NodeDef::Loft { sections, .. } => sections.iter_mut().try_for_each(|section| {
-            normalize_profile(&mut section.profile)?;
-            normalize_transform(&mut section.transform)
-        }),
-        NodeDef::Shell {
-            thickness,
-            open_faces,
-            ..
-        } => {
-            normalize_numbers([thickness])?;
-            if let Some(selector) = open_faces {
-                normalize_selector(selector)?;
-            }
-            Ok(())
-        }
-        NodeDef::Deform { deform, .. } => match deform {
-            DeformKind::Bend { angle_deg, .. } | DeformKind::Twist { angle_deg, .. } => {
-                normalize_numbers([angle_deg])
-            }
-            DeformKind::Taper {
-                scale_start,
-                scale_end,
-                ..
-            } => normalize_numbers(scale_start.iter_mut().chain(scale_end)),
-        },
-        NodeDef::BevelEdges {
-            selector, width, ..
-        } => {
-            normalize_numbers([width])?;
-            normalize_edge_selector(selector)
-        }
-        NodeDef::Revolve { points_rz, .. } => normalize_numbers(points_rz.iter_mut().flatten()),
-        NodeDef::Transform { transform, .. } => normalize_transform(transform),
-        NodeDef::PaintMaterial { selector, .. } | NodeDef::TagFaces { selector, .. } => {
-            normalize_selector(selector)
-        }
-        NodeDef::ArrayLinear { step, .. } => normalize_numbers(step),
-        NodeDef::ArrayRadial {
-            axis, angle_deg, ..
-        } => normalize_numbers(axis.iter_mut().chain([angle_deg])),
-        NodeDef::DefineSockets { sockets, .. } => sockets.iter_mut().try_for_each(|socket| {
-            normalize_numbers(
-                socket
-                    .origin
-                    .iter_mut()
-                    .chain(&mut socket.up)
-                    .chain(&mut socket.forward),
-            )
-        }),
-        NodeDef::Group { children } => normalize_placements(children),
-        NodeDef::PlaceOnTop { gap, .. } => normalize_numbers([gap]),
-        NodeDef::Mirror { .. }
-        | NodeDef::Boolean { .. }
-        | NodeDef::AttachSocket { .. }
-        | NodeDef::ExternalPart { .. }
-        | NodeDef::ExternalSolid { .. } => Ok(()),
-    }
 }
 
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {

@@ -187,3 +187,104 @@ fn ring_cavity_is_preserved_while_a_solid_in_the_hole_is_repaired() {
         true,
     );
 }
+
+#[test]
+fn cavity_with_single_flipped_face_is_repaired_regardless_of_face_order() {
+    for bad_first in [true, false] {
+        let mut inner = cube([0.; 3], 1., true);
+        let tri = if bad_first { 0 } else { inner.len() - 3 };
+        inner.swap(tri + 1, tri + 2);
+        check(&[cube([0.; 3], 2., false), inner], &[64., -8.], false);
+    }
+}
+
+#[test]
+fn inner_cavity_inside_two_intersecting_outer_shells_is_preserved_in_both_orders() {
+    let outer_a = cube([-0.25, 0., 0.], 2., false);
+    let outer_b = cube([0.25, 0., 0.], 2., false);
+    let inner = cube([0.; 3], 1., true);
+    check(
+        &[outer_a.clone(), outer_b.clone(), inner.clone()],
+        &[64., 64., -8.],
+        false,
+    );
+    check(&[outer_b, outer_a, inner], &[64., 64., -8.], false);
+}
+
+#[test]
+fn distant_inverted_shell_does_not_change_intersecting_shells_with_local_flip() {
+    let make_scene = |with_distant: bool| {
+        let mut a = cube([0.; 3], 1., false);
+        let last = a.len() - 3;
+        a.swap(last + 1, last + 2);
+        let b = cube([1., 0., 0.], 1., false);
+        let mut prims = vec![
+            Primitive::new(TopologyKind::Triangles, Positions::F32(a)),
+            Primitive::new(TopologyKind::Triangles, Positions::F32(b)),
+        ];
+        if with_distant {
+            prims.push(Primitive::new(
+                TopologyKind::Triangles,
+                Positions::F32(cube([50., 0., 0.], 1., true)),
+            ));
+        }
+        let mut scene = Scene {
+            space: SceneSpace::GLTF,
+            ..Scene::default()
+        };
+        let mesh = scene.add_mesh(LogicalMesh::new(prims));
+        let node = scene.add_root_node(Node::new());
+        scene.add_mesh_instance(node, mesh).unwrap();
+        scene
+    };
+    let mut without = make_scene(false);
+    let mut with_distant = make_scene(true);
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut without)
+        .unwrap();
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut with_distant)
+        .unwrap();
+    assert_eq!(
+        without.meshes[0].primitives[0],
+        with_distant.meshes[0].primitives[0]
+    );
+    assert_eq!(
+        without.meshes[0].primitives[1],
+        with_distant.meshes[0].primitives[1]
+    );
+}
+
+#[test]
+fn many_disjoint_y_stacked_cubes_avoid_quadratic_sweep() {
+    let mut points = Vec::with_capacity(5_000 * 36);
+    for i in 0..5_000 {
+        let y = (i as f32) * 4.0;
+        points.extend(cube([0.0, y, 0.0], 1.0, i == 0));
+    }
+    let mut scene = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::default()
+    };
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(points),
+    )]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut scene)
+        .unwrap();
+    let draw = &scene.meshes[0].primitives[0];
+    let mut first_vol = 0.0_f32;
+    for start in (0..36).step_by(3) {
+        let [a, b, c]: [Vec3; 3] = std::array::from_fn(|k| {
+            Vec3::from(draw.positions.get_f32(draw.vertex_index(start + k)))
+        });
+        first_vol += a.dot(b.cross(c)) / 6.0;
+    }
+    assert!((first_vol - 8.0).abs() < 1e-3, "first_vol={first_vol}");
+}

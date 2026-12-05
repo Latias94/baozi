@@ -2,12 +2,15 @@
 
 use baozi_core::CancellationToken;
 
-use crate::budget::ModelLedger;
+use crate::budget::{ModelLedger, overflow, product};
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::MaterialSlotId;
+use crate::material::{MaterialSlotId, TagId};
 use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, normalize, sub};
 use crate::mesh::{FaceId, PolyMesh};
 use crate::selector::{EdgeSelector, SelectorAssertion};
+
+use super::charge_mesh;
 
 mod clip;
 
@@ -23,16 +26,76 @@ pub fn make_bevel_edges(
     ledger: &mut ModelLedger,
     cancel: Option<&CancellationToken>,
 ) -> Result<PolyMesh, ModelError> {
+    make_bevel_edges_with_control(
+        source,
+        selector,
+        width,
+        segments,
+        assertion,
+        ledger,
+        CsgControl {
+            cancel,
+            deadline: None,
+        },
+    )
+}
+
+pub(crate) fn make_bevel_edges_with_control(
+    source: &PolyMesh,
+    selector: &EdgeSelector,
+    width: f64,
+    segments: u32,
+    assertion: &SelectorAssertion,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
+    if let Some(mesh) = bevel_replacement_with_control(
+        source, selector, width, segments, assertion, ledger, control,
+    )? {
+        return Ok(mesh);
+    }
+    charge_mesh(
+        ledger,
+        source.positions.len(),
+        source.faces.len(),
+        source.half_edges().len(),
+    )?;
+    charge_source_tags(source, ledger, control)?;
+    ledger.charge_buffer(source.construction_edge_count(), clip::MAP_ENTRY_BYTES)?;
+    for (index, face) in source.faces.iter().enumerate() {
+        control.check()?;
+        if source.has_tessellation(FaceId(index as u32)) {
+            ledger.charge_buffer(face.corners.len() - 2, size_of::<[u32; 3]>())?;
+        }
+    }
+    control.check()?;
+    let mesh = source.clone();
+    control.check()?;
+    Ok(mesh)
+}
+
+/// Returns a replacement only if there are edges to bevel.
+pub(crate) fn bevel_replacement_with_control(
+    source: &PolyMesh,
+    selector: &EdgeSelector,
+    width: f64,
+    segments: u32,
+    assertion: &SelectorAssertion,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Option<PolyMesh>, ModelError> {
+    control.check()?;
     if !width.is_finite() || width <= 0.0 {
         return Err(invalid("bevel width must be finite and positive"));
     }
+    ledger.check_segments(segments)?;
     if segments != 1 {
         return Err(invalid(
             "only segments == 1 (flat chamfer) is supported; multi-segment arc fillets are not enabled",
         ));
     }
     source
-        .validate_surface_mesh(ledger, cancel)
+        .validate_surface_mesh_with_control(ledger, control)
         .map_err(|err| {
             if err.kind == ModelErrorKind::NonManifoldInput {
                 invalid(format!(
@@ -42,15 +105,16 @@ pub fn make_bevel_edges(
                 err
             }
         })?;
-    let mut work = Work { ledger, cancel };
+    let mut work = Work { ledger, control };
+    work.step(source.positions.len())?;
     let bounds = source.aabb().ok_or_else(|| invalid("empty bevel source"))?;
     let eps = length(sub(bounds.max, bounds.min)) * 64.0 * f64::EPSILON;
     let normals = supporting_normals(source, eps, &mut work)?;
-    work.step(source.edges().len())?;
-    let selected = selector.select(source)?;
+    let selected = selector.select_with_control(source, work.ledger, control)?;
     assertion.check(selected.len())?;
     if selected.is_empty() {
-        return Ok(source.clone());
+        control.check()?;
+        return Ok(None);
     }
     work.ledger
         .charge_buffer(source.edges().len(), size_of::<bool>())?;
@@ -96,29 +160,57 @@ pub fn make_bevel_edges(
     for (vertex, count) in degree.into_iter().enumerate() {
         work.step(1)?;
         if count >= 3 {
-            work.ledger.charge_memory(size_of::<Cut>())?;
+            work.reserve_one(&mut cuts)?;
             cuts.push(corner_cut(
                 source, vertex, &marked, &normals, width, eps, &mut work,
             )?);
         }
     }
-    clip::cut_mesh(source, &cuts, &marked, eps, &mut work)
+    clip::cut_mesh(source, &cuts, &marked, eps, &mut work).map(Some)
+}
+
+fn charge_source_tags(
+    source: &PolyMesh,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    for name in source.tags.names() {
+        control.check()?;
+        charge_tag_name(name, ledger)?;
+    }
+    for face in &source.faces {
+        control.check()?;
+        ledger.charge_buffer(face.meta.tags.len(), size_of::<TagId>())?;
+    }
+    Ok(())
+}
+
+fn charge_tag_name(name: &str, ledger: &mut ModelLedger) -> Result<(), ModelError> {
+    // Include the ordered list, lookup tree and spare slots in each container.
+    ledger.charge_memory(512)?;
+    ledger.charge_buffer(name.len(), 2)
 }
 
 struct Work<'a> {
     ledger: &'a mut ModelLedger,
-    cancel: Option<&'a CancellationToken>,
+    control: CsgControl<'a>,
 }
 
 impl Work<'_> {
     fn step(&mut self, count: usize) -> Result<(), ModelError> {
-        if self.cancel.is_some_and(CancellationToken::is_cancelled) {
-            return Err(ModelError::new(
-                ModelErrorKind::Cancelled,
-                "bevel cancelled",
-            ));
-        }
+        self.control.check()?;
         self.ledger.charge_work(count)
+    }
+
+    fn reserve_one<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), ModelError> {
+        if buffer.len() == buffer.capacity() {
+            let capacity = product(buffer.capacity().max(2), 2)?;
+            self.ledger.charge_buffer(capacity, size_of::<T>())?;
+            buffer
+                .try_reserve_exact(capacity - buffer.len())
+                .map_err(|_| overflow())?;
+        }
+        Ok(())
     }
 }
 
@@ -154,9 +246,10 @@ fn supporting_normals(
         .charge_buffer(mesh.faces.len(), size_of::<Vec3D>())?;
     let mut normals = Vec::with_capacity(mesh.faces.len());
     for (i, face) in mesh.faces.iter().enumerate() {
-        let n = mesh.face_normal(FaceId(i as u32))?;
-        let origin = mesh.positions[face.corners[0].vertex.0 as usize];
+        let id = FaceId(i as u32);
+        let n = mesh.face_normal_with(id, &mut || work.step(1))?;
         work.step(face.corners.len())?;
+        let origin = mesh.positions[face.corners[0].vertex.0 as usize];
         if face
             .corners
             .iter()
@@ -214,12 +307,15 @@ fn corner_cut(
             } else {
                 0.0
             };
+            work.reserve_one(&mut rays)?;
             rays.push((direction, inset));
         }
         if current == first {
             break;
         }
     }
+    work.step(rays.len())?;
+    work.ledger.charge_buffer(rays.len(), size_of::<Vec3D>())?;
     let mut points = Vec::with_capacity(rays.len());
     for (&(a, inset_a), &(b, inset_b)) in rays.iter().zip(rays.iter().cycle().skip(1)) {
         // Moving along either side by w / sin(theta) sets back w from the opposite side.

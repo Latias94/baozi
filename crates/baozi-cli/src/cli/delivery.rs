@@ -17,7 +17,7 @@ pub(crate) struct UvPackArgs {
     #[arg(long, requires = "pack_uvs", value_name = "PX")]
     uv_padding: Option<u32>,
     /// Square atlas resolution in pixels [default: 1024].
-    #[arg(long, requires = "pack_uvs", value_name = "PX")]
+    #[arg(long, requires = "pack_uvs", value_name = "PX", value_parser = clap::value_parser!(u32).range(1..))]
     uv_resolution: Option<u32>,
     /// Group islands by material or share one atlas across the scene [default: per-material].
     #[arg(long, requires = "pack_uvs", value_enum)]

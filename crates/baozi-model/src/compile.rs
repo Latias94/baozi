@@ -160,8 +160,10 @@ pub fn compile_recipe(
     graph::validate(recipe, &mut ledger, control)?;
     ledger.charge_instances(recipe.roots.len())?;
     ledger.charge_buffer(recipe.roots.len(), size_of::<Placement>())?;
-    let json = recipe.canonical_json_bounded(&mut ledger)?;
-    let digest = crate::recipe::hex_digest(&Sha256::digest(json.as_bytes()));
+    let digest = {
+        let json = recipe.canonical_json_bounded(&mut ledger)?;
+        crate::recipe::hex_digest(&Sha256::digest(json.as_bytes()))
+    };
     let mut scene = Scene::new();
     scene.space = SceneSpace::GLTF;
     scene.name.clone_from(&recipe.name);

@@ -120,14 +120,6 @@ fn build(
     let mut context = PassContext::default().with_cancellation(cancellation.clone());
     let (pipeline, compression, normal_handedness) =
         convert::build_delivery(args, ImportLimits::default(), &mut context);
-    if let Some(pipeline) = pipeline {
-        pipeline.run_with(&mut compiled.scene, &mut context)?;
-        if options.validate_f32_export_precision {
-            control.check()?;
-            validate_f32_quantization_safety(&compiled.scene)?;
-        }
-    }
-    let scene = &compiled.scene;
     let mut key_options = json!({
         "format": extension,
         "target": args.target,
@@ -146,6 +138,14 @@ fn build(
         &key_options.to_string(),
     ));
     report.recipe_digest = Some(compiled.recipe_digest);
+    if let Some(pipeline) = pipeline {
+        pipeline.run_with(&mut compiled.scene, &mut context)?;
+        if options.validate_f32_export_precision {
+            control.check()?;
+            validate_f32_quantization_safety(&compiled.scene)?;
+        }
+    }
+    let scene = &compiled.scene;
     report.counts = summary_counts(scene).into();
     report.diagnostics = diagnostics_json(&resolver.diagnostics);
     for diagnostic in &resolver.diagnostics {

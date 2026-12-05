@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Map as JsonMap, Value};
 
 #[derive(Clone, Copy)]
 pub(super) enum Scalar {
@@ -272,15 +272,13 @@ impl Shape {
         }
     }
 
-    pub(super) fn scalar(self, value: &Value) -> Option<Scalar> {
+    pub(super) fn marker_scalar(self, object: &JsonMap<String, Value>) -> Option<Scalar> {
         match self {
             Self::Scalar(scalar) => Some(scalar),
             // Externally tagged enums may have scalar unit variants. Their tag objects
             // remain structural unless they contain a template directive.
             Self::Selector | Self::EdgeSelector | Self::Assertion
-                if value
-                    .as_object()
-                    .is_some_and(|o| o.keys().any(|k| k.starts_with('$'))) =>
+                if object.keys().any(|key| key.starts_with('$')) =>
             {
                 Some(Text)
             }

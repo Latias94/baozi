@@ -143,11 +143,10 @@ fn run_matrices(
 }
 
 fn project_uv(source: &SourceTriangle, local: Vec3D, local_to_world: &Mat4D) -> [f32; 2] {
-    if let Some(basis) = source.meta.uv_basis {
-        return match source.meta.uv_scale_mode {
-            UvScaleMode::AttachedToLocal => basis.project(local),
-            UvScaleMode::WorldTexelDensity => basis.project_transformed(local, local_to_world),
-        };
+    if let (UvScaleMode::WorldTexelDensity, Some(basis)) =
+        (source.meta.uv_scale_mode, source.meta.uv_basis)
+    {
+        return basis.project_transformed(local, local_to_world);
     }
     let [origin, second, third] = source.local_positions;
     let first_edge = sub(second, origin);

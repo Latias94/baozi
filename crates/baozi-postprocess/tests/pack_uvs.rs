@@ -724,3 +724,134 @@ fn invalid_config_limits_infeasibility_and_cancellation_leave_the_scene_untouche
     assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
     assert_eq!(scene, before);
 }
+
+#[test]
+fn extreme_f64_scales_normalize_density_without_overflow_or_underflow() {
+    let make_tri = |scale: f64| {
+        let mut draw = Primitive::new(
+            TopologyKind::Triangles,
+            baozi_core::Positions::F64(vec![[0.0, 0.0, 0.0], [scale, 0.0, 0.0], [0.0, scale, 0.0]]),
+        );
+        draw.texcoords.push(TexcoordChannel::new(
+            AttributeDomain::Vertex,
+            TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        ));
+        stage_scene(vec![draw])
+    };
+    let mut unit_scene = make_tri(1.0);
+    replace()
+        .run(&mut unit_scene, &mut PassContext::new())
+        .unwrap();
+    let expected = unit_scene.meshes[0].primitives[0].texcoords[0].clone();
+    for scale in [1e200, 1e-200] {
+        let mut scene = make_tri(scale);
+        replace().run(&mut scene, &mut PassContext::new()).unwrap();
+        assert_eq!(
+            scene.meshes[0].primitives[0].texcoords[0], expected,
+            "scale={scale}"
+        );
+    }
+}
+
+#[test]
+fn animated_anisotropy_strength_protects_uv0_and_tangent_frame() {
+    use baozi_core::{
+        AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+        AnisotropyFactors,
+    };
+
+    let mut draw = rectangle(1.0, 1.0, 1.0, 1.0);
+    draw.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]),
+    ));
+    draw.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; 4],
+    ));
+    draw.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[1.0, 0.0, 0.0, 1.0]; 4],
+        TangentBasis::MikkTSpace(0),
+    ));
+    let mut scene = stage_scene(vec![draw]);
+    let mut mat = Material::default();
+    mat.anisotropy = Some(AnisotropyFactors {
+        strength: 0.0,
+        rotation: 0.0,
+    });
+    let mat_id = scene.add_material(mat);
+    scene.meshes[0].primitives[0].material = Some(mat_id);
+    let clip = AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::Pointer(
+                "/materials/0/extensions/KHR_materials_anisotropy/anisotropyStrength".into(),
+            ),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![0.0, 1.0]),
+        )],
+    );
+    scene.animations.push(clip);
+    reject_unchanged(replace().with_source_set(1), &mut scene, "anisotropy");
+}
+
+#[test]
+fn replace_rejects_non_finite_referenced_normals_before_clearing_tangents() {
+    let mut draw = rectangle(1.0, 1.0, 1.0, 1.0);
+    draw.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![
+            [0.0, 0.0, 1.0],
+            [f32::NAN, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+    ));
+    draw.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[1.0, 0.0, 0.0, 1.0]; 4],
+        TangentBasis::MikkTSpace(0),
+    ));
+    let mut scene = stage_scene(vec![draw]);
+    let expected_tangents = scene.meshes[0].primitives[0].tangents.clone();
+    let expected_texcoords = scene.meshes[0].primitives[0].texcoords.clone();
+    let err = replace()
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("non-finite"), "unexpected error: {err}");
+    assert_eq!(scene.meshes[0].primitives[0].tangents, expected_tangents);
+    assert_eq!(scene.meshes[0].primitives[0].texcoords, expected_texcoords);
+}
+
+#[test]
+fn global_scene_ignores_unused_materials_under_tight_comparison_budget() {
+    let mut scene = stage_scene(vec![rectangle(1.0, 1.0, 1.0, 1.0)]);
+    for _ in 0..100_000 {
+        scene.add_material(Material::default());
+    }
+    let pass = replace()
+        .with_scope(UvPackScope::GlobalScene)
+        .with_limits(UvPackLimits::default().with_max_comparisons(1_024));
+    pass.run(&mut scene, &mut PassContext::new()).unwrap();
+}
+
+#[test]
+fn per_material_dedup_handles_ten_thousand_identical_materials_within_default_budget() {
+    let mut draw = rectangle(1.0, 1.0, 1.0, 1.0);
+    let mut scene = stage_scene(vec![]);
+    let first = scene.add_material(Material::default());
+    draw.material = Some(first);
+    for i in 1..10_001u32 {
+        let id = scene.add_material(Material::default());
+        draw.material_variants
+            .push((baozi_core::MaterialVariantId(i), id));
+    }
+    scene.meshes[0].primitives.push(draw);
+    replace()
+        .with_scope(UvPackScope::PerMaterial)
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+}

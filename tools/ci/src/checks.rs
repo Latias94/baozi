@@ -248,6 +248,8 @@ impl Plan<'_> {
                     "--locked",
                     "--manifest-path",
                     "fuzz/Cargo.toml",
+                    "--features",
+                    "fuzzing",
                     "--all-targets",
                 ],
             );

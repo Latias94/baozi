@@ -51,6 +51,7 @@ pub(super) fn polygon_mesh(
                     (UvScaleMode::WorldTexelDensity, Some(basis)) => {
                         basis.project_transformed(mesh.positions[corner.vertex.0 as usize], world)
                     }
+                    // Attached UVs are vertex values on the delivered triangles.
                     _ => corner.uv0,
                 },
             );
@@ -180,6 +181,61 @@ mod tests {
     use crate::{ModelBudget, ModelLedger};
 
     use super::*;
+
+    #[cfg(feature = "csg")]
+    #[test]
+    fn attached_corner_uvs_match_between_scene_and_csg() {
+        use crate::csg::ManifoldSolid;
+
+        let mut mesh = make_box([2.0; 3]).unwrap();
+        let face = &mut mesh.faces[0];
+        assert_eq!(face.meta.uv_scale_mode, UvScaleMode::AttachedToLocal);
+        assert!(face.meta.uv_basis.is_some());
+        face.corners[0].uv0 = [0.3125, -0.625];
+        let control = CsgControl::default();
+        let lowered = polygon_mesh(&mesh, &IDENTITY, &IDENTITY, None, 0.0, control).unwrap();
+        let primitive = &lowered.primitives[0];
+        let TexcoordValues::Vec2(uvs) = &primitive.texcoords[0].values else {
+            panic!("expected two-component corner UVs");
+        };
+        let scene_corners = primitive.indices.as_ref().unwrap().iter().zip(uvs);
+        let mut expected = vec![Vec::new(); mesh.faces.len()];
+        let mut corners =
+            scene_corners.map(|(&i, &uv)| (primitive.positions.get_f64(i as usize), uv));
+        for (index, face_corners) in expected.iter_mut().enumerate() {
+            let triangles = mesh.triangulate_face(FaceId(index as u32)).unwrap();
+            face_corners.extend(corners.by_ref().take(3 * triangles.len()));
+        }
+        assert!(corners.next().is_none());
+
+        let solid = ManifoldSolid::from_mesh(
+            &mesh,
+            &IDENTITY,
+            None,
+            &mut ModelLedger::new(&ModelBudget::default()),
+            control,
+        )
+        .unwrap();
+        let surface = solid.reconstruct_surface(0.0).unwrap();
+        let mut actual = vec![Vec::new(); mesh.faces.len()];
+        for triangle in surface.triangles {
+            let positions = triangle.vertices.map(|i| surface.positions[i as usize]);
+            actual[triangle.face_id.0 as usize].extend(positions.into_iter().zip(triangle.uv0));
+        }
+        let sort_corners = |corners: &mut [(Vec3D, [f32; 2])]| {
+            corners.sort_by(|(a, _), (b, _)| {
+                (0..3)
+                    .map(|i| a[i].total_cmp(&b[i]))
+                    .find(|o| !o.is_eq())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        };
+        for (expected, actual) in expected.iter_mut().zip(&mut actual) {
+            sort_corners(expected);
+            sort_corners(actual);
+            assert_eq!(expected, actual);
+        }
+    }
 
     #[test]
     fn scene_lowering_uses_the_stored_diagonal_for_a_warped_cube() {

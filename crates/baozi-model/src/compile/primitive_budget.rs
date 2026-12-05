@@ -108,25 +108,25 @@ pub(super) fn build(
             profile,
             path,
             scale_end,
-        } => make_sweep(
+        } => PolyMesh::make_sweep_with_control(
             profile,
             path,
             *scale_end,
             MaterialSlotId(0),
             ledger,
-            control.cancel,
+            control,
         ),
         NodeDef::Loft {
             sections,
             closed,
             resample_segments,
-        } => make_loft(
+        } => PolyMesh::make_loft_with_control(
             sections,
             *closed,
             *resample_segments,
             MaterialSlotId(0),
             ledger,
-            control.cancel,
+            control,
         ),
         NodeDef::Extrude {
             profile,

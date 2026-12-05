@@ -201,8 +201,9 @@ def m2_smoke(path: Path, scene: Scene) -> None:
 
     packing = PackUvsOptions(source_set=0, destination="new:1", padding_px=4, target_resolution=256,
                              scope="global_scene", texel_density="preserve_relative", allow_rotation=True)
+    pipeline = PipelineOptions(pack_uvs=packing)
     assert_type(scene.condition(pack_uvs=packing), Scene)
-    assert_type(load_file(path, pipeline={"pack_uvs": packing}), ImportReport)
+    assert_type(load_file(path, pipeline=pipeline), ImportReport)
     assert_type(load_bytes("part.glb", b"", pack_uvs=True), ImportReport)
 
     controls = [(0., 0., 0.), (0., 1., 0.), (0., 2., 0.), (0., 3., 0.)]
@@ -210,6 +211,7 @@ def m2_smoke(path: Path, scene: Scene) -> None:
     assert_type(model.Path3D.cubic_bezier(controls[0], controls[1], controls[2], controls[3], 6), model.Path3D)
     assert_type(model.Path3D.catmull_rom(controls, False, 4), model.Path3D)
     assert_type(model.Path3D.polyline(controls, up_hint=(1, 0, 0), twist_deg=5), model.Path3D)
+    assert_type(model.Path3D(controls), model.Path3D)
     profile = model.Profile2D.rect(1, 1)
     assert_type(model.Solid.sweep(profile, curve, scale_end=2), model.Solid)
     n = model.ParamRef("n")

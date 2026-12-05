@@ -107,8 +107,10 @@ impl<'a, 'ctx> Work<'a, 'ctx> {
         let mut output = self.buffer();
         output.reserve_exact(len)?;
         for start in (0..len).step_by(4096) {
+            let chunk = (len - start).min(4096);
+            self.tick(chunk)?;
             self.context.check_cancelled()?;
-            output.values.resize(start + (len - start).min(4096), value);
+            output.values.resize(start + chunk, value);
         }
         Ok(output)
     }

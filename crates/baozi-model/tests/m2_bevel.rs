@@ -126,6 +126,62 @@ fn rim_and_isolated_edge_terminate_on_unselected_faces() {
 }
 
 #[test]
+fn an_untouched_face_keeps_its_explicit_uv_diagonal() {
+    let mut source = make_box([2.; 3]).unwrap();
+    let bottom = source.tags.get("cap_bottom").unwrap();
+    let index = source
+        .faces
+        .iter()
+        .position(|face| face.meta.tags.contains(&bottom))
+        .unwrap();
+    let id = FaceId(index as u32);
+    let default = source.triangulate_face(id).unwrap();
+    let explicit = if default.iter().any(|t| t.contains(&0) && t.contains(&2)) {
+        vec![[0, 1, 3], [1, 2, 3]]
+    } else {
+        vec![[0, 1, 2], [0, 2, 3]]
+    };
+    source.set_face_tessellation(id, explicit.clone()).unwrap();
+    let face = &mut source.faces[index];
+    face.meta.uv_basis = None;
+    for (corner, u) in face.corners.iter_mut().zip([0., 0., 1., 0.]) {
+        corner.uv0 = [u, 0.];
+    }
+
+    let out = bevel(&source, &tag("cap_top"), 0.25, 4).unwrap();
+    assert_eq!(
+        out.triangulate_face(id).unwrap(),
+        explicit
+            .into_iter()
+            .map(|triangle| triangle.map(|corner| corner as usize))
+            .collect::<Vec<_>>()
+    );
+    for (before, after) in source.faces[index]
+        .corners
+        .iter()
+        .zip(&out.faces[index].corners)
+    {
+        assert_eq!(before.uv0, after.uv0);
+        assert_eq!(
+            source.positions[before.vertex.0 as usize],
+            out.positions[after.vertex.0 as usize]
+        );
+    }
+}
+
+#[test]
+fn isolated_bevel_keeps_relative_clearance_on_unselected_edges() {
+    let mut source = make_box([1.; 3]).unwrap();
+    let side = source.tags.intern("one_side");
+    source.faces[0].meta.tags.push(side);
+    let one = EdgeSelector::And(vec![tag("cap_top"), tag("one_side")]);
+    bevel(&source, &one, 0.9998, 1).unwrap();
+    let err = bevel(&source, &one, 0.99995, 1).unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
+    assert!(err.message.contains("insufficient clearance"));
+}
+
+#[test]
 fn oblique_edge_has_metric_setback_on_both_faces() {
     let mut source = make_box([2.; 3]).unwrap();
     let mut shear = baozi_model::math::IDENTITY;
@@ -287,12 +343,30 @@ fn extruded_profile_top_rim_matches_analytical_extrusion() {
 
 #[test]
 fn output_geometry_is_billed_to_the_ledger() {
+    let source = make_box([1.; 3]).unwrap();
+    let mut exact = ModelLedger::new(&ModelBudget {
+        max_vertices: 24,
+        ..ModelBudget::default()
+    });
+    let out = make_bevel_edges(
+        &source,
+        &EdgeSelector::All,
+        0.1,
+        1,
+        &SelectorAssertion::ExactCount(12),
+        &mut exact,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.positions.len(), 24);
+    assert_eq!(exact.usage().vertices, 24);
+
     let mut limited = ModelLedger::new(&ModelBudget {
         max_vertices: 23,
         ..ModelBudget::default()
     });
     let err = make_bevel_edges(
-        &make_box([1.; 3]).unwrap(),
+        &source,
         &EdgeSelector::All,
         0.1,
         1,
@@ -302,4 +376,73 @@ fn output_geometry_is_billed_to_the_ledger() {
     )
     .unwrap_err();
     assert_eq!(err.kind, ModelErrorKind::BudgetExceeded);
+}
+
+#[test]
+fn segment_budget_is_checked_before_validating_the_surface() {
+    let mut source = make_box([1.; 3]).unwrap();
+    source.faces[0].corners[0].uv0[0] = f32::NAN;
+    let mut limited = ModelLedger::new(&ModelBudget {
+        max_segments: 0,
+        ..ModelBudget::default()
+    });
+    let err = make_bevel_edges(
+        &source,
+        &EdgeSelector::All,
+        0.1,
+        1,
+        &SelectorAssertion::None,
+        &mut limited,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::BudgetExceeded);
+    assert!(err.message.starts_with("segments:"));
+}
+
+#[test]
+fn empty_selection_bills_the_returned_clone() {
+    let source = make_box([1.; 3]).unwrap();
+    let mut limited = ModelLedger::new(&ModelBudget {
+        max_vertices: 0,
+        ..ModelBudget::default()
+    });
+    let err = make_bevel_edges(
+        &source,
+        &EdgeSelector::Concave,
+        0.1,
+        1,
+        &SelectorAssertion::ExactCount(0),
+        &mut limited,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::BudgetExceeded);
+    assert!(err.message.starts_with("vertices:"));
+}
+
+#[test]
+fn source_tag_storage_is_billed_for_empty_and_nonempty_selections() {
+    let source = make_box([1.; 3]).unwrap();
+    for (selector, count) in [(EdgeSelector::Concave, 0), (EdgeSelector::All, 12)] {
+        let assertion = SelectorAssertion::ExactCount(count);
+        let mut baseline = ledger();
+        make_bevel_edges(&source, &selector, 0.1, 1, &assertion, &mut baseline, None).unwrap();
+        let limit = baseline.usage().memory_bytes + 1024;
+        let mut long_name = source.clone();
+        long_name.tags.intern("x".repeat(2048));
+        let mut many_tags = source.clone();
+        let tag = many_tags.tags.get("cap_top").unwrap();
+        many_tags.faces[0].meta.tags.extend([tag; 1024]);
+        for tagged in [long_name, many_tags] {
+            let mut limited = ModelLedger::new(&ModelBudget {
+                max_memory_bytes: limit,
+                ..ModelBudget::default()
+            });
+            let err = make_bevel_edges(&tagged, &selector, 0.1, 1, &assertion, &mut limited, None)
+                .unwrap_err();
+            assert_eq!(err.kind, ModelErrorKind::BudgetExceeded);
+            assert!(err.message.starts_with("memory bytes:"));
+        }
+    }
 }

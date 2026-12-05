@@ -46,12 +46,12 @@ pub(crate) fn segment(a: Vec3D, b: Vec3D) -> Result<(Vec3D, f64), ModelError> {
     Ok((mul_scalar(chord, len.recip()), len))
 }
 
-pub(crate) fn joint_cosine(incoming: Vec3D, outgoing: Vec3D) -> Result<f64, ModelError> {
-    let cosine = dot(incoming, outgoing).clamp(-1.0, 1.0);
-    if cosine < -0.5 - 8.0 * f64::EPSILON {
-        return Err(invalid_path("path joint exceeds 120 degrees"));
+fn check_joint(incoming: Vec3D, outgoing: Vec3D) -> Result<(), ModelError> {
+    let angle = length(cross(incoming, outgoing)).atan2(dot(incoming, outgoing));
+    if angle >= 179.0_f64.to_radians() {
+        return Err(invalid_path("path joint must turn less than 179 degrees"));
     }
-    Ok(cosine)
+    Ok(())
 }
 
 pub(crate) fn perpendicular(axis: Vec3D, hint: Vec3D) -> Result<Vec3D, ModelError> {
@@ -67,6 +67,7 @@ pub(crate) fn perpendicular(axis: Vec3D, hint: Vec3D) -> Result<Vec3D, ModelErro
 
 impl Path3D {
     /// Creates an open or cyclic polyline subject to the default subdivision limit.
+    /// Each joint must turn less than 179 degrees.
     pub fn polyline(points: Vec<Vec3D>, closed: bool) -> Result<Self, ModelError> {
         if points.len() < 2 + usize::from(closed) {
             return Err(invalid_path("too few points for path"));
@@ -77,11 +78,11 @@ impl Path3D {
         let mut previous = first;
         for i in 1..q {
             let next = segment(points[i], points[(i + 1) % points.len()])?.0;
-            joint_cosine(previous, next)?;
+            check_joint(previous, next)?;
             previous = next;
         }
         if closed {
-            joint_cosine(previous, first)?;
+            check_joint(previous, first)?;
         }
         Ok(Self {
             points,

@@ -1,13 +1,16 @@
 """Exercise the modeling API through the native extension."""
 
+import copy
 import hashlib
 import json
+import pickle
 import struct
 import tempfile
 import unittest
 from collections import UserDict
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import MappingProxyType
 
 from baozi3d import BaoziCancelledError, BaoziLimitExceededError, CancellationToken, Scene, load_bytes
 from baozi3d import _baozi3d, model
@@ -61,12 +64,26 @@ class ModelTests(unittest.TestCase):
         ring = model.Path3D.catmull_rom(square, True, 2)
         self.assertEqual(ring.points[::2], tuple(square))
         self.assertEqual(ring.points[1], (-0.25, 1, 0))
-        with self.assertRaises(model.BaoziModelError):
-            model.Path3D.polyline([(0, 0, 0), (0, 0, 0)])
         with self.assertRaises(TypeError):
             model.Path3D.cubic_bezier(*controls, model.ParamRef("n"))
         with self.assertRaises(TypeError):
             model.Path3D.arc((model.ParamRef("x"), 0, 0), *arc[1:])
+
+    def test_path_constructors_share_validation(self):
+        for constructor in (model.Path3D, model.Path3D.polyline):
+            with self.subTest(constructor=constructor):
+                with self.assertRaises(model.BaoziModelError):
+                    constructor([(0, 0, 0), (0, 0, 0)])
+                with self.assertRaises(TypeError):
+                    constructor([(0, 0, 0), (True, 0, 0)])
+                self.assertEqual(constructor([(0, 0, 0), (1, 0, 0)]).points[1], (1.0, 0.0, 0.0))
+                path = constructor([(0, 0, 0), (0, model.ParamRef("height"), 0)])
+                sweep = model.Solid.sweep(model.Profile2D.rect(1, 1), path).with_params(height=model.Param.float(1))
+                sweep.compile()
+                with self.assertRaises(model.BaoziModelError):
+                    sweep.compile(params={"height": 0.0})
+        with self.assertRaises(TypeError):
+            model.LoftSection(model.Profile2D.rect(1, 1), translate=(True, 0, 0))
 
     def test_m2_solids_have_expected_closed_geometry(self):
         profile = model.Profile2D.rect(2, 2)
@@ -151,6 +168,102 @@ class ModelTests(unittest.TestCase):
         params = {"h": 3., "w": .125}
         self.assertEqual(assembly.to_recipe_json(params=params), literal.to_recipe_json())
         self.assertEqual(assembly.compile(params=params).build_key, literal.compile().build_key)
+
+    def test_parameter_declarations_validate_value_types(self):
+        for kind, default, bounds in [
+            ("int", True, {}), ("int", 1.0, {}), ("int", 1, {"min": True}),
+            ("int", 1, {"max": 2.5}), ("float", False, {}), ("float", "1", {}),
+            ("float", 1, {"max": False}), ("bool", 1, {}), ("bool", True, {"min": 0}),
+            ("string", False, {}), ("string", "a", {"max": 1}),
+        ]:
+            with self.subTest(kind=kind, default=default, bounds=bounds), self.assertRaises(TypeError):
+                model.ParamDecl(kind, default, **bounds)
+        with self.assertRaises(TypeError):
+            model.Param.int(True)
+        with self.assertRaises(TypeError):
+            model.Param.float(1, min=False)
+
+    def test_duplicate_parameter_declarations_must_agree(self):
+        box = model.Solid.box((1, 1, 1))
+        numeric = model.Param.int(1)
+        boolean = model.Param.bool(True)
+        for first, second in [(numeric, boolean), (boolean, numeric)]:
+            with self.assertRaisesRegex(ValueError, "conflicting parameter declaration 'n'"):
+                box.with_params(n=first).with_params(n=second).to_template_json()
+            with self.assertRaisesRegex(ValueError, "conflicting parameter declaration 'n'"):
+                model.Assembly(params={"n": first}).add(box.with_params(n=second)).to_template_json()
+        self.assertEqual(box.with_params(n=numeric).with_params(n=numeric).digest(), box.digest())
+        # A declaration loaded from an older pickle can bypass the constructor's checks.
+        legacy = model.Param.int(1)
+        object.__setattr__(legacy, "default", True)
+        with self.assertRaisesRegex(ValueError, "conflicting parameter declaration 'n'"):
+            model.Assembly(params={"n": legacy}).add(box.with_params(n=numeric)).to_template_json()
+
+    def test_assembly_can_be_copied_and_pickled(self):
+        for params in ({}, {"n": model.Param.int(2)}):
+            assembly = (model.Assembly("copied", params=params).add(model.Solid.box((1, 1, 1)), name="box")
+                        .add_animation("box", "rise", "translation", [(0, (0, 0, 0)), (1, (0, 1, 0))]))
+            for restore in (copy.deepcopy, lambda value: pickle.loads(pickle.dumps(value))):
+                with self.subTest(params=params, restore=restore):
+                    restored = restore(assembly)
+                    self.assertIsInstance(restored.params, MappingProxyType)
+                    self.assertEqual(restored.to_template_json(), assembly.to_template_json())
+                    self.assertEqual(restored.compile().build_key, assembly.compile().build_key)
+
+    def test_anonymous_material_identity_matches_resolved_values(self):
+        box = model.Solid.box((2, 2, 2))
+        v = model.ParamRef("v")
+        assembly = model.Assembly(params={"v": model.Param.float(0)}).add(
+            box.paint(model.Material(metallic=v * 2)), material=model.Material(metallic=v * 2))
+        for value in (0.25, 0.1):
+            material = model.Material(metallic=value * 2)
+            literal = model.Assembly().add(box.paint(material), material=material)
+            params = {"v": value}
+            recipe = assembly.to_recipe_json(params=params)
+            expected = literal.to_recipe_json()
+            self.assertEqual(json.loads(recipe)["materials"].keys(), json.loads(expected)["materials"].keys())
+            self.assertEqual(recipe, expected)
+            self.assertEqual(assembly.digest(params=params), literal.digest())
+            self.assertEqual(assembly.compile(params=params).build_key, literal.compile().build_key)
+
+    def test_resolved_identity_reads_each_override_once(self):
+        class Overrides(UserDict):
+            def __getitem__(self, key):
+                value = self.data[key]
+                self.data[key] = 0.0
+                return value
+
+        box = model.Solid.box((2, 2, 2))
+        template = box.paint(model.Material(metallic=model.ParamRef("v"))).with_params(v=model.Param.float(0))
+        literal = box.paint(model.Material(metallic=0.5))
+        self.assertEqual(template.compile(params=Overrides(v=0.5)).build_key, literal.compile().build_key)
+
+    def test_resolved_definitions_share_normalized_children(self):
+        box = model.Solid.box((2, 2, 2))
+        wall = box.shell(0.25).mirror("x")
+        template = model.Assembly(params={"w": model.Param.float(0.125)}).add(
+            box.shell(model.ParamRef("w")).mirror("x")).add(wall)
+        literal = model.Assembly().add(wall).add(wall)
+        params = {"w": 0.25}
+        recipe = template.to_recipe_json(params=params)
+        self.assertEqual(len(json.loads(recipe)["defs"]), 3)
+        self.assertEqual(recipe, literal.to_recipe_json())
+        self.assertEqual(template.digest(params=params), literal.digest())
+        self.assertEqual(template.compile(params=params).build_key, literal.compile().build_key)
+
+    def test_symbolic_radial_offset_matches_literal_radius(self):
+        box = model.Solid.box((2, 2, 2))
+        radius = model.ParamRef("r")
+        radial = box.array_radial(2, radius=radius).with_params(r=model.Param.float(3))
+        for value in (0.0, 3.0):
+            literal = box.array_radial(2, radius=value)
+            params = {"r": value}
+            self.assertEqual(radial.to_recipe_json(params=params), literal.to_recipe_json())
+            self.assertEqual(radial.digest(params=params), literal.digest())
+            self.assertEqual(radial.compile(params=params).build_key, literal.compile().build_key)
+        mixed = model.Assembly().add(radial).add(box.translate(radius, 0, 0))
+        literal_assembly = model.Assembly().add(box.array_radial(2)).add(box.translate(0, 0, 0))
+        self.assertEqual(mixed.to_recipe_json(params={"r": 0.0}), literal_assembly.to_recipe_json())
 
     def test_checked_expression_arithmetic_and_large_integer_override(self):
         large = model.ParamRef("large")

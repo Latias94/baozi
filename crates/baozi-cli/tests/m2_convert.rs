@@ -284,6 +284,19 @@ fn obj_reports_dropped_atlas_and_strict_mode_refuses_publication() {
 }
 
 #[test]
+fn zero_uv_resolution_is_rejected_before_opening_the_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = convert(
+        dir.path(),
+        "missing.obj",
+        "out.glb",
+        &["--pack-uvs", "--uv-resolution", "0"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--uv-resolution"));
+}
+
+#[test]
 fn both_commands_require_pack_uvs_for_tuning_flags() {
     let dir = tempfile::tempdir().unwrap();
     for cmd in [

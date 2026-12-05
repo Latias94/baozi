@@ -74,7 +74,17 @@ fn ray_parity(
         [-7.0, 11.0, 13.0],
         [11.0, -13.0, 17.0],
     ];
-    'ray: for direction in DIRECTIONS {
+    // Each plane through the origin excludes at most two points of the moment
+    // curve (1, t, t²). A triangle contributes at most three edge planes and
+    // one parallel direction plane. If the origin is collinear with an edge,
+    // hitting that edge requires a ray parallel to the triangle plane.
+    let retries = shell.len().saturating_mul(8).saturating_add(1);
+    // Both t and t² are exactly representable in this range.
+    let fallback = (1..=1 << 26).take(retries).map(|t| {
+        let t = f64::from(t);
+        [1.0, t, t * t]
+    });
+    'ray: for direction in DIRECTIONS.into_iter().chain(fallback) {
         let mut inside = false;
         for &index in shell {
             work.step(1)?;

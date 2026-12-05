@@ -8,7 +8,7 @@ use crate::csg::CsgControl;
 use crate::material::{MaterialSlotId, PlanarUvBasis};
 use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, normalize, sub};
 use crate::mesh::PolyMesh;
-use crate::path::{Path3D, joint_cosine, perpendicular, segment};
+use crate::path::{Path3D, perpendicular, segment};
 use crate::profile::Profile2D;
 
 use super::{invalid_primitive, sections::SectionMesh};
@@ -69,7 +69,12 @@ fn frames(path: &Path3D, control: CsgControl<'_>) -> Result<(Vec<Frame>, f64), M
         };
         let incoming = chords[incoming_index].0;
         let outgoing = chords[i.min(q - 1)].0;
-        let cosine = joint_cosine(incoming, outgoing)?;
+        let cosine = dot(incoming, outgoing).clamp(-1.0, 1.0);
+        if cosine < -0.5 - 8.0 * f64::EPSILON {
+            return Err(invalid_primitive(
+                "sweep joint exceeds the 120-degree miter limit",
+            ));
+        }
         let tangent = normalize(add(incoming, outgoing)).unwrap();
         let miter = (2.0 / (1.0 + cosine)).sqrt().min(2.0);
         let bend = normalize(sub(outgoing, incoming)).unwrap_or([0.0; 3]);
@@ -139,6 +144,7 @@ fn frames(path: &Path3D, control: CsgControl<'_>) -> Result<(Vec<Frame>, f64), M
 
 /// Sweeps a metric profile along a rotation-minimizing frame. Open paths can taper
 /// to a positive final scale. Closed paths weld both seams and accept whole turns.
+/// Sweep joints may turn at most 120 degrees.
 pub fn make_sweep(
     profile: &Profile2D,
     path: &Path3D,
@@ -147,91 +153,110 @@ pub fn make_sweep(
     ledger: &mut ModelLedger,
     cancel: Option<&CancellationToken>,
 ) -> Result<PolyMesh, ModelError> {
-    let control = CsgControl {
-        cancel,
-        deadline: None,
-    };
-    control.check()?;
-    if scale_end.is_some_and(|s| path.closed || !s.is_finite() || s <= 0.0) {
-        return Err(invalid_primitive(
-            "end scale requires an open sweep and a positive finite value",
-        ));
-    }
-    let mut m = profile.outer.len();
-    for hole in &profile.holes {
+    PolyMesh::make_sweep_with_control(
+        profile,
+        path,
+        scale_end,
+        material,
+        ledger,
+        CsgControl {
+            cancel,
+            deadline: None,
+        },
+    )
+}
+
+impl PolyMesh {
+    pub(crate) fn make_sweep_with_control(
+        profile: &Profile2D,
+        path: &Path3D,
+        scale_end: Option<f64>,
+        material: MaterialSlotId,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
         control.check()?;
-        if hole.len() < 3 {
-            return Err(invalid_primitive("hole needs at least three vertices"));
+        if scale_end.is_some_and(|s| path.closed || !s.is_finite() || s <= 0.0) {
+            return Err(invalid_primitive(
+                "end scale requires an open sweep and a positive finite value",
+            ));
         }
-        m = m.checked_add(hole.len()).ok_or_else(overflow)?;
-    }
-    let r = path.points.len();
-    ledger.charge_work(product(m, m)?)?;
-    let mut mesh = SectionMesh::new(m, profile.holes.len(), r, path.closed, material, ledger)?;
-    let tri = profile.triangulate()?;
-    let (frames, total) = frames(path, control)?;
-    for (i, frame) in frames.iter().enumerate() {
-        let basis = frame.basis(path.points[i]);
-        let t = frame.distance / total;
-        let scale = (1.0 - t) + t * scale_end.unwrap_or(1.0);
-        for &[x, y] in &tri.positions {
+        let mut m = profile.outer.len();
+        for hole in &profile.holes {
             control.check()?;
-            let offset = add(
-                mul_scalar(basis.u_axis, x * scale),
-                mul_scalar(basis.v_axis, y * scale),
-            );
-            let miter = mul_scalar(frame.bend, (frame.miter - 1.0) * dot(offset, frame.bend));
-            mesh.push(add(path.points[i], add(offset, miter)));
+            if hole.len() < 3 {
+                return Err(invalid_primitive("hole needs at least three vertices"));
+            }
+            m = m.checked_add(hole.len()).ok_or_else(overflow)?;
         }
-    }
-    let mut base = 0;
-    for (loop_index, ring) in std::iter::once(&profile.outer)
-        .chain(&profile.holes)
-        .enumerate()
-    {
-        let mut u = 0.0;
-        for (j, &p) in ring.iter().enumerate() {
-            let k = (j + 1) % ring.len();
-            let next_u = u + (ring[k][0] - p[0]).hypot(ring[k][1] - p[1]);
-            for i in 0..r - usize::from(!path.closed) {
+        let r = path.points.len();
+        ledger.charge_work(product(m, m)?)?;
+        let mut mesh = SectionMesh::new(m, profile.holes.len(), r, path.closed, material, ledger)?;
+        let tri = profile.triangulate_with_control(control)?;
+        let (frames, total) = frames(path, control)?;
+        for (i, frame) in frames.iter().enumerate() {
+            let basis = frame.basis(path.points[i]);
+            let t = frame.distance / total;
+            let scale = (1.0 - t) + t * scale_end.unwrap_or(1.0);
+            for &[x, y] in &tri.positions {
                 control.check()?;
-                let next = (i + 1) % r;
-                let a = i * m + base;
-                let b = next * m + base;
-                let axis = sub(path.points[next], path.points[i]);
-                if dot(sub(mesh.point(b + j), mesh.point(a + j)), axis) <= 0.0 {
-                    return Err(invalid_primitive(
-                        "miter setbacks consume the sweep segment",
-                    ));
+                let offset = add(
+                    mul_scalar(basis.u_axis, x * scale),
+                    mul_scalar(basis.v_axis, y * scale),
+                );
+                let miter = mul_scalar(frame.bend, (frame.miter - 1.0) * dot(offset, frame.bend));
+                mesh.push(add(path.points[i], add(offset, miter)));
+            }
+        }
+        let mut base = 0;
+        for (loop_index, ring) in std::iter::once(&profile.outer)
+            .chain(&profile.holes)
+            .enumerate()
+        {
+            let mut u = 0.0;
+            for (j, &p) in ring.iter().enumerate() {
+                let k = (j + 1) % ring.len();
+                let next_u = u + (ring[k][0] - p[0]).hypot(ring[k][1] - p[1]);
+                for i in 0..r - usize::from(!path.closed) {
+                    control.check()?;
+                    let next = (i + 1) % r;
+                    let a = i * m + base;
+                    let b = next * m + base;
+                    let axis = sub(path.points[next], path.points[i]);
+                    if dot(sub(mesh.point(b + j), mesh.point(a + j)), axis) <= 0.0 {
+                        return Err(invalid_primitive(
+                            "miter setbacks consume the sweep segment",
+                        ));
+                    }
+                    let v = frames[i].distance;
+                    let next_v = if next == 0 {
+                        total
+                    } else {
+                        frames[next].distance
+                    };
+                    mesh.quad(
+                        [a + j, a + k, b + k, b + j],
+                        [[u, v], [next_u, v], [next_u, next_v], [u, next_v]],
+                        "sweep_side",
+                        loop_index != 0,
+                    )?;
                 }
-                let v = frames[i].distance;
-                let next_v = if next == 0 {
-                    total
-                } else {
-                    frames[next].distance
-                };
-                mesh.quad(
-                    [a + j, a + k, b + k, b + j],
-                    [[u, v], [next_u, v], [next_u, next_v], [u, next_v]],
-                    "sweep_side",
-                    loop_index != 0,
+                u = next_u;
+            }
+            base += ring.len();
+        }
+        if !path.closed {
+            for (i, tag) in [(0, "sweep_cap_start"), (r - 1, "sweep_cap_end")] {
+                mesh.cap(
+                    i * m,
+                    &tri.triangles,
+                    frames[i].basis(path.points[i]),
+                    i == 0,
+                    tag,
+                    control,
                 )?;
             }
-            u = next_u;
         }
-        base += ring.len();
+        mesh.finish(false, ledger, control)
     }
-    if !path.closed {
-        for (i, tag) in [(0, "sweep_cap_start"), (r - 1, "sweep_cap_end")] {
-            mesh.cap(
-                i * m,
-                &tri.triangles,
-                frames[i].basis(path.points[i]),
-                i == 0,
-                tag,
-                control,
-            )?;
-        }
-    }
-    mesh.finish(false, ledger, control)
 }

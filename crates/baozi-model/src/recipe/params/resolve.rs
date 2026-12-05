@@ -22,7 +22,7 @@ pub(in crate::recipe) fn resolve(
     legacy: bool,
 ) -> Result<ResolvedRecipe, ModelError> {
     let mut ledger = ModelLedger::new(budget);
-    let mut value = canonical::parse_raw(bytes, &mut ledger, limits.max_params)?;
+    let mut value = canonical::parse_raw(bytes, &mut ledger)?;
     let declarations = value
         .as_object_mut()
         .and_then(|object| object.remove("params"));
@@ -32,6 +32,12 @@ pub(in crate::recipe) fn resolve(
         let Value::Object(declarations) = declarations else {
             return Err(invalid("params must be an object"));
         };
+        if declarations.len() > limits.max_params {
+            return Err(ModelError::new(
+                ModelErrorKind::BudgetExceeded,
+                "parameter declaration count exceeds limit",
+            ));
+        }
         for (name, declaration) in declarations {
             let decl: ParamDecl = serde_json::from_value(declaration)
                 .map_err(|err| invalid(format!("params.{name}: {err}")))?;
@@ -72,23 +78,17 @@ pub(in crate::recipe) fn resolve(
     for (name, decl) in decls {
         selected.entry(name).or_insert(decl.default);
     }
-    // Existing v1 documents are subject to the raw recipe byte limit only.
-    let expanded_limit = if legacy && !is_template {
-        usize::MAX
-    } else {
-        limits.max_expanded_bytes
-    };
     let mut resolver = Resolver {
         params: &selected,
         limits,
-        expanded_limit,
+        limit_expansion: !legacy || is_template,
         expanded: 0,
         substitutions: 0,
         steps: 0,
         ledger: &mut ledger,
     };
     resolver.walk(&mut value, ROOT, &mut String::from("$"))?;
-    let recipe = canonical::finish(value, &mut ledger)?;
+    let recipe = canonical::finish(value)?;
     Ok(ResolvedRecipe {
         recipe,
         resolved_params: selected,
@@ -137,7 +137,7 @@ fn at(mut error: ModelError, path: &str) -> ModelError {
 struct Resolver<'a> {
     params: &'a BTreeMap<String, ParamValue>,
     limits: &'a TemplateBudget,
-    expanded_limit: usize,
+    limit_expansion: bool,
     expanded: usize,
     substitutions: usize,
     steps: usize,
@@ -149,7 +149,11 @@ impl Resolver<'_> {
         charge(
             &mut self.expanded,
             count,
-            self.expanded_limit,
+            if self.limit_expansion {
+                self.limits.max_expanded_bytes
+            } else {
+                usize::MAX
+            },
             "expanded recipe bytes",
         )
     }
@@ -172,8 +176,8 @@ impl Resolver<'_> {
         shape: Shape,
         path: &mut String,
     ) -> Result<(), ModelError> {
-        if let Some(scalar) = shape.scalar(value)
-            && value.is_object()
+        if let Some(object) = value.as_object()
+            && let Some(scalar) = shape.marker_scalar(object)
         {
             return self.marker(value, scalar).map_err(|e| at(e, path));
         }
@@ -235,6 +239,12 @@ impl Resolver<'_> {
         let text = text
             .as_str()
             .ok_or_else(|| invalid("scalar marker value must be a string"))?;
+        if !matches!(key.as_str(), "$param" | "$expr") {
+            return Err(invalid(format!("unknown scalar marker {key:?}")));
+        }
+        // Legacy documents are exempt until a real marker makes them templates.
+        self.limit_expansion = true;
+        self.bytes(0)?;
         charge(
             &mut self.substitutions,
             1,
@@ -262,7 +272,7 @@ impl Resolver<'_> {
                 evaluate(text, self.params, self.limits, &mut self.steps)?,
                 scalar,
             )?,
-            _ => return Err(invalid(format!("unknown scalar marker {key:?}"))),
+            _ => unreachable!(),
         };
         self.bytes(match &result {
             Value::Number(n) => n.to_string().len(),

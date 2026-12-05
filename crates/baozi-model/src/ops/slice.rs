@@ -1,15 +1,17 @@
 //! Uniform longitudinal subdivision of planar convex logical faces.
 
-use super::{Axis, charge_mesh, charge_tags, invalid, plane, poll};
+use super::{Axis, charge_mesh, charge_tags, invalid, plane};
 use crate::budget::{overflow, product};
-use crate::math::{Vec3D, cross, dot, sub};
+use crate::csg::CsgControl;
+use crate::math::{Vec3D, cross, dot, length, sub};
 use crate::mesh::{Corner, EdgeId, Face, FaceId, PolyMesh, VertId};
 use crate::{ModelError, ModelLedger};
 use baozi_core::CancellationToken;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 /// Splits convex planar faces into uniform axis-aligned slabs. Cut edges share geometry
-/// across faces and interpolate UVs independently within each logical face.
+/// across faces and interpolate UVs independently within each face's source triangulation.
 pub fn slice_along_axis(
     source: &PolyMesh,
     axis: Axis,
@@ -17,114 +19,413 @@ pub fn slice_along_axis(
     ledger: &mut ModelLedger,
     cancel: Option<&CancellationToken>,
 ) -> Result<PolyMesh, ModelError> {
-    poll(cancel)?;
+    slice_along_axis_with_control(
+        source,
+        axis,
+        segments,
+        ledger,
+        CsgControl {
+            cancel,
+            deadline: None,
+        },
+    )
+}
+
+pub(super) fn check_slice_segments(segments: u32, ledger: &ModelLedger) -> Result<(), ModelError> {
     if segments < 2 {
         return Err(invalid("slicing requires at least 2 segments"));
     }
-    ledger.check_segments(segments)?;
-    let a = axis.index();
-    let bounds = source
-        .aabb()
-        .ok_or_else(|| invalid("slicing requires finite bounds"))?;
-    let min = bounds.min[a];
-    let span = bounds.max[a] - min;
-    if !span.is_finite() || span <= f64::EPSILON {
-        return Err(invalid("slice axis needs positive finite span"));
+    ledger.check_segments(segments)
+}
+
+pub(crate) fn slice_along_axis_with_control(
+    source: &PolyMesh,
+    axis: Axis,
+    segments: u32,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
+    control.check()?;
+    check_slice_segments(segments, ledger)?;
+    let slabs = Slabs::new(source, axis, segments, ledger, control)?;
+    source.ensure_adjacency_with(&mut || control.check())?;
+    let plan = SlicePlan::new(source, &slabs, ledger, control)?;
+    source.validate_surface_mesh_with_control(ledger, control)?;
+    let mut positions = Vec::with_capacity(plan.vertices);
+    positions.extend_from_slice(&source.positions);
+    let mut cuts = Cuts {
+        source,
+        slabs: &slabs,
+        positions,
+        intersections: BTreeMap::new(),
+        control,
+    };
+    let mut faces = Vec::with_capacity(plan.face_count);
+    let mut tessellations = Vec::new();
+    for (face, plan) in source.faces.iter().zip(plan.faces) {
+        if plan.slabs.len() == 1 {
+            control.check()?;
+            if let Some(triangles) = plan.triangles {
+                tessellations.push((FaceId(faces.len() as u32), triangles));
+            }
+            faces.push(face.clone());
+        } else if let Some(triangles) = plan.triangles {
+            for triangle in triangles {
+                let polygon = triangle.map(|i| face.corners[i]);
+                let range = slabs.range(&source.positions, &polygon, control)?;
+                cuts.clip(&polygon, face, range, &mut faces)?;
+            }
+        } else {
+            cuts.clip(&face.corners, face, plan.slabs, &mut faces)?;
+        }
     }
-    source.ensure_adjacency()?;
-    ledger.charge_work(source.half_edges().len())?;
-    for (i, face) in source.faces.iter().enumerate() {
-        let (normal, _) = plane(source, FaceId(i as u32), cancel)?;
-        let n = face.corners.len();
-        for j in 0..n {
-            poll(cancel)?;
-            let [p, q, r] = [j, (j + 1) % n, (j + 2) % n]
-                .map(|k| source.positions[face.corners[k].vertex.0 as usize]);
-            if dot(normal, cross(sub(q, p), sub(r, q))) < 0.0 {
-                return Err(invalid("slicing requires convex faces"));
+    control.check()?;
+    let mut mesh = PolyMesh::new(
+        std::mem::take(&mut cuts.positions),
+        faces,
+        source.tags.clone(),
+    )?;
+    for (id, triangles) in tessellations {
+        control.check()?;
+        mesh.set_face_tessellation(
+            id,
+            triangles.into_iter().map(|t| t.map(|i| i as u32)).collect(),
+        )?;
+    }
+    for (i, edge) in source.edges().iter().enumerate() {
+        control.check()?;
+        if source.is_construction_edge(EdgeId(i as u32)) {
+            cuts.mark_construction_segments(&mut mesh, edge.vertices)?;
+        }
+    }
+    for edge in plan.diagonals {
+        cuts.mark_construction_segments(&mut mesh, edge)?;
+    }
+    mesh.validate_surface_mesh_with_control(ledger, control)?;
+    Ok(mesh)
+}
+
+struct Slabs {
+    axis: usize,
+    planes: Vec<f64>,
+}
+
+impl Slabs {
+    fn new(
+        source: &PolyMesh,
+        axis: Axis,
+        segments: u32,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        let axis = axis.index();
+        let bounds = source
+            .aabb()
+            .ok_or_else(|| invalid("slicing requires finite bounds"))?;
+        let min = bounds.min[axis];
+        let max = bounds.max[axis];
+        let span = max - min;
+        if !span.is_finite() || span <= 0.0 {
+            return Err(invalid("slice axis needs positive finite span"));
+        }
+        let count = (segments as usize).checked_add(1).ok_or_else(overflow)?;
+        ledger.charge_work(count)?;
+        ledger.charge_buffer(count, size_of::<f64>())?;
+        let mut planes = Vec::with_capacity(count);
+        planes.push(min);
+        for i in 1..segments {
+            control.check()?;
+            let h = span.mul_add(f64::from(i) / f64::from(segments), min);
+            if h <= planes[planes.len() - 1] || h >= max {
+                return Err(invalid(
+                    "slice planes are indistinguishable at this coordinate scale",
+                ));
+            }
+            planes.push(h);
+        }
+        planes.push(max);
+        Ok(Self { axis, planes })
+    }
+
+    fn coord(&self, positions: &[Vec3D], vertex: VertId) -> f64 {
+        positions[vertex.0 as usize][self.axis]
+    }
+
+    fn range(
+        &self,
+        positions: &[Vec3D],
+        polygon: &[Corner],
+        control: CsgControl<'_>,
+    ) -> Result<Range<usize>, ModelError> {
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for corner in polygon {
+            control.check()?;
+            let x = self.coord(positions, corner.vertex);
+            low = low.min(x);
+            high = high.max(x);
+        }
+        // Coplanar faces belong to the upper slab, except at the last cap.
+        let first = (self.planes.partition_point(|&h| h <= low) - 1).min(self.planes.len() - 2);
+        let end = self.planes.partition_point(|&h| h < high).max(first + 1);
+        Ok(first..end)
+    }
+
+    fn crossings(&self, positions: &[Vec3D], edge: [VertId; 2]) -> usize {
+        let [x, y] = edge.map(|v| self.coord(positions, v));
+        let first = self.planes.partition_point(|&h| h <= x.min(y));
+        let end = self.planes.partition_point(|&h| h < x.max(y));
+        end.saturating_sub(first)
+    }
+}
+
+struct FacePlan {
+    slabs: Range<usize>,
+    // Retain the original tessellation for an uncut face. For a cut face, supplying
+    // triangles means its piecewise UV interpolation needs the original diagonals.
+    triangles: Option<Vec<[usize; 3]>>,
+}
+
+struct SlicePlan {
+    faces: Vec<FacePlan>,
+    diagonals: Vec<[VertId; 2]>,
+    vertices: usize,
+    face_count: usize,
+}
+
+impl SlicePlan {
+    fn new(
+        source: &PolyMesh,
+        slabs: &Slabs,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        ledger.charge_buffer(source.faces.len(), size_of::<FacePlan>())?;
+        ledger.charge_work(product(source.half_edges().len(), 8)?)?;
+        charge_tags(source, ledger, control)?;
+        let edge_work = 1 + slabs.planes.len().ilog2() as usize;
+        ledger.charge_work(product(source.edges().len(), edge_work)?)?;
+        let mut plan = Self {
+            faces: Vec::with_capacity(source.faces.len()),
+            diagonals: Vec::new(),
+            vertices: source.positions.len(),
+            face_count: 0,
+        };
+        for edge in source.edges() {
+            control.check()?;
+            plan.count_edge(source, slabs, edge.vertices)?;
+        }
+        for (i, face) in source.faces.iter().enumerate() {
+            control.check()?;
+            let id = FaceId(i as u32);
+            let (normal, _) = plane(source, id, control)?;
+            let n = face.corners.len();
+            for j in 0..n {
+                control.check()?;
+                let [p, q, r] = [j, (j + 1) % n, (j + 2) % n]
+                    .map(|k| source.positions[face.corners[k].vertex.0 as usize]);
+                if dot(normal, cross(sub(q, p), sub(r, q))) < 0.0 {
+                    return Err(invalid("slicing requires convex faces"));
+                }
+            }
+            let range = slabs.range(&source.positions, &face.corners, control)?;
+            let split_triangles = range.len() > 1 && n > 3 && !affine_uvs(source, face, control)?;
+            let triangles = if split_triangles || (range.len() == 1 && source.has_tessellation(id))
+            {
+                ledger.charge_buffer(n, 256)?;
+                ledger.charge_work(if source.has_tessellation(id) {
+                    n
+                } else {
+                    product(n, n)?
+                })?;
+                let triangles = source.triangulate_face_with_control(id, control)?;
+                Some(triangles)
+            } else {
+                None
+            };
+            if split_triangles {
+                ledger.charge_buffer(n - 3, 2 * size_of::<[VertId; 2]>())?;
+                ledger.charge_work(product(n, edge_work)?)?;
+                for &[a, b, c] in triangles
+                    .as_deref()
+                    .expect("source triangles for a split face")
+                {
+                    control.check()?;
+                    let polygon = [a, b, c].map(|i| face.corners[i]);
+                    let range = slabs.range(&source.positions, &polygon, control)?;
+                    plan.count_pieces(face, 3, range.len(), ledger)?;
+                    for (start, end) in [(a, b), (b, c), (c, a)] {
+                        if start < end && end != start + 1 && (start, end) != (0, n - 1) {
+                            let edge = [start, end].map(|i| face.corners[i].vertex);
+                            plan.count_edge(source, slabs, edge)?;
+                            plan.diagonals.push(edge);
+                        }
+                    }
+                }
+            } else {
+                plan.count_pieces(face, n, range.len(), ledger)?;
+            }
+            plan.faces.push(FacePlan {
+                slabs: range,
+                triangles,
+            });
+        }
+        let cut_vertices = plan.vertices - source.positions.len();
+        let added_edges = cut_vertices
+            .checked_add(plan.face_count - source.faces.len())
+            .ok_or_else(overflow)?;
+        let corners = source
+            .half_edges()
+            .len()
+            .checked_add(product(2, added_edges)?)
+            .ok_or_else(overflow)?;
+        charge_mesh(ledger, plan.vertices, plan.face_count, corners)?;
+        ledger.charge_buffer(cut_vertices, 96)?;
+        Ok(plan)
+    }
+
+    fn count_edge(
+        &mut self,
+        source: &PolyMesh,
+        slabs: &Slabs,
+        edge: [VertId; 2],
+    ) -> Result<(), ModelError> {
+        self.vertices = self
+            .vertices
+            .checked_add(slabs.crossings(&source.positions, edge))
+            .ok_or_else(overflow)?;
+        Ok(())
+    }
+
+    fn count_pieces(
+        &mut self,
+        face: &Face,
+        corners: usize,
+        pieces: usize,
+        ledger: &mut ModelLedger,
+    ) -> Result<(), ModelError> {
+        self.face_count = self.face_count.checked_add(pieces).ok_or_else(overflow)?;
+        ledger.charge_work(product(pieces, corners)?)?;
+        ledger.charge_buffer(
+            product(pieces, face.meta.tags.len())?,
+            size_of::<crate::material::TagId>(),
+        )
+    }
+}
+
+// Test actual corner UVs even when the face carries a projection basis. Choose a
+// well-spread anchor triangle so narrow or collinear boundary turns do not decide
+// whether the entire polygon shares one interpolation function.
+fn affine_uvs(source: &PolyMesh, face: &Face, control: CsgControl<'_>) -> Result<bool, ModelError> {
+    let first = face.corners[0];
+    let origin = source.positions[first.vertex.0 as usize];
+    let offset = |c: Corner| sub(source.positions[c.vertex.0 as usize], origin);
+    let mut second = first;
+    let mut span = 0.0;
+    for &corner in &face.corners[1..] {
+        control.check()?;
+        let distance = length(offset(corner));
+        if distance > span {
+            second = corner;
+            span = distance;
+        }
+    }
+    let scaled = |corner| offset(corner).map(|component| component / span);
+    let u = scaled(second);
+    let mut third = first;
+    let mut area: Vec3D = [0.0; 3];
+    for &corner in &face.corners[1..] {
+        control.check()?;
+        let candidate = cross(u, scaled(corner));
+        if length(candidate) > length(area) {
+            third = corner;
+            area = candidate;
+        }
+    }
+    let mut axis = 0;
+    for next in 1..3 {
+        if area[next].abs() > area[axis].abs() {
+            axis = next;
+        }
+    }
+    if area[axis] == 0.0 {
+        return Ok(false);
+    }
+    let v = scaled(third);
+    for &corner in &face.corners[1..] {
+        control.check()?;
+        let p = scaled(corner);
+        let s = cross(p, v)[axis] / area[axis];
+        let t = cross(u, p)[axis] / area[axis];
+        for channel in 0..2 {
+            let base = f64::from(first.uv0[channel]);
+            let along_u = s * (f64::from(second.uv0[channel]) - base);
+            let along_v = t * (f64::from(third.uv0[channel]) - base);
+            let expected = base + along_u + along_v;
+            let actual = f64::from(corner.uv0[channel]);
+            let rounding = 64.0 * f64::EPSILON * (base.abs() + along_u.abs() + along_v.abs());
+            if expected as f32 != corner.uv0[channel] && (expected - actual).abs() > rounding {
+                return Ok(false);
             }
         }
     }
-    source.validate_surface_mesh(ledger, cancel)?;
-    charge_tags(source, ledger)?;
-    ledger.charge_buffer(source.positions.len(), size_of::<f64>())?;
-    let mut coords = Vec::with_capacity(source.positions.len());
-    for p in &source.positions {
-        poll(cancel)?;
-        let x = ((p[a] - min) / span) * f64::from(segments);
-        // Classify near-plane vertices once, identically for every incident face.
-        coords.push(if (x - x.round()).abs() <= 1e-10 * f64::from(segments) {
-            x.round()
-        } else {
-            x
-        });
+    Ok(true)
+}
+
+fn edge_key(a: VertId, b: VertId) -> [VertId; 2] {
+    [a.min(b), a.max(b)]
+}
+
+struct Cuts<'a> {
+    source: &'a PolyMesh,
+    slabs: &'a Slabs,
+    positions: Vec<Vec3D>,
+    intersections: BTreeMap<([VertId; 2], usize), VertId>,
+    control: CsgControl<'a>,
+}
+
+impl Cuts<'_> {
+    fn mark_construction_segments(
+        &self,
+        mesh: &mut PolyMesh,
+        [a, b]: [VertId; 2],
+    ) -> Result<(), ModelError> {
+        self.control.check()?;
+        let edge = edge_key(a, b);
+        let [mut prev, mut end] = edge;
+        if self.slabs.coord(&self.source.positions, prev)
+            > self.slabs.coord(&self.source.positions, end)
+        {
+            std::mem::swap(&mut prev, &mut end);
+        }
+        for (_, &vertex) in self
+            .intersections
+            .range((edge, 0)..=(edge, self.slabs.planes.len()))
+        {
+            self.control.check()?;
+            mesh.mark_construction_edge(prev, vertex);
+            prev = vertex;
+        }
+        mesh.mark_construction_edge(prev, end);
+        Ok(())
     }
-    // Count strictly interior cuts once per edge. Each new vertex splits a pair
-    // of half-edges, each face split introduces a new pair across the slab.
-    let mut new_vertices = 0usize;
-    for edge in source.edges() {
-        poll(cancel)?;
-        let [x, y] = edge.vertices.map(|v| coords[v.0 as usize]);
-        let count = (x.max(y).ceil() as usize).saturating_sub(x.min(y).floor() as usize + 1);
-        new_vertices = new_vertices.checked_add(count).ok_or_else(overflow)?;
-    }
-    let mut splits = 0usize;
-    for face in &source.faces {
-        poll(cancel)?;
-        let (first, last) = slab_range(face, &coords, segments);
-        let count = (last - first) as usize;
-        splits = splits.checked_add(count).ok_or_else(overflow)?;
-        ledger.charge_work(product(count + 1, face.corners.len())?)?;
-        ledger.charge_buffer(
-            product(count + 1, face.meta.tags.len())?,
-            size_of::<crate::material::TagId>(),
-        )?;
-    }
-    let vertices = source
-        .positions
-        .len()
-        .checked_add(new_vertices)
-        .ok_or_else(overflow)?;
-    let face_count = source
-        .faces
-        .len()
-        .checked_add(splits)
-        .ok_or_else(overflow)?;
-    let added_edges = new_vertices.checked_add(splits).ok_or_else(overflow)?;
-    let corners = source
-        .half_edges()
-        .len()
-        .checked_add(product(2, added_edges)?)
-        .ok_or_else(overflow)?;
-    charge_mesh(ledger, vertices, face_count, corners)?;
-    ledger.charge_buffer(new_vertices, 96)?;
-    let mut positions = Vec::with_capacity(vertices);
-    positions.extend_from_slice(&source.positions);
-    let mut cut = Cuts {
-        source,
-        positions,
-        intersections: BTreeMap::new(),
-        axis: a,
-        min,
-        span,
-        segments,
-    };
-    let mut faces = Vec::with_capacity(face_count);
-    let mut base = 0;
-    for face in &source.faces {
-        let n = face.corners.len();
-        let (first, last) = slab_range(face, &coords, segments);
-        for slab in first..=last {
-            poll(cancel)?;
-            let lo = f64::from(slab);
-            let hi = lo + 1.0;
+
+    fn clip(
+        &mut self,
+        polygon: &[Corner],
+        face: &Face,
+        range: Range<usize>,
+        faces: &mut Vec<Face>,
+    ) -> Result<(), ModelError> {
+        let n = polygon.len();
+        for slab in range {
+            self.control.check()?;
+            let (lo, hi) = (self.slabs.planes[slab], self.slabs.planes[slab + 1]);
             let mut corners = Vec::new();
             for j in 0..n {
-                poll(cancel)?;
-                let p = face.corners[j];
-                let q = face.corners[(j + 1) % n];
-                let x = coords[p.vertex.0 as usize];
-                let y = coords[q.vertex.0 as usize];
+                self.control.check()?;
+                let (p, q) = (polygon[j], polygon[(j + 1) % n]);
+                let x = self.slabs.coord(&self.source.positions, p.vertex);
+                let y = self.slabs.coord(&self.source.positions, q.vertex);
                 if (lo..=hi).contains(&x) {
                     corners.push(p);
                 }
@@ -134,14 +435,9 @@ pub fn slice_along_axis(
                     [slab + 1, slab]
                 };
                 for plane in planes {
-                    let h = f64::from(plane);
+                    let h = self.slabs.planes[plane];
                     if x.min(y) < h && h < x.max(y) {
-                        corners.push(cut.corner(
-                            source.half_edges()[base + j].edge,
-                            plane,
-                            p,
-                            q,
-                        )?);
+                        corners.push(self.corner(plane, p, q)?);
                     }
                 }
             }
@@ -150,78 +446,36 @@ pub fn slice_along_axis(
                 meta: face.meta.clone(),
             });
         }
-        base += n;
+        Ok(())
     }
-    let mut mesh = PolyMesh::new(cut.positions, faces, source.tags.clone())?;
-    for (i, edge) in source.edges().iter().enumerate() {
-        poll(cancel)?;
-        let id = EdgeId(i as u32);
-        if source.is_construction_edge(id) {
-            let [mut prev, mut end] = edge.vertices;
-            if coords[prev.0 as usize] > coords[end.0 as usize] {
-                std::mem::swap(&mut prev, &mut end);
-            }
-            for (_, &v) in cut.intersections.range((id, 0)..=(id, segments)) {
-                mesh.mark_construction_edge(prev, v);
-                prev = v;
-            }
-            mesh.mark_construction_edge(prev, end);
+
+    fn corner(&mut self, plane: usize, p: Corner, q: Corner) -> Result<Corner, ModelError> {
+        let edge = edge_key(p.vertex, q.vertex);
+        let [mut a, mut b] = edge.map(|v| self.source.positions[v.0 as usize]);
+        let [mut uv, mut end_uv] = if p.vertex == edge[0] {
+            [p.uv0, q.uv0]
+        } else {
+            [q.uv0, p.uv0]
+        };
+        let axis = self.slabs.axis;
+        let h = self.slabs.planes[plane];
+        // Interpolate from the nearer end so a cut one ULP away from it does not
+        // round to the endpoint in the other coordinates. Ties use vertex order.
+        if (h - a[axis]).abs() > (h - b[axis]).abs() {
+            std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut uv, &mut end_uv);
         }
-    }
-    mesh.validate_surface_mesh(ledger, cancel)?;
-    Ok(mesh)
-}
-
-// Coplanar faces belong to the upper slab, except at the last cap.
-fn slab_range(face: &Face, coords: &[f64], segments: u32) -> (u32, u32) {
-    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-    for c in &face.corners {
-        let x = coords[c.vertex.0 as usize];
-        low = low.min(x);
-        high = high.max(x);
-    }
-    let first = (low.floor() as u32).min(segments - 1);
-    (first, (high.ceil() as u32).saturating_sub(1).max(first))
-}
-
-struct Cuts<'a> {
-    source: &'a PolyMesh,
-    positions: Vec<Vec3D>,
-    intersections: BTreeMap<(EdgeId, u32), VertId>,
-    axis: usize,
-    min: f64,
-    span: f64,
-    segments: u32,
-}
-impl Cuts<'_> {
-    fn corner(
-        &mut self,
-        edge: EdgeId,
-        plane: u32,
-        p: Corner,
-        q: Corner,
-    ) -> Result<Corner, ModelError> {
-        let [start, end] = self.source.edges()[edge.0 as usize].vertices;
-        let [a, b] = [start, end].map(|v| self.source.positions[v.0 as usize]);
-        let h = self
-            .span
-            .mul_add(f64::from(plane) / f64::from(self.segments), self.min);
-        let t = (h - a[self.axis]) / (b[self.axis] - a[self.axis]);
+        let t = (h - a[axis]) / (b[axis] - a[axis]);
         let id = match self.intersections.entry((edge, plane)) {
             std::collections::btree_map::Entry::Occupied(e) => *e.get(),
             std::collections::btree_map::Entry::Vacant(e) => {
                 let id = VertId(self.positions.len().try_into().map_err(|_| overflow())?);
                 let mut point: Vec3D = std::array::from_fn(|i| (b[i] - a[i]).mul_add(t, a[i]));
-                point[self.axis] = h;
+                point[axis] = h;
                 self.positions.push(point);
                 e.insert(id);
                 id
             }
-        };
-        let (uv, end_uv) = if p.vertex == start {
-            (p.uv0, q.uv0)
-        } else {
-            (q.uv0, p.uv0)
         };
         Ok(Corner {
             vertex: id,

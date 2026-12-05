@@ -53,6 +53,7 @@ impl ManifoldSolid {
         let (triangle_count, tag_count) = mesh.faces.iter().try_fold(
             (0usize, 0usize),
             |(triangles, tags), face| -> Result<_, ModelError> {
+                control.check()?;
                 let count = face.corners.len().saturating_sub(2);
                 Ok((
                     triangles.checked_add(count).ok_or_else(overflow)?,
@@ -75,7 +76,7 @@ impl ManifoldSolid {
             ledger.charge_buffer(2, name.len())?;
             ledger.charge_buffer(1, 4 * size_of::<String>())?;
         }
-        mesh.validate_closed_manifold()?;
+        mesh.validate_surface_mesh_with_control(ledger, control)?;
         control.check()?;
 
         let mut input = MeshGLP::<f64, u32> {
@@ -92,7 +93,9 @@ impl ManifoldSolid {
         for (index, face) in mesh.faces.iter().enumerate() {
             control.check()?;
             let face_id = FaceId(backend_index(index)?);
-            for corners in mesh.triangulated_corners(face_id)? {
+            for local in mesh.triangulate_face_with_control(face_id, control)? {
+                control.check()?;
+                let corners = local.map(|i| face.corners[i]);
                 input
                     .tri_verts
                     .extend(corners.map(|corner| corner.vertex.0));

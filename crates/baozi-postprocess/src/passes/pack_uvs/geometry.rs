@@ -21,17 +21,124 @@ pub(super) struct Geometry<'a> {
     pub triangles: Buffer<'a, [usize; 3]>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ScaledSum {
+    mantissa: f64,
+    exp2: i32,
+}
+
+impl ScaledSum {
+    fn add(&mut self, value: f64, exp2: i32) {
+        if value <= 0.0 || !value.is_finite() {
+            return;
+        }
+        let (m, e) = normalize_pow2(value, exp2);
+        if self.mantissa == 0.0 {
+            self.mantissa = m;
+            self.exp2 = e;
+            return;
+        }
+        if e >= self.exp2 {
+            let diff = e.saturating_sub(self.exp2);
+            let shifted = if diff >= 1022 {
+                0.0
+            } else {
+                scale_pow2(self.mantissa, -diff)
+            };
+            let (nm, ne) = normalize_pow2(m + shifted, e);
+            self.mantissa = nm;
+            self.exp2 = ne;
+        } else {
+            let diff = self.exp2.saturating_sub(e);
+            let shifted = if diff >= 1022 {
+                0.0
+            } else {
+                scale_pow2(m, -diff)
+            };
+            let (nm, ne) = normalize_pow2(self.mantissa + shifted, self.exp2);
+            self.mantissa = nm;
+            self.exp2 = ne;
+        }
+    }
+
+    fn sqrt(self) -> Option<(f64, i32)> {
+        if self.mantissa <= 0.0 || !self.mantissa.is_finite() {
+            return None;
+        }
+        let (m, e) = if self.exp2 & 1 != 0 {
+            (self.mantissa * 2.0, self.exp2 - 1)
+        } else {
+            (self.mantissa, self.exp2)
+        };
+        Some(normalize_pow2(m.sqrt(), e / 2))
+    }
+}
+
+fn split_pow2(value: f64) -> (f64, i32) {
+    debug_assert!(value > 0.0 && value.is_finite());
+    let mut v = value;
+    let mut bias = 0i32;
+    if v < f64::MIN_POSITIVE {
+        v *= f64::from_bits(((1023 + 64) as u64) << 52);
+        bias = -64;
+    }
+    let exp = (((v.to_bits() >> 52) & 0x7ff) as i32) - 1023;
+    let mantissa = f64::from_bits((v.to_bits() & ((1u64 << 52) - 1)) | (1023u64 << 52));
+    (mantissa, exp + bias)
+}
+
+fn normalize_pow2(value: f64, exp2: i32) -> (f64, i32) {
+    let (m, e) = split_pow2(value);
+    (m, exp2.saturating_add(e))
+}
+
+pub(super) fn scale_pow2(mut value: f64, mut exp2: i32) -> f64 {
+    while exp2 > 512 {
+        value *= f64::from_bits(((1023 + 512) as u64) << 52);
+        exp2 -= 512;
+    }
+    while exp2 < -512 {
+        value *= f64::from_bits(((1023 - 512) as u64) << 52);
+        exp2 += 512;
+    }
+    if exp2 != 0 {
+        value *= f64::from_bits(((1023 + exp2) as u64) << 52);
+    }
+    value
+}
+
+fn scaled_triangle_area_3d(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> (f64, i32) {
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let max_e = e1
+        .into_iter()
+        .chain(e2)
+        .fold(0.0_f64, |acc, v| acc.max(v.abs()));
+    if max_e == 0.0 || !max_e.is_finite() {
+        return (0.0, 0);
+    }
+    let (_, exp) = split_pow2(max_e);
+    let s1 = e1.map(|v| scale_pow2(v, -exp));
+    let s2 = e2.map(|v| scale_pow2(v, -exp));
+    let [x, y, z] = cross(s1, s2);
+    (x.hypot(y).hypot(z), exp.saturating_mul(2))
+}
+
 pub(super) struct Island {
     pub group: usize,
     pub bounds: Bounds,
     pub density: f64,
+    pub density_exp2: i32,
     area_uv: f64,
-    area_3d: f64,
+    area_3d: ScaledSum,
 }
 
 impl Island {
-    pub fn extent(&self) -> [f64; 2] {
-        self.bounds.extent().map(|length| length * self.density)
+    pub fn extent_shifted(&self, ref_exp2: i32) -> [f64; 2] {
+        let shift = self.density_exp2.saturating_sub(ref_exp2);
+        self.bounds
+            .extent()
+            .map(|length| scale_pow2(length * self.density, shift))
     }
 }
 
@@ -245,8 +352,9 @@ pub(super) fn extract<'a>(
                 group,
                 bounds: Bounds::empty(),
                 density: 1.0,
+                density_exp2: 0,
                 area_uv: 0.0,
-                area_3d: 0.0,
+                area_3d: ScaledSum::default(),
             })?;
         }
         let island_index = root_islands[root];
@@ -278,8 +386,8 @@ pub(super) fn extract<'a>(
                 finite_position(draw, corners[indices[2]].vertex)?,
             ];
             if pass.texel_density == UvTexelDensity::NormalizeMeshLocalArea {
-                let [x, y, z] = cross(sub(b, a), sub(c, a));
-                island.area_3d += x.hypot(y).hypot(z);
+                let (mag, exp2) = scaled_triangle_area_3d(a, b, c);
+                island.area_3d.add(mag, exp2);
             }
             triangles.push(indices)
         };
@@ -303,12 +411,29 @@ pub(super) fn extract<'a>(
     for island in &mut islands[first_island..] {
         work.tick(1)?;
         if pass.texel_density == UvTexelDensity::NormalizeMeshLocalArea {
-            island.density = island.area_3d.sqrt() / island.area_uv.sqrt();
+            let Some((linear_m, linear_e)) = island.area_3d.sqrt() else {
+                return Err(PostProcessError::invalid(
+                    "UV packing encountered zero or unrepresentable mesh-local island area",
+                ));
+            };
+            let uv_sqrt = island.area_uv.sqrt();
+            if !uv_sqrt.is_finite() || uv_sqrt <= 0.0 {
+                return Err(PostProcessError::invalid(
+                    "UV packing encountered zero or unrepresentable mesh-local island area",
+                ));
+            }
+            let (uv_m, uv_e) = split_pow2(uv_sqrt);
+            let (dm, de) = normalize_pow2(linear_m / uv_m, linear_e.saturating_sub(uv_e));
+            island.density = dm;
+            island.density_exp2 = de;
         }
         if !island
+            .bounds
             .extent()
             .into_iter()
             .all(|size| size.is_finite() && size > 0.0)
+            || !island.density.is_finite()
+            || island.density <= 0.0
         {
             return Err(PostProcessError::invalid(
                 "UV packing encountered zero or unrepresentable mesh-local island area",

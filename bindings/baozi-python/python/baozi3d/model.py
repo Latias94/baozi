@@ -12,7 +12,7 @@ import json
 import math
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
-from typing import Literal, Mapping, Sequence, Union, cast
+from typing import Iterator, Literal, Mapping, Sequence, Union, cast
 
 from . import _baozi3d as _native
 from ._baozi3d import (
@@ -86,6 +86,25 @@ _Params = Mapping[str, _Value]
 _Axis = Union[Literal["x"], Literal["y"], Literal["z"]]
 
 
+class _ParameterSnapshot(Mapping[str, _Value]):
+    """Record overrides as the native resolver reads them within its limits."""
+
+    def __init__(self, source: _Params) -> None:
+        self.source = source
+        self.captured: dict[str, _Value] = {}
+
+    def __getitem__(self, key: str) -> _Value:
+        value = self.source[key]
+        self.captured[key] = value
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.source)
+
+    def __len__(self) -> int:
+        return len(self.source)
+
+
 def _operand(value: _Number) -> str:
     if isinstance(value, ParamRef):
         if not value.name.isascii() or not value.name.isidentifier():
@@ -143,6 +162,25 @@ class ParamDecl:
     max: float | None = None
     description: str | None = None
 
+    def __post_init__(self) -> None:
+        value_types = {"float": (int, float), "int": (int,), "bool": (bool,), "string": (str,)}
+        expected = value_types.get(self.type)
+        if expected is None:
+            raise TypeError(f"unknown parameter type {self.type!r}")
+        numeric = self.type in ("float", "int")
+        for name, value in (("default", self.default), ("min", self.min), ("max", self.max)):
+            if name != "default":
+                if value is None:
+                    continue
+                if not numeric:
+                    raise TypeError("only numeric parameters may have bounds")
+            if not isinstance(value, expected) or (numeric and isinstance(value, bool)):
+                raise TypeError(f"expected {self.type} parameter {name}")
+
+    def _identity(self) -> tuple[object, ...]:
+        values = tuple((type(value) is bool, value) for value in (self.default, self.min, self.max))
+        return self.type, values, self.description
+
 
 class Param:
     """Declare defaults in Assembly(params={...}) and reference them with ParamRef(name)."""
@@ -187,6 +225,8 @@ def _json(value: object, *, sort_keys: bool = False) -> str:
 def _coordinate(value: _Number, *, preserve_zero: bool = False) -> _Number:
     if isinstance(value, _Symbol):
         return value
+    if isinstance(value, bool):
+        raise TypeError("coordinates must be numeric, got bool")
     number = float(value)
     if not math.isfinite(number):
         raise ValueError("coordinates must be finite")
@@ -210,31 +250,40 @@ class Path3D:
     twist_deg: _Number = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "points", tuple(_vector(p, preserve_zero=True) for p in self.points))
+        points = tuple(_vector(p, preserve_zero=True) for p in self.points)
+        if isinstance(self.closed, bool) and all(isinstance(v, float) for p in points for v in p):
+            _native._validate_polyline(cast(Sequence[Sequence[float]], points), self.closed)
+        object.__setattr__(self, "points", points)
         if self.up_hint is not None:
             object.__setattr__(self, "up_hint", _vector(self.up_hint))
 
     @staticmethod
+    def _from_native(points: Sequence[Sequence[float]], closed: bool) -> Path3D:
+        path = object.__new__(Path3D)
+        object.__setattr__(path, "points", tuple(tuple(point) for point in points))
+        object.__setattr__(path, "closed", closed)
+        object.__setattr__(path, "up_hint", None)
+        object.__setattr__(path, "twist_deg", 0.0)
+        return path
+
+    @staticmethod
     def polyline(points: Sequence[Sequence[_Number]], closed: bool | ParamRef = False, *,
                  up_hint: Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> Path3D:
-        path = Path3D(points, closed, up_hint, twist_deg)
-        if isinstance(closed, bool) and all(isinstance(v, float) for p in path.points for v in p):
-            _native._validate_polyline(cast(Sequence[Sequence[float]], path.points), closed)
-        return path
+        return Path3D(points, closed, up_hint, twist_deg)
 
     @staticmethod
     def arc(center: Sequence[float], radius: float, normal: Sequence[float], start_dir: Sequence[float],
             angle_deg: float, segments: int) -> Path3D:
-        return Path3D(*_native._path_arc(center, radius, normal, start_dir, angle_deg, segments))
+        return Path3D._from_native(*_native._path_arc(center, radius, normal, start_dir, angle_deg, segments))
 
     @staticmethod
     def cubic_bezier(p0: Sequence[float], p1: Sequence[float], p2: Sequence[float], p3: Sequence[float],
                      segments: int) -> Path3D:
-        return Path3D(*_native._path_cubic_bezier(p0, p1, p2, p3, segments))
+        return Path3D._from_native(*_native._path_cubic_bezier(p0, p1, p2, p3, segments))
 
     @staticmethod
     def catmull_rom(control_points: Sequence[Sequence[float]], closed: bool, segments_per_span: int) -> Path3D:
-        return Path3D(*_native._path_catmull_rom(control_points, closed, segments_per_span))
+        return Path3D._from_native(*_native._path_catmull_rom(control_points, closed, segments_per_span))
 
 
 @dataclass(frozen=True)
@@ -451,6 +500,7 @@ class Solid:
     _sockets: tuple[Socket, ...] = ()
     _radial: _FixedRadial | None = None
     _params: tuple[tuple[str, ParamDecl], ...] = ()
+    _elide_zero_offset: bool = False
 
     @staticmethod
     def _op(op: str, **fields: object) -> Solid:
@@ -605,6 +655,8 @@ class Solid:
             return replace(Solid._op("group"), _sources=(("source", self),), _radial=_FixedRadial(count, axis, radius))
         offset = (0, radius, 0) if axis == "x" else (radius, 0, 0)
         source = self.translate(*offset) if radius else self
+        if isinstance(radius, _Symbol):
+            source = replace(source, _elide_zero_offset=True)
         return replace(source._derive("array_radial", count=count, axis=axes[axis], angle_deg=360.0), _sockets=())
 
     def with_socket(self, name: str | ParamRef, origin: Sequence[_Number], up: Sequence[_Number] = _UP,
@@ -668,6 +720,14 @@ class Assembly:
     def __post_init__(self) -> None:
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
 
+    def __getstate__(self) -> dict[str, object]:
+        return {**vars(self), "params": dict(self.params)}
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        for name, value in {"params": {}, **state}.items():
+            object.__setattr__(self, name, value)
+        self.__post_init__()
+
     def add(self, solid: Solid, *, name: str | ParamRef | None = None, translate: Sequence[_Number] = _ZERO,
             rotate_deg: Sequence[_Number] = _ZERO, scale: Sequence[_Number] = _ONE, ground: bool | ParamRef = False,
             material: Material | None = None) -> Assembly:
@@ -685,7 +745,9 @@ class Assembly:
         return replace(self, _animations=self._animations + (track,))
 
     def _recipe_json(self, budget: ModelBudget | None = None, *, template: bool = False) -> str:
-        encoder = _RecipeEncoder(budget, len(self._roots), self.params)
+        return self._encode_recipe(_RecipeEncoder(budget, len(self._roots), self.params), template=template)
+
+    def _encode_recipe(self, encoder: _RecipeEncoder, *, template: bool = False) -> str:
         roots = [placement.encode(encoder) for placement in self._roots]
         encoded = _json({
             "schema_version": 1,
@@ -703,11 +765,31 @@ class Assembly:
     def to_template_json(self) -> str:
         return self._recipe_json(template=True)
 
+    def _recipe_for_resolution(self, params: _Params | None,
+                               budget: ModelBudget | None = None) -> tuple[str, _Params | None]:
+        encoder = _RecipeEncoder(budget, len(self._roots), self.params)
+        encoded = self._encode_recipe(encoder)
+        if not encoder.params:
+            return encoded, params
+        snapshot = _ParameterSnapshot(params) if params is not None else None
+        canonical, _ = _native.canonicalize_recipe_json(encoded, params=snapshot, budget=budget)
+        params = snapshot.captured if snapshot is not None else None
+        resolved = json.loads(canonical)
+        flags = {name: material["double_sided"] for name, material in resolved["materials"].items()}
+        # Assign IDs using concrete values while retaining the bounded template fields
+        # for the native compiler's final resolution pass.
+        concrete = encoder.resolved(len(self._roots), resolved["defs"], flags, params)
+        return self._encode_recipe(concrete), params
+
+    def _canonical_recipe(self, params: _Params | None) -> tuple[str, str]:
+        encoded, overrides = self._recipe_for_resolution(params)
+        return _native.canonicalize_recipe_json(encoded, params=overrides)
+
     def to_recipe_json(self, *, params: _Params | None = None) -> str:
-        return _native.canonicalize_recipe_json(self._recipe_json(), params=params)[0]
+        return self._canonical_recipe(params)[0]
 
     def digest(self, *, params: _Params | None = None) -> str:
-        return _native.canonicalize_recipe_json(self._recipe_json(), params=params)[1]
+        return self._canonical_recipe(params)[1]
 
     def compile(
         self, *, params: _Params | None = None, budget: ModelBudget | None = None, engine: Literal["auto", "exact", "robust"] = "auto",
@@ -718,8 +800,9 @@ class Assembly:
         if cancellation is not None and cancellation.is_cancelled:
             # Native code constructs the structured cancellation error before parsing.
             return _native.compile_recipe_json("", cancellation=cancellation)
+        encoded, overrides = self._recipe_for_resolution(params, budget)
         return _native.compile_recipe_json(
-            self._recipe_json(budget), params=params, budget=budget, engine=engine,
+            encoded, params=overrides, budget=budget, engine=engine,
             validate_f32_precision=validate_f32_precision, smooth_angle_deg=smooth_angle_deg,
             check_coarse_overlap=check_coarse_overlap, assets=assets, cancellation=cancellation,
         )
@@ -728,16 +811,57 @@ class Assembly:
 class _RecipeEncoder:
     """Deterministic postorder names and structural sharing for each serialization."""
 
-    def __init__(self, budget: ModelBudget | None, roots: int, params: Mapping[str, ParamDecl]) -> None:
+    def __init__(self, budget: ModelBudget | None, roots: int, params: Mapping[str, ParamDecl], *,
+                 resolved_defs: Mapping[Solid, dict[str, object]] | None = None,
+                 resolved_materials: Mapping[Material, Material] | None = None) -> None:
         self.params = dict(params)
         self.budget = budget
         self._placements = roots
         self.defs: dict[str, dict[str, object]] = {}
         self.materials: dict[str, Material] = {}
+        self._material_values = self.materials if resolved_materials is None else {}
         self._seen: dict[Solid, str] = {}
         self._definitions: dict[str, str] = {}
         self._radials: dict[tuple[str, _FixedRadial], str] = {}
+        self._resolved_defs = resolved_defs
+        self._resolved_materials = resolved_materials or {}
         self.check_budget()
+
+    def resolved(self, roots: int, defs: Mapping[str, dict[str, object]], material_flags: Mapping[str, bool],
+                 params: _Params | None) -> _RecipeEncoder:
+        # Use native f64 fields to resolve the material markers at the same precision
+        # used to name literal materials, before the recipe narrows factors to f32.
+        markers = list(dict.fromkeys(
+            value for material in self.materials.values()
+            for value in (*material.base_color, material.metallic, material.roughness, *material.emissive)
+            if isinstance(value, _Symbol)
+        ))
+        numbers: dict[_Symbol, float] = {}
+        if markers:
+            probe = _json({"schema_version": 1, "params": self.params, "animations": [
+                {"target": "", "timestamps": markers, "values": {"translation": []}},
+            ]})
+            canonical, _ = _native.canonicalize_recipe_json(probe, params=params, budget=self.budget)
+            numbers = dict(zip(markers, json.loads(canonical)["animations"][0]["timestamps"]))
+
+        def resolve_number(value: _Number) -> _Number:
+            return numbers[value] if isinstance(value, _Symbol) else value
+
+        materials = {
+            material: Material(
+                base_color=tuple(resolve_number(value) for value in material.base_color),
+                metallic=resolve_number(material.metallic),
+                roughness=resolve_number(material.roughness),
+                emissive=tuple(resolve_number(value) for value in material.emissive),
+                double_sided=material_flags[name],
+            )
+            for name, material in self.materials.items()
+        }
+        return _RecipeEncoder(
+            self.budget, roots, self.params,
+            resolved_defs={solid: defs[name] for solid, name in self._seen.items()},
+            resolved_materials=materials,
+        )
 
     def check_budget(self, *, new_defs: int = 0, new_placements: int = 0, recipe_bytes: int = 0) -> None:
         placements = self._placements + new_placements
@@ -748,16 +872,18 @@ class _RecipeEncoder:
     def material(self, ref: _MaterialRef | None) -> str | None:
         if ref is None:
             return None
+        value = self._resolved_materials.get(ref.value, ref.value)
         if ref.name is not None:
             name = ref.name
         else:
-            for name, existing in self.materials.items():
-                if existing == ref.value:
+            for name, existing in self._material_values.items():
+                if existing == value:
                     return name
             # Use a content-derived name to avoid collisions with traversal-order IDs.
-            name = "material_" + hashlib.sha256(_json(ref.value, sort_keys=True).encode()).hexdigest()
-        if name in self.materials and self.materials[name] != ref.value:
+            name = "material_" + hashlib.sha256(_json(value, sort_keys=True).encode()).hexdigest()
+        if name in self._material_values and self._material_values[name] != value:
             raise ValueError(f"conflicting material definition {name!r}")
+        self._material_values[name] = value
         self.materials[name] = ref.value
         return name
 
@@ -773,9 +899,17 @@ class _RecipeEncoder:
                 stack.extend((source, False) for _, source in reversed(node._sources))
                 continue
             for name, declaration in node._params:
-                if self.params.setdefault(name, declaration) != declaration:
+                if self.params.setdefault(name, declaration)._identity() != declaration._identity():
                     raise ValueError(f"conflicting parameter declaration {name!r}")
             fields: dict[str, object] = json.loads(node._json)
+            concrete = fields if self._resolved_defs is None else self._resolved_defs[node]
+            if node._elide_zero_offset and self._resolved_defs is not None:
+                transform = cast(Mapping[str, Sequence[float]], concrete["transform"])
+                if not any(transform["translate"]):
+                    self._seen[node] = self._seen[node._sources[0][1]]
+                    continue
+
+            references: dict[str, object] = {}
             radial = node._radial
             if radial is not None:
                 source = node._sources[0][1]
@@ -786,18 +920,19 @@ class _RecipeEncoder:
                 if radial.count < 0:
                     raise OverflowError("radial array count must be nonnegative")
                 self.check_budget(new_defs=1, new_placements=radial.count)
-                fields["children"] = radial.placements(source, self)
+                references["children"] = radial.placements(source, self)
             else:
-                fields.update((key, self._seen[source]) for key, source in node._sources)
+                references.update((key, self._seen[source]) for key, source in node._sources)
             if node._material is not None:
-                fields["material"] = self.material(node._material)
-            key = _json(fields, sort_keys=True)
+                references["material"] = self.material(node._material)
+            key = _json({**concrete, **references}, sort_keys=True)
             if key not in self._definitions:
                 if radial is None:
                     self.check_budget(new_defs=1)
                 else:
                     self._placements += radial.count
                 name = f"def_{len(self.defs)}"
+                fields.update(references)
                 self.defs[name] = fields
                 self._definitions[key] = name
             self._seen[node] = self._definitions[key]

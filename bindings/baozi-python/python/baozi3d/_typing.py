@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Literal, TypedDict
+from typing import TYPE_CHECKING, Callable, Literal, TypedDict, Union
 
 if TYPE_CHECKING:
     from ._baozi3d import ProgressEvent
@@ -43,7 +43,7 @@ class PackUvsOptions(TypedDict, total=False):
 class PipelineOptions(TypedDict, total=False):
     """Select conditioning passes by name."""
 
-    pack_uvs: PackUvsOptions | bool | None
+    pack_uvs: Union[PackUvsOptions, bool, None]
     triangulate: bool
     remove_degenerates: bool
     generate_normals: bool

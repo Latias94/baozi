@@ -1,6 +1,6 @@
 use baozi_core::CancellationToken;
 use baozi_model::math::{Vec3D, scale};
-use baozi_model::mesh::{Face, FaceId, ManifoldSummary, PolyMesh, VertId};
+use baozi_model::mesh::{EdgeId, Face, FaceId, ManifoldSummary, PolyMesh, VertId};
 use baozi_model::primitives::make_box;
 use baozi_model::selector::{EdgeSelector, FaceSelector};
 use baozi_model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger};
@@ -27,6 +27,37 @@ fn warped_cube() -> PolyMesh {
     mesh.set_face_tessellation(WARPED_FACE, vec![[a, b, c], [a, c, d]])
         .unwrap();
     mesh
+}
+
+#[test]
+fn edge_dihedral_uses_the_incident_triangles_of_a_warped_face() {
+    let mut mesh = warped_cube();
+    let warp = mesh.faces[3]
+        .corners
+        .iter()
+        .position(|corner| corner.vertex == VertId(7))
+        .unwrap() as u32;
+    let [a, b, c, d] = [0, 1, 2, 3].map(|offset| (warp + offset) % 4);
+    mesh.set_face_tessellation(WARPED_FACE, vec![[a, b, d], [b, c, d]])
+        .unwrap();
+    let edge = mesh
+        .edges()
+        .iter()
+        .position(|edge| {
+            edge.vertices.into_iter().all(|vertex| {
+                let [x, y, _] = mesh.positions[vertex.0 as usize];
+                x == -1.0 && y == 1.0
+            })
+        })
+        .unwrap();
+    let edge = EdgeId(edge as u32);
+    assert!(
+        EdgeSelector::DihedralAngleGt(88.0)
+            .select(&mesh)
+            .unwrap()
+            .contains(&edge)
+    );
+    assert!((mesh.edge_dihedral_angle_deg(edge).unwrap() - 90.0).abs() < 1e-12);
 }
 
 fn two_cubes(inner_size: f64, offset: Vec3D, reverse: bool) -> PolyMesh {
@@ -191,6 +222,81 @@ fn nested_components_must_alternate_winding() {
 }
 
 #[test]
+fn nested_shell_with_vertices_on_all_initial_rays_is_valid() {
+    use baozi_model::math::{cross, dot, mul_scalar, sub};
+    use baozi_model::mesh::Corner;
+
+    // Every initial ray reaches the outer box at an exactly representable point.
+    let half = 255_255.0_f64;
+    let mut mesh = make_box([2.0 * half; 3]).unwrap();
+    let mut triangles: Vec<[Corner; 3]> = (0..6)
+        .flat_map(|i| {
+            let corners = &mesh.faces[i as usize].corners;
+            mesh.triangulate_face(FaceId(i))
+                .unwrap()
+                .into_iter()
+                .map(move |t| t.map(|j| corners[j]))
+        })
+        .collect();
+    for direction in [
+        [1.0_f64, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 2.0, 3.0],
+        [-2.0, 3.0, 5.0],
+        [3.0, -5.0, 7.0],
+        [5.0, 7.0, -11.0],
+        [-7.0, 11.0, 13.0],
+        [11.0, -13.0, 17.0],
+    ] {
+        let dominant = (0..3)
+            .max_by(|&a, &b| direction[a].abs().total_cmp(&direction[b].abs()))
+            .unwrap();
+        let hit = mul_scalar(direction, half / direction[dominant].abs());
+        let corner = Corner {
+            vertex: VertId(mesh.positions.len() as u32),
+            uv0: [0.0; 2],
+        };
+        let mut subdivided = Vec::new();
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|c| mesh.positions[c.vertex.0 as usize]);
+            let normal = cross(sub(b, a), sub(c, a));
+            let sides =
+                [(a, b), (b, c), (c, a)].map(|(p, q)| dot(cross(sub(q, p), sub(hit, p)), normal));
+            if [a, b, c].iter().all(|p| p[dominant] == hit[dominant])
+                && sides.iter().all(|&s| s >= 0.0)
+            {
+                for i in 0..3 {
+                    if sides[i] > 0.0 {
+                        subdivided.push([triangle[i], triangle[(i + 1) % 3], corner]);
+                    }
+                }
+            } else {
+                subdivided.push(triangle);
+            }
+        }
+        mesh.positions.push(hit);
+        triangles = subdivided;
+    }
+    mesh.faces = triangles
+        .into_iter()
+        .map(|corners| Face {
+            corners: corners.to_vec(),
+            meta: Default::default(),
+        })
+        .collect();
+    let outer_faces = mesh.faces.len();
+    let outer_vertices = mesh.positions.len();
+    append_cube(&mut mesh, 2.0, [0.0; 3], true);
+    let first = mesh.triangulate_face(FaceId(outer_faces as u32)).unwrap()[0][0];
+    let sample = mesh.positions[mesh.faces[outer_faces].corners[first].vertex.0 as usize];
+    for point in &mut mesh.positions[outer_vertices..] {
+        *point = sub(*point, sample);
+    }
+    validate(&mesh).unwrap();
+}
+
+#[test]
 fn intersections_and_nesting_work_at_small_coordinate_scales() {
     let scale = 1e-100;
     let shrink = |mut mesh: PolyMesh| {
@@ -269,6 +375,30 @@ fn validation_checks_uvs_cancellation_and_work_budget() {
             .kind,
         ModelErrorKind::BudgetExceeded
     );
+}
+
+#[cfg(feature = "csg")]
+#[test]
+fn csg_import_rejects_intersecting_components_and_non_finite_uvs() {
+    use baozi_model::csg::{CsgControl, ManifoldSolid};
+    use baozi_model::math::IDENTITY;
+
+    let overlap = two_cubes(2.0, [0.5, 0.25, 0.125], false);
+    let mut nan_uv = make_box([2.0; 3]).unwrap();
+    nan_uv.faces[0].corners[0].uv0[0] = f32::NAN;
+    for (mesh, message) in [(overlap, "intersect"), (nan_uv, "non-finite corner UV")] {
+        mesh.validate_closed_manifold().unwrap();
+        let error = ManifoldSolid::from_mesh(
+            &mesh,
+            &IDENTITY,
+            None,
+            &mut ModelLedger::new(&ModelBudget::default()),
+            CsgControl::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::NonManifoldInput);
+        assert!(error.message.contains(message), "{error}");
+    }
 }
 
 #[cfg(feature = "csg")]

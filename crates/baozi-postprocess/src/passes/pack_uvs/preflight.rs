@@ -1,5 +1,12 @@
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
+    mem::discriminant,
+};
+
 use baozi_core::{
-    Mat4, Material, MetadataMap, MetadataValue, Primitive, Scene, TextureRole, TopologyKind,
+    AlphaMode, AttributeDomain, GltfAnimationPointer, GltfPointerHost, Mat4, Material, MetadataMap,
+    MetadataValue, Primitive, Scene, TextureRole, TopologyKind,
 };
 
 use super::{
@@ -8,7 +15,12 @@ use super::{
 };
 use crate::{
     PostProcessError,
-    passes::{tangents::TANGENT_SPACE_TEXTURE_ROLES, topology::validate_topology},
+    passes::{
+        float_scale::canonical_f32_bits as f32_bits,
+        scene_references::animation_pointers,
+        tangents::TANGENT_SPACE_TEXTURE_ROLES,
+        topology::{checked_vertex, validate_topology},
+    },
 };
 
 pub(super) struct Job {
@@ -83,79 +95,129 @@ pub(super) fn plan<'a>(
         return Ok(None);
     }
     let set = destination.expect("participating primitives choose a destination");
-    let mut materials = work.filled(scene.materials.len(), None)?;
+    let animated_anisotropy = collect_animated_anisotropy(scene, work)?;
     let per_material = pass.scope == UvPackScope::PerMaterial;
-    let default_group = scene.materials.len();
-    let mut groups = Groups::new(if per_material { default_group + 1 } else { 0 }, work)?;
-    let mut used = work.buffer();
+
+    // Track only referenced materials so huge scenes with unused materials never exhaust
+    // memory or comparison budgets on unreferenced entries.
+    let mut material_slots = HashMap::<usize, (usize, bool)>::new();
+    let mut referenced_materials = work.buffer::<usize>();
+    let mut job_material_pairs = work.buffer::<(usize, usize)>();
     for job in &mut *jobs {
         work.tick(1)?;
         let draw = &scene.meshes[job.mesh].primitives[job.primitive];
-        let base = draw.material.map_or(default_group, |id| id.index());
-        for id in draw
+        let mut base_slot = None;
+        for (idx_in_draw, id) in draw
             .material
             .iter()
             .chain(draw.material_variants.iter().map(|(_, id)| id))
+            .enumerate()
         {
             work.tick(1)?;
-            let index = id.index();
-            let entry = materials.get_mut(index).ok_or_else(|| {
+            let mat_index = id.index();
+            let material = scene.materials.get(mat_index).ok_or_else(|| {
                 PostProcessError::invalid("UV packing references an invalid material ID")
             })?;
-            let uses_tangent_frame = match *entry {
-                Some(value) => value,
-                None => {
-                    let material = &scene.materials[index];
-                    let value = material_usage(material, set, work)?;
-                    *entry = Some(value);
-                    if per_material {
-                        used.push((name_key(material), index))?;
-                    }
-                    value
-                }
+            let (slot, uses_tangent_frame) = if let Some(&cached) = material_slots.get(&mat_index) {
+                cached
+            } else {
+                let slot = referenced_materials.len();
+                let uses_tf = material_usage(
+                    material,
+                    set,
+                    animated_anisotropy.contains(&mat_index),
+                    work,
+                )?;
+                referenced_materials.push(mat_index)?;
+                material_slots.try_reserve(1)?;
+                material_slots.insert(mat_index, (slot, uses_tf));
+                (slot, uses_tf)
             };
             if job.clear_frame && uses_tangent_frame {
                 return Err(PostProcessError::invalid(
                     "UV packing cannot clear a tangent frame used by a base or variant material",
                 ));
             }
+            if idx_in_draw == 0 && draw.material.is_some() {
+                base_slot = Some(slot);
+            }
             if per_material {
-                groups.join(base, index);
+                job_material_pairs.push((base_slot.unwrap_or(usize::MAX), slot))?;
             }
         }
         if per_material {
-            job.group = base;
+            job.group = base_slot.unwrap_or(usize::MAX);
         }
     }
+
     if per_material {
-        work.sort(&mut used, Ord::cmp)?;
-        let mut start = 0;
-        for (i, &(key, index)) in used.iter().enumerate() {
+        let default_group = referenced_materials.len();
+        let mut groups = Groups::new(default_group + 1, work)?;
+        for &(base, slot) in &*job_material_pairs {
             work.tick(1)?;
-            if key != used[start].0 {
-                start = i;
-            }
-            for &(_, candidate) in &used[start..i] {
+            let left = if base == usize::MAX {
+                default_group
+            } else {
+                base
+            };
+            groups.join(left, slot);
+        }
+        // Group structurally identical materials by deterministic fingerprint before
+        // unioning with variant groups, keeping one representative per equivalence class.
+        let mut buckets = HashMap::<u64, Vec<usize>>::new();
+        for (slot, &mat_index) in referenced_materials.iter().enumerate() {
+            work.tick(1)?;
+            let material = &scene.materials[mat_index];
+            let fp = material_fingerprint(material, work)?;
+            let reps = buckets.entry(fp).or_default();
+            let mut matched = None;
+            for &rep_slot in reps.iter() {
                 work.tick(1)?;
-                if groups.root(candidate) == groups.root(index) {
-                    continue;
-                }
-                if could_merge(&scene.materials[index], &scene.materials[candidate], work)? {
-                    // Every equal candidate before this one was already considered.
-                    groups.join(index, candidate);
+                let rep_mat = &scene.materials[referenced_materials[rep_slot]];
+                if could_merge(material, rep_mat, work)? {
+                    matched = Some(rep_slot);
                     break;
                 }
+            }
+            if let Some(rep_slot) = matched {
+                groups.join(slot, rep_slot);
+            } else {
+                reps.try_reserve(1)?;
+                reps.push(slot);
             }
         }
         for job in &mut *jobs {
             work.tick(1)?;
-            job.group = groups.root(job.group);
+            let slot = if job.group == usize::MAX {
+                default_group
+            } else {
+                job.group
+            };
+            job.group = groups.root(slot);
         }
     }
     Ok(Some(Plan {
         jobs,
         destination: set as usize,
     }))
+}
+
+fn collect_animated_anisotropy(
+    scene: &Scene,
+    work: &Work<'_, '_>,
+) -> Result<HashSet<usize>, PostProcessError> {
+    let mut animated = HashSet::new();
+    for pointer in animation_pointers(scene) {
+        work.tick(1)?;
+        if pointer.ends_with("/KHR_materials_anisotropy/anisotropyStrength")
+            && let Some(GltfPointerHost::Material(id)) =
+                GltfAnimationPointer::parse(pointer).map(GltfAnimationPointer::host)
+        {
+            animated.try_reserve(1)?;
+            animated.insert(id.index());
+        }
+    }
+    Ok(animated)
 }
 
 fn frame_edit(
@@ -192,27 +254,73 @@ fn frame_edit(
             ));
         }
     }
-    if known.is_some()
-        && !draw
-            .normals
-            .as_ref()
-            .is_some_and(|normals| normals.values.len() == draw.domain_len(normals.domain))
-    {
+    if known.is_some() {
+        validate_referenced_normals(draw, work)?;
+    }
+    Ok(known.is_some())
+}
+
+fn validate_referenced_normals(
+    draw: &Primitive,
+    work: &Work<'_, '_>,
+) -> Result<(), PostProcessError> {
+    let Some(normals) = draw.normals.as_ref() else {
+        return Err(PostProcessError::invalid(
+            "UV packing cannot clear a tangent frame without usable normals for regeneration",
+        ));
+    };
+    if normals.values.len() != draw.domain_len(normals.domain) {
         return Err(PostProcessError::invalid(
             "UV packing cannot clear a tangent frame without usable normals for regeneration",
         ));
     }
-    Ok(known.is_some())
+    let check_normal = |value: &[f32; 3]| {
+        if value.iter().all(|c| c.is_finite()) {
+            Ok(())
+        } else {
+            Err(PostProcessError::invalid(
+                "UV packing cannot clear a tangent frame when referenced normals contain non-finite values",
+            ))
+        }
+    };
+    match normals.domain {
+        AttributeDomain::Vertex => {
+            for corner in 0..draw.corner_count() {
+                work.tick(1)?;
+                let vertex = checked_vertex(draw, corner)?;
+                let normal = normals.values.get(vertex).ok_or_else(|| {
+                    PostProcessError::invalid(
+                        "UV packing cannot clear a tangent frame with out-of-range normal indices",
+                    )
+                })?;
+                check_normal(normal)?;
+            }
+        }
+        AttributeDomain::Corner | AttributeDomain::Face => {
+            for normal in &normals.values {
+                work.tick(1)?;
+                check_normal(normal)?;
+            }
+        }
+        _ => {
+            return Err(PostProcessError::invalid(
+                "UV packing cannot clear a tangent frame with unsupported normal attribute domain",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn material_usage(
     material: &Material,
     set: u32,
+    animated_anisotropy: bool,
     work: &Work<'_, '_>,
 ) -> Result<bool, PostProcessError> {
-    let mut tangent_frame = material
-        .anisotropy
-        .is_some_and(|factors| factors.strength > 0.0);
+    let mut tangent_frame = animated_anisotropy
+        || material
+            .anisotropy
+            .is_some_and(|factors| factors.strength > 0.0);
     let mut untextured_anisotropy = tangent_frame;
     for binding in &material.bindings {
         work.tick(1)?;
@@ -262,8 +370,6 @@ fn uses_fallback(
     set: u32,
     work: &Work<'_, '_>,
 ) -> Result<bool, PostProcessError> {
-    // Imported texture info lives on the root or under a PBR/extension group. MToon can
-    // retain the raw texture-info extensions object. An omitted core texCoord defaults to 0.
     let slot_uses_set = |slot: &MetadataMap| {
         texcoord(slot) == Some(set)
             || (texcoord(slot).is_none()
@@ -296,12 +402,161 @@ fn uses_fallback(
     Ok(false)
 }
 
-fn name_key(material: &Material) -> (usize, [u8; 32]) {
-    let bytes = material.name.as_deref().unwrap_or_default().as_bytes();
-    let mut prefix = [0; 32];
-    let len = bytes.len().min(prefix.len());
-    prefix[..len].copy_from_slice(&bytes[..len]);
-    (bytes.len(), prefix)
+struct Fnv64(u64);
+
+impl Fnv64 {
+    fn new() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+}
+
+impl Hasher for Fnv64 {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+}
+
+fn material_fingerprint(material: &Material, work: &Work<'_, '_>) -> Result<u64, PostProcessError> {
+    work.tick(material.name.as_ref().map_or(1, |n| 1 + n.len() / 32))?;
+    let mut h = Fnv64::new();
+    material.name.hash(&mut h);
+    material.shading_model.hash(&mut h);
+    discriminant(&material.alpha_mode).hash(&mut h);
+    match material.alpha_mode {
+        AlphaMode::Mask { cutoff } => f32_bits(cutoff).hash(&mut h),
+        AlphaMode::Blend(mode) => mode.hash(&mut h),
+        _ => (),
+    }
+    material.double_sided.hash(&mut h);
+    material
+        .pbr_metallic_roughness
+        .map(|f| {
+            (
+                f.base_color.map(f32_bits),
+                f32_bits(f.metallic),
+                f32_bits(f.roughness),
+            )
+        })
+        .hash(&mut h);
+    material
+        .pbr_specular_glossiness
+        .map(|f| {
+            (
+                f.diffuse.map(f32_bits),
+                f.specular.map(f32_bits),
+                f32_bits(f.glossiness),
+            )
+        })
+        .hash(&mut h);
+    material
+        .legacy
+        .map(|f| {
+            (
+                f.ambient.map(f32_bits),
+                f.diffuse.map(f32_bits),
+                f.specular.map(f32_bits),
+                f.emissive.map(f32_bits),
+                f32_bits(f.shininess),
+                f32_bits(f.opacity),
+                f.optical_density.map(f32_bits),
+            )
+        })
+        .hash(&mut h);
+    material.emissive.map(f32_bits).hash(&mut h);
+    f32_bits(material.emissive_strength).hash(&mut h);
+    material.ior.map(f32_bits).hash(&mut h);
+    material.dispersion.map(f32_bits).hash(&mut h);
+    material
+        .specular
+        .map(|f| (f32_bits(f.factor), f.color.map(f32_bits)))
+        .hash(&mut h);
+    material
+        .clearcoat
+        .map(|f| (f32_bits(f.factor), f32_bits(f.roughness)))
+        .hash(&mut h);
+    material
+        .transmission
+        .map(|f| f32_bits(f.factor))
+        .hash(&mut h);
+    material
+        .diffuse_transmission
+        .map(|f| (f32_bits(f.factor), f.color.map(f32_bits)))
+        .hash(&mut h);
+    material
+        .volume
+        .map(|f| {
+            (
+                f32_bits(f.thickness),
+                f.attenuation_distance.map(f32_bits),
+                f.attenuation_color.map(f32_bits),
+            )
+        })
+        .hash(&mut h);
+    material
+        .sheen
+        .map(|f| (f.color.map(f32_bits), f32_bits(f.roughness)))
+        .hash(&mut h);
+    material
+        .anisotropy
+        .map(|f| (f32_bits(f.strength), f32_bits(f.rotation)))
+        .hash(&mut h);
+    material
+        .iridescence
+        .map(|f| {
+            (
+                f32_bits(f.factor),
+                f32_bits(f.ior),
+                f32_bits(f.thickness_min),
+                f32_bits(f.thickness_max),
+            )
+        })
+        .hash(&mut h);
+    material
+        .toon
+        .map(|f| {
+            (
+                f.shade_color.map(f32_bits),
+                f32_bits(f.shading_shift),
+                f32_bits(f.shading_toony),
+                f.matcap_color.map(f32_bits),
+                f.rim_color.map(f32_bits),
+                f32_bits(f.rim_fresnel_power),
+                f32_bits(f.rim_lift),
+                f32_bits(f.outline_width),
+                f.outline_color.map(f32_bits),
+            )
+        })
+        .hash(&mut h);
+    material.bindings.len().hash(&mut h);
+    for b in &material.bindings {
+        work.tick(1)?;
+        (
+            b.texture,
+            b.role,
+            b.blend_op,
+            b.uv_set,
+            b.swizzle,
+            b.color_interpretation,
+        )
+            .hash(&mut h);
+        let t = b.transform;
+        (
+            t.offset.to_array().map(f32_bits),
+            f32_bits(t.rotation),
+            t.scale.to_array().map(f32_bits),
+            t.pivot.to_array().map(f32_bits),
+            f32_bits(b.strength),
+        )
+            .hash(&mut h);
+    }
+    Ok(h.finish())
 }
 
 // These checks are a subset of RemoveRedundantMaterials' structural key. Additional authored

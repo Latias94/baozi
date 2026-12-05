@@ -182,7 +182,7 @@ impl SectionMesh {
                 mesh.mark_construction_edge(a, b);
             }
         }
-        mesh.validate_surface_mesh(ledger, control.cancel)?;
+        mesh.validate_surface_mesh_with_control(ledger, control)?;
         Ok(mesh)
     }
 }

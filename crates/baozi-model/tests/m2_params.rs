@@ -2,9 +2,14 @@ use std::collections::BTreeMap;
 
 use baozi_model::csg::CsgControl;
 use baozi_model::external::NoopAssetResolver;
-use baozi_model::recipe::{NodeDef, ParamDecl, ParamKind, ParamValue, TemplateBudget};
+use baozi_model::material::MaterialDef;
+use baozi_model::recipe::{
+    InstanceNode, NodeDef, ParamDecl, ParamKind, ParamValue, TemplateBudget,
+};
+use baozi_model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use baozi_model::{
-    CompileOptions, CompiledModel, ModelBudget, ModelErrorKind, Recipe, compile_recipe,
+    CompileOptions, CompiledModel, ModelBudget, ModelErrorKind, Recipe, RecipeBuilder,
+    compile_recipe,
 };
 use serde_json::{Value, json};
 
@@ -174,6 +179,7 @@ fn checked_numeric_expressions() {
     for (expression, expected) in [
         ("small + 0.0", 9007199254740991.0),
         ("edge + 0.0", 9007199254740992.0),
+        ("9007199254740994 + 0.0", 9007199254740994.0),
         ("large - 1", 9007199254740992.0),
         ("round(2.5)", 3.0),
         ("round(-2.5)", -3.0),
@@ -188,6 +194,8 @@ fn checked_numeric_expressions() {
     assert_eq!(expression_value("-0.0").to_bits(), 0.0_f64.to_bits());
     for expression in [
         "large + 0.0",
+        "9007199254740993 + 0.0",
+        "9223372036854775807 + 0.0",
         "large / 1",
         "-lowest",
         "abs(lowest)",
@@ -369,6 +377,185 @@ fn marker_positions_and_duplicate_json_keys() {
 }
 
 #[test]
+fn unsupported_schema_precedes_parameter_semantics() {
+    for input in [
+        br#"{"schema_version":2,"params":[]}"#.as_slice(),
+        br#"{"params":{"a":{},"b":{}},"schema_version":2}"#,
+    ] {
+        let error = Recipe::from_json_with_params_budgeted(
+            input,
+            &BTreeMap::new(),
+            &ModelBudget::default(),
+            &TemplateBudget::default().with_max_params(1),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::UnsupportedSchemaVersion);
+    }
+}
+
+#[test]
+fn expression_without_declarations_activates_legacy_expansion_limit() {
+    let mut template = json!({
+        "schema_version": 1,
+        "defs": {"$param": {"op": "box", "size": [1, 1, 1]}},
+        "materials": {"$expr": {}},
+        "name": "x".repeat(TemplateBudget::default().max_expanded_bytes),
+        "roots": [{"source": "$param", "transform": {"translate": [{"$expr": "1/3"}, 0, 0]}}],
+    });
+    let budget = ModelBudget {
+        max_recipe_bytes: 2 * TemplateBudget::default().max_expanded_bytes,
+        ..ModelBudget::default()
+    };
+    let Err(error) = Recipe::from_json_bounded(&serde_json::to_vec(&template).unwrap(), &budget)
+    else {
+        panic!("a declaration-free expression must activate the expanded byte limit");
+    };
+    template["params"] = json!({});
+    let declared_error =
+        Recipe::from_json_bounded(&serde_json::to_vec(&template).unwrap(), &budget).unwrap_err();
+    for error in [error, declared_error] {
+        assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+        assert!(error.message.contains("expanded recipe bytes"), "{error}");
+    }
+    template.as_object_mut().unwrap().remove("params");
+    template["roots"][0]["transform"]["translate"][0] = json!(1);
+    Recipe::from_json_bounded(&serde_json::to_vec(&template).unwrap(), &budget).unwrap();
+}
+
+#[test]
+fn node_limit_is_checked_during_json_parsing() {
+    let budget = ModelBudget {
+        max_nodes: 0,
+        ..ModelBudget::default()
+    };
+    for input in [
+        br#"{"schema_version":1,"defs":{"a":{"op":"box","size":[1,1,1]},"b":{"op":"box","size":[1,1,1]}}}"#.as_slice(),
+        br#"{"schema_version":1,"defs":{"a": {"op":"box","size":[1,1,1],"size":[2,2,2]}}}"#,
+        br#"{"schema_version":1,"roots":[{"source":"a","source":"b"}]}"#,
+    ] {
+        let error = Recipe::from_json_bounded(input, &budget).unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+        assert!(error.message.contains("nodes"), "{error}");
+    }
+    let budget = ModelBudget {
+        max_nodes: 3,
+        ..budget
+    };
+    let nested = br#"{"schema_version":1,"defs":{"group":{"children":[{"source":"leaf","children":[{"source":"leaf"}]}],"op":"group"}},"roots":[{"source":"group"}]}"#;
+    assert_eq!(
+        Recipe::from_json_bounded(nested, &budget).unwrap_err().kind,
+        ModelErrorKind::BudgetExceeded
+    );
+    Recipe::from_json_bounded(
+        nested,
+        &ModelBudget {
+            max_nodes: 4,
+            ..budget
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn typed_entry_points_reject_overdeep_edge_selectors() {
+    fn bevel(depth: usize) -> NodeDef {
+        let selector = (0..depth).fold(EdgeSelector::All, |inner, _| {
+            EdgeSelector::Not(Box::new(inner))
+        });
+        NodeDef::BevelEdges {
+            source: "box".into(),
+            selector,
+            width: 0.1,
+            segments: 1,
+            assertion: SelectorAssertion::None,
+        }
+    }
+    let budget = ModelBudget::default();
+    let mut recipe = RecipeBuilder::new()
+        .box_part("box", [1.0; 3])
+        .define("bevel", bevel(252))
+        .build()
+        .unwrap();
+    let canonical = recipe.to_canonical_json().unwrap();
+    Recipe::from_json_bounded(canonical.as_bytes(), &budget).unwrap();
+
+    let error = RecipeBuilder::new()
+        .define("bevel", bevel(260))
+        .build()
+        .unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+    recipe.defs.insert("bevel".into(), bevel(260));
+    assert_eq!(
+        recipe.to_canonical_json().unwrap_err().kind,
+        ModelErrorKind::BudgetExceeded
+    );
+    assert_eq!(
+        compile_recipe(
+            &recipe,
+            &budget,
+            &CompileOptions::default(),
+            &mut NoopAssetResolver,
+            CsgControl::default()
+        )
+        .unwrap_err()
+        .kind,
+        ModelErrorKind::BudgetExceeded
+    );
+}
+
+#[test]
+fn structural_depth_includes_placement_defaults_and_selector_arrays() {
+    let budget = ModelBudget {
+        max_depth: usize::MAX,
+        ..ModelBudget::default()
+    };
+    let placement = (1..126).fold(InstanceNode::new("box"), |child, _| {
+        InstanceNode::new("box").with_child(child)
+    });
+    let recipe = RecipeBuilder::new()
+        .root(placement.clone())
+        .build()
+        .unwrap();
+    let canonical = recipe.to_canonical_json().unwrap();
+    Recipe::from_json_bounded(canonical.as_bytes(), &budget).unwrap();
+    let error = RecipeBuilder::new()
+        .define(
+            "group",
+            NodeDef::Group {
+                children: vec![placement],
+            },
+        )
+        .build()
+        .unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+
+    let leaf = FaceSelector::Facing {
+        dir: [0.0, 1.0, 0.0],
+        angle_tol_deg: 5.0,
+    };
+    let selector = (0..125).fold(leaf, |inner, index| {
+        if index % 2 == 0 {
+            FaceSelector::And(vec![FaceSelector::All, inner])
+        } else {
+            FaceSelector::Or(vec![inner, FaceSelector::All])
+        }
+    });
+    let error = RecipeBuilder::new()
+        .define(
+            "tag",
+            NodeDef::TagFaces {
+                source: "box".into(),
+                tag: "top".into(),
+                selector,
+                assertion: SelectorAssertion::None,
+            },
+        )
+        .build()
+        .unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+}
+
+#[test]
 fn independent_template_limits_and_bounded_canonical_compile() {
     let budget = ModelBudget::default();
     for limits in [
@@ -406,8 +593,34 @@ fn independent_template_limits_and_bounded_canonical_compile() {
             ModelErrorKind::BudgetExceeded
         );
     }
-    let recipe = Recipe::from_json_bounded(LITERAL.as_bytes(), &budget).unwrap();
-    let canonical_len = recipe.to_canonical_json().unwrap().len();
+}
+
+#[test]
+fn canonical_float_spelling_and_exact_byte_budget() {
+    let recipe = Recipe {
+        materials: BTreeMap::from([(
+            "paint".into(),
+            MaterialDef {
+                roughness: 0.1_f32,
+                metallic: -0.0,
+                ..MaterialDef::default()
+            },
+        )]),
+        ..Recipe::default()
+    };
+    let canonical = recipe.to_canonical_json().unwrap();
+    assert_eq!(
+        canonical,
+        concat!(
+            r#"{"animations":[],"defs":{},"materials":{"paint":{"base_color":[1.0,1.0,1.0,1.0],"#,
+            r#""double_sided":false,"emissive":[0.0,0.0,0.0],"metallic":0.0,"roughness":0.10000000149011612}},"#,
+            r#""name":null,"roots":[],"schema_version":1}"#,
+        )
+    );
+    let canonical_len = canonical.len();
+    let budget = ModelBudget::default();
+    let parsed = Recipe::from_json_bounded(canonical.as_bytes(), &budget).unwrap();
+    assert_eq!(parsed.digest().unwrap(), recipe.digest().unwrap());
     for limit in [canonical_len - 1, canonical_len] {
         let result = compile_recipe(
             &recipe,
@@ -425,6 +638,34 @@ fn independent_template_limits_and_bounded_canonical_compile() {
             assert_eq!(result.unwrap().stats.usage.recipe_bytes, canonical_len);
         }
     }
+}
+
+#[test]
+fn canonical_buffer_is_charged_to_memory_budget() {
+    let recipe = Recipe::default();
+    let len = recipe.to_canonical_json().unwrap().len();
+    let budget = ModelBudget {
+        max_memory_bytes: len,
+        ..ModelBudget::default()
+    };
+    let compile = |budget| {
+        compile_recipe(
+            &recipe,
+            budget,
+            &CompileOptions::default(),
+            &mut NoopAssetResolver,
+            CsgControl::default(),
+        )
+    };
+    assert_eq!(compile(&budget).unwrap().stats.usage.memory_bytes, len);
+    let smaller_budget = ModelBudget {
+        max_memory_bytes: len - 1,
+        ..budget
+    };
+    assert_eq!(
+        compile(&smaller_budget).unwrap_err().kind,
+        ModelErrorKind::BudgetExceeded
+    );
 }
 
 #[test]

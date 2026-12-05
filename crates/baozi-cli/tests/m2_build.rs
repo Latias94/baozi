@@ -191,6 +191,25 @@ fn packing_is_delivery_only_and_dry_run_matches_publication() {
         assert!(keys.insert(report["build_key"].as_str().unwrap().to_owned()));
         assert_eq!(report["written_files"], json!([]));
     }
+    let failed = build(
+        dir,
+        "box.glb",
+        &[
+            "--param",
+            "width=1",
+            "--pack-uvs",
+            "--uv-destination",
+            "new:9",
+        ],
+        1,
+    );
+    assert_eq!(failed["recipe_digest"], legacy["recipe_digest"]);
+    assert_ne!(
+        failed["build_key"].as_str().unwrap(),
+        legacy["build_key"].as_str().unwrap()
+    );
+    assert_eq!(failed["diagnostics"][0]["code"], "build.failed");
+    assert_eq!(failed["written_files"], json!([]));
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     let published = run(&["--pack-uvs", "--uv-padding", "4"]);
     for key in [
@@ -208,6 +227,25 @@ fn packing_is_delivery_only_and_dry_run_matches_publication() {
             .len(),
         2
     );
+}
+
+#[test]
+fn zero_uv_resolution_is_rejected_before_opening_the_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "build",
+            "missing.json",
+            "-o",
+            "out.glb",
+            "--pack-uvs",
+            "--uv-resolution",
+            "0",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--uv-resolution"));
 }
 
 #[test]

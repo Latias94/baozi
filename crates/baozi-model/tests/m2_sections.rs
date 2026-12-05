@@ -213,14 +213,31 @@ fn sweep_rejects_invalid_frames_setbacks_and_twist() {
         p.up_hint = Some(hint);
         assert!(make_sweep(&rect(), &p, None, MAT, &mut ledger(), None).is_err());
     }
-    for last in [[0.0; 3], [0.1, 0.0, 0.0]] {
-        let points = vec![[0.0; 3], [0.0, 2.0, 0.0], last];
-        assert!(Path3D::polyline(points.clone(), false).is_err());
-        let turn = Path3D { points, ..line() };
-        assert!(make_sweep(&rect(), &turn, None, MAT, &mut ledger(), None).is_err());
-    }
     let tight = Path3D::arc([0.0; 3], 0.3, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 180.0, 12).unwrap();
     assert!(make_sweep(&rect(), &tight, None, MAT, &mut ledger(), None).is_err());
+}
+
+#[test]
+fn polyline_turn_limit_is_independent_of_the_sweep_miter_limit() {
+    let points = |angle_deg: f64| {
+        let (sin, cos) = angle_deg.to_radians().sin_cos();
+        vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0 + cos, sin, 0.0]]
+    };
+    let profile = Profile2D::rect(0.1, 0.1).unwrap();
+    let at_limit = Path3D::polyline(points(120.0), false).unwrap();
+    assert!(sweep(&profile, &at_limit).signed_volume() > 0.0);
+    for angle in [135.0, 178.5] {
+        let path = Path3D::polyline(points(angle), false).unwrap();
+        let err = make_sweep(&profile, &path, None, MAT, &mut ledger(), None).unwrap_err();
+        assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
+        assert!(err.message.contains("miter limit"));
+    }
+    for angle in [179.0, 179.5, 180.0] {
+        assert_eq!(
+            Path3D::polyline(points(angle), false).unwrap_err().kind,
+            ModelErrorKind::InvalidRecipe
+        );
+    }
 }
 
 #[test]

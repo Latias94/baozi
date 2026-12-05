@@ -14,6 +14,7 @@ use crate::socket::Aabb64;
 mod face_surface;
 mod validation;
 
+pub(crate) use face_surface::BoundaryNormals;
 use face_surface::FaceSurface;
 
 /// Index of a geometric vertex.
@@ -158,6 +159,10 @@ impl PolyMesh {
         self.construction_edges.insert(canonical_edge(a, b));
     }
 
+    pub(crate) fn construction_edge_count(&self) -> usize {
+        self.construction_edges.len()
+    }
+
     /// Returns whether an indexed edge was marked as a construction edge.
     pub fn is_construction_edge(&self, id: EdgeId) -> bool {
         self.edges()
@@ -188,26 +193,37 @@ impl PolyMesh {
 
     /// Checks edge pairing, connected vertex fans, and positive enclosed volume.
     pub fn validate_closed_manifold(&self) -> Result<ManifoldSummary, ModelError> {
-        self.validate_closed_topology()?;
+        let bounds = self.validate_closed_topology(&mut || Ok(()))?;
         for index in 0..self.faces.len() {
             self.face_area(FaceId(index as u32))?;
         }
         let signed_volume = self.signed_volume();
-        let extent = self.aabb().map_or(0.0, |bounds| {
-            sub(bounds.max, bounds.min).into_iter().fold(0.0, f64::max)
-        });
+        let extent = sub(bounds.max, bounds.min).into_iter().fold(0.0, f64::max);
         check_volume(signed_volume, extent)?;
         Ok(self.manifold_summary(signed_volume))
     }
 
-    fn validate_closed_topology(&self) -> Result<(), ModelError> {
-        self.ensure_adjacency()?;
-        if let Some(index) = self.positions.iter().position(|&point| !is_finite(point)) {
-            return Err(non_manifold(format!(
-                "vertex {index} has a non-finite position"
-            )));
+    fn validate_closed_topology(
+        &self,
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<Aabb64, ModelError> {
+        self.ensure_adjacency_with(step)?;
+        let &first = self
+            .positions
+            .first()
+            .ok_or_else(|| non_manifold("mesh has no vertices"))?;
+        let mut bounds = Aabb64::from_point(first);
+        for (index, &point) in self.positions.iter().enumerate() {
+            step()?;
+            if !is_finite(point) {
+                return Err(non_manifold(format!(
+                    "vertex {index} has a non-finite position"
+                )));
+            }
+            bounds.expand(point);
         }
         for edge in self.edges() {
+            step()?;
             let [start, end] = edge.vertices.map(|id| self.positions[id.0 as usize]);
             if start == end {
                 return Err(non_manifold(format!(
@@ -228,7 +244,8 @@ impl PolyMesh {
                 incidences.len(),
             )));
         }
-        self.validate_vertex_fans()
+        self.validate_vertex_fans(step)?;
+        Ok(bounds)
     }
 
     fn manifold_summary(&self, signed_volume: f64) -> ManifoldSummary {
@@ -240,9 +257,13 @@ impl PolyMesh {
         }
     }
 
-    fn validate_vertex_fans(&self) -> Result<(), ModelError> {
+    fn validate_vertex_fans(
+        &self,
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
         let mut degree = vec![0; self.positions.len()];
         for edge in self.half_edges() {
+            step()?;
             degree[edge.origin.0 as usize] += 1;
         }
         for (vertex, (&first, &count)) in self.vertex_outgoing().iter().zip(&degree).enumerate() {
@@ -251,6 +272,7 @@ impl PolyMesh {
             let mut current = first;
             let mut visited = 0;
             loop {
+                step()?;
                 let twin = self.half_edges()[current.0 as usize]
                     .twin
                     .ok_or_else(|| non_manifold(format!("vertex {vertex} has an open fan")))?;
@@ -368,8 +390,24 @@ impl PolyMesh {
 
     /// Returns the unit normal implied by a logical polygon's winding.
     pub fn face_normal(&self, id: FaceId) -> Result<Vec3D, ModelError> {
-        normalize(area_vector(&self.positions, self.face(id)?)?)
+        self.face_normal_with(id, &mut || Ok(()))
+    }
+
+    pub(crate) fn face_normal_with(
+        &self,
+        id: FaceId,
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<Vec3D, ModelError> {
+        normalize(self.face_area_vector_with(id, step)?)
             .ok_or_else(|| non_manifold(format!("face {} has zero or non-finite area", id.0)))
+    }
+
+    pub(crate) fn face_area_vector_with(
+        &self,
+        id: FaceId,
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<Vec3D, ModelError> {
+        area_vector_with(&self.positions, self.face(id)?, step)
     }
 
     /// Returns the area in square meters, summing the delivered triangles for a tessellated face.
@@ -391,23 +429,6 @@ impl PolyMesh {
         Ok(area)
     }
 
-    /// Returns the angle between incident face normals in degrees, with zero for flat edges.
-    pub fn edge_dihedral_angle_deg(&self, id: EdgeId) -> Result<f64, ModelError> {
-        Ok(self.signed_dihedral(id)?.abs())
-    }
-
-    pub(crate) fn signed_dihedral(&self, id: EdgeId) -> Result<f64, ModelError> {
-        let [first, second] = self.edge_pair(id)?;
-        let normal_a = self.face_normal(first.face)?;
-        let normal_b = self.face_normal(second.face)?;
-        let end = checked_point(&self.positions, first.destination)?;
-        let start = checked_point(&self.positions, first.origin)?;
-        let direction = normalize(sub(end, start))
-            .ok_or_else(|| non_manifold(format!("edge {} has no finite direction", id.0)))?;
-        let sine = dot(cross(normal_a, normal_b), direction);
-        Ok(sine.atan2(dot(normal_a, normal_b)).to_degrees())
-    }
-
     pub(crate) fn edge_pair(&self, id: EdgeId) -> Result<[&HalfEdge; 2], ModelError> {
         if let Some([first, second]) = self.edge_half_edges(id) {
             let edge = &self.half_edges()[first.0 as usize];
@@ -422,17 +443,26 @@ impl PolyMesh {
     }
 
     pub(crate) fn ensure_adjacency(&self) -> Result<(), ModelError> {
+        self.ensure_adjacency_with(&mut || Ok(()))
+    }
+
+    pub(crate) fn ensure_adjacency_with(
+        &self,
+        step: &mut impl FnMut() -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
         if self.positions.len() != self.vertex_outgoing().len() {
             return Err(non_manifold("mesh vertex count changed; rebuild adjacency"));
         }
         let mut half_edges = self.half_edges().iter();
         for (face_index, face) in self.faces.iter().enumerate() {
+            step()?;
             if face.corners.len() < 3 {
                 return Err(non_manifold(format!(
                     "face {face_index} has too few corners"
                 )));
             }
             for (corner, next) in face_edges(face) {
+                step()?;
                 if !half_edges.next().is_some_and(|edge| {
                     edge.face.0 as usize == face_index
                         && edge.origin == corner.vertex
@@ -585,13 +615,24 @@ fn checked_point(positions: &[Vec3D], vertex: VertId) -> Result<Vec3D, ModelErro
 }
 
 fn area_vector(positions: &[Vec3D], face: &Face) -> Result<Vec3D, ModelError> {
+    area_vector_with(positions, face, &mut || Ok(()))
+}
+
+fn area_vector_with(
+    positions: &[Vec3D],
+    face: &Face,
+    step: &mut impl FnMut() -> Result<(), ModelError>,
+) -> Result<Vec3D, ModelError> {
     if face.corners.len() < 3 {
         return Err(non_manifold("polygon requires at least three corners"));
     }
+    step()?;
     let origin = checked_point(positions, face.corners[0].vertex)?;
+    step()?;
     let mut previous = sub(checked_point(positions, face.corners[1].vertex)?, origin);
     let mut area = [0.0; 3];
     for corner in &face.corners[2..] {
+        step()?;
         let current = sub(checked_point(positions, corner.vertex)?, origin);
         area = add(area, cross(previous, current));
         previous = current;
