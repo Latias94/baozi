@@ -2,12 +2,15 @@ use std::mem::size_of;
 
 use baozi_core::{AttributeDomain, CancellationToken, Primitive, TopologyKind};
 
-use crate::{EvalError, check_cancelled, checkpoint};
+use crate::{EvalError, WidePose, check_cancelled, checkpoint};
 
 use super::albedo::AlbedoTriangle;
 use super::camera::Projected;
+use super::contact::ContactPaint;
 use super::geometry::{Triangle, Vertex};
+use super::raster::Transparency;
 use super::scene::SceneInput;
+use super::shaded::{ShadedTriangle, is_translucent};
 use super::topology::visit_polygon_faces;
 use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewMode};
 
@@ -54,6 +57,7 @@ pub(super) fn reserve<T>(buffer: &mut Vec<T>, count: usize) -> Result<(), Previe
 pub(super) struct Admission {
     pub(super) vertices: usize,
     pub(super) triangles: usize,
+    pub(super) translucent: usize,
     pub(super) coverage: CoverageReport,
 }
 
@@ -72,6 +76,21 @@ impl Admission {
             ..Self::default()
         };
         let budget = config.budget;
+        let wide_bytes = if config.mode.uses_wide_pose() {
+            match WidePose::bytes(input.scene, input.cancellation) {
+                Ok(bytes) => within("memory_bytes", Some(bytes), budget.max_memory_bytes)?,
+                Err(EvalError::LimitExceeded(_)) => {
+                    return Err(PreviewError::BudgetExceeded {
+                        resource: "memory_bytes",
+                        requested: usize::MAX,
+                        limit: budget.max_memory_bytes,
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            0
+        };
         let (mut placements, mut expanded_vertices) = (0, 0);
         let mut scratch = Scratch::default();
         let [visible, hidden] = input.visit_meshes(|source| {
@@ -111,21 +130,46 @@ impl Admission {
                 if !source.is_unplaced() {
                     scratch.account_evaluation(
                         primitive,
-                        triangles != 0 && config.mode != PreviewMode::Wireframe,
+                        triangles != 0
+                            && !config.mode.uses_wide_pose()
+                            && config.mode != PreviewMode::Wireframe,
                     );
+                    if config.mode == PreviewMode::Shaded && triangles != 0 {
+                        scratch.account_shaded_frames(primitive);
+                    }
+                }
+                if config.mode == PreviewMode::Shaded
+                    && let Some(material) =
+                        primitive.material.and_then(|id| input.scene.material(id))
+                    && is_translucent(material)
+                {
+                    admission.translucent = add(
+                        "triangles",
+                        admission.translucent,
+                        count,
+                        triangles,
+                        budget.max_triangles,
+                    )?;
                 }
                 if config.mode == PreviewMode::Meshlets && triangles != 0 {
                     scratch.meshlets = scratch.meshlets.max(meshlet_bytes(vertices, triangles));
                 }
                 within(
                     "memory_bytes",
-                    working_bytes(pixels, &admission, &scratch, config.mode),
+                    working_bytes(pixels, &admission, &scratch, config.mode, wide_bytes),
                     budget.max_memory_bytes,
                 )?;
                 count_unrendered(primitive, count, &mut admission.coverage)?;
             }
             Ok(())
         })?;
+        if config.mode.uses_wide_pose() {
+            within(
+                "memory_bytes",
+                working_bytes(pixels, &admission, &scratch, config.mode, wide_bytes),
+                budget.max_memory_bytes,
+            )?;
+        }
         check_cancelled(input.cancellation)?;
         admission.coverage.visible_mesh_instances = visible;
         admission.coverage.hidden_instances = hidden;
@@ -221,6 +265,26 @@ impl Scratch {
         }
     }
 
+    fn account_shaded_frames(&mut self, primitive: &Primitive) {
+        if !primitive.morph_deltas.is_empty() {
+            let vertices = primitive.positions.len();
+            if primitive
+                .normals
+                .as_ref()
+                .is_some_and(|normal| normal.domain == AttributeDomain::Vertex)
+            {
+                self.normals = self.normals.max(vertices);
+            }
+            if primitive
+                .tangents
+                .as_ref()
+                .is_some_and(|tangent| tangent.domain == AttributeDomain::Vertex)
+            {
+                self.tangents = self.tangents.max(vertices);
+            }
+        }
+    }
+
     pub(super) fn evaluation_bytes(&self) -> Option<usize> {
         // The evaluator retains independently growing streams between primitives.
         let streams = [
@@ -246,23 +310,26 @@ fn working_bytes(
     admission: &Admission,
     scratch: &Scratch,
     mode: PreviewMode,
+    wide_bytes: usize,
 ) -> Option<usize> {
     let evaluation = scratch.evaluation_bytes()?;
     let raster = pixels
         .checked_mul(BYTES_PER_PIXEL)?
-        .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?;
+        .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?
+        .checked_add(Transparency::bytes(pixels, admission.translucent)?)?;
     let triangle_bytes = size_of::<Triangle>()
-        + if mode == PreviewMode::Albedo {
-            size_of::<AlbedoTriangle<'_>>()
-        } else {
-            0
+        + match mode {
+            PreviewMode::Albedo => size_of::<AlbedoTriangle<'_>>(),
+            PreviewMode::Shaded => size_of::<ShadedTriangle<'_>>(),
+            PreviewMode::Contact => size_of::<ContactPaint>(),
+            _ => 0,
         };
     // Evaluation scratch is dropped before the framebuffer and projection stream are allocated.
     admission
         .vertices
         .checked_mul(size_of::<Vertex>())?
         .checked_add(admission.triangles.checked_mul(triangle_bytes)?)?
-        .checked_add(evaluation.max(raster))
+        .checked_add(evaluation.checked_add(wide_bytes)?.max(raster))
 }
 
 fn meshlet_bytes(vertices: usize, triangles: usize) -> usize {

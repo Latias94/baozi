@@ -3,7 +3,7 @@ use std::{error, fmt};
 
 use baozi_core::ImageId;
 
-use crate::EvalError;
+use crate::{EvalError, audit::ContactAuditReport};
 
 /// Surface coloring used by the diagnostic renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,6 +20,16 @@ pub enum PreviewMode {
     Meshlets,
     /// Base color factors and optional pre-decoded base-color/diffuse textures with light directional shading.
     Albedo,
+    /// Metallic-roughness materials under fixed studio lights, with optional decoded textures.
+    Shaded,
+    /// Physical contact and clearance evidence from the scene contact audit.
+    Contact,
+}
+
+impl PreviewMode {
+    pub(super) fn uses_wide_pose(self) -> bool {
+        matches!(self, Self::Shaded | Self::Contact)
+    }
 }
 
 /// A validated, tightly packed RGBA8 texture with the top row first.
@@ -51,7 +61,7 @@ impl PreviewTexture {
     }
 }
 
-/// Caller-provided image data for albedo previews, keyed by scene image ID.
+/// Caller-provided image data for albedo and shaded previews, keyed by scene image ID.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PreviewTextures {
     /// Decoded RGBA8 images, borrowed by the renderer without copying the pixels.
@@ -391,12 +401,20 @@ pub struct CoverageReport {
     pub is_empty_scene: bool,
     /// Nondegenerate triangles submitted across placements, counted once for all views.
     pub rendered_triangles: usize,
-    /// Triangles that sampled a decoded base-color or diffuse texture in an albedo panel.
+    /// Triangles that sampled at least one decoded image in an albedo or shaded panel.
     /// Each triangle is counted once across all panels, including samples discarded by alpha masking.
     pub textured_triangles: usize,
-    /// Submitted albedo triangles with a base-color or diffuse binding that could not be
-    /// sampled because the image or usable UVs were unavailable, counted once across all panels.
+    /// Submitted albedo or shaded triangles with at least one supported binding whose
+    /// image, usable UVs, or sampling layout was unavailable, counted once across all panels.
     pub fallback_texture_triangles: usize,
+    /// Submitted shaded, lit triangles that used a geometric normal for at least one corner.
+    pub fallback_normal_triangles: usize,
+    /// Submitted shaded triangles whose normal maps needed a frame from UV derivatives
+    /// or an orthogonal tangent fallback.
+    pub fallback_tangent_triangles: usize,
+    /// Submitted shaded triangles with unsupported material layers or models, or whose
+    /// blend or transmission is approximated by sorted compositing.
+    pub approximated_material_triangles: usize,
     /// Mesh instance placements that submitted at least one triangle.
     pub rendered_instances: usize,
     /// Mesh instance records with visible owners, including batches with zero placements.
@@ -449,6 +467,8 @@ pub struct PreviewReport {
     pub coverage: CoverageReport,
     /// Panels in reading order, from left to right and top to bottom.
     pub panels: Vec<PanelReport>,
+    /// The physical contact report used to color a contact preview.
+    pub contacts: Option<ContactAuditReport>,
 }
 
 /// Rendered pixels and their corresponding diagnostic report.

@@ -18,6 +18,17 @@ pub enum EvalError {
     Cancelled,
     /// Evaluation would exceed the limit for the named resource.
     LimitExceeded(&'static str),
+    /// No animation clip has the requested exact name.
+    ClipNotFound(Box<str>),
+    /// The requested numeric animation index is outside the scene's animation arena.
+    ClipIndexOutOfRange {
+        /// Requested zero-based clip index.
+        index: usize,
+        /// Number of animation clips in the scene.
+        count: usize,
+    },
+    /// Multiple animation clips have the requested exact name.
+    AmbiguousClipName(Box<str>),
     /// A Baozi scene invariant was violated.
     Validation(Box<ValidationError>),
 }
@@ -32,6 +43,9 @@ impl EvalError {
             Self::Allocation => "eval.allocation",
             Self::Cancelled => "eval.cancelled",
             Self::LimitExceeded(_) => "eval.limit_exceeded",
+            Self::ClipNotFound(_) => "eval.clip_not_found",
+            Self::ClipIndexOutOfRange { .. } => "eval.clip_index_out_of_range",
+            Self::AmbiguousClipName(_) => "eval.ambiguous_clip_name",
             Self::Validation(_) => "eval.validation",
         }
     }
@@ -46,6 +60,15 @@ impl fmt::Display for EvalError {
             Self::Allocation => formatter.write_str("could not allocate an evaluation buffer"),
             Self::Cancelled => formatter.write_str("pose baking cancelled"),
             Self::LimitExceeded(resource) => write!(formatter, "{resource} limit exceeded"),
+            Self::ClipNotFound(name) => write!(formatter, "animation clip {name:?} was not found"),
+            Self::ClipIndexOutOfRange { index, count } => write!(
+                formatter,
+                "animation clip index {index} is out of range for {count} clips"
+            ),
+            Self::AmbiguousClipName(name) => write!(
+                formatter,
+                "multiple animation clips are named {name:?}; select one by index"
+            ),
             Self::Validation(error) => error.fmt(formatter),
         }
     }

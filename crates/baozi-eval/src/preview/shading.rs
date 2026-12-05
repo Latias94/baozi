@@ -7,6 +7,7 @@ use super::raster::mix;
 use super::{PreviewConfig, PreviewMode};
 
 const CLAY: [u8; 3] = [214, 196, 177];
+const CONTACT_CLAY: [u8; 3] = [193, 188, 183];
 const CRIMSON: [u8; 3] = [210, 65, 95];
 
 pub(super) struct Shading {
@@ -38,7 +39,7 @@ impl Shading {
         albedo: Option<(&'a AlbedoTriangle<'a>, bool)>,
         edge_scales: impl FnOnce() -> [f64; 3],
     ) -> Painter<'a> {
-        let highlight = backface && self.highlight_backfaces;
+        let highlight = backface && self.highlight_backfaces && self.mode != PreviewMode::Contact;
         if self.mode == PreviewMode::Wireframe {
             let (fill, stroke) = if highlight {
                 ([61, 33, 46], [238, 121, 149])
@@ -51,10 +52,10 @@ impl Shading {
                 scales: edge_scales(),
             };
         }
-        let color = if self.mode == PreviewMode::Meshlets {
-            triangle.color
-        } else {
-            CLAY
+        let color = match self.mode {
+            PreviewMode::Meshlets => triangle.color,
+            PreviewMode::Contact => CONTACT_CLAY,
+            _ => CLAY,
         };
         let surface = Surface {
             shading: self,

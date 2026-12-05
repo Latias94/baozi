@@ -1,0 +1,416 @@
+use baozi_core::{
+    LogicalMesh, MeshId, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene, TopologyKind,
+};
+
+use crate::{EvalError, EvaluatedPrimitive, ScenePose, WidePose, preview::topology::convex_planar};
+
+use super::bvh::Bvh;
+use super::control::{Stop, Work, WorkResult};
+use super::math::{Bounds, Point, scale};
+use super::report::{
+    ContactAnalysis, ContactBody, ContactClassification, ContactTriangleRef, ContactUnknownReason,
+};
+use super::shells::{self, Component};
+use super::tri_tri::Triangle;
+
+pub(super) struct Body {
+    pub(super) bounds: Option<Bounds>,
+    pub(super) triangles: Vec<Triangle>,
+    pub(super) components: Vec<Component>,
+    pub(super) tree: Bvh,
+    pub(super) problem: Option<ContactUnknownReason>,
+    pub(super) unbounded: bool,
+    pub(super) closed: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a> {
+    mesh_id: MeshId,
+    mesh: &'a LogicalMesh,
+    instance: Option<(MeshInstanceId, &'a MeshInstance)>,
+    placement: usize,
+}
+
+pub(super) fn visit_sources(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    work: &mut Work<'_>,
+    mut visit: impl FnMut(Source<'_>, &mut Work<'_>) -> WorkResult<()>,
+) -> WorkResult<()> {
+    if scene.mesh_instances.is_empty() {
+        for (mesh_id, mesh) in scene.meshes_iter() {
+            work.step()?;
+            visit(
+                Source {
+                    mesh_id,
+                    mesh,
+                    instance: None,
+                    placement: 0,
+                },
+                work,
+            )?;
+        }
+    } else {
+        for (id, instance) in scene.mesh_instances_iter() {
+            work.step()?;
+            let placements = instance.instance_transforms.as_ref().map_or(1, Vec::len);
+            if placements == 0 || !visible(scene, pose, instance.node, work)? {
+                continue;
+            }
+            let mesh = scene
+                .mesh(instance.mesh)
+                .ok_or(Stop::Invalid("invalid contact mesh instance"))?;
+            for placement in 0..placements {
+                work.step()?;
+                visit(
+                    Source {
+                        mesh_id: instance.mesh,
+                        mesh,
+                        instance: Some((id, instance)),
+                        placement,
+                    },
+                    work,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn visible(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    owner: NodeId,
+    work: &mut Work<'_>,
+) -> WorkResult<bool> {
+    let mut next = Some(owner);
+    let mut depth = 0;
+    while let Some(id) = next {
+        work.step()?;
+        if depth == scene.nodes.len() {
+            return Err(Stop::Invalid("cyclic contact node ancestry"));
+        }
+        let node = scene
+            .node(id)
+            .ok_or(Stop::Invalid("invalid contact node ancestry"))?;
+        if !pose.map_or(node.visible, |pose| pose.local_visibility()[id.index()]) {
+            return Ok(false);
+        }
+        next = node.parent;
+        depth += 1;
+    }
+    Ok(true)
+}
+
+impl Source<'_> {
+    pub(super) fn extract(
+        self,
+        pose: &ScenePose,
+        wide: &WidePose<'_>,
+        units: f64,
+        analysis: &mut ContactAnalysis,
+        work: &mut Work<'_>,
+    ) -> WorkResult<(ContactBody, Body)> {
+        let body_index = analysis.report.bodies.len();
+        let mut identity = ContactBody {
+            mesh: self.mesh_id,
+            instance: self.instance.map(|(id, _)| id),
+            node: self.instance.map(|(_, instance)| instance.node),
+            placement_index: self.placement,
+            deformed: false,
+        };
+        let mut body = Body {
+            bounds: None,
+            triangles: Vec::new(),
+            components: Vec::new(),
+            tree: Bvh::default(),
+            problem: None,
+            unbounded: false,
+            closed: false,
+        };
+        for (index, primitive) in self.mesh.primitives.iter().enumerate() {
+            work.step()?;
+            let count = triangle_count(primitive, work)?;
+            work.reserve(&mut body.triangles, count)?;
+            work.reserve(&mut analysis.triangles, count)?;
+            let start = work.bytes;
+            let mut evaluated = EvaluatedPrimitive::default();
+            let positions = if let Some((instance_id, instance)) = self.instance {
+                identity.deformed |=
+                    actively_deformed(primitive, pose, instance_id, instance, work)?;
+                charge_deformation(primitive, work)?;
+                if let Err(error) = wide.deform_primitive_at(
+                    instance_id,
+                    self.placement,
+                    index,
+                    false,
+                    &mut evaluated,
+                ) {
+                    work.bytes = start;
+                    match error {
+                        EvalError::Cancelled => return Err(Stop::Cancelled),
+                        EvalError::Allocation | EvalError::LimitExceeded(_) => {
+                            return Err(Stop::Budget);
+                        }
+                        _ => {
+                            body.unbounded = true;
+                            body.problem = Some(ContactUnknownReason::NumericIndeterminate);
+                            continue;
+                        }
+                    }
+                }
+                Some(evaluated.positions_f64())
+            } else {
+                None
+            };
+            let source = PrimitiveSource {
+                primitive,
+                positions,
+                units,
+            };
+            body.append(
+                &source,
+                |face| self.instance.is_some() && evaluated.is_face_reflected(face),
+                ContactTriangleRef::new(body_index, index, 0, 0),
+                analysis,
+                work,
+            )?;
+            drop(evaluated);
+            work.bytes = start;
+        }
+        body.components = shells::certify(&mut body.triangles, work)?;
+        body.closed = !body.components.is_empty() && body.problem.is_none();
+        for component in &body.components {
+            work.step()?;
+            body.closed &= component.closed;
+        }
+        body.tree = Bvh::build(&body.triangles, work)?;
+        Ok((identity, body))
+    }
+}
+
+impl Body {
+    fn append(
+        &mut self,
+        source: &PrimitiveSource<'_>,
+        reflected: impl Fn(usize) -> bool,
+        reference: ContactTriangleRef,
+        analysis: &mut ContactAnalysis,
+        work: &mut Work<'_>,
+    ) -> WorkResult<()> {
+        let primitive = source.primitive;
+        let mut emit = |face, subtriangle, mut corners: [usize; 3], work: &mut Work<'_>| {
+            work.step()?;
+            if reflected(face) {
+                corners.swap(1, 2);
+            }
+            let [Some(first), Some(second), Some(third)] =
+                corners.map(|corner| source.corner(corner))
+            else {
+                self.unbounded = true;
+                self.problem = Some(ContactUnknownReason::NumericIndeterminate);
+                return Ok(());
+            };
+            let points = [first, second, third];
+            self.include(Bounds::of(points));
+            match Triangle::new(points, analysis.triangles.len()) {
+                Ok(Some(triangle)) => {
+                    let key = ContactTriangleRef {
+                        source_face: face,
+                        subtriangle,
+                        ..reference
+                    };
+                    analysis
+                        .triangles
+                        .push((key, ContactClassification::Disjoint));
+                    self.triangles.push(triangle);
+                }
+                Ok(None) => self.problem = Some(ContactUnknownReason::DegenerateGeometry),
+                Err(_) => self.problem = Some(ContactUnknownReason::NumericIndeterminate),
+            }
+            Ok(())
+        };
+        match primitive.topology {
+            TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                for face in 0..primitive.face_count() {
+                    let corners = primitive
+                        .triangle_corners(face)
+                        .ok_or(Stop::Invalid("invalid contact triangle"))?;
+                    emit(face, 0, corners, work)?;
+                }
+                if primitive.topology == TopologyKind::Triangles
+                    && !primitive.corner_count().is_multiple_of(3)
+                {
+                    self.include_unsupported(source, work)?;
+                }
+            }
+            TopologyKind::Polygons => {
+                let mut unsupported = false;
+                if let Some(sizes) = &primitive.polygon_face_sizes {
+                    let mut start = 0_usize;
+                    for (face, &size) in sizes.iter().enumerate() {
+                        work.step()?;
+                        let Some(end) = start
+                            .checked_add(size as usize)
+                            .filter(|&end| end <= primitive.corner_count())
+                        else {
+                            unsupported = true;
+                            break;
+                        };
+                        let mut valid = size >= 3;
+                        for corner in start..end {
+                            work.step()?;
+                            valid &= source.corner(corner).is_some();
+                        }
+                        if valid
+                            && convex_planar(start..end, work.cancellation, |corner| {
+                                source.corner(corner).unwrap()
+                            })
+                            .map_err(|_| Stop::Cancelled)?
+                        {
+                            for corner in start + 2..end {
+                                emit(face, corner - start - 2, [start, corner - 1, corner], work)?;
+                            }
+                        } else {
+                            unsupported = true;
+                        }
+                        start = end;
+                    }
+                    unsupported |= start != primitive.corner_count();
+                } else {
+                    unsupported = true;
+                }
+                if unsupported {
+                    self.include_unsupported(source, work)?;
+                }
+            }
+            _ => self.include_unsupported(source, work)?,
+        }
+        Ok(())
+    }
+
+    fn include(&mut self, bounds: Bounds) {
+        self.bounds = Some(
+            self.bounds
+                .map_or(bounds, |existing| existing.union(bounds)),
+        );
+    }
+
+    fn include_unsupported(
+        &mut self,
+        source: &PrimitiveSource<'_>,
+        work: &mut Work<'_>,
+    ) -> WorkResult<()> {
+        if !source.primitive.positions.is_empty() {
+            self.problem = Some(ContactUnknownReason::UnsupportedPrimitive);
+        }
+        for index in 0..source.primitive.positions.len() {
+            work.step()?;
+            if let Some(point) = source.point(index) {
+                self.include(Bounds::of([point]));
+            } else {
+                self.unbounded = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct PrimitiveSource<'a> {
+    primitive: &'a Primitive,
+    positions: Option<&'a [Point]>,
+    units: f64,
+}
+
+impl PrimitiveSource<'_> {
+    fn corner(&self, corner: usize) -> Option<Point> {
+        self.point(self.primitive.try_vertex_index(corner)?)
+    }
+
+    fn point(&self, index: usize) -> Option<Point> {
+        let point = self.positions.map_or_else(
+            || self.primitive.positions.get_f64(index),
+            |rows| rows[index],
+        );
+        let point = scale(point, self.units);
+        point.into_iter().all(f64::is_finite).then_some(point)
+    }
+}
+
+fn triangle_count(primitive: &Primitive, work: &mut Work<'_>) -> WorkResult<usize> {
+    match primitive.topology {
+        TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+            Ok(primitive.face_count())
+        }
+        TopologyKind::Polygons => {
+            let mut count = 0_usize;
+            for &size in primitive.polygon_face_sizes.iter().flatten() {
+                work.step()?;
+                count = count
+                    .checked_add((size as usize).saturating_sub(2))
+                    .ok_or(Stop::Budget)?;
+            }
+            Ok(count.min(primitive.corner_count()))
+        }
+        _ => Ok(0),
+    }
+}
+
+fn charge_deformation(primitive: &Primitive, work: &mut Work<'_>) -> WorkResult<()> {
+    let count = primitive.positions.len().max(4);
+    let rows = size_of::<[f64; 3]>()
+        + if primitive.positions.as_f32().is_some() {
+            size_of::<[f32; 3]>()
+        } else {
+            0
+        }
+        + if !primitive.morph_deltas.is_empty() {
+            size_of::<(Option<f64>, [f64; 3])>()
+        } else {
+            0
+        }
+        + if primitive.influences.is_some() {
+            size_of::<Option<bool>>()
+        } else {
+            0
+        };
+    work.charge(count.checked_mul(rows))?;
+    if primitive.influences.is_some() {
+        work.charge(primitive.face_count().checked_mul(size_of::<bool>()))?;
+    }
+    Ok(())
+}
+
+fn actively_deformed(
+    primitive: &Primitive,
+    pose: &ScenePose,
+    id: MeshInstanceId,
+    instance: &MeshInstance,
+    work: &mut Work<'_>,
+) -> WorkResult<bool> {
+    if let Some(rows) = primitive
+        .influences
+        .as_ref()
+        .filter(|_| instance.skin.is_some())
+    {
+        for &weight in &rows.weights {
+            work.step()?;
+            if weight > 0.0 {
+                return Ok(true);
+            }
+        }
+    }
+    if let Some(weights) = pose.morph_weights(id) {
+        for (&weight, delta) in weights.iter().zip(&primitive.morph_deltas) {
+            work.step()?;
+            if weight != 0.0
+                && (delta.positions.is_some()
+                    || delta.normals.is_some()
+                    || delta.tangents.is_some())
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}

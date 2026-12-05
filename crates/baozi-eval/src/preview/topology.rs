@@ -2,11 +2,14 @@ use std::ops::Range;
 
 use baozi_core::{CancellationToken, Primitive, TopologyKind, Vec3};
 
-use crate::{EvalError, checkpoint};
+use crate::audit::{ContactAnalysis, ContactTriangleRef};
+use crate::{EvalError, EvaluatedPrimitive, checkpoint};
 
-use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
-use super::geometry::{Geometry, Triangle, Vertex};
-use super::scene::SceneInput;
+use super::albedo::PrimitiveAlbedo;
+use super::contact::ContactPaint;
+use super::geometry::{Geometry, Triangle};
+use super::scene::PrimitivePlacement;
+use super::shaded::{CornerAttributes, PrimitiveShaded};
 use super::{CoverageReport, PreviewError};
 
 pub(super) fn visit_polygon_faces(
@@ -31,39 +34,57 @@ pub(super) fn visit_polygon_faces(
     Ok(())
 }
 
+pub(super) enum FaceAppearance<'a, 'scene> {
+    Plain,
+    Albedo(&'a PrimitiveAlbedo<'scene>),
+    Shaded(&'a PrimitiveShaded<'scene>, CornerAttributes<'a>),
+    Contact(&'a ContactAnalysis, usize),
+}
+
+pub(super) struct FaceInput<'a, 'scene> {
+    pub(super) placed: &'a PrimitivePlacement<'scene>,
+    pub(super) base: usize,
+    pub(super) evaluated: &'a EvaluatedPrimitive,
+    pub(super) coverage: &'a mut CoverageReport,
+    pub(super) flip_winding: bool,
+    pub(super) appearance: FaceAppearance<'a, 'scene>,
+    pub(super) polygon_scale: Option<f64>,
+    pub(super) cancellation: Option<&'a CancellationToken>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TriangleSource {
+    pub(super) face: usize,
+    pub(super) corners: [usize; 3],
+    pub(super) vertices: [usize; 3],
+    pub(super) points: [Vec3; 3],
+    pub(super) normal: Vec3,
+}
+
 pub(super) fn assemble<'scene>(
-    primitive: &'scene Primitive,
-    base: usize,
     geometry: &mut Geometry<'scene>,
-    coverage: &mut CoverageReport,
-    flip_scene_winding: bool,
-    is_reflected: impl Fn(usize) -> bool,
-    input: &SceneInput<'scene>,
+    input: FaceInput<'_, 'scene>,
 ) -> Result<(), PreviewError> {
-    let cancellation = input.cancellation;
-    let albedo = geometry
-        .albedo
-        .as_mut()
-        .map(|output| (PrimitiveAlbedo::new(input, primitive), output));
-    let mut faces = Faces {
-        primitive,
-        base,
-        coverage,
-        vertices: &geometry.vertices,
-        triangles: &mut geometry.triangles,
-        albedo,
-    };
+    let FaceInput {
+        cancellation,
+        placed,
+        evaluated,
+        flip_winding,
+        ..
+    } = input;
+    let primitive = placed.primitive;
+    let mut faces = Faces { geometry, input };
     if primitive.topology == TopologyKind::Polygons {
         visit_polygon_faces(primitive, cancellation, |face, corners| {
-            let reflected = is_reflected(face);
+            let reflected = placed.is_face_reflected(evaluated, face);
             let added = match corners {
                 Some(corners) => {
-                    faces.polygon(face, corners, flip_scene_winding ^ reflected, cancellation)?
+                    faces.polygon(face, corners, flip_winding ^ reflected, cancellation)?
                 }
                 None => false,
             };
-            faces.coverage.skipped_polygon_faces += usize::from(!added);
-            faces.coverage.reflected_faces += usize::from(added && reflected);
+            faces.input.coverage.skipped_polygon_faces += usize::from(!added);
+            faces.input.coverage.reflected_faces += usize::from(added && reflected);
             Ok(())
         })?;
     } else {
@@ -72,61 +93,85 @@ pub(super) fn assemble<'scene>(
             let corners = primitive
                 .triangle_corners(face)
                 .ok_or(EvalError::InvalidData("invalid preview triangle"))?;
-            let reflected = is_reflected(face);
-            let added = faces.triangle(face, corners, flip_scene_winding ^ reflected)?;
-            faces.coverage.reflected_faces += usize::from(added && reflected);
+            let reflected = placed.is_face_reflected(evaluated, face);
+            let added = faces.triangle(face, 0, corners, flip_winding ^ reflected)?;
+            faces.input.coverage.reflected_faces += usize::from(added && reflected);
         }
     }
     Ok(())
 }
 
 struct Faces<'a, 'scene> {
-    primitive: &'a Primitive,
-    base: usize,
-    vertices: &'a [Vertex],
-    triangles: &'a mut Vec<Triangle>,
-    coverage: &'a mut CoverageReport,
-    albedo: Option<(PrimitiveAlbedo<'scene>, &'a mut Vec<AlbedoTriangle<'scene>>)>,
+    geometry: &'a mut Geometry<'scene>,
+    input: FaceInput<'a, 'scene>,
 }
 
 impl Faces<'_, '_> {
     fn triangle(
         &mut self,
         face_index: usize,
+        subtriangle: usize,
         mut corners: [usize; 3],
         reverse: bool,
     ) -> Result<bool, EvalError> {
         let mut indices = [0; 3];
         for (index, corner) in indices.iter_mut().zip(corners) {
-            *index = self.base
-                + self
-                    .primitive
-                    .try_vertex_index(corner)
-                    .ok_or(EvalError::InvalidData(
-                        "preview triangle references an unknown vertex",
-                    ))?;
+            *index = self.input.base
+                + self.input.placed.primitive.try_vertex_index(corner).ok_or(
+                    EvalError::InvalidData("preview triangle references an unknown vertex"),
+                )?;
         }
         if reverse {
             indices.swap(1, 2);
             corners.swap(1, 2);
         }
-        let points = indices.map(|index| self.vertices[index].position);
+        let points = indices.map(|index| self.geometry.vertices[index].position);
         let Some(normal) = geometric_normal(points) else {
-            self.coverage.skipped_degenerate_triangles += 1;
+            self.input.coverage.skipped_degenerate_triangles += 1;
             return Ok(false);
         };
-        self.triangles.push(Triangle {
+        self.geometry.triangles.push(Triangle {
             indices,
             normal,
             color: [0; 3],
         });
-        if let Some((source, output)) = &mut self.albedo {
-            output.push(source.triangle(
-                face_index,
-                corners,
-                indices.map(|index| index - self.base),
-                self.coverage,
-            ));
+        match &self.input.appearance {
+            FaceAppearance::Plain => {}
+            FaceAppearance::Albedo(source) => {
+                self.geometry.albedo.as_mut().unwrap().push(source.triangle(
+                    face_index,
+                    corners,
+                    indices.map(|index| index - self.input.base),
+                    self.input.coverage,
+                ));
+            }
+            FaceAppearance::Shaded(source, frames) => {
+                let triangle = TriangleSource {
+                    face: face_index,
+                    corners,
+                    vertices: indices.map(|index| index - self.input.base),
+                    points,
+                    normal,
+                };
+                self.geometry.shaded.as_mut().unwrap().push(source.triangle(
+                    triangle,
+                    frames,
+                    self.input.coverage,
+                )?);
+            }
+            FaceAppearance::Contact(analysis, body_index) => {
+                let source = ContactTriangleRef::new(
+                    *body_index,
+                    self.input.placed.index,
+                    face_index,
+                    subtriangle,
+                );
+                self.geometry
+                    .contact
+                    .as_mut()
+                    .unwrap()
+                    .push(ContactPaint::new(analysis, source));
+            }
         }
         Ok(true)
     }
@@ -138,31 +183,58 @@ impl Faces<'_, '_> {
         reverse: bool,
         cancellation: Option<&CancellationToken>,
     ) -> Result<bool, EvalError> {
+        let primitive = self.input.placed.primitive;
+        let mut scale = self.input.polygon_scale;
         for (index, corner) in corners.clone().enumerate() {
             checkpoint(cancellation, index)?;
-            if self.primitive.try_vertex_index(corner).is_none() {
+            let Some(vertex) = primitive.try_vertex_index(corner) else {
                 return Ok(false);
+            };
+            if scale.is_some_and(|units| {
+                !self
+                    .input
+                    .placed
+                    .position(self.input.evaluated, vertex)
+                    .into_iter()
+                    .all(|value| (value * units).is_finite())
+            }) {
+                // Keep the polygon visible when contact cannot express it in meters.
+                scale = Some(1.0);
             }
         }
         let point = |corner| {
-            self.vertices[self.base + self.primitive.vertex_index(corner)]
-                .position
-                .to_array()
-                .map(f64::from)
+            let vertex = primitive.vertex_index(corner);
+            if let Some(units) = scale {
+                self.input
+                    .placed
+                    .position(self.input.evaluated, vertex)
+                    .map(|value| value * units)
+            } else {
+                self.geometry.vertices[self.input.base + vertex]
+                    .position
+                    .to_array()
+                    .map(f64::from)
+            }
         };
         if !convex_planar(corners.clone(), cancellation, point)? {
             return Ok(false);
         }
         let mut added = false;
-        for corner in corners.start + 2..corners.end {
+        let first_triangle = corners.start + 2;
+        for corner in first_triangle..corners.end {
             checkpoint(cancellation, corner)?;
-            added |= self.triangle(face_index, [corners.start, corner - 1, corner], reverse)?;
+            added |= self.triangle(
+                face_index,
+                corner - first_triangle,
+                [corners.start, corner - 1, corner],
+                reverse,
+            )?;
         }
         Ok(added)
     }
 }
 
-pub(super) fn convex_planar(
+pub(crate) fn convex_planar(
     corners: Range<usize>,
     cancellation: Option<&CancellationToken>,
     point: impl Fn(usize) -> [f64; 3],

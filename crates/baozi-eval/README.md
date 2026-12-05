@@ -27,10 +27,34 @@ in `Scene::vrm` in their authored coordinate basis.
 `SceneEvaluator::evaluate_pointers_at` samples supported glTF material, texture, light, and camera
 properties independently of node poses. It returns typed paths and values without editing the scene.
 
+`evaluate_pose_request` selects rest or one finite-time clip sample. `ClipSelector::parse_cli_arg`
+keeps decimal strings such as `0` as indices and accepts `name:0` for a clip literally named `0`.
+Names are exact and must be unique.
+
 `meshlets::build_meshlets` partitions triangle primitives into fixed-capacity draw clusters.
 Each cluster has a local index stream, an enclosing sphere, and a conservative backface cone.
 Use `quality::analyze_scene_quality` to measure authored surface defects, watertightness, area,
 and signed volume before animation or deformation.
+
+## Auditing and previewing contacts
+
+Set `AuditConfig::contacts.enabled` to include contact and clearance findings in a delivery audit,
+or use `analyze_scene_contacts` or `analyze_pose_contacts` for only the spatial analysis. Each
+visible placement is a body. Disconnected shells within a body are checked separately for
+containment, with odd-even occupancy across the enclosing body's full surface. Containment
+clearance measures the distance from an interior witness to the enclosing surface.
+
+The report includes physical classifications and bounded mating exemptions. Exemptions apply to
+eligible contact and near-gap results. The report counts every pair and derives findings from those
+counts. Open or unsupported geometry can yield `Unknown` when its surface or solid interior is
+needed to resolve a pair. The normal delivery audit leaves contacts disabled unless requested.
+
+`PreviewMode::Contact` uses the same analysis with triangle attribution and body-level containment
+colors. `PreviewMode::Shaded` uses studio lighting and the caller's decoded textures. For either
+textured mode, ask `PreviewTextures` for the image IDs required by that mode before decoding.
+Shaded transparency and transmission use approximate sorted compositing. The preview report
+counts texture fallbacks and material approximations. `PreviewMode::Albedo` and visual diff
+discover base-color and diffuse images exclusively.
 
 ## Baking a static pose
 

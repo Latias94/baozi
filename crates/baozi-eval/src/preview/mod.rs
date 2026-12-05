@@ -5,19 +5,22 @@
 
 use baozi_core::{CancellationToken, Scene};
 
-use crate::{EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled};
+use crate::audit::{ContactAuditConfig, contact::analyze_wide_contacts};
+use crate::{EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, check_cancelled};
 
 mod albedo;
 mod budget;
 mod camera;
+mod contact;
 mod diff;
 mod geometry;
 mod grid;
 mod overlay;
 mod raster;
 mod scene;
+mod shaded;
 mod shading;
-mod topology;
+pub(crate) mod topology;
 mod types;
 
 pub use albedo::comparison_base_color_binding;
@@ -56,7 +59,7 @@ pub fn render_scene_preview(
     render_scene_preview_with_textures(scene, config, &PreviewTextures::default(), cancellation)
 }
 
-/// Renders the authored rest pose with caller-provided images for [`PreviewMode::Albedo`].
+/// Renders the authored rest pose with images for [`PreviewMode::Albedo`] or [`PreviewMode::Shaded`].
 /// Texture data is borrowed and is outside the renderer's working-memory budget.
 pub fn render_scene_preview_with_textures(
     scene: &Scene,
@@ -105,13 +108,47 @@ pub fn render_pose_preview(
     )
 }
 
-/// Renders a sampled pose with caller-provided images for [`PreviewMode::Albedo`].
+/// Renders a sampled pose with images for [`PreviewMode::Albedo`] or [`PreviewMode::Shaded`].
 /// Uses the same visibility, resource limits, and cancellation as [`render_pose_preview`].
+/// [`PreviewMode::Contact`] uses the default contact thresholds and limits.
 pub fn render_pose_preview_with_textures(
     scene: &Scene,
     pose: &ScenePose,
     config: &PreviewConfig,
     textures: &PreviewTextures,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    render_pose(scene, pose, config, textures, None, cancellation)
+}
+
+/// Renders contact evidence at a sampled pose using the supplied audit thresholds and limits.
+///
+/// Always uses [`PreviewMode::Contact`], regardless of `config.mode` or `contacts.enabled`.
+/// The render and the physical analysis each apply their own budget. Both budget for the same
+/// wide pose, which is constructed once and shared.
+pub fn render_pose_contact_preview(
+    scene: &Scene,
+    pose: &ScenePose,
+    config: &PreviewConfig,
+    contacts: &ContactAuditConfig,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    render_pose(
+        scene,
+        pose,
+        &config.with_mode(PreviewMode::Contact),
+        &PreviewTextures::default(),
+        Some(contacts),
+        cancellation,
+    )
+}
+
+fn render_pose(
+    scene: &Scene,
+    pose: &ScenePose,
+    config: &PreviewConfig,
+    textures: &PreviewTextures,
+    contacts: Option<&ContactAuditConfig>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
@@ -125,22 +162,63 @@ pub fn render_pose_preview_with_textures(
     };
     let mut admission = Admission::scan(&input, config, pixels)?;
     let basis = Basis::new(scene.space)?;
+    let wide = config
+        .mode
+        .uses_wide_pose()
+        .then(|| WidePose::new(scene, pose, cancellation))
+        .transpose()?;
+    let analysis = if config.mode == PreviewMode::Contact {
+        let defaults;
+        let contacts = if let Some(contacts) = contacts {
+            contacts
+        } else {
+            defaults = ContactAuditConfig::default();
+            &defaults
+        };
+        Some(analyze_wide_contacts(
+            scene,
+            pose,
+            wide.as_ref().expect("contact uses a wide pose"),
+            contacts,
+            cancellation,
+        )?)
+    } else {
+        None
+    };
     let evaluator = SceneEvaluator::new();
     let mut scratch = EvaluatedPrimitive::default();
-    let center = Recenter::measure(&input, &evaluator, &mut scratch, &mut admission.coverage)?;
-    let mut geometry = Geometry::build(
+    let center = Recenter::measure(
         &input,
-        &center,
-        &mut admission,
-        basis.flip_winding,
-        config.mode,
         &evaluator,
+        wide.as_ref(),
+        &mut scratch,
+        &mut admission.coverage,
+    )?;
+    let mut geometry = Geometry::build(
+        geometry::BuildInput {
+            scene: &input,
+            center: &center,
+            flip_winding: basis.flip_winding,
+            mode: config.mode,
+            wide: wide.as_ref(),
+            contact: analysis.as_ref(),
+            evaluator: &evaluator,
+        },
+        &mut admission,
         &mut scratch,
     )?;
     drop(scratch);
+    drop(wide);
+    let contacts = analysis.map(|analysis| analysis.report);
 
     let viewports = Viewports::new(config.width as usize, config.height as usize, config.layout);
-    let mut frame = Frame::new(config, pixels, &viewports, cancellation)?;
+    let mut frame = Frame::new(
+        config,
+        pixels,
+        admission.translucent,
+        &viewports,
+        cancellation,
+    )?;
     let mut projected = Vec::new();
     reserve(&mut projected, geometry.vertices.len())?;
     let mut panels = Vec::new();
@@ -183,6 +261,7 @@ pub fn render_pose_preview_with_textures(
             layout: config.layout,
             coverage,
             panels,
+            contacts,
         },
     })
 }

@@ -81,13 +81,10 @@ impl<'a> PrimitiveAlbedo<'a> {
                 .unwrap_or([1.0; 4]);
             std::array::from_fn(|channel| self.factor[channel] * color[channel])
         });
-        let texture = self.texture.as_ref().and_then(|source| {
-            let [a, b, c] = std::array::from_fn(|i| source.uv(face_index, corners[i], vertices[i]));
-            Some(TriangleTexture {
-                uv: [a?, b?, c?],
-                sampling: source.sampling,
-            })
-        });
+        let texture = self
+            .texture
+            .as_ref()
+            .and_then(|source| source.triangle(face_index, corners, vertices));
         let missing_texture = self.has_binding && texture.is_none();
         (
             AlbedoTriangle {
@@ -189,7 +186,7 @@ pub(super) fn attribute_index(
     }
 }
 
-struct PrimitiveTexture<'a> {
+pub(super) struct PrimitiveTexture<'a> {
     channel: &'a TexcoordChannel,
     jacobian: [[f64; 2]; 2],
     translation: [f64; 2],
@@ -198,7 +195,7 @@ struct PrimitiveTexture<'a> {
 }
 
 impl<'a> PrimitiveTexture<'a> {
-    fn new(
+    pub(super) fn new(
         input: &SceneInput<'a>,
         primitive: &'a Primitive,
         binding: &TextureBinding,
@@ -252,6 +249,20 @@ impl<'a> PrimitiveTexture<'a> {
         // Bindings are authored in the scene's UV space. Convert to image row order after transforming.
         (u.is_finite() && v.is_finite()).then_some([u, if self.flip_v { 1.0 - v } else { v }])
     }
+
+    pub(super) fn triangle(
+        &self,
+        face_index: usize,
+        corners: [usize; 3],
+        vertices: [usize; 3],
+    ) -> Option<TriangleTexture<'a>> {
+        let [first, second, third] =
+            std::array::from_fn(|i| self.uv(face_index, corners[i], vertices[i]));
+        Some(TriangleTexture {
+            uv: [first?, second?, third?],
+            sampling: self.sampling,
+        })
+    }
 }
 
 pub(super) struct AlbedoTriangle<'a> {
@@ -263,24 +274,29 @@ pub(super) struct AlbedoTriangle<'a> {
 }
 
 impl AlbedoTriangle<'_> {
-    pub(super) fn color(&self, [_, b, c]: [f64; 3], sampled: &mut bool) -> Option<[f32; 3]> {
+    pub(super) fn has_texture(&self) -> bool {
+        self.texture.is_some()
+    }
+
+    pub(super) fn color(&self, weights: [f64; 3], sampled: &mut bool) -> Option<[f32; 3]> {
+        let [red, green, blue, alpha] = self.rgba(weights, sampled);
+        if self.cutoff.is_some_and(|cutoff| alpha < cutoff) {
+            return None;
+        }
+        Some([red, green, blue])
+    }
+
+    pub(super) fn rgba(&self, [_, b, c]: [f64; 3], sampled: &mut bool) -> [f32; 4] {
         let [r, g, b_color, alpha] = interpolate(self.colors, b as f32, c as f32);
         let sample = self.texture.as_ref().and_then(|texture| {
-            let [a_uv, b_uv, c_uv] = texture.uv;
-            let uv = std::array::from_fn(|i| {
-                a_uv[i] + (b_uv[i] - a_uv[i]) * b + (c_uv[i] - a_uv[i]) * c
-            });
-            let [r, g, b, a] = texture.sampling.sample(uv)?;
+            let [r, g, b, a] = texture.sample([0.0, b, c])?;
             // ADR 0012 applies binding strength to linear RGB only.
             let strength = texture.sampling.strength;
             Some([r * strength, g * strength, b * strength, a])
         });
         *sampled |= sample.is_some();
         let [tr, tg, tb, ta] = sample.unwrap_or([1.0; 4]);
-        if self.cutoff.is_some_and(|cutoff| alpha * ta < cutoff) {
-            return None;
-        }
-        Some([r * tr, g * tg, b_color * tb])
+        [r * tr, g * tg, b_color * tb, alpha * ta]
     }
 
     pub(super) fn record_sample(&mut self) -> bool {
@@ -292,9 +308,18 @@ fn interpolate([a, b, c]: [[f32; 4]; 3], u: f32, v: f32) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * u + (c[i] - a[i]) * v)
 }
 
-struct TriangleTexture<'a> {
-    uv: [[f64; 2]; 3],
+pub(super) struct TriangleTexture<'a> {
+    pub(super) uv: [[f64; 2]; 3],
     sampling: TextureSampling<'a>,
+}
+
+impl TriangleTexture<'_> {
+    pub(super) fn sample(&self, [_, b, c]: [f64; 3]) -> Option<[f32; 4]> {
+        let [a_uv, b_uv, c_uv] = self.uv;
+        self.sampling.sample(std::array::from_fn(|i| {
+            a_uv[i] + (b_uv[i] - a_uv[i]) * b + (c_uv[i] - a_uv[i]) * c
+        }))
+    }
 }
 
 #[derive(Clone, Copy)]

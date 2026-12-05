@@ -1,0 +1,252 @@
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::mem::size_of;
+
+use baozi_core::{BlendMode, CancellationToken, ColorInterpretation};
+
+use crate::{EvalError, check_cancelled};
+
+use super::super::shaded::{MaterialFragment, ShadedTriangle, Studio};
+use super::{
+    Camera, Frame, PreviewError, Projected, Rect, ScreenTriangle, Triangle, closer, reserve,
+    with_facing,
+};
+
+pub(in crate::preview) struct Transparency {
+    order: BinaryHeap<TransparentTriangle>,
+    linear: Vec<LinearPixel>,
+}
+
+struct LinearPixel {
+    rgb: [f32; 3],
+    front_translucent: f32,
+}
+
+impl Transparency {
+    pub(in crate::preview) fn bytes(pixels: usize, triangles: usize) -> Option<usize> {
+        if triangles == 0 {
+            return Some(0);
+        }
+        pixels
+            .checked_mul(size_of::<LinearPixel>())?
+            .checked_add(triangles.checked_mul(size_of::<TransparentTriangle>())?)
+    }
+
+    pub(super) fn new(
+        pixels: usize,
+        triangles: usize,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<Self, PreviewError> {
+        let mut order = BinaryHeap::new();
+        order
+            .try_reserve_exact(triangles)
+            .map_err(EvalError::from)?;
+        let mut linear = Vec::new();
+        reserve(&mut linear, pixels)?;
+        for index in 0..pixels {
+            if index & 1023 == 0 {
+                check_cancelled(cancellation)?;
+            }
+            linear.push(LinearPixel {
+                rgb: [0.0; 3],
+                front_translucent: f32::INFINITY,
+            });
+        }
+        Ok(Self { order, linear })
+    }
+}
+
+struct TransparentTriangle {
+    index: usize,
+    depth: f64,
+}
+
+impl Ord for TransparentTriangle {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.depth
+            .total_cmp(&other.depth)
+            .then_with(|| other.index.cmp(&self.index))
+    }
+}
+
+impl PartialOrd for TransparentTriangle {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for TransparentTriangle {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for TransparentTriangle {}
+
+impl Frame {
+    pub(super) fn draw_shaded(
+        &mut self,
+        camera: &Camera,
+        studio: &Studio,
+        triangles: &[Triangle],
+        materials: &mut [ShadedTriangle<'_>],
+        projected: &[Projected],
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<usize, PreviewError> {
+        let mut textured_triangles = 0;
+        for (index, (triangle, material)) in triangles.iter().zip(&mut *materials).enumerate() {
+            if index & 1023 == 0 {
+                check_cancelled(cancellation)?;
+            }
+            let points = triangle.indices.map(|vertex| projected[vertex]);
+            if material.blend_mode().is_some() {
+                let depth = points.iter().map(|point| point.depth).sum::<f64>() / 3.0 + 0.0;
+                self.transparency
+                    .as_mut()
+                    .expect("translucent triangles require admission")
+                    .order
+                    .push(TransparentTriangle { index, depth });
+            } else if let Some(screen) = ScreenTriangle::new(points) {
+                let draw = MaterialDraw::new(screen, studio, material, triangle);
+                textured_triangles +=
+                    usize::from(self.draw_material(draw, camera.rect, cancellation)?);
+            }
+        }
+        while let Some(entry) = self.transparency.as_mut().and_then(|pass| pass.order.pop()) {
+            check_cancelled(cancellation)?;
+            let triangle = &triangles[entry.index];
+            let points = triangle.indices.map(|vertex| projected[vertex]);
+            if let Some(screen) = ScreenTriangle::new(points) {
+                let draw = MaterialDraw::new(screen, studio, &mut materials[entry.index], triangle);
+                textured_triangles +=
+                    usize::from(self.draw_material(draw, camera.rect, cancellation)?);
+            }
+        }
+        self.finish_transparency(camera.rect, cancellation)?;
+        Ok(textured_triangles)
+    }
+
+    fn draw_material(
+        &mut self,
+        draw: MaterialDraw<'_, '_>,
+        rect: Rect,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<bool, PreviewError> {
+        let MaterialDraw {
+            screen,
+            studio,
+            material,
+            backface,
+        } = draw;
+        let mode = material.blend_mode();
+        let mut sampled = false;
+        screen.fragments(rect, cancellation, |mut pixel| {
+            let index = pixel.y * self.width + pixel.x;
+            let stored = self.depth[index];
+            if !closer(pixel.depth, backface, stored) {
+                return;
+            }
+            if screen.reverse {
+                pixel.weights.swap(1, 2);
+            }
+            let Some(fragment) = material.fragment(pixel.weights, backface, studio, &mut sampled)
+            else {
+                return;
+            };
+            let incoming = with_facing(pixel.depth, backface);
+            if let Some(mode) = mode {
+                let pass = self.transparency.as_mut().expect("admitted translucency");
+                let current = &mut pass.linear[index];
+                if !stored.is_finite() && !current.front_translucent.is_finite() {
+                    current.rgb =
+                        ColorInterpretation::srgb_to_linear_rgb(std::array::from_fn(|channel| {
+                            f32::from(self.rgba[4 * index + channel]) / 255.0
+                        }));
+                }
+                current.rgb = composite(current.rgb, fragment, mode);
+                if closer(pixel.depth, backface, current.front_translucent) {
+                    current.front_translucent = incoming;
+                }
+            } else {
+                self.depth[index] = incoming;
+                if let Some(pass) = &mut self.transparency {
+                    pass.linear[index].rgb = fragment.rgb;
+                } else {
+                    self.paint(index, encode_rgb(fragment.rgb));
+                }
+            }
+        })?;
+        Ok(sampled && material.record_sample())
+    }
+
+    fn finish_transparency(
+        &mut self,
+        rect: Rect,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), PreviewError> {
+        let Some(pass) = &self.transparency else {
+            return Ok(());
+        };
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                if (x - rect.x) & 1023 == 0 {
+                    check_cancelled(cancellation)?;
+                }
+                let index = y * self.width + x;
+                let pixel = &pass.linear[index];
+                if pixel.front_translucent.is_finite() {
+                    self.depth[index] = pixel.front_translucent;
+                }
+                if self.depth[index].is_finite() {
+                    self.rgba[4 * index..4 * index + 3].copy_from_slice(&encode_rgb(pixel.rgb));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct MaterialDraw<'a, 'scene> {
+    screen: ScreenTriangle,
+    studio: &'a Studio,
+    material: &'a mut ShadedTriangle<'scene>,
+    backface: bool,
+}
+
+impl<'a, 'scene> MaterialDraw<'a, 'scene> {
+    fn new(
+        screen: ScreenTriangle,
+        studio: &'a Studio,
+        material: &'a mut ShadedTriangle<'scene>,
+        triangle: &Triangle,
+    ) -> Self {
+        Self {
+            screen,
+            studio,
+            material,
+            backface: triangle.normal.dot(studio.view) < 0.0,
+        }
+    }
+}
+
+fn composite(dst: [f32; 3], src: MaterialFragment, mode: BlendMode) -> [f32; 3] {
+    let opacity = f64::from(src.opacity);
+    std::array::from_fn(|i| {
+        let destination = f64::from(dst[i]);
+        let source = f64::from(src.rgb[i]);
+        let color = match mode {
+            BlendMode::PremultipliedAlpha => {
+                source * f64::from(src.reflected_fraction) + destination * (1.0 - opacity)
+            }
+            BlendMode::Additive => destination + source * opacity,
+            BlendMode::Multiply => destination * (1.0 - opacity + source * opacity),
+            _ => source * opacity + destination * (1.0 - opacity),
+        };
+        color.min(f64::from(f32::MAX)) as f32
+    })
+}
+
+fn encode_rgb(rgb: [f32; 3]) -> [u8; 3] {
+    ColorInterpretation::linear_to_srgb_rgb(rgb.map(|value| value.clamp(0.0, 1.0)))
+        .map(|value| (value * 255.0).round() as u8)
+}

@@ -4,7 +4,7 @@ use baozi_core::{CancellationToken, Mat4, MeshInstanceId, NodeId, Scene, SkinId}
 
 use crate::{EvalError, EvaluatedPrimitive, ScenePose, check_cancelled, checkpoint};
 
-use super::{InstancePose, PositionOutput, deform_with_precision};
+use super::{InstancePose, PlacedPrimitive, PositionOutput, deform_with_precision, world_tangent};
 
 /// Double-precision world and skin transforms for camera-relative deformation.
 ///
@@ -148,10 +148,34 @@ impl<'a> WidePose<'a> {
         self.worlds.get(id.index()).copied().map(Transform::Wide)
     }
 
+    pub(crate) fn world_columns(&self, id: NodeId) -> Option<[[f64; 4]; 4]> {
+        self.worlds.get(id.index()).map(|matrix| matrix.0)
+    }
+
     pub(super) fn palette(&self, id: SkinId) -> Option<Palette<'_>> {
         self.palettes
             .get(id.index())
             .map(|palette| Palette::Wide(palette))
+    }
+}
+
+impl PlacedPrimitive<'_> {
+    pub(crate) fn tangent_at(
+        &self,
+        vertex: usize,
+        tangent: [f32; 4],
+        world_normal: [f32; 3],
+    ) -> Result<[f32; 4], EvalError> {
+        if !tangent.into_iter().all(f32::is_finite) || !matches!(tangent[3], -1.0 | 1.0) {
+            return Err(EvalError::InvalidData("invalid authored signed tangent"));
+        }
+        let transform = self.skin_matrix(vertex)?.unwrap_or(self.world);
+        Ok(world_tangent(
+            tangent,
+            world_normal.map(f64::from),
+            transform,
+            transform.is_reflected(),
+        ))
     }
 }
 

@@ -1,12 +1,15 @@
 use baozi_core::{CancellationToken, Primitive, TopologyKind, Vec3};
 
+use crate::audit::ContactAnalysis;
 use crate::meshlets::{MeshletConfig, build_meshlets};
-use crate::{EvaluatedPrimitive, SceneEvaluator, check_cancelled, checkpoint};
+use crate::{EvaluatedPrimitive, SceneEvaluator, WidePose, check_cancelled, checkpoint};
 
-use super::albedo::AlbedoTriangle;
+use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
 use super::budget::{Admission, reserve};
+use super::contact::ContactPaint;
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
-use super::topology::{assemble, geometric_normal};
+use super::shaded::{FrameScratch, PrimitiveShaded, ShadedTriangle};
+use super::topology::{FaceAppearance, FaceInput, assemble, geometric_normal};
 use super::{CoverageReport, PreviewError, PreviewMode};
 
 #[derive(Clone, Copy)]
@@ -27,43 +30,59 @@ pub(super) struct Geometry<'a> {
     pub(super) vertices: Vec<Vertex>,
     pub(super) triangles: Vec<Triangle>,
     pub(super) albedo: Option<Vec<AlbedoTriangle<'a>>>,
+    pub(super) shaded: Option<Vec<ShadedTriangle<'a>>>,
+    pub(super) contact: Option<Vec<ContactPaint>>,
+}
+
+pub(super) struct BuildInput<'a, 'scene> {
+    pub(super) scene: &'a SceneInput<'scene>,
+    pub(super) center: &'a Recenter,
+    pub(super) flip_winding: bool,
+    pub(super) mode: PreviewMode,
+    pub(super) wide: Option<&'a WidePose<'scene>>,
+    pub(super) contact: Option<&'a ContactAnalysis>,
+    pub(super) evaluator: &'a SceneEvaluator,
 }
 
 impl<'scene> Geometry<'scene> {
     pub(super) fn build(
-        input: &SceneInput<'scene>,
-        center: &Recenter,
+        input: BuildInput<'_, 'scene>,
         admission: &mut Admission,
-        flip_winding: bool,
-        mode: PreviewMode,
-        evaluator: &SceneEvaluator,
         scratch: &mut EvaluatedPrimitive,
     ) -> Result<Self, PreviewError> {
         let mut geometry = Self::default();
         reserve(&mut geometry.vertices, admission.vertices)?;
         reserve(&mut geometry.triangles, admission.triangles)?;
-        if mode == PreviewMode::Albedo {
-            let albedo = geometry.albedo.insert(Vec::new());
-            reserve(albedo, admission.triangles)?;
+        match input.mode {
+            PreviewMode::Albedo => {
+                reserve(geometry.albedo.insert(Vec::new()), admission.triangles)?
+            }
+            PreviewMode::Shaded => {
+                reserve(geometry.shaded.insert(Vec::new()), admission.triangles)?
+            }
+            PreviewMode::Contact => {
+                reserve(geometry.contact.insert(Vec::new()), admission.triangles)?
+            }
+            _ => {}
         }
         let coverage = &mut admission.coverage;
+        let scene = input.scene;
         let mut builder = Builder {
             input,
-            center,
-            evaluator,
             scratch,
-            flip_winding,
-            mode,
+            frames: FrameScratch::default(),
             next_color: 0,
         };
-        input.visit_meshes(|source| {
+        let mut body_index = 0;
+        scene.visit_meshes(|source| {
             for placement in 0..source.placement_count() {
-                checkpoint(input.cancellation, placement)?;
+                checkpoint(scene.cancellation, placement)?;
                 let first_triangle = geometry.triangles.len();
                 for primitive in source.primitives(placement) {
-                    check_cancelled(input.cancellation)?;
-                    builder.append(&mut geometry, &primitive, coverage)?;
+                    check_cancelled(scene.cancellation)?;
+                    builder.append(&mut geometry, &primitive, coverage, body_index)?;
                 }
+                body_index += 1;
                 if geometry.triangles.len() > first_triangle {
                     if source.is_unplaced() {
                         coverage.unplaced_meshes_rendered += 1;
@@ -80,12 +99,9 @@ impl<'scene> Geometry<'scene> {
 }
 
 struct Builder<'a, 'scene> {
-    input: &'a SceneInput<'scene>,
-    center: &'a Recenter,
-    evaluator: &'a SceneEvaluator,
+    input: BuildInput<'a, 'scene>,
     scratch: &'a mut EvaluatedPrimitive,
-    flip_winding: bool,
-    mode: PreviewMode,
+    frames: FrameScratch,
     next_color: usize,
 }
 
@@ -95,6 +111,7 @@ impl<'scene> Builder<'_, 'scene> {
         geometry: &mut Geometry<'scene>,
         placed: &PrimitivePlacement<'scene>,
         coverage: &mut CoverageReport,
+        body_index: usize,
     ) -> Result<(), PreviewError> {
         let primitive = placed.primitive;
         if primitive.topology == TopologyKind::Polygons
@@ -103,7 +120,7 @@ impl<'scene> Builder<'_, 'scene> {
                 TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan
             ) && primitive.face_count() != 0)
         {
-            self.surface(geometry, placed, coverage)?;
+            self.surface(geometry, placed, coverage, body_index)?;
         }
         Ok(())
     }
@@ -113,28 +130,74 @@ impl<'scene> Builder<'_, 'scene> {
         geometry: &mut Geometry<'scene>,
         placed: &PrimitivePlacement<'scene>,
         coverage: &mut CoverageReport,
+        body_index: usize,
     ) -> Result<(), PreviewError> {
         let vertex_start = geometry.vertices.len();
         let triangle_start = geometry.triangles.len();
-        let cancellation = self.input.cancellation;
+        let input = self.input.scene;
+        let cancellation = input.cancellation;
         for (index, point) in placed
-            .positions(self.input, self.evaluator, self.scratch)?
+            .positions(input, self.input.evaluator, self.input.wide, self.scratch)?
             .enumerate()
         {
             checkpoint(cancellation, index)?;
             geometry.vertices.push(Vertex {
-                position: self.center.position(point),
+                position: self.input.center.position(point),
                 normal: Vec3::ZERO,
             });
         }
+        let albedo;
+        let shaded;
+        let sampled;
+        let appearance = match self.input.mode {
+            PreviewMode::Albedo => {
+                albedo = PrimitiveAlbedo::new(input, placed.primitive);
+                FaceAppearance::Albedo(&albedo)
+            }
+            PreviewMode::Shaded => {
+                shaded = PrimitiveShaded::new(input, placed.primitive);
+                sampled = if shaded.uses_frames() && placed.primitive.normals.is_some()
+                    || shaded.uses_tangents()
+                {
+                    placed.sampled_placement_with_wide_worlds(input, self.input.wide)?
+                } else {
+                    None
+                };
+                let frames = self.frames.attributes(
+                    placed.primitive,
+                    sampled
+                        .as_ref()
+                        .map(|(placement, morphs)| (placement, *morphs)),
+                    shaded.uses_frames(),
+                    shaded.uses_tangents(),
+                )?;
+                FaceAppearance::Shaded(&shaded, frames)
+            }
+            PreviewMode::Contact => FaceAppearance::Contact(
+                self.input
+                    .contact
+                    .expect("contact geometry has contact evidence"),
+                body_index,
+            ),
+            _ => FaceAppearance::Plain,
+        };
+        let polygon_scale = match self.input.mode {
+            PreviewMode::Shaded => Some(1.0),
+            PreviewMode::Contact => Some(input.scene.space.unit_scale_to_meters.unwrap_or(1.0)),
+            _ => None,
+        };
         assemble(
-            placed.primitive,
-            vertex_start,
             geometry,
-            coverage,
-            self.flip_winding,
-            |face| placed.is_face_reflected(self.scratch, face),
-            self.input,
+            FaceInput {
+                placed,
+                base: vertex_start,
+                coverage,
+                flip_winding: self.input.flip_winding,
+                evaluated: self.scratch,
+                appearance,
+                polygon_scale,
+                cancellation,
+            },
         )?;
         let triangles = &mut geometry.triangles[triangle_start..];
         if triangles.is_empty() {
@@ -142,15 +205,16 @@ impl<'scene> Builder<'_, 'scene> {
             return Ok(());
         }
         let vertices = &mut geometry.vertices[vertex_start..];
-        if self.mode != PreviewMode::Wireframe
-            && let Some(normals) = placed.normals(self.input, self.scratch)?
+        if !self.input.mode.uses_wide_pose()
+            && self.input.mode != PreviewMode::Wireframe
+            && let Some(normals) = placed.normals(input, self.scratch)?
         {
             for (index, (vertex, normal)) in vertices.iter_mut().zip(normals).enumerate() {
                 checkpoint(cancellation, index)?;
                 vertex.normal = Vec3::from_array(*normal).normalize_or_zero();
             }
         }
-        if self.mode == PreviewMode::Meshlets {
+        if self.input.mode == PreviewMode::Meshlets {
             self.color_meshlets(vertices, triangles, vertex_start, cancellation)?;
         }
         Ok(())

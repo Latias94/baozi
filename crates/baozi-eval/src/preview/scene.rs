@@ -12,7 +12,8 @@ use crate::{
 
 use super::albedo::albedo_texture_binding;
 use super::budget::candidate_triangles;
-use super::{CoverageReport, PreviewError, PreviewTextures};
+use super::shaded::texture_bindings;
+use super::{CoverageReport, PreviewError, PreviewMode, PreviewTextures};
 
 impl PreviewTextures {
     /// Collects the albedo image IDs referenced by visible surface primitives in image-ID order.
@@ -51,6 +52,59 @@ impl PreviewTextures {
                     && candidate_triangles(primitive, cancellation)? > 0
                 {
                     images.insert(texture.image);
+                }
+            }
+            Ok(())
+        })?;
+        check_cancelled(cancellation)?;
+        Ok(images)
+    }
+
+    /// Collects image IDs needed for the given preview mode, deduplicated and ordered by ID.
+    ///
+    /// Albedo preserves the base-color/diffuse-only order of [`Self::required_image_ids`].
+    /// Shaded also collects metallic-roughness, normal, emissive, and occlusion maps for
+    /// lit materials. Other modes do not require images. The caller supplies decoded pixels.
+    pub fn required_image_ids_for_mode(
+        scene: &Scene,
+        pose: Option<&ScenePose>,
+        mode: PreviewMode,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<BTreeSet<ImageId>, PreviewError> {
+        if mode == PreviewMode::Albedo {
+            return Self::required_image_ids(scene, pose, cancellation);
+        }
+        check_cancelled(cancellation)?;
+        if let Some(pose) = pose {
+            pose.check_scene_match(scene)?;
+        }
+        let mut images = BTreeSet::new();
+        if mode != PreviewMode::Shaded {
+            return Ok(images);
+        }
+        let textures = Self::default();
+        let input = SceneInput {
+            scene,
+            pose,
+            textures: &textures,
+            cancellation,
+        };
+        input.visit_meshes(|source| {
+            if source.placement_count() == 0 {
+                return Ok(());
+            }
+            for (index, primitive) in source.mesh.primitives.iter().enumerate() {
+                checkpoint(cancellation, index)?;
+                if let Some(material) = primitive.material.and_then(|id| scene.material(id))
+                    && candidate_triangles(primitive, cancellation)? != 0
+                {
+                    images.extend(
+                        texture_bindings(material)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|binding| scene.texture(binding.texture))
+                            .map(|texture| texture.image),
+                    );
                 }
             }
             Ok(())
@@ -190,7 +244,7 @@ impl<'a> MeshSource<'a> {
 
 pub(super) struct PrimitivePlacement<'a> {
     pub(super) primitive: &'a Primitive,
-    index: usize,
+    pub(super) index: usize,
     instance: Option<(MeshInstanceId, &'a MeshInstance, usize)>,
 }
 
@@ -235,26 +289,34 @@ impl<'scene> PrimitivePlacement<'scene> {
         &'a self,
         input: &SceneInput<'_>,
         evaluator: &SceneEvaluator,
+        wide: Option<&WidePose<'_>>,
         scratch: &'a mut EvaluatedPrimitive,
     ) -> Result<impl Iterator<Item = [f64; 3]> + 'a, EvalError> {
         check_cancelled(input.cancellation)?;
-        let evaluated = if let Some((id, _, placement)) = self.instance {
-            evaluator.deform_positions_f64_at(
-                input.scene,
-                input.sampled_pose()?,
-                id,
-                placement,
-                self.index,
-                scratch,
-            )?;
+        if let Some((id, _, placement)) = self.instance {
+            if let Some(wide) = wide {
+                wide.deform_primitive_at(id, placement, self.index, false, scratch)?;
+            } else {
+                evaluator.deform_positions_f64_at(
+                    input.scene,
+                    input.sampled_pose()?,
+                    id,
+                    placement,
+                    self.index,
+                    scratch,
+                )?;
+            }
             check_cancelled(input.cancellation)?;
-            Some(scratch.positions_f64())
+        }
+        Ok((0..self.primitive.positions.len()).map(move |vertex| self.position(scratch, vertex)))
+    }
+
+    pub(super) fn position(&self, scratch: &EvaluatedPrimitive, vertex: usize) -> [f64; 3] {
+        if self.instance.is_some() {
+            scratch.positions_f64()[vertex]
         } else {
-            None
-        };
-        let source = &self.primitive.positions;
-        Ok((0..source.len())
-            .map(move |i| evaluated.map_or_else(|| source.get_f64(i), |rows| rows[i])))
+            self.primitive.positions.get_f64(vertex)
+        }
     }
 
     pub(super) fn is_face_reflected(&self, scratch: &EvaluatedPrimitive, face: usize) -> bool {
@@ -297,6 +359,7 @@ impl Recenter {
     pub(super) fn measure(
         input: &SceneInput<'_>,
         evaluator: &SceneEvaluator,
+        wide: Option<&WidePose<'_>>,
         scratch: &mut EvaluatedPrimitive,
         coverage: &mut CoverageReport,
     ) -> Result<Self, PreviewError> {
@@ -305,8 +368,9 @@ impl Recenter {
             for placement in 0..source.placement_count() {
                 checkpoint(input.cancellation, placement)?;
                 for primitive in source.primitives(placement) {
-                    for (index, point) in
-                        primitive.positions(input, evaluator, scratch)?.enumerate()
+                    for (index, point) in primitive
+                        .positions(input, evaluator, wide, scratch)?
+                        .enumerate()
                     {
                         checkpoint(input.cancellation, index)?;
                         if !point.into_iter().all(f64::is_finite) {

@@ -1,3 +1,5 @@
+use super::ContactAuditConfig;
+
 /// Delivery target whose texture budgets and asset conventions guide the audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
@@ -49,6 +51,8 @@ pub struct AuditConfig {
     pub min_extent_meters: f64,
     /// Maximum recommended longest bound extent in meters. Defaults to 100.
     pub max_extent_meters: f64,
+    /// Opt-in narrow-phase contact audit settings. Disabled by default.
+    pub contacts: ContactAuditConfig,
 }
 
 impl Default for AuditConfig {
@@ -61,6 +65,7 @@ impl Default for AuditConfig {
             ground_tolerance_meters: 0.01,
             min_extent_meters: 0.01,
             max_extent_meters: 100.0,
+            contacts: ContactAuditConfig::default(),
         }
     }
 }

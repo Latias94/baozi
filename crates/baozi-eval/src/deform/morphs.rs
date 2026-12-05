@@ -109,6 +109,29 @@ impl<'a> Morphs<'a> {
         )
     }
 
+    pub(crate) fn copy_tangents(
+        &self,
+        base: &[[f32; 4]],
+        vertex_count: usize,
+        out: &mut Vec<[f32; 4]>,
+    ) -> Result<(), EvalError> {
+        let values = copy_stream(out, base, vertex_count, self.cancellation)?;
+        for chunk in values.chunks(1024) {
+            check_cancelled(self.cancellation)?;
+            if chunk.iter().any(|value| !matches!(value[3], -1.0 | 1.0)) {
+                return Err(EvalError::InvalidData("invalid tangent handedness sign"));
+            }
+        }
+        self.apply(
+            values,
+            |target| target.tangents.as_ref(),
+            |vertex| {
+                let [direction @ .., _] = base[vertex];
+                direction
+            },
+        )
+    }
+
     fn apply<T: MorphScalar, const N: usize>(
         &self,
         fields: &mut [[T; N]],
@@ -263,26 +286,7 @@ pub(super) fn prepare_frames(
     });
     out.has_tangents = tangents.is_some();
     if let Some(base) = tangents {
-        let values = copy_stream(
-            &mut out.tangents,
-            &base.values,
-            vertex_count,
-            morphs.cancellation,
-        )?;
-        for chunk in values.chunks(4096) {
-            check_cancelled(morphs.cancellation)?;
-            if chunk.iter().any(|value| !matches!(value[3], -1.0 | 1.0)) {
-                return Err(EvalError::InvalidData("invalid tangent handedness sign"));
-            }
-        }
-        morphs.apply(
-            values,
-            |target| target.tangents.as_ref(),
-            |vertex| {
-                let [direction @ .., _] = base.values[vertex];
-                direction
-            },
-        )?;
+        morphs.copy_tangents(&base.values, vertex_count, &mut out.tangents)?;
     } else {
         out.tangents.clear();
     }
@@ -303,7 +307,7 @@ fn copy_stream<'a, T: Copy>(
     out.clear();
     out.try_reserve(source.len())?;
     if cancellation.is_some() {
-        for chunk in source.chunks(4096) {
+        for chunk in source.chunks(1024) {
             check_cancelled(cancellation)?;
             out.extend_from_slice(chunk);
         }

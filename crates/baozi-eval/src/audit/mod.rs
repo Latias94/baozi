@@ -7,12 +7,18 @@ use crate::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_canc
 
 mod bounds;
 mod config;
+pub(crate) mod contact;
 mod geometry;
 mod images;
 mod report;
 mod surface;
 
 pub use config::{AuditConfig, AuditTarget};
+pub use contact::{
+    ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification,
+    ContactDiagnostics, ContactMatingExemption, ContactPairReport, ContactStatusCounts,
+    ContactTriangleRef, ContactUnknownReason, analyze_pose_contacts, analyze_scene_contacts,
+};
 pub use images::ImageAuditInput;
 pub use report::{AuditFinding, AuditMetrics, AuditReport, AuditSeverity, ImageAuditEntry};
 
@@ -84,6 +90,7 @@ fn audit(
         },
         images: Vec::new(),
         findings: Vec::new(),
+        contacts: None,
     };
     match quality {
         Ok(quality) => {
@@ -103,6 +110,14 @@ fn audit(
             };
             check_cancelled(cancellation)?;
             bounds::audit(extrema, scene.space, config, &mut report)?;
+            if config.contacts.enabled {
+                let contacts = if let Some(pose) = pose {
+                    analyze_pose_contacts(scene, pose, &config.contacts, cancellation)?
+                } else {
+                    analyze_scene_contacts(scene, &config.contacts, cancellation)?
+                };
+                contact::findings(&mut report, contacts.report, &config.contacts);
+            }
         }
         Err(EvalError::Validation(error)) => report.push_finding(
             AuditSeverity::Error,

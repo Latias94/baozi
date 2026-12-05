@@ -1,0 +1,234 @@
+use baozi_core::{MeshId, MeshInstanceId, NodeId};
+
+/// Physical result of a two-body query, ordered from least to most severe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum ContactClassification {
+    /// No surface within the near-gap threshold and no detected material overlap.
+    #[default]
+    Disjoint,
+    /// Surfaces are within contact tolerance with no proven material overlap.
+    Contact,
+    /// Surfaces are separated by more than contact tolerance but within the near-gap threshold.
+    NearGap,
+    /// The audit could not prove the pair clean.
+    Unknown,
+    /// Surfaces cross or the bodies occupy some of the same solid material.
+    Intersecting,
+}
+
+/// Why a physical result could not be certified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContactUnknownReason {
+    /// A work or memory limit prevented the query from completing.
+    BudgetExceeded,
+    /// The current surface is degenerate or is not closed where occupancy must be tested.
+    DegenerateGeometry,
+    /// A numerical predicate, witness, or parity query could not be resolved.
+    NumericIndeterminate,
+    /// Some source geometry cannot be represented by supported surface triangles.
+    UnsupportedPrimitive,
+}
+
+/// One mesh occurrence, including every primitive of the same placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContactBody {
+    /// Source mesh definition.
+    pub mesh: MeshId,
+    /// Source instance, or `None` for the mesh-local fallback.
+    pub instance: Option<MeshInstanceId>,
+    /// Owning leaf node, if the body is placed.
+    pub node: Option<NodeId>,
+    /// Index within the placement list, or zero for an unbatched or unplaced mesh.
+    pub placement_index: usize,
+    /// Whether skin influences or nonzero morph weights are active at this sample.
+    pub deformed: bool,
+}
+
+/// Stable source attribution for a triangle of a visible body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ContactTriangleRef {
+    /// Zero-based visible body index, in instance and placement order.
+    pub body_index: usize,
+    /// Primitive index in the source mesh.
+    pub primitive_index: usize,
+    /// Source face index before triangulation.
+    pub source_face: usize,
+    /// Zero-based fan triangle within a polygon, or zero for a triangle face.
+    pub subtriangle: usize,
+}
+
+impl ContactTriangleRef {
+    /// Forms a triangle attribution key in source order.
+    pub const fn new(
+        body_index: usize,
+        primitive_index: usize,
+        source_face: usize,
+        subtriangle: usize,
+    ) -> Self {
+        Self {
+            body_index,
+            primitive_index,
+            source_face,
+            subtriangle,
+        }
+    }
+}
+
+/// Witnesses and classification for one unordered pair of visible bodies.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ContactPairReport {
+    /// Index of the first body in [`ContactAuditReport::bodies`].
+    pub body_a: usize,
+    /// Index of the second body in [`ContactAuditReport::bodies`].
+    pub body_b: usize,
+    /// Physical result, independently of a mating exemption.
+    pub classification: ContactClassification,
+    /// Minimum surface distance in meters when measured within the search radius.
+    pub min_surface_distance_m: Option<f64>,
+    /// Distance from an interior witness to the enclosing surface, in meters.
+    pub containment_clearance_m: Option<f64>,
+    /// World-meter witness on A (or a point of A inside B in a containment query).
+    pub witness_a: Option<[f64; 3]>,
+    /// World-meter witness on B (or a point of B inside A in a containment query).
+    pub witness_b: Option<[f64; 3]>,
+    /// Whether all relevant witnesses are within a declared mating footprint and gap band.
+    pub exempted_mating: bool,
+    /// Reason for an [`Unknown`](ContactClassification::Unknown) result.
+    pub unknown_reason: Option<ContactUnknownReason>,
+    /// Estimated absolute roundoff bound for the reported distance and witnesses, in meters.
+    pub error_bound_m: f64,
+}
+
+impl ContactPairReport {
+    pub(super) fn new(body_a: usize, body_b: usize) -> Self {
+        Self {
+            body_a,
+            body_b,
+            classification: ContactClassification::Disjoint,
+            min_surface_distance_m: None,
+            containment_clearance_m: None,
+            witness_a: None,
+            witness_b: None,
+            exempted_mating: false,
+            unknown_reason: None,
+            error_bound_m: 0.0,
+        }
+    }
+
+    pub(super) fn unknown(&mut self, reason: ContactUnknownReason) {
+        if self.classification != ContactClassification::Intersecting {
+            self.classification = ContactClassification::Unknown;
+            self.unknown_reason = Some(reason);
+        }
+    }
+}
+
+/// Counts for all unordered visible body pairs, before report truncation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContactStatusCounts {
+    /// Proven intersections.
+    pub intersecting: u64,
+    /// Unresolved pairs, including those not reached within budget.
+    pub unknown: u64,
+    /// Near gaps, including exempted mating gaps.
+    pub near_gap: u64,
+    /// Surface contacts, including exempted mating contacts.
+    pub contact: u64,
+    /// Pairs proven disjoint at the configured thresholds.
+    pub disjoint: u64,
+}
+
+impl ContactStatusCounts {
+    pub(super) fn record(&mut self, classification: ContactClassification) {
+        *match classification {
+            ContactClassification::Intersecting => &mut self.intersecting,
+            ContactClassification::Unknown => &mut self.unknown,
+            ContactClassification::NearGap => &mut self.near_gap,
+            ContactClassification::Contact => &mut self.contact,
+            ContactClassification::Disjoint => &mut self.disjoint,
+        } += 1;
+    }
+}
+
+/// Aggregated diagnostics for ignored mating declarations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContactDiagnostics {
+    /// Invalid or unmappable explicit or metadata mating declarations.
+    pub invalid_mating_exemptions: usize,
+    /// Physically eligible pairs for which active deformation prevents mating exemptions.
+    pub deformed_mating_pairs: usize,
+}
+
+/// A bounded contact report with counts independent of retained examples.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ContactAuditReport {
+    /// Total visible body count, including bodies not extracted within budget.
+    pub body_count: usize,
+    /// Body identities in stable source order. May be a prefix if extraction exhausted its budget.
+    pub bodies: Vec<ContactBody>,
+    /// Retained pairs, sorted by decreasing severity and then increasing body IDs.
+    pub pairs: Vec<ContactPairReport>,
+    /// Counts for all unordered pairs, independent of how many details were retained.
+    pub status_counts: ContactStatusCounts,
+    /// Physically near-gap pairs not covered by a mating exemption.
+    pub non_exempted_near_gaps: u64,
+    /// Pairs marked unknown because body, work, or memory limits prevented evaluation.
+    pub unexamined_pairs: u64,
+    /// Number of broad-phase candidates admitted to the narrow phase.
+    pub candidate_pairs: usize,
+    /// Number of charged triangle-pair and point/ray-to-triangle tests.
+    pub triangle_checks: usize,
+    /// Whether a limit or numerical or geometric ambiguity left any work unresolved.
+    pub incomplete: bool,
+    /// Nonfatal reasons that mating declarations did not apply.
+    pub diagnostics: ContactDiagnostics,
+}
+
+/// Contact report plus source attribution, independent of the pair report limit.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ContactAnalysis {
+    /// Physical results and budget diagnostics.
+    pub report: ContactAuditReport,
+    pub(super) body_marks: Vec<ContactClassification>,
+    pub(super) triangles: Vec<(ContactTriangleRef, ContactClassification)>,
+    pub(super) extraction_incomplete: bool,
+}
+
+impl ContactAnalysis {
+    /// Returns visualization severity for a whole body, including containment and unknown work.
+    pub fn body_classification(&self, body_index: usize) -> ContactClassification {
+        let mark = self.body_marks.get(body_index).copied().unwrap_or_default();
+        if self.extraction_incomplete {
+            mark.max(ContactClassification::Unknown)
+        } else {
+            mark
+        }
+    }
+
+    /// Returns visualization severity for a source triangle.
+    ///
+    /// Exempted near gaps are shown as contact without altering the physical pair report.
+    pub fn triangle_classification(&self, triangle: ContactTriangleRef) -> ContactClassification {
+        let mark = self
+            .triangles
+            .binary_search_by_key(&triangle, |&(key, _)| key)
+            .map_or(ContactClassification::Disjoint, |index| {
+                self.triangles[index].1
+            });
+        mark.max(self.body_classification(triangle.body_index))
+    }
+
+    pub(super) fn mark_body(&mut self, body: usize, mark: ContactClassification) {
+        self.body_marks[body] = self.body_marks[body].max(mark);
+    }
+
+    pub(super) fn mark_triangle(&mut self, index: usize, mark: ContactClassification) {
+        self.triangles[index].1 = self.triangles[index].1.max(mark);
+    }
+}

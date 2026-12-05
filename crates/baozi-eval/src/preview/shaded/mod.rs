@@ -1,0 +1,317 @@
+use baozi_core::{
+    AlphaMode, BlendMode, Material, Primitive, ShadingModel, TextureBinding, TextureBlendOp,
+    TextureRole,
+};
+
+use crate::EvalError;
+
+use super::CoverageReport;
+use super::albedo::{
+    AlbedoTriangle, PrimitiveAlbedo, PrimitiveTexture, TriangleTexture, albedo_texture_binding,
+    unit,
+};
+use super::scene::SceneInput;
+use super::topology::TriangleSource;
+
+mod frames;
+mod lighting;
+
+pub(super) use frames::{CornerAttributes, FrameScratch};
+use frames::{NormalMapFrame, SurfaceFrames};
+use lighting::Brdf;
+pub(super) use lighting::Studio;
+
+const MAP_ROLES: [TextureRole; 4] = [
+    TextureRole::MetallicRoughness,
+    TextureRole::Normal,
+    TextureRole::Emissive,
+    TextureRole::Occlusion,
+];
+
+pub(super) fn texture_bindings(material: &Material) -> [Option<&TextureBinding>; 5] {
+    let [mr, normal, emissive, occlusion] = if material.shading_model == ShadingModel::Unlit {
+        [None; 4]
+    } else {
+        MAP_ROLES.map(|role| material.binding(role))
+    };
+    [
+        albedo_texture_binding(material),
+        mr,
+        normal,
+        emissive,
+        occlusion,
+    ]
+}
+
+pub(super) struct PrimitiveShaded<'a> {
+    base: PrimitiveAlbedo<'a>,
+    maps: [Option<PrimitiveTexture<'a>>; 4],
+    declared: [bool; 5],
+    normal_map: Option<NormalMapFrame>,
+    material: SurfaceMaterial,
+    approximated: bool,
+}
+
+impl<'a> PrimitiveShaded<'a> {
+    pub(super) fn new(input: &SceneInput<'a>, primitive: &'a Primitive) -> Self {
+        let material = primitive.material.and_then(|id| input.scene.material(id));
+        let bindings = material.map_or([None; 5], texture_bindings);
+        let [base, mr, normal, emissive, occlusion] =
+            bindings.map(|binding| binding.filter(|binding| binding.is_valid()));
+        let maps = [mr, normal, emissive, occlusion].map(|binding| {
+            binding.and_then(|binding| PrimitiveTexture::new(input, primitive, binding))
+        });
+        let approximated = material.map_or(primitive.material.is_some(), |material| {
+            !matches!(
+                material.shading_model,
+                ShadingModel::Unlit | ShadingModel::PbrMetallicRoughness
+            ) || material.bindings.iter().any(|binding| {
+                if material.shading_model == ShadingModel::Unlit
+                    && !matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse)
+                {
+                    return false;
+                }
+                !matches!(
+                    binding.blend_op,
+                    TextureBlendOp::Replace | TextureBlendOp::Multiply
+                ) || !bindings
+                    .iter()
+                    .flatten()
+                    .any(|&selected| std::ptr::eq(selected, binding))
+            })
+        });
+        Self {
+            base: PrimitiveAlbedo::with_binding(input, primitive, material, base),
+            maps,
+            declared: bindings.map(|binding| binding.is_some()),
+            normal_map: normal.map(|binding| NormalMapFrame::new(binding, input.scene.space)),
+            material: SurfaceMaterial::new(material, emissive, occlusion),
+            approximated,
+        }
+    }
+
+    pub(super) fn uses_frames(&self) -> bool {
+        !self.material.unlit
+    }
+
+    pub(super) fn uses_tangents(&self) -> bool {
+        self.maps[1].is_some()
+    }
+
+    pub(super) fn triangle(
+        &self,
+        source: TriangleSource,
+        frames: &CornerAttributes<'_>,
+        coverage: &mut CoverageReport,
+    ) -> Result<ShadedTriangle<'a>, EvalError> {
+        let (base, _) = self
+            .base
+            .sample_triangle(source.face, source.corners, source.vertices);
+        let maps = self.maps.each_ref().map(|map| {
+            map.as_ref()
+                .and_then(|map| map.triangle(source.face, source.corners, source.vertices))
+        });
+        let [_, mr, normal, emissive, occlusion] = self.declared;
+        coverage.fallback_texture_triangles += usize::from(
+            (self.declared[0] && !base.has_texture())
+                || [mr, normal, emissive, occlusion]
+                    .into_iter()
+                    .zip(&maps)
+                    .any(|(declared, map)| declared && map.is_none()),
+        );
+        let normal_map = self
+            .normal_map
+            .zip(maps[1].as_ref())
+            .map(|(map, texture)| (map, texture.uv));
+        let surface = if self.uses_frames() {
+            frames.surface(source, normal_map, coverage)?
+        } else {
+            SurfaceFrames::flat(source.normal)
+        };
+        let triangle = ShadedTriangle {
+            base,
+            maps,
+            surface,
+            material: self.material,
+            normal_map: normal_map.map(|(map, _)| map),
+        };
+        coverage.approximated_material_triangles +=
+            usize::from(self.approximated || triangle.blend_mode().is_some());
+        Ok(triangle)
+    }
+}
+
+pub(super) fn is_translucent(material: &Material) -> bool {
+    blend_mode(material.alpha_mode, transmission(material)).is_some()
+}
+
+fn transmission(material: &Material) -> f32 {
+    if material.shading_model == ShadingModel::Unlit {
+        0.0
+    } else {
+        material
+            .transmission
+            .map_or(0.0, |factors| unit(factors.factor))
+    }
+}
+
+fn blend_mode(alpha: AlphaMode, transmission: f32) -> Option<BlendMode> {
+    match alpha {
+        AlphaMode::Blend(mode) => Some(mode),
+        _ if transmission > 0.0 => Some(BlendMode::Alpha),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SurfaceMaterial {
+    alpha: AlphaMode,
+    unlit: bool,
+    metallic: f32,
+    roughness: f32,
+    coat: [f32; 2],
+    transmission: f32,
+    dielectric: f32,
+    emissive: [f64; 3],
+    emissive_map_strength: f64,
+    occlusion_strength: f32,
+}
+
+impl SurfaceMaterial {
+    fn new(
+        material: Option<&Material>,
+        emissive: Option<&TextureBinding>,
+        occlusion: Option<&TextureBinding>,
+    ) -> Self {
+        let mr = material.and_then(|material| material.pbr_metallic_roughness);
+        let eta = material
+            .and_then(|material| material.ior)
+            .filter(|eta| eta.is_finite() && *eta >= 0.0)
+            .map_or(1.5, f64::from);
+        let reflectance = ((eta - 1.0) / (eta + 1.0)).powi(2) as f32;
+        let base_emission = material.map_or([0.0; 3], |material| {
+            let strength = nonnegative(material.emissive_strength);
+            material
+                .emissive
+                .map(|factor| nonnegative(factor) * strength)
+        });
+        Self {
+            alpha: material.map_or(AlphaMode::Opaque, |material| material.alpha_mode),
+            unlit: material.is_some_and(|material| material.shading_model == ShadingModel::Unlit),
+            metallic: mr.map_or(0.0, |factors| unit(factors.metallic)),
+            roughness: mr.map_or_else(
+                || {
+                    material
+                        .and_then(|material| material.pbr_specular_glossiness)
+                        .map_or(0.65, |factors| 1.0 - unit(factors.glossiness))
+                },
+                |factors| unit(factors.roughness),
+            ),
+            coat: material
+                .and_then(|material| material.clearcoat)
+                .map_or([0.0; 2], |coat| [unit(coat.factor), unit(coat.roughness)]),
+            transmission: material.map_or(0.0, transmission),
+            dielectric: reflectance,
+            emissive: base_emission,
+            emissive_map_strength: emissive.map_or(1.0, |map| nonnegative(map.strength)),
+            occlusion_strength: occlusion.map_or(0.0, |map| unit(map.strength)),
+        }
+    }
+}
+
+fn nonnegative(value: f32) -> f64 {
+    if value.is_finite() {
+        f64::from(value.max(0.0))
+    } else {
+        0.0
+    }
+}
+
+pub(super) struct ShadedTriangle<'a> {
+    base: AlbedoTriangle<'a>,
+    maps: [Option<TriangleTexture<'a>>; 4],
+    surface: SurfaceFrames,
+    material: SurfaceMaterial,
+    normal_map: Option<NormalMapFrame>,
+}
+
+pub(super) struct MaterialFragment {
+    pub(super) rgb: [f32; 3],
+    pub(super) opacity: f32,
+    pub(super) reflected_fraction: f32,
+}
+
+impl ShadedTriangle<'_> {
+    pub(super) fn blend_mode(&self) -> Option<BlendMode> {
+        blend_mode(self.material.alpha, self.material.transmission)
+    }
+
+    pub(super) fn record_sample(&mut self) -> bool {
+        self.base.record_sample()
+    }
+
+    pub(super) fn fragment(
+        &self,
+        weights: [f64; 3],
+        backface: bool,
+        studio: &Studio,
+        sampled: &mut bool,
+    ) -> Option<MaterialFragment> {
+        let [red, green, blue, alpha] = self.base.rgba(weights, sampled);
+        let material = self.material;
+        let opacity = match material.alpha {
+            AlphaMode::Mask { cutoff } if cutoff.is_finite() && alpha < cutoff => return None,
+            AlphaMode::Blend(_) if alpha <= 0.0 => return None,
+            AlphaMode::Blend(_) => alpha,
+            _ => 1.0,
+        };
+        let base = [red, green, blue];
+        let (rgb, reflected_fraction) = if material.unlit {
+            (base, 1.0)
+        } else {
+            let mut sample = |map: &Option<TriangleTexture<'_>>| {
+                let color = map.as_ref().and_then(|map| map.sample(weights));
+                *sampled |= color.is_some();
+                color
+            };
+            let [mr, normal, emissive, ao] = self.maps.each_ref();
+            let [metal, rough, ..] = sample(mr).unwrap_or([1.0; 4]);
+            let mapped = self
+                .normal_map
+                .and_then(|map| sample(normal).map(|sample| (map, sample)));
+            let normal = self.surface.normal(weights, mapped, backface);
+            let occlusion = sample(ao).map_or(1.0, |sample| {
+                1.0 + material.occlusion_strength * (sample[0] - 1.0)
+            });
+            let emissive = sample(emissive)
+                .map(|color| color.map(|lane| f64::from(lane) * material.emissive_map_strength))
+                .unwrap_or([1.0; 4]);
+            let brdf = Brdf {
+                base,
+                metallic: material.metallic * metal,
+                roughness: material.roughness * rough,
+                dielectric: material.dielectric,
+                coat: material.coat,
+            };
+            let lit = studio.shade(normal, &brdf, occlusion);
+            let color = std::array::from_fn(|i| {
+                (f64::from(lit[i]) + material.emissive[i] * emissive[i]).min(f64::from(f32::MAX))
+                    as f32
+            });
+            // Approximate transmission with the composited background and a view Fresnel term.
+            let reflected_fraction = if material.transmission > 0.0 {
+                1.0 - material.transmission
+                    * (1.0 - studio.reflectance(normal, material.dielectric))
+            } else {
+                1.0
+            };
+            (color, reflected_fraction)
+        };
+        let opacity = opacity * reflected_fraction;
+        (opacity > 0.0).then(|| MaterialFragment {
+            rgb: studio.tint(rgb, backface && !self.base.double_sided),
+            opacity,
+            reflected_fraction,
+        })
+    }
+}

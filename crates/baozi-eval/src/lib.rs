@@ -17,11 +17,17 @@ pub mod pack;
 mod pose;
 pub mod preview;
 pub mod quality;
+mod selector;
 mod spatial;
 #[cfg(feature = "vrm")]
 mod spring_bone;
 mod winding;
 
+pub use audit::{
+    ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification,
+    ContactDiagnostics, ContactMatingExemption, ContactPairReport, ContactStatusCounts,
+    ContactTriangleRef, ContactUnknownReason, analyze_pose_contacts, analyze_scene_contacts,
+};
 pub use bake::{BakeErrorDetail, BakeOptions, bake_frame};
 pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};
 #[cfg(feature = "derive")]
@@ -29,6 +35,7 @@ pub use baozi_eval_derive::VertexLayout;
 pub use deform::{EvaluatedPrimitive, WidePose};
 pub use error::EvalError;
 pub use pose::{SceneEvaluator, ScenePose};
+pub use selector::{ClipSelector, PoseRequest, evaluate_pose_request, resolve_clip};
 pub use spatial::{WorldCameraFrame, WorldLightFrame, world_camera_frame, world_light_frame};
 #[cfg(feature = "vrm")]
 pub use spring_bone::VrmSpringBoneSolver;
@@ -48,7 +55,7 @@ fn checkpoint(
     token: Option<&baozi_core::CancellationToken>,
     index: usize,
 ) -> Result<(), EvalError> {
-    if index & 4095 == 4095 {
+    if index & 1023 == 1023 {
         check_cancelled(token)?;
     }
     Ok(())

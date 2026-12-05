@@ -1,4 +1,4 @@
-use super::AuditTarget;
+use super::{AuditTarget, ContactAuditReport};
 
 /// Importance of an audit finding, ordered from informational to error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,6 +135,8 @@ pub struct AuditReport {
     pub images: Vec<ImageAuditEntry>,
     /// Diagnostics produced by the audit rules.
     pub findings: Vec<AuditFinding>,
+    /// Narrow-phase results when enabled and scene geometry can be evaluated.
+    pub contacts: Option<ContactAuditReport>,
 }
 
 impl AuditReport {
