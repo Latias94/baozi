@@ -25,14 +25,22 @@ use baozi::postprocess::{
 };
 use baozi::{AssetPath, ExportMode, Exporter, Importer, MemoryAssetIo, Scene};
 use baozi_bevy::BaoziPlugin;
+use bevy::animation::AnimationPlugin;
 use bevy::asset::{
     AssetPlugin, LoadState, RecursiveDependencyLoadState,
     io::{AssetSourceBuilder, AssetSourceId, memory::Dir, memory::MemoryAssetReader},
 };
+use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityPlugin;
-use bevy::mesh::{MeshVertexAttribute, VertexAttributeValues};
+use bevy::gltf::{
+    Gltf, GltfAssetLabel, GltfExtras, GltfMaterial, GltfMaterialExtras, GltfMaterialName, GltfMesh,
+    GltfMeshExtras, GltfMeshName, GltfPlugin, GltfSceneExtras, GltfSceneName,
+};
+use bevy::image::ImagePlugin;
+use bevy::mesh::{MeshPlugin, MeshVertexAttribute, VertexAttributeValues};
 use bevy::prelude::*;
-use bevy::world_serialization::WorldInstance;
+use bevy::transform::components::TransformTreeChanged;
+use bevy::world_serialization::{WorldInstance, WorldSerializationPlugin};
 
 const USDA: &[u8] = br#"#usda 1.0
 (
@@ -81,11 +89,56 @@ fn baozi_asset_server_spawns_fresh_downstream_exports() {
     }
 }
 
+#[test]
+fn bevy_native_gltf_plugin_spawns_fresh_downstream_exports() {
+    let cases = [procedural(), z_up_centimeters(), textured_obj()];
+    let mut app = headless(&cases);
+    app.add_plugins((
+        WorldSerializationPlugin,
+        AnimationPlugin,
+        ImagePlugin::default(),
+        MeshPlugin,
+        GltfPlugin::default(),
+    ))
+    .init_asset::<StandardMaterial>()
+    .register_type::<Name>()
+    .register_type::<Transform>()
+    .register_type::<GlobalTransform>()
+    .register_type::<TransformTreeChanged>()
+    .register_type::<ChildOf>()
+    .register_type::<Children>()
+    .register_type::<Visibility>()
+    .register_type::<InheritedVisibility>()
+    .register_type::<ViewVisibility>()
+    .register_type::<Aabb>()
+    .register_type::<Mesh3d>()
+    .register_type::<MeshMaterial3d<StandardMaterial>>()
+    .register_type::<GltfSceneName>()
+    .register_type::<GltfMeshName>()
+    .register_type::<GltfMaterialName>()
+    .register_type::<GltfExtras>()
+    .register_type::<GltfSceneExtras>()
+    .register_type::<GltfMeshExtras>()
+    .register_type::<GltfMaterialExtras>();
+    app.finish();
+    app.cleanup();
+    for case in &cases {
+        let asset_path = format!("smoke://{}", case.name);
+        let gltf_handle = load_asset::<Gltf>(&mut app, asset_path.clone());
+        let scene_path = GltfAssetLabel::Scene(0).from_asset(asset_path).to_string();
+        let scene = load_world(&mut app, scene_path);
+        let root = spawn_world(&mut app, scene);
+        // Native Bevy GltfPlugin preserves glTF coordinates by default (no 180-deg Y flip).
+        verify_native_gltf_draws(app.world(), root, &gltf_handle, case);
+    }
+}
+
 struct Case {
     name: &'static str,
     glb: Vec<u8>,
     bounds: ([f32; 3], [f32; 3]),
     draws: usize,
+    explicit_materials: usize,
     uv1: bool,
     textured_draws: usize,
 }
@@ -183,6 +236,7 @@ fn procedural() -> Case {
         // projects 0.75 m below it before the 0.625 m root elevation.
         bounds: ([0.5, -0.125, -3.5], [3.5, 3.125, 0.5]),
         draws: 3,
+        explicit_materials: 3,
         uv1: true,
         textured_draws: 0,
     }
@@ -199,6 +253,7 @@ fn z_up_centimeters() -> Case {
         // The Z-up stage maps (x, y, z) centimeters to (x, z, -y) meters.
         bounds: ([1.0, 3.0, -3.0], [3.0, 3.5, -2.0]),
         draws: 1,
+        explicit_materials: 0,
         uv1: false,
         textured_draws: 0,
     }
@@ -218,6 +273,7 @@ fn textured_obj() -> Case {
         glb: export_glb(&scene, ExportMode::Lenient),
         bounds: ([-2.0, 1.0, -1.0], [2.0, 3.0, 0.0]),
         draws: 2,
+        explicit_materials: 2,
         uv1: false,
         textured_draws: 1,
     }
@@ -247,18 +303,22 @@ fn headless(cases: &[Case]) -> App {
 }
 
 fn load_world(app: &mut App, path: String) -> Handle<WorldAsset> {
+    load_asset::<WorldAsset>(app, path)
+}
+
+fn load_asset<A: Asset>(app: &mut App, path: String) -> Handle<A> {
     let server = app.world().resource::<AssetServer>().clone();
-    let scene = server.load(path.clone());
+    let asset = server.load::<A>(path.clone());
     advance(app, &path, |_| {
-        if let LoadState::Failed(error) = server.load_state(scene.id()) {
+        if let LoadState::Failed(error) = server.load_state(asset.id()) {
             panic!("{path}: {error}");
         }
-        match server.recursive_dependency_load_state(scene.id()) {
+        match server.recursive_dependency_load_state(asset.id()) {
             RecursiveDependencyLoadState::Failed(error) => panic!("{path}: {error}"),
-            _ => server.is_loaded_with_dependencies(scene.id()),
+            _ => server.is_loaded_with_dependencies(asset.id()),
         }
     });
-    scene
+    asset
 }
 
 fn spawn_world(app: &mut App, scene: Handle<WorldAsset>) -> Entity {
@@ -359,6 +419,93 @@ fn verify_draws(world: &World, root: Entity, case: &Case, bounds: ([f32; 3], [f3
     }
     eprintln!(
         "{}: {draws} draws, UV1={}, bounds {min} to {max}",
+        case.name, case.uv1
+    );
+}
+
+fn verify_native_gltf_draws(world: &World, root: Entity, gltf_handle: &Handle<Gltf>, case: &Case) {
+    let gltfs = world.resource::<Assets<Gltf>>();
+    let gltf_meshes = world.resource::<Assets<GltfMesh>>();
+    let gltf_materials = world.resource::<Assets<GltfMaterial>>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let images = world.resource::<Assets<Image>>();
+    let gltf = gltfs.get(gltf_handle).unwrap();
+
+    let mut material_ids = HashSet::new();
+    let mut textured_primitives = 0;
+    for mesh_handle in &gltf.meshes {
+        let gltf_mesh = gltf_meshes.get(mesh_handle).unwrap();
+        for primitive in &gltf_mesh.primitives {
+            if let Some(mat_handle) = &primitive.material {
+                material_ids.insert(mat_handle.id());
+                let material = gltf_materials.get(mat_handle).unwrap();
+                if let Some(image) = &material.base_color_texture {
+                    assert_eq!(
+                        images.get(image).unwrap().size(),
+                        UVec2::ONE,
+                        "native glTF {}: base_color_texture size",
+                        case.name
+                    );
+                    textured_primitives += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        material_ids.len(),
+        case.explicit_materials,
+        "native glTF {}: material count",
+        case.name
+    );
+    assert_eq!(
+        textured_primitives, case.textured_draws,
+        "native glTF {}: textured primitives",
+        case.name
+    );
+
+    let mut draws = 0;
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let mut pending = vec![root];
+    while let Some(entity) = pending.pop() {
+        if let Some(children) = world.get::<Children>(entity) {
+            pending.extend(children.iter());
+        }
+        let Some(Mesh3d(mesh)) = world.get::<Mesh3d>(entity) else {
+            continue;
+        };
+        let mesh = meshes.get(mesh).unwrap();
+        let transform = world.get::<GlobalTransform>(entity).unwrap();
+        verify_uv(mesh, Mesh::ATTRIBUTE_UV_0, case.name);
+        if case.uv1 {
+            verify_uv(mesh, Mesh::ATTRIBUTE_UV_1, case.name);
+        }
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!(
+                "native glTF {}: drawable has no float3 positions",
+                case.name
+            );
+        };
+        for position in positions {
+            let point = transform.transform_point(Vec3::from_array(*position));
+            assert!(point.is_finite(), "native glTF {}: {point}", case.name);
+            min = min.min(point);
+            max = max.max(point);
+        }
+        draws += 1;
+    }
+    assert_eq!(draws, case.draws, "native glTF {}: mesh count", case.name);
+    for (actual, expected) in [(min, case.bounds.0), (max, case.bounds.1)] {
+        assert!(
+            actual.abs_diff_eq(Vec3::from_array(expected), 1e-5),
+            "native glTF {}: expected {expected:?}, got {actual}",
+            case.name
+        );
+    }
+    eprintln!(
+        "native glTF {}: {draws} draws, UV1={}, bounds {min} to {max}",
         case.name, case.uv1
     );
 }
