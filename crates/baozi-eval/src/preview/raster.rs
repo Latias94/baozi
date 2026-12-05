@@ -259,7 +259,7 @@ impl<'a> RasterTriangle<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct Edge {
+pub(super) struct Edge {
     x: f64,
     y: f64,
     constant: f64,
@@ -267,7 +267,7 @@ struct Edge {
 }
 
 impl Edge {
-    fn new(a: Projected, b: Projected) -> Self {
+    pub(super) fn new(a: Projected, b: Projected) -> Self {
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         Self {
@@ -279,16 +279,16 @@ impl Edge {
         }
     }
 
-    fn at(self, x: f64, y: f64) -> f64 {
+    pub(super) fn at(self, x: f64, y: f64) -> f64 {
         self.x * x + self.y * y + self.constant
     }
 
-    fn includes(self, distance: f64) -> bool {
+    pub(super) fn includes(self, distance: f64) -> bool {
         distance > 0.0 || (distance == 0.0 && self.inclusive)
     }
 }
 
-fn pixel_range([a, b, c]: [f64; 3], start: usize, end: usize) -> [usize; 2] {
+pub(super) fn pixel_range([a, b, c]: [f64; 3], start: usize, end: usize) -> [usize; 2] {
     [
         (a.min(b).min(c).floor() as usize).clamp(start, end),
         (a.max(b).max(c).ceil() as usize).clamp(start, end),

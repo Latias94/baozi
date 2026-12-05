@@ -40,7 +40,7 @@ pub(crate) fn sample(
     Ok(())
 }
 
-pub(super) fn sample_channel(
+pub(crate) fn sample_channel(
     channel: &AnimationChannel,
     time: f64,
     pointer: GltfAnimationPointer,

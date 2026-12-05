@@ -142,14 +142,7 @@ impl SceneEvaluator {
     ) -> Result<(), EvalError> {
         let (primitive, placement, morphs) =
             primitive_at(scene, pose, instance, placement_index, primitive_index)?;
-        deform_with_precision(
-            primitive,
-            placement,
-            morphs,
-            PositionOutput::F64,
-            false,
-            out,
-        )
+        deform_wide_positions(primitive, &placement, morphs, out)
     }
 
     /// Bounds the geometry at the sampled pose, including every placement.
@@ -273,7 +266,23 @@ pub(crate) fn deform(
     } else {
         PositionOutput::None
     };
-    deform_with_precision(primitive, placement, morphs, precision, with_frames, out)
+    deform_with_precision(primitive, &placement, morphs, precision, with_frames, out)
+}
+
+pub(crate) fn deform_wide_positions(
+    primitive: &Primitive,
+    placement: &PlacedPrimitive<'_>,
+    morphs: Morphs<'_>,
+    out: &mut EvaluatedPrimitive,
+) -> Result<(), EvalError> {
+    deform_with_precision(
+        primitive,
+        placement,
+        morphs,
+        PositionOutput::F64,
+        false,
+        out,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,7 +294,7 @@ enum PositionOutput {
 
 fn deform_with_precision(
     primitive: &Primitive,
-    placement: PlacedPrimitive<'_>,
+    placement: &PlacedPrimitive<'_>,
     morphs: Morphs<'_>,
     precision: PositionOutput,
     with_frames: bool,
@@ -599,6 +608,20 @@ impl<'a> PlacedPrimitive<'a> {
             skin_placement: Ok(None),
             cancellation,
         }
+    }
+
+    pub(crate) fn normal_at(&self, vertex: usize, normal: [f32; 3]) -> Result<[f32; 3], EvalError> {
+        if !normal.into_iter().all(f32::is_finite) {
+            return Err(EvalError::NonFinite("authored normal"));
+        }
+        let transform = self.skin_matrix(vertex)?.unwrap_or(self.world);
+        let frame = transform
+            .normal_transform()
+            .ok_or(EvalError::NonFinite("normal transform"))?;
+        Ok(frame
+            .transform_f64(normal.map(f64::from))
+            .unwrap_or([0.0; 3])
+            .map(|v| v as f32))
     }
 
     fn skin_matrix(&self, vertex: usize) -> Result<Option<Mat4>, EvalError> {

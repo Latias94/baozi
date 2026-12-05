@@ -144,7 +144,17 @@ impl Faces<'_, '_> {
                 return Ok(false);
             }
         }
-        if !self.convex_planar(corners.clone(), cancellation)? {
+        let point =
+            |corner| self.vertices[self.base + self.primitive.vertex_index(corner)].position;
+        if !convex_planar(
+            corners.clone(),
+            cancellation,
+            |corners| geometric_normal(corners.map(point)),
+            |plane, anchor, corner| {
+                let offset = point(corner) - point(anchor);
+                plane.dot(offset).abs() > 1e-5 * offset.length()
+            },
+        )? {
             return Ok(false);
         }
         let mut added = false;
@@ -154,50 +164,46 @@ impl Faces<'_, '_> {
         }
         Ok(added)
     }
+}
 
-    fn convex_planar(
-        &self,
-        corners: Range<usize>,
-        cancellation: Option<&CancellationToken>,
-    ) -> Result<bool, EvalError> {
-        let point =
-            |corner| self.vertices[self.base + self.primitive.vertex_index(corner)].position;
-        let anchor = point(corners.start);
-        let mut plane = None;
-        for corner in corners.start + 2..corners.end {
-            checkpoint(cancellation, corner)?;
-            plane = geometric_normal([anchor, point(corner - 1), point(corner)]);
-            if plane.is_some() {
-                break;
-            }
+pub(super) fn convex_planar(
+    corners: Range<usize>,
+    cancellation: Option<&CancellationToken>,
+    normal: impl Fn([usize; 3]) -> Option<Vec3>,
+    off_plane: impl Fn(Vec3, usize, usize) -> bool,
+) -> Result<bool, EvalError> {
+    let anchor = corners.start;
+    let mut plane = None;
+    for corner in anchor + 2..corners.end {
+        checkpoint(cancellation, corner)?;
+        plane = normal([anchor, corner - 1, corner]);
+        if plane.is_some() {
+            break;
         }
-        let Some(plane) = plane else {
-            // Let the fan count its zero-area triangles.
-            return Ok(true);
-        };
-        for corner in corners.clone() {
-            checkpoint(cancellation, corner)?;
-            let p = point(corner);
-            let offset = p - anchor;
-            let previous = if corner == corners.start {
-                corners.end - 1
-            } else {
-                corner - 1
-            };
-            let next = if corner + 1 == corners.end {
-                corners.start
-            } else {
-                corner + 1
-            };
-            let turn = geometric_normal([point(previous), p, point(next)]);
-            if plane.dot(offset).abs() > 1e-5 * offset.length()
-                || turn.is_some_and(|normal| plane.dot(normal) < 0.0)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
+    let Some(plane) = plane else {
+        // Let the fan count its zero-area triangles.
+        return Ok(true);
+    };
+    for corner in corners.clone() {
+        checkpoint(cancellation, corner)?;
+        let previous = if corner == anchor {
+            corners.end - 1
+        } else {
+            corner - 1
+        };
+        let next = if corner + 1 == corners.end {
+            anchor
+        } else {
+            corner + 1
+        };
+        if off_plane(plane, anchor, corner)
+            || normal([previous, corner, next]).is_some_and(|turn| plane.dot(turn) < 0.0)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn geometric_normal([a, b, c]: [Vec3; 3]) -> Option<Vec3> {

@@ -14,18 +14,27 @@ pub(super) fn decode_preview_textures(
     max_bytes: usize,
     cancellation: &CancellationToken,
 ) -> Result<PreviewTextures, PreviewError> {
-    let mut textures = PreviewTextures::default();
     let mut remaining = max_bytes;
+    decode_with_remaining(scene, pose, &mut remaining, cancellation)
+}
+
+pub(in crate::commands) fn decode_with_remaining(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    remaining: &mut usize,
+    cancellation: &CancellationToken,
+) -> Result<PreviewTextures, PreviewError> {
+    let mut textures = PreviewTextures::default();
     let defaults = DecodeLimits::default();
     for id in PreviewTextures::required_image_ids(scene, pose, Some(cancellation))? {
         check_cancelled(cancellation)?;
-        let limits = defaults.with_max_pixel_bytes(remaining.min(defaults.max_pixel_bytes));
+        let limits = defaults.with_max_pixel_bytes((*remaining).min(defaults.max_pixel_bytes));
         let decoded = scene
             .image(id)
             .and_then(|image| decode(image, limits, cancellation));
         check_cancelled(cancellation)?;
         if let Some((texture, bytes)) = decoded {
-            remaining -= bytes;
+            *remaining -= bytes;
             textures.images.insert(id, texture);
         } else {
             textures.unsupported_images.insert(id);

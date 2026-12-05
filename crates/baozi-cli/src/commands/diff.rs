@@ -1,4 +1,4 @@
-//! Compare imported scene summaries, connectivity, and optional sampled poses.
+//! Compare imported scene summaries, connectivity, sampled poses, and visual surfaces.
 
 use std::error::Error;
 use std::fmt::Display;
@@ -29,6 +29,8 @@ macro_rules! compare_fields {
 }
 
 mod connectivity;
+mod publish;
+mod visual;
 mod world;
 
 pub(super) fn run(
@@ -44,8 +46,8 @@ pub(super) fn run(
     );
     let progress = args.progress && !out.quiet();
     let importer = with_import_progress(importer, progress);
-    let left = read(&importer, &args.left, None, true, out)?.scene;
-    let right = read(&importer, &args.right, None, true, out)?.scene;
+    let left = read(&importer, &args.left, None, true, out)?;
+    let right = read(&importer, &args.right, None, true, out)?;
     if progress {
         OutputContext::progress("diff", "compare", None);
     }
@@ -55,16 +57,29 @@ pub(super) fn run(
         differences: Vec::new(),
         omitted: 0,
     };
-    diff.compare_scenes(&left, &right)?;
-    if let Some(seconds) = args.pose_at {
-        diff.compare_pose(&left, &right, seconds, args.clip.unwrap_or(0))?;
+    let scenes = [&left.scene, &right.scene];
+    if !args.visual_only {
+        diff.compare_scenes(scenes[0], scenes[1])?;
     }
+    let poses = args
+        .pose_at
+        .map(|seconds| world::sample_pair(scenes, seconds, args.clip.unwrap_or(0), cancellation))
+        .transpose()?;
+    if !args.visual_only
+        && let Some(poses) = &poses
+    {
+        diff.compare_pose(scenes[0], scenes[1], poses)?;
+    }
+    let visual = (args.visual || args.visual_only)
+        .then(|| visual::run(&args, [&left, &right], poses.as_ref(), cancellation))
+        .transpose()?;
     diff.check_cancelled()?;
     if progress {
         OutputContext::progress("diff", "complete", Some(1.0));
     }
-    let equal = diff.differences.is_empty();
-    diff.write(equal, args.json, args.pose_at.is_some(), out)?;
+    let equal =
+        diff.differences.is_empty() && visual.as_ref().is_none_or(|visual| visual.result.equal);
+    diff.write(equal, &args, visual.as_ref(), out)?;
     Ok(if equal {
         Outcome::Success
     } else {
@@ -461,20 +476,29 @@ impl Diff<'_> {
     fn write(
         self,
         equal: bool,
-        json: bool,
-        posed: bool,
+        args: &DiffArgs,
+        visual: Option<&visual::Report>,
         out: &mut OutputContext,
     ) -> io::Result<()> {
-        if json {
-            let scope = if posed {
-                &["summary", "connectivity", "pose_at"][..]
+        if args.json {
+            let mut scope = if args.visual_only {
+                vec!["visual"]
             } else {
-                &["summary", "connectivity"][..]
+                vec!["summary", "connectivity"]
             };
+            if args.pose_at.is_some() {
+                scope.push("pose_at");
+            }
+            if args.visual {
+                scope.push("visual");
+            }
             let mut report =
                 json!({"equal": equal, "scope": scope, "differences": self.differences});
             if self.omitted != 0 {
                 report["omitted_differences"] = self.omitted.into();
+            }
+            if let Some(visual) = visual {
+                report["visual"] = visual.json();
             }
             out.json(&report)?;
         } else if out.quiet() {
@@ -490,6 +514,11 @@ impl Diff<'_> {
             if self.omitted != 0 {
                 writeln!(out, "  … {} more differences", self.omitted)?;
             }
+        }
+        if !args.json
+            && let Some(visual) = visual
+        {
+            visual.write(out)?;
         }
         Ok(())
     }

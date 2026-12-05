@@ -5,7 +5,7 @@ use baozi_core::{
     Primitive, Scene, Vec3,
 };
 
-use crate::deform::{InstancePose, deform};
+use crate::deform::{InstancePose, Morphs, PlacedPrimitive, deform};
 use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled, checkpoint,
 };
@@ -78,33 +78,54 @@ impl<'a> SceneInput<'a> {
         &self,
         mut visit: impl FnMut(MeshSource<'a>) -> Result<(), PreviewError>,
     ) -> Result<[usize; 2], PreviewError> {
+        self.visit_mesh_sources(false, |source, _| visit(source))
+    }
+
+    pub(super) fn visit_all_meshes(
+        &self,
+        visit: impl FnMut(MeshSource<'a>, bool) -> Result<(), PreviewError>,
+    ) -> Result<[usize; 2], PreviewError> {
+        self.visit_mesh_sources(true, visit)
+    }
+
+    fn visit_mesh_sources(
+        &self,
+        include_hidden: bool,
+        mut visit: impl FnMut(MeshSource<'a>, bool) -> Result<(), PreviewError>,
+    ) -> Result<[usize; 2], PreviewError> {
         let mut visible = 0;
         let mut hidden = 0;
         if self.scene.mesh_instances.is_empty() {
             for (index, mesh) in self.scene.meshes.iter().enumerate() {
                 checkpoint(self.cancellation, index)?;
-                visit(MeshSource {
-                    mesh,
-                    instance: None,
-                })?;
+                visit(
+                    MeshSource {
+                        mesh,
+                        instance: None,
+                    },
+                    true,
+                )?;
             }
         } else {
             for (id, instance) in self.scene.mesh_instances_iter() {
                 checkpoint(self.cancellation, id.index())?;
-                if self.is_visible(instance.node)? {
-                    visible += 1;
+                let is_visible = self.is_visible(instance.node)?;
+                visible += usize::from(is_visible);
+                hidden += usize::from(!is_visible);
+                if is_visible || include_hidden {
                     let mesh = self
                         .scene
                         .mesh(instance.mesh)
                         .ok_or(EvalError::InvalidData(
                             "mesh instance references an unknown mesh",
                         ))?;
-                    visit(MeshSource {
-                        mesh,
-                        instance: Some((id, instance)),
-                    })?;
-                } else {
-                    hidden += 1;
+                    visit(
+                        MeshSource {
+                            mesh,
+                            instance: Some((id, instance)),
+                        },
+                        is_visible,
+                    )?;
                 }
             }
         }
@@ -173,7 +194,31 @@ pub(super) struct PrimitivePlacement<'a> {
     instance: Option<(MeshInstanceId, &'a MeshInstance, usize)>,
 }
 
-impl PrimitivePlacement<'_> {
+impl<'scene> PrimitivePlacement<'scene> {
+    pub(super) fn sampled_placement(
+        &self,
+        input: &SceneInput<'scene>,
+    ) -> Result<Option<(PlacedPrimitive<'scene>, Morphs<'scene>)>, EvalError> {
+        let Some((id, source, placement)) = self.instance else {
+            return Ok(None);
+        };
+        let sampled = InstancePose::new(
+            input.scene,
+            input.sampled_pose()?,
+            id,
+            source,
+            input.cancellation,
+        )?;
+        let local = source
+            .instance_transforms
+            .as_ref()
+            .map(|locals| locals[placement]);
+        Ok(Some((
+            sampled.place(self.primitive, local)?,
+            sampled.morphs(self.primitive)?,
+        )))
+    }
+
     pub(super) fn positions<'a>(
         &'a self,
         input: &SceneInput<'_>,
@@ -216,28 +261,11 @@ impl PrimitivePlacement<'_> {
         }) else {
             return Ok(None);
         };
-        let Some((id, source, placement)) = self.instance else {
+        let Some((placement, morphs)) = self.sampled_placement(input)? else {
             return Ok(Some(&normals.values));
         };
-        let sampled = InstancePose::new(
-            input.scene,
-            input.sampled_pose()?,
-            id,
-            source,
-            input.cancellation,
-        )?;
-        let local = source
-            .instance_transforms
-            .as_ref()
-            .map(|locals| locals[placement]);
         // Frame-only deformation avoids narrowing the world positions a second time.
-        match deform(
-            primitive,
-            sampled.place(primitive, local)?,
-            sampled.morphs(primitive)?,
-            (false, true),
-            scratch,
-        ) {
+        match deform(primitive, placement, morphs, (false, true), scratch) {
             Ok(()) => Ok(scratch.normals()),
             Err(error @ (EvalError::Cancelled | EvalError::Allocation)) => Err(error),
             Err(_) => Ok(None),

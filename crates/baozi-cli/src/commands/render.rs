@@ -1,6 +1,6 @@
 //! Render CPU geometry previews and write their coverage reports.
 
-mod textures;
+pub(super) mod textures;
 
 use std::error::Error;
 use std::fs::{self, OpenOptions};

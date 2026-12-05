@@ -10,6 +10,7 @@ use crate::{EvaluatedPrimitive, SceneEvaluator, ScenePose, check_cancelled};
 mod albedo;
 mod budget;
 mod camera;
+mod diff;
 mod geometry;
 mod grid;
 mod overlay;
@@ -19,6 +20,14 @@ mod shading;
 mod topology;
 mod types;
 
+pub use diff::{
+    ComparisonCaptureCoverage, ComparisonPanelCapture, ComparisonSurface, SpaceResolutionReport,
+    VisualBounds, VisualDiffConfig, VisualDiffFailure, VisualDiffMode, VisualDiffOutput,
+    VisualDiffProfile, VisualDiffThresholds, VisualDiffVerdict, VisualFraming, VisualOrthoFrustum,
+    VisualPanelMetrics, capture_pose_comparison, capture_pose_comparison_with_textures,
+    capture_scene_comparison, capture_scene_comparison_with_textures, compare_captures,
+    compare_pose_visuals_with_textures, compare_scene_visuals, compare_scene_visuals_with_textures,
+};
 pub use types::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
     PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewTexture, PreviewTextures,

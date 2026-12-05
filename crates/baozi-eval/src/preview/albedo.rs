@@ -10,8 +10,8 @@ use super::{CoverageReport, PreviewTexture};
 const NEUTRAL: [f32; 4] = [0.78, 0.78, 0.78, 1.0];
 
 pub(super) struct PrimitiveAlbedo<'a> {
-    factor: [f32; 4],
-    cutoff: Option<f32>,
+    pub(super) factor: [f32; 4],
+    pub(super) cutoff: Option<f32>,
     double_sided: bool,
     colors: Option<&'a ColorChannel>,
     has_binding: bool,
@@ -21,9 +21,25 @@ pub(super) struct PrimitiveAlbedo<'a> {
 impl<'a> PrimitiveAlbedo<'a> {
     pub(super) fn new(input: &SceneInput<'a>, primitive: &'a Primitive) -> Self {
         let material = primitive.material.and_then(|id| input.scene.material(id));
-        let binding = material.and_then(albedo_texture_binding);
+        Self::with_binding(
+            input,
+            primitive,
+            material,
+            material.and_then(albedo_texture_binding),
+        )
+    }
+
+    pub(super) fn with_binding(
+        input: &SceneInput<'a>,
+        primitive: &'a Primitive,
+        material: Option<&Material>,
+        binding: Option<&TextureBinding>,
+    ) -> Self {
         Self {
-            factor: material.map_or(NEUTRAL, base_color).map(unit),
+            factor: material
+                .and_then(|m| base_color(m, None))
+                .unwrap_or(NEUTRAL)
+                .map(unit),
             cutoff: match material.map(|material| material.alpha_mode) {
                 Some(AlphaMode::Mask { cutoff }) if cutoff.is_finite() => Some(cutoff),
                 _ => None,
@@ -42,6 +58,17 @@ impl<'a> PrimitiveAlbedo<'a> {
         vertices: [usize; 3],
         coverage: &mut CoverageReport,
     ) -> AlbedoTriangle<'a> {
+        let (triangle, missing_texture) = self.sample_triangle(face_index, corners, vertices);
+        coverage.fallback_texture_triangles += usize::from(missing_texture);
+        triangle
+    }
+
+    pub(super) fn sample_triangle(
+        &self,
+        face_index: usize,
+        corners: [usize; 3],
+        vertices: [usize; 3],
+    ) -> (AlbedoTriangle<'a>, bool) {
         let colors = std::array::from_fn(|i| {
             let color = self
                 .colors
@@ -61,14 +88,17 @@ impl<'a> PrimitiveAlbedo<'a> {
                 sampling: source.sampling,
             })
         });
-        coverage.fallback_texture_triangles += usize::from(self.has_binding && texture.is_none());
-        AlbedoTriangle {
-            colors,
-            texture,
-            cutoff: self.cutoff,
-            double_sided: self.double_sided,
-            sampled: false,
-        }
+        let missing_texture = self.has_binding && texture.is_none();
+        (
+            AlbedoTriangle {
+                colors,
+                texture,
+                cutoff: self.cutoff,
+                double_sided: self.double_sided,
+                sampled: false,
+            },
+            missing_texture,
+        )
     }
 }
 
@@ -82,10 +112,15 @@ pub(super) fn albedo_texture_binding(material: &Material) -> Option<&TextureBind
     roles.into_iter().find_map(|role| material.binding(role))
 }
 
-fn base_color(material: &Material) -> [f32; 4] {
-    let metallic = material
-        .pbr_metallic_roughness
-        .map(|factors| factors.base_color);
+pub(super) fn base_color(
+    material: &Material,
+    sampled_base_color: Option<[f32; 4]>,
+) -> Option<[f32; 4]> {
+    let metallic = sampled_base_color.or_else(|| {
+        material
+            .pbr_metallic_roughness
+            .map(|factors| factors.base_color)
+    });
     let diffuse = material
         .pbr_specular_glossiness
         .map(|factors| factors.diffuse);
@@ -98,10 +133,9 @@ fn base_color(material: &Material) -> [f32; 4] {
         ShadingModel::LegacyPhong => legacy.or(metallic),
         _ => metallic.or(diffuse).or(legacy),
     }
-    .unwrap_or(NEUTRAL)
 }
 
-fn unit(value: f32) -> f32 {
+pub(super) fn unit(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
     } else {
@@ -118,7 +152,7 @@ fn to_linear([r, g, b, a]: [f32; 4], interpretation: ColorInterpretation) -> [f3
     [r, g, b, a]
 }
 
-fn attribute_index(
+pub(super) fn attribute_index(
     domain: AttributeDomain,
     face_index: usize,
     corner: usize,

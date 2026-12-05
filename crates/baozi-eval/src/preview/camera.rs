@@ -16,23 +16,7 @@ pub(super) struct Basis {
 
 impl Basis {
     pub(super) fn new(space: SceneSpace) -> Result<Self, EvalError> {
-        let up = space.up_axis.unwrap_or_else(|| {
-            if space
-                .front_axis
-                .is_some_and(|front| !front.is_orthogonal_to(Axis::PosY))
-            {
-                Axis::PosZ
-            } else {
-                Axis::PosY
-            }
-        });
-        let front = space.front_axis.unwrap_or_else(|| {
-            if up.is_orthogonal_to(Axis::PosZ) {
-                Axis::PosZ
-            } else {
-                Axis::PosY
-            }
-        });
+        let (up, front) = resolve_axes(space);
         if !up.is_orthogonal_to(front) {
             return Err(EvalError::InvalidData(
                 "preview up and front axes must be orthogonal",
@@ -51,6 +35,27 @@ impl Basis {
                 ^ (space.front_face_winding == Some(FrontFaceWinding::Clockwise)),
         })
     }
+}
+
+pub(super) fn resolve_axes(space: SceneSpace) -> (Axis, Axis) {
+    let up = space.up_axis.unwrap_or_else(|| {
+        if space
+            .front_axis
+            .is_some_and(|front| !front.is_orthogonal_to(Axis::PosY))
+        {
+            Axis::PosZ
+        } else {
+            Axis::PosY
+        }
+    });
+    let front = space.front_axis.unwrap_or_else(|| {
+        if up.is_orthogonal_to(Axis::PosZ) {
+            Axis::PosZ
+        } else {
+            Axis::PosY
+        }
+    });
+    (up, front)
 }
 
 #[derive(Clone, Copy)]
@@ -149,23 +154,7 @@ pub(super) struct Projected {
 
 impl Camera {
     pub(super) fn new(view: PreviewView, rect: Rect, basis: &Basis, bounds: &Recenter) -> Self {
-        let (toward, vertical) = match view {
-            PreviewView::Front => (basis.front, basis.up),
-            PreviewView::Back => (-basis.front, basis.up),
-            PreviewView::Left => (-basis.right, basis.up),
-            PreviewView::Right => (basis.right, basis.up),
-            PreviewView::Top => (basis.up, -basis.front),
-            PreviewView::Bottom => (-basis.up, basis.front),
-            PreviewView::Iso => {
-                let (azimuth_sin, azimuth_cos) = 35.0_f32.to_radians().sin_cos();
-                let (elevation_sin, elevation_cos) = 25.0_f32.to_radians().sin_cos();
-                let horizontal = basis.front * azimuth_cos + basis.right * azimuth_sin;
-                (
-                    (horizontal * elevation_cos + basis.up * elevation_sin).normalize_or_zero(),
-                    basis.up,
-                )
-            }
-        };
+        let (toward, vertical) = view_axes(view, basis.right, basis.up, basis.front);
         let right = vertical.cross(toward).normalize_or_zero() * basis.handedness;
         let up = toward.cross(right).normalize_or_zero() * basis.handedness;
         let min = bounds.min.to_array();
@@ -209,6 +198,26 @@ impl Camera {
             x: self.origin[0] + self.scale * dot(self.right, point),
             y: self.origin[1] - self.scale * dot(self.up, point),
             depth: -dot(self.toward, point),
+        }
+    }
+}
+
+pub(super) fn view_axes(view: PreviewView, right: Vec3, up: Vec3, front: Vec3) -> (Vec3, Vec3) {
+    match view {
+        PreviewView::Front => (front, up),
+        PreviewView::Back => (-front, up),
+        PreviewView::Left => (-right, up),
+        PreviewView::Right => (right, up),
+        PreviewView::Top => (up, -front),
+        PreviewView::Bottom => (-up, front),
+        PreviewView::Iso => {
+            let (azimuth_sin, azimuth_cos) = 35.0_f32.to_radians().sin_cos();
+            let (elevation_sin, elevation_cos) = 25.0_f32.to_radians().sin_cos();
+            let horizontal = front * azimuth_cos + right * azimuth_sin;
+            (
+                (horizontal * elevation_cos + up * elevation_sin).normalize_or_zero(),
+                up,
+            )
         }
     }
 }

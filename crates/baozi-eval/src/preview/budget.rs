@@ -180,7 +180,7 @@ fn count_unrendered(
 }
 
 #[derive(Default)]
-struct Scratch {
+pub(super) struct Scratch {
     wide: usize,
     narrow: usize,
     normals: usize,
@@ -192,7 +192,7 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn account_evaluation(&mut self, primitive: &Primitive, sample_normals: bool) {
+    pub(super) fn account_evaluation(&mut self, primitive: &Primitive, sample_normals: bool) {
         let vertices = primitive.positions.len();
         self.wide = self.wide.max(vertices);
         if primitive.positions.as_f32().is_some() {
@@ -220,6 +220,25 @@ impl Scratch {
             self.morph_blends = self.morph_blends.max(vertices);
         }
     }
+
+    pub(super) fn evaluation_bytes(&self) -> Option<usize> {
+        // The evaluator retains independently growing streams between primitives.
+        let streams = [
+            (self.wide, 2 * size_of::<[f64; 3]>()),
+            (self.narrow, 2 * size_of::<[f32; 3]>()),
+            (self.normals, 2 * size_of::<[f32; 3]>()),
+            (self.tangents, 2 * size_of::<[f32; 4]>()),
+            (self.skin_vertices, size_of::<Option<bool>>()),
+            (self.skin_faces, size_of::<bool>()),
+            (self.morph_blends, size_of::<(Option<f64>, [f64; 3])>()),
+            (self.meshlets, 1),
+        ];
+        streams
+            .into_iter()
+            .try_fold(0_usize, |total, (count, row)| {
+                total.checked_add(count.checked_mul(row)?)
+            })
+    }
 }
 
 fn working_bytes(
@@ -228,23 +247,7 @@ fn working_bytes(
     scratch: &Scratch,
     mode: PreviewMode,
 ) -> Option<usize> {
-    // The evaluator retains streams between primitives. Allow for their independent capacities
-    // and for amortized growth of its position and attribute vectors.
-    let streams = [
-        (scratch.wide, 2 * size_of::<[f64; 3]>()),
-        (scratch.narrow, 2 * size_of::<[f32; 3]>()),
-        (scratch.normals, 2 * size_of::<[f32; 3]>()),
-        (scratch.tangents, 2 * size_of::<[f32; 4]>()),
-        (scratch.skin_vertices, size_of::<Option<bool>>()),
-        (scratch.skin_faces, size_of::<bool>()),
-        (scratch.morph_blends, size_of::<(Option<f64>, [f64; 3])>()),
-        (scratch.meshlets, 1),
-    ];
-    let evaluation = streams
-        .into_iter()
-        .try_fold(0_usize, |total, (count, row)| {
-            total.checked_add(count.checked_mul(row)?)
-        })?;
+    let evaluation = scratch.evaluation_bytes()?;
     let raster = pixels
         .checked_mul(BYTES_PER_PIXEL)?
         .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?;

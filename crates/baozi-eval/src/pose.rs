@@ -19,6 +19,7 @@ pub struct ScenePose {
     weights: Vec<Vec<f32>>,
     palettes: Vec<Vec<Mat4>>,
     sampled_arenas: Option<[(usize, usize); 3]>,
+    clip_sample: Option<(AnimationClipId, f64)>,
     #[cfg(feature = "vrm")]
     constraint_worlds: Vec<Mat4>,
     #[cfg(feature = "vrm")]
@@ -138,6 +139,7 @@ impl ScenePose {
         token: Option<&CancellationToken>,
     ) -> Result<(), EvalError> {
         self.sampled_arenas = None;
+        self.clip_sample = None;
         #[cfg(feature = "vrm")]
         {
             self.spring_bones_applied = false;
@@ -199,6 +201,10 @@ impl ScenePose {
             return Err(EvalError::InvalidData("pose does not match the scene"));
         }
         Ok(())
+    }
+
+    pub(crate) fn clip_sample(&self) -> Option<(AnimationClipId, f64)> {
+        self.clip_sample
     }
 
     pub(crate) fn update_worlds(&mut self, scene: &Scene) -> Result<(), EvalError> {
@@ -327,7 +333,8 @@ impl SceneEvaluator {
         if !time_seconds.is_finite() {
             return Err(EvalError::NonFinite("animation time"));
         }
-        let clip = scene.animation(clip).ok_or(EvalError::InvalidData(
+        let clip_id = clip;
+        let clip = scene.animation(clip_id).ok_or(EvalError::InvalidData(
             "animation clip index is out of range",
         ))?;
         pose.reset_inputs(scene, token)?;
@@ -341,9 +348,10 @@ impl SceneEvaluator {
             token,
         )?;
         check_cancelled(token)?;
-        let finished = self.finish(scene, pose);
+        self.finish(scene, pose)?;
         check_cancelled(token)?;
-        finished
+        pose.clip_sample = Some((clip_id, time_seconds));
+        Ok(())
     }
 
     /// Samples the supported glTF animation pointers in one clip at a finite time in seconds.

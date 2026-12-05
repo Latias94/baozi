@@ -96,6 +96,19 @@ impl<'a> Morphs<'a> {
         )
     }
 
+    pub(crate) fn copy_normals(
+        &self,
+        base: &[[f32; 3]],
+        vertex_count: usize,
+        out: &mut Vec<[f32; 3]>,
+    ) -> Result<(), EvalError> {
+        self.apply(
+            copy_stream(out, base, vertex_count, self.cancellation)?,
+            |target| target.normals.as_ref(),
+            |vertex| base[vertex],
+        )
+    }
+
     fn apply<T: MorphScalar, const N: usize>(
         &self,
         fields: &mut [[T; N]],
@@ -237,17 +250,7 @@ pub(super) fn prepare_frames(
     }
     out.has_normals = normals.is_some();
     if let Some(base) = normals {
-        let values = copy_stream(
-            &mut out.normals,
-            &base.values,
-            vertex_count,
-            morphs.cancellation,
-        )?;
-        morphs.apply(
-            values,
-            |target| target.normals.as_ref(),
-            |vertex| base.values[vertex],
-        )?;
+        morphs.copy_normals(&base.values, vertex_count, &mut out.normals)?;
     } else {
         out.normals.clear();
     }

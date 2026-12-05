@@ -4,29 +4,51 @@ use std::error::Error;
 
 use baozi::eval::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi::scene::{Positions, ScenePlacement};
-use baozi::{Mat4, Scene};
+use baozi::{CancellationToken, Mat4, Scene};
 
 use super::{Diff, components_close, connectivity};
 use crate::commands::animation_clip;
+
+pub(super) struct SampledPose {
+    evaluator: SceneEvaluator,
+    pub(super) pose: ScenePose,
+}
+
+pub(super) fn sample_pair(
+    scenes: [&Scene; 2],
+    seconds: f64,
+    clip_index: usize,
+    cancellation: &CancellationToken,
+) -> Result<[SampledPose; 2], Box<dyn Error>> {
+    let sample = |scene, side| {
+        if cancellation.is_cancelled() {
+            return Err(Box::<dyn Error>::from(EvalError::Cancelled));
+        }
+        let evaluator = SceneEvaluator::with_vrm_constraints(scene)
+            .map_err(|error| format!("prepare {side} pose constraints: {error}"))?;
+        let pose = sample_pose(&evaluator, scene, seconds, clip_index)
+            .map_err(|error| format!("sample {side} pose: {error}"))?;
+        Ok(SampledPose { evaluator, pose })
+    };
+    Ok([sample(scenes[0], "left")?, sample(scenes[1], "right")?])
+}
 
 impl Diff<'_> {
     pub(super) fn compare_pose(
         &mut self,
         left: &Scene,
         right: &Scene,
-        seconds: f64,
-        clip_index: usize,
+        [left_sample, right_sample]: &[SampledPose; 2],
     ) -> Result<(), Box<dyn Error>> {
         self.check_cancelled()?;
-        let left_eval = SceneEvaluator::with_vrm_constraints(left)
-            .map_err(|error| format!("prepare left pose constraints: {error}"))?;
-        let left_pose = sample_pose(&left_eval, left, seconds, clip_index)
-            .map_err(|error| format!("sample left pose: {error}"))?;
-        self.check_cancelled()?;
-        let right_eval = SceneEvaluator::with_vrm_constraints(right)
-            .map_err(|error| format!("prepare right pose constraints: {error}"))?;
-        let right_pose = sample_pose(&right_eval, right, seconds, clip_index)
-            .map_err(|error| format!("sample right pose: {error}"))?;
+        let SampledPose {
+            evaluator: left_eval,
+            pose: left_pose,
+        } = left_sample;
+        let SampledPose {
+            evaluator: right_eval,
+            pose: right_pose,
+        } = right_sample;
         if !left.mesh_instances.is_empty() && !right.mesh_instances.is_empty() {
             self.compare_instance_visibility(
                 left,
@@ -45,11 +67,11 @@ impl Diff<'_> {
         let mut right_scratch = EvaluatedPrimitive::default();
         self.check_cancelled()?;
         let left_bounds = left_eval
-            .compute_animated_bounds_f64_with_scratch(left, &left_pose, &mut left_scratch)
+            .compute_animated_bounds_f64_with_scratch(left, left_pose, &mut left_scratch)
             .map_err(|error| format!("compute left pose bounds: {error}"))?;
         self.check_cancelled()?;
         let right_bounds = right_eval
-            .compute_animated_bounds_f64_with_scratch(right, &right_pose, &mut right_scratch)
+            .compute_animated_bounds_f64_with_scratch(right, right_pose, &mut right_scratch)
             .map_err(|error| format!("compute right pose bounds: {error}"))?;
         self.bounds("pose.bounds", left_bounds, right_bounds);
 
@@ -128,9 +150,9 @@ impl Diff<'_> {
                         right_part.face_count(),
                     );
                     let left_positions = world_positions(
-                        &left_eval,
+                        left_eval,
                         left,
-                        &left_pose,
+                        left_pose,
                         left_placement,
                         placement,
                         primitive,
@@ -139,9 +161,9 @@ impl Diff<'_> {
                     .map_err(|error| format!("evaluate left {path}.positions: {error}"))?;
                     self.check_cancelled()?;
                     let right_positions = world_positions(
-                        &right_eval,
+                        right_eval,
                         right,
-                        &right_pose,
+                        right_pose,
                         right_placement,
                         placement,
                         primitive,

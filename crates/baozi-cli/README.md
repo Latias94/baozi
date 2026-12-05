@@ -144,6 +144,42 @@ uses its rest pose.
 Reports include up to 64 entries and count further differences in `omitted_differences` when
 present. `diff --json` continues to report import diagnostics on stderr, subject to `--quiet`.
 
+### Visual comparison
+
+```sh
+baozi diff before.glb after.glb --visual --visual-out comparison.png --json
+baozi diff before.glb after.glb --visual-only --visual-mode normals --visual-view iso --json
+```
+
+`--visual` requires both the structural and visual comparisons to match. `--visual-only` runs
+the visual comparison alone. With `--pose-at`, both comparisons use the same sampled pose on
+each side, including animated base color properties in the visual capture.
+
+The views share an orthographic frame in right-handed meters using the bounds of referenced
+surface corners. This preserves changes in physical scale, position, and orientation. The
+report records each side's inferred coordinate conventions, skipped geometry, and both
+visible and full bounds.
+
+| Option | Values and behavior |
+| --- | --- |
+| `--visual-mode` | `albedo` (default) compares unlit material, vertex, and texture color with alpha cutouts. `clay` compares neutral geometry shading. `normals` compares authored normal directions and uses geometric normals where they are absent. |
+| `--visual-view` | `quad` (default) shows front, right, top, and isometric views. Select `front`, `back`, `left`, `right`, `top`, `bottom`, or `iso` for one view. |
+| `--visual-size` | Edge length of the complete layout in pixels, from 2 through 2048. The default is 512. |
+| `--visual-profile` | `strict` (default) checks visual fidelity. `lossy` allows larger differences for simplification and texture compression. |
+| `--visual-out PATH` | Atomically publishes a PNG with left, right, and heatmap columns. Use `--overwrite` to replace an existing regular output file. Both input files, their resolved sidecars, and aliases to those files are protected even with `--overwrite`. |
+
+Visual options require `--visual` or `--visual-only`. `--overwrite` also requires `--visual-out`.
+
+`--json` adds a versioned `visual` object with `verdict`, `equal`, per-view `panels`,
+`worst_panel`, `coverage`, and `failure_reasons`. `--visual` appends `visual` to `scope`.
+`--visual-only` reports `scope` as `["visual"]` or `["visual", "pose_at"]` and returns an empty
+`differences` list. The visual verdict checks silhouette overlap, connected silhouette errors,
+metric depth, facing, CIEDE2000 color differences, and structural similarity (SSIM). A visual
+verdict can be `match`, `different`, or `inconclusive`. Blended surfaces, missing albedo texture
+data or UV sets, and an empty capture from nonempty geometry can produce `inconclusive`.
+Both `different` and `inconclusive` exit with status `3`. `visual.output_path` contains the
+PNG path after a successful publish.
+
 ## Lint
 
 `lint INPUT` audits delivery concerns including topology, winding, physical scale, grounding,
@@ -426,5 +462,5 @@ and conversion failures report plain text on stderr, leave stdout empty, and exi
 `1`. Batch validation with `--json` writes the batch report to stdout even when files fail.
 
 Exit status `0` indicates success, `1` indicates a lint threshold or operation failure, `2` indicates invalid
-command-line arguments, `3` indicates a completed `diff` with differences, and `130` indicates
-an operation interrupted by Ctrl-C.
+command-line arguments, `3` indicates a `diff` that found differences or an inconclusive visual
+comparison, and `130` indicates an operation interrupted by Ctrl-C.

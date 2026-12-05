@@ -104,7 +104,17 @@ Targets default to the `quality` pipeline, triangulation, normals, MikkTSpace ta
 - `baozi list-deps input.gltf --json` lists authored external dependencies without importing geometry.
 - `baozi inspect input.glb --quality --features --tree --json` expands topology metrics, coordinate conventions, and scene attachments.
 - `baozi validate a.glb b.fbx c.obj --strict --json` writes one batch report with each file's result and exits `1` if any file fails.
-- `baozi diff before.glb after.glb --pose-at 0.5 --clip 0 --tolerance 0.001 --json` compares two scenes and sampled poses. Status `3` means differences were found.
+- `baozi diff before.glb after.glb --pose-at 0.5 --clip 0 --tolerance 0.001 --json` compares scene structure and sampled poses.
+
+### Verify visual fidelity after conversion
+
+```sh
+baozi diff before.glb after.glb --visual-only --visual-out comparison.png --json
+```
+
+Use `--visual` when both scene structure and appearance must match. Both commands use a shared orthographic frame in meters, so changes in scale, position, and orientation affect the comparison. The defaults are `--visual-mode albedo --visual-view quad --visual-size 512 --visual-profile strict`. Select `clay` for geometry, `normals` for normal directions, or `--visual-profile lossy` for lossy conditioning. Add `--pose-at SEC --clip INDEX` to compare a sampled pose.
+
+Check `visual.verdict`, `visual.failure_reasons`, and `visual.coverage` before accepting the result. Status `3` covers both `different` and `inconclusive`, including albedo that could not be compared because of blending, missing textures, or missing UVs. Open `visual.output_path` to inspect the left, right, and heatmap columns. `--overwrite` can replace an existing heatmap while protecting both inputs and their sidecars.
 
 Find flag defaults, JSON fields, and encoder details in the CLI reference. [Baozi CLI README](crates/baozi-cli/README.md)
 
@@ -132,5 +142,5 @@ Find flag defaults, JSON fields, and encoder details in the CLI reference. [Baoz
 | `0` | Success (or `diff` matched) |
 | `1` | Lint threshold reached or operation failed |
 | `2` | Invalid command-line arguments |
-| `3` | `diff` completed and found differences |
+| `3` | `diff` found differences or the visual comparison was inconclusive |
 | `130` | Interrupted (`Ctrl-C`) |

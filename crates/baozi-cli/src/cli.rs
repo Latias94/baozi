@@ -73,6 +73,8 @@ pub(crate) enum Command {
     ///
     /// Compare scene summaries and mesh connectivity, and optionally evaluate
     /// both scenes at a given time. Numeric comparisons use an absolute tolerance.
+    /// Add --visual for a comparison in shared metric space. An inconclusive visual
+    /// comparison also returns status 3.
     #[command(after_help = "Use --pose-at with --clip to sample a clip other than the first.")]
     Diff(DiffArgs),
     /// Audit an asset's geometry, physical bounds, textures, and export losses.
@@ -251,6 +253,7 @@ pub(crate) struct ListingArgs {
 }
 
 #[derive(Args)]
+#[command(group(clap::ArgGroup::new("visual_comparison").args(["visual", "visual_only"])))]
 pub(crate) struct DiffArgs {
     pub(crate) left: PathBuf,
     pub(crate) right: PathBuf,
@@ -269,8 +272,60 @@ pub(crate) struct DiffArgs {
     /// Report stage progress to stderr.
     #[arg(long)]
     pub(crate) progress: bool,
+    /// Combine structural and visual comparison.
+    #[arg(long, conflicts_with = "visual_only")]
+    pub(crate) visual: bool,
+    /// Compare captured surfaces without running structural diff.
+    #[arg(long)]
+    pub(crate) visual_only: bool,
+    /// Surface data to compare [default: albedo].
+    #[arg(long, value_enum, requires = "visual_comparison")]
+    pub(crate) visual_mode: Option<VisualModeArg>,
+    /// Compare a single view, or a quad of front, right, top, and iso [default: quad].
+    #[arg(long, value_enum, requires = "visual_comparison")]
+    pub(crate) visual_view: Option<VisualViewArg>,
+    /// Full comparison layout edge length, in pixels [default: 512].
+    #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048), requires = "visual_comparison")]
+    pub(crate) visual_size: Option<u32>,
+    /// Visual comparison tolerances [default: strict].
+    #[arg(long, value_enum, requires = "visual_comparison")]
+    pub(crate) visual_profile: Option<VisualProfileArg>,
+    /// Write a left, right, and difference PNG in three columns.
+    #[arg(long, value_name = "PATH", requires = "visual_comparison")]
+    pub(crate) visual_out: Option<PathBuf>,
+    /// Allow replacing an existing heatmap. Inputs and their sidecars remain protected.
+    #[arg(long, requires = "visual_out")]
+    pub(crate) overwrite: bool,
     #[command(flatten)]
     pub(crate) import: ImportArgs,
+}
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub(crate) enum VisualModeArg {
+    #[default]
+    Albedo,
+    Clay,
+    Normals,
+}
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub(crate) enum VisualViewArg {
+    #[default]
+    Quad,
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Iso,
+}
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub(crate) enum VisualProfileArg {
+    #[default]
+    Strict,
+    Lossy,
 }
 
 #[derive(Args)]
