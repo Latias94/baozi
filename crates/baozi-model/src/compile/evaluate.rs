@@ -15,11 +15,11 @@ use crate::external::{
 };
 use crate::lower::scene_error;
 use crate::material::MaterialSlotId;
-use crate::math::{IDENTITY, Mat4D, Vec3D, mul, mul_scalar, normalize, scale, sub, translate};
+use crate::math::{IDENTITY, Mat4D, Vec3D, mul, mul_scalar, normalize, scale, translate};
 use crate::mesh::PolyMesh;
 use crate::ops::{self, DeformKind};
-use crate::recipe::{MirrorAxis, NodeDef};
-use crate::socket::{BuiltInAnchor, Socket, align_child_to_target};
+use crate::recipe::{AttachToParent, MirrorAxis, NodeDef};
+use crate::socket::Socket;
 
 type NamedSockets = Arc<BTreeMap<String, Socket>>;
 
@@ -122,6 +122,28 @@ impl Evaluator<'_, '_> {
                 };
                 Ok(Evaluated { sockets, ..value })
             }
+            NodeDef::Subdivide {
+                source,
+                levels,
+                scheme,
+                creases,
+                smooth_normals,
+            } => {
+                let (mesh, sockets) = self.modifier_input(source, None)?;
+                let mesh = ops::subdivide::subdivide_with_control(
+                    &mesh,
+                    *levels,
+                    *scheme,
+                    creases,
+                    *smooth_normals,
+                    &mut self.ledger,
+                    self.control,
+                )?;
+                Ok(Evaluated {
+                    sockets,
+                    ..polygon(mesh)
+                })
+            }
             NodeDef::PaintMaterial {
                 source,
                 selector,
@@ -219,39 +241,45 @@ impl Evaluator<'_, '_> {
             }
             NodeDef::Group { children } => {
                 self.ledger.charge_instances(children.len())?;
-                let children = self.instances(children, 1)?;
+                let children = self.instances(children, 1, None)?;
                 self.check_overlap(&children);
                 Ok(group(children))
             }
-            NodeDef::PlaceOnTop { target, child, gap } => {
+            NodeDef::PlaceOnTop {
+                target,
+                child,
+                gap,
+                target_name,
+                child_name,
+            } => {
                 let target = self.eval(target)?;
                 let child = self.eval(child)?;
-                let top = self
-                    .placed_bounds(&target, &[], &IDENTITY, 1)?
-                    .ok_or_else(|| empty_bounds(BuiltInAnchor::TopCenter))?
-                    .anchor_point(BuiltInAnchor::TopCenter);
-                let bottom = self
-                    .placed_bounds(&child, &[], &IDENTITY, 1)?
-                    .ok_or_else(|| empty_bounds(BuiltInAnchor::BottomCenter))?
-                    .anchor_point(BuiltInAnchor::BottomCenter);
-                let mut offset = sub(top, bottom);
-                offset[1] += gap;
-                self.assemble_pair(target, child, translate(offset))
+                self.pair(
+                    target,
+                    child,
+                    &AttachToParent::OnTop { gap: *gap },
+                    [target_name.as_deref(), child_name.as_deref()],
+                )
             }
             NodeDef::AttachSocket {
                 target,
                 target_socket,
                 child,
                 child_socket,
+                target_name,
+                child_name,
             } => {
                 let target = self.eval(target)?;
                 let child = self.eval(child)?;
-                let target_frame = self.resolve_socket(&target, target_socket)?;
-                let child_frame = self.resolve_socket(&child, child_socket)?;
-                self.assemble_pair(
+                self.pair(
                     target,
                     child,
-                    align_child_to_target(&child_frame, &target_frame),
+                    &AttachToParent::Socket {
+                        parent_socket: target_socket.clone(),
+                        child_socket: child_socket.clone(),
+                        gap: 0.0,
+                    },
+                    [target_name.as_deref(), child_name.as_deref()],
                 )
             }
             NodeDef::ExternalPart { logical_ref } => {
@@ -438,23 +466,6 @@ impl Evaluator<'_, '_> {
         Ok(group(children))
     }
 
-    fn assemble_pair(
-        &mut self,
-        target: Arc<Evaluated>,
-        child: Arc<Evaluated>,
-        mat: Mat4D,
-    ) -> Result<Evaluated, ModelError> {
-        self.ledger.charge_instances(2)?;
-        self.ledger.charge_buffer(2, size_of::<Placement>())?;
-        crate::math::invert_affine(&mat)?;
-        let children = vec![
-            Placement::implicit(target, IDENTITY),
-            Placement::implicit(child, mat),
-        ];
-        self.check_overlap(&children);
-        Ok(group(children))
-    }
-
     fn solid(
         &mut self,
         value: &Evaluated,
@@ -530,13 +541,6 @@ fn polygon_arc(mesh: Arc<PolyMesh>) -> Evaluated {
 fn group(children: Vec<Placement>) -> Evaluated {
     let bounds = union_bounds(children.iter().filter_map(|child| child.bounds));
     Evaluated::new(Shape::Group(children.into()), bounds)
-}
-
-fn empty_bounds(anchor: BuiltInAnchor) -> ModelError {
-    ModelError::new(
-        ModelErrorKind::MissingSocket,
-        format!("cannot resolve {anchor:?} on empty bounds"),
-    )
 }
 
 fn rotation_about([x, y, z]: Vec3D, angle: f64) -> Mat4D {

@@ -269,7 +269,13 @@ impl Resolver<'_> {
                 }
             }
             "$expr" => number(
-                evaluate(text, self.params, self.limits, &mut self.steps)?,
+                evaluate(
+                    text,
+                    self.params,
+                    self.limits,
+                    &mut self.steps,
+                    matches!(scalar, Scalar::U64),
+                )?,
                 scalar,
             )?,
             _ => unreachable!(),
@@ -296,9 +302,10 @@ fn number(n: Numeric, scalar: Scalar) -> Result<Value, ModelError> {
                 .map(Value::Number)
                 .ok_or_else(|| invalid("expected finite float"))
         }
-        Scalar::U32 | Scalar::Usize => {
+        Scalar::U32 | Scalar::U64 | Scalar::Usize => {
             let integer = match n {
                 Numeric::Int(n) => u64::try_from(n).ok(),
+                Numeric::Uint(n) => Some(n),
                 Numeric::Float(n) if n >= 0.0 && n.fract() == 0.0 && n < 2.0_f64.powi(64) => {
                     Some(n as u64)
                 }
@@ -306,7 +313,7 @@ fn number(n: Numeric, scalar: Scalar) -> Result<Value, ModelError> {
             }
             .ok_or_else(|| invalid("expected exact nonnegative integer"))?;
             if (matches!(scalar, Scalar::U32) && u32::try_from(integer).is_err())
-                || usize::try_from(integer).is_err()
+                || (matches!(scalar, Scalar::Usize) && usize::try_from(integer).is_err())
             {
                 return Err(invalid("integer is outside target range"));
             }

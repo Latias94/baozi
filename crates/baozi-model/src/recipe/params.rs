@@ -21,6 +21,8 @@ pub enum ParamKind {
     Float,
     /// Signed 64-bit integer.
     Int,
+    /// Unsigned 64-bit integer, for values such as procedural texture seeds.
+    Uint,
     /// Boolean flag.
     Bool,
     /// Literal string.
@@ -33,6 +35,8 @@ pub enum ParamKind {
 pub enum ParamValue {
     /// Signed 64-bit integer.
     Int(i64),
+    /// Unsigned 64-bit integer.
+    Uint(u64),
     /// Finite double-precision floating-point number.
     Float(f64),
     /// Boolean flag.
@@ -51,6 +55,7 @@ impl ParamValue {
                 .filter(|v| v.is_finite())
                 .map(Self::Float),
             ParamKind::Int => raw.parse().ok().map(Self::Int),
+            ParamKind::Uint => raw.parse().ok().map(Self::Uint),
             ParamKind::Bool => raw.parse().ok().map(Self::Bool),
             ParamKind::String => Some(Self::String(raw.to_owned())),
         };
@@ -64,6 +69,7 @@ impl ParamValue {
         match self {
             Self::Float(_) => ParamKind::Float,
             Self::Int(_) => ParamKind::Int,
+            Self::Uint(_) => ParamKind::Uint,
             Self::Bool(_) => ParamKind::Bool,
             Self::String(_) => ParamKind::String,
         }
@@ -80,7 +86,7 @@ impl ParamValue {
         match self {
             Self::String(s) => s.len(),
             Self::Bool(_) => 1,
-            Self::Float(_) | Self::Int(_) => 8,
+            Self::Float(_) | Self::Int(_) | Self::Uint(_) => 8,
         }
     }
 }
@@ -107,8 +113,10 @@ pub struct ParamDecl {
 impl ParamDecl {
     /// Validates the declaration's type, bounds and default.
     pub fn validate(&self) -> Result<(), ModelError> {
-        if !matches!(self.kind, ParamKind::Float | ParamKind::Int)
-            && (self.min.is_some() || self.max.is_some())
+        if !matches!(
+            self.kind,
+            ParamKind::Float | ParamKind::Int | ParamKind::Uint
+        ) && (self.min.is_some() || self.max.is_some())
         {
             return Err(invalid("only numeric parameters may have bounds"));
         }
@@ -148,6 +156,7 @@ impl ParamDecl {
 fn greater(left: &ParamValue, right: &ParamValue) -> bool {
     match (left, right) {
         (ParamValue::Int(a), ParamValue::Int(b)) => a > b,
+        (ParamValue::Uint(a), ParamValue::Uint(b)) => a > b,
         (ParamValue::Float(a), ParamValue::Float(b)) => a > b,
         _ => false,
     }
@@ -171,6 +180,8 @@ impl<'de> Deserialize<'de> for ParamDecl {
         // separately by the expression evaluator.
         let coerce = |value| match (wire.kind, value) {
             (ParamKind::Float, ParamValue::Int(n)) => ParamValue::Float(n as f64),
+            (ParamKind::Float, ParamValue::Uint(n)) => ParamValue::Float(n as f64),
+            (ParamKind::Uint, ParamValue::Int(n)) if n >= 0 => ParamValue::Uint(n as u64),
             (_, value) => value.normalized(),
         };
         let decl = Self {

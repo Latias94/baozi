@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "materials": {"red": {"base_color": [0.75, 0.125, 0.0, 1.0]}},
+  "defs": {
+    "base": {"op": "box", "size": [2, 1, 2]},
+    "lever": {"op": "box", "size": [2, 0.2, 0.3]},
+    "pinned": {"op": "attach_socket", "target": "base", "child": "lever", "target_socket": {"anchor": "top_center"}, "child_socket": {"anchor": "min_x"}},
+    "stacked": {"op": "place_on_top", "target": "base", "child": "lever", "gap": 0.03125}
+  },
+  "roots": [{"source": "pinned", "name": "hinge", "ground": true, "material": "red"}, {"source": "stacked"}],
+  "animations": [{"target": "hinge", "timestamps": [0, 1], "values": {"rotation": [[0, 0, 0, 1], [0, 1, 0, 0]]}}]
+}

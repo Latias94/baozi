@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "defs": {
+    "rail": {"op": "sweep", "profile": {"outer": [[-1,-1],[1,-1],[1,1],[-1,1]]}, "path": {"points": [[0,0,0],[0,2,0]]}},
+    "post": {"op": "loft", "sections": [
+      {"profile": {"outer": [[-1,-1],[1,-1],[1,1],[-1,1]]}},
+      {"profile": {"outer": [[-1,-1],[1,-1],[1,1],[-1,1]]}, "transform": {"translate": [0,2,0]}}
+    ]},
+    "twisted": {"op": "deform", "source": "post", "deform": {"kind": "twist", "axis": "y", "angle_deg": 15}, "segments": 2}
+  },
+  "roots": [{"source": "rail"}, {"source": "post"}, {"source": "twisted"}]
+}

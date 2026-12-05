@@ -32,6 +32,10 @@ const RECIPE_BUDGET: ModelBudget = ModelBudget {
     max_triangles: 8_192,
     max_csg_ops: 6,
     max_memory_bytes: 4 * 1024 * 1024,
+    max_procedural_keyframes: 1_024,
+    max_textures: 8,
+    max_texture_dimension: 64,
+    max_total_texture_bytes: 512 * 1024,
 };
 
 const MAX_VERTICES: usize = 4_096;

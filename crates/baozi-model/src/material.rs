@@ -2,10 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use baozi_core::{
+    AlphaMode, BlendMode, ClearcoatFactors, Material, PbrMetallicRoughness, ShadingModel,
+    TextureId, TextureRole, TransmissionFactors,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{Mat4D, Vec3D, dot, length, sub, transform_vec};
+use crate::texture::TextureSlotDef;
 
 /// Index into a model's material table.
 #[derive(
@@ -129,6 +134,48 @@ pub struct MaterialDef {
     pub emissive: [f32; 3],
     /// Draws front and back sides when true.
     pub double_sided: bool,
+    /// Nonnegative emission multiplier. The default is `1`.
+    #[serde(skip_serializing_if = "default_one")]
+    pub emissive_strength: Option<f32>,
+    /// Index of refraction, at least `1` or the glTF sentinel `0`. The default is `1.5`.
+    #[serde(skip_serializing_if = "default_ior")]
+    pub ior: Option<f32>,
+    /// Fraction of light transmitted through the material, in `[0, 1]`.
+    #[serde(skip_serializing_if = "default_zero")]
+    pub transmission: Option<f32>,
+    /// Clearcoat weight in `[0, 1]`.
+    #[serde(skip_serializing_if = "default_zero")]
+    pub clearcoat: Option<f32>,
+    /// Clearcoat roughness in `[0, 1]`.
+    #[serde(skip_serializing_if = "default_zero")]
+    pub clearcoat_roughness: Option<f32>,
+    /// Uses base color without scene lighting when true.
+    #[serde(skip_serializing_if = "default_lit")]
+    pub unlit: Option<bool>,
+    /// Alpha coverage and blending. The default is opaque.
+    #[serde(skip_serializing_if = "default_alpha")]
+    pub alpha_mode: Option<AlphaModeDef>,
+    /// sRGB base-color texture with linear alpha.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_color_texture: Option<TextureSlotDef>,
+    /// Packed texture with metallic in blue and roughness in green.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness_texture: Option<TextureSlotDef>,
+    /// RGB tangent-space normal texture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal_texture: Option<TextureSlotDef>,
+    /// Finite multiplier for the normal texture's tangent-plane components.
+    #[serde(skip_serializing_if = "default_one")]
+    pub normal_scale: Option<f32>,
+    /// sRGB emissive texture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emissive_texture: Option<TextureSlotDef>,
+    /// Linear ambient occlusion texture read from red.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occlusion_texture: Option<TextureSlotDef>,
+    /// Occlusion texture strength in `[0, 1]`. The default is `1`.
+    #[serde(skip_serializing_if = "default_one")]
+    pub occlusion_strength: Option<f32>,
 }
 
 impl Default for MaterialDef {
@@ -139,6 +186,20 @@ impl Default for MaterialDef {
             roughness: 1.0,
             emissive: [0.0; 3],
             double_sided: false,
+            emissive_strength: None,
+            ior: None,
+            transmission: None,
+            clearcoat: None,
+            clearcoat_roughness: None,
+            unlit: None,
+            alpha_mode: None,
+            base_color_texture: None,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: None,
+            emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: None,
         }
     }
 }
@@ -146,22 +207,167 @@ impl Default for MaterialDef {
 impl MaterialDef {
     /// Checks that all material parameters are finite and physically within range.
     pub fn validate(&self) -> Result<(), ModelError> {
-        if self
+        let factors_valid = self
             .base_color
             .into_iter()
             .chain([self.metallic, self.roughness])
-            .all(|value| (0.0..=1.0).contains(&value))
+            .chain(
+                [
+                    self.transmission,
+                    self.clearcoat,
+                    self.clearcoat_roughness,
+                    self.occlusion_strength,
+                ]
+                .into_iter()
+                .flatten(),
+            )
+            .all(unit)
             && self
                 .emissive
                 .into_iter()
-                .all(|value| value.is_finite() && value >= 0.0)
-        {
-            Ok(())
-        } else {
-            Err(ModelError::new(
+                .chain(self.emissive_strength)
+                .all(nonnegative)
+            && self
+                .ior
+                .is_none_or(|value| value.is_finite() && (value == 0.0 || value >= 1.0))
+            && self.normal_scale.is_none_or(f32::is_finite)
+            && self.alpha_mode.is_none_or(|mode| match mode {
+                AlphaModeDef::Mask { cutoff } => nonnegative(cutoff),
+                _ => true,
+            });
+        if !factors_valid {
+            return Err(ModelError::new(
                 ModelErrorKind::InvalidRecipe,
                 "material factors must be finite and within their allowed ranges",
-            ))
+            ));
+        }
+        for (_, slot) in self.texture_slots() {
+            slot.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Resolves named textures and lowers the PBR factors and bindings to a scene material.
+    pub fn lower(
+        &self,
+        name: &str,
+        textures: &BTreeMap<String, TextureId>,
+    ) -> Result<Material, ModelError> {
+        self.validate().map_err(|error| error.at_node(name))?;
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+            base_color: self.base_color,
+            metallic: self.metallic,
+            roughness: self.roughness,
+        });
+        material.name = Some(name.to_owned());
+        material.double_sided = self.double_sided;
+        material.emissive = self.emissive;
+        material.emissive_strength = self.emissive_strength.unwrap_or(1.0);
+        material.ior = self.ior.filter(|&value| value != 1.5);
+        material.alpha_mode = self.alpha_mode.unwrap_or_default().lower();
+        if self.unlit == Some(true) {
+            material.shading_model = ShadingModel::Unlit;
+        }
+        if !default_zero(&self.transmission) {
+            material.transmission = self
+                .transmission
+                .map(|factor| TransmissionFactors { factor });
+        }
+        if !default_zero(&self.clearcoat) || !default_zero(&self.clearcoat_roughness) {
+            material.clearcoat = Some(ClearcoatFactors {
+                factor: self.clearcoat.unwrap_or_default(),
+                roughness: self.clearcoat_roughness.unwrap_or_default(),
+            });
+        }
+        for (role, slot) in self.texture_slots() {
+            let mut binding = slot
+                .lower(role, textures)
+                .map_err(|error| error.at_node(name))?;
+            binding.strength = match role {
+                TextureRole::Normal => self.normal_scale.unwrap_or(1.0),
+                TextureRole::Occlusion => self.occlusion_strength.unwrap_or(1.0),
+                _ => 1.0,
+            };
+            material.bindings.push(binding);
+        }
+        Ok(material)
+    }
+
+    fn texture_slots(&self) -> impl Iterator<Item = (TextureRole, &TextureSlotDef)> {
+        [
+            (TextureRole::BaseColor, &self.base_color_texture),
+            (
+                TextureRole::MetallicRoughness,
+                &self.metallic_roughness_texture,
+            ),
+            (TextureRole::Normal, &self.normal_texture),
+            (TextureRole::Emissive, &self.emissive_texture),
+            (TextureRole::Occlusion, &self.occlusion_texture),
+        ]
+        .into_iter()
+        .filter_map(|(role, slot)| slot.as_ref().map(|slot| (role, slot)))
+    }
+}
+
+/// Alpha coverage and straight-alpha blending for a recipe material.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AlphaModeDef {
+    /// Ignore the sampled alpha.
+    #[default]
+    Opaque,
+    /// Discard samples whose alpha is below the cutoff.
+    Mask {
+        /// Finite nonnegative cutoff, defaulting to `0.5`.
+        #[serde(default = "mask_cutoff", skip_serializing_if = "default_cutoff")]
+        cutoff: f32,
+    },
+    /// Composite with straight alpha.
+    Blend,
+}
+
+impl AlphaModeDef {
+    fn lower(self) -> AlphaMode {
+        match self {
+            Self::Opaque => AlphaMode::Opaque,
+            Self::Mask { cutoff } => AlphaMode::Mask { cutoff },
+            Self::Blend => AlphaMode::Blend(BlendMode::Alpha),
         }
     }
+}
+
+fn unit(value: f32) -> bool {
+    (0.0..=1.0).contains(&value)
+}
+
+fn nonnegative(value: f32) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+fn default_zero(value: &Option<f32>) -> bool {
+    value.unwrap_or_default() == 0.0
+}
+
+fn default_one(value: &Option<f32>) -> bool {
+    value.unwrap_or(1.0) == 1.0
+}
+
+fn default_ior(value: &Option<f32>) -> bool {
+    value.unwrap_or(1.5) == 1.5
+}
+
+fn default_lit(value: &Option<bool>) -> bool {
+    !value.unwrap_or_default()
+}
+
+fn default_alpha(value: &Option<AlphaModeDef>) -> bool {
+    value.unwrap_or_default() == AlphaModeDef::Opaque
+}
+
+fn mask_cutoff() -> f32 {
+    0.5
+}
+
+fn default_cutoff(value: &f32) -> bool {
+    *value == mask_cutoff()
 }

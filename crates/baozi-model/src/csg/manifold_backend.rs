@@ -105,6 +105,13 @@ impl ManifoldSolid {
                     local_uvs: corners.map(|corner| corner.uv0),
                     face_id,
                     meta: face.meta.clone(),
+                    hard_edges: std::array::from_fn(|side| {
+                        let vertices = crate::mesh::canonical_edge(
+                            corners[side].vertex,
+                            corners[(side + 1) % 3].vertex,
+                        );
+                        mesh.hard_edges().contains(&vertices)
+                    }),
                 });
             }
         }

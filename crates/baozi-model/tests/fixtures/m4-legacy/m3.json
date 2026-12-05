@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "Surface delivery",
+  "materials": {"paint": {"base_color": [0.1, 0.6, 0.3, 1], "metallic": 0.2, "roughness": 0.7, "emissive": [0.01, 0, 0], "double_sided": true}},
+  "defs": {
+    "stock": {"op": "box", "size": [4, 3, 2]},
+    "shelled": {"op": "shell", "source": "stock", "thickness": 0.25, "open_faces": {"facing": {"dir": [0, 1, 0], "angle_tol_deg": 1}}},
+    "painted": {"op": "paint_material", "source": "shelled", "selector": "all", "material": "paint"},
+    "reflected": {"op": "mirror", "source": "painted", "axis": "z"},
+    "assembly": {"op": "group", "children": [{"source": "reflected", "transform": {"translate": [1e-7, 0, -0.0]}}]}
+  },
+  "roots": [{"source": "assembly", "name": "enclosure", "ground": true}]
+}

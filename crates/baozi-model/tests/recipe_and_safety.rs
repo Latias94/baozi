@@ -339,6 +339,8 @@ fn placement_sockets_ground_and_animated_hinge() {
         .define(
             "stack",
             NodeDef::PlaceOnTop {
+                target_name: None,
+                child_name: None,
                 target: "base_socket".into(),
                 child: "lid_socket".into(),
                 gap: 0.,
@@ -347,6 +349,8 @@ fn placement_sockets_ground_and_animated_hinge() {
         .define(
             "attached",
             NodeDef::AttachSocket {
+                target_name: None,
+                child_name: None,
                 target: "base_socket".into(),
                 target_socket: SocketRef::Named("mount".into()),
                 child: "lid_socket".into(),
@@ -477,6 +481,8 @@ fn chained_group_socket_attachment_and_ambiguity_rejection() {
         .define(
             "with_front",
             NodeDef::AttachSocket {
+                target_name: None,
+                child_name: None,
                 target: "deck".into(),
                 target_socket: SocketRef::Named("front".into()),
                 child: "wheel".into(),
@@ -486,6 +492,8 @@ fn chained_group_socket_attachment_and_ambiguity_rejection() {
         .define(
             "with_both",
             NodeDef::AttachSocket {
+                target_name: None,
+                child_name: None,
                 target: "with_front".into(),
                 target_socket: SocketRef::Named("rear".into()),
                 child: "wheel".into(),
@@ -524,6 +532,8 @@ fn chained_group_socket_attachment_and_ambiguity_rejection() {
         .define(
             "with_front",
             NodeDef::AttachSocket {
+                target_name: None,
+                child_name: None,
                 target: "deck".into(),
                 target_socket: SocketRef::Named("front".into()),
                 child: "wheel".into(),
@@ -533,6 +543,8 @@ fn chained_group_socket_attachment_and_ambiguity_rejection() {
         .define(
             "with_both",
             NodeDef::AttachSocket {
+                target_name: None,
+                child_name: None,
                 target: "with_front".into(),
                 target_socket: SocketRef::Named("rear".into()),
                 child: "wheel".into(),
@@ -542,6 +554,8 @@ fn chained_group_socket_attachment_and_ambiguity_rejection() {
         .define(
             "ambiguous_attach",
             NodeDef::AttachSocket {
+                target_name: None,
+                child_name: None,
                 target: "with_both".into(),
                 target_socket: SocketRef::Named("mount".into()),
                 child: "wheel".into(),

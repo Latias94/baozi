@@ -1,0 +1,197 @@
+use super::{RecipeBuilder, insert_named, normalize_numbers, normalize_transform};
+use crate::error::ModelError;
+use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
+use crate::recipe::{AttachToParent, InstanceNode, MotionDef, NodeDef, OscillationChannel, Recipe};
+use crate::rig::{SkeletonDef, SkinBindDef, WeightStrategy};
+use crate::socket::SocketRef;
+use crate::texture::TextureDef;
+
+impl RecipeBuilder {
+    /// Defines a subdivided surface with optional semi-sharp creases.
+    pub fn subdivide(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        levels: u32,
+        scheme: SubdivisionScheme,
+        creases: Vec<CreaseRule>,
+        smooth_normals: bool,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::Subdivide {
+                source: source.into(),
+                levels,
+                scheme,
+                creases,
+                smooth_normals,
+            },
+        )
+    }
+
+    /// Defines a stack, with optional names enabling hierarchical animation.
+    pub fn place_on_top(
+        self,
+        name: impl Into<String>,
+        target: impl Into<String>,
+        child: impl Into<String>,
+        gap: f64,
+        names: [Option<String>; 2],
+    ) -> Self {
+        let [target_name, child_name] = names;
+        self.define(
+            name,
+            NodeDef::PlaceOnTop {
+                target: target.into(),
+                child: child.into(),
+                gap,
+                target_name,
+                child_name,
+            },
+        )
+    }
+
+    /// Defines a socket assembly, with optional names enabling hierarchical animation.
+    pub fn attach_socket(
+        self,
+        name: impl Into<String>,
+        target: impl Into<String>,
+        child: impl Into<String>,
+        sockets: [SocketRef; 2],
+        names: [Option<String>; 2],
+    ) -> Self {
+        let [target_name, child_name] = names;
+        let [target_socket, child_socket] = sockets;
+        self.define(
+            name,
+            NodeDef::AttachSocket {
+                target: target.into(),
+                target_socket,
+                child: child.into(),
+                child_socket,
+                target_name,
+                child_name,
+            },
+        )
+    }
+
+    /// Registers a named procedural texture used by material bindings.
+    pub fn texture(mut self, name: impl Into<String>, texture: TextureDef) -> Self {
+        insert_named(
+            &mut self.recipe.textures,
+            &mut self.error,
+            name.into(),
+            texture,
+        );
+        self
+    }
+
+    /// Registers a named joint forest for reuse by skinned placements.
+    pub fn skeleton(mut self, name: impl Into<String>, skeleton: SkeletonDef) -> Self {
+        insert_named(
+            &mut self.recipe.skeletons,
+            &mut self.error,
+            name.into(),
+            skeleton,
+        );
+        self
+    }
+
+    /// Appends a procedural animation motion.
+    pub fn motion(mut self, motion: MotionDef) -> Self {
+        self.recipe.motions.push(motion);
+        self
+    }
+}
+
+impl InstanceNode {
+    /// Attaches this placement to its parent's source geometry.
+    pub fn attached(mut self, attach: AttachToParent) -> Self {
+        self.attach = Some(attach);
+        self
+    }
+
+    /// Instantiates a skeleton and binds this placement's mesh to it.
+    pub fn skinned(mut self, skin: SkinBindDef) -> Self {
+        self.skin = Some(skin);
+        self
+    }
+}
+
+pub(super) fn normalize_assets(recipe: &mut Recipe) -> Result<(), ModelError> {
+    for (name, texture) in &recipe.textures {
+        texture.validate().map_err(|error| error.at_node(name))?;
+    }
+    for skeleton in recipe.skeletons.values_mut() {
+        for joint in &mut skeleton.joints {
+            normalize_transform(&mut joint.transform)?;
+        }
+    }
+    for motion in &mut recipe.motions {
+        match motion {
+            MotionDef::Spin {
+                axis,
+                start_time,
+                duration,
+                start_angle_deg,
+                angle_deg,
+                max_step_deg,
+                ..
+            } => {
+                normalize_numbers(axis.iter_mut().chain([
+                    start_time,
+                    duration,
+                    start_angle_deg,
+                    angle_deg,
+                    max_step_deg,
+                ]))?;
+            }
+            MotionDef::Oscillate {
+                channel,
+                start_time,
+                duration,
+                amplitude,
+                cycles,
+                phase_deg,
+                ..
+            } => {
+                let axis = match channel {
+                    OscillationChannel::Rotate { axis }
+                    | OscillationChannel::Translate { axis }
+                    | OscillationChannel::Scale { axis } => axis,
+                };
+                normalize_numbers(
+                    axis.iter_mut()
+                        .chain([start_time, duration, amplitude, cycles, phase_deg]),
+                )?;
+            }
+            MotionDef::Orbit {
+                center,
+                axis,
+                start_time,
+                duration,
+                angle_deg,
+                ..
+            } => {
+                normalize_numbers(
+                    center
+                        .iter_mut()
+                        .chain(axis)
+                        .chain([start_time, duration, angle_deg]),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn normalize_skin(skin: &mut SkinBindDef) -> Result<(), ModelError> {
+    match &mut skin.weights {
+        WeightStrategy::AxisGradient { axis, stops, .. } => normalize_numbers(
+            axis.iter_mut()
+                .chain(stops.iter_mut().map(|stop| &mut stop.coord)),
+        ),
+        WeightStrategy::BoneProximity { falloff, .. } => normalize_numbers([falloff]),
+        _ => Ok(()),
+    }
+}

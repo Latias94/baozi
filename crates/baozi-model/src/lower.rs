@@ -1,26 +1,29 @@
 //! Deterministic Scene lowering and export precision validation.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use baozi_core::{
     AuthoredTransform, Mat4, MeshId, Node, NodeId, Quat, Scene, ValidationError, Vec3,
 };
 
 use crate::budget::{ModelLedger, overflow};
-use crate::compile::{Placement, Shape};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::external::core_affine_to_row_major;
-use crate::material::MaterialSlotId;
-use crate::math::{IDENTITY, Mat4D, Vec3D, invert_affine, mul};
+use crate::math::{Mat4D, Vec3D};
+use crate::mating::MatingRelation;
 use crate::recipe::TransformDef;
 use crate::socket::Socket;
 
 mod animation;
 mod assembly;
 mod geometry;
+mod mating;
 mod normals;
+mod placement;
 mod precision;
+mod rig;
+mod tangents;
 
 pub(crate) use normals::smooth_corner_normals;
 pub use precision::validate_f32_quantization_safety;
@@ -31,18 +34,13 @@ pub(crate) struct SceneLowerer<'control> {
     pub(crate) ledger: ModelLedger,
     pub(crate) sockets: BTreeMap<String, Socket>,
     pub(crate) seams: usize,
+    pub(crate) mating_relations: Vec<MatingRelation>,
+    pending_mates: Vec<mating::PendingMating>,
     control: CsgControl<'control>,
     smooth_angle_deg: f64,
     named: BTreeMap<String, NodeId>,
-}
-
-struct Context<'a> {
-    parent: Option<NodeId>,
-    exact: Mat4D,
-    actual: Mat4D,
-    inherited_material: Option<MaterialSlotId>,
-    path: &'a str,
-    depth: usize,
+    rig_targets: rig::RigTargets,
+    pub(crate) skeletons: Arc<crate::rig::ValidatedSkeletons>,
 }
 
 impl<'control> SceneLowerer<'control> {
@@ -57,161 +55,41 @@ impl<'control> SceneLowerer<'control> {
             ledger,
             sockets: BTreeMap::new(),
             seams: 0,
+            mating_relations: Vec::new(),
+            pending_mates: Vec::new(),
             control,
             smooth_angle_deg,
             named: BTreeMap::new(),
+            rig_targets: rig::RigTargets::default(),
+            skeletons: Default::default(),
         }
     }
 
-    pub(crate) fn root(&mut self, root: &Placement, index: usize) -> Result<(), ModelError> {
-        let path = format!("@{index}");
-        self.placement(
-            root,
-            &Context {
-                parent: None,
-                exact: IDENTITY,
-                actual: IDENTITY,
-                inherited_material: None,
-                path: &path,
-                depth: 1,
-            },
-        )
-    }
-
-    fn placement(
-        &mut self,
-        placement: &Placement,
-        context: &Context<'_>,
-    ) -> Result<(), ModelError> {
-        self.control.check()?;
-        self.ledger.check_depth(context.depth)?;
+    fn add_node(&mut self, parent: Option<NodeId>, node: Node) -> Result<NodeId, ModelError> {
         self.ledger.charge_instances(1)?;
         self.ledger.charge_buffer(1, size_of::<Node>())?;
-        let mut node = Node::new();
-        node.name.clone_from(&placement.name);
-        let path = if let Some(name) = &placement.name {
-            if name.is_empty() || name.contains('/') || name.starts_with('@') {
-                return Err(ModelError::new(
-                    ModelErrorKind::InvalidRecipe,
-                    "placement name must be nonempty, contain no slash, and not start with '@'",
-                )
-                .at_node(name));
-            }
-            if context.parent.is_none() {
-                name.clone()
-            } else {
-                format!("{}/{name}", context.path)
-            }
+        if let Some(parent) = parent {
+            self.scene.add_child_node(parent, node).map_err(scene_error)
         } else {
-            context.path.to_owned()
-        };
-        if let Some(authored) = placement.authored {
-            node.transform = core_trs(authored)?;
+            Ok(self.scene.add_root_node(node))
         }
-        let local_actual = core_affine_to_row_major(node.transform.to_matrix());
-        let actual = mul(&context.actual, &local_actual);
-        let exact = mul(&context.exact, &placement.mat);
-        let geometry_exact = mul(&exact, &placement.value.mat);
-        let residual = mul(&invert_affine(&actual)?, &geometry_exact);
-        let material = context.inherited_material.or(placement.material);
-        let id = if let Some(parent) = context.parent {
-            self.scene
-                .add_child_node(parent, node)
-                .map_err(scene_error)?
-        } else {
-            self.scene.add_root_node(node)
-        };
-        if let Some(name) = &placement.name
-            && self.named.insert(name.clone(), id).is_some()
-        {
+    }
+
+    fn animation_target(&self, name: &str) -> Result<NodeId, ModelError> {
+        let joint = self.rig_targets.resolve(name)?;
+        let placement = self.named.get(name).copied();
+        if joint.is_some() && placement.is_some() {
             return Err(ModelError::new(
-                ModelErrorKind::DuplicateName,
-                format!("duplicate placement {name:?}"),
+                ModelErrorKind::InvalidRecipe,
+                format!("ambiguous animation target {name:?}; use <instance_name>/<joint_name>"),
             ));
         }
-        self.ledger
-            .charge_buffer(placement.value.sockets.len(), size_of::<Socket>())?;
-        for (name, socket) in placement.value.sockets.iter() {
-            let socket = socket.transform(&geometry_exact)?;
-            let socket_path = format!("{path}/{name}");
-            match self.sockets.entry(socket_path) {
-                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(socket),
-                std::collections::btree_map::Entry::Occupied(entry) => {
-                    return Err(ModelError::new(
-                        ModelErrorKind::DuplicateName,
-                        format!("duplicate socket path {:?}", entry.key()),
-                    ));
-                }
-            };
-        }
-        match &placement.value.shape {
-            Shape::Polygon(mesh, counts) => {
-                self.bill_surface(*counts)?;
-                let logical = geometry::polygon_mesh(
-                    mesh,
-                    &residual,
-                    &geometry_exact,
-                    material,
-                    self.smooth_angle_deg,
-                    self.control,
-                )?;
-                self.add_mesh(id, logical)?;
-            }
-            Shape::Solid(solid) => {
-                self.bill_surface(solid.geometry_counts())?;
-                let mut surface = solid
-                    .transform(&geometry_exact)?
-                    .reconstruct_surface(self.smooth_angle_deg)?;
-                self.seams = self
-                    .seams
-                    .checked_add(surface.boolean_seam_edge_count)
-                    .ok_or_else(overflow)?;
-                if !surface.triangles.is_empty() {
-                    geometry::rebase_surface(&mut surface, &actual)?;
-                    self.add_mesh(id, geometry::surface_mesh(surface, material)?)?;
-                }
-            }
-            Shape::Group(_) => {}
-            Shape::External(scene) => self.external(scene, id, &residual, material)?,
-        }
-        let group_children = match &placement.value.shape {
-            Shape::Group(children) => children.as_ref(),
-            _ => &[],
-        };
-        let children = group_children
-            .iter()
-            .enumerate()
-            .map(|(index, child)| (index, child, geometry_exact))
-            .chain(
-                placement
-                    .children
-                    .iter()
-                    .enumerate()
-                    .map(|(index, child)| (index, child, exact)),
-            );
-        let mut anonymous_index = 0;
-        for (index, child, exact) in children {
-            let index = if child.name.is_none() {
-                let next = anonymous_index;
-                anonymous_index += 1;
-                next
-            } else {
-                index
-            };
-            let child_path = format!("{path}/@{index}");
-            self.placement(
-                child,
-                &Context {
-                    parent: Some(id),
-                    exact,
-                    actual,
-                    inherited_material: material,
-                    path: &child_path,
-                    depth: context.depth + 1,
-                },
-            )?;
-        }
-        Ok(())
+        joint.or(placement).ok_or_else(|| {
+            ModelError::new(
+                ModelErrorKind::UnknownReference,
+                format!("unknown animation placement or joint {name:?}"),
+            )
+        })
     }
 
     fn bill_surface(&mut self, (vertices, triangles): (usize, usize)) -> Result<(), ModelError> {
@@ -224,14 +102,22 @@ impl<'control> SceneLowerer<'control> {
         &mut self,
         node: NodeId,
         mut mesh: baozi_core::LogicalMesh,
-    ) -> Result<(), ModelError> {
-        mesh.name.clone_from(&self.scene[node].name);
+    ) -> Result<baozi_core::MeshInstanceId, ModelError> {
+        if mesh.name.is_none() {
+            mesh.name.clone_from(&self.scene[node].name);
+        }
+        for primitive in &mut mesh.primitives {
+            if primitive.material.is_some_and(|material| {
+                self.scene[material]
+                    .bindings_for(baozi_core::TextureRole::Normal)
+                    .any(|binding| binding.uv_set == 0)
+            }) {
+                tangents::generate(primitive, &mut self.ledger, self.control)?;
+            }
+        }
         let id = MeshId::new(u32::try_from(self.scene.meshes.len()).map_err(|_| overflow())?);
         self.scene.meshes.push(mesh);
-        self.scene
-            .add_mesh_instance(node, id)
-            .map_err(scene_error)?;
-        Ok(())
+        self.scene.add_mesh_instance(node, id).map_err(scene_error)
     }
 }
 

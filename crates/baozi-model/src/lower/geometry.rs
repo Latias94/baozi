@@ -1,17 +1,24 @@
 use std::collections::BTreeMap;
 
 use baozi_core::{
-    AttributeDomain, LogicalMesh, MaterialId, Positions, Primitive, TexcoordChannel,
+    AttributeDomain, InfluenceRows, LogicalMesh, MaterialId, Positions, Primitive, TexcoordChannel,
     TexcoordValues, TopologyKind, TypedAttribute,
 };
 
 use super::{narrow, smooth_corner_normals};
-use crate::budget::overflow;
-use crate::csg::{CsgControl, Surface, SurfaceTriangle};
-use crate::error::ModelError;
-use crate::material::{MaterialSlotId, UvScaleMode};
+use crate::budget::{ModelLedger, overflow};
+use crate::csg::{CsgControl, ProvenanceTable, Surface, SurfaceTriangle};
+use crate::error::{ModelError, ModelErrorKind};
+use crate::material::{FaceMeta, MaterialSlotId, TagInterner, UvScaleMode};
 use crate::math::{Mat4D, Vec3D, det3, dot, invert_affine, is_finite, normalize, transform_point};
 use crate::mesh::{FaceId, PolyMesh};
+use crate::rig::{PreparedWeights, WeightRow};
+
+pub(super) struct SkinGeometry<'a> {
+    pub(super) weights: &'a PreparedWeights,
+    pub(super) provenance: Option<&'a ProvenanceTable>,
+    pub(super) ledger: &'a mut ModelLedger,
+}
 
 pub(super) fn polygon_mesh(
     mesh: &PolyMesh,
@@ -20,6 +27,7 @@ pub(super) fn polygon_mesh(
     material: Option<MaterialSlotId>,
     angle: f64,
     control: CsgControl<'_>,
+    skin: Option<SkinGeometry<'_>>,
 ) -> Result<LogicalMesh, ModelError> {
     invert_affine(residual)?;
     let positions = mesh
@@ -67,17 +75,20 @@ pub(super) fn polygon_mesh(
             });
         }
     }
-    let normals = smooth_corner_normals(&positions, &indices, &groups, angle)?;
+    let normals = smooth_corner_normals(&positions, &indices, &groups, angle, mesh.hard_edges())?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
         triangle.normals = normals;
     }
-    surface_mesh(
+    lower_surface(
         Surface {
             positions,
             triangles,
             boolean_seam_edge_count: 0,
         },
         material,
+        control,
+        skin,
+        Some(mesh),
     )
 }
 
@@ -108,14 +119,64 @@ pub(super) fn rebase_surface(surface: &mut Surface, actual: &Mat4D) -> Result<()
 pub(super) fn surface_mesh(
     surface: Surface,
     material: Option<MaterialSlotId>,
+    control: CsgControl<'_>,
+    skin: Option<SkinGeometry<'_>>,
 ) -> Result<LogicalMesh, ModelError> {
+    lower_surface(surface, material, control, skin, None)
+}
+
+fn lower_surface(
+    surface: Surface,
+    material: Option<MaterialSlotId>,
+    control: CsgControl<'_>,
+    mut skin: Option<SkinGeometry<'_>>,
+    polygon: Option<&PolyMesh>,
+) -> Result<LogicalMesh, ModelError> {
+    let mut seen_vertices = Vec::new();
+    let vertex_rows = if let Some(skin) = &mut skin {
+        skin.ledger
+            .charge_buffer(surface.positions.len(), size_of::<bool>())?;
+        seen_vertices.resize(surface.positions.len(), false);
+        skin.weights
+            .vertex_rows(&surface.positions, skin.ledger, control)?
+    } else {
+        None
+    };
+    let mut face_rows = BTreeMap::<(u32, FaceId), WeightRow>::new();
     let mut partitions = BTreeMap::<MaterialSlotId, PrimitiveBuffers>::new();
-    for tri in surface.triangles {
+    for (ordinal, tri) in surface.triangles.into_iter().enumerate() {
+        if ordinal.is_multiple_of(256) {
+            control.check()?;
+        }
+        let rows = if let Some(rows) = &vertex_rows {
+            tri.vertices.map(|index| rows[index as usize])
+        } else if let Some(skin) = &mut skin {
+            let row = match face_rows.entry((tri.run_original_id, tri.face_id)) {
+                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    skin.ledger
+                        .charge_buffer(1, size_of::<((u32, FaceId), WeightRow)>() + 24)?;
+                    let (face, tags) = source_face(&tri, polygon, skin.provenance)?;
+                    *entry.insert(skin.weights.face_row(face, tags, skin.ledger)?)
+                }
+            };
+            [row; 3]
+        } else {
+            [WeightRow::default(); 3]
+        };
         let part = partitions
             .entry(material.unwrap_or(tri.material))
             .or_default();
-        for ((index, normal), uv) in tri.vertices.into_iter().zip(tri.normals).zip(tri.uv0) {
-            part.corner(index, surface.positions[index as usize], normal, uv)?;
+        for (corner, index) in tri.vertices.into_iter().enumerate() {
+            part.corner(
+                index,
+                surface.positions[index as usize],
+                tri.normals[corner],
+                tri.uv0[corner],
+                rows[corner],
+                skin.as_mut()
+                    .map(|skin| (&mut *skin.ledger, seen_vertices.as_mut_slice())),
+            )?;
         }
     }
     Ok(LogicalMesh::new(
@@ -126,13 +187,48 @@ pub(super) fn surface_mesh(
     ))
 }
 
+fn source_face<'a>(
+    triangle: &SurfaceTriangle,
+    polygon: Option<&'a PolyMesh>,
+    provenance: Option<&'a ProvenanceTable>,
+) -> Result<(&'a FaceMeta, &'a TagInterner), ModelError> {
+    let missing = || {
+        ModelError::new(
+            ModelErrorKind::UnknownProvenance,
+            format!(
+                "missing source face {} in original run {}",
+                triangle.face_id.0, triangle.run_original_id
+            ),
+        )
+    };
+    if let Some(mesh) = polygon {
+        let face = mesh
+            .faces
+            .get(triangle.face_id.0 as usize)
+            .ok_or_else(missing)?;
+        return Ok((&face.meta, &mesh.tags));
+    }
+    let run = provenance
+        .and_then(|table| table.runs.get(&triangle.run_original_id))
+        .ok_or_else(missing)?;
+    // Backend import writes source triangles in logical face order; all triangles
+    // from one polygon have the same face metadata.
+    let index = run
+        .leaf
+        .triangles
+        .binary_search_by_key(&triangle.face_id, |source| source.face_id)
+        .map_err(|_| missing())?;
+    Ok((&run.leaf.triangles[index].meta, &run.leaf.tags))
+}
+
 #[derive(Default)]
 struct PrimitiveBuffers {
-    remap: BTreeMap<u32, u32>,
+    remap: BTreeMap<(u32, WeightRow), u32>,
     positions: Vec<Vec3D>,
     indices: Vec<u32>,
     normals: Vec<[f32; 3]>,
     texcoords: Vec<[f32; 2]>,
+    influences: Option<InfluenceRows>,
 }
 
 impl PrimitiveBuffers {
@@ -142,11 +238,38 @@ impl PrimitiveBuffers {
         position: Vec3D,
         normal: [f32; 3],
         uv: [f32; 2],
+        row: WeightRow,
+        skin: Option<(&mut ModelLedger, &mut [bool])>,
     ) -> Result<(), ModelError> {
-        let index = match self.remap.entry(vertex) {
+        let index = match self.remap.entry((vertex, row)) {
             std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let index = u32::try_from(self.positions.len()).map_err(|_| overflow())?;
+                if let Some((ledger, seen)) = skin {
+                    if seen[vertex as usize] {
+                        // bill_surface has already accounted for the source vertices.
+                        // Every additional copy in this or another material partition
+                        // consumes another delivered vertex.
+                        ledger.charge_geometry(1, 0)?;
+                        ledger.charge_buffer(1, 72)?;
+                    }
+                    ledger.charge_buffer(1, size_of::<WeightRow>() + size_of::<u32>())?;
+                    ledger.charge_buffer(row.entries().count(), size_of::<(u32, f32)>())?;
+                    if self.influences.is_none() {
+                        ledger.charge_buffer(1, size_of::<u32>())?;
+                    }
+                    let influences = self
+                        .influences
+                        .get_or_insert_with(|| InfluenceRows::new(vec![0], Vec::new(), Vec::new()));
+                    for (joint, weight) in row.entries() {
+                        influences.joints.push(joint);
+                        influences.weights.push(weight);
+                    }
+                    influences
+                        .offsets
+                        .push(u32::try_from(influences.joints.len()).map_err(|_| overflow())?);
+                    seen[vertex as usize] = true;
+                }
                 self.positions.push(position);
                 *entry.insert(index)
             }
@@ -166,6 +289,7 @@ impl PrimitiveBuffers {
             AttributeDomain::Corner,
             TexcoordValues::Vec2(self.texcoords),
         ));
+        primitive.influences = self.influences;
         primitive
     }
 }
@@ -193,7 +317,7 @@ mod tests {
         assert!(face.meta.uv_basis.is_some());
         face.corners[0].uv0 = [0.3125, -0.625];
         let control = CsgControl::default();
-        let lowered = polygon_mesh(&mesh, &IDENTITY, &IDENTITY, None, 0.0, control).unwrap();
+        let lowered = polygon_mesh(&mesh, &IDENTITY, &IDENTITY, None, 0.0, control, None).unwrap();
         let primitive = &lowered.primitives[0];
         let TexcoordValues::Vec2(uvs) = &primitive.texcoords[0].values else {
             panic!("expected two-component corner UVs");
@@ -243,7 +367,15 @@ mod tests {
         mesh.positions[7][1] = 1.25;
         let warped = FaceId(3);
         let lower = |mesh: &PolyMesh| {
-            polygon_mesh(mesh, &IDENTITY, &IDENTITY, None, 0.0, CsgControl::default())
+            polygon_mesh(
+                mesh,
+                &IDENTITY,
+                &IDENTITY,
+                None,
+                0.0,
+                CsgControl::default(),
+                None,
+            )
         };
         assert!(lower(&mesh).is_err());
         let corners = &mesh.faces[3].corners;

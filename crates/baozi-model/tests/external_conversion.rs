@@ -70,6 +70,50 @@ fn build(scene: Scene, recipe: &Recipe, budget: &ModelBudget) -> Result<Compiled
 }
 
 #[test]
+fn recipe_normal_override_validates_external_uv0_and_builds_corner_tangents() {
+    let budget = ModelBudget::default();
+    let mut recipe = external_recipe(false, 1);
+    recipe.materials.insert(
+        "coating".into(),
+        baozi_model::material::MaterialDef {
+            normal_texture: Some(baozi_model::texture::TextureSlotDef::new("relief")),
+            ..Default::default()
+        },
+    );
+    recipe.textures.insert(
+        "relief".into(),
+        serde_json::from_value(serde_json::json!({
+            "kind":"normal_map", "width":2, "height":2,
+            "height_source":{"kind":"sine","cycles":[1,1]}
+        }))
+        .unwrap(),
+    );
+    recipe.roots[0].material = Some("coating".into());
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    );
+    primitive.normals = Some(baozi_core::TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.0, 0.0, 1.0]; 3],
+    ));
+    let err = build(scene_with_primitive(primitive.clone()), &recipe, &budget).unwrap_err();
+    assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
+    assert!(err.message.contains("UV set 0"));
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+    ));
+    let model = build(scene_with_primitive(primitive), &recipe, &budget).unwrap();
+    let tangents = model.scene.meshes[0].primitives[0]
+        .tangents
+        .as_ref()
+        .unwrap();
+    assert_eq!(tangents.domain, AttributeDomain::Corner);
+    assert_eq!(tangents.values, [[1.0, 0.0, 0.0, -1.0]; 3]);
+}
+
+#[test]
 fn external_winding_corrects_authored_order_and_reflections() {
     for (handedness, winding, authored_reverse) in [
         (Handedness::RightHanded, FrontFaceWinding::Clockwise, true),

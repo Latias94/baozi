@@ -1,6 +1,6 @@
 //! Wall thickness by exact intersection of offset convex support planes.
 
-use super::{charge_mesh, charge_tags, invalid, plane};
+use super::{charge_mesh, charge_tags, invalid, planar_face};
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
 use crate::material::{FaceMeta, PlanarUvBasis, TagId};
@@ -91,7 +91,16 @@ pub(crate) fn make_shell_with_control(
     let mut supports = Vec::with_capacity(nf);
     for i in 0..nf {
         control.check()?;
-        let (n, origin) = plane(source, FaceId(i as u32), control)?;
+        let id = FaceId(i as u32);
+        let (n, origin) = planar_face(source, id, control)?.ok_or_else(|| {
+            if source.has_tessellation(id) {
+                invalid(format!(
+                    "Shell requires planar supports; face {i} is non-planar and tessellated"
+                ))
+            } else {
+                invalid(format!("face {i} must be planar"))
+            }
+        })?;
         supports.push(Support {
             n,
             origin,

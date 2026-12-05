@@ -5,7 +5,7 @@ use baozi_core::{
 use super::{SceneLowerer, core_matrix, scene_error};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
-use crate::error::ModelError;
+use crate::error::{ModelError, ModelErrorKind};
 use crate::external::{
     convert_external_material_uvs, convert_external_primitive_uvs, reverse_external_winding,
     scene_space_matrix,
@@ -72,10 +72,25 @@ impl SceneLowerer<'_> {
             .roots
             .truncate(self.scene.roots.len() - self.scene[placement_id].children.len());
         if let Some(slot) = material {
+            let material = MaterialId::new(slot.0);
+            let needs_uv0 = !self.scene[material].bindings.is_empty();
+            let needs_tangents = self.scene[material]
+                .bindings_for(baozi_core::TextureRole::Normal)
+                .next()
+                .is_some();
             for id in map.meshes {
                 for primitive in &mut self.scene[id].primitives {
-                    primitive.material = Some(MaterialId::new(slot.0));
+                    if needs_uv0 && primitive.texcoords.is_empty() {
+                        return Err(ModelError::new(
+                            ModelErrorKind::InvalidRecipe,
+                            "procedural material requires UV set 0 on each external primitive",
+                        ));
+                    }
+                    primitive.material = Some(material);
                     primitive.material_variants.clear();
+                    if needs_tangents {
+                        super::tangents::generate(primitive, &mut self.ledger, self.control)?;
+                    }
                 }
             }
         }

@@ -320,6 +320,7 @@ pub(crate) fn make_deform_with_control(
             source.half_edges().len(),
         )?;
         charge_tags(source, ledger, control)?;
+        ledger.charge_buffer(source.hard_edges().len(), 64)?;
         for face in &source.faces {
             control.check()?;
             ledger.charge_buffer(face.meta.tags.len(), 4)?;
