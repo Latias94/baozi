@@ -84,19 +84,34 @@ asset sources.
 The GPU pipeline converts to `SceneSpace::WGPU`, triangulates surfaces, prepares
 vertex attributes and four-influence skin weights, and runs
 `ConvertMaterialsToMetallicRoughness`. `DecodeImagesToRaw` decodes supported
-encoded images within the configured import budgets. The adapter projects base
-color (with a diffuse texture fallback), metallic-roughness, emissive,
-tangent-space normal, and occlusion textures as RGBA8. It packs separate
-metallic and roughness maps when there is no authored packed map and the
-sources have compatible dimensions, UVs, and
-samplers. A missing or omitted map leaves that channel's material factor in
-effect. The adapter logs warnings for bindings it cannot project, including
-separate opacity and height textures. It preserves UV set 0 or 1, a common UV
-transform, channel swizzles, and color versus data interpretation. Samplers
-use the authored filtering and wrapping where supported. Images are shared
-across bindings when they need the same sampler, color interpretation, and
-pixel layout. Authored sRGB vertex RGB is converted to linear values, with
-alpha left unchanged.
+encoded images within the configured import budgets. The adapter maps the
+material factors to `StandardMaterial` fields `base_color`, `metallic`,
+`perceptual_roughness`, `ior`, `specular_transmission`, `clearcoat`, and
+`clearcoat_perceptual_roughness`. It derives `reflectance` from IOR and
+multiplies emissive RGB by the authored emissive strength.
+
+The adapter projects base color (with a diffuse texture fallback),
+metallic-roughness, emissive, tangent-space normal, and occlusion textures as
+RGBA8. Transmission and clearcoat use their scalar factors only. Their texture
+bindings, including clearcoat normals, produce projection warnings. The adapter
+packs compatible metallic and roughness maps when no packed map is authored.
+Packing requires matching dimensions, UVs, and samplers. A missing or omitted
+map leaves that channel's material factor in effect.
+
+Each supported slot uses UV set 0 or 1. The first projected binding sets the
+shared material UV transform. Additional layers, bindings with a conflicting
+transform, and unsupported slots such as separate opacity and height produce
+projection warnings. The adapter preserves channel swizzles and color versus
+data interpretation and applies normal scale and occlusion strength to the
+uploaded texels. Samplers use the authored filtering and wrapping where
+supported. Images are shared across bindings with the same sampler, color
+interpretation, and pixel layout. Authored sRGB vertex RGB is converted to
+linear values, with alpha left unchanged.
+
+For glTF, Baozi uses the authored `KHR_texture_transform` rotation. Bevy
+0.20.1's native `GltfPlugin` negates that rotation. With an IOR of `1.25`
+and no specular extension, Baozi sets `reflectance` to `5/18` while the
+native loader keeps the `StandardMaterial` default of `0.5`.
 
 Load the main `WorldAsset` without a label. Use `#Mesh0/Primitive0`, `#Material0`,
 `#Animation0`, and `#Skin0/InverseBindposes` for individual assets. Indices are
@@ -137,15 +152,13 @@ palette. Morph target deltas are stored in Bevy meshes. Child meshes reference t
 placement's `MorphWeights`, which Bevy's `WeightsCurve` animates directly.
 Node visibility propagates through the hierarchy to mesh placements.
 
-This is a runtime projection, not an interchange round trip. It does not
-project source cameras, lights, material variants, extra material lobes, sparse
-morph animation channels, or animation pointers. Texture layers and independent
-per-map UV transforms that cannot be represented by `StandardMaterial` are not
-baked. Color and data images have one mip level, and border/decal wrapping falls
-back to clamp-to-edge. Animation uses endpoint clamping. Non-TRS matrices,
-skinned batches with nonidentity placements, and skinned primitives with empty
-or all-zero influence rows are rejected. Enable the optional `draco` feature for
-Draco-compressed glTF meshes; the adapter does not transcode KTX2 textures into raw pixels.
+The runtime projection omits source cameras, lights, material variants, sparse
+morph animation channels, and animation pointers. Color and data images have one
+mip level, and border/decal wrapping falls back to clamp-to-edge. Animation uses
+endpoint clamping. The loader rejects non-TRS matrices, skinned batches with
+nonidentity placements, and skinned primitives with empty or all-zero influence
+rows. Enable the optional `draco` feature for Draco-compressed glTF meshes. The
+adapter does not transcode KTX2 textures into raw pixels.
 
 ## Run the viewer
 

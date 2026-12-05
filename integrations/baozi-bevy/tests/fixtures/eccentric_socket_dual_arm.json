@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "Eccentric Socket Dual Arm",
+  "defs": {
+    "body": {"op": "box", "size": [4, 2, 2]},
+    "carrier": {"op": "define_sockets", "source": "body", "sockets": [
+      {"name": "left", "origin": [-2, 0, 0], "up": [0, 1, 0], "forward": [0, 0, 1]},
+      {"name": "right", "origin": [2, 0, 0], "up": [0, 1, 0], "forward": [0, 0, 1]}
+    ]},
+    "box_arm": {"op": "box", "size": [2, 2, 2]},
+    "arm": {"op": "define_sockets", "source": "box_arm", "sockets": [
+      {"name": "left_inboard", "origin": [1, 0, 0], "up": [0, 1, 0], "forward": [0, 0, 1]},
+      {"name": "right_inboard", "origin": [-1, 0, 0], "up": [0, 1, 0], "forward": [0, 0, 1]}
+    ]}
+  },
+  "roots": [{
+    "source": "carrier", "name": "Carrier",
+    "transform": {"translate": [10, 7, -2], "rotate_deg": [0, 0, 90], "scale": [2, 1, 0.5]},
+    "children": [
+      {"source": "arm", "name": "LeftArm", "transform": {"scale": [1.25, 0.5, 2]},
+        "attach": {"kind": "socket", "parent_socket": {"named": "left"},
+          "child_socket": {"named": "left_inboard"}, "gap": 0.25},
+        "skin": {"skeleton": "hinge", "weights": {"kind": "rigid", "joint": "Elbow"}}},
+      {"source": "arm", "name": "RightArm",
+        "attach": {"kind": "socket", "parent_socket": {"named": "right"},
+          "child_socket": {"named": "right_inboard"}, "gap": -0.125},
+        "skin": {"skeleton": "hinge", "weights": {"kind": "rigid", "joint": "Elbow"}}}
+    ]
+  }],
+  "skeletons": {"hinge": {"joints": [
+    {"name": "Base"}, {"name": "Elbow", "parent": "Base", "transform": {"translate": [0.5, 0, 0]}}
+  ]}},
+  "motions": [
+    {"kind": "spin", "clip": "Cycle", "target": "LeftArm", "axis": [0, 0, 1],
+      "start_time": 0, "duration": 0.25, "start_angle_deg": 0, "angle_deg": 90},
+    {"kind": "spin", "clip": "Cycle", "target": "LeftArm/Elbow", "axis": [0, 0, 1],
+      "start_time": 0, "duration": 0.25, "start_angle_deg": 0, "angle_deg": -90}
+  ]
+}

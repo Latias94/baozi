@@ -70,7 +70,8 @@ pub(crate) fn read_asset(
     importer.read_asset(&io, &primary)
 }
 
-pub(crate) fn assert_export_losses(report: &ExportReport, expected: &[&str]) {
+/// Asserts the exact export diagnostic multiset and a non-truncated loss report.
+pub fn assert_export_losses(report: &ExportReport, expected: &[&str]) {
     assert!(!report.diagnostics_truncated(), "{report:?}");
     let mut actual: Vec<_> = report
         .diagnostics

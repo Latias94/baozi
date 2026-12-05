@@ -3,10 +3,12 @@
 use std::collections::BTreeSet;
 
 use baozi::export::UsdEncoding;
-use baozi::scene::AuthoredTransform;
-use baozi::{AssetPath, ExportReport, ExportedAssets, ImportMode, Importer, MemoryAssetIo, Scene};
+use baozi::scene::{
+    AnimationTarget, AuthoredTransform, Material, TextureChannel, TextureChannelSwizzle,
+    TextureRole,
+};
 use semantic_oracle::cohort::{GltfLayout, build_downstream_cohort};
-use semantic_oracle::{OracleCheck, SemanticGroundTruth};
+use semantic_oracle::{OracleCheck, SemanticGroundTruth, assert_export_losses};
 
 const IDS: [&str; 8] = [
     "m2_procedural_packed",
@@ -33,12 +35,124 @@ fn usd_cells_have_stable_metadata_and_reimport() {
             .export_usd(cell.encoding)
             .unwrap_or_else(|error| panic!("{}: {error}", cell.case_id));
         assert_eq!(assets.primary_name, cell.case_id);
-        exact_losses(&report, cell.expected_loss_codes, &cell.case_id);
-        let (again, _) = source.export_usd(cell.encoding).unwrap();
+        assert_export_losses(&report, cell.expected_loss_codes);
+        let (again, again_report) = source.export_usd(cell.encoding).unwrap();
+        assert_export_losses(&again_report, cell.expected_loss_codes);
         assert_eq!(assets, again, "{}", cell.case_id);
         source
             .verify_usd_reimport(cell, &assets)
             .unwrap_or_else(|error| panic!("{}: {error}", cell.case_id));
+    }
+}
+
+#[test]
+fn m4_cohorts_require_playback_probes_in_every_layout() {
+    for mut source in build_downstream_cohort()
+        .sources
+        .into_iter()
+        .filter(|source| matches!(source.case_id, "m4_strict_universal" | "m4_full_showcase"))
+    {
+        for time in [0.0, 0.0625, 0.25, 0.5, 0.75, 1.0] {
+            let probes = &source.truth.animation_probes;
+            assert!(
+                probes
+                    .iter()
+                    .any(|probe| { probe.node_name == "Rotor" && probe.time_seconds == time }),
+                "{}: missing rotor probe at {time}s",
+                source.case_id
+            );
+            assert!(
+                probes
+                    .iter()
+                    .any(|probe| { probe.skinned_vertex.is_some() && probe.time_seconds == time }),
+                "{}: missing skinned vertex probe at {time}s",
+                source.case_id
+            );
+        }
+        for cell in &source.usd_cells {
+            assert_eq!(cell.animation_probes, source.truth.animation_probes);
+        }
+        let rotor = source
+            .scene
+            .nodes_iter()
+            .find_map(|(id, node)| (node.name.as_deref() == Some("Rotor")).then_some(id))
+            .unwrap();
+        source.scene.animations[0]
+            .channels
+            .retain(|channel| channel.target != AnimationTarget::NodeRotation(rotor));
+        for layout in [GltfLayout::Glb, GltfLayout::Embedded, GltfLayout::Separate] {
+            let (assets, report) = source.export_gltf(layout).unwrap();
+            assert_export_losses(&report, &source.truth.expected_loss_codes);
+            assert_eq!(
+                source.verify_gltf_reimport(&assets).unwrap_err().check,
+                OracleCheck::Animation,
+                "{}: {layout:?} accepted a frozen rotor",
+                source.case_id
+            );
+        }
+        for cell in &source.usd_cells {
+            let (assets, report) = source.export_usd(cell.encoding).unwrap();
+            assert_export_losses(&report, cell.expected_loss_codes);
+            assert_eq!(
+                source.verify_usd_reimport(cell, &assets).unwrap_err().check,
+                OracleCheck::Animation,
+                "{}: accepted a frozen rotor",
+                cell.case_id
+            );
+        }
+    }
+}
+
+#[test]
+fn full_usd_material_reimport_rejects_changed_preserved_inputs_with_the_same_losses() {
+    let mut source = build_downstream_cohort()
+        .sources
+        .into_iter()
+        .find(|source| source.case_id == "m4_full_showcase")
+        .unwrap();
+    let index = source
+        .scene
+        .materials
+        .iter()
+        .position(|material| material.name.as_deref() == Some("Coated"))
+        .unwrap();
+    let original = source.scene.materials[index].clone();
+    type MaterialMutation = (&'static str, fn(&mut Material));
+    let mutations: [MaterialMutation; 5] = [
+        ("IOR", |material| material.ior = Some(1.25)),
+        ("clearcoat factor", |material| {
+            material.clearcoat.as_mut().unwrap().factor = 0.75
+        }),
+        ("clearcoat roughness", |material| {
+            material.clearcoat.as_mut().unwrap().roughness = 0.5
+        }),
+        ("emission", |material| {
+            material.emissive = [0.5, 0.25, 0.125]
+        }),
+        ("ORM channel", |material| {
+            material
+                .bindings
+                .iter_mut()
+                .find(|binding| binding.role == TextureRole::MetallicRoughness)
+                .unwrap()
+                .swizzle =
+                TextureChannelSwizzle::Two([TextureChannel::Green, TextureChannel::Blue]);
+        }),
+    ];
+    for (label, mutate) in mutations {
+        source.scene.materials[index] = original.clone();
+        mutate(&mut source.scene.materials[index]);
+        for cell in &source.usd_cells {
+            let (assets, report) = source.export_usd(cell.encoding).unwrap();
+            assert_export_losses(&report, cell.expected_loss_codes);
+            let error = source.verify_usd_reimport(cell, &assets).unwrap_err();
+            assert_eq!(
+                error.check,
+                OracleCheck::Faces,
+                "{}: {label}: {error}",
+                cell.case_id
+            );
+        }
     }
 }
 
@@ -62,7 +176,7 @@ fn usd_animation_probes_reject_the_static_mesh_and_materials_in_all_encodings() 
     for cell in &source.usd_cells {
         assert_eq!(cell.animation_probes.len(), 9, "{}", cell.case_id);
         let (assets, report) = source.export_usd(cell.encoding).unwrap();
-        exact_losses(&report, &[], &cell.case_id);
+        assert_export_losses(&report, &[]);
         let mut static_cell = cell.clone();
         static_cell.animation_probes.clear();
         source.verify_usd_reimport(&static_cell, &assets).unwrap();
@@ -112,7 +226,7 @@ fn usd_instance_checks_reject_an_interior_placement_moved_within_the_same_bounds
 
     for cell in &source.usd_cells {
         let (assets, report) = source.export_usd(cell.encoding).unwrap();
-        exact_losses(&report, cell.expected_loss_codes, &cell.case_id);
+        assert_export_losses(&report, cell.expected_loss_codes);
         assert_eq!(
             source.verify_usd_reimport(cell, &assets).unwrap_err().check,
             OracleCheck::Bounds
@@ -146,8 +260,9 @@ fn three_gltf_layouts_are_stable_and_keep_the_source_semantics() {
             let (assets, report) = source
                 .export_gltf(layout)
                 .unwrap_or_else(|error| panic!("{case}: {error}"));
-            exact_losses(&report, &source.truth.expected_loss_codes, &case);
-            let (again, _) = source.export_gltf(layout).unwrap();
+            assert_export_losses(&report, &source.truth.expected_loss_codes);
+            let (again, again_report) = source.export_gltf(layout).unwrap();
+            assert_export_losses(&again_report, &source.truth.expected_loss_codes);
             assert_eq!(assets, again, "{case}");
             let mut sidecars: Vec<_> = assets
                 .sidecars
@@ -172,37 +287,8 @@ fn three_gltf_layouts_are_stable_and_keep_the_source_semantics() {
                 GltfLayout::Separate => {}
             }
             source
-                .truth
-                .verify(&reimport(&assets))
+                .verify_gltf_reimport(&assets)
                 .unwrap_or_else(|error| panic!("{case}: {error}"));
         }
     }
-}
-
-fn reimport(assets: &ExportedAssets) -> Scene {
-    let primary = AssetPath::new(&assets.primary_name).unwrap();
-    let mut io = MemoryAssetIo::new();
-    for (name, bytes) in &assets.sidecars {
-        io.insert(primary.resolve_from_file(name).unwrap(), bytes.clone());
-    }
-    io.insert(primary.clone(), assets.primary.clone());
-    Importer::default()
-        .with_mode(ImportMode::Strict)
-        .read_asset(&io, &primary)
-        .unwrap_or_else(|error| panic!("{}: {error}", assets.primary_name))
-        .scene
-}
-
-fn exact_losses(report: &ExportReport, expected: &[&str], case: &str) {
-    let mut actual: Vec<_> = report
-        .diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.code)
-        .collect();
-    actual.sort_unstable();
-    let mut expected = expected.to_vec();
-    expected.sort_unstable();
-    assert_eq!(actual, expected, "{case} {report:?}");
-    assert_eq!(report.loss_occurred(), !expected.is_empty(), "{case}");
-    assert!(!report.diagnostics_truncated(), "{case}");
 }

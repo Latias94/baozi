@@ -21,7 +21,8 @@ pub struct AnimationProbeTruth {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkinnedVertexTruth {
     pub primitive_index: usize,
-    pub vertex_index: usize,
+    /// Mesh-local position in the comparison space, independent of vertex packing.
+    pub local_position_m: [f64; 3],
     pub world_position_m: [f64; 3],
 }
 
@@ -43,8 +44,24 @@ pub(super) fn verify(scene: &Scene, probes: &[AnimationProbeTruth]) -> Result<()
         let clip = AnimationClipId::try_from(probe.clip_index)
             .map_err(|error| failure(&error.to_string()))?;
         let mut matches = scene.nodes_iter().filter(|(id, node)| {
-            node.name.as_deref() == Some(&probe.node_name)
-                && (!probe.skin_joint || scene.skins.iter().any(|skin| skin.joints.contains(id)))
+            if node.name.as_deref() != Some(&probe.node_name) {
+                return false;
+            }
+            if probe.skin_joint {
+                return scene.skins.iter().any(|skin| skin.joints.contains(id));
+            }
+            // A USD skin can have a second, skeleton-only branch with the
+            // same label. Resolve the branch containing the actual skin draw.
+            if probe.skinned_vertex.is_some()
+                && !sole_mesh_attachment(scene, *id).is_some_and(|mesh| scene[mesh].skin.is_some())
+            {
+                return false;
+            }
+            // USD may give its explicit Mesh child the name of the containing
+            // transform as well. The world-frame probe refers to the wrapper.
+            node.mesh_instances.is_empty()
+                || !std::iter::successors(node.parent, |&parent| scene[parent].parent)
+                    .any(|parent| scene[parent].name.as_deref() == Some(&probe.node_name))
         });
         let (node_id, _) = matches
             .next()
@@ -85,16 +102,27 @@ pub(super) fn verify(scene: &Scene, probes: &[AnimationProbeTruth]) -> Result<()
                     &mut evaluated,
                 )
                 .map_err(|error| failure(&error.to_string()))?;
-            let actual = evaluated
-                .positions_f64()
-                .get(vertex.vertex_index)
-                .map(|&point| space.point(point))
-                .ok_or_else(|| failure("missing probe vertex"))?;
-            if !point_close(actual, vertex.world_position_m) {
-                return Err(failure(&format!(
-                    "expected vertex {:?}, got {actual:?}",
-                    vertex.world_position_m
-                )));
+            let primitive = &scene[scene[instance].mesh].primitives[vertex.primitive_index];
+            let mut found = false;
+            for corner in 0..primitive.corner_count() {
+                let index = primitive.vertex_index(corner);
+                if !point_close(
+                    space.point(primitive.positions.get_f64(index)),
+                    vertex.local_position_m,
+                ) {
+                    continue;
+                }
+                found = true;
+                let actual = space.point(evaluated.positions_f64()[index]);
+                if !point_close(actual, vertex.world_position_m) {
+                    return Err(failure(&format!(
+                        "expected vertex {:?}, got {actual:?}",
+                        vertex.world_position_m
+                    )));
+                }
+            }
+            if !found {
+                return Err(failure("missing drawn probe vertex"));
             }
         }
     }

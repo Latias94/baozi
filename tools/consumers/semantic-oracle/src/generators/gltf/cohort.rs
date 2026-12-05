@@ -234,7 +234,7 @@ pub(crate) fn skinned_cohort_scene() -> (Scene, Vec<AnimationProbeTruth>) {
                 [0.0; 3],
                 Some(SkinnedVertexTruth {
                     primitive_index: 0,
-                    vertex_index: 2,
+                    local_position_m: [1.0, 1.0, 0.0],
                     world_position_m: [1.0 + root_x, 1.0, 0.75 * tip_z],
                 }),
             ),

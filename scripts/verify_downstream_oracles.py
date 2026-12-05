@@ -14,6 +14,13 @@ size, and row-major RGBA8 pixels for PNG or RGB8 pixels and per-channel toleranc
 for JPEG. Animated cases can additionally specify the named clip, rotor track,
 marker and skin probes under `expected.animation`, and material factors per draw.
 Cached `visual_diff` rows map both compared case IDs to SHA-256 hashes under `assets`.
+Rows with `loss_codes` also record `asset_sha256` for the exported file. The built-in
+IDs `m4/glb`, `m4/usdz`, and `m4/universal/glb` require fixed expectations and loss
+records. Each M4 GLB permits at most one `NODE_SKINNED_MESH_NON_ROOT` warning.
+
+The Universal M4 GLB uses `build` to write an intermediate f32 glTF with exactly
+one position precision diagnostic, then `convert --strict --loss-policy strict`
+to produce the final GLB with empty import, postprocess, and export diagnostics.
 """
 
 import argparse
@@ -39,6 +46,14 @@ CLASSES = ("geometry-only", "textured", "draco-required")
 MANIFEST = "manifest.json"
 DRACO_EXTENSION = "KHR_draco_mesh_compression"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+M4_UNIVERSAL_GLB = "m4/universal/glb"
+M4_LOSS_CODES = {
+    "m4/glb": ("gltf.position_precision",),
+    "m4/usdz": ("usd.clearcoat_normal", "usd.material_factors", "usd.position_precision", "usd.tangent_frame"),
+    M4_UNIVERSAL_GLB: (),
+}
+M4_GLB_WARNINGS = ("NODE_SKINNED_MESH_NON_ROOT",)
+M4_SAMPLE_TIMES = (0, 0.0625, 0.25, 0.5, 0.75, 1)
 
 
 class OracleError(Exception):
@@ -428,50 +443,103 @@ def plate_expectation(*, textured=False):
     return expected([[2, 3, 4], [4, 4, 4]], plate, images=images)
 
 
-def m4_expectation():
+def m4_expectation(*, universal=False):
     orange, blue = [255, 137, 0, 255], [0, 188, 255, 255]
 
     def png(width, height, rgba):
         return dict(mime="image/png", width=width, height=height, rgba=rgba)
 
-    images = [
-        png(2, 2, orange + blue + blue + orange),
-        png(2, 1, [0, 255, 0, 255, 255, 0, 0, 255]),
-        png(1, 4, [128, 170, 248, 255] + [128, 85, 248, 255] * 2 + [128, 170, 248, 255]),
-        png(1, 1, [51, 102, 204, 255]),
-    ]
-    bindings = {slot: {"image": index, "channel": 0} for slot, index in (
-        ("baseColorTexture", 0), ("emissiveTexture", 1), ("normalTexture", 2),
-        ("metallicRoughnessTexture", 3), ("occlusionTexture", 3),
-    )}
+    images = [png(2, 2, orange + blue + blue + orange)]
+    slots = {"baseColorTexture": 0}
+    blade_bindings = {}
+    if not universal:
+        images.extend([
+            png(2, 1, [0, 255, 0, 255, 255, 0, 0, 255]),
+            png(1, 4, [128, 170, 248, 255] + [128, 85, 248, 255] * 2 + [128, 170, 248, 255]),
+        ])
+        slots.update(emissiveTexture=1, normalTexture=2)
+        blade_bindings["normalTexture"] = {"image": 2, "channel": 0}
+    slots.update(metallicRoughnessTexture=len(images), occlusionTexture=len(images))
+    images.append(png(1, 1, [51, 102, 204, 255]))
+    bindings = {slot: {"image": index, "channel": 0} for slot, index in slots.items()}
+    coating = {"color": [0.75, 0.5, 0.25], "metalness": 0.5, "roughness": 0.75, "ior": 1.375}
+    if universal:
+        coating.update(emissive=[0, 0, 0], emissiveIntensity=1, transmission=0, clearcoat=0, clearcoatRoughness=0)
+    else:
+        coating.update(emissive=[0.25, 0.5, 0.125], emissiveIntensity=3, transmission=0.25,
+                       clearcoat=0.5, clearcoatRoughness=0.25)
     tip = [1, 0.25, 0.25]
+    beacon = [0.25, 0.25, 0.25]
     primitives = [
-        dict(primitive_expectation(0, 48, ([0, 0, 1], [1, 1]), bindings=bindings), factors={
-            "color": [0.75, 0.5, 0.25], "metalness": 0.5, "roughness": 0.75,
-            "emissive": [0.25, 0.5, 0.125], "emissiveIntensity": 3, "transmission": 0.25,
-            "ior": 1.375, "clearcoat": 0.5, "clearcoatRoughness": 0.25,
-        }),
-        dict(primitive_expectation(0, 12, (tip, [2, 0.5])), mesh=1),
+        dict(primitive_expectation(0, 48, ([0, 0, 1], [1, 1]), bindings=bindings), factors=coating),
+        dict(primitive_expectation(0, 12, (tip, [2, 0.5]), bindings=blade_bindings), mesh=1),
         dict(primitive_expectation(0, 12, (tip, [2, 0.5])), mesh=2),
-        dict(primitive_expectation(0, 12, ([0.25, 0.25, 0.25], [0.5, 0.5])), mesh=3),
+        dict(primitive_expectation(0, 12, (beacon, [0.5, 0.5])), mesh=3),
     ]
     truth = expected([[-4, -1, -1], [3.25, 1, 2.25]], *primitives, images=images)
-    truth["animation"] = {
+    degrees = 360 if universal else -360
+    tracks = ["Elbow.scale", "Rotor.quaternion"]
+    marker, skinned = [], []
+    for time in M4_SAMPLE_TIMES:
+        # The front socket translates the hub by +2 Z, and the tip is +2 X from the hub.
+        x, y = rotate_z(2, 0.25, math.radians(degrees * time))
+        marker.append([x, y, 2.25])
+        # The tip is blended equally between Base and Elbow. Elbow scales linearly
+        # from 1 to 1.25 and back every half second, around its +0.25 X joint origin.
+        phase = time % 0.5
+        scale = 1 + min(phase, 0.5 - phase)
+        bend = 0 if universal else math.pi / 3 * math.sin(math.tau * time)
+        x, y = rotate_z(0.75 * scale, 0.25 * scale, bend)
+        skinned.append([-2.375 + x / 2, 0.125 + y / 2, 0.125 + 0.125 * scale])
+
+    def probe(draw, vertex, frames):
+        # Keep the saved truth stable across platform libm implementations.
+        return {"draw": draw, "vertex": vertex,
+                "world": [[round(value, 12) for value in point] for point in frames]}
+
+    animation = {
         "clip": "Showcase", "rotor": "Rotor", "key_times": [step / 8 for step in range(9)],
-        "sample_times": [0, 0.25, 0.5, 0.75],
-        "marker": {"draw": "1:0", "vertex": tip, "world": [
-            [2, 0.25, 2.25], [0.25, -2, 2.25], [-2, -0.25, 2.25], [-0.25, 2, 2.25],
-        ]},
-        "skin": {"draw": "2:0", "joints": ["Base", "Elbow"], "vertex": tip,
-                 "world": [[-2, 0.25, 0.25], m4_bent_tip(1), [-2, 0.25, 0.25], m4_bent_tip(-1)]},
+        "sample_times": list(M4_SAMPLE_TIMES), "spin": {"axis": [0, 0, 1], "degrees": degrees},
+        "tracks": tracks, "marker": probe("1:0", tip, marker),
+        "skin": dict(probe("2:0", tip, skinned), joints=["Base", "Elbow"]),
     }
+    if not universal:
+        tracks.extend(["Elbow.quaternion", "Orbiter.position"])
+        # The beacon translates around (2, 0, 0) in +Y rotation, retaining its orientation.
+        angles = [math.pi / 2 * time for time in M4_SAMPLE_TIMES]
+        orbiter = [[2.25 + math.cos(angle), 0.25, 0.25 - math.sin(angle)] for angle in angles]
+        animation["orbiter"] = probe("3:0", beacon, orbiter)
+    truth["animation"] = animation
     return truth
 
 
-def m4_bent_tip(direction):
-    sin60 = direction * math.sqrt(3) / 2
-    return [-2.375 + 0.625 * (0.375 - 0.25 * sin60),
-            0.125 + 0.625 * (0.75 * sin60 + 0.125), 0.28125]
+def rotate_z(x, y, angle):
+    sine, cosine = math.sin(angle), math.cos(angle)
+    return cosine * x - sine * y, sine * x + cosine * y
+
+
+def m4_universal_recipe(fixture):
+    recipe = json.loads(fixture.read_bytes())
+    recipe["motions"] = [motion for motion in recipe["motions"] if motion["kind"] == "spin"]
+    spin, = recipe["motions"]
+    spin["angle_deg"] = 360
+    recipe["textures"] = {name: recipe["textures"][name] for name in ("albedo", "orm")}
+    for material in recipe["materials"].values():
+        for field in ("normal_texture", "emissive_texture", "emissive", "emissive_strength",
+                      "transmission", "clearcoat", "clearcoat_roughness"):
+            material.pop(field, None)
+    return recipe
+
+
+def export_loss_codes(diagnostics, expected_codes, label):
+    if not isinstance(diagnostics, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("code"), str) for row in diagnostics
+    ):
+        raise OracleError(f"{label}: invalid export diagnostics")
+    observed = sorted(row["code"] for row in diagnostics)
+    if observed != list(expected_codes):
+        raise OracleError(f"{label}: expected loss codes {list(expected_codes)}, got {observed}")
+    return observed
 
 
 def export_m4(root, baozi, timeout):
@@ -480,21 +548,33 @@ def export_m4(root, baozi, timeout):
     shutil.copyfile(fixture, recipe)
     folder = root / "m4"
     folder.mkdir()
-    for extension, losses in (
-        ("glb", ["gltf.position_precision"]),
-        ("usdz", ["usd.clearcoat_normal", "usd.material_factors",
-                  "usd.position_precision", "usd.tangent_frame"]),
-    ):
-        file = folder / ("showcase." + extension)
-        result = command([baozi, "build", recipe, "--out", file, "--json"], timeout)
-        observed = sorted(row["code"] for row in json.loads(result.stdout)["diagnostics"])
-        if observed != losses:
-            raise OracleError(f"m4/{extension}: expected loss codes {losses}, got {observed}")
-        row = {"id": "m4/" + extension, "path": file.relative_to(root).as_posix(),
-               "loss_codes": losses}
+    for case_id, losses in M4_LOSS_CODES.items():
+        universal = case_id == M4_UNIVERSAL_GLB
+        extension = case_id.rsplit("/", 1)[1]
+        file = folder / ("universal.glb" if universal else "showcase." + extension)
+        if universal:
+            universal_recipe = recipe.with_name("m4-universal.json")
+            universal_recipe.write_text(json.dumps(m4_universal_recipe(recipe)), encoding="utf-8")
+            # The CLI exposes no standalone position narrowing pass. Serialize the
+            # Universal scene to f32 glTF, then require Strict re-import and export.
+            intermediate = recipe.with_name("m4-universal-f32.gltf")
+            result = command([baozi, "build", universal_recipe, "--out", intermediate, "--json"], timeout)
+            export_loss_codes(json.loads(result.stdout)["diagnostics"], ("gltf.position_precision",),
+                              f"{case_id} f32 normalization")
+            result = command([baozi, "convert", intermediate, file, "--strict", "--loss-policy", "strict", "--json"],
+                             timeout)
+            diagnostics = json.loads(result.stdout)["diagnostics"]
+            if diagnostics.get("import") != [] or diagnostics.get("postprocess") != []:
+                raise OracleError(f"{case_id}: expected empty import and postprocess diagnostics")
+            diagnostics = diagnostics["export"]
+        else:
+            result = command([baozi, "build", recipe, "--out", file, "--json"], timeout)
+            diagnostics = json.loads(result.stdout)["diagnostics"]
+        observed = export_loss_codes(diagnostics, losses, case_id)
+        row = {"id": case_id, "path": file.relative_to(root).as_posix(),
+               "loss_codes": observed, "asset_sha256": file_sha256(file)}
         if extension == "glb":
-            row.update({"class": "textured", "expected": m4_expectation(),
-                        "allowed_gltf_warnings": ["NODE_SKINNED_MESH_NON_ROOT"]})
+            row.update({"class": "textured", "expected": m4_expectation(universal=universal)})
         else:
             row["arkit_eligible"] = True
         yield row
@@ -656,17 +736,56 @@ def verify_visual_cache(rows, cases):
     return verified
 
 
+def verify_m4_expected(value, reference, field):
+    if isinstance(reference, dict):
+        if not isinstance(value, dict):
+            raise OracleError(f"{field}: expected an object")
+        if value.keys() != reference.keys():
+            raise OracleError(f"{field}: expected fields {sorted(reference)}, got {sorted(value)}")
+        for key, expected_value in reference.items():
+            verify_m4_expected(value[key], expected_value, f"{field}.{key}")
+    elif isinstance(reference, list):
+        if not isinstance(value, list) or len(value) != len(reference):
+            raise OracleError(f"{field}: expected an array of length {len(reference)}")
+        for index, expected_value in enumerate(reference):
+            verify_m4_expected(value[index], expected_value, f"{field}[{index}]")
+    elif value != reference or isinstance(value, bool) != isinstance(reference, bool):
+        raise OracleError(f"{field}: expected {reference!r}, got {value!r}")
+
+
+def verify_loss_record(row, path):
+    case_id = row["id"]
+    expected_codes = M4_LOSS_CODES.get(case_id)
+    if expected_codes is None and "loss_codes" not in row and "asset_sha256" not in row:
+        return
+    codes = row.get("loss_codes")
+    if not isinstance(codes, list) or any(not isinstance(code, str) or not code.strip() for code in codes):
+        raise OracleError(f"{case_id}: loss_codes must be an array of non-empty strings")
+    if expected_codes is not None and sorted(codes) != list(expected_codes):
+        raise OracleError(f"{case_id}: expected loss codes {list(expected_codes)}, got {codes}")
+    digest = row.get("asset_sha256")
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise OracleError(f"{case_id}: loss record requires a valid asset_sha256")
+    if file_sha256(path) != digest:
+        raise OracleError(f"{case_id}: stale loss record for asset SHA-256")
+
+
 def read_cohort(root):
     raw = (root / MANIFEST).read_bytes()
     manifest = json.loads(raw)
-    if manifest.get("schema_version") != 1 or not isinstance(manifest.get("cases"), list):
+    if (not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int
+            or manifest["schema_version"] != 1 or not isinstance(manifest.get("cases"), list)):
         raise OracleError("expected manifest schema_version 1 with a cases list")
     cases = []
     ids, paths = set(), set()
     for row in manifest["cases"]:
-        case_id, name = row["id"], row["path"]
+        if not isinstance(row, dict):
+            raise OracleError("expected each case to be an object")
+        case_id, name = row.get("id"), row.get("path")
         if not isinstance(case_id, str) or not case_id or case_id in ids:
             raise OracleError(f"invalid or duplicate case ID: {case_id!r}")
+        if not isinstance(name, str) or not name:
+            raise OracleError(f"{case_id}: expected a relative file path")
         relative = Path(name)
         path = (root / relative).resolve()
         if (relative.is_absolute() or ".." in relative.parts or path == root
@@ -677,8 +796,25 @@ def read_cohort(root):
         suffix = path.suffix.lower()
         if suffix not in (*USD_SUFFIXES, ".glb", ".gltf"):
             raise OracleError(f"{case_id}: unsupported format {suffix}")
+        if case_id in M4_LOSS_CODES:
+            expected_suffix = "." + case_id.rsplit("/", 1)[1]
+            if suffix != expected_suffix:
+                raise OracleError(f"{case_id}: expected the {expected_suffix} format")
+            if suffix == ".glb":
+                if row.get("class") != "textured":
+                    raise OracleError(f"{case_id}: expected textured GLB class")
+                verify_m4_expected(row.get("expected"), m4_expectation(universal=case_id == M4_UNIVERSAL_GLB),
+                                   f"{case_id} expected")
+            elif row.get("arkit_eligible") is not True:
+                raise OracleError(f"{case_id}: expected ARKit eligibility")
         if row.get("arkit_eligible", False) and suffix != ".usdz":
             raise OracleError(f"{case_id}: ARKit eligibility requires USDZ")
+        allowed = row.get("allowed_gltf_warnings")
+        if allowed is not None and (not isinstance(allowed, list) or any(
+            not isinstance(code, str) or not code.strip() for code in allowed
+        )):
+            raise OracleError(f"{case_id}: invalid allowed_gltf_warnings")
+        verify_loss_record(row, path)
         if suffix == ".glb":
             if row.get("class") not in CLASSES or not isinstance(row.get("expected"), dict):
                 raise OracleError(f"{case_id}: GLB requires a class and explicit expected results")
@@ -690,7 +826,10 @@ def read_cohort(root):
         ids.add(case_id)
         paths.add(path)
         cases.append({**row, "file": path})
-    missing = set(manifest.get("required_cells", [])) - ids
+    required = manifest.get("required_cells", [])
+    if not isinstance(required, list) or any(not isinstance(case_id, str) or not case_id for case_id in required):
+        raise OracleError("expected required_cells to be an array of case IDs")
+    missing = set(required) - ids
     if missing:
         raise OracleError("missing declared cells: " + ", ".join(sorted(missing)))
     if not cases:
@@ -765,8 +904,9 @@ def check_case(tool, tools, case, timeout, scratch):
         return json.loads(result.stdout)
     if tool == "gltf-validator":
         node, module = tools
-        allowed = json.dumps(case.get("allowed_gltf_warnings"))
-        result = command([node, "-e", KHRONOS_JS, module, file, allowed], timeout)
+        allowed = (M4_GLB_WARNINGS if case["id"] in ("m4/glb", M4_UNIVERSAL_GLB)
+                   else case.get("allowed_gltf_warnings"))
+        result = command([node, "-e", KHRONOS_JS, module, file, json.dumps(allowed)], timeout)
         return json.loads(result.stdout)
     exe, = tools
     return check_import(tool, exe, file, timeout, scratch)
@@ -809,6 +949,7 @@ require(moduleDir).validateBytes(new Uint8Array(fs.readFileSync(file)), {
   if (allowed !== null) {
     const remaining = [...allowed];
     const warnings = messages.filter(issue => issue.severity === 1).map(issue => issue.code);
+    if (warnings.length !== numWarnings) throw new Error('Incomplete glTF validator warning list');
     for (const code of warnings) {
       const index = remaining.indexOf(code);
       if (index < 0) throw new Error(`Unexpected glTF validator warning ${code}`);
@@ -841,6 +982,17 @@ const { AnimationMixer, Box3, LoopOnce, Quaternion, QuaternionKeyframeTrack, Vec
   await import(moduleUrl('build/three.module.js'));
 const { GLTFLoader } = await import(moduleUrl('examples/jsm/loaders/GLTFLoader.js'));
 
+const crc32 = zlib.crc32 ?? (bytes => {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+});
+
 function decodeProceduralPng(bytes) {
   assert.ok(bytes.length >= 33 && bytes.subarray(0, 16).equals(
     Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')), 'Invalid procedural PNG IHDR');
@@ -850,21 +1002,44 @@ function decodeProceduralPng(bytes) {
             bytes[24] === 8 && bytes[26] === 0 && bytes[27] === 0 && bytes[28] === 0,
             'Expected non-interlaced 8-bit RGB(A) procedural PNG');
   const parts = [];
-  let ended = false;
+  let palette = false, idatEnded = false, ended = false;
+  let transparent;
   for (let offset = 8; offset + 12 <= bytes.length;) {
     const length = bytes.readUInt32BE(offset);
     const end = offset + 8 + length;
     assert.ok(end + 4 <= bytes.length, 'Truncated PNG chunk');
-    if (zlib.crc32) {
-      assert.equal(zlib.crc32(bytes.subarray(offset + 4, end)), bytes.readUInt32BE(end), 'PNG CRC');
+    const type = bytes.toString('latin1', offset + 4, offset + 8);
+    const data = bytes.subarray(offset + 8, end);
+    assert.equal(crc32(bytes.subarray(offset + 4, end)), bytes.readUInt32BE(end), `PNG ${type} CRC`);
+    if (type !== 'IDAT' && parts.length) idatEnded = true;
+    switch (type) {
+      case 'IHDR':
+        assert.equal(offset, 8, 'Duplicate PNG IHDR');
+        break;
+      case 'PLTE':
+        assert.ok(!palette && !transparent && !parts.length && length > 0 && length <= 768 && length % 3 === 0,
+                  'Invalid or misplaced PNG PLTE');
+        palette = true;
+        break;
+      case 'tRNS':
+        assert.ok(channels === 3 && !transparent && !parts.length && length === 6, 'Invalid or misplaced PNG tRNS');
+        transparent = [data.readUInt16BE(0), data.readUInt16BE(2), data.readUInt16BE(4)];
+        assert.ok(transparent.every(value => value <= 255), 'PNG tRNS sample out of range');
+        break;
+      case 'IDAT':
+        assert.ok(!idatEnded, 'Non-consecutive PNG IDAT chunks');
+        parts.push(data);
+        break;
+      case 'IEND':
+        assert.ok(length === 0 && end + 4 === bytes.length, 'Invalid PNG IEND');
+        ended = true;
+        break;
+      case 'tEXt': case 'zTXt': case 'iTXt':
+        break;
+      default:
+        assert.fail(`Unsupported procedural PNG chunk ${type}`);
     }
-    const type = bytes.toString('ascii', offset + 4, offset + 8);
-    if (type === 'IDAT') parts.push(bytes.subarray(offset + 8, end));
     offset = end + 4;
-    if (type === 'IEND') {
-      ended = length === 0 && offset === bytes.length;
-      break;
-    }
   }
   assert.ok(ended && parts.length > 0, 'Missing PNG IDAT or IEND');
   const stride = 1 + channels * width;
@@ -889,7 +1064,9 @@ function decodeProceduralPng(bytes) {
       const offset = start + 1 + col * channels;
       const target = (row * width + col) * 4;
       scanlines.copy(data, target, offset, offset + channels);
-      if (channels === 3) data[target + 3] = 255;
+      if (channels === 3) {
+        data[target + 3] = transparent?.every((value, channel) => scanlines[offset + channel] === value) ? 0 : 255;
+      }
     }
   }
   return {width, height, data};
@@ -929,6 +1106,7 @@ async function decodeJpeg(bytes) {
 }
 
 const decoded = new Map();
+const imageDecodeErrors = new Map();
 const imagesByDigest = new Map(images.map(image => [image.key, image]));
 function pixelsMatch(actual, reference, tolerance) {
   return Array.isArray(reference) && actual.length === reference.length && reference.every((value, index) =>
@@ -942,15 +1120,21 @@ globalThis.createImageBitmap = async blob => {
   const image = imagesByDigest.get(key);
   assert.ok(image, 'GLTFLoader requested an unexpected image');
   if (!decoded.has(key)) {
-    let pixels;
-    if (blob.type === 'image/jpeg') {
-      pixels = await decodeJpeg(bytes);
-    } else if (expected.animation) {
-      pixels = decodeProceduralPng(bytes);
-    } else {
-      pixels = {width: image.width, height: image.height, data: Buffer.from(image.rgba, 'base64')};
+    try {
+      let pixels;
+      if (blob.type === 'image/jpeg') {
+        pixels = await decodeJpeg(bytes);
+      } else if (expected.animation) {
+        pixels = decodeProceduralPng(bytes);
+      } else {
+        pixels = {width: image.width, height: image.height, data: Buffer.from(image.rgba, 'base64')};
+      }
+      decoded.set(key, { ...pixels, key });
+    } catch (error) {
+      // GLTFLoader reports failed texture loads as null. Preserve the decoder error.
+      imageDecodeErrors.set(key, error);
+      throw error;
     }
-    decoded.set(key, { ...pixels, key });
   }
   return decoded.get(key);
 };
@@ -1054,7 +1238,7 @@ function matchesAttribute(attribute, index, values, size) {
     Number.isFinite(value) && Math.abs(attribute.getComponent(index, axis) - value) <= 1e-5);
 }
 
-function verifyTriangles(mesh, truth) {
+function meshDrawRange(mesh) {
   const {geometry} = mesh;
   const positions = geometry.getAttribute('position');
   assert.equal(positions?.itemSize, 3, `${mesh.name}: position shape`);
@@ -1063,7 +1247,12 @@ function verifyTriangles(mesh, truth) {
   const {start, count} = geometry.drawRange;
   assert.ok(Number.isSafeInteger(start) && start >= 0 && start <= elements &&
             (count === Infinity || (Number.isSafeInteger(count) && count >= 0)), `${mesh.name}: invalid draw range`);
-  const end = Math.min(elements, start + count);
+  return {positions, indices, start, end: Math.min(elements, start + count)};
+}
+
+function verifyTriangles(mesh, truth) {
+  const {geometry} = mesh;
+  const {positions, indices, start, end} = meshDrawRange(mesh);
   const triangles = (end - start) / 3;
   assert.ok(Number.isSafeInteger(triangles) && triangles > 0, `${mesh.name}: invalid triangle draw count`);
   assert.equal(triangles, truth.triangles, `${mesh.name}: triangle count`);
@@ -1110,32 +1299,66 @@ function assertNear(actual, reference, label) {
     `${label}: ${actual} != ${reference}`);
 }
 
-function drawnVertex(mesh, probe) {
-  const attribute = mesh.geometry.getAttribute('position');
-  for (let index = 0; index < attribute.count; index++) {
-    if (matchesAttribute(attribute, index, probe.vertex, 3)) return index;
+function drawnVertices(mesh, probe) {
+  const {positions, indices, start, end} = meshDrawRange(mesh);
+  const matches = new Set();
+  for (let item = start; item < end; item++) {
+    const index = indices ? indices.getX(item) : item;
+    if (matchesAttribute(positions, index, probe.vertex, 3)) matches.add(index);
   }
-  assert.fail(`${mesh.name}: no authored probe vertex ${probe.vertex}`);
+  assert.ok(matches.size > 0, `${mesh.name}: no drawn probe vertex ${probe.vertex}`);
+  return matches;
+}
+
+function probeWorld(mesh, vertices, reference, label) {
+  let first;
+  for (const index of vertices) {
+    const point = mesh.localToWorld(mesh.getVertexPosition(index, new Vector3())).toArray();
+    assertNear(point, reference, `${label}, vertex ${index}`);
+    first ??= point;
+  }
+  return first;
+}
+
+function verifyRotorKeys(track, truth) {
+  assert.deepEqual(Array.from(track.times), truth.key_times, 'Rotor f32 key times');
+  const spin = truth.spin;
+  if (spin) assert.equal(track.values.length, 4 * track.times.length, 'Rotor quaternion value count');
+  const axis = spin && new Vector3().fromArray(spin.axis);
+  const radians = spin ? spin.degrees * Math.PI / 180 : 0;
+  const sign = track.values[3] < 0 ? -1 : 1;
+  let previous;
+  for (const [index, time] of track.times.entries()) {
+    const rotation = new Quaternion().fromArray(track.values, index * 4);
+    assert.ok(Math.abs(rotation.lengthSq() - 1) <= 1e-5, 'Non-unit rotor key');
+    if (axis) {
+      if (previous) {
+        const delta = previous.clone().invert().multiply(rotation);
+        const step = time - track.times[index - 1];
+        const expectedDelta = new Quaternion().setFromAxisAngle(axis, radians * step);
+        assertNear(delta.toArray(), expectedDelta.toArray(), `Signed rotor delta ending at ${time}s`);
+      }
+      const key = new Quaternion().setFromAxisAngle(axis, radians * time);
+      assertNear(rotation.toArray(), key.toArray().map(value => sign * value), `Rotor axis and angle at ${time}s`);
+    } else if (previous) {
+      const dot = previous.dot(rotation);
+      assert.ok(dot > 0 && dot < 0.999, 'Collapsed or sign-discontinuous rotor keys');
+    }
+    previous = rotation;
+  }
 }
 
 function verifyAnimation(gltf, draws, truth) {
   assert.deepEqual(gltf.animations.map(clip => clip.name), [truth.clip], 'Loaded animation clips');
   const [clip] = gltf.animations;
   assert.equal(clip.duration, 1, 'Animation duration');
+  if (truth.tracks) {
+    assert.deepEqual(clip.tracks.map(track => track.name).sort(), [...truth.tracks].sort(), 'Loaded animation tracks');
+  }
   const rotor = gltf.scene.getObjectByName(truth.rotor);
   const track = clip.tracks.find(track => track.name === `${truth.rotor}.quaternion`);
   assert.ok(rotor && track instanceof QuaternionKeyframeTrack, 'Missing rotor quaternion track');
-  assert.deepEqual(Array.from(track.times), truth.key_times, 'Rotor f32 key times');
-  let previous;
-  for (let index = 0; index < track.times.length; index++) {
-    const rotation = new Quaternion().fromArray(track.values, index * 4);
-    assert.ok(Math.abs(rotation.lengthSq() - 1) <= 1e-5, 'Non-unit rotor key');
-    if (previous) {
-      const dot = previous.dot(rotation);
-      assert.ok(dot > 0 && dot < 0.999, 'Collapsed or sign-discontinuous rotor keys');
-    }
-    previous = rotation;
-  }
+  verifyRotorKeys(track, truth);
 
   const blade = draws.get(truth.marker.draw);
   assert.ok(blade && rotor.getObjectById(blade.id) === blade, 'Draw is not under the rotor pivot');
@@ -1148,18 +1371,29 @@ function verifyAnimation(gltf, draws, truth) {
                                         Math.abs(matrix.determinant()) > 1e-8),
             'Non-finite or singular inverse bind matrix');
 
-  const bladeIndex = drawnVertex(blade, truth.marker);
-  const armIndex = drawnVertex(arm, truth.skin);
+  const bladeVertices = drawnVertices(blade, truth.marker);
+  const armVertices = drawnVertices(arm, truth.skin);
+  let orbiter, orbiterVertices;
+  if (truth.orbiter) {
+    orbiter = draws.get(truth.orbiter.draw);
+    assert.ok(orbiter, 'Missing Orbiter draw');
+    orbiterVertices = drawnVertices(orbiter, truth.orbiter);
+  }
   const mixer = new AnimationMixer(gltf.scene);
-  mixer.clipAction(clip).setLoop(LoopOnce, 1).play();
+  const action = mixer.clipAction(clip).setLoop(LoopOnce, 1);
+  action.clampWhenFinished = true;
+  action.play();
   const frames = truth.sample_times.map((time, index) => {
     mixer.setTime(time);
     gltf.scene.updateMatrixWorld(true);
-    const marker = blade.localToWorld(blade.getVertexPosition(bladeIndex, new Vector3())).toArray();
-    const skinned = arm.localToWorld(arm.getVertexPosition(armIndex, new Vector3())).toArray();
-    assertNear(marker, truth.marker.world[index], `Signed rotor marker at ${time}s`);
-    assertNear(skinned, truth.skin.world[index], `Skinned vertex at ${time}s`);
-    return {time, marker, skinned};
+    const frame = {time,
+      marker: probeWorld(blade, bladeVertices, truth.marker.world[index], `Signed rotor marker at ${time}s`),
+      skinned: probeWorld(arm, armVertices, truth.skin.world[index], `Skinned vertex at ${time}s`),
+    };
+    if (orbiter) {
+      frame.orbiter = probeWorld(orbiter, orbiterVertices, truth.orbiter.world[index], `Orbiter vertex at ${time}s`);
+    }
+    return frame;
   });
   return {clip: clip.name, rotor_keys: track.times.length, joints: bones.length, frames};
 }
@@ -1202,7 +1436,9 @@ async function verify() {
     assert.ok(result.scene, 'GLTFLoader returned no scene');
     for (const [index, {source}] of textures.entries()) {
       const texture = await result.parser.getDependency('texture', index);
-      assert.ok(images[source] && texture?.image?.key === images[source].key,
+      const key = images[source]?.key;
+      if (imageDecodeErrors.has(key)) throw imageDecodeErrors.get(key);
+      assert.ok(key && texture?.image?.key === key,
                 `Texture ${index} was dropped or loaded from the wrong image`);
     }
     const dimensions = verifyImages();
@@ -1353,7 +1589,7 @@ def tool_report(tool, args, cases, scratch):
         if "class" in case:
             row["class"] = case["class"]
         if "loss_codes" in case:
-            row["loss_codes"] = case["loss_codes"]
+            row.update(loss_codes=case["loss_codes"], asset_sha256=case["asset_sha256"])
         report["executed"] += 1
         try:
             row.update(check_case(tool, settings, case, args.timeout, scratch))

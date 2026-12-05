@@ -2,7 +2,10 @@ mod atlas;
 pub use atlas::collapsed_or_flipped_uv_triangle;
 mod graph;
 mod m4;
-pub use m4::{M4Profile, m4_scene};
+pub use m4::{
+    M4_FRAME_TIMES, M4Profile, m4_animation_probes, m4_elbow_pose, m4_scene, verify_m4_materials,
+    verify_m4_spin,
+};
 
 use std::collections::BTreeMap;
 

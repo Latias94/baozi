@@ -12,6 +12,7 @@ use std::{env, thread};
 use baozi::export::UsdEncoding;
 use baozi::{AssetPath, ExportedAssets};
 use rawzip::{CompressionMethod, ZipArchive};
+use semantic_oracle::assert_export_losses;
 use semantic_oracle::cohort::{GltfLayout, build_downstream_cohort};
 use serde_json::Value;
 
@@ -21,7 +22,8 @@ fn openusd_validates_the_complete_cohort() {
     let cells: Vec<_> = cohort
         .usd_cells()
         .map(|(source, cell)| {
-            let (assets, _) = source.export_usd(cell.encoding).unwrap();
+            let (assets, report) = source.export_usd(cell.encoding).unwrap();
+            assert_export_losses(&report, cell.expected_loss_codes);
             source
                 .verify_usd_reimport(cell, &assets)
                 .unwrap_or_else(|error| panic!("{}: {error}", cell.case_id));
@@ -29,7 +31,21 @@ fn openusd_validates_the_complete_cohort() {
         })
         .collect();
     let count = cells.len();
-    let arkit_eligible = cells.iter().filter(|(cell, _)| cell.arkit_eligible).count();
+    let required_arkit = BTreeSet::from([
+        "m2_procedural_packed.usdz",
+        "textured_glb_asset.usdz",
+        "obj_mtl_multi_material.usdz",
+        "threemf_reflected_mm.usdz",
+        "usda_instanced.usdz",
+        "m4_strict_universal.usdz",
+        "m4_full_showcase.usdz",
+    ]);
+    let eligible: BTreeSet<_> = cells
+        .iter()
+        .filter(|(cell, _)| cell.arkit_eligible)
+        .map(|(cell, _)| cell.case_id.as_str())
+        .collect();
+    assert_eq!(eligible, required_arkit);
 
     let checker = executable("BAOZI_USDCHECKER", "usdchecker");
     let cat = executable("BAOZI_USDCAT", "usdcat");
@@ -60,7 +76,7 @@ fn openusd_validates_the_complete_cohort() {
     );
 
     let mut results = Vec::new();
-    let mut arkit = 0;
+    let mut arkit = BTreeSet::new();
     let mut packages = 0;
     for (cell, assets) in cells {
         let dir = scratch.0.join(&cell.case_id);
@@ -75,8 +91,10 @@ fn openusd_validates_the_complete_cohort() {
                     .args(["--arkit", "--strict"])
                     .arg(&file),
             );
+            if output.status.success() {
+                assert!(arkit.insert(cell.case_id.as_str()));
+            }
             results.push((format!("{} --arkit --strict", cell.case_id), output));
-            arkit += 1;
         }
         if cell.encoding == UsdEncoding::Usdz {
             verify_usdz(&scratch, &cat, &dir, &assets, cell.expected_texture_count);
@@ -85,11 +103,18 @@ fn openusd_validates_the_complete_cohort() {
     }
     assert_eq!(packages, cohort.sources.len());
     if supports_arkit {
-        assert_eq!(arkit, arkit_eligible);
-        eprintln!("USDZ ARKit strict: {arkit}/{arkit_eligible}");
+        assert_eq!(arkit, required_arkit);
+        eprintln!(
+            "USDZ ARKit strict: {}/{}",
+            arkit.len(),
+            required_arkit.len()
+        );
     } else {
-        assert_eq!(arkit, 0);
-        eprintln!("USDZ ARKit strict: skipped {arkit_eligible} packages (--arkit unavailable)");
+        assert!(arkit.is_empty());
+        eprintln!(
+            "USDZ ARKit strict: skipped {} packages (--arkit unavailable)",
+            required_arkit.len()
+        );
     }
     let failures: Vec<_> = results
         .iter()
@@ -166,7 +191,8 @@ fn khronos_validates_all_three_gltf_layouts() {
     for source in cohort.sources {
         for layout in [GltfLayout::Glb, GltfLayout::Embedded, GltfLayout::Separate] {
             let case = format!("{}-{layout:?}", source.case_id);
-            let (assets, _) = source.export_gltf(layout).unwrap();
+            let (assets, report) = source.export_gltf(layout).unwrap();
+            assert_export_losses(&report, &source.truth.expected_loss_codes);
             check_asset_names(&assets).unwrap_or_else(|error| panic!("{case}: {error}"));
             if layout == GltfLayout::Glb {
                 check_glb_padding(&assets.primary)

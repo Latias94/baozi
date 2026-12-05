@@ -18,7 +18,7 @@
                "emissive_texture": {"texture": "emission"}, "emissive": [0.25, 0.5, 0.125],
                "emissive_strength": 3, "transmission": 0.25, "ior": 1.375,
                "clearcoat": 0.5, "clearcoat_roughness": 0.25},
-    "Blade": {"base_color": [0.125, 0.75, 1, 1]},
+    "Blade": {"base_color": [0.125, 0.75, 1, 1], "normal_texture": {"texture": "normal"}},
     "Sleeve": {"base_color": [1, 0.25, 0.125, 1]},
     "Beacon": {"base_color": [0.25, 1, 0.25, 1]}
   },

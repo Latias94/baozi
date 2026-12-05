@@ -3,7 +3,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use baozi_bevy::BaoziPlugin;
-use bevy::animation::AnimationPlugin;
+use bevy::animation::{AnimatedBy, AnimationPlugin, AnimationTargetId};
 use bevy::asset::{
     AssetPlugin, LoadState, RecursiveDependencyLoadState,
     io::{AssetSourceBuilder, AssetSourceId, memory::Dir, memory::MemoryAssetReader},
@@ -64,7 +64,10 @@ pub fn headless_native_gltf<'a>(assets: impl IntoIterator<Item = (&'a str, &'a [
         .register_type::<GltfMeshExtras>()
         .register_type::<GltfMaterialExtras>()
         .register_type::<DynamicSkinnedMeshBounds>()
-        .register_type::<SkinnedMesh>();
+        .register_type::<SkinnedMesh>()
+        .register_type::<AnimationPlayer>()
+        .register_type::<AnimationTargetId>()
+        .register_type::<AnimatedBy>();
     app.finish();
     app.cleanup();
     app

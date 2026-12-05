@@ -1,14 +1,17 @@
 //! Stable inputs for external glTF and OpenUSD interoperability checks.
 
+use std::borrow::Cow;
+
 use baozi::export::{GltfBufferLayout, GltfImageLayout, UsdEncoding};
 use baozi::scene::TextureRole;
 use baozi::{
-    ExportError, ExportMode, ExportReport, ExportedAssets, Exporter, ImportMode, Importer, Scene,
+    ExportError, ExportMode, ExportReport, ExportedAssets, Exporter, ImportMode, ImportReport,
+    Importer, Scene,
 };
 
 use crate::generators::{gltf, model_recipe, obj, threemf, usda};
 use crate::{AnimationProbeTruth, OracleCheck, OracleError, SemanticGroundTruth, read_asset};
-use model_recipe::{M4Profile, m4_scene};
+use model_recipe::{M4Profile, m4_animation_probes, m4_scene, verify_m4_materials, verify_m4_spin};
 
 /// The downstream source assets and their three USD cells apiece.
 pub struct DownstreamCohort {
@@ -80,29 +83,9 @@ impl DownstreamSource {
         &self,
         cell: &UsdCohortCell,
         assets: &ExportedAssets,
-    ) -> Result<(), OracleError> {
-        let importer = Importer::default().with_mode(ImportMode::Strict);
-        let sidecars: Vec<_> = assets
-            .sidecars
-            .iter()
-            .map(|(name, bytes)| (name.as_str(), bytes.as_ref()))
-            .collect();
-        let report = read_asset(&importer, &assets.primary_name, &assets.primary, &sidecars)
-            .map_err(|error| OracleError::new(OracleCheck::Scene, error.to_string()))?;
-        if report.format.id != "usd"
-            || !report.diagnostics.is_empty()
-            || report.missing_assets().next().is_some()
-            || report.failed_assets().next().is_some()
-        {
-            return Err(OracleError::new(
-                OracleCheck::Scene,
-                format!(
-                    "invalid USD reimport: format {}, diagnostics {:?}, resources {:?}",
-                    report.format.id, report.diagnostics, report.observed_assets,
-                ),
-            ));
-        }
-        let mut scene = report.scene;
+    ) -> Result<ImportReport, OracleError> {
+        let report = strict_reimport(assets, "usd")?;
+        let mut scene = Cow::Borrowed(&report.scene);
         let (materials, images) = (scene.materials.len(), scene.images.len());
         if (materials, images) != (cell.expected_material_count, cell.expected_texture_count) {
             return Err(OracleError::new(
@@ -116,6 +99,7 @@ impl DownstreamSource {
         if self.case_id == "threemf_reflected_mm" {
             // USD import synthesizes geometric normals when this fixture has none authored.
             for primitive in scene
+                .to_mut()
                 .meshes
                 .iter_mut()
                 .flat_map(|mesh| &mut mesh.primitives)
@@ -133,14 +117,18 @@ impl DownstreamSource {
                 .flat_map(|instance| &mut instance.oriented_faces)
                 .filter_map(|face| face.material.as_mut())
             {
-                if material.texture_slots.contains(&(TextureRole::Normal, 0)) {
+                if material.base_color == [0.75, 0.5, 0.25, 1.0]
+                    && material.texture_slots.contains(&(TextureRole::Normal, 0))
+                {
                     material
                         .texture_slots
                         .push((TextureRole::ClearcoatNormal, 0));
                 }
             }
         }
-        truth.verify(&scene)
+        truth.verify(&scene)?;
+        self.verify_m4_delivery(&scene, true)?;
+        Ok(report)
     }
 
     /// Encodes the scene with stable names and returns any separate buffers or images.
@@ -175,6 +163,27 @@ impl DownstreamSource {
             .with_option(buffers)
             .with_option(images)
             .export_to_memory(&format!("{}.{}", self.case_id, extension), &self.scene)
+    }
+
+    /// Reimports the primary file and its sidecars with the exact cohort truth.
+    pub fn verify_gltf_reimport(
+        &self,
+        assets: &ExportedAssets,
+    ) -> Result<ImportReport, OracleError> {
+        let report = strict_reimport(assets, "gltf")?;
+        self.truth.verify(&report.scene)?;
+        self.verify_m4_delivery(&report.scene, false)?;
+        Ok(report)
+    }
+
+    fn verify_m4_delivery(&self, scene: &Scene, usd: bool) -> Result<(), OracleError> {
+        let (profile, degrees) = match self.case_id {
+            "m4_strict_universal" => (M4Profile::Universal, 360.0),
+            "m4_full_showcase" => (M4Profile::Full, -360.0),
+            _ => return Ok(()),
+        };
+        verify_m4_spin(scene, degrees, !usd)?;
+        verify_m4_materials(scene, profile, usd)
     }
 
     /// Sidecars required by the fixture and selected layout, independent of export output.
@@ -253,26 +262,49 @@ pub fn build_downstream_cohort() -> DownstreamCohort {
             source(
                 "m4_strict_universal",
                 m4_scene(M4Profile::Universal, 360.0),
-                &[],
-                &[],
-                Vec::new(),
+                M4Profile::Universal.gltf_losses(),
+                M4Profile::Universal.usd_losses(),
+                m4_animation_probes(M4Profile::Universal, 360.0),
                 true,
             ),
             source(
                 "m4_full_showcase",
                 m4_scene(M4Profile::Full, -360.0),
-                &["gltf.position_precision"],
-                &[
-                    "usd.position_precision",
-                    "usd.tangent_frame",
-                    "usd.clearcoat_normal",
-                    "usd.material_factors",
-                ],
-                Vec::new(),
+                M4Profile::Full.gltf_losses(),
+                M4Profile::Full.usd_losses(),
+                m4_animation_probes(M4Profile::Full, -360.0),
                 true,
             ),
         ],
     }
+}
+
+fn strict_reimport(assets: &ExportedAssets, format: &str) -> Result<ImportReport, OracleError> {
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let sidecars: Vec<_> = assets
+        .sidecars
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_ref()))
+        .collect();
+    let report = read_asset(&importer, &assets.primary_name, &assets.primary, &sidecars)
+        .map_err(|error| OracleError::new(OracleCheck::Scene, error.to_string()))?;
+    // The import API has no truncation flag. Requiring zero diagnostics under
+    // a positive diagnostic cap rules out filling the report's diagnostic budget.
+    if report.format.id != format
+        || !report.diagnostics.is_empty()
+        || report.diagnostics.len() >= importer.limits().max_diagnostics
+        || report.missing_assets().next().is_some()
+        || report.failed_assets().next().is_some()
+    {
+        return Err(OracleError::new(
+            OracleCheck::Scene,
+            format!(
+                "invalid {format} reimport: format {}, diagnostics {:?}, resources {:?}",
+                report.format.id, report.diagnostics, report.observed_assets,
+            ),
+        ));
+    }
+    Ok(report)
 }
 
 fn source(
