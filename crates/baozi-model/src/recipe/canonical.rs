@@ -293,6 +293,9 @@ fn encode(recipe: &Recipe, ledger: Option<&mut ModelLedger>) -> Result<String, M
     for (name, material) in &recipe.materials {
         material.validate().map_err(|error| error.at_node(name))?;
     }
+    for (name, texture) in &recipe.textures {
+        texture.validate().map_err(|error| error.at_node(name))?;
+    }
     let limit = ledger.as_ref().map_or(usize::MAX, |ledger| {
         let budget = ledger.budget();
         let usage = ledger.usage();

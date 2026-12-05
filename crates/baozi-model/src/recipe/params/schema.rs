@@ -5,6 +5,7 @@ pub(super) enum Scalar {
     Float,
     Float32,
     U32,
+    U64,
     Usize,
     Bool,
     String,
@@ -24,7 +25,7 @@ pub(super) enum Shape {
     Literal,
 }
 
-use Scalar::{Bool, Float, Float32, String as Text, U32, Usize};
+use Scalar::{Bool, Float, Float32, String as Text, U32, U64, Usize};
 use Shape::{Array, Literal, Map, Record, Scalar as Leaf};
 
 const F64: Shape = Leaf(Float);
@@ -48,6 +49,9 @@ fn recipe(key: &str) -> Shape {
         "materials" => Map(&MATERIAL),
         "roots" => Array(&PLACEMENT),
         "animations" => Array(&TRACK),
+        "motions" => Array(&Record(motion)),
+        "textures" => Map(&Record(texture)),
+        "skeletons" => Map(&Record(skeleton)),
         _ => Literal,
     }
 }
@@ -58,6 +62,8 @@ fn placement(key: &str) -> Shape {
         "ground" => Leaf(Bool),
         "transform" => Record(transform),
         "children" => Array(&PLACEMENT),
+        "attach" => Record(attach),
+        "skin" => Record(skin),
         _ => Literal,
     }
 }
@@ -72,7 +78,22 @@ fn transform(key: &str) -> Shape {
 fn material(key: &str) -> Shape {
     match key {
         "base_color" | "emissive" => VECTOR32,
-        "metallic" | "roughness" => Leaf(Float32),
+        "metallic"
+        | "roughness"
+        | "emissive_strength"
+        | "ior"
+        | "transmission"
+        | "clearcoat"
+        | "clearcoat_roughness"
+        | "normal_scale"
+        | "occlusion_strength" => F32,
+        "base_color_texture"
+        | "metallic_roughness_texture"
+        | "normal_texture"
+        | "emissive_texture"
+        | "occlusion_texture" => Record(texture_slot),
+        "alpha_mode" => Record(alpha_mode),
+        "unlit" => Leaf(Bool),
         "double_sided" => Leaf(Bool),
         _ => Literal,
     }
@@ -140,6 +161,138 @@ fn track(key: &str) -> Shape {
 fn track_values(key: &str) -> Shape {
     match key {
         "translation" | "rotation" | "scale" => SAMPLES,
+        "axis_angle_deg" => Record(axis_angle),
+        "euler_deg" => Record(euler),
+        _ => Literal,
+    }
+}
+
+fn axis_angle(key: &str) -> Shape {
+    match key {
+        "axis" | "angles_deg" => VECTOR,
+        _ => Literal,
+    }
+}
+
+fn euler(key: &str) -> Shape {
+    match key {
+        "order" => Leaf(Text),
+        "values" => POINTS,
+        _ => Literal,
+    }
+}
+
+fn motion(key: &str) -> Shape {
+    match key {
+        "clip" | "target" | "extrapolation" => Leaf(Text),
+        "axis" | "center" => VECTOR,
+        "channel" => Record(motion_channel),
+        "start_time" | "duration" | "start_angle_deg" | "angle_deg" | "max_step_deg"
+        | "amplitude" | "cycles" | "phase_deg" => F64,
+        "samples_per_cycle" | "samples" => Leaf(Usize),
+        "orient_to_tangent" => Leaf(Bool),
+        _ => Literal,
+    }
+}
+
+fn motion_channel(key: &str) -> Shape {
+    if key == "axis" { VECTOR } else { Literal }
+}
+
+fn attach(key: &str) -> Shape {
+    match key {
+        "parent_socket" | "child_socket" => Shape::SocketRef,
+        "gap" => F64,
+        _ => Literal,
+    }
+}
+
+fn skeleton(key: &str) -> Shape {
+    if key == "joints" {
+        Array(&Record(joint))
+    } else {
+        Literal
+    }
+}
+
+fn joint(key: &str) -> Shape {
+    match key {
+        "name" | "parent" => Leaf(Text),
+        "transform" => Record(transform),
+        _ => Literal,
+    }
+}
+
+fn skin(key: &str) -> Shape {
+    match key {
+        "skeleton" => Leaf(Text),
+        "weights" => Record(weights),
+        _ => Literal,
+    }
+}
+
+fn weights(key: &str) -> Shape {
+    match key {
+        "joint" | "fallback_joint" => Leaf(Text),
+        "axis" => VECTOR,
+        "stops" => Array(&Record(weight_stop)),
+        "smoothstep" => Leaf(Bool),
+        "falloff" => F64,
+        "max_influences" => Leaf(Usize),
+        "rules" => Map(&Leaf(Text)),
+        _ => Literal,
+    }
+}
+
+fn weight_stop(key: &str) -> Shape {
+    match key {
+        "coord" => F64,
+        "joint" => Leaf(Text),
+        _ => Literal,
+    }
+}
+
+fn texture(key: &str) -> Shape {
+    match key {
+        "width" | "height" | "streaks" | "count" => Leaf(U32),
+        "tiles" => Array(&Leaf(U32)),
+        "seed" => Leaf(U64),
+        "axis" => Leaf(Text),
+        "color_a" | "color_b" | "brick_color" | "mortar_color" => VECTOR32,
+        "line_width" | "mortar_width" | "occlusion" | "roughness" | "metallic" | "strength" => F32,
+        "height_source" => Record(height_source),
+        _ => Literal,
+    }
+}
+
+fn height_source(key: &str) -> Shape {
+    match key {
+        "cycles" => Array(&Leaf(U32)),
+        "streaks" => Leaf(U32),
+        "seed" => Leaf(U64),
+        _ => Literal,
+    }
+}
+
+fn texture_slot(key: &str) -> Shape {
+    match key {
+        "texture" => Leaf(Text),
+        "uv_set" => Leaf(U32),
+        "offset" | "scale" => VECTOR32,
+        "rotation_deg" => F32,
+        _ => Literal,
+    }
+}
+
+fn alpha_mode(key: &str) -> Shape {
+    if key == "cutoff" { F32 } else { Literal }
+}
+
+fn crease(key: &str) -> Shape {
+    match key {
+        "selector" => Shape::EdgeSelector,
+        "weight" => F64,
+        "assertion" => Shape::Assertion,
         _ => Literal,
     }
 }
@@ -185,6 +338,7 @@ impl NodeFields {
             ],
             "deform" => &["source", "deform", "segments"],
             "bevel_edges" => &["source", "selector", "width", "segments", "assertion"],
+            "subdivide" => &["source", "levels", "scheme", "creases", "smooth_normals"],
             "revolve" => &["points_rz", "segments"],
             "transform" => &["source", "transform"],
             "mirror" => &["source", "axis"],
@@ -195,8 +349,15 @@ impl NodeFields {
             "define_sockets" => &["source", "sockets"],
             "boolean" => &["operation", "left", "right", "engine"],
             "group" => &["children"],
-            "place_on_top" => &["target", "child", "gap"],
-            "attach_socket" => &["target", "child", "target_socket", "child_socket"],
+            "place_on_top" => &["target", "child", "gap", "target_name", "child_name"],
+            "attach_socket" => &[
+                "target",
+                "child",
+                "target_socket",
+                "child_socket",
+                "target_name",
+                "child_name",
+            ],
             "external_part" => &["logical_ref"],
             "external_solid" => &["logical_ref", "node_filter", "material"],
             _ => &[],
@@ -219,16 +380,17 @@ impl NodeFields {
             "chamfer" | "radius_bottom" | "radius_top" | "height" | "radius"
             | "cylinder_height" | "major_radius" | "minor_radius" | "top_chamfer"
             | "bottom_chamfer" | "angle_deg" | "gap" => Leaf(Float),
-            "segments" | "segments_u" | "segments_v" | "major_segments" | "minor_segments" => {
-                Leaf(U32)
-            }
+            "segments" | "segments_u" | "segments_v" | "major_segments" | "minor_segments"
+            | "levels" => Leaf(U32),
             "count" => Leaf(Usize),
             "source" | "material" | "tag" | "operation" | "left" | "right" | "engine"
-            | "target" | "child" | "logical_ref" | "node_filter" => Leaf(Text),
+            | "target" | "child" | "logical_ref" | "node_filter" | "target_name" | "child_name"
+            | "scheme" => Leaf(Text),
             "path" => Record(path),
             "deform" => Record(deform),
             "sections" => Array(&Record(section)),
-            "closed" => Leaf(Bool),
+            "closed" | "smooth_normals" => Leaf(Bool),
+            "creases" => Array(&Record(crease)),
             "width" | "thickness" | "scale_end" => F64,
             "resample_segments" => Leaf(U32),
             "profile" => Record(profile),

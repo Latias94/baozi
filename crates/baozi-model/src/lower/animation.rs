@@ -1,64 +1,239 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
+    NodeId, Quat,
 };
 
 use super::SceneLowerer;
-use crate::error::{ModelError, ModelErrorKind};
-use crate::recipe::{AnimationTrackDef, TrackInterpolation, TrackValues};
+use crate::budget::overflow;
+use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind};
+use crate::recipe::{AnimationTrackDef, MotionDef, TrackInterpolation, TrackValues};
+
+mod angles;
+mod motion;
 
 impl SceneLowerer<'_> {
-    pub(crate) fn animations(&mut self, tracks: &[AnimationTrackDef]) -> Result<(), ModelError> {
-        let mut clips = Vec::<AnimationClip>::new();
-        let mut indices = BTreeMap::new();
+    pub(crate) fn animations(
+        &mut self,
+        tracks: &[AnimationTrackDef],
+        motions: &[MotionDef],
+        diagnostics: &mut Vec<ModelDiagnostic>,
+    ) -> Result<(), ModelError> {
+        let mut clips = Clips::default();
         for track in tracks {
             self.control.check()?;
-            let node = self.named.get(&track.target).copied().ok_or_else(|| {
-                ModelError::new(
-                    ModelErrorKind::UnknownReference,
-                    format!("unknown animation placement {:?}", track.target),
-                )
-            })?;
-            self.ledger
-                .charge_buffer(track.timestamps.len(), size_of::<(f64, [f32; 4])>())?;
-            let (target, values) = match &track.values {
-                TrackValues::Translation(values) => (
-                    AnimationTarget::NodeTranslation(node),
-                    AnimationValues::Vec3(values.clone()),
-                ),
-                TrackValues::Rotation(values) => (
-                    AnimationTarget::NodeRotation(node),
-                    AnimationValues::Quat(values.clone()),
-                ),
-                TrackValues::Scale(values) => (
-                    AnimationTarget::NodeScale(node),
-                    AnimationValues::Vec3(values.clone()),
-                ),
-            };
-            let interpolation = match track.interpolation {
-                TrackInterpolation::Linear => AnimationInterpolation::Linear,
-                TrackInterpolation::Step => AnimationInterpolation::Step,
-                TrackInterpolation::Slerp => AnimationInterpolation::Slerp,
-            };
-            let index = *indices.entry(track.clip.as_deref()).or_insert_with(|| {
-                let mut clip = AnimationClip::new(0.0, Vec::new());
-                clip.name.clone_from(&track.clip);
-                clips.push(clip);
-                clips.len() - 1
-            });
-            let clip = &mut clips[index];
-            clip.duration = clip
-                .duration
-                .max(track.timestamps.last().copied().unwrap_or_default());
-            clip.channels.push(AnimationChannel::new(
-                target,
-                interpolation,
-                track.timestamps.clone(),
-                values,
-            ));
+            let node = self.animation_target(&track.target)?;
+            let channel = self
+                .track_channel(node, track)
+                .map_err(|err| err.at_node(&track.target))?;
+            clips.push(track.clip.as_deref(), &track.target, channel)?;
+            if let TrackValues::Rotation(values) = &track.values
+                && let [first, last] = values.as_slice()
+                && track.timestamps.len() == 2
+                && possible_collapse(*first, *last)
+            {
+                diagnostics.push(ModelDiagnostic {
+                    code: "animation.possible_quat_collapse".into(),
+                    severity: DiagnosticSeverity::Info,
+                    message: "Two quaternion keys describe nearly the same orientation. An axis-angle track or spin motion can preserve a full turn.".into(),
+                    node: Some(track.target.clone()),
+                });
+            }
         }
-        self.scene.animations.extend(clips);
+        for motion in motions {
+            self.control.check()?;
+            let (clip, name) = match motion {
+                MotionDef::Spin { clip, target, .. }
+                | MotionDef::Oscillate { clip, target, .. }
+                | MotionDef::Orbit { clip, target, .. } => (clip.as_deref(), target),
+            };
+            let node = self.animation_target(name)?;
+            let (channel, extra) = self
+                .motion_channels(node, motion)
+                .map_err(|err| err.at_node(name))?;
+            clips.push(clip, name, channel)?;
+            if let Some(channel) = extra {
+                clips.push(clip, name, channel)?;
+            }
+        }
+        self.scene.animations.extend(clips.clips);
         Ok(())
     }
+
+    fn track_channel(
+        &mut self,
+        node: NodeId,
+        track: &AnimationTrackDef,
+    ) -> Result<AnimationChannel, ModelError> {
+        let (target, values) = match &track.values {
+            TrackValues::AxisAngleDeg { axis, angles_deg } => {
+                return self.axis_angle_track(node, track, *axis, angles_deg);
+            }
+            TrackValues::EulerDeg { order, values } => {
+                return self.euler_track(node, track, *order, values);
+            }
+            values => {
+                self.ledger
+                    .charge_buffer(track.timestamps.len(), size_of::<(f64, [f32; 4])>())?;
+                match values {
+                    TrackValues::Translation(values) => (
+                        AnimationTarget::NodeTranslation(node),
+                        AnimationValues::Vec3(values.clone()),
+                    ),
+                    TrackValues::Rotation(values) => (
+                        AnimationTarget::NodeRotation(node),
+                        AnimationValues::Quat(values.clone()),
+                    ),
+                    TrackValues::Scale(values) => (
+                        AnimationTarget::NodeScale(node),
+                        AnimationValues::Vec3(values.clone()),
+                    ),
+                    _ => unreachable!("angle tracks are expanded separately"),
+                }
+            }
+        };
+        let interpolation = match track.interpolation {
+            TrackInterpolation::Linear => AnimationInterpolation::Linear,
+            TrackInterpolation::Step => AnimationInterpolation::Step,
+            TrackInterpolation::Slerp => AnimationInterpolation::Slerp,
+        };
+        Ok(AnimationChannel::new(
+            target,
+            interpolation,
+            track.timestamps.clone(),
+            values,
+        ))
+    }
+
+    fn keyframes<T>(&mut self, count: usize) -> Result<Keyframes<T>, ModelError> {
+        self.ledger.charge_procedural_keyframes(count)?;
+        self.ledger.charge_work(count)?;
+        self.ledger
+            .charge_buffer(count, size_of::<f64>() + size_of::<T>())?;
+        let mut times = Vec::new();
+        let mut values = Vec::new();
+        times.try_reserve_exact(count).map_err(|_| overflow())?;
+        values.try_reserve_exact(count).map_err(|_| overflow())?;
+        Ok(Keyframes { times, values })
+    }
+}
+
+#[derive(Default)]
+struct Clips<'a> {
+    clips: Vec<AnimationClip>,
+    indices: BTreeMap<Option<&'a str>, usize>,
+    targets: HashSet<(usize, AnimationTarget)>,
+}
+
+impl<'a> Clips<'a> {
+    fn push(
+        &mut self,
+        name: Option<&'a str>,
+        target_name: &str,
+        channel: AnimationChannel,
+    ) -> Result<(), ModelError> {
+        let index = *self.indices.entry(name).or_insert_with(|| {
+            let mut clip = AnimationClip::new(0.0, Vec::new());
+            clip.name = name.map(str::to_owned);
+            self.clips.push(clip);
+            self.clips.len() - 1
+        });
+        if !self.targets.insert((index, channel.target.clone())) {
+            return Err(invalid_animation(format!(
+                "conflicting animation channels for {:?} in clip {name:?}",
+                channel.target,
+            ))
+            .at_node(target_name));
+        }
+        let clip = &mut self.clips[index];
+        clip.duration = clip
+            .duration
+            .max(channel.timestamps.last().copied().unwrap_or_default());
+        clip.channels.push(channel);
+        Ok(())
+    }
+}
+
+struct Keyframes<T> {
+    times: Vec<f64>,
+    values: Vec<T>,
+}
+
+impl<T> Keyframes<T> {
+    fn push(&mut self, authored_time: f64, value: T) -> Result<(), ModelError> {
+        let time = f64::from(authored_time as f32);
+        if !time.is_finite() || self.times.last().is_some_and(|&previous| time <= previous) {
+            return Err(invalid_animation(format!(
+                "procedural key time {authored_time} must be finite and strictly increasing after f32 quantization",
+            )));
+        }
+        self.times.push(time);
+        self.values.push(value);
+        Ok(())
+    }
+}
+
+impl Keyframes<[f32; 4]> {
+    fn push_rotation(&mut self, time: f64, rotation: Quat) -> Result<(), ModelError> {
+        let mut rotation = rotation
+            .normalize()
+            .ok_or_else(|| invalid_animation("invalid procedural quaternion"))?;
+        if let Some(&previous) = self.values.last()
+            && quaternion_dot(previous, rotation.to_array()) < 0.0
+        {
+            rotation = -rotation;
+        }
+        self.push(time, rotation.to_array())
+    }
+
+    fn rotation_channel(
+        self,
+        node: NodeId,
+        interpolation: AnimationInterpolation,
+    ) -> AnimationChannel {
+        AnimationChannel::new(
+            AnimationTarget::NodeRotation(node),
+            interpolation,
+            self.times,
+            AnimationValues::Quat(self.values),
+        )
+    }
+}
+
+impl Keyframes<[f32; 3]> {
+    fn vector_channel(self, target: AnimationTarget) -> AnimationChannel {
+        AnimationChannel::new(
+            target,
+            AnimationInterpolation::Linear,
+            self.times,
+            AnimationValues::Vec3(self.values),
+        )
+    }
+}
+
+/// Checks interval counts and leaves room for the final key.
+fn checked_steps(steps: f64) -> Result<usize, ModelError> {
+    let steps = steps.ceil();
+    if !steps.is_finite() || steps >= usize::MAX as f64 {
+        return Err(overflow());
+    }
+    Ok(steps.max(1.0) as usize)
+}
+
+fn possible_collapse(first: [f32; 4], last: [f32; 4]) -> bool {
+    let norm_product = (quaternion_dot(first, first) * quaternion_dot(last, last)).sqrt();
+    norm_product > 0.0 && quaternion_dot(first, last).abs() > 0.999_999 * norm_product
+}
+
+fn quaternion_dot(first: [f32; 4], last: [f32; 4]) -> f64 {
+    first
+        .into_iter()
+        .zip(last)
+        .map(|(lhs, rhs)| f64::from(lhs) * f64::from(rhs))
+        .sum()
+}
+
+fn invalid_animation(message: impl Into<String>) -> ModelError {
+    ModelError::new(ModelErrorKind::InvalidRecipe, message)
 }

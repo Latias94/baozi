@@ -1,0 +1,230 @@
+//! Declarative joint forests and weight assignment for skinned mesh placements.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::budget::ModelLedger;
+use crate::csg::CsgControl;
+use crate::error::{ModelError, ModelErrorKind};
+use crate::math::{invert_affine, trs};
+use crate::recipe::{TransformDef, is_default};
+
+mod weights;
+
+pub(crate) use weights::{PreparedWeights, WeightRow};
+
+const MAX_JOINTS: usize = 256;
+
+/// A reusable forest of 1–256 joints, in any authoring order.
+///
+/// Core and glTF retain the authored palette. USD includes all joint ancestors.
+/// A single-root rig directly under a top-level wrapper expands from 255 to 256
+/// joints in USD. With 256 authored joints it expands to 257, beyond Bevy's
+/// 256-joint limit on USD reimport. More ancestors (including a forest root)
+/// reduce the round-trip ceiling accordingly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkeletonDef {
+    /// Named joints with optional parent references within this skeleton.
+    pub joints: Vec<JointDef>,
+}
+
+/// One named joint in a recipe skeleton.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointDef {
+    /// Unique joint name, without a slash.
+    pub name: String,
+    /// Parent joint by name, or absent for a root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Rest transform relative to the parent, with positive scale on each axis.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub transform: TransformDef,
+}
+
+/// Binds one mesh placement to a fresh instance of a reusable skeleton.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkinBindDef {
+    /// Name of a skeleton in the recipe.
+    pub skeleton: String,
+    /// Method for assigning the mesh's bind-space vertices to the joints.
+    pub weights: WeightStrategy,
+}
+
+/// Strategy for generating normalized skin influences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WeightStrategy {
+    /// Assign every vertex to one joint.
+    Rigid {
+        /// Joint in the referenced skeleton.
+        joint: String,
+    },
+    /// Blend adjacent stops along a normalized axis in the mesh's bind space.
+    AxisGradient {
+        /// Finite nonzero axis direction in the common wrapper frame.
+        axis: [f64; 3],
+        /// At least two stops, strictly ordered by coordinate.
+        stops: Vec<WeightStop>,
+        /// Apply cubic smoothstep to the interpolation fraction.
+        #[serde(default, skip_serializing_if = "is_default")]
+        smoothstep: bool,
+    },
+    /// Weight a vertex by its distance to bones in the mesh's bind space.
+    /// Each child uses its parent-to-joint segment, and each root or zero-length
+    /// bone uses its joint position. After retaining the strongest influences,
+    /// normalized weights below `1e-6` are removed and the row is renormalized.
+    BoneProximity {
+        /// Finite inverse-distance exponent of at least one.
+        falloff: f64,
+        /// Maximum number of retained influences, from one to four.
+        max_influences: usize,
+    },
+    /// Rigidly bind faces using their original semantic tags, splitting shared
+    /// vertices when incident faces resolve to different joints.
+    ByFaceTag {
+        /// Map from source face tag names to joint names.
+        rules: BTreeMap<String, String>,
+        /// Joint used when a face has no matching tag.
+        fallback_joint: String,
+    },
+}
+
+/// A point on an axis gradient with one fully weighted joint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeightStop {
+    /// Signed distance along the normalized axis in meters.
+    pub coord: f64,
+    /// Joint at this stop.
+    pub joint: String,
+}
+
+pub(crate) type ValidatedSkeletons = BTreeMap<String, ValidatedSkeleton>;
+
+pub(crate) struct ValidatedSkeleton {
+    pub(crate) joints: Vec<ValidatedJoint>,
+}
+
+pub(crate) struct ValidatedJoint {
+    pub(crate) name: String,
+    pub(crate) parent: Option<usize>,
+    pub(crate) transform: TransformDef,
+}
+
+pub(crate) fn validate_skeletons(
+    skeletons: &BTreeMap<String, SkeletonDef>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<ValidatedSkeletons, ModelError> {
+    ledger.charge_buffer(skeletons.len(), size_of::<(String, ValidatedSkeleton)>())?;
+    skeletons
+        .iter()
+        .map(|(name, skeleton)| {
+            control.check()?;
+            ledger.charge_memory(name.len())?;
+            let validated =
+                validate_skeleton(skeleton, ledger).map_err(|error| error.at_node(name))?;
+            Ok((name.clone(), validated))
+        })
+        .collect()
+}
+
+fn validate_skeleton(
+    skeleton: &SkeletonDef,
+    ledger: &mut ModelLedger,
+) -> Result<ValidatedSkeleton, ModelError> {
+    let count = skeleton.joints.len();
+    if !(1..=MAX_JOINTS).contains(&count) {
+        return Err(invalid("a skeleton must have between 1 and 256 joints"));
+    }
+    ledger.charge_buffer(count, size_of::<ValidatedJoint>() + 64)?;
+    ledger.charge_work(count)?;
+    let mut names = BTreeMap::new();
+    for (index, joint) in skeleton.joints.iter().enumerate() {
+        if joint.name.is_empty() || joint.name.contains('/') {
+            return Err(invalid(format!(
+                "joint name {:?} must be nonempty and contain no slash",
+                joint.name
+            )));
+        }
+        if names.insert(joint.name.as_str(), index).is_some() {
+            return Err(invalid(format!("duplicate joint {:?}", joint.name)));
+        }
+        validate_local(joint)?;
+        ledger.charge_memory(joint.name.len())?;
+    }
+    let parents = skeleton
+        .joints
+        .iter()
+        .map(|joint| {
+            joint
+                .parent
+                .as_deref()
+                .map(|parent| {
+                    names.get(parent).copied().ok_or_else(|| {
+                        invalid(format!(
+                            "joint {:?} has unknown parent {parent:?}",
+                            joint.name
+                        ))
+                    })
+                })
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut pending = Vec::new();
+    let mut visited = vec![false; count];
+    let mut slots = vec![None; count];
+    let mut joints = Vec::with_capacity(count);
+    for index in 0..count {
+        let mut current = Some(index);
+        while let Some(index) = current.filter(|&index| slots[index].is_none()) {
+            if std::mem::replace(&mut visited[index], true) {
+                return Err(invalid(format!(
+                    "joint hierarchy has a cycle at {:?}",
+                    skeleton.joints[index].name
+                )));
+            }
+            pending.push(index);
+            current = parents[index];
+        }
+        while let Some(index) = pending.pop() {
+            let joint = &skeleton.joints[index];
+            slots[index] = Some(joints.len());
+            joints.push(ValidatedJoint {
+                name: joint.name.clone(),
+                parent: parents[index].and_then(|parent| slots[parent]),
+                transform: joint.transform,
+            });
+        }
+    }
+    Ok(ValidatedSkeleton { joints })
+}
+
+fn validate_local(joint: &JointDef) -> Result<(), ModelError> {
+    let TransformDef {
+        translate,
+        rotate_deg,
+        scale,
+    } = joint.transform;
+    if !scale
+        .into_iter()
+        .all(|value| value.is_finite() && value > 0.0)
+        || !translate.into_iter().chain(rotate_deg).all(f64::is_finite)
+    {
+        return Err(invalid(format!(
+            "joint {:?} requires finite TRS and positive scale",
+            joint.name
+        )));
+    }
+    invert_affine(&trs(translate, rotate_deg, scale))
+        .map_err(|error| error.at_node(&joint.name))?;
+    Ok(())
+}
+
+pub(crate) fn invalid(message: impl Into<String>) -> ModelError {
+    ModelError::new(ModelErrorKind::InvalidRecipe, message)
+}

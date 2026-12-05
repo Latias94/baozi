@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use manifold_rust::types::MeshGLP;
 
@@ -7,8 +7,10 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::lower::smooth_corner_normals;
 use crate::material::UvScaleMode;
 use crate::math::{
-    IDENTITY, Mat4D, Vec3D, canonical_float, cross, invert_affine, sub, transform_point,
+    IDENTITY, Mat4D, Vec3D, canonical_float, cross, dot, invert_affine, length, normalize, sub,
+    transform_point,
 };
+use crate::mesh::{VertId, canonical_edge};
 
 use super::{InstanceRunRecord, ProvenanceTable, SourceTriangle, Surface, SurfaceTriangle};
 
@@ -28,6 +30,7 @@ pub(super) fn reconstruct(
     let mut triangles = Vec::with_capacity(mesh.face_id.len());
     let mut indices = Vec::with_capacity(mesh.face_id.len());
     let mut groups = Vec::with_capacity(mesh.face_id.len());
+    let mut hard_edges = BTreeSet::new();
     for (run, span) in mesh.run_index.windows(2).enumerate() {
         let start = span[0] as usize / 3;
         let end = span[1] as usize / 3;
@@ -52,10 +55,9 @@ pub(super) fn reconstruct(
                     ))
                 })?;
             let vertices = mesh.get_tri_verts(triangle);
-            let uv0 = vertices.map(|index| {
-                let local = transform_point(&world_to_local, positions[index as usize]);
-                project_uv(source, local, &local_to_world)
-            });
+            let local =
+                vertices.map(|index| transform_point(&world_to_local, positions[index as usize]));
+            let uv0 = local.map(|point| project_uv(source, point, &local_to_world));
             if !uv0.into_iter().flatten().all(f32::is_finite) {
                 return Err(ModelError::new(
                     ModelErrorKind::CsgError,
@@ -74,10 +76,12 @@ pub(super) fn reconstruct(
             });
             indices.push(vertices);
             groups.push((original_id, source.meta.smoothing_group));
+            restore_hard_edges(&mut hard_edges, source, vertices, local);
         }
     }
     let boolean_seam_edge_count = count_seams(&triangles)?;
-    let normals = smooth_corner_normals(&positions, &indices, &groups, smooth_angle_deg)?;
+    let normals =
+        smooth_corner_normals(&positions, &indices, &groups, smooth_angle_deg, &hard_edges)?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
         triangle.normals = normals;
     }
@@ -86,6 +90,47 @@ pub(super) fn reconstruct(
         triangles,
         boolean_seam_edge_count,
     })
+}
+
+fn restore_hard_edges(
+    hard_edges: &mut BTreeSet<[VertId; 2]>,
+    source: &SourceTriangle,
+    vertices: [u32; 3],
+    local: [Vec3D; 3],
+) {
+    for (side, _) in source
+        .hard_edges
+        .iter()
+        .enumerate()
+        .filter(|(_, hard)| **hard)
+    {
+        let a = source.local_positions[side];
+        let b = source.local_positions[(side + 1) % 3];
+        let edge = sub(b, a);
+        let Some(unit) = normalize(edge) else {
+            continue;
+        };
+        let extent = length(edge);
+        let tolerance = extent * 1e-8
+            + 32.0 * f64::EPSILON * a.into_iter().chain(b).map(f64::abs).fold(0.0, f64::max);
+        let on_segment = |point| {
+            let offset = sub(point, a);
+            let along = dot(unit, offset);
+            (-tolerance..=extent + tolerance).contains(&along)
+                && length(cross(unit, offset)) <= tolerance
+        };
+        // A cut creates new corner IDs, but both ends of a retained subsegment
+        // still lie on the marked edge in the source triangle's bind space.
+        for start in 0..3 {
+            let end = (start + 1) % 3;
+            if on_segment(local[start]) && on_segment(local[end]) {
+                hard_edges.insert(canonical_edge(
+                    VertId(vertices[start]),
+                    VertId(vertices[end]),
+                ));
+            }
+        }
+    }
 }
 
 fn validate_export(mesh: &MeshGLP<f64, u32>) -> Result<(), ModelError> {

@@ -284,6 +284,7 @@ fn compile_recipe_json(
         validate_f32_export_precision: validate_f32_precision,
         smooth_angle_deg,
         check_coarse_overlap,
+        ..CompileOptions::default()
     };
     let mut resolver = PythonAssets::new(assets)?;
     let built = py

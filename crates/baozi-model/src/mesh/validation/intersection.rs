@@ -16,7 +16,7 @@ pub(super) fn check_intersections(
 ) -> Result<(), ModelError> {
     let axis = extent_axis(bounds);
     let count = triangles.len();
-    work.ledger.charge_buffer(count, size_of::<usize>())?;
+    work.charge_buffer(count, size_of::<usize>())?;
     work.charge_sort(count)?;
     let mut order: Vec<_> = (0..count).collect();
     order.sort_unstable_by(|&a, &b| {

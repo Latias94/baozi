@@ -43,14 +43,57 @@ impl PolyMesh {
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<ManifoldSummary, ModelError> {
+        self.validate_surface_mesh_with_scratch(ledger, control, 0)
+    }
+
+    // Subdivision can prepay the validator's scratch before building its next mesh.
+    pub(crate) fn prepay_validation_scratch(
+        ledger: &mut ModelLedger,
+        vertices: usize,
+        triangles: usize,
+        max_corners: usize,
+    ) -> Result<usize, ModelError> {
+        // An embedded closed component has at least four triangles. Component
+        // storage starts at four records and doubles as needed.
+        let components = (triangles / 4)
+            .max(4)
+            .checked_next_power_of_two()
+            .ok_or_else(overflow)?;
+        let bytes = [
+            product(vertices, size_of::<usize>())?,
+            product(max_corners, 256)?,
+            product(components, 2 * size_of::<Component>())?,
+            product(
+                triangles,
+                size_of::<Triangle>()
+                    + 3 * size_of::<Incidence>()
+                    + size_of::<[usize; 3]>()
+                    + 2 * size_of::<usize>()
+                    + size_of::<bool>(),
+            )?,
+        ]
+        .into_iter()
+        .try_fold(0usize, |total, bytes| {
+            total.checked_add(bytes).ok_or_else(overflow)
+        })?;
+        ledger.charge_memory(bytes)?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn validate_surface_mesh_with_scratch(
+        &self,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+        prepaid_scratch: usize,
+    ) -> Result<ManifoldSummary, ModelError> {
         control.check()?;
         let mut work = ValidationWork {
             ledger,
             control,
             until_poll: 0,
+            prepaid_scratch,
         };
-        work.ledger
-            .charge_buffer(self.positions.len(), size_of::<usize>())?;
+        work.charge_buffer(self.positions.len(), size_of::<usize>())?;
         let bounds = self.validate_closed_topology(&mut || work.step(1))?;
         let triangles = self.surface_triangles(&mut work)?;
         let neighbors = triangle_neighbors(&triangles, &mut work)?;
@@ -69,7 +112,7 @@ impl PolyMesh {
     ) -> Result<Vec<Triangle>, ModelError> {
         // The closed topology has already established at least three corners per face.
         let count = self.half_edges().len() - 2 * self.faces.len();
-        work.ledger.charge_buffer(count, size_of::<Triangle>())?;
+        work.charge_buffer(count, size_of::<Triangle>())?;
         // Per-face triangulation and directed-edge scratch, bounded by the largest face.
         let max_corners = self
             .faces
@@ -77,7 +120,7 @@ impl PolyMesh {
             .map(|face| face.corners.len())
             .max()
             .unwrap_or(0);
-        work.ledger.charge_buffer(max_corners, 256)?;
+        work.charge_buffer(max_corners, 256)?;
         let mut triangles = Vec::with_capacity(count);
         for (index, face) in self.faces.iter().enumerate() {
             let id = FaceId(index as u32);
@@ -131,9 +174,17 @@ struct ValidationWork<'a> {
     ledger: &'a mut ModelLedger,
     control: CsgControl<'a>,
     until_poll: usize,
+    prepaid_scratch: usize,
 }
 
 impl ValidationWork<'_> {
+    fn charge_buffer(&mut self, count: usize, stride: usize) -> Result<(), ModelError> {
+        let bytes = product(count, stride)?;
+        let covered = bytes.min(self.prepaid_scratch);
+        self.prepaid_scratch -= covered;
+        self.ledger.charge_memory(bytes - covered)
+    }
+
     fn step(&mut self, count: usize) -> Result<(), ModelError> {
         if count >= self.until_poll {
             self.control.check()?;
@@ -215,9 +266,8 @@ fn triangle_neighbors(
     work: &mut ValidationWork<'_>,
 ) -> Result<Vec<[usize; 3]>, ModelError> {
     let count = product(triangles.len(), 3)?;
-    work.ledger.charge_buffer(count, size_of::<Incidence>())?;
-    work.ledger
-        .charge_buffer(triangles.len(), size_of::<[usize; 3]>())?;
+    work.charge_buffer(count, size_of::<Incidence>())?;
+    work.charge_buffer(triangles.len(), size_of::<[usize; 3]>())?;
     work.charge_sort(count)?;
     let mut edges = Vec::with_capacity(count);
     for (triangle, tri) in triangles.iter().enumerate() {
@@ -273,8 +323,7 @@ fn components(
     positions: &[Vec3D],
     work: &mut ValidationWork<'_>,
 ) -> Result<(Vec<usize>, Vec<Component>), ModelError> {
-    work.ledger
-        .charge_buffer(triangles.len(), size_of::<usize>() + size_of::<bool>())?;
+    work.charge_buffer(triangles.len(), size_of::<usize>() + size_of::<bool>())?;
     let mut visited = vec![false; triangles.len()];
     let mut order = Vec::with_capacity(triangles.len());
     let mut components = Vec::new();
@@ -313,8 +362,7 @@ fn components(
         }
         if components.len() == components.capacity() {
             let additional = components.len().max(4);
-            work.ledger
-                .charge_buffer(additional, size_of::<Component>())?;
+            work.charge_buffer(additional, size_of::<Component>())?;
             components
                 .try_reserve_exact(additional)
                 .map_err(|_| overflow())?;

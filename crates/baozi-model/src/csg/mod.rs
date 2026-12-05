@@ -94,6 +94,8 @@ pub struct SourceTriangle {
     pub face_id: FaceId,
     /// Unmodified metadata in the source leaf's coordinates and tag namespace.
     pub meta: FaceMeta,
+    /// Which directed sides from each corner to the next carry an authored hard edge.
+    pub hard_edges: [bool; 3],
 }
 
 /// Immutable geometry metadata shared by placements of a source leaf.

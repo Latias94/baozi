@@ -623,6 +623,8 @@ mod properties {
             .define(
                 "attach",
                 NodeDef::AttachSocket {
+                    target_name: None,
+                    child_name: None,
                     target: previous.clone(),
                     target_socket: SocketRef::Named("missing-pin".into()),
                     child: "box".into(),
@@ -730,6 +732,8 @@ mod properties {
                 );
                 let node = if level % 3 != 1 {
                     NodeDef::AttachSocket {
+                        target_name: None,
+                        child_name: None,
                         target,
                         target_socket: SocketRef::Named(socket_name),
                         child,
@@ -737,6 +741,8 @@ mod properties {
                     }
                 } else {
                     NodeDef::PlaceOnTop {
+                        target_name: None,
+                        child_name: None,
                         target,
                         child,
                         gap: 0.2,

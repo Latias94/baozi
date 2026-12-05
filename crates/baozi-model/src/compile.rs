@@ -13,15 +13,19 @@ use crate::external::ExternalAssetResolver;
 use crate::lower::{SceneLowerer, scene_error, validate_quantization};
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, invert_affine, mul, trs};
+use crate::mating::{MatingPatch, MatingRelation};
 use crate::mesh::PolyMesh;
 use crate::recipe::{InstanceNode, Recipe, TransformDef, compute_build_key};
+use crate::rig::SkinBindDef;
 use crate::socket::{Aabb64, Socket};
 
 mod bounds;
 mod evaluate;
 mod graph;
 mod primitive_budget;
+mod relational;
 mod sockets;
+mod support;
 
 /// Options affecting compilation or the resulting asset's cache identity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +38,8 @@ pub struct CompileOptions {
     pub smooth_angle_deg: f64,
     /// Emit coarse bounding-box overlap warnings for siblings.
     pub check_coarse_overlap: bool,
+    /// Serialize the compiled mating declarations into scene metadata.
+    pub embed_mating_metadata: bool,
 }
 
 impl Default for CompileOptions {
@@ -43,7 +49,29 @@ impl Default for CompileOptions {
             validate_f32_export_precision: false,
             smooth_angle_deg: 45.0,
             check_coarse_overlap: false,
+            embed_mating_metadata: false,
         }
+    }
+}
+
+impl CompileOptions {
+    fn identity_tag(self) -> String {
+        let engine = match self.default_engine {
+            CsgEngineKind::Auto => "Auto",
+            CsgEngineKind::Exact => "Exact",
+            CsgEngineKind::Robust => "Robust",
+        };
+        let mut tag = format!(
+            "CompileOptions {{ default_engine: {engine}, validate_f32_export_precision: {}, smooth_angle_deg: {:?}, check_coarse_overlap: {} }};csg={}",
+            self.validate_f32_export_precision,
+            self.smooth_angle_deg,
+            self.check_coarse_overlap,
+            crate::has_csg_backend(),
+        );
+        if self.embed_mating_metadata {
+            tag.push_str(";mating_metadata=v1");
+        }
+        tag
     }
 }
 
@@ -75,6 +103,8 @@ pub struct CompiledModel {
     pub stats: CompileStats,
     /// World-space sockets keyed by placement path and local socket name.
     pub sockets: BTreeMap<String, Socket>,
+    /// Mating patches tied to the emitted target and child mesh nodes.
+    pub mating_relations: Vec<MatingRelation>,
 }
 
 #[derive(Clone)]
@@ -122,7 +152,17 @@ pub(crate) struct Placement {
     pub(crate) name: Option<String>,
     pub(crate) material: Option<MaterialSlotId>,
     pub(crate) children: Vec<Placement>,
+    pub(crate) mount: Option<Box<Mount>>,
+    pub(crate) legacy_mate: Option<Box<MatingPatch>>,
+    pub(crate) skin: Option<Arc<SkinBindDef>>,
     bounds: Option<Aabb64>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Mount {
+    pub(crate) frame: Mat4D,
+    pub(crate) child_offset: Mat4D,
+    pub(crate) patch: MatingPatch,
 }
 
 struct Evaluator<'a, 'control> {
@@ -164,6 +204,7 @@ pub fn compile_recipe(
         let json = recipe.canonical_json_bounded(&mut ledger)?;
         crate::recipe::hex_digest(&Sha256::digest(json.as_bytes()))
     };
+    let skeletons = crate::rig::validate_skeletons(&recipe.skeletons, &mut ledger, control)?;
     let mut scene = Scene::new();
     scene.space = SceneSpace::GLTF;
     scene.name.clone_from(&recipe.name);
@@ -171,17 +212,13 @@ pub fn compile_recipe(
         PbrMetallicRoughness::default(),
     ));
     let mut materials = BTreeMap::new();
+    let textures =
+        crate::texture::lower_textures(&recipe.textures, &mut scene, &mut ledger, control)?;
     ledger.charge_buffer(recipe.materials.len(), size_of::<Material>())?;
     for (name, def) in &recipe.materials {
-        def.validate()?;
-        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
-            base_color: def.base_color,
-            metallic: def.metallic,
-            roughness: def.roughness,
-        });
-        material.name = Some(name.clone());
-        material.emissive = def.emissive;
-        material.double_sided = def.double_sided;
+        let material = def
+            .lower(name, &textures)
+            .map_err(|err| err.at_node(name))?;
         let id = u32::try_from(scene.materials.len()).map_err(|_| crate::budget::overflow())?;
         materials.insert(name.clone(), MaterialSlotId(id));
         scene.materials.push(material);
@@ -199,20 +236,23 @@ pub fn compile_recipe(
         diagnostics: Vec::new(),
         scene,
     };
-    let roots = eval.instances(&recipe.roots, 1)?;
+    let roots = eval.instances(&recipe.roots, 1, None)?;
     eval.check_overlap(&roots);
     let Evaluator {
         ledger,
         scene,
         dependencies,
-        diagnostics,
+        mut diagnostics,
         ..
     } = eval;
     let mut lowerer = SceneLowerer::new(scene, ledger, control, options.smooth_angle_deg);
+    lowerer.skeletons = Arc::new(skeletons);
     for (index, root) in roots.iter().enumerate() {
         lowerer.root(root, index)?;
     }
-    lowerer.animations(&recipe.animations)?;
+    lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
+    lowerer.validate_skin_animation_budget()?;
+    lowerer.finish_mating(options.embed_mating_metadata)?;
     control.check()?;
     if let Some(cancel) = control.cancel {
         lowerer
@@ -226,11 +266,7 @@ pub fn compile_recipe(
         validate_quantization(&lowerer.scene, control)?;
     }
     control.check()?;
-    let build_key = compute_build_key(
-        &digest,
-        &dependencies,
-        &format!("{options:?};csg={}", crate::has_csg_backend()),
-    );
+    let build_key = compute_build_key(&digest, &dependencies, &options.identity_tag());
     let stats = CompileStats {
         usage: lowerer.ledger.usage(),
         node_count: lowerer.scene.nodes.len(),
@@ -244,6 +280,7 @@ pub fn compile_recipe(
         build_key,
         stats,
         sockets: lowerer.sockets,
+        mating_relations: lowerer.mating_relations,
     })
 }
 
@@ -252,6 +289,7 @@ impl Evaluator<'_, '_> {
         &mut self,
         instances: &[InstanceNode],
         depth: usize,
+        parent: Option<&Arc<Evaluated>>,
     ) -> Result<Vec<Placement>, ModelError> {
         self.ledger.check_depth(depth)?;
         self.ledger
@@ -263,11 +301,36 @@ impl Evaluator<'_, '_> {
             let mut mat = matrix(authored);
             invert_affine(&mat)
                 .map_err(|err| err.at_node(instance.name.as_deref().unwrap_or(&instance.source)))?;
+            let mount = if let Some(attach) = &instance.attach {
+                let parent = parent.filter(|_| !instance.ground).ok_or_else(|| {
+                    ModelError::new(
+                        ModelErrorKind::InvalidRecipe,
+                        "attachment requires a parent placement and cannot be combined with ground",
+                    )
+                })?;
+                self.ledger.charge_buffer(1, size_of::<Mount>())?;
+                Some(Box::new(self.mount(parent, &value, attach)?))
+            } else {
+                None
+            };
+            let skin = match &instance.skin {
+                Some(skin) if matches!(value.shape, Shape::Polygon(..) | Shape::Solid(_)) => {
+                    self.ledger.charge_buffer(1, size_of::<SkinBindDef>())?;
+                    Some(Arc::new(skin.clone()))
+                }
+                Some(_) => {
+                    return Err(ModelError::new(
+                        ModelErrorKind::InvalidRecipe,
+                        "skin binding requires a single compiled mesh, not a Group or ExternalPart",
+                    ));
+                }
+                None => None,
+            };
             let children = if instance.children.is_empty() {
                 Vec::new()
             } else {
                 self.ledger.charge_instances(instance.children.len())?;
-                self.instances(&instance.children, depth + 1)?
+                self.instances(&instance.children, depth + 1, Some(&value))?
             };
             let local_bounds = union_bounds(
                 value
@@ -287,6 +350,10 @@ impl Evaluator<'_, '_> {
                 authored.translate[1] -= bounds.min[1];
                 mat = matrix(authored);
             }
+            if let Some(mount) = &mount {
+                mat = mul(&mul(&mount.frame, &mat), &mount.child_offset);
+                invert_affine(&mat)?;
+            }
             let material = instance
                 .material
                 .as_deref()
@@ -299,6 +366,9 @@ impl Evaluator<'_, '_> {
                 name: instance.name.clone(),
                 material,
                 children,
+                mount,
+                legacy_mate: None,
+                skin,
                 bounds: local_bounds.map(|bounds| bounds.transform(&mat)),
             });
         }
@@ -348,6 +418,9 @@ impl Placement {
             name: None,
             material: None,
             children: Vec::new(),
+            mount: None,
+            legacy_mate: None,
+            skin: None,
             bounds,
         }
     }

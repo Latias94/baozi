@@ -6,6 +6,7 @@ use crate::error::ModelError;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Numeric {
     Int(i64),
+    Uint(u64),
     Float(f64),
 }
 
@@ -24,6 +25,16 @@ impl Numeric {
     pub(super) fn float(self) -> Result<f64, ModelError> {
         match self {
             Self::Int(n) => exact_float(n),
+            Self::Uint(n) => {
+                let promoted = n as f64;
+                if promoted as u128 == u128::from(n) {
+                    Ok(promoted)
+                } else {
+                    Err(invalid(
+                        "integer cannot be promoted to float without precision loss",
+                    ))
+                }
+            }
             Self::Float(n) => Ok(n),
         }
     }
@@ -44,8 +55,27 @@ impl Numeric {
     fn negate(self) -> Result<Self, ModelError> {
         match self {
             Self::Int(n) => Self::checked(n.checked_neg()),
+            Self::Uint(n) => Self::checked(i64::try_from(-i128::from(n)).ok()),
             Self::Float(n) => Self::finite(-n),
         }
+    }
+
+    fn integer(self) -> Option<i128> {
+        match self {
+            Self::Int(n) => Some(i128::from(n)),
+            Self::Uint(n) => Some(i128::from(n)),
+            Self::Float(_) => None,
+        }
+    }
+
+    fn from_wide(n: Option<i128>) -> Result<Self, ModelError> {
+        n.and_then(|n| {
+            u64::try_from(n)
+                .map(Self::Uint)
+                .or_else(|_| i64::try_from(n).map(Self::Int))
+                .ok()
+        })
+        .ok_or_else(|| invalid("integer arithmetic overflow"))
     }
 
     fn binary(self, op: &str, rhs: Self) -> Result<Self, ModelError> {
@@ -56,6 +86,16 @@ impl Numeric {
                 "*" => return Self::checked(a.checked_mul(b)),
                 "min" => return Ok(Self::Int(a.min(b))),
                 "max" => return Ok(Self::Int(a.max(b))),
+                _ => {}
+            }
+        }
+        if let (Some(a), Some(b)) = (self.integer(), rhs.integer()) {
+            match op {
+                "+" => return Self::from_wide(a.checked_add(b)),
+                "-" => return Self::from_wide(a.checked_sub(b)),
+                "*" => return Self::from_wide(a.checked_mul(b)),
+                "min" => return Self::from_wide(Some(a.min(b))),
+                "max" => return Self::from_wide(Some(a.max(b))),
                 _ => {}
             }
         }
@@ -75,7 +115,7 @@ impl Numeric {
     fn unary_function(self, name: &str) -> Result<Self, ModelError> {
         match self {
             Self::Int(n) if name == "abs" => Self::checked(n.checked_abs()),
-            Self::Int(_) => Ok(self),
+            Self::Int(_) | Self::Uint(_) => Ok(self),
             Self::Float(n) if name == "abs" => Self::finite(n.abs()),
             Self::Float(n) => {
                 let rounded = match name {
@@ -100,6 +140,12 @@ impl Numeric {
             }
             return Ok(Self::Int(x.clamp(lo, hi)));
         }
+        if let (Some(x), Some(lo), Some(hi)) = (self.integer(), lo.integer(), hi.integer()) {
+            if lo > hi {
+                return Err(invalid("clamp minimum exceeds maximum"));
+            }
+            return Self::from_wide(Some(x.clamp(lo, hi)));
+        }
         let (x, lo, hi) = (self.float()?, lo.float()?, hi.float()?);
         if lo > hi {
             return Err(invalid("clamp minimum exceeds maximum"));
@@ -110,6 +156,7 @@ impl Numeric {
     pub(super) fn from_param(value: &ParamValue) -> Result<Self, ModelError> {
         match value {
             ParamValue::Int(n) => Ok(Self::Int(*n)),
+            ParamValue::Uint(n) => Ok(Self::Uint(*n)),
             ParamValue::Float(n) => Self::finite(*n),
             _ => Err(invalid("expression requires a numeric parameter")),
         }
@@ -121,6 +168,7 @@ pub(super) fn evaluate(
     params: &BTreeMap<String, ParamValue>,
     budget: &TemplateBudget,
     steps: &mut usize,
+    unsigned_literals: bool,
 ) -> Result<Numeric, ModelError> {
     charge(
         &mut 0,
@@ -135,6 +183,7 @@ pub(super) fn evaluate(
         params,
         budget,
         steps,
+        unsigned_literals,
     };
     parser.advance()?;
     let result = parser.sum(1)?;
@@ -162,6 +211,7 @@ struct Parser<'a, 'b> {
     params: &'b BTreeMap<String, ParamValue>,
     budget: &'b TemplateBudget,
     steps: &'b mut usize,
+    unsigned_literals: bool,
 }
 
 impl Parser<'_, '_> {
@@ -294,6 +344,12 @@ impl Parser<'_, '_> {
                             .parse()
                             .map_err(|_| invalid("invalid float literal"))?,
                     )?
+                } else if self.unsigned_literals {
+                    Numeric::Uint(
+                        token
+                            .parse()
+                            .map_err(|_| invalid("integer literal is outside the u64 range"))?,
+                    )
                 } else {
                     Numeric::Int(
                         token

@@ -1,0 +1,159 @@
+use std::sync::Arc;
+
+use super::{Evaluated, Evaluator, Mount, Placement, Shape, union_bounds};
+use crate::error::{ModelError, ModelErrorKind};
+use crate::math::{IDENTITY, invert_affine, mul, mul_scalar, sub, translate};
+use crate::mating::{MatingPatch, anchor_normal};
+use crate::recipe::{AttachToParent, TransformDef};
+use crate::socket::{BuiltInAnchor, SocketFrame, SocketRef, align_child_to_target};
+
+impl Evaluator<'_, '_> {
+    pub(super) fn mount(
+        &mut self,
+        parent: &Arc<Evaluated>,
+        child: &Arc<Evaluated>,
+        attach: &AttachToParent,
+    ) -> Result<Mount, ModelError> {
+        let (target, pivot, patch) = match attach {
+            AttachToParent::OnTop { gap } => self.stack_frames(parent, child, *gap)?,
+            AttachToParent::Socket {
+                parent_socket,
+                child_socket,
+                gap,
+            } => {
+                let target = self.resolve_socket(parent, parent_socket)?;
+                let pivot = self.resolve_socket(child, child_socket)?;
+                let patch = MatingPatch::socket(target, parent_socket, *gap);
+                (target, pivot, patch)
+            }
+        };
+        self.build_mount(parent, target, pivot, patch)
+    }
+
+    fn build_mount(
+        &mut self,
+        parent: &Evaluated,
+        target: SocketFrame,
+        pivot: SocketFrame,
+        mut patch: MatingPatch,
+    ) -> Result<Mount, ModelError> {
+        let shift = if patch.gap == 0.0 {
+            IDENTITY
+        } else {
+            let normal = match patch.normal {
+                Some(normal) => normal,
+                None => self.support_normal(parent, patch.point, patch.preferred)?,
+            };
+            patch.normal = Some(normal);
+            translate(mul_scalar(normal, patch.gap))
+        };
+        let frame = mul(&shift, &target.matrix());
+        let child_offset = invert_affine(&pivot.matrix())?;
+        invert_affine(&frame)?;
+        Ok(Mount {
+            frame,
+            child_offset,
+            patch,
+        })
+    }
+
+    fn stack_frames(
+        &mut self,
+        target: &Evaluated,
+        child: &Evaluated,
+        gap: f64,
+    ) -> Result<(SocketFrame, SocketFrame, MatingPatch), ModelError> {
+        let mut frames = [SocketFrame::new([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])?; 2];
+        for (frame, (value, anchor)) in frames.iter_mut().zip([
+            (target, BuiltInAnchor::TopCenter),
+            (child, BuiltInAnchor::BottomCenter),
+        ]) {
+            let point = self
+                .placed_bounds(value, &[], &IDENTITY, 1)?
+                .ok_or_else(|| {
+                    ModelError::new(
+                        ModelErrorKind::MissingSocket,
+                        format!("cannot resolve {anchor:?} on empty bounds"),
+                    )
+                })?
+                .anchor_point(anchor);
+            *frame = SocketFrame::new(point, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])?;
+        }
+        let [target, pivot] = frames;
+        let patch = MatingPatch::socket(target, &SocketRef::Anchor(BuiltInAnchor::TopCenter), gap);
+        Ok((target, pivot, patch))
+    }
+
+    pub(super) fn pair(
+        &mut self,
+        target: Arc<Evaluated>,
+        child: Arc<Evaluated>,
+        attach: &AttachToParent,
+        names: [Option<&str>; 2],
+    ) -> Result<Evaluated, ModelError> {
+        self.ledger.charge_instances(2)?;
+        self.ledger.charge_buffer(2, size_of::<Placement>())?;
+        let mut target_placement = Placement::implicit(target.clone(), IDENTITY);
+        let children = if names == [None; 2] {
+            let (mat, patch) = match attach {
+                AttachToParent::OnTop { gap } => {
+                    let (top, bottom, patch) = self.stack_frames(&target, &child, *gap)?;
+                    let mut offset = sub(top.origin(), bottom.origin());
+                    offset[1] += gap;
+                    (translate(offset), patch)
+                }
+                AttachToParent::Socket {
+                    parent_socket,
+                    child_socket,
+                    gap,
+                } => {
+                    let target = self.resolve_socket(&target, parent_socket)?;
+                    let child = self.resolve_socket(&child, child_socket)?;
+                    (
+                        align_child_to_target(&child, &target),
+                        MatingPatch::socket(target, parent_socket, *gap),
+                    )
+                }
+            };
+            invert_affine(&mat)?;
+            self.ledger.charge_buffer(1, size_of::<MatingPatch>())?;
+            let mut child = Placement::implicit(child, mat);
+            child.legacy_mate = Some(Box::new(patch));
+            let children = vec![target_placement, child];
+            self.check_overlap(&children);
+            children
+        } else {
+            self.ledger.charge_buffer(1, size_of::<Mount>())?;
+            let mount = self.mount(&target, &child, attach)?;
+            let mat = mul(&mount.frame, &mount.child_offset);
+            invert_affine(&mat)?;
+            let mut child = Placement::implicit(child, mat);
+            child.authored = Some(TransformDef::default());
+            child.name = names[1].map(str::to_owned);
+            child.mount = Some(Box::new(mount));
+            target_placement.authored = Some(TransformDef::default());
+            target_placement.name = names[0].map(str::to_owned);
+            target_placement.bounds =
+                union_bounds(target_placement.bounds.into_iter().chain(child.bounds));
+            target_placement.children.push(child);
+            vec![target_placement]
+        };
+        let bounds = union_bounds(children.iter().filter_map(|child| child.bounds));
+        Ok(Evaluated::new(Shape::Group(children.into()), bounds))
+    }
+}
+
+impl MatingPatch {
+    fn socket(frame: SocketFrame, reference: &SocketRef, gap: f64) -> Self {
+        Self {
+            point: frame.origin(),
+            normal: match reference {
+                SocketRef::Anchor(anchor) => anchor_normal(*anchor),
+                SocketRef::Named(_) => None,
+            },
+            preferred: frame.axes()[1],
+            tangent: frame.axes()[0],
+            gap,
+        }
+    }
+}

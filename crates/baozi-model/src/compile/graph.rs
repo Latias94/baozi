@@ -21,7 +21,7 @@ pub(super) fn validate(
     for name in recipe.defs.keys() {
         graph.visit(name)?;
     }
-    graph.placements(&recipe.roots)
+    graph.placements(&recipe.roots, false)
 }
 
 struct Graph<'recipe, 'ledger, 'control> {
@@ -57,6 +57,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             | NodeDef::Shell { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
+            | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
             | NodeDef::ArrayLinear { source, .. }
@@ -76,7 +77,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 self.visit(left)?;
                 self.visit(right)
             }
-            NodeDef::Group { children } => self.placements(children),
+            NodeDef::Group { children } => self.placements(children, false),
             NodeDef::Box { .. }
             | NodeDef::ChamferedBox { .. }
             | NodeDef::Cylinder { .. }
@@ -93,10 +94,21 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         }
     }
 
-    fn placements(&mut self, placements: &'recipe [InstanceNode]) -> Result<(), ModelError> {
+    fn placements(
+        &mut self,
+        placements: &'recipe [InstanceNode],
+        has_parent: bool,
+    ) -> Result<(), ModelError> {
         for placement in placements {
+            if placement.attach.is_some() && (!has_parent || placement.ground) {
+                return Err(ModelError::new(
+                    crate::ModelErrorKind::InvalidRecipe,
+                    "`attach` requires a parent placement and cannot be combined with `ground`",
+                )
+                .at_node(placement.name.as_deref().unwrap_or(&placement.source)));
+            }
             self.visit(&placement.source)?;
-            self.placements(&placement.children)?;
+            self.placements(&placement.children, true)?;
         }
         Ok(())
     }

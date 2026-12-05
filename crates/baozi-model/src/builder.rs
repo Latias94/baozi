@@ -10,6 +10,8 @@ use crate::recipe::{AnimationTrackDef, InstanceNode, NodeDef, Recipe, TrackValue
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::{LoftSection, Path3D};
 
+mod procedural;
+
 /// Builds a Recipe v1 while preserving authored placement and animation order.
 /// Duplicate definitions and materials are reported by [`Self::build`].
 #[derive(Debug, Default)]
@@ -238,7 +240,12 @@ pub(crate) fn check_json_depth(depth: usize) -> Result<(), ModelError> {
 
 pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
     fn placement(node: &InstanceNode) -> (usize, usize, &[InstanceNode]) {
-        (3, 2, &node.children)
+        let local = node.skin.as_ref().map_or(3, |skin| match skin.weights {
+            crate::rig::WeightStrategy::AxisGradient { .. } => 5,
+            crate::rig::WeightStrategy::ByFaceTag { .. } => 4,
+            _ => 3,
+        });
+        (local, 2, &node.children)
     }
     check_tree(&recipe.roots, 2, placement)?;
     for node in recipe.defs.values() {
@@ -265,24 +272,31 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
                 )?;
             }
             NodeDef::BevelEdges { selector, .. } => {
-                check_tree(
-                    std::slice::from_ref(selector),
-                    3,
-                    |selector| match selector {
-                        EdgeSelector::Not(inner) => (0, 1, std::slice::from_ref(inner.as_ref())),
-                        EdgeSelector::And(items) | EdgeSelector::Or(items) => (1, 2, items),
-                        EdgeSelector::FaceTag { .. } => (2, 0, &[]),
-                        EdgeSelector::DihedralAngleGt(_) => (1, 0, &[]),
-                        EdgeSelector::All | EdgeSelector::Convex | EdgeSelector::Concave => {
-                            (0, 0, &[])
-                        }
-                    },
-                )?;
+                check_edge_depth(selector, 3)?;
+            }
+            NodeDef::Subdivide { creases, .. } => {
+                for rule in creases {
+                    check_edge_depth(&rule.selector, 5)?;
+                }
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+fn check_edge_depth(selector: &EdgeSelector, depth: usize) -> Result<(), ModelError> {
+    check_tree(
+        std::slice::from_ref(selector),
+        depth,
+        |selector| match selector {
+            EdgeSelector::Not(inner) => (0, 1, std::slice::from_ref(inner.as_ref())),
+            EdgeSelector::And(items) | EdgeSelector::Or(items) => (1, 2, items),
+            EdgeSelector::FaceTag { .. } => (2, 0, &[]),
+            EdgeSelector::DihedralAngleGt(_) => (1, 0, &[]),
+            EdgeSelector::All | EdgeSelector::Convex | EdgeSelector::Concave => (0, 0, &[]),
+        },
+    )
 }
 
 // Inspect the deepest local JSON value and the offset to any recursive children.
@@ -341,17 +355,22 @@ pub(crate) fn discard_deep_recipe(recipe: Recipe) {
                     _ => {}
                 });
             }
-            NodeDef::BevelEdges { selector, .. } => {
-                drain(vec![selector], |node, pending| match node {
-                    EdgeSelector::Not(inner) => pending.push(*inner),
-                    EdgeSelector::And(mut items) | EdgeSelector::Or(mut items) => {
-                        pending.append(&mut items)
-                    }
-                    _ => {}
-                });
+            NodeDef::BevelEdges { selector, .. } => drain(vec![selector], drain_edge),
+            NodeDef::Subdivide { creases, .. } => {
+                for rule in creases {
+                    drain(vec![rule.selector], drain_edge);
+                }
             }
             _ => {}
         }
+    }
+}
+
+fn drain_edge(node: EdgeSelector, pending: &mut Vec<EdgeSelector>) {
+    match node {
+        EdgeSelector::Not(inner) => pending.push(*inner),
+        EdgeSelector::And(mut items) | EdgeSelector::Or(mut items) => pending.append(&mut items),
+        _ => {}
     }
 }
 
@@ -396,9 +415,13 @@ pub(crate) fn normalize_fields(recipe: &mut Recipe) -> Result<(), ModelError> {
                 normalize_numbers(values.iter_mut().flatten())?
             }
             TrackValues::Rotation(values) => normalize_numbers(values.iter_mut().flatten())?,
+            TrackValues::AxisAngleDeg { axis, angles_deg } => {
+                normalize_numbers(axis.iter_mut().chain(angles_deg))?;
+            }
+            TrackValues::EulerDeg { values, .. } => normalize_numbers(values.iter_mut().flatten())?,
         }
     }
-    Ok(())
+    procedural::normalize_assets(recipe)
 }
 
 fn normalize_transform(transform: &mut TransformDef) -> Result<(), ModelError> {
@@ -414,6 +437,12 @@ fn normalize_transform(transform: &mut TransformDef) -> Result<(), ModelError> {
 fn normalize_placements(placements: &mut [InstanceNode]) -> Result<(), ModelError> {
     for placement in placements {
         normalize_transform(&mut placement.transform)?;
+        if let Some(attach) = &mut placement.attach {
+            normalize_numbers([attach.gap_mut()])?;
+        }
+        if let Some(skin) = &mut placement.skin {
+            procedural::normalize_skin(skin)?;
+        }
         normalize_placements(&mut placement.children)?;
     }
     Ok(())
@@ -542,6 +571,10 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
             normalize_numbers([width])?;
             normalize_edge_selector(selector)
         }
+        NodeDef::Subdivide { creases, .. } => creases.iter_mut().try_for_each(|rule| {
+            normalize_numbers([&mut rule.weight])?;
+            normalize_edge_selector(&mut rule.selector)
+        }),
         NodeDef::Revolve { points_rz, .. } => normalize_numbers(points_rz.iter_mut().flatten()),
         NodeDef::Transform { transform, .. } => normalize_transform(transform),
         NodeDef::PaintMaterial { selector, .. } | NodeDef::TagFaces { selector, .. } => {

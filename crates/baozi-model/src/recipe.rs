@@ -8,15 +8,22 @@ use crate::budget::ModelBudget;
 use crate::csg::{BooleanOp, CsgEngineKind};
 use crate::error::ModelError;
 use crate::material::MaterialDef;
+use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
 use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
+use crate::rig::{SkeletonDef, SkinBindDef};
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::socket::{Socket, SocketRef};
+use crate::texture::TextureDef;
 use crate::{LoftSection, Path3D};
 
+mod animation;
+mod assembly;
 mod canonical;
 pub mod params;
 
+pub use animation::*;
+pub use assembly::AttachToParent;
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 
 pub(crate) use canonical::charge_recipe_structure;
@@ -56,6 +63,15 @@ pub struct Recipe {
     /// Ordered tracks targeting named placements.
     #[serde(default)]
     pub animations: Vec<AnimationTrackDef>,
+    /// Ordered procedural motions targeting placements or joints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motions: Vec<MotionDef>,
+    /// Named joint forests instantiated by skinned placements.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skeletons: BTreeMap<String, SkeletonDef>,
+    /// Named procedural textures shared by material bindings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub textures: BTreeMap<String, TextureDef>,
 }
 
 impl Default for Recipe {
@@ -67,6 +83,9 @@ impl Default for Recipe {
             defs: BTreeMap::new(),
             roots: Vec::new(),
             animations: Vec::new(),
+            motions: Vec::new(),
+            skeletons: BTreeMap::new(),
+            textures: BTreeMap::new(),
         }
     }
 }
@@ -136,7 +155,7 @@ impl Recipe {
         canonical::json_bounded(self, ledger)
     }
 
-    /// Serializes v1 JSON with sorted keys, explicit defaults, and canonical floats.
+    /// Serializes v1 JSON with sorted keys, frozen legacy defaults, and canonical floats.
     pub fn to_canonical_json(&self) -> Result<String, ModelError> {
         canonical::json(self)
     }
@@ -193,6 +212,12 @@ pub struct InstanceNode {
     /// Ordered placements relative to this placement's frame.
     #[serde(default)]
     pub children: Vec<InstanceNode>,
+    /// Optional mount frame computed from this placement and its parent's source geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<AttachToParent>,
+    /// Optional skeletal binding for a single mesh placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<SkinBindDef>,
 }
 
 impl InstanceNode {
@@ -205,6 +230,8 @@ impl InstanceNode {
             ground: false,
             material: None,
             children: Vec::new(),
+            attach: None,
+            skin: None,
         }
     }
 }
@@ -223,6 +250,18 @@ pub enum MirrorAxis {
 
 fn default_bevel_segments() -> u32 {
     1
+}
+
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(flag: &bool) -> bool {
+    *flag
 }
 
 /// One reusable procedural modeling operation.
@@ -374,6 +413,22 @@ pub enum NodeDef {
         #[serde(default)]
         assertion: SelectorAssertion,
     },
+    /// Refines a closed polygon surface with optional semi-sharp creases.
+    Subdivide {
+        /// Polygon definition to refine.
+        source: String,
+        /// Number of subdivision levels, from one to five.
+        levels: u32,
+        /// Subdivision scheme.
+        #[serde(default, skip_serializing_if = "is_default")]
+        scheme: SubdivisionScheme,
+        /// Logical edge selections and their initial sharpnesses.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        creases: Vec<CreaseRule>,
+        /// Joins smooth corner normals within each resulting sector.
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        smooth_normals: bool,
+    },
     /// Applies a local transform to a definition.
     Transform {
         /// Definition to transform.
@@ -466,6 +521,12 @@ pub enum NodeDef {
         /// Additional vertical separation in meters.
         #[serde(default)]
         gap: f64,
+        /// Optional animation target name for the support placement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_name: Option<String>,
+        /// Optional animation target name for the mounted child placement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child_name: Option<String>,
     },
     /// Places a child by aligning a child socket to a target socket.
     AttachSocket {
@@ -477,6 +538,12 @@ pub enum NodeDef {
         child: String,
         /// Named socket or bounding anchor on the child.
         child_socket: SocketRef,
+        /// Optional animation target name for the support placement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_name: Option<String>,
+        /// Optional animation target name for the mounted child placement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child_name: Option<String>,
     },
     /// Appends an external scene as an assembly, allowing open meshes.
     ExternalPart {
@@ -494,47 +561,4 @@ pub enum NodeDef {
         #[serde(default)]
         material: Option<String>,
     },
-}
-
-/// An ordered track of local TRS samples on a named placement.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnimationTrackDef {
-    /// Name of the clip receiving this track, or `None` for the default clip.
-    #[serde(default)]
-    pub clip: Option<String>,
-    /// Placement name driven by the track.
-    pub target: String,
-    /// Strictly increasing key times in seconds.
-    pub timestamps: Vec<f64>,
-    /// Sampling rule between adjacent keys.
-    #[serde(default)]
-    pub interpolation: TrackInterpolation,
-    /// One TRS property with one value per timestamp.
-    pub values: TrackValues,
-}
-
-/// Interpolation rule for recipe animation tracks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum TrackInterpolation {
-    /// Linearly interpolates consecutive values.
-    #[default]
-    Linear,
-    /// Holds the last value until the next timestamp.
-    Step,
-    /// Spherically interpolates quaternion rotations.
-    Slerp,
-}
-
-/// Sample values for the property targeted by a recipe animation track.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum TrackValues {
-    /// Parent-frame translations in meters.
-    Translation(Vec<[f32; 3]>),
-    /// Local quaternion rotations in XYZW component order.
-    Rotation(Vec<[f32; 4]>),
-    /// Local scale factors along X, Y, and Z.
-    Scale(Vec<[f32; 3]>),
 }

@@ -1,17 +1,18 @@
-//! Uniform longitudinal subdivision of planar convex logical faces.
+//! Uniform longitudinal subdivision of a polygon mesh.
 
-use super::{Axis, charge_mesh, charge_tags, invalid, plane};
+use super::{Axis, charge_mesh, charge_tags, invalid, planar_face};
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
 use crate::math::{Vec3D, cross, dot, length, sub};
-use crate::mesh::{Corner, EdgeId, Face, FaceId, PolyMesh, VertId};
+use crate::mesh::{Corner, EdgeId, Face, FaceId, PolyMesh, VertId, canonical_edge};
 use crate::{ModelError, ModelLedger};
 use baozi_core::CancellationToken;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-/// Splits convex planar faces into uniform axis-aligned slabs. Cut edges share geometry
-/// across faces and interpolate UVs independently within each face's source triangulation.
+/// Splits a mesh into uniform axis-aligned slabs. Planar faces must be convex.
+/// Cut non-planar faces use their stored triangles. Cut edges share geometry across
+/// faces and interpolate UVs independently within each face's source triangulation.
 pub fn slice_along_axis(
     source: &PolyMesh,
     axis: Axis,
@@ -80,10 +81,11 @@ pub(crate) fn slice_along_axis_with_control(
         }
     }
     control.check()?;
-    let mut mesh = PolyMesh::new(
+    let mut mesh = PolyMesh::new_with_control(
         std::mem::take(&mut cuts.positions),
         faces,
         source.tags.clone(),
+        control,
     )?;
     for (id, triangles) in tessellations {
         control.check()?;
@@ -95,11 +97,14 @@ pub(crate) fn slice_along_axis_with_control(
     for (i, edge) in source.edges().iter().enumerate() {
         control.check()?;
         if source.is_construction_edge(EdgeId(i as u32)) {
-            cuts.mark_construction_segments(&mut mesh, edge.vertices)?;
+            cuts.for_each_segment(edge.vertices, |a, b| mesh.mark_construction_edge(a, b))?;
         }
     }
+    for &edge in source.hard_edges() {
+        cuts.for_each_segment(edge, |a, b| mesh.mark_hard_edge(a, b))?;
+    }
     for edge in plan.diagonals {
-        cuts.mark_construction_segments(&mut mesh, edge)?;
+        cuts.for_each_segment(edge, |a, b| mesh.mark_construction_edge(a, b))?;
     }
     mesh.validate_surface_mesh_with_control(ledger, control)?;
     Ok(mesh)
@@ -212,31 +217,24 @@ impl SlicePlan {
         };
         for edge in source.edges() {
             control.check()?;
-            plan.count_edge(source, slabs, edge.vertices)?;
+            let crossings = slabs.crossings(&source.positions, edge.vertices);
+            plan.count_crossings(crossings)?;
+            if source.hard_edges().contains(&edge.vertices) {
+                ledger.charge_buffer(crossings.checked_add(1).ok_or_else(overflow)?, 64)?;
+            }
         }
         for (i, face) in source.faces.iter().enumerate() {
             control.check()?;
             let id = FaceId(i as u32);
-            let (normal, _) = plane(source, id, control)?;
             let n = face.corners.len();
-            for j in 0..n {
-                control.check()?;
-                let [p, q, r] = [j, (j + 1) % n, (j + 2) % n]
-                    .map(|k| source.positions[face.corners[k].vertex.0 as usize]);
-                if dot(normal, cross(sub(q, p), sub(r, q))) < 0.0 {
-                    return Err(invalid("slicing requires convex faces"));
-                }
-            }
+            let tessellated = source.has_tessellation(id);
+            let planar = check_face_shape(source, id, face, tessellated, control)?;
             let range = slabs.range(&source.positions, &face.corners, control)?;
-            let split_triangles = range.len() > 1 && n > 3 && !affine_uvs(source, face, control)?;
-            let triangles = if split_triangles || (range.len() == 1 && source.has_tessellation(id))
-            {
+            let split_triangles =
+                range.len() > 1 && n > 3 && (!planar || !affine_uvs(source, face, control)?);
+            let triangles = if split_triangles || (range.len() == 1 && tessellated) {
                 ledger.charge_buffer(n, 256)?;
-                ledger.charge_work(if source.has_tessellation(id) {
-                    n
-                } else {
-                    product(n, n)?
-                })?;
+                ledger.charge_work(if tessellated { n } else { product(n, n)? })?;
                 let triangles = source.triangulate_face_with_control(id, control)?;
                 Some(triangles)
             } else {
@@ -256,7 +254,7 @@ impl SlicePlan {
                     for (start, end) in [(a, b), (b, c), (c, a)] {
                         if start < end && end != start + 1 && (start, end) != (0, n - 1) {
                             let edge = [start, end].map(|i| face.corners[i].vertex);
-                            plan.count_edge(source, slabs, edge)?;
+                            plan.count_crossings(slabs.crossings(&source.positions, edge))?;
                             plan.diagonals.push(edge);
                         }
                     }
@@ -283,16 +281,8 @@ impl SlicePlan {
         Ok(plan)
     }
 
-    fn count_edge(
-        &mut self,
-        source: &PolyMesh,
-        slabs: &Slabs,
-        edge: [VertId; 2],
-    ) -> Result<(), ModelError> {
-        self.vertices = self
-            .vertices
-            .checked_add(slabs.crossings(&source.positions, edge))
-            .ok_or_else(overflow)?;
+    fn count_crossings(&mut self, crossings: usize) -> Result<(), ModelError> {
+        self.vertices = self.vertices.checked_add(crossings).ok_or_else(overflow)?;
         Ok(())
     }
 
@@ -310,6 +300,32 @@ impl SlicePlan {
             size_of::<crate::material::TagId>(),
         )
     }
+}
+
+fn check_face_shape(
+    source: &PolyMesh,
+    id: FaceId,
+    face: &Face,
+    tessellated: bool,
+    control: CsgControl<'_>,
+) -> Result<bool, ModelError> {
+    let Some((normal, _)) = planar_face(source, id, control)? else {
+        return if tessellated {
+            Ok(false)
+        } else {
+            Err(invalid(format!("face {} must be planar", id.0)))
+        };
+    };
+    let n = face.corners.len();
+    for j in 0..n {
+        control.check()?;
+        let [p, q, r] = [j, (j + 1) % n, (j + 2) % n]
+            .map(|k| source.positions[face.corners[k].vertex.0 as usize]);
+        if dot(normal, cross(sub(q, p), sub(r, q))) < 0.0 {
+            return Err(invalid("slicing requires convex faces"));
+        }
+    }
+    Ok(true)
 }
 
 // Test actual corner UVs even when the face carries a projection basis. Choose a
@@ -371,10 +387,6 @@ fn affine_uvs(source: &PolyMesh, face: &Face, control: CsgControl<'_>) -> Result
     Ok(true)
 }
 
-fn edge_key(a: VertId, b: VertId) -> [VertId; 2] {
-    [a.min(b), a.max(b)]
-}
-
 struct Cuts<'a> {
     source: &'a PolyMesh,
     slabs: &'a Slabs,
@@ -384,13 +396,13 @@ struct Cuts<'a> {
 }
 
 impl Cuts<'_> {
-    fn mark_construction_segments(
+    fn for_each_segment(
         &self,
-        mesh: &mut PolyMesh,
         [a, b]: [VertId; 2],
+        mut visit: impl FnMut(VertId, VertId),
     ) -> Result<(), ModelError> {
         self.control.check()?;
-        let edge = edge_key(a, b);
+        let edge = canonical_edge(a, b);
         let [mut prev, mut end] = edge;
         if self.slabs.coord(&self.source.positions, prev)
             > self.slabs.coord(&self.source.positions, end)
@@ -402,10 +414,10 @@ impl Cuts<'_> {
             .range((edge, 0)..=(edge, self.slabs.planes.len()))
         {
             self.control.check()?;
-            mesh.mark_construction_edge(prev, vertex);
+            visit(prev, vertex);
             prev = vertex;
         }
-        mesh.mark_construction_edge(prev, end);
+        visit(prev, end);
         Ok(())
     }
 
@@ -450,7 +462,7 @@ impl Cuts<'_> {
     }
 
     fn corner(&mut self, plane: usize, p: Corner, q: Corner) -> Result<Corner, ModelError> {
-        let edge = edge_key(p.vertex, q.vertex);
+        let edge = canonical_edge(p.vertex, q.vertex);
         let [mut a, mut b] = edge.map(|v| self.source.positions[v.0 as usize]);
         let [mut uv, mut end_uv] = if p.vertex == edge[0] {
             [p.uv0, q.uv0]

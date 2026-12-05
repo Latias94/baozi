@@ -30,6 +30,8 @@ fn pin() -> Socket {
 
 fn attach(target: &str) -> NodeDef {
     NodeDef::AttachSocket {
+        target_name: None,
+        child_name: None,
         target: target.into(),
         target_socket: SocketRef::Named("pin".into()),
         child: "box".into(),
@@ -206,6 +208,8 @@ fn grounding_and_stacking_use_the_rotated_spheres_vertex_extents() {
         .define(
             "stack",
             NodeDef::PlaceOnTop {
+                target_name: None,
+                child_name: None,
                 target: "rotated".into(),
                 child: "box".into(),
                 gap: 0.25,

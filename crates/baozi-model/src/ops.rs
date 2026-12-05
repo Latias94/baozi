@@ -4,6 +4,7 @@ pub mod bevel_edges;
 pub mod deform;
 pub mod shell;
 pub mod slice;
+pub mod subdivide;
 
 pub use bevel_edges::make_bevel_edges;
 pub use deform::{Axis, DeformKind, deform_sockets, make_deform};
@@ -20,11 +21,11 @@ fn invalid(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::InvalidRecipe, message)
 }
 
-fn plane(
+fn planar_face(
     mesh: &PolyMesh,
     id: FaceId,
     control: CsgControl<'_>,
-) -> Result<(Vec3D, Vec3D), ModelError> {
+) -> Result<Option<(Vec3D, Vec3D)>, ModelError> {
     let n = mesh.face_normal_with(id, &mut || control.check())?;
     let corners = &mesh.faces[id.0 as usize].corners;
     let origin = mesh.positions[corners[0].vertex.0 as usize];
@@ -32,10 +33,10 @@ fn plane(
         control.check()?;
         let v = sub(mesh.positions[c.vertex.0 as usize], origin);
         if dot(n, v).abs() > length(v) * 1e-10 {
-            return Err(invalid(format!("face {} must be planar", id.0)));
+            return Ok(None);
         }
     }
-    Ok((n, origin))
+    Ok(Some((n, origin)))
 }
 
 // Includes corner storage, adjacency arenas, sort scratch and construction-edge records.

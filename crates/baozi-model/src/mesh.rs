@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, PlanarUvBasis, TagInterner, UvScaleMode};
 use crate::math::{
@@ -11,6 +12,7 @@ use crate::math::{
 };
 use crate::socket::Aabb64;
 
+mod adjacency;
 mod face_surface;
 mod validation;
 
@@ -113,6 +115,7 @@ pub struct PolyMesh {
     adjacency: Adjacency,
     face_surfaces: Vec<FaceSurface>,
     construction_edges: BTreeSet<[VertId; 2]>,
+    hard_edges: BTreeSet<[VertId; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,7 +134,16 @@ impl PolyMesh {
         faces: Vec<Face>,
         tags: TagInterner,
     ) -> Result<Self, ModelError> {
-        let adjacency = Adjacency::build(positions.len(), &faces)?;
+        Self::new_with_control(positions, faces, tags, CsgControl::default())
+    }
+
+    pub(crate) fn new_with_control(
+        positions: Vec<Vec3D>,
+        faces: Vec<Face>,
+        tags: TagInterner,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        let adjacency = Adjacency::build_with_control(positions.len(), &faces, control)?;
         let face_surfaces = vec![FaceSurface::Planar; faces.len()];
         Ok(Self {
             positions,
@@ -140,6 +152,7 @@ impl PolyMesh {
             adjacency,
             face_surfaces,
             construction_edges: BTreeSet::new(),
+            hard_edges: BTreeSet::new(),
         })
     }
 
@@ -148,6 +161,12 @@ impl PolyMesh {
     pub fn rebuild_adjacency(&mut self) -> Result<(), ModelError> {
         self.ensure_tessellation_boundaries()?;
         self.adjacency = Adjacency::build(self.positions.len(), &self.faces)?;
+        self.hard_edges.retain(|edge| {
+            self.adjacency
+                .edges
+                .binary_search_by_key(edge, |entry| entry.vertices)
+                .is_ok()
+        });
         self.face_surfaces
             .resize(self.faces.len(), FaceSurface::Planar);
         Ok(())
@@ -157,6 +176,15 @@ impl PolyMesh {
     /// The pair is retained by vertex ID across adjacency rebuilds.
     pub fn mark_construction_edge(&mut self, a: VertId, b: VertId) {
         self.construction_edges.insert(canonical_edge(a, b));
+    }
+
+    /// Returns edges that split the smooth corner normals, keyed by sorted vertex IDs.
+    pub fn hard_edges(&self) -> &BTreeSet<[VertId; 2]> {
+        &self.hard_edges
+    }
+
+    pub(crate) fn mark_hard_edge(&mut self, a: VertId, b: VertId) {
+        self.hard_edges.insert(canonical_edge(a, b));
     }
 
     pub(crate) fn construction_edge_count(&self) -> usize {
@@ -178,6 +206,13 @@ impl PolyMesh {
     /// Returns all indexed edges in endpoint ID order.
     pub fn edges(&self) -> &[Edge] {
         &self.adjacency.edges
+    }
+
+    pub(crate) fn edge_id(&self, endpoints: [VertId; 2]) -> Option<EdgeId> {
+        self.edges()
+            .binary_search_by_key(&endpoints, |edge| edge.vertices)
+            .ok()
+            .map(|index| EdgeId(index as u32))
     }
 
     /// Returns the half-edge IDs incident to a geometric edge, in face and corner order.
@@ -489,122 +524,12 @@ impl PolyMesh {
     }
 }
 
-impl Adjacency {
-    fn build(vertex_count: usize, faces: &[Face]) -> Result<Self, ModelError> {
-        checked_index(vertex_count)?;
-        checked_index(faces.len())?;
-        let count = faces.iter().try_fold(0_usize, |count, face| {
-            count
-                .checked_add(face.corners.len())
-                .ok_or_else(index_overflow)
-        })?;
-        checked_index(count)?;
-        let mut half_edges = Vec::with_capacity(count);
-        let mut outgoing = vec![None; vertex_count];
-        for (index, face) in faces.iter().enumerate() {
-            let first = half_edges.len();
-            let face_id = FaceId(index as u32);
-            validate_face_indices(face, vertex_count, face_id)?;
-            for (index, (corner, next)) in face_edges(face).enumerate() {
-                let id = HalfEdgeId(half_edges.len() as u32);
-                outgoing[corner.vertex.0 as usize].get_or_insert(id);
-                half_edges.push(HalfEdge {
-                    origin: corner.vertex,
-                    destination: next.vertex,
-                    face: face_id,
-                    next: HalfEdgeId((first + (index + 1) % face.corners.len()) as u32),
-                    edge: EdgeId(0),
-                    twin: None,
-                });
-            }
-        }
-        let mut edge_incidences: Vec<_> = (0..count as u32).map(HalfEdgeId).collect();
-        edge_incidences.sort_unstable_by_key(|&id| (endpoints(half_edges[id.0 as usize]), id));
-        let mut edges = Vec::new();
-        let mut start = 0;
-        while start < edge_incidences.len() {
-            let edge = EdgeId(edges.len() as u32);
-            let vertices = endpoints(half_edges[edge_incidences[start].0 as usize]);
-            let mut end = start + 1;
-            while end < edge_incidences.len()
-                && endpoints(half_edges[edge_incidences[end].0 as usize]) == vertices
-            {
-                end += 1;
-            }
-            let group = &edge_incidences[start..end];
-            edges.push(Edge {
-                vertices,
-                incidences: start..end,
-            });
-            start = end;
-            for id in group {
-                half_edges[id.0 as usize].edge = edge;
-            }
-            if let [a, b] = *group
-                && half_edges[a.0 as usize].origin == half_edges[b.0 as usize].destination
-            {
-                half_edges[a.0 as usize].twin = Some(b);
-                half_edges[b.0 as usize].twin = Some(a);
-            }
-        }
-        Ok(Self {
-            half_edges,
-            edges,
-            edge_incidences,
-            outgoing,
-        })
-    }
-}
-
-fn endpoints(edge: HalfEdge) -> [VertId; 2] {
-    canonical_edge(edge.origin, edge.destination)
-}
-
-fn canonical_edge(a: VertId, b: VertId) -> [VertId; 2] {
+pub(crate) fn canonical_edge(a: VertId, b: VertId) -> [VertId; 2] {
     [a.min(b), a.max(b)]
 }
 
 fn face_edges(face: &Face) -> impl Iterator<Item = (&Corner, &Corner)> {
     face.corners.iter().zip(face.corners.iter().cycle().skip(1))
-}
-
-fn validate_face_indices(face: &Face, vertex_count: usize, id: FaceId) -> Result<(), ModelError> {
-    let corners = &face.corners;
-    if corners.len() < 3
-        || corners
-            .iter()
-            .any(|corner| corner.vertex.0 as usize >= vertex_count)
-    {
-        return Err(non_manifold(format!(
-            "face {} has too few corners or an invalid vertex index",
-            id.0
-        )));
-    }
-    let has_duplicate = if corners.len() <= 8 {
-        corners.iter().enumerate().any(|(index, corner)| {
-            corners[..index]
-                .iter()
-                .any(|previous| previous.vertex == corner.vertex)
-        })
-    } else {
-        let mut seen = BTreeSet::new();
-        corners.iter().any(|corner| !seen.insert(corner.vertex))
-    };
-    if has_duplicate {
-        return Err(non_manifold(format!("face {} repeats a vertex", id.0)));
-    }
-    Ok(())
-}
-
-fn checked_index(count: usize) -> Result<u32, ModelError> {
-    u32::try_from(count).map_err(|_| index_overflow())
-}
-
-fn index_overflow() -> ModelError {
-    ModelError::new(
-        ModelErrorKind::BudgetExceeded,
-        "mesh index capacity exceeded",
-    )
 }
 
 fn checked_point(positions: &[Vec3D], vertex: VertId) -> Result<Vec3D, ModelError> {
