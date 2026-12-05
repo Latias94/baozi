@@ -10,6 +10,9 @@ pub mod motion_import;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod image_codec_transcode;
 
+#[cfg(feature = "fuzzing")]
+pub mod structured;
+
 #[path = "../fuzz_targets/support.rs"]
 pub mod support;
 

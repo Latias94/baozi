@@ -30,6 +30,7 @@ members = [
     "tools/consumers/collada-conformance",
     "tools/consumers/assets",
     "tools/consumers/render-wgpu",
+    "tools/consumers/semantic-oracle",
 ]
 exclude = [
     "bindings/baozi-python",

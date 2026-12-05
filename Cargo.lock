@@ -60,6 +60,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
+name = "arbitrary"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
+
+[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -426,6 +432,22 @@ dependencies = [
  "serde_json",
  "thiserror",
  "wgpu",
+]
+
+[[package]]
+name = "baozi-semantic-oracle-consumer"
+version = "0.0.0"
+dependencies = [
+ "arbitrary",
+ "baozi",
+ "baozi-core",
+ "baozi-eval",
+ "baozi-postprocess",
+ "base64",
+ "gltf",
+ "png",
+ "rawzip",
+ "serde_json",
 ]
 
 [[package]]

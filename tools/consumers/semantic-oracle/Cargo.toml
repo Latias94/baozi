@@ -1,0 +1,26 @@
+[package]
+name = "baozi-semantic-oracle-consumer"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "semantic_oracle"
+
+[dependencies]
+arbitrary = { version = "1.4", default-features = false }
+baozi = { workspace = true, features = [
+    "format-gltf", "format-obj", "format-ply", "format-stl", "format-usd", "format-3mf",
+    "export-gltf", "export-usd", "export-3mf", "export-obj", "export-ply", "export-stl",
+    "model-csg", "parallel",
+] }
+baozi-core.workspace = true
+baozi-eval.workspace = true
+baozi-postprocess = { workspace = true, features = ["fingerprint"] }
+base64.workspace = true
+gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"] }
+png = "0.18"
+rawzip.workspace = true
+serde_json.workspace = true

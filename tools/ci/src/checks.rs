@@ -432,7 +432,14 @@ impl Plan<'_> {
         if self.options.shard.is_none_or(matrix::Shard::is_first) {
             self.cargo_on(
                 toolchain,
-                &["test", "--locked", "--manifest-path", "fuzz/Cargo.toml"],
+                &[
+                    "test",
+                    "--locked",
+                    "--manifest-path",
+                    "fuzz/Cargo.toml",
+                    "--features",
+                    "fuzzing",
+                ],
             );
             let scripts = self.root.join("scripts");
             self.python(&[
@@ -578,47 +585,57 @@ fn fuzz_build_target() -> String {
 mod tests {
     use super::*;
 
+    const ORACLE_DEPENDENCIES: &[&str] = &["baozi-semantic-oracle-consumer", "arbitrary", "gltf"];
+
+    #[test]
+    fn published_runtime_excludes_semantic_oracle_dependencies() {
+        let mut cargo = normal_dependency_tree();
+        cargo.args(["--all-features", "--target", "all"]);
+        assert_excluded(Plan::release_crates(&mut cargo), ORACLE_DEPENDENCIES);
+    }
+
     #[test]
     fn model_and_wasm_default_dependency_boundaries() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for (manifest, target, forbidden) in [
-            (
-                "crates/baozi-model/Cargo.toml",
-                None,
-                &["manifold-rust"][..],
-            ),
-            (
-                "bindings/baozi-wasm/Cargo.toml",
-                Some(WASM),
-                &["baozi-model", "manifold-rust", "baozi-image-codec"][..],
-            ),
-        ] {
-            let mut cargo = Command::new(env!("CARGO"));
-            cargo.current_dir(&root).args([
-                "tree",
-                "--locked",
+        assert_excluded(
+            normal_dependency_tree().args(["--manifest-path", "crates/baozi-model/Cargo.toml"]),
+            &["manifold-rust"],
+        );
+
+        let mut wasm_forbidden = vec!["baozi-model", "manifold-rust", "baozi-image-codec"];
+        wasm_forbidden.extend_from_slice(ORACLE_DEPENDENCIES);
+        assert_excluded(
+            normal_dependency_tree().args([
                 "--manifest-path",
-                manifest,
-                "--edges",
-                "normal",
-                "--prefix",
-                "none",
-                "--format",
-                "{p}",
-            ]);
-            if let Some(target) = target {
-                cargo.args(["--target", target]);
-            }
-            let output = cargo.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            for line in String::from_utf8(output.stdout).unwrap().lines() {
-                let name = line.split_whitespace().next().unwrap();
-                assert!(!forbidden.contains(&name), "{manifest} includes {name}");
-            }
+                "bindings/baozi-wasm/Cargo.toml",
+                "--target",
+                WASM,
+            ]),
+            &wasm_forbidden,
+        );
+    }
+
+    fn normal_dependency_tree() -> Command {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo.current_dir(root).args([
+            "tree", "--locked", "--edges", "normal", "--prefix", "none", "--format", "{p}",
+        ]);
+        cargo
+    }
+
+    fn assert_excluded(cargo: &mut Command, forbidden: &[&str]) {
+        let output = cargo.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{cargo:?}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let tree = String::from_utf8(output.stdout).unwrap();
+        for name in tree
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+        {
+            assert!(!forbidden.contains(&name), "{cargo:?} includes {name}");
         }
     }
 }

@@ -1,6 +1,6 @@
 # Baozi fuzz targets
 
-The sixteen cargo-fuzz targets exercise public Baozi APIs. Format targets select the relevant
+The 21 cargo-fuzz targets exercise public Baozi APIs. Format targets select the relevant
 `FormatImporter`. URDF and MJCF also use the built-in plugins for nested meshes. The lifecycle target runs `Pipeline` steps on the
 owned `Scene`. The round-trip target writes asset bundles in memory and reimports the primary and
 its sidecars. The targets share their input drivers with the deterministic regressions.
@@ -23,6 +23,11 @@ its sidecars. The targets share their input drivers with the deterministic regre
 | `export_roundtrip` | A compact one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, 3MF, USDA, USDC, and USDZ. |
 | `draco_decode` | Ten bytes describing glTF accessors followed by up to 16 KiB of Draco mesh bytes. Varies integer positions, index widths, and padded custom matrix accessors. Checks decoder output, bounded work, and release of shared working storage. |
 | `image_codec_transcode` | A four-byte control followed by up to 8 KiB of encoded raster data. Exercises direct RGBA8 decoding and six targets through `TextureTranscoder`. |
+| `model_recipe_compile` | Bounded recipe JSON. Checks canonical serialization, parameter resolution, compilation, and scene auditing. |
+| `eval_audit_preview` | Raw assets detected by content, with a first-byte fallback for unknown formats. Checks bounded scene auditing and previews. |
+| `structured_gltf_diff` | Direct structured glTF generator bytes. Checks a reference reader, import parity, and GLB round-trip semantics. |
+| `structured_formats_oracle` | The first byte modulo five selects OBJ, PLY, STL, USDA, or 3MF in that order. The remaining bytes feed that format's generator directly. |
+| `structured_model_roundtrip` | Direct structured M2 recipe generator bytes. Checks parameter resolution, geometry, and UV packing. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
@@ -192,15 +197,17 @@ diagnostics for missing compatible metadata or resources. Regressions still reje
 hierarchies, misaligned glTF vertex attributes, malformed geometry and nonempty zero-width
 binary PLY records. The deliberately misaligned skin fixture remains a rejection case beside
 `skinned_valid.gltf`, which imports aligned joint, morph, animation, and texture data in both modes.
+With `fuzzing` enabled, the structured seed tests replay each checked-in generator stream through
+the corresponding target driver and require it to decode and complete its semantic checks.
 Verify the checked-in seed bytes with `shasum -a 256 -c --quiet SHA256SUMS` from `fuzz/corpus`.
 
 ## Serial validation and retained campaigns
 
 Refresh the standalone lockfile after dependency changes, then run the seed suite and build the
-sixteen fuzz binaries from the repository root.
+21 fuzz binaries from the repository root.
 
 ```text
-cargo +1.95.0 test --locked --manifest-path fuzz/Cargo.toml
+cargo +1.95.0 test --locked --manifest-path fuzz/Cargo.toml --features fuzzing
 cargo +nightly-2026-10-28 fuzz check --features fuzzing
 ```
 
@@ -221,7 +228,7 @@ with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,
 arguments, resulting corpus and any crashes.
 
-The scheduled workflow uploads corpus and logs for all sixteen targets. A manual run can set
+The scheduled workflow uploads corpus and logs for all 21 targets. A manual run can set
 `resume_run_id` to a previous **Scheduled Fuzz** run in this repository. Each matrix job restores
 its own `corpus/<target>/` entries from the corresponding artifact and records the run ID in
 `environment.log`. A missing artifact or empty corpus fails that job.
