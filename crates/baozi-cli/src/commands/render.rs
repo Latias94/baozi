@@ -60,7 +60,7 @@ pub(super) fn run(
     let modes = unique_modes(&args.modes);
     let mut planned = Vec::with_capacity(modes.len());
     let multiple = modes.len() > 1;
-    reject_parent_traversal(&args.output)?;
+    reject_parent_traversal(&args.output, "render")?;
     for mode in modes {
         let mode_name = mode.as_str();
         let path = output_path(&args.output, mode_name, multiple)?;
@@ -329,11 +329,11 @@ fn trim_backslash_marker(path: &Path) -> &Path {
     Path::new(std::ffi::OsStr::from_bytes(&bytes[..end]))
 }
 
-fn reject_parent_traversal(path: &Path) -> io::Result<()> {
+fn reject_parent_traversal(path: &Path, operation: &str) -> io::Result<()> {
     // Windows can collapse `..` when making a path absolute.
     if path.components().any(|part| part == Component::ParentDir) {
         return Err(io::Error::other(format!(
-            "parent traversal in render output {}",
+            "parent traversal in {operation} output {}",
             path.display()
         )));
     }
@@ -341,7 +341,11 @@ fn reject_parent_traversal(path: &Path) -> io::Result<()> {
 }
 
 fn checked_png_path(path: &Path) -> io::Result<PathBuf> {
-    reject_parent_traversal(path)?;
+    checked_output_path(path, "render")
+}
+
+pub(super) fn checked_output_path(path: &Path, operation: &str) -> io::Result<PathBuf> {
+    reject_parent_traversal(path, operation)?;
     let spelling = path.as_os_str().as_encoded_bytes();
     if !path.file_name().is_some_and(|name| {
         spelling.ends_with(name.as_encoded_bytes()) && !spelling.ends_with(b"\\")
@@ -366,7 +370,7 @@ fn checked_png_path(path: &Path) -> io::Result<PathBuf> {
         match fs::symlink_metadata(current) {
             Ok(next) if is_redirect(&next) => {
                 return Err(io::Error::other(format!(
-                    "symlink or reparse point in render output {}",
+                    "symlink or reparse point in {operation} output {}",
                     current.display()
                 )));
             }
@@ -378,7 +382,7 @@ fn checked_png_path(path: &Path) -> io::Result<PathBuf> {
             }
             Ok(next) if index != 0 && !next.is_dir() => {
                 return Err(io::Error::other(format!(
-                    "expected a render output directory at {}",
+                    "expected a {operation} output directory at {}",
                     current.display()
                 )));
             }
@@ -388,7 +392,7 @@ fn checked_png_path(path: &Path) -> io::Result<PathBuf> {
             Err(error) => {
                 return Err(io::Error::new(
                     error.kind(),
-                    format!("inspect render output {}: {error}", current.display()),
+                    format!("inspect {operation} output {}: {error}", current.display()),
                 ));
             }
         }

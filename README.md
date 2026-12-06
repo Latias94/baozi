@@ -69,7 +69,7 @@ MJCF samples.
 | Surface | Package | Highlights | Docs |
 | --- | --- | --- | --- |
 | Rust library | `baozi` (+ 20 modular crates) | Owned `Scene` IR, `SceneSpace` display, 12 importers, 6 exporters, post-process, eval, image codec, Draco | [Facade README](crates/baozi/README.md) |
-| Native CLI | `baozi-cli` (`baozi`) | `inspect --tree`, batch `validate`, `diff`, `convert --dry-run`/`--threads`, `formats`, `completions`, `man`, `binstall`, Nix `flake.nix` | [CLI README](crates/baozi-cli/README.md) |
+| Native CLI | `baozi-cli` (`baozi`) | `inspect --tree`, batch `validate`, `diff`, `convert --dry-run`/`--threads`, recipe `check` and `fmt`, `formats`, `completions`, `man`, `binstall`, Nix `flake.nix` | [CLI README](crates/baozi-cli/README.md), [BZI language](docs/bzi-language.md) |
 | TypeScript / WASM | `@baozi3d/wasm` | Bundler, browser, and Node ESM entries; `loadBytes`, `loadBundle`, browser `loadFileList`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
 | Python | `baozi3d` | CPython 3.9+ `abi3` wheels, NumPy views, `scene.space`, `scene.quality()`, GIL release, `ExportBytesResult`, PEP 561 stubs | [Python README](bindings/baozi-python/README.md) |
 | Game engine | `baozi-bevy` | Standalone Bevy 0.20 scene/asset loader with per-format features, `draco`, `parallel`, and zero-conflict `GltfPlugin` coexistence | [Bevy README](integrations/baozi-bevy/README.md) |

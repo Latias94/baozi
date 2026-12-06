@@ -31,8 +31,8 @@ pub(super) fn build_delivery(
     context: &mut PassContext<'_>,
 ) -> (Option<Pipeline>, GltfCompression, NormalHandedness) {
     let delivery = ConvertArgs {
-        input: args.recipe.clone(),
-        output: args.out.clone(),
+        input: args.recipe().to_owned(),
+        output: args.out().to_owned(),
         target: args.target,
         normal_handedness: Some(args.normal_handedness),
         space: None,

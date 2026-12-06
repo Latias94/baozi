@@ -2,6 +2,7 @@
 
 mod build;
 mod delivery;
+mod recipe_tooling;
 pub(crate) mod session;
 
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ pub(crate) use delivery::{
     ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderArgs,
     RenderLayout, RenderMode, RenderView,
 };
+pub(crate) use recipe_tooling::{CheckArgs, FmtArgs};
 use session::{
     ApplyArgs, CheckoutArgs, CheckpointArgs, DescribeArgs, McpArgs, RollbackArgs, SessionArgs,
     UndoArgs,
@@ -96,6 +98,10 @@ pub(crate) enum Command {
     Render(RenderArgs),
     /// Compile a Recipe v1 JSON or bzi 1 text file and export the scene.
     Build(BuildArgs),
+    /// Check recipe syntax, parameters, and references without building geometry.
+    Check(CheckArgs),
+    /// Format bzi 1 source without evaluating it.
+    Fmt(FmtArgs),
     /// Import an asset, apply requested passes, and export by file extension.
     ///
     /// Conversions are lenient by default. Use --strict for import and
@@ -118,10 +124,10 @@ pub(crate) enum Command {
     Completions { shell: CompletionShell },
     /// Generate section 1 manual pages.
     ///
-    /// Print baozi(1) to stdout, or use --out-dir to write the main manual and
-    /// one page for each command and nested subcommand.
+    /// Print baozi(1) to stdout, or use --out-dir to write the manual set.
+    /// The check and fmt command guides are included in baozi(1).
     Man {
-        /// Write all manual pages to this directory, creating it if needed.
+        /// Write the manual set to this directory, creating it if needed.
         #[arg(long, value_name = "DIR")]
         out_dir: Option<PathBuf>,
     },
@@ -152,6 +158,8 @@ impl Command {
             Self::Convert(args) => args.check_flags(),
             Self::Render(args) => args.check_flags(),
             Self::Build(args) => args.check_flags(),
+            Self::Check(args) => args.check_flags(),
+            Self::Fmt(args) => args.check_flags(),
             Self::Lint(args) => args.contacts.check_flags(false),
             Self::Apply(args) => args.edit.check_flags(),
             Self::Session(args) => args.command.check_flags(),
@@ -171,6 +179,8 @@ impl Command {
             Self::Lint(args) => args.json,
             Self::Render(args) => args.json,
             Self::Build(args) => args.json,
+            Self::Check(args) => args.json,
+            Self::Fmt(args) => args.json,
             Self::Convert(args) => args.json,
             Self::Formats { json } => *json,
             Self::Session(args) => args.command.is_json(),

@@ -135,7 +135,10 @@ class NativeArchiveTests(unittest.TestCase):
 
     @staticmethod
     def page_content(page):
-        return f".TH {page.removesuffix('.1')} 1\n".encode("ascii")
+        title = f".TH {page.removesuffix('.1')} 1\n"
+        if page == "baozi.1":
+            title += '.SH "BAOZI CHECK"\n.SH "BAOZI FMT"\n'
+        return title.encode("ascii")
 
     def test_archives_contain_wrapped_binary_and_notices_and_reject_changed_bytes(self):
         write_text = Path.write_text

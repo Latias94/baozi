@@ -1,6 +1,6 @@
 //! Arguments for compiling and publishing procedural models.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use baozi::model::csg::CsgEngineKind;
 use clap::{Args, ValueEnum};
@@ -13,16 +13,34 @@ use super::{
 #[derive(Args)]
 pub(crate) struct BuildArgs {
     /// Input Recipe v1 JSON or bzi 1 text file.
-    #[arg(value_name = "RECIPE")]
-    pub(crate) recipe: PathBuf,
+    #[arg(value_name = "RECIPE", required_unless_present = "session")]
+    recipe: Option<PathBuf>,
+    /// Session to read for --checkout-recipe.
+    #[arg(long, value_name = "DIR", requires = "checkout_recipe", conflicts_with_all = [
+        "recipe", "out", "params", "asset_root", "engine", "no_f32_precision_check", "check_overlap",
+        "target", "normal_handedness", "strict", "lint", "check_contacts", "contact_tolerance", "near_gap",
+        "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs"
+    ])]
+    pub(crate) session: Option<PathBuf>,
+    /// Write a recipe revision from the session. The .bzi or .json suffix selects the format.
+    #[arg(long, value_name = "FILE", requires = "session")]
+    pub(crate) checkout_recipe: Option<PathBuf>,
+    /// Export the attached template and parameter overrides.
+    #[arg(long, requires = "checkout_recipe")]
+    pub(crate) template: bool,
     /// Override a declared recipe parameter. Repeat once per key.
     #[arg(long = "param", value_name = "KEY=VALUE")]
     pub(crate) params: Vec<String>,
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
     /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, or .usdz).
-    #[arg(short, long, value_name = "OUTPUT")]
-    pub(crate) out: PathBuf,
+    #[arg(
+        short,
+        long,
+        value_name = "OUTPUT",
+        required_unless_present = "session"
+    )]
+    out: Option<PathBuf>,
     /// Root for kitbash assets and sidecars [default: recipe's canonical parent].
     ///
     /// FsAssetIo requires a stable directory tree during the build.
@@ -94,6 +112,17 @@ pub(crate) struct BuildArgs {
 
 impl BuildArgs {
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        if self.session.is_some() {
+            let output = self
+                .checkout_recipe
+                .as_deref()
+                .expect("parsed checkout path");
+            if !output.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("bzi") || ext.eq_ignore_ascii_case("json")
+            }) {
+                return Err("--checkout-recipe requires a .bzi or .json output filename");
+            }
+        }
         if !self.lint && self.fail_on.is_some() {
             return Err("--fail-on requires --lint.");
         }
@@ -127,8 +156,16 @@ impl BuildArgs {
         Ok(())
     }
 
+    pub(crate) fn recipe(&self) -> &Path {
+        self.recipe.as_deref().expect("parsed recipe input")
+    }
+
+    pub(crate) fn out(&self) -> &Path {
+        self.out.as_deref().expect("parsed asset output")
+    }
+
     pub(crate) fn is_gltf_output(&self) -> bool {
-        self.out
+        self.out()
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
     }
