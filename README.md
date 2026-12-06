@@ -117,6 +117,16 @@ skip images entirely (`Skip`).
 
 ### CLI (`baozi`)
 
+When prebuilt assets are available, choose the archive for your platform and verify its SHA-256
+digest against the release's `SHA256SUMS` before extracting it. [Baozi Releases](https://github.com/Latias94/baozi/releases)
+
+| Platform | Target | Archive type |
+| --- | --- | --- |
+| Linux x86-64 (glibc) | `x86_64-unknown-linux-gnu` | `.tar.gz` |
+| Linux x86-64 (static musl) | `x86_64-unknown-linux-musl` | `.tar.gz` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
+| Windows x86-64 | `x86_64-pc-windows-msvc` | `.zip` |
+
 Install from source (or via `nix run .#baozi` / `nix profile install` using [`flake.nix`](flake.nix), or `cargo binstall baozi-cli` once released):
 
 ```sh

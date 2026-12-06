@@ -54,6 +54,46 @@ jobs:
       - run: cargo run --locked -p ci -- compile --msrv
       - run: cargo run --locked -p ci -- package --toolchain 1.95.0
 
+  musl-qualification:
+    name: Static Linux musl CLI qualification
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-full-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: 1.95.0
+          targets: x86_64-unknown-linux-musl
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - run: cargo build --locked --release -p baozi-cli --target x86_64-unknown-linux-musl
+      - run: python scripts/package_cli.py archive dist x86_64-unknown-linux-musl target/x86_64-unknown-linux-musl/release/baozi
+      - name: Verify the musl archive members and checksum
+        env:
+          PYTHONPATH: scripts
+        run: |
+          python -B - <<'PY'
+          from pathlib import Path
+          import tomllib
+
+          from package_cli import ROOT, archive_name, check_members, digest
+
+          with (ROOT / "Cargo.toml").open("rb") as stream:
+              version = tomllib.load(stream)["workspace"]["package"]["version"]
+          target = "x86_64-unknown-linux-musl"
+          name = archive_name(version, target)
+          archive = Path("dist") / name
+          checksum = archive.with_name(f"{name}.sha256")
+          if checksum.read_bytes() != f"{digest(archive)}  {name}\n".encode("ascii"):
+              raise SystemExit(f"checksum mismatch for {name}")
+          check_members(archive, version, target)
+          PY
+      - run: python scripts/verify_musl_archive.py --archive dist/baozi-*-x86_64-unknown-linux-musl.tar.gz
+
   native:
     name: Native checks on ${{ matrix.runner }}
     if: github.event_name != 'pull_request' || github.event.label.name == 'run-full-ci'
@@ -92,7 +132,9 @@ jobs:
           toolchain: stable
           cache-key: linux-stable
           tools: cargo-nextest
-      - run: cargo run --locked -p ci -- features --shard ${{ matrix.shard }}
+      - env:
+          SHARD: ${{ matrix.shard }}
+        run: cargo run --locked -p ci -- features --shard "$SHARD"
 
   fuzz-smoke:
     name: AddressSanitizer fuzz smoke (${{ matrix.shard }})
@@ -121,7 +163,9 @@ jobs:
         if: matrix.shard == '1/2'
         with:
           python-version: "3.13"
-      - run: cargo run --locked -p ci -- fuzz --asan --shard ${{ matrix.shard }}
+      - env:
+          SHARD: ${{ matrix.shard }}
+        run: cargo run --locked -p ci -- fuzz --asan --shard "$SHARD"
 
   semver:
     name: Canonical patch compatibility

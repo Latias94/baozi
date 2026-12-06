@@ -21,9 +21,19 @@ only a separate `yank` credential scoped to `baozi` and subject to its own TTL.
 
 - [ ] Run the complete [CI matrix](../contributing/ci.md), including native file tests and
   Linux software Vulkan. Record native GPU qualification on macOS and Windows separately.
-  Build and verify the three CLI archives through a
+  Build and verify all four native CLI archives through a
   `workflow_dispatch` run of the [CLI artifact workflow](../../.github/workflows/release.yml)
-  without attaching assets to a release.
+  without attaching assets to a release. Verify each archive against the bundle's `SHA256SUMS`.
+  Record the result of the static musl archive check, including ELF inspection and the
+  `FROM scratch` CLI and MCP run.
+
+  | Target | Archive |
+  | --- | --- |
+  | `x86_64-unknown-linux-gnu` | `baozi-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+  | `x86_64-unknown-linux-musl` | `baozi-<version>-x86_64-unknown-linux-musl.tar.gz` |
+  | `aarch64-apple-darwin` | `baozi-<version>-aarch64-apple-darwin.tar.gz` |
+  | `x86_64-pc-windows-msvc` | `baozi-<version>-x86_64-pc-windows-msvc.zip` |
+
 - [ ] From a clean candidate checkout, run the locked package and publish dry runs in
   [release order](../contributing/release-policy.md). Use a fresh target directory to keep
   Cargo's temporary package registry isolated. Record archive SHA-256 hashes and test an

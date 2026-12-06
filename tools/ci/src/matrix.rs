@@ -172,8 +172,11 @@ mod tests {
             .map(str::trim)
             .collect();
         assert!(job.contains(&r#"shard: ["1/4", "2/4", "3/4", "4/4"]"#));
-        let command = "- run: cargo run --locked -p ci -- features --shard ${{ matrix.shard }}";
-        assert!(job.contains(&command));
+        assert!(job.windows(2).any(|lines| lines
+            == [
+                "SHARD: ${{ matrix.shard }}",
+                r#"run: cargo run --locked -p ci -- features --shard "$SHARD""#,
+            ]));
 
         let facade = include_str!("../../../crates/baozi/Cargo.toml");
         let table = facade.split_once("[features]").unwrap().1;
