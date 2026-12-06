@@ -16,8 +16,9 @@ URDF, and MJCF assets.
 - **Cargo Binstall.** With `cargo-binstall` installed, run `cargo binstall baozi-cli` once the
   crate and matching GitHub Release archives are available.
 - **GitHub Releases.** When assets are available, download the prebuilt archive for your system.
-  The `.tar.gz` archives cover x86-64 glibc Linux, statically linked x86-64 musl Linux,
-  and Apple Silicon macOS. The `.zip` archive covers x86-64 Windows.
+  The `.tar.gz` targets are `x86_64-unknown-linux-gnu` (glibc Linux),
+  `x86_64-unknown-linux-musl` (statically linked Linux), and `aarch64-apple-darwin`
+  (Apple Silicon macOS). The `.zip` target is `x86_64-pc-windows-msvc` (Windows).
   Verify the archive's SHA-256 digest against `SHA256SUMS`, then extract it and put `baozi` or
   `baozi.exe` on your `PATH`. The archive includes Bash, Zsh, Fish, and PowerShell scripts
   under `completions/` and section 1 manual pages under `man/`.

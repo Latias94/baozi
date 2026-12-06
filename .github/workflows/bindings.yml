@@ -80,6 +80,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown --features preview -- -D warnings
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown --features preview,model-csg -- -D warnings
+      - run: cargo test --locked --features preview
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
@@ -96,6 +99,7 @@ jobs:
             for (const path of [
               "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md",
               "dist/index.js", "dist/index.d.ts", "dist/bundler.js", "dist/web.js", "dist/node.js",
+              "dist/workerd.js", "dist/workerd.d.ts",
               "dist/wasm/baozi_wasm_bg.wasm", "dist/wasm/baozi_wasm_bg.js",
               ...["bundler", "web", "nodejs"].map(target => "dist/wasm/" + target + "/baozi_wasm.js"),
             ]) {
@@ -103,6 +107,8 @@ jobs:
             }
             assert.equal([...files].filter(path => path.endsWith(".wasm")).length, 1);
           '
+      - run: node scripts/build.mjs --flavor preview
+      - run: npm run test:session
 
   python:
     name: Standalone Python package (Python ${{ matrix.entry.python }}, Rust ${{ matrix.entry.toolchain }})

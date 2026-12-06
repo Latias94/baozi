@@ -63,6 +63,7 @@ jobs:
             for (const path of [
               "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md",
               "dist/index.js", "dist/index.d.ts", "dist/bundler.js", "dist/web.js", "dist/node.js",
+              "dist/workerd.js", "dist/workerd.d.ts",
               "dist/wasm/baozi_wasm_bg.wasm", "dist/wasm/baozi_wasm_bg.js",
               ...["bundler", "web", "nodejs"].map(target => "dist/wasm/" + target + "/baozi_wasm.js"),
             ]) {
