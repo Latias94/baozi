@@ -163,7 +163,7 @@ fn sample_record(kind: R, variant: Option<&VariantDescriptor>, full: bool, depth
             } else {
                 members.next()
             };
-            if !picked.is_some_and(|picked| picked.name == field.name) {
+            if picked.is_none_or(|picked| picked.name != field.name) {
                 continue;
             }
         } else if !field.required && !full {
