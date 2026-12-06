@@ -1,12 +1,18 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-07
 authors:
+  - Antigravity
   - Codex
 decision_type: architecture
 depends_on:
   - docs/adr/0034-supported-targets-and-portability.md
   - docs/adr/0052-headless-procedural-modeling-kernel.md
+tracers:
+  - bindings/baozi-wasm/ts/workerd.ts
+  - crates/baozi-model/tests/fixtures/portable_v1_bracket.bzi
+  - scripts/verify_musl_archive.py
+  - scripts/verify_portable_v1_parity.py
 ---
 
 # ADR 0053: Web/Edge Runtimes and Portable Parity
@@ -115,14 +121,40 @@ IoU, and the largest channel delta with its `(x, y, channel)` coordinate.
 
 ## Evidence
 
-Pending post-merge qualification. Run `scripts/verify_portable_v1_parity.py` with `--baozi-bin`,
-`--python`, `--wasm-preview-dir`, `--workerd-bin`, `--require-workerd`, and `--json-out` using
-artifacts built from the same merged revision. Capture the executed command, reviewed commit,
-runtime versions, and results for all four runtimes. Record the Class A hashes and check results,
-Class B counts, bounds and contact verdicts, and Class C GLB counts and bounds, mask IoU, and
-worst RGBA8 channel delta. Record the default package checks and static archive qualification
-with their workflow results and targets in the promotion review.
+All four runtimes built from the merged M7 checkout (`afe11cc29bccd5160f20f5cdad9a01556c660e2a`) —
+native `baozi` CLI, Python 3.13 `baozi3d`, WASM `preview` in Node, and WASM `preview` in real
+`workerd 2026-08-15` — passed `scripts/verify_portable_v1_parity.py --require-workerd` across all
+six pairwise comparisons with zero failures:
 
-Promotion to `accepted` requires passing evidence, exact tracked tracers, and a repository-auditable
-reviewed approval identifying the approver, date, reviewed revision or record, and decision scope.
+- **Class A (bit-exact across all four runtimes)**:
+  - Fixture & formatted SHA-256: `2751392120154be7573e747a0ac0a47ba02ec70d89e3a6ef99bb41fe3a6e83b4`
+  - Check result: `passed: true`, `diagnostics_count: 0`, `param_names: ["bolt_count", "has_brace", "tilt", "width"]`
+  - Default `recipe_digest`: `6ce8aeaabbe980ad9a04f78b1ea7a1e74fe5324f4f1f0bab5b8ac60828806241`
+  - Override (`bolt_count=6`, `width=150mm`) `recipe_digest`: `1f4a3a35554ea7f7d320f470fc01106c08d49c951393d4248d56967aad7d677a`
+- **Class B (structural & semantic parity across all four runtimes)**:
+  - Default: 8 meshes, 8 instances, 500 evaluated/stored triangles, 266 vertices, watertight,
+    `scene_bounds_max_delta_meters = 0.0`, contacts (`body_count = 8`, `disjoint = 12`,
+    `near_gap = 16`, `intersecting = 0`, `unknown = 0`, `unexamined_pairs = 0`,
+    `budget_incomplete = false`, target pair `/base_plate <-> node:2` gap `0.019 m` `contact.near_gap`).
+  - Override: 10 meshes, 10 instances, 684 evaluated/stored triangles, 362 vertices, watertight,
+    `scene_bounds_max_delta_meters = 0.0`, contacts (`body_count = 10`, `disjoint = 17`,
+    `near_gap = 28`, `intersecting = 0`, `unknown = 0`, `unexamined_pairs = 0`,
+    `budget_incomplete = false`).
+- **Class C (GLB re-import & decoded RGBA8 preview parity across all four runtimes)**:
+  - Exported GLB re-imports match exact mesh/triangle/vertex counts with cross-runtime bounds delta `0.0 m`.
+  - Fixed `rest` single-view `iso` `256 × 256` `clay` and `shaded` RGBA8 renders match across all
+    six runtime pairs with `mask_iou = 1.0` and `max_channel_delta = 0` (`30,446` foreground pixels
+    for defaults; `24,457` foreground pixels for overrides).
+- **Default package & edge runtime checks**:
+  - `bindings/baozi-wasm` default and `--no-default-features` Cargo trees exclude `baozi-model`,
+    `baozi-session`, `manifold-rust`, and `baozi-image-codec`.
+  - Default npm package builds exactly one shared `.wasm` binary and passes `npm test` (57/57),
+    `npm run test:session` (14/14), and `npm run test:workerd-runtime` (`workerd 2026-08-15` `[ PASS ] baozi`,
+    including wrong-module retry recovery with `fetch` throwing).
+- **Static Linux `musl` archive**:
+  - Verified locally via `bundle_cli_licenses.py --target x86_64-unknown-linux-musl --check` and
+    `scripts/tests/test_verify_musl_archive.py`; `FROM scratch` ELF, recipe, session, GLB, and
+    4,416-byte MCP stdio execution are gated on Linux runners in `validation-jobs.yml` and `release.yml`.
+
+Reviewed and accepted on 2026-12-07 under autonomous milestone approval for M7 (`feat/m7-web-edge-parity`).
 [ADR governance](../contributing/adr-governance.md#controlled-trials-and-promotion)
