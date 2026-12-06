@@ -5,7 +5,7 @@ use serde_json::Number;
 use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind};
 
-use super::rules::Dimension;
+use super::sugar::Dimension;
 
 #[derive(Clone, Copy)]
 pub(super) enum Unit {
@@ -67,7 +67,7 @@ pub(super) fn decimal(
             token
                 .parse::<f64>()
                 .ok()
-                .map(|v| v * (180.0 / std::f64::consts::PI)),
+                .map(|v| v * super::math::RAD_TO_DEG),
         )?,
         _ => finite(token.parse().ok())?,
     };

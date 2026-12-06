@@ -1,0 +1,205 @@
+use super::*;
+
+impl<'a> Lowerer<'a, '_> {
+    pub(in crate::recipe::text::lower) fn binding(
+        &mut self,
+        name: &str,
+        span: TextSpan,
+    ) -> Result<Option<Typed>, TextError> {
+        if let Some(index) = self.loop_value(name) {
+            return Ok(Some(match index {
+                LoopIterValue::Signed(index) => Typed {
+                    ty: Ty::Int,
+                    value: Val::Int(index),
+                },
+                LoopIterValue::Unsigned(index) => Typed {
+                    ty: Ty::Uint,
+                    value: Val::Uint(index),
+                },
+            }));
+        }
+        if let Some(value) = self.bindings[self.binding_base..]
+            .iter()
+            .rev()
+            .find_map(|(key, value)| (key == name).then_some(value))
+            .or_else(|| self.globals.get(name))
+        {
+            charge_type(&value.ty, self.ledger)?;
+            charge_value(&value.value, self.ledger)?;
+            return Ok(Some(value.clone()));
+        }
+        let Some(param) = self.selected.get(name) else {
+            return Ok(None);
+        };
+        let ty = self.param_types[name].clone();
+        let value = match param {
+            ParamValue::Int(value) => Val::Int(*value),
+            ParamValue::Uint(value) => Val::Uint(*value),
+            ParamValue::Float(value) => Val::Number(*value),
+            ParamValue::Bool(value) => Val::Bool(*value),
+            ParamValue::String(value) => {
+                self.ledger
+                    .charge_memory(value.len())
+                    .map_err(|error| TextError::at(error, span))?;
+                Val::String(value.clone())
+            }
+        };
+        Ok(Some(Typed { ty, value }))
+    }
+
+    pub(in crate::recipe::text::lower) fn call(
+        &mut self,
+        head: Token,
+        args: &[Value],
+        span: TextSpan,
+    ) -> Result<Typed, TextError> {
+        let name = head.text(self.source);
+        let callable = self.callables.get(name).copied().ok_or_else(|| {
+            TextError::coded(
+                "bzi.unknown_callable",
+                head.span,
+                format!("unknown callable {name:?}"),
+            )
+        })?;
+        if self.calls.iter().any(|frame| frame.name == name) {
+            return Err(TextError::coded(
+                "bzi.recursive_call",
+                head.span,
+                format!("recursive call to {name:?}"),
+            ));
+        }
+        if callable.is_part && self.calls.last().is_some_and(|frame| !frame.is_part) {
+            return Err(TextError::invalid(
+                head.span,
+                "pure functions cannot call parts",
+            ));
+        }
+        check_limit(
+            self.calls.len() + 1,
+            self.limits.max_call_depth.min(256),
+            "BZI call depth",
+        )
+        .map_err(|error| TextError::at(error, span))?;
+        let (count, limit, resource) = if callable.is_part {
+            (
+                &mut self.stats.part_instantiations,
+                self.limits.max_part_instantiations,
+                "BZI part instantiations",
+            )
+        } else {
+            (
+                &mut self.stats.fn_calls,
+                self.limits.max_fn_calls,
+                "BZI function calls",
+            )
+        };
+        check_limit(count.checked_add(1).ok_or_else(overflow)?, limit, resource)
+            .map_err(|error| TextError::at(error, span))?;
+        *count += 1;
+        if args.len() != callable.parameters.len() {
+            return Err(TextError::invalid(
+                span,
+                format!(
+                    "call to {name:?} expects {} arguments",
+                    callable.parameters.len()
+                ),
+            ));
+        }
+        let mut bound = Vec::new();
+        for (arg, (param, ty)) in args.iter().zip(&callable.parameters) {
+            let expected = boundary_type(self.source, ty)?;
+            let value = self.eval(arg)?;
+            charge_type(&expected, self.ledger)?;
+            let value = value
+                .coerce(&expected)
+                .map_err(|error| typed_error(arg.span, error))?;
+            let key = self.copy_string(param.text(self.source))?;
+            push(&mut bound, (key, value), self.ledger)?;
+        }
+        let frame = CallFrame {
+            name,
+            site: span.start,
+            is_part: callable.is_part,
+            loop_depth: self.scope.len(),
+        };
+        push(&mut self.calls, frame, self.ledger)?;
+        let previous_base = self.binding_base;
+        let previous_loop_base = self.loop_base;
+        self.binding_base = self.bindings.len();
+        self.loop_base = self.scope.len();
+        let result = (|| {
+            for (name, value) in bound {
+                push(&mut self.bindings, (name, value), self.ledger)?;
+            }
+            let value = self.body(&callable.body)?.ok_or_else(|| {
+                TextError::invalid(
+                    callable.name.span,
+                    format!("callable {name:?} has no result expression"),
+                )
+            })?;
+            let expected = boundary_type(self.source, &callable.result)?;
+            charge_type(&expected, self.ledger)?;
+            value
+                .coerce(&expected)
+                .map_err(|error| typed_error(span, error))
+        })()
+        .map_err(|error| self.locate_loop(error));
+        self.bindings.truncate(self.binding_base);
+        self.binding_base = previous_base;
+        self.loop_base = previous_loop_base;
+        self.calls.pop();
+        result
+    }
+
+    fn body(&mut self, body: &[Item<Statement>]) -> Result<Option<Typed>, TextError> {
+        let mut result = None;
+        for item in body {
+            self.control.check()?;
+            result = match item {
+                Item::Entry(Statement::Expression(value)) => Some(self.eval(value)?),
+                Item::Entry(Statement::Define { name, stages }) if self.in_part() => {
+                    self.definition(*name, stages)?;
+                    None
+                }
+                Item::Entry(Statement::Named {
+                    collection: "materials",
+                    name,
+                    value,
+                }) if self.in_part() => {
+                    self.private_material(*name, value)?;
+                    None
+                }
+                Item::Entry(Statement::Let { name, ty, value }) | Item::Let { name, ty, value } => {
+                    self.let_binding(*name, ty.as_ref(), value)?;
+                    None
+                }
+                Item::Entry(Statement::Assert { condition, message })
+                | Item::Assert { condition, message } => {
+                    self.assertion(condition, message.as_ref())?;
+                    None
+                }
+                Item::For(repeat) => {
+                    self.expand(repeat, |this, body| this.body(body).map(|_| ()))?;
+                    None
+                }
+                Item::If(branch) => {
+                    let selected = self.active_branch(branch)?;
+                    self.with_scope(|this| this.body(selected))?
+                }
+                Item::Entry(_) => {
+                    return Err(TextError::invalid(
+                        self.calls.last().map_or(TextSpan::new(0, 0), |frame| {
+                            TextSpan::new(frame.site, frame.site)
+                        }),
+                        "document declaration is not allowed in a callable",
+                    ));
+                }
+            };
+        }
+        Ok(result)
+    }
+
+    pub(in crate::recipe::text::lower) fn in_part(&self) -> bool {
+        self.calls.last().is_some_and(|frame| frame.is_part)
+    }
+}

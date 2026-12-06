@@ -1,0 +1,272 @@
+use super::*;
+use crate::recipe::metadata::{BareNameRule, FieldShape, MarkerPermission};
+use crate::recipe::text::units;
+
+impl Lowerer<'_, '_> {
+    pub(super) fn leaf(&mut self, value: &Value, rule: Rule, id: usize) -> Result<Json, TextError> {
+        let span = value.span;
+        let scalar = match &value.kind {
+            Form::Scalar(token)
+                if rule.record_kind() == Some(Record::Attach)
+                    && token.kind == Kind::Ident
+                    && token.text(self.source) == "on_top" =>
+            {
+                return self.on_top_literal(token.span, id);
+            }
+            Form::Scalar(token) => {
+                if token.kind == Kind::String {
+                    Json::String(self.name(*token)?)
+                } else {
+                    let name = token.text(self.source);
+                    match rule.bare_name() {
+                        BareNameRule::TextLiteral | BareNameRule::EnumToken => {
+                            if matches!(name, "true" | "false" | "null") {
+                                self.scalar(*token)?
+                            } else {
+                                Json::String(self.name(*token)?)
+                            }
+                        }
+                        BareNameRule::DefRef | BareNameRule::MaterialRef => {
+                            let field_ty = if rule.bare_name() == BareNameRule::DefRef {
+                                Ty::Shape
+                            } else {
+                                Ty::Material
+                            };
+                            if matches!(name, "true" | "false" | "null") {
+                                self.scalar(*token)?
+                            } else if let Some(value) = self.binding(name, span)?
+                                && value.ty == field_ty
+                            {
+                                self.typed_json(value, rule, span)?
+                            } else {
+                                Json::String(self.name(*token)?)
+                            }
+                        }
+                        BareNameRule::SkeletonRef | BareNameRule::TextureRef => {
+                            self.scalar(*token)?
+                        }
+                        BareNameRule::ValueExpr if self.loop_value(name).is_some() => {
+                            self.scalar(*token)?
+                        }
+                        BareNameRule::ValueExpr
+                            if rule.width().is_some()
+                                || matches!(
+                                    rule.shape(),
+                                    Some(
+                                        FieldShape::FixedArray { .. }
+                                            | FieldShape::Array(_)
+                                            | FieldShape::Record(
+                                                Record::Profile | Record::Path | Record::Placement
+                                            )
+                                    )
+                                ) =>
+                        {
+                            if name == "null" {
+                                Json::Null
+                            } else {
+                                let value = self.eval(value)?;
+                                self.typed_json(value, rule, span)?
+                            }
+                        }
+                        _ => self.scalar(*token)?,
+                    }
+                }
+            }
+            Form::Number { token, negative } => {
+                self.check_unit(*token, rule.dimension())?;
+                units::number(token.text(self.source), *negative, self.ledger)
+                    .map(Json::Number)
+                    .map_err(|error| TextError::at(error, span))?
+            }
+            Form::Call(name, args)
+                if rule
+                    .record_kind()
+                    .and_then(|record| sugar::value_layouts(record, name.text(self.source)))
+                    .is_some() =>
+            {
+                return self.value_call(*name, args, rule, id);
+            }
+            Form::Param(token) => {
+                self.marker_allowed(rule, span, false)?;
+                if token.kind == Kind::Ident
+                    && let Some(index) = self.loop_value(token.text(self.source))
+                {
+                    iteration_json(index)
+                } else {
+                    self.json_bytes.add(2)?;
+                    self.json_bytes.field("$param", false)?;
+                    let name = Json::String(self.name(*token)?);
+                    self.json_bytes.value(&name)?;
+                    let mut object = Map::new();
+                    self.insert_fixed(&mut object, "$param", name)?;
+                    return Ok(Json::Object(object));
+                }
+            }
+            Form::Expr(range) => {
+                self.marker_allowed(rule, span, true)?;
+                return self.expression(range.clone(), rule.dimension(), id, span);
+            }
+            _ => {
+                let evaluated = self.eval(value)?;
+                self.typed_json(evaluated, rule, span)?
+            }
+        };
+        self.json_bytes
+            .value(&scalar)
+            .map_err(|error| TextError::at(error, span))?;
+        Ok(scalar)
+    }
+
+    fn marker_allowed(
+        &self,
+        rule: Rule,
+        span: TextSpan,
+        expression: bool,
+    ) -> Result<(), TextError> {
+        if !self.calls.is_empty() {
+            return Err(TextError::coded(
+                "bzi.legacy_marker_in_expression",
+                span,
+                "legacy `$` markers are not allowed inside functions or parts; drop `$`",
+            ));
+        }
+        let allowed = match rule.marker() {
+            MarkerPermission::ScalarValue => true,
+            MarkerPermission::WholeValueStringOnly => !expression,
+            MarkerPermission::Disallowed | MarkerPermission::LeafOnly => false,
+        };
+        if !allowed {
+            return Err(TextError::coded(
+                "bzi.marker_not_allowed",
+                span,
+                "template marker is forbidden at this literal position",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in crate::recipe::text::lower) fn typed_json(
+        &mut self,
+        value: Typed,
+        rule: Rule,
+        span: TextSpan,
+    ) -> Result<Json, TextError> {
+        match rule.shape() {
+            Some(FieldShape::FixedArray { length, .. }) => {
+                self.typed_array(value, rule, Some(length), span)
+            }
+            Some(FieldShape::Array(_)) => self.typed_array(value, rule, None, span),
+            Some(FieldShape::Record(kind)) => match (kind, value.value) {
+                (Record::Profile, Val::Profile(value)) | (Record::Path, Val::Path(value)) => {
+                    Ok(value)
+                }
+                (Record::Placement, Val::Shape(name)) => {
+                    let mut json = Map::new();
+                    self.insert_fixed(&mut json, "source", Json::String(name))?;
+                    self.ledger.charge_instances(1)?;
+                    self.ledger.charge_nodes(1)?;
+                    Ok(Json::Object(json))
+                }
+                _ => Err(TextError::coded(
+                    "bzi.type_mismatch",
+                    span,
+                    format!("value does not match the {kind:?} slot"),
+                )),
+            },
+            _ => {
+                let width = rule.width();
+                let expected = match rule.bare_name() {
+                    BareNameRule::DefRef => Some(Ty::Shape),
+                    BareNameRule::MaterialRef => Some(Ty::Material),
+                    _ => match width {
+                        Some(ScalarWidth::Bool) => Some(Ty::Bool),
+                        Some(ScalarWidth::String) => Some(Ty::String),
+                        Some(ScalarWidth::F32 | ScalarWidth::F64) => {
+                            Some(Ty::Number(rule.value_dimension().into()))
+                        }
+                        Some(ScalarWidth::I64) => Some(Ty::Int),
+                        Some(ScalarWidth::U32 | ScalarWidth::U64 | ScalarWidth::Usize) => {
+                            Some(Ty::Uint)
+                        }
+                        _ if rule.dimension() != Dimension::Other => Some(Ty::Number(
+                            super::super::parameters::dimension_type(rule.dimension()),
+                        )),
+                        _ => None,
+                    },
+                };
+                let value = if let Some(expected) = expected {
+                    value
+                        .coerce(&expected)
+                        .map_err(|error| super::super::eval::typed_error(span, error))?
+                } else {
+                    value
+                };
+                match value.value {
+                    Val::String(string) | Val::Shape(string) | Val::Material(string) => {
+                        Ok(Json::String(string))
+                    }
+                    Val::Bool(flag) => Ok(Json::Bool(flag)),
+                    Val::Int(value) => Ok(Json::from(value)),
+                    Val::Uint(value)
+                        if width != Some(ScalarWidth::U32) || u32::try_from(value).is_ok() =>
+                    {
+                        Ok(Json::from(value))
+                    }
+                    Val::Number(number)
+                        if width != Some(ScalarWidth::F32) || (number as f32).is_finite() =>
+                    {
+                        Ok(Json::from(number))
+                    }
+                    Val::Profile(value) | Val::Path(value) => Ok(value),
+                    Val::Array(items) if items.is_empty() => Ok(Json::Array(Vec::new())),
+                    _ => Err(TextError::coded(
+                        "bzi.type_mismatch",
+                        span,
+                        "value cannot be represented in this Recipe v1 slot",
+                    )),
+                }
+            }
+        }
+    }
+
+    fn typed_array(
+        &mut self,
+        value: Typed,
+        rule: Rule,
+        length: Option<usize>,
+        span: TextSpan,
+    ) -> Result<Json, TextError> {
+        let (actual, values) = match (value.ty, value.value) {
+            (Ty::Array(element, actual), Val::Array(values))
+                if length.is_none() || length == actual =>
+            {
+                (element, values)
+            }
+            (Ty::EmptyArray, Val::Array(_)) if length.is_none_or(|length| length == 0) => {
+                return Ok(Json::Array(Vec::new()));
+            }
+            _ => {
+                return Err(TextError::coded(
+                    "bzi.type_mismatch",
+                    span,
+                    "expected an array of the declared length",
+                ));
+            }
+        };
+        let mut output = Vec::new();
+        for (index, value) in values.into_iter().enumerate() {
+            super::super::eval::charge_type(&actual, self.ledger)?;
+            let rule = rule.element_at(index).unwrap_or(PLAIN);
+            let item = self.typed_json(
+                Typed {
+                    ty: (*actual).clone(),
+                    value,
+                },
+                rule,
+                span,
+            )?;
+            push(&mut output, item, self.ledger)?;
+        }
+        Ok(Json::Array(output))
+    }
+}

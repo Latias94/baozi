@@ -1,44 +1,169 @@
 use std::ops::Range;
 
 use super::*;
-use crate::recipe::text::{ExpressionTokenSpan, MAX_TOTAL_LOOP_ITERATIONS, units};
+use crate::recipe::text::lexer::plain_ident;
+use crate::recipe::text::{
+    ExpressionTokenSpan, MAX_LOOP_ITERATIONS, MAX_TOTAL_LOOP_ITERATIONS, units,
+};
+
+#[derive(Clone)]
+pub(super) struct LoopRange {
+    next: i128,
+    end: i128,
+    unsigned: bool,
+}
+
+impl Iterator for LoopRange {
+    type Item = LoopIterValue;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next >= self.end {
+            return None;
+        }
+        let value = self.next;
+        self.next += 1;
+        Some(if self.unsigned {
+            LoopIterValue::Unsigned(value as u64)
+        } else {
+            LoopIterValue::Signed(value as i64)
+        })
+    }
+}
 
 impl<'a> Lowerer<'a, '_> {
-    pub(super) fn expand<T>(
+    pub(super) fn expand<'v, T>(
         &mut self,
-        repeat: &Repeat<T>,
-        mut expand: impl FnMut(&mut Self, &[Item<T>]) -> Result<(), TextError>,
+        repeat: &'v Repeat<T>,
+        mut expand: impl FnMut(&mut Self, &'v [Item<T>]) -> Result<(), TextError>,
     ) -> Result<(), TextError> {
-        let name = repeat.variable.text(self.source);
-        for value in repeat.range.clone() {
-            self.ledger.charge_work(1)?;
-            push(&mut self.scope, (name, value), self.ledger)?;
-            expand(self, &repeat.body)?;
-            self.scope.pop();
+        for value in self.loop_range(repeat)? {
+            self.push_iteration(repeat.variable, value)?;
+            let result = self
+                .with_scope(|this| expand(this, &repeat.body))
+                .map_err(|error| self.locate_loop(error));
+            self.pop_iteration();
+            result?;
         }
         Ok(())
     }
 
-    pub(super) fn loop_value(&self, name: &str) -> Option<u64> {
-        self.scope
+    pub(super) fn loop_value(&self, name: &str) -> Option<LoopIterValue> {
+        self.scope[self.loop_base..]
             .iter()
             .rev()
             .find_map(|(variable, value)| (*variable == name).then_some(*value))
     }
 
-    pub(super) fn preflight(&mut self, statements: &[Item<Statement>]) -> Result<(), TextError> {
-        let mut counter = LoopCounter {
-            source: self.source,
-            params: &self.parameters,
-            active: Vec::new(),
-            ledger: self.ledger,
-            used: 0,
-            limit: self
-                .limits
-                .max_total_loop_iterations
-                .min(MAX_TOTAL_LOOP_ITERATIONS),
+    pub(super) fn loop_range<T>(&mut self, repeat: &Repeat<T>) -> Result<LoopRange, TextError> {
+        let name = repeat.variable.text(self.source);
+        let span = repeat.variable.span;
+        if self.parameters.contains_key(name) || self.loop_value(name).is_some() {
+            return Err(TextError::invalid(
+                span,
+                format!("loop variable {name:?} shadows an existing name"),
+            ));
+        }
+        let start = self.eval(&repeat.start)?;
+        let end = self.eval(&repeat.end)?;
+        let ty = start
+            .ty
+            .unify(&end.ty)
+            .map_err(|_| {
+                TextError::invalid(span, "loop bounds require integers of the same signedness")
+            })?
+            .collapse();
+        let start = start
+            .coerce(&ty)
+            .map_err(|error| super::eval::typed_error(span, error))?;
+        let end = end
+            .coerce(&ty)
+            .map_err(|error| super::eval::typed_error(span, error))?;
+        let (first, last, unsigned) = match (start.value, end.value) {
+            (Val::Int(first), Val::Int(last)) => (i128::from(first), i128::from(last), false),
+            (Val::Uint(first), Val::Uint(last)) => (i128::from(first), i128::from(last), true),
+            _ => {
+                return Err(TextError::invalid(
+                    span,
+                    "loop bounds require integers of the same signedness",
+                ));
+            }
         };
-        counter.items(statements, 1, LoopCounter::statement)
+        let count = (last - first).max(0);
+        let single = self.limits.max_loop_iterations.min(MAX_LOOP_ITERATIONS);
+        let total = self
+            .limits
+            .max_total_loop_iterations
+            .min(MAX_TOTAL_LOOP_ITERATIONS);
+        let remaining = total.saturating_sub(self.stats.loop_iterations);
+        if count > single as i128 || count > remaining as i128 {
+            let resource = if count > single as i128 {
+                "iterations in one loop"
+            } else {
+                "total loop iterations"
+            };
+            return Err(TextError::at(
+                ModelError::new(
+                    ModelErrorKind::BudgetExceeded,
+                    format!(
+                        "{resource}: {count} exceeds remaining limit {}",
+                        single.min(remaining)
+                    ),
+                ),
+                span,
+            ));
+        }
+        let count = usize::try_from(count).map_err(|_| overflow())?;
+        self.ledger.charge_work(count)?;
+        self.stats.loop_iterations += count;
+        Ok(LoopRange {
+            next: first,
+            end: last,
+            unsigned,
+        })
+    }
+
+    pub(super) fn push_iteration(
+        &mut self,
+        token: Token,
+        value: LoopIterValue,
+    ) -> Result<(), TextError> {
+        self.control.check()?;
+        push(
+            &mut self.scope,
+            (token.text(self.source), value),
+            self.ledger,
+        )?;
+        push(&mut self.loop_sites, token.span.start, self.ledger)?;
+        Ok(())
+    }
+
+    pub(super) fn pop_iteration(&mut self) {
+        self.scope.pop();
+        self.loop_sites.pop();
+    }
+
+    pub(super) fn locate_loop(&self, mut error: TextError) -> TextError {
+        if !self.scope.is_empty()
+            && error
+                .details
+                .as_ref()
+                .is_none_or(|details| details.iteration_context.is_empty())
+        {
+            error
+                .details
+                .get_or_insert_with(Default::default)
+                .iteration_context = self
+                .scope
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value))
+                .collect();
+            error.loop_iterations = self
+                .scope
+                .iter()
+                .map(|&(_, value)| value.legacy())
+                .collect();
+        }
+        error
     }
 
     pub(super) fn name(&mut self, token: Token) -> Result<String, TextError> {
@@ -70,14 +195,23 @@ impl<'a> Lowerer<'a, '_> {
                 let (name, tail) = stripped.split_once('}').ok_or_else(|| {
                     TextError::invalid(span, "unclosed interpolation; use `{{` for a literal brace")
                 })?;
-                let value = self.loop_value(name).ok_or_else(|| {
-                    TextError::invalid(
+                if let Some(value) = self.loop_value(name) {
+                    reserve(&mut output, 20, self.ledger)?;
+                    write!(output, "{value}").expect("writing to String");
+                } else if let Some(value) = self.binding(name, span)? {
+                    let Val::String(value) = value.value else {
+                        return Err(TextError::invalid(
+                            span,
+                            format!("interpolation variable {name:?} must be a string"),
+                        ));
+                    };
+                    self.append(&mut output, &value)?;
+                } else {
+                    return Err(TextError::invalid(
                         span,
                         format!("unknown loop variable {name:?} in interpolation"),
-                    )
-                })?;
-                reserve(&mut output, 20, self.ledger)?;
-                write!(output, "{value}").expect("writing to String");
+                    ));
+                }
                 rest = tail;
             } else {
                 return Err(TextError::invalid(
@@ -103,6 +237,20 @@ impl<'a> Lowerer<'a, '_> {
         id: usize,
         span: TextSpan,
     ) -> Result<Json, TextError> {
+        let interior = range
+            .start
+            .checked_sub(1)
+            .and_then(|open| self.tokens.get(open))
+            .zip(self.tokens.get(range.end))
+            .map_or(0, |(open, close)| {
+                close.span.start.saturating_sub(open.span.end)
+            });
+        check_limit(
+            interior,
+            self.template_limits.max_expr_bytes,
+            "expression bytes",
+        )
+        .map_err(|error| TextError::at(error, span))?;
         self.json_bytes.add(2)?;
         self.json_bytes.field("$expr", false)?;
         let mut expression = String::new();
@@ -110,11 +258,23 @@ impl<'a> Lowerer<'a, '_> {
         let mut previous = None;
         let mut index = range.start;
         while index < range.end {
+            self.control.check()?;
             let mut token = self.tokens[index];
+            if token.kind == Kind::Newline {
+                index += 1;
+                continue;
+            }
             let token_start = token.span.start;
             let explicit = token.kind == Kind::Mark;
             if explicit {
                 index += 1;
+                while self
+                    .tokens
+                    .get(index)
+                    .is_some_and(|token| token.kind == Kind::Newline)
+                {
+                    index += 1;
+                }
                 token = *self
                     .tokens
                     .get(index)
@@ -194,84 +354,5 @@ impl<'a> Lowerer<'a, '_> {
         let mut object = Map::new();
         self.insert_fixed(&mut object, "$expr", Json::String(expression))?;
         Ok(Json::Object(object))
-    }
-}
-
-struct LoopCounter<'a> {
-    source: &'a str,
-    params: &'a BTreeMap<String, Dimension>,
-    active: Vec<&'a str>,
-    ledger: &'a mut ModelLedger,
-    used: usize,
-    limit: usize,
-}
-
-impl LoopCounter<'_> {
-    fn items<T>(
-        &mut self,
-        items: &[Item<T>],
-        multiplicity: usize,
-        entry: fn(&mut Self, &T, usize) -> Result<(), TextError>,
-    ) -> Result<(), TextError> {
-        for item in items {
-            match item {
-                Item::Entry(value) => entry(self, value, multiplicity)?,
-                Item::For(repeat) => {
-                    let name = repeat.variable.text(self.source);
-                    if self.params.contains_key(name) || self.active.contains(&name) {
-                        return Err(TextError::invalid(
-                            repeat.variable.span,
-                            format!("loop variable {name:?} shadows an existing name"),
-                        ));
-                    }
-                    let count =
-                        usize::try_from(repeat.range.end.saturating_sub(repeat.range.start))
-                            .map_err(|_| overflow())?;
-                    let expanded = product(multiplicity, count)?;
-                    self.used = self.used.checked_add(expanded).ok_or_else(overflow)?;
-                    check_limit(self.used, self.limit, "total loop iterations")
-                        .map_err(|error| TextError::at(error, repeat.variable.span))?;
-                    push(&mut self.active, name, self.ledger)?;
-                    self.items(&repeat.body, expanded, entry)?;
-                    self.active.pop();
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn statement(&mut self, statement: &Statement, multiplicity: usize) -> Result<(), TextError> {
-        match statement {
-            Statement::Name(value)
-            | Statement::Named { value, .. }
-            | Statement::Append { value, .. }
-            | Statement::Roots(value)
-            | Statement::Params(value)
-            | Statement::Override { value, .. } => self.value(value, multiplicity),
-            Statement::Define { stages, .. } => {
-                for stage in stages {
-                    self.value(stage, multiplicity)?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn value(&mut self, value: &Value, multiplicity: usize) -> Result<(), TextError> {
-        match &value.kind {
-            Form::Array(values) => self.items(values, multiplicity, Self::value)?,
-            Form::Record(fields) | Form::Tagged(_, fields) => {
-                for field in fields {
-                    self.value(&field.value, multiplicity)?;
-                }
-            }
-            Form::Call(_, args) => {
-                for arg in args {
-                    self.value(arg, multiplicity)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }

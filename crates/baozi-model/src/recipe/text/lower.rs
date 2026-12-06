@@ -5,37 +5,51 @@ use serde_json::{Map, Value as Json};
 
 use crate::budget::{ModelLedger, overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::recipe::ParamValue;
-use crate::recipe::params::NodeFields;
+use crate::recipe::{ParamValue, TemplateBudget};
 
-use super::lexer::{Kind, Token, plain_ident};
-use super::parser::{Field, Form, Item, Key, Repeat, Statement, Value};
-use super::rules::{Dimension, PLAIN, Record, Rule};
+use super::check::{Diagnostics, analyze, boundary_type};
+use super::lexer::{Kind, Token};
+use super::parser::{Callable, Conditional, Field, Form, Item, Key, Repeat, Statement, Value};
+use super::sugar::{Dimension, PLAIN, Record, Rule};
+use super::types::{Dim, Ty, Typed, Val};
 use super::{
-    LoweredJsonBytes, TextError, TextOrigin, TextParseBudget, TextSourceMap, TextSpan,
-    charge_map_entry, check_limit, push, reserve,
+    CsgControl, LoopIterValue, LoweredJsonBytes, Overrides, TextCheckStats, TextError, TextOrigin,
+    TextParseBudget, TextSourceMap, TextSpan, charge_map_entry, check_limit, push, reserve,
 };
 
+mod eval;
 mod expand;
+mod geometry;
 mod parameters;
 mod shortcuts;
+mod syntax;
 mod tree;
 
 pub(super) struct Lowered {
     pub(super) value: Json,
     pub(super) overrides: BTreeMap<String, ParamValue>,
+    pub(super) selected: BTreeMap<String, ParamValue>,
     pub(super) source_map: TextSourceMap,
-    pub(super) json_bytes: usize,
+    pub(super) stats: TextCheckStats,
 }
 
-pub(super) fn lower(
-    source: &str,
-    tokens: &[Token],
-    statements: &[Item<Statement>],
+#[derive(Clone, Copy)]
+pub(super) struct Options<'a> {
+    pub(super) limits: &'a TextParseBudget,
+    pub(super) template_limits: &'a TemplateBudget,
+    pub(super) control: CsgControl<'a>,
+    pub(super) external: Overrides<'a>,
+}
+
+pub(super) fn lower<'a>(
+    source: &'a str,
+    tokens: &'a [Token],
+    statements: &'a [Item<Statement>],
     ledger: &mut ModelLedger,
-    limits: &TextParseBudget,
-) -> Result<Lowered, TextError> {
-    let mut json_bytes = LoweredJsonBytes::new(limits.lowered_json_limit(ledger.budget()));
+    options: Options<'a>,
+    mut diagnostics: Option<&mut Diagnostics<'_>>,
+) -> Result<Option<Lowered>, TextError> {
+    let mut json_bytes = LoweredJsonBytes::new(options.limits.lowered_json_limit(ledger.budget()));
     let version = Json::from(1);
     json_bytes.add(2)?;
     json_bytes.field("schema_version", false)?;
@@ -44,34 +58,72 @@ pub(super) fn lower(
         source,
         tokens,
         ledger,
-        limits,
+        limits: options.limits,
+        template_limits: options.template_limits,
+        control: options.control,
         json_bytes,
         map: TextSourceMap::default(),
         scope: Vec::new(),
+        loop_sites: Vec::new(),
         parameters: BTreeMap::new(),
+        param_types: BTreeMap::new(),
+        selected: BTreeMap::new(),
+        callables: BTreeMap::new(),
+        authored_defs: BTreeMap::new(),
+        authored_materials: BTreeMap::new(),
+        defs: Map::new(),
+        def_count: 0,
+        private_materials: Map::new(),
+        private_content: BTreeMap::new(),
+        bindings: Vec::new(),
+        globals: BTreeMap::new(),
+        binding_base: 0,
+        loop_base: 0,
+        calls: Vec::new(),
+        owner: None,
+        local_depth: 0,
+        stats: TextCheckStats::default(),
+        conditional_types: BTreeMap::new(),
         placement_depth: 0,
     };
-    lowerer.collect_parameters(statements)?;
-    lowerer.preflight(statements)?;
     lowerer.map = TextSourceMap::new(lowerer.ledger)?;
     lowerer.origin(0, TextSpan::new(0, source.len()), None)?;
     let mut document = Map::new();
     lowerer.insert_fixed(&mut document, "schema_version", version)?;
-    let mut overrides = BTreeMap::new();
-    lowerer
-        .statements(statements, &mut document, &mut overrides)
-        .map_err(|mut error| {
-            error
-                .loop_iterations
-                .extend(lowerer.scope.iter().map(|(_, value)| *value));
-            error
-        })?;
-    Ok(Lowered {
+    let overrides = match lowerer.hoist(statements, &mut document, options.external) {
+        Ok(overrides) => overrides,
+        Err(error)
+            if !matches!(
+                error.error.kind,
+                ModelErrorKind::BudgetExceeded
+                    | ModelErrorKind::Cancelled
+                    | ModelErrorKind::DeadlineExceeded
+            ) && diagnostics.is_some() =>
+        {
+            diagnostics
+                .as_deref_mut()
+                .expect("check mode")
+                .error(error, lowerer.ledger)?;
+            BTreeMap::new()
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(diagnostics) = diagnostics {
+        if !lowerer.analyze(statements, diagnostics)? {
+            return Ok(None);
+        }
+    } else if syntax::contains_natural(statements, source) {
+        lowerer.analyze(statements, &mut Diagnostics::fail_fast(source))?;
+    }
+    lowerer.statements(statements, &mut document)?;
+    lowerer.finish_graph(&mut document)?;
+    Ok(Some(Lowered {
         value: Json::Object(document),
         overrides,
+        selected: lowerer.selected,
         source_map: lowerer.map,
-        json_bytes: lowerer.json_bytes.len,
-    })
+        stats: lowerer.stats,
+    }))
 }
 
 struct Lowerer<'a, 'ledger> {
@@ -79,59 +131,123 @@ struct Lowerer<'a, 'ledger> {
     tokens: &'a [Token],
     ledger: &'ledger mut ModelLedger,
     limits: &'a TextParseBudget,
+    template_limits: &'a TemplateBudget,
+    control: CsgControl<'a>,
     json_bytes: LoweredJsonBytes,
     map: TextSourceMap,
-    scope: Vec<(&'a str, u64)>,
+    scope: Vec<(&'a str, LoopIterValue)>,
+    loop_sites: Vec<usize>,
     parameters: BTreeMap<String, Dimension>,
+    param_types: BTreeMap<String, Ty>,
+    selected: BTreeMap<String, ParamValue>,
+    callables: BTreeMap<&'a str, &'a Callable>,
+    authored_defs: BTreeMap<String, TextSpan>,
+    authored_materials: BTreeMap<String, TextSpan>,
+    defs: Map<String, Json>,
+    def_count: usize,
+    private_materials: Map<String, Json>,
+    private_content: BTreeMap<String, String>,
+    bindings: Vec<(String, Typed)>,
+    globals: BTreeMap<String, Typed>,
+    binding_base: usize,
+    loop_base: usize,
+    calls: Vec<CallFrame<'a>>,
+    owner: Option<String>,
+    local_depth: usize,
+    stats: TextCheckStats,
+    conditional_types: BTreeMap<(usize, usize), Ty>,
     placement_depth: usize,
 }
 
-impl Lowerer<'_, '_> {
+struct CallFrame<'a> {
+    name: &'a str,
+    site: usize,
+    is_part: bool,
+    loop_depth: usize,
+}
+
+impl<'a> Lowerer<'a, '_> {
+    fn analyze(
+        &mut self,
+        statements: &[Item<Statement>],
+        diagnostics: &mut Diagnostics<'_>,
+    ) -> Result<bool, TextError> {
+        analyze(
+            self.source,
+            statements,
+            &self.param_types,
+            self.limits,
+            self.ledger,
+            self.control,
+            diagnostics,
+        )?;
+        self.conditional_types = diagnostics.take_conditional_types();
+        Ok(!diagnostics.has_error())
+    }
+
     fn statements(
         &mut self,
-        items: &[Item<Statement>],
+        items: &'a [Item<Statement>],
         root: &mut Map<String, Json>,
-        overrides: &mut BTreeMap<String, ParamValue>,
     ) -> Result<(), TextError> {
         for item in items {
+            self.control.check()?;
             self.ledger.charge_work(1)?;
-            match item {
-                Item::Entry(statement) => self.statement(statement, root, overrides)?,
-                Item::For(repeat) => {
-                    self.expand(repeat, |this, body| this.statements(body, root, overrides))?
+            let result = match item {
+                Item::Entry(statement) => self.statement(statement, root),
+                Item::For(repeat) => self.expand(repeat, |this, body| this.statements(body, root)),
+                Item::If(branch) => {
+                    let values = self.active_branch(branch)?;
+                    self.with_scope(|this| this.statements(values, root))
                 }
-            }
+                Item::Let { name, ty, value } => self.let_binding(*name, ty.as_ref(), value),
+                Item::Assert { condition, message } => self.assertion(condition, message.as_ref()),
+            };
+            result.map_err(|error| self.locate_loop(error))?;
         }
         Ok(())
     }
 
     fn statement(
         &mut self,
-        statement: &Statement,
+        statement: &'a Statement,
         root: &mut Map<String, Json>,
-        overrides: &mut BTreeMap<String, ParamValue>,
     ) -> Result<(), TextError> {
         match statement {
             Statement::Name(value) => {
                 self.ensure_unique(root, "name", value.span)?;
                 self.json_bytes.field("name", !root.is_empty())?;
                 let id = self.map.key(0, "name", self.ledger)?;
-                let lowered = self.value(value, PLAIN, id, None)?;
+                if let Form::Scalar(token) = value.kind
+                    && token.kind == Kind::Ident
+                    && self.loop_value(token.text(self.source)).is_some()
+                {
+                    return Err(TextError::invalid(
+                        value.span,
+                        "recipe name must be a string, not a loop index",
+                    ));
+                }
+                let rule = Rule::Record(Record::Recipe).field("name", "", Dimension::Other);
+                let lowered = self.value(value, rule, id, None)?;
                 self.insert_fixed(root, "name", lowered)?;
             }
-            Statement::Define { name, stages } => self.definition(*name, stages, root)?,
+            Statement::Define { name, stages } => self.definition(*name, stages)?,
             Statement::Named {
                 collection,
                 name,
                 value,
             } => {
-                let key = self.name(*name)?;
-                let rule = if *collection == "params" {
-                    Rule::Record(Record::Parameter(self.parameters[&key]))
-                } else {
-                    Record::for_collection(collection)
-                };
-                self.named(root, collection, key, Some(name.span), value, rule)?;
+                if *collection != "params" {
+                    let key = self.name(*name)?;
+                    self.named(
+                        root,
+                        collection,
+                        key,
+                        Some(name.span),
+                        value,
+                        Rule::for_collection(collection),
+                    )?;
+                }
             }
             Statement::Append { collection, value } => {
                 let array = self
@@ -141,7 +257,7 @@ impl Lowerer<'_, '_> {
                 self.json_bytes.add(usize::from(!array.is_empty()))?;
                 let id = self.map.key(0, collection, self.ledger)?;
                 let index = self.map.index(id, array.len(), self.ledger)?;
-                let item = self.value(value, Record::for_collection(collection), index, None)?;
+                let item = self.value(value, Rule::for_collection(collection), index, None)?;
                 push(array, item, self.ledger)?;
             }
             Statement::Roots(value) => {
@@ -157,10 +273,16 @@ impl Lowerer<'_, '_> {
                     .collection(root, "roots", Json::Array(Vec::new()))?
                     .as_array_mut()
                     .expect("root array");
-                self.elements(values, Record::for_collection("roots"), id, array)?;
+                self.elements(values, Rule::for_collection("roots"), id, array)?;
             }
-            Statement::Params(value) => self.params(root, value)?,
-            Statement::Override { name, value } => self.param_override(overrides, *name, value)?,
+            Statement::Let { name, ty, value } => self.let_binding(*name, ty.as_ref(), value)?,
+            Statement::Assert { condition, message } => {
+                self.assertion(condition, message.as_ref())?
+            }
+            Statement::Expression(value) => {
+                self.eval(value)?;
+            }
+            Statement::Params(_) | Statement::Override { .. } | Statement::Callable(_) => {}
         }
         Ok(())
     }
@@ -187,52 +309,6 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    fn definition(
-        &mut self,
-        token: Token,
-        stages: &[Value],
-        root: &mut Map<String, Json>,
-    ) -> Result<(), TextError> {
-        let name = self.name(token)?;
-        let parent = self.map.key(0, "defs", self.ledger)?;
-        let map = self
-            .collection(root, "defs", Json::Object(Map::new()))?
-            .as_object_mut()
-            .expect("definitions map");
-        let mut source: Option<String> = None;
-        for (index, stage) in stages.iter().enumerate() {
-            self.ledger
-                .charge_nodes(1)
-                .map_err(|error| TextError::at(error, stage.span))?;
-            let key = if index + 1 == stages.len() {
-                self.copy_string(&name)?
-            } else {
-                let capacity = name.len().checked_add(8 + 20).ok_or_else(overflow)?;
-                self.ledger.charge_memory(capacity)?;
-                let mut generated = String::with_capacity(capacity);
-                write!(generated, "{name}.__pipe_{index}").expect("writing to String");
-                generated
-            };
-            self.ensure_unique(map, &key, token.span)?;
-            self.json_bytes.field(&key, !map.is_empty())?;
-            let id = self.map.key(parent, &key, self.ledger)?;
-            self.origin(id, stage.span, Some(token.span))?;
-            let rule = Rule::Record(Record::Node);
-            let item = match &stage.kind {
-                Form::Tagged(op, fields) => {
-                    self.record(fields, rule, id, Some(*op), source.as_deref())?
-                }
-                Form::Call(op, args) => self.node_call(*op, args, id, source.as_deref())?,
-                _ => unreachable!("validated pipe stage"),
-            };
-            if index + 1 < stages.len() {
-                source = Some(self.copy_string(&key)?);
-            }
-            self.insert(map, key, item)?;
-        }
-        Ok(())
-    }
-
     fn scalar(&mut self, token: Token) -> Result<Json, TextError> {
         if token.kind == Kind::Ident {
             match token.text(self.source) {
@@ -241,7 +317,7 @@ impl Lowerer<'_, '_> {
                 "null" => return Ok(Json::Null),
                 name => {
                     if let Some(index) = self.loop_value(name) {
-                        return Ok(Json::from(index));
+                        return Ok(iteration_json(index));
                     }
                 }
             }
@@ -257,7 +333,7 @@ impl Lowerer<'_, '_> {
     }
 
     fn require_pipe_source(&self, op: &str, span: TextSpan) -> Result<(), TextError> {
-        if NodeFields::new(op).accepts_source() {
+        if super::sugar::pipe_input(op).is_some() {
             Ok(())
         } else {
             Err(TextError::invalid(
@@ -307,10 +383,16 @@ impl Lowerer<'_, '_> {
             TextOrigin {
                 span,
                 key_span,
-                loop_iterations: self.scope.iter().map(|(_, value)| *value).collect(),
+                loop_iterations: self.scope.iter().map(|(_, value)| value.legacy()).collect(),
                 expression_tokens: Vec::new(),
             },
         );
+        let mut context = Vec::new();
+        for &(name, value) in &self.scope {
+            self.ledger.charge_memory(name.len())?;
+            push(&mut context, (name.to_owned(), value), self.ledger)?;
+        }
+        self.map.set_iteration_context(id, context);
         Ok(())
     }
 
@@ -362,6 +444,13 @@ impl Lowerer<'_, '_> {
         super::units::split(token.text(self.source))
             .and_then(|(_, unit)| unit.map_or(Ok(()), |unit| super::units::check(unit, dimension)))
             .map_err(|error| TextError::at(error, token.span))
+    }
+}
+
+fn iteration_json(index: LoopIterValue) -> Json {
+    match index {
+        LoopIterValue::Signed(value) => Json::from(value),
+        LoopIterValue::Unsigned(value) => Json::from(value),
     }
 }
 

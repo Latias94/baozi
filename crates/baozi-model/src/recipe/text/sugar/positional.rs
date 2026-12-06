@@ -1,0 +1,178 @@
+use super::{PLAIN, Record, Rule, positional_node_name};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::recipe::text) enum PositionalArg {
+    Field(&'static str),
+    Element(&'static str, usize),
+    Socket(&'static str),
+}
+
+impl PositionalArg {
+    pub(in crate::recipe::text) fn key(self) -> &'static str {
+        match self {
+            Self::Field(key) | Self::Element(key, _) | Self::Socket(key) => key,
+        }
+    }
+
+    pub(in crate::recipe::text) fn rule(self, record: Record, variant: Option<&str>) -> Rule {
+        let rule = Rule::Record(record).field_with_sibling(self.key(), variant, |_| None);
+        match self {
+            Self::Element(_, index) => rule.element_at(index).unwrap_or(PLAIN),
+            _ => rule,
+        }
+    }
+
+    pub(in crate::recipe::text) fn implicit_named_rule(
+        self,
+        record: Record,
+        variant: Option<&str>,
+    ) -> Option<Rule> {
+        matches!(self, Self::Socket(_)).then(|| {
+            self.rule(record, variant)
+                .field_with_sibling("named", None, |_| None)
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::recipe::text) struct PositionalLayout {
+    args: &'static [PositionalArg],
+    pub(in crate::recipe::text) copy_first_to: Option<&'static str>,
+    requires_pipe: bool,
+}
+
+impl PositionalLayout {
+    pub(in crate::recipe::text) fn arguments(
+        self,
+        pipe_key: Option<&str>,
+    ) -> Option<&'static [PositionalArg]> {
+        let Some(key) = pipe_key else {
+            return (!self.requires_pipe).then_some(self.args);
+        };
+        let (first, tail) = self.args.split_first()?;
+        matches!(first, Field(field) if *field == key).then_some(tail)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::recipe::text) struct NamedCall {
+    pub(in crate::recipe::text) record: Record,
+    pub(in crate::recipe::text) variant: &'static str,
+    pub(in crate::recipe::text) layouts: &'static [PositionalLayout],
+}
+
+impl NamedCall {
+    pub(in crate::recipe::text) fn layout(
+        self,
+        arity: usize,
+        pipe_key: Option<&str>,
+    ) -> Option<(PositionalLayout, &'static [PositionalArg])> {
+        self.layouts.iter().find_map(|&layout| {
+            let args = layout.arguments(pipe_key)?;
+            (args.len() == arity).then_some((layout, args))
+        })
+    }
+}
+
+use PositionalArg::{Element, Field, Socket};
+
+macro_rules! args {
+    ($($arg:expr),* $(,)?) => {
+        PositionalLayout {
+            args: &[$($arg),*],
+            copy_first_to: None,
+            requires_pipe: false,
+        }
+    };
+}
+
+macro_rules! layouts {
+    ($name:expr, $($variant:literal => $layouts:expr),+ $(,)?) => {
+        match $name {
+            $($variant => ($variant, $layouts),)+
+            _ => return None,
+        }
+    };
+}
+
+pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
+    let name = positional_node_name(name);
+    let (variant, layouts): (_, &'static [PositionalLayout]) = layouts! {
+        name,
+        "box" => &[
+            args![Field("size")],
+            args![Element("size", 0), Element("size", 1), Element("size", 2)],
+        ],
+        "chamfered_box" => &[
+            args![Field("size"), Field("chamfer")],
+            args![Element("size", 0), Element("size", 1), Element("size", 2), Field("chamfer")],
+        ],
+        "cylinder" => &[
+            PositionalLayout {
+                args: &[Field("radius_bottom"), Field("height"), Field("segments")],
+                copy_first_to: Some("radius_top"),
+                requires_pipe: false,
+            },
+            args![Field("radius_bottom"), Field("radius_top"), Field("height"), Field("segments")],
+        ],
+        "cone" => &[args![Field("radius"), Field("height"), Field("segments")]],
+        "sphere" => &[args![Field("radius"), Field("segments_u"), Field("segments_v")]],
+        "capsule" => &[args![
+            Field("radius"),
+            Field("cylinder_height"),
+            Field("segments_u"),
+            Field("segments_v"),
+        ]],
+        "torus" => &[args![
+            Field("major_radius"),
+            Field("minor_radius"),
+            Field("major_segments"),
+            Field("minor_segments"),
+        ]],
+        "external_part" => &[args![Field("logical_ref")]],
+        "external_solid" => &[args![Field("logical_ref")]],
+        "paint_material" => &[args![Field("source"), Field("selector"), Field("material")]],
+        "tag_faces" => &[args![Field("source"), Field("selector"), Field("tag")]],
+        "mirror" => &[args![Field("source"), Field("axis")]],
+        "place_on_top" => &[
+            PositionalLayout {
+                requires_pipe: true,
+                ..args![Field("target"), Field("child")]
+            },
+            PositionalLayout {
+                requires_pipe: true,
+                ..args![Field("target"), Field("child"), Field("gap")]
+            },
+        ],
+    };
+    Some(NamedCall {
+        record: Record::Node,
+        variant,
+        layouts,
+    })
+}
+
+pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Option<NamedCall> {
+    let (variant, layouts): (_, &'static [PositionalLayout]) = match (record, name) {
+        (Record::Attach, "on_top") => ("on_top", &[args![], args![Field("gap")]]),
+        (Record::Attach, "socket") => (
+            "socket",
+            &[
+                args![Socket("parent_socket"), Socket("child_socket")],
+                args![
+                    Socket("parent_socket"),
+                    Socket("child_socket"),
+                    Field("gap")
+                ],
+            ],
+        ),
+        (Record::SocketRef, "named") => ("named", &[args![Field("named")]]),
+        (Record::SocketRef, "anchor") => ("anchor", &[args![Field("anchor")]]),
+        _ => return None,
+    };
+    Some(NamedCall {
+        record,
+        variant,
+        layouts,
+    })
+}

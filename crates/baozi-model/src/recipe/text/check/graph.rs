@@ -1,0 +1,566 @@
+//! Structural checks on the active, expanded recipe.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::super::{ParsedBziRecipe, TextError, charge_map_entry};
+use crate::budget::ModelLedger;
+use crate::csg::CsgControl;
+use crate::error::{ModelError, ModelErrorKind, ModelErrorSubject};
+use crate::recipe::{AttachToParent, InstanceNode, NodeDef, Recipe};
+use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
+
+#[cfg(test)]
+mod tests;
+
+pub(super) fn validate(
+    parsed: &ParsedBziRecipe,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), TextError> {
+    Graph::new(parsed.recipe(), ledger, control)
+        .validate()
+        .map_err(|error| parsed.annotate_error(error))
+}
+
+struct Graph<'recipe, 'ledger, 'control> {
+    recipe: &'recipe Recipe,
+    ledger: &'ledger mut ModelLedger,
+    control: CsgControl<'control>,
+    // An entry without a shape is active on the definition stack.
+    definitions: BTreeMap<&'recipe str, Option<Shape<'recipe>>>,
+    local_sockets: BTreeSet<(&'recipe str, &'recipe str)>,
+    socket_matches: BTreeMap<(&'recipe str, &'recipe str), SocketLookup>,
+}
+
+#[derive(Clone, Copy)]
+struct Shape<'recipe> {
+    socket_owner: Option<&'recipe str>,
+    children: Children<'recipe>,
+    may_have_bounds: bool,
+}
+
+impl<'recipe> Shape<'recipe> {
+    const LEAF: Self = Self::new(Children::None, true);
+
+    const fn new(children: Children<'recipe>, may_have_bounds: bool) -> Self {
+        Self {
+            socket_owner: None,
+            children,
+            may_have_bounds,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Children<'recipe> {
+    None,
+    Group(&'recipe [InstanceNode]),
+    Pair {
+        target: &'recipe str,
+        child: &'recipe str,
+        nested: bool,
+    },
+    Array(&'recipe str, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SocketMatch {
+    Missing,
+    Unique,
+    Ambiguous,
+}
+
+impl SocketMatch {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Missing, found) | (found, Self::Missing) => found,
+            _ => Self::Ambiguous,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SocketLookup {
+    found: SocketMatch,
+    checked_depth: usize,
+}
+
+impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
+    fn new(
+        recipe: &'recipe Recipe,
+        ledger: &'ledger mut ModelLedger,
+        control: CsgControl<'control>,
+    ) -> Self {
+        Self {
+            recipe,
+            ledger,
+            control,
+            definitions: BTreeMap::new(),
+            local_sockets: BTreeSet::new(),
+            socket_matches: BTreeMap::new(),
+        }
+    }
+
+    fn validate(mut self) -> Result<(), ModelError> {
+        self.control.check()?;
+        for (name, material) in &self.recipe.materials {
+            self.step()?;
+            for slot in [
+                &material.base_color_texture,
+                &material.metallic_roughness_texture,
+                &material.normal_texture,
+                &material.emissive_texture,
+                &material.occlusion_texture,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                require(&self.recipe.textures, "texture", &slot.texture)
+                    .map_err(|error| error.at_material(name))?;
+            }
+        }
+        for name in self.recipe.defs.keys() {
+            self.definition(name, 1)?;
+        }
+        self.placements(&self.recipe.roots, None, None, 1)?;
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<(), ModelError> {
+        self.control.check()?;
+        self.ledger.charge_work(1)
+    }
+
+    fn definition(
+        &mut self,
+        name: &'recipe str,
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        self.step()?;
+        if let Some(entry) = self.definitions.get(name) {
+            return entry.ok_or_else(|| {
+                ModelError::new(ModelErrorKind::CycleDetected, "cyclic definition reference")
+                    .at_definition(name)
+            });
+        }
+        let node = self
+            .recipe
+            .defs
+            .get(name)
+            .ok_or_else(|| unknown("definition", name))?;
+        self.ledger
+            .check_depth(depth)
+            .and_then(|()| charge_map_entry::<&str, Option<Shape<'_>>>(self.ledger))
+            .map_err(|error| error.at_definition(name))?;
+        self.definitions.insert(name, None);
+        let shape = self
+            .operation(name, node, depth + 1)
+            .map_err(|error| error.at_definition(name))?;
+        self.definitions.insert(name, Some(shape));
+        Ok(shape)
+    }
+
+    fn operation(
+        &mut self,
+        name: &'recipe str,
+        node: &'recipe NodeDef,
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        let shape = match node {
+            NodeDef::Transform { source, .. }
+            | NodeDef::Mirror { source, .. }
+            | NodeDef::ConditionExternal { source, .. }
+            | NodeDef::FitBounds { source, .. } => self.definition(source, depth)?,
+            NodeDef::Shell { source, .. }
+            | NodeDef::Deform { source, .. }
+            | NodeDef::BevelEdges { source, .. }
+            | NodeDef::Subdivide { source, .. }
+            | NodeDef::TagFaces { source, .. } => self.polygon_modifier(source, depth)?,
+            NodeDef::PaintMaterial {
+                source, material, ..
+            } => {
+                require(&self.recipe.materials, "material", material)?;
+                self.polygon_modifier(source, depth)?
+            }
+            NodeDef::DefineSockets { source, sockets } => {
+                let mut shape = self.definition(source, depth)?;
+                self.define_sockets(name, sockets)?;
+                shape.socket_owner = Some(name);
+                shape
+            }
+            NodeDef::ArrayLinear { source, count, .. }
+            | NodeDef::ArrayRadial { source, count, .. } => {
+                let shape = self.definition(source, depth)?;
+                Shape::new(
+                    Children::Array(source, *count),
+                    *count != 0 && shape.may_have_bounds,
+                )
+            }
+            NodeDef::Group { children } => Shape::new(
+                Children::Group(children),
+                self.placements(children, Some(name), None, depth)?,
+            ),
+            NodeDef::AttachSocket {
+                target,
+                target_socket,
+                child,
+                child_socket,
+                target_name,
+                child_name,
+            } => {
+                let nested = target_name.is_some() || child_name.is_some();
+                let pair = self.pair(target, child, nested, depth)?;
+                self.require_socket(target, target_socket)?;
+                self.require_socket(child, child_socket)?;
+                pair
+            }
+            NodeDef::PlaceOnTop {
+                target,
+                child,
+                target_name,
+                child_name,
+                ..
+            } => {
+                let nested = target_name.is_some() || child_name.is_some();
+                let pair = self.pair(target, child, nested, depth)?;
+                self.require_stack(target, child)?;
+                pair
+            }
+            NodeDef::Boolean { left, right, .. } => {
+                self.definition(left, depth)?;
+                self.definition(right, depth)?;
+                Shape::LEAF
+            }
+            NodeDef::CollisionProxy { source, .. } => {
+                self.definition(source, depth)?;
+                Shape::LEAF
+            }
+            NodeDef::ExternalSolid { material, .. } => {
+                if let Some(material) = material {
+                    require(&self.recipe.materials, "material", material)?;
+                }
+                Shape::LEAF
+            }
+            NodeDef::Box { .. }
+            | NodeDef::ChamferedBox { .. }
+            | NodeDef::Cylinder { .. }
+            | NodeDef::Cone { .. }
+            | NodeDef::Sphere { .. }
+            | NodeDef::Capsule { .. }
+            | NodeDef::Torus { .. }
+            | NodeDef::Sweep { .. }
+            | NodeDef::Loft { .. }
+            | NodeDef::Extrude { .. }
+            | NodeDef::Revolve { .. }
+            | NodeDef::ExternalPart { .. } => Shape::LEAF,
+        };
+        Ok(shape)
+    }
+
+    fn polygon_modifier(
+        &mut self,
+        source: &'recipe str,
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        let shape = self.definition(source, depth)?;
+        Ok(Shape {
+            socket_owner: shape.socket_owner,
+            ..Shape::LEAF
+        })
+    }
+
+    fn pair(
+        &mut self,
+        target: &'recipe str,
+        child: &'recipe str,
+        nested: bool,
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        let target_shape = self.definition(target, depth)?;
+        let child_shape = self.definition(child, depth)?;
+        Ok(Shape::new(
+            Children::Pair {
+                target,
+                child,
+                nested,
+            },
+            target_shape.may_have_bounds || child_shape.may_have_bounds,
+        ))
+    }
+
+    fn define_sockets(
+        &mut self,
+        owner: &'recipe str,
+        sockets: &'recipe [Socket],
+    ) -> Result<(), ModelError> {
+        for socket in sockets {
+            self.step()?;
+            let name = socket.name.as_str();
+            if name.is_empty() || name.contains('/') {
+                return Err(ModelError::new(
+                    ModelErrorKind::InvalidSocket,
+                    "socket name must be nonempty and contain no path separator",
+                ));
+            }
+            SocketFrame::new(socket.origin, socket.up, socket.forward)?;
+            charge_map_entry::<(&str, &str), ()>(self.ledger)?;
+            if !self.local_sockets.insert((owner, name)) {
+                return Err(ModelError::new(
+                    ModelErrorKind::DuplicateName,
+                    format!("duplicate socket {name:?}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn placements(
+        &mut self,
+        placements: &'recipe [InstanceNode],
+        group: Option<&str>,
+        parent: Option<&PlacementPath<'_, 'recipe>>,
+        depth: usize,
+    ) -> Result<bool, ModelError> {
+        let mut may_have_bounds = false;
+        for (index, instance) in placements.iter().enumerate() {
+            let path = PlacementPath {
+                instance,
+                index,
+                parent,
+            };
+            may_have_bounds |= self
+                .placement(&path, group, depth)
+                .map_err(|error| path.attribute(group, error, self.ledger))?;
+        }
+        Ok(may_have_bounds)
+    }
+
+    fn placement(
+        &mut self,
+        path: &PlacementPath<'_, 'recipe>,
+        group: Option<&str>,
+        depth: usize,
+    ) -> Result<bool, ModelError> {
+        self.step()?;
+        self.ledger.check_depth(depth)?;
+        let instance = path.instance;
+        let shape = self.definition(&instance.source, depth)?;
+        if let Some(material) = &instance.material {
+            require(&self.recipe.materials, "material", material)?;
+        }
+        if let Some(skin) = &instance.skin {
+            require(&self.recipe.skeletons, "skeleton", &skin.skeleton)?;
+        }
+        if let Some(attach) = &instance.attach {
+            let parent = path.parent.filter(|_| !instance.ground).ok_or_else(|| {
+                ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    "`attach` requires a parent placement and cannot be combined with `ground`",
+                )
+            })?;
+            // A mount resolves against the sources, before either explicit child tree is added.
+            let parent_source = &parent.instance.source;
+            match attach {
+                AttachToParent::OnTop { .. } => {
+                    self.require_stack(parent_source, &instance.source)?;
+                }
+                AttachToParent::Socket {
+                    parent_socket,
+                    child_socket,
+                    ..
+                } => {
+                    self.require_socket(parent_source, parent_socket)?;
+                    self.require_socket(&instance.source, child_socket)?;
+                }
+            }
+        }
+        let children = self.placements(&instance.children, group, Some(path), depth + 1)?;
+        Ok(shape.may_have_bounds || children)
+    }
+
+    fn require_socket(
+        &mut self,
+        source: &'recipe str,
+        socket: &'recipe SocketRef,
+    ) -> Result<(), ModelError> {
+        match socket {
+            SocketRef::Named(name) => match self.find_socket(source, name, 1)? {
+                SocketMatch::Unique => Ok(()),
+                SocketMatch::Missing => Err(ModelError::new(
+                    ModelErrorKind::MissingSocket,
+                    format!("missing socket {name:?}"),
+                )),
+                SocketMatch::Ambiguous => Err(ModelError::new(
+                    ModelErrorKind::DuplicateName,
+                    format!("ambiguous socket {name:?} across group children"),
+                )),
+            },
+            SocketRef::Anchor(anchor) => self.require_anchor(source, *anchor),
+        }
+    }
+
+    fn require_stack(&self, target: &str, child: &str) -> Result<(), ModelError> {
+        self.require_anchor(target, BuiltInAnchor::TopCenter)?;
+        self.require_anchor(child, BuiltInAnchor::BottomCenter)
+    }
+
+    fn require_anchor(&self, source: &str, anchor: BuiltInAnchor) -> Result<(), ModelError> {
+        // Only a structurally empty assembly is known to lack bounds here.
+        if self.shape(source).may_have_bounds {
+            Ok(())
+        } else {
+            Err(ModelError::new(
+                ModelErrorKind::MissingSocket,
+                format!("cannot resolve {anchor:?} on empty bounds"),
+            ))
+        }
+    }
+
+    fn shape(&self, name: &str) -> Shape<'recipe> {
+        self.definitions[name].expect("validated definition dependency")
+    }
+
+    fn find_socket(
+        &mut self,
+        source: &'recipe str,
+        name: &'recipe str,
+        depth: usize,
+    ) -> Result<SocketMatch, ModelError> {
+        self.step()?;
+        self.ledger.check_depth(depth)?;
+        let key = (source, name);
+        let cached = self.socket_matches.get(&key);
+        if let Some(entry) = cached
+            && depth <= entry.checked_depth
+        {
+            return Ok(entry.found);
+        }
+        if cached.is_none() {
+            charge_map_entry::<(&str, &str), SocketLookup>(self.ledger)?;
+        }
+        let shape = self.shape(source);
+        let found = if shape
+            .socket_owner
+            .is_some_and(|owner| self.local_sockets.contains(&(owner, name)))
+        {
+            SocketMatch::Unique
+        } else {
+            self.child_sockets(shape.children, name, depth + 1)?
+        };
+        self.socket_matches.insert(
+            key,
+            SocketLookup {
+                found,
+                checked_depth: depth,
+            },
+        );
+        Ok(found)
+    }
+
+    fn child_sockets(
+        &mut self,
+        children: Children<'recipe>,
+        name: &'recipe str,
+        depth: usize,
+    ) -> Result<SocketMatch, ModelError> {
+        match children {
+            Children::None | Children::Array(_, 0) => Ok(SocketMatch::Missing),
+            Children::Group(children) => self.placement_sockets(children, name, depth),
+            Children::Pair {
+                target,
+                child,
+                nested,
+            } => {
+                let found = self.find_socket(target, name, depth)?;
+                if !nested && found == SocketMatch::Ambiguous {
+                    return Ok(found);
+                }
+                let child = self.find_socket(child, name, depth + usize::from(nested))?;
+                Ok(found.merge(child))
+            }
+            Children::Array(source, count) => {
+                let found = self.find_socket(source, name, depth)?;
+                Ok(if count > 1 { found.merge(found) } else { found })
+            }
+        }
+    }
+
+    fn placement_sockets(
+        &mut self,
+        placements: &'recipe [InstanceNode],
+        name: &'recipe str,
+        depth: usize,
+    ) -> Result<SocketMatch, ModelError> {
+        let mut found = SocketMatch::Missing;
+        for placement in placements {
+            let source = self.find_socket(&placement.source, name, depth)?;
+            let explicit = self.placement_sockets(&placement.children, name, depth + 1)?;
+            found = found.merge(source.merge(explicit));
+            if found == SocketMatch::Ambiguous {
+                break;
+            }
+        }
+        Ok(found)
+    }
+}
+
+struct PlacementPath<'path, 'recipe> {
+    instance: &'recipe InstanceNode,
+    index: usize,
+    parent: Option<&'path Self>,
+}
+
+impl PlacementPath<'_, '_> {
+    fn attribute(
+        &self,
+        group: Option<&str>,
+        mut error: ModelError,
+        ledger: &mut ModelLedger,
+    ) -> ModelError {
+        if error.node.is_some() {
+            return error;
+        }
+        let path = || std::iter::successors(Some(self), |entry| entry.parent);
+        let len = path().count();
+        let name = self
+            .instance
+            .name
+            .as_deref()
+            .unwrap_or(&self.instance.source);
+        let allocation = ledger
+            .charge_buffer(len, size_of::<usize>())
+            .and_then(|()| ledger.charge_memory(size_of::<ModelErrorSubject>()))
+            .and_then(|()| ledger.charge_memory(name.len()))
+            .and_then(|()| ledger.charge_memory(group.map_or(0, str::len)));
+        if allocation.is_ok() {
+            let mut indices = Vec::with_capacity(len);
+            indices.extend(path().map(|entry| entry.index));
+            indices.reverse();
+            error.node = Some(name.to_owned());
+            error.subject = Some(Box::new(ModelErrorSubject::Placement {
+                group: group.map(str::to_owned),
+                indices,
+            }));
+        }
+        error
+    }
+}
+
+fn require<T>(
+    collection: &BTreeMap<String, T>,
+    category: &str,
+    name: &str,
+) -> Result<(), ModelError> {
+    if collection.contains_key(name) {
+        Ok(())
+    } else {
+        Err(unknown(category, name))
+    }
+}
+
+fn unknown(category: &str, name: &str) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::UnknownReference,
+        format!("unknown {category} {name:?}"),
+    )
+}

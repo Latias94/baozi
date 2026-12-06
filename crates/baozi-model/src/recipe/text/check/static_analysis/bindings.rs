@@ -1,0 +1,450 @@
+use crate::recipe::text::lexer::is_reserved;
+
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Role {
+    Def,
+    Material,
+    Let,
+    Parameter,
+    Argument,
+    Loop,
+}
+
+pub(super) struct Binding {
+    pub(super) fact: Fact,
+    pub(super) role: Role,
+    used: bool,
+    span: TextSpan,
+}
+
+impl Binding {
+    pub(super) fn mark_used(&mut self) {
+        self.used = true;
+    }
+}
+
+pub(super) struct Signature<'ast> {
+    pub(super) declaration: &'ast Callable,
+    pub(super) is_part: bool,
+    pub(super) arguments: Vec<Option<Ty>>,
+    pub(super) result: Option<Ty>,
+    used: bool,
+    edges: Vec<(usize, TextSpan)>,
+}
+
+impl<'ast> Analyzer<'ast, '_, '_, '_> {
+    pub(super) fn with_scope<T>(
+        &mut self,
+        visit: impl FnOnce(&mut Self) -> Result<T, TextError>,
+    ) -> Result<T, TextError> {
+        push(&mut self.scopes, BTreeMap::new(), self.ledger)?;
+        let result = visit(self);
+        let scope = self.scopes.pop().expect("scope just pushed");
+        if result.is_ok() {
+            for (name, binding) in scope {
+                if binding.role != Role::Def || self.caller.is_some() {
+                    unused(self.out, self.ledger, name, &binding)?;
+                }
+            }
+        }
+        result
+    }
+
+    pub(super) fn newer_name(&mut self, token: Token) -> Result<(), TextError> {
+        let name = self.name(token);
+        if name.contains("__") {
+            self.error(
+                "bzi.reserved_name",
+                token.span,
+                "new declarations cannot contain `__`",
+            )?;
+        }
+        if token.kind == Kind::Ident && is_reserved(name) {
+            self.error(
+                "bzi.reserved_keyword",
+                token.span,
+                "reserved keyword cannot name a new declaration",
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn legacy_name(&mut self, token: Token) -> Result<(), TextError> {
+        if token.kind == Kind::Ident && is_reserved(self.text(token)) {
+            self.lint(
+                "bzi.reserved_keyword",
+                Severity::Warning,
+                token.span,
+                "legacy identifier uses a future reserved keyword",
+                Some("Quote or rename this identifier."),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind(&mut self, token: Token, role: Role, fact: Fact) -> Result<(), TextError> {
+        let name = self.name(token);
+        if matches!(role, Role::Let | Role::Argument)
+            || self.caller.is_some() && matches!(role, Role::Material | Role::Def)
+        {
+            self.newer_name(token)?;
+        } else {
+            self.legacy_name(token)?;
+        }
+        let current = self.scopes.last().expect("scope exists");
+        if let Some(previous) = current.get(name)
+            && matches!(role, Role::Def | Role::Material | Role::Argument)
+            && previous.role == role
+            && !(role == Role::Def && self.caller.is_none() && name.contains('{'))
+        {
+            return self.error(
+                "bzi.duplicate_name",
+                token.span,
+                "duplicate declaration in the same branch",
+            );
+        }
+        let shadows = self.scopes.iter().any(|scope| scope.contains_key(name))
+            || self.parameters.contains_key(name)
+            || name == "pi"
+            || self.callable_ids.contains_key(name)
+            || [Role::Def, Role::Material].into_iter().any(|global| {
+                self.globals
+                    .get(&(name, global))
+                    .is_some_and(|binding| binding.span != token.span)
+            });
+        if shadows && matches!(role, Role::Loop | Role::Let | Role::Argument) {
+            self.lint(
+                "bzi.shadowed_binding",
+                Severity::Warning,
+                token.span,
+                "binding shadows an existing name",
+                Some("Rename the new binding to make references unambiguous."),
+            )?;
+        }
+        charge_map_entry::<&str, Binding>(self.ledger)?;
+        let previous = self.scopes.last_mut().expect("scope exists").insert(
+            name,
+            Binding {
+                fact,
+                role,
+                used: false,
+                span: token.span,
+            },
+        );
+        if let Some(previous) = previous {
+            unused(self.out, self.ledger, name, &previous)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn lexical_role(&self, name: &str) -> Option<Role> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).map(|binding| binding.role))
+            .or_else(|| {
+                self.parameters
+                    .contains_key(name)
+                    .then_some(Role::Parameter)
+            })
+    }
+
+    pub(super) fn mark_global(&mut self, name: &'ast str, role: Role) {
+        if let Some(binding) = self.globals.get_mut(&(name, role)) {
+            binding.used = true;
+        }
+    }
+
+    pub(super) fn lookup(&mut self, name: &'ast str) -> Result<Option<(Role, Fact)>, TextError> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(binding) = scope.get_mut(name) {
+                binding.used = true;
+                if let Some(fact) = &binding.fact {
+                    charge_type_storage(self.ledger, &fact.ty)?;
+                }
+                let role = binding.role;
+                let fact = binding.fact.clone();
+                if self.caller.is_none() && matches!(role, Role::Def | Role::Material) {
+                    self.mark_global(name, role);
+                }
+                return Ok(Some((role, fact)));
+            }
+        }
+        if let Some(ty) = self.parameters.get(name) {
+            if let Some(binding) = self.declared_parameters.get_mut(name) {
+                binding.used = true;
+            }
+            charge_type_storage(self.ledger, ty)?;
+            return Ok(Some((Role::Parameter, Symbol::of(ty.clone()))));
+        }
+        for (role, ty) in [(Role::Def, Ty::Shape), (Role::Material, Ty::Material)] {
+            if let Some(binding) = self.globals.get_mut(&(name, role)) {
+                binding.used = true;
+                return Ok(Some((role, Symbol::of(ty))));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn collect(&mut self, items: &'ast [Item<Statement>]) -> Result<(), TextError> {
+        for item in items {
+            self.tick(item_span(item))?;
+            match item {
+                Item::Entry(Statement::Callable(declaration)) => self.signature(declaration)?,
+                Item::Entry(Statement::Define { name, .. }) => self.global(*name, Role::Def)?,
+                Item::Entry(Statement::Named {
+                    collection: "materials",
+                    name,
+                    ..
+                }) => self.global(*name, Role::Material)?,
+                Item::Entry(Statement::Named {
+                    collection: "params",
+                    name,
+                    ..
+                }) => self.parameter(self.name(*name), name.span)?,
+                Item::Entry(Statement::Params(Value {
+                    kind: Form::Record(fields),
+                    ..
+                })) => {
+                    for field in fields {
+                        self.parameter(self.key(field.key), field.value.span)?;
+                    }
+                }
+                Item::Entry(
+                    Statement::Roots(_)
+                    | Statement::Append {
+                        collection: "roots",
+                        ..
+                    },
+                ) => self.has_roots = true,
+                Item::If(conditional) => {
+                    self.collect(&conditional.yes)?;
+                    self.collect(&conditional.no)?;
+                }
+                Item::For(repeat) => self.collect(&repeat.body)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn parameter(&mut self, name: &'ast str, span: TextSpan) -> Result<(), TextError> {
+        if !self.declared_parameters.contains_key(name) {
+            charge_map_entry::<&str, Binding>(self.ledger)?;
+            self.declared_parameters.insert(
+                name,
+                Binding {
+                    fact: None,
+                    role: Role::Parameter,
+                    used: false,
+                    span,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn global(&mut self, token: Token, role: Role) -> Result<(), TextError> {
+        let name = self.name(token);
+        if !self.globals.contains_key(&(name, role)) {
+            charge_map_entry::<(&str, Role), Binding>(self.ledger)?;
+            self.globals.insert(
+                (name, role),
+                Binding {
+                    fact: None,
+                    role,
+                    used: false,
+                    span: token.span,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn signature(&mut self, declaration: &'ast Callable) -> Result<(), TextError> {
+        self.newer_name(declaration.name)?;
+        let name = self.name(declaration.name);
+        if self.callable_ids.contains_key(name) {
+            return self.error(
+                "bzi.duplicate_name",
+                declaration.name.span,
+                "duplicate function or part",
+            );
+        }
+        let mut arguments = Vec::new();
+        for (_, annotation) in &declaration.parameters {
+            let ty = self.signature_type(annotation, declaration.is_part)?;
+            push(&mut arguments, ty, self.ledger)?;
+        }
+        let result = self.signature_type(&declaration.result, declaration.is_part)?;
+        charge_map_entry::<&str, usize>(self.ledger)?;
+        self.callable_ids.insert(name, self.signatures.len());
+        push(
+            &mut self.signatures,
+            Signature {
+                declaration,
+                is_part: declaration.is_part,
+                arguments,
+                result,
+                used: false,
+                edges: Vec::new(),
+            },
+            self.ledger,
+        )?;
+        Ok(())
+    }
+
+    fn signature_type(&mut self, expr: &TypeExpr, is_part: bool) -> Result<Option<Ty>, TextError> {
+        let ty = self.annotation(expr)?;
+        if !is_part && ty.as_ref().is_some_and(Ty::contains_shape) {
+            self.error(
+                "bzi.impure_fn",
+                expr.span,
+                "pure function signatures cannot contain shape types",
+            )?;
+        }
+        Ok(ty)
+    }
+
+    pub(super) fn edge(&mut self, target: usize, span: TextSpan) -> Result<(), TextError> {
+        self.signatures[target].used = true;
+        if let Some(from) = self.caller {
+            push(
+                &mut self.signatures[from].edges,
+                (target, span),
+                self.ledger,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cycles(&mut self) -> Result<(), TextError> {
+        self.ledger
+            .charge_buffer(self.signatures.len(), size_of::<u8>())?;
+        let mut colors = vec![0u8; self.signatures.len()];
+        let mut stack = Vec::new();
+        for root in 0..self.signatures.len() {
+            if colors[root] != 0 {
+                continue;
+            }
+            colors[root] = 1;
+            push(&mut stack, (root, 0), self.ledger)?;
+            while let Some((id, next_edge)) = stack.last_mut() {
+                let span = self.signatures[*id].declaration.name.span;
+                self.tick(span)?;
+                if let Some(&(target, span)) = self.signatures[*id].edges.get(*next_edge) {
+                    *next_edge += 1;
+                    match colors[target] {
+                        0 => {
+                            colors[target] = 1;
+                            push(&mut stack, (target, 0), self.ledger)?;
+                        }
+                        1 => self.error(
+                            "bzi.recursive_call",
+                            span,
+                            "recursive function and part calls are not allowed",
+                        )?,
+                        _ => {}
+                    }
+                } else {
+                    colors[*id] = 2;
+                    stack.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<(), TextError> {
+        for (name, binding) in self.declared_parameters {
+            self.control.check()?;
+            unused(self.out, self.ledger, name, &binding)?;
+        }
+        for ((name, role), binding) in self.globals {
+            self.control.check()?;
+            if role != Role::Def || self.has_roots {
+                unused(self.out, self.ledger, name, &binding)?;
+            }
+        }
+        for signature in self.signatures {
+            self.control.check()?;
+            if !signature.used {
+                let (code, message) = if signature.is_part {
+                    ("bzi.unused_part", "part is never called")
+                } else {
+                    ("bzi.unused_fn", "function is never called")
+                };
+                self.out.emit(
+                    code,
+                    Severity::Warning,
+                    signature.declaration.name.span,
+                    message,
+                    None,
+                    self.ledger,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn charge_type_storage(ledger: &mut ModelLedger, mut ty: &Ty) -> Result<(), TextError> {
+    while let Ty::Array(element, _) = ty {
+        ledger.charge_memory(size_of::<Ty>())?;
+        ty = element;
+    }
+    Ok(())
+}
+
+fn unused(
+    out: &mut Diagnostics<'_>,
+    ledger: &mut ModelLedger,
+    name: &str,
+    binding: &Binding,
+) -> Result<(), TextError> {
+    if binding.used || name.starts_with('_') || name.contains('{') {
+        return Ok(());
+    }
+    let (code, message) = match binding.role {
+        Role::Def => ("bzi.unused_def", "definition is never referenced"),
+        Role::Material => ("bzi.unused_material", "material is never referenced"),
+        Role::Let => ("bzi.unused_let", "let binding is never referenced"),
+        Role::Parameter => ("bzi.unused_param", "parameter is never referenced"),
+        Role::Argument => (
+            "bzi.unused_argument",
+            "callable argument is never referenced",
+        ),
+        Role::Loop => ("bzi.unused_loop_var", "loop variable is never referenced"),
+    };
+    out.emit(code, Severity::Warning, binding.span, message, None, ledger)
+}
+
+pub(super) fn item_span(item: &Item<Statement>) -> TextSpan {
+    match item {
+        Item::For(repeat) => repeat.variable.span,
+        Item::If(conditional) => conditional.condition.span,
+        Item::Let { name, .. } => name.span,
+        Item::Assert { condition, .. } => condition.span,
+        Item::Entry(statement) => item_span_for_statement(statement),
+    }
+}
+
+pub(super) fn item_span_for_statement(statement: &Statement) -> TextSpan {
+    match statement {
+        Statement::Define { name, .. }
+        | Statement::Named { name, .. }
+        | Statement::Override { name, .. }
+        | Statement::Let { name, .. } => name.span,
+        Statement::Name(value)
+        | Statement::Append { value, .. }
+        | Statement::Roots(value)
+        | Statement::Params(value)
+        | Statement::Expression(value)
+        | Statement::Assert {
+            condition: value, ..
+        } => value.span,
+        Statement::Callable(callable) => callable.name.span,
+    }
+}

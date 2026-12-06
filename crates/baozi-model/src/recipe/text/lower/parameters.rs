@@ -1,7 +1,116 @@
 use super::*;
-use crate::recipe::text::units;
+use crate::recipe::text::{decode, units};
+use crate::recipe::{ParamDecl, ParamKind};
 
-impl Lowerer<'_, '_> {
+impl<'a> Lowerer<'a, '_> {
+    pub(super) fn hoist(
+        &mut self,
+        statements: &'a [Item<Statement>],
+        root: &mut Map<String, Json>,
+        external: Overrides<'_>,
+    ) -> Result<BTreeMap<String, ParamValue>, TextError> {
+        self.hoist_items(statements)?;
+        let mut embedded = BTreeMap::new();
+        for item in statements {
+            self.control.check()?;
+            match item {
+                Item::Entry(Statement::Named {
+                    collection: "params",
+                    name,
+                    value,
+                }) => {
+                    let key = self.name(*name)?;
+                    let rule = Rule::Parameter(self.parameters[&key]);
+                    self.named(root, "params", key, Some(name.span), value, rule)?;
+                }
+                Item::Entry(Statement::Params(value)) => self.params(root, value)?,
+                Item::Entry(Statement::Override { name, value }) => {
+                    self.param_override(&mut embedded, *name, value)?;
+                }
+                _ => {}
+            }
+        }
+        let mut declarations = BTreeMap::new();
+        if let Some(params) = root.get("params").and_then(Json::as_object) {
+            check_limit(
+                params.len(),
+                self.template_limits.max_params,
+                "parameter declarations",
+            )?;
+            for (name, value) in params {
+                self.control.check()?;
+                decode::charge_decode(self.ledger, value)?;
+                let decl = decode::declaration(&self.map, name, value)?;
+                let ty = match decl.kind {
+                    ParamKind::Float => Ty::Number(dimension_type(self.parameters[name])),
+                    ParamKind::Int => Ty::Int,
+                    ParamKind::Uint => Ty::Uint,
+                    ParamKind::Bool => Ty::Bool,
+                    ParamKind::String => Ty::String,
+                };
+                charge_map_entry::<String, Ty>(self.ledger)?;
+                charge_map_entry::<String, ParamDecl>(self.ledger)?;
+                let key = self.copy_string(name)?;
+                self.param_types.insert(key, ty);
+                declarations.insert(self.copy_string(name)?, decl);
+            }
+        }
+        let mut cli = BTreeMap::new();
+        let overrides = match external {
+            Overrides::Cli(pairs) => {
+                let mut bytes = 0usize;
+                for (name, raw) in pairs {
+                    self.control.check()?;
+                    bytes = bytes
+                        .checked_add(name.len())
+                        .and_then(|n| n.checked_add(raw.len()))
+                        .ok_or_else(overflow)?;
+                    check_limit(
+                        bytes,
+                        self.template_limits.max_override_bytes,
+                        "override bytes",
+                    )?;
+                    if cli.contains_key(name) {
+                        return Err(ModelError::new(
+                            ModelErrorKind::DuplicateName,
+                            format!("duplicate parameter override {name:?}"),
+                        )
+                        .into());
+                    }
+                    let declaration = declarations.get(name).ok_or_else(|| {
+                        ModelError::new(
+                            ModelErrorKind::InvalidRecipe,
+                            format!("params.{name}: unknown parameter override"),
+                        )
+                    })?;
+                    self.ledger.charge_memory(raw.len())?;
+                    let value = if declaration.kind == ParamKind::Float {
+                        parse_cli_float(raw, self.parameters[name], self.ledger)
+                    } else {
+                        ParamValue::parse_cli_value(declaration.kind, raw)
+                    }
+                    .map_err(|mut error| {
+                        error.message = format!("params.{name}: {}", error.message);
+                        error
+                    })?;
+                    charge_map_entry::<String, ParamValue>(self.ledger)?;
+                    let key = self.copy_string(name)?;
+                    cli.insert(key, value);
+                }
+                Overrides::Typed(&cli)
+            }
+            typed => typed,
+        };
+        self.selected = overrides.select_text(
+            &mut embedded,
+            declarations,
+            self.ledger,
+            self.template_limits,
+            &self.map,
+        )?;
+        Ok(embedded)
+    }
+
     pub(super) fn collect_parameters(
         &mut self,
         statements: &[Item<Statement>],
@@ -43,7 +152,21 @@ impl Lowerer<'_, '_> {
                 "expected a parameter declaration record",
             ));
         };
-        let mut dimension = Dimension::Other;
+        let declared = fields.iter().find_map(|field| {
+            let key = match field.key {
+                Key::Fixed(key) => key,
+                Key::Token(key) => key.text(self.source),
+            };
+            match (&field.value.kind, key) {
+                (Form::Scalar(token), "type" | "\"type\"") => match token.text(self.source) {
+                    "length" | "\"length\"" => Some(Dimension::Length),
+                    "angle" | "\"angle\"" => Some(Dimension::Angle),
+                    _ => None,
+                },
+                _ => None,
+            }
+        });
+        let mut dimension = declared.unwrap_or(Dimension::Other);
         for field in fields {
             let Form::Number { token, .. } = &field.value.kind else {
                 continue;
@@ -85,7 +208,7 @@ impl Lowerer<'_, '_> {
         self.collection(root, "params", Json::Object(Map::new()))?;
         for field in fields {
             let (key, span) = self.key(field, &field.value)?;
-            let rule = Rule::Record(Record::Parameter(self.parameters[&key]));
+            let rule = Rule::Parameter(self.parameters[&key]);
             self.named(root, "params", key, Some(span), &field.value, rule)?;
         }
         Ok(())
@@ -142,10 +265,17 @@ impl Lowerer<'_, '_> {
                         .map_err(|error| TextError::at(error, value.span))?;
                 }
                 match kind {
-                    "float" => ParamValue::Float(
-                        units::decimal(digits, *negative, unit, self.ledger)
-                            .map_err(|error| TextError::at(error, value.span))?,
-                    ),
+                    "float" => {
+                        let number = units::decimal(digits, *negative, unit, self.ledger)
+                            .map_err(|error| TextError::at(error, value.span))?;
+                        if number == 0.0 && nonzero_significand(digits) {
+                            return Err(TextError::invalid(
+                                value.span,
+                                "float literal underflows to zero",
+                            ));
+                        }
+                        ParamValue::Float(number)
+                    }
                     "uint" if unit.is_none() && !negative => {
                         ParamValue::Uint(digits.parse().map_err(|_| mismatch())?)
                     }
@@ -202,39 +332,86 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    pub(super) fn channel_dimension(&mut self, fields: &[Field]) -> Result<Dimension, TextError> {
-        let mut channel = None;
-        for field in fields {
-            let (key, _) = self.key(field, &field.value)?;
-            if key == "channel" {
-                channel = Some(&field.value.kind);
-                break;
-            }
-        }
-        let kind = match channel {
-            Some(Form::Tagged(token, _)) => token.text(self.source),
-            Some(Form::Record(fields)) => {
-                for field in fields {
-                    let (key, _) = self.key(field, &field.value)?;
-                    if key == "kind"
-                        && let Form::Scalar(token) = field.value.kind
-                    {
-                        let kind = self.name(token)?;
-                        return Ok(channel_units(&kind));
+    fn hoist_items(&mut self, statements: &'a [Item<Statement>]) -> Result<(), TextError> {
+        self.collect_parameters(statements)?;
+        for item in statements {
+            self.control.check()?;
+            match item {
+                Item::Entry(Statement::Callable(callable)) => {
+                    let name = callable.name.text(self.source);
+                    if name.contains("__") || !super::super::lexer::plain_ident(name) {
+                        return Err(TextError::invalid(
+                            callable.name.span,
+                            "callable name must be a plain identifier without `__`",
+                        ));
+                    }
+                    if self.callables.contains_key(name) {
+                        return Err(duplicate(name, callable.name.span));
+                    }
+                    charge_map_entry::<&str, &Callable>(self.ledger)?;
+                    self.callables.insert(name, callable);
+                }
+                Item::Entry(Statement::Define { name, .. }) => {
+                    let raw = name.text(self.source);
+                    if !raw.contains(['{', '}']) {
+                        let key = self.name(*name)?;
+                        if !self.authored_defs.contains_key(&key) {
+                            charge_map_entry::<String, TextSpan>(self.ledger)?;
+                            self.authored_defs.insert(key, name.span);
+                        }
                     }
                 }
-                ""
+                Item::Entry(Statement::Named {
+                    collection: "materials",
+                    name,
+                    ..
+                }) if !name.text(self.source).contains(['{', '}']) => {
+                    let key = self.name(*name)?;
+                    if !self.authored_materials.contains_key(&key) {
+                        charge_map_entry::<String, TextSpan>(self.ledger)?;
+                        self.authored_materials.insert(key, name.span);
+                    }
+                }
+                _ => {}
             }
-            _ => "",
-        };
-        Ok(channel_units(kind))
+        }
+        Ok(())
     }
 }
 
-fn channel_units(kind: &str) -> Dimension {
-    match kind {
-        "rotate" => Dimension::Angle,
-        "translate" => Dimension::Length,
-        _ => Dimension::Other,
+pub(super) fn dimension_type(dimension: Dimension) -> Dim {
+    match dimension {
+        Dimension::Length => Dim::LENGTH,
+        Dimension::Angle => Dim::ANGLE,
+        Dimension::Other => Dim::FLOAT,
     }
+}
+
+fn nonzero_significand(raw: &str) -> bool {
+    raw.split_once(['e', 'E'])
+        .map_or(raw, |(digits, _)| digits)
+        .bytes()
+        .any(|digit| matches!(digit, b'1'..=b'9'))
+}
+
+fn parse_cli_float(
+    raw: &str,
+    dimension: Dimension,
+    ledger: &mut ModelLedger,
+) -> Result<ParamValue, ModelError> {
+    let (raw, negative) = raw
+        .strip_prefix('-')
+        .map_or((raw, false), |digits| (digits, true));
+    let (digits, unit) = units::split(raw)?;
+    if let Some(unit) = unit {
+        units::check(unit, dimension)?;
+    }
+    let number = units::decimal(digits, negative, unit, ledger)?;
+    if number == 0.0 && nonzero_significand(digits) {
+        return Err(ModelError::new(
+            ModelErrorKind::InvalidRecipe,
+            "float literal underflows to zero",
+        ));
+    }
+    Ok(ParamValue::Float(number))
 }

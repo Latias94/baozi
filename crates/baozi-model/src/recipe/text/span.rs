@@ -5,7 +5,7 @@ use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind, ModelErrorSubject};
 use crate::recipe::{InstanceNode, NodeDef, Recipe};
 
-use super::{charge_map_entry, push};
+use super::{LoopIterValue, charge_map_entry, push};
 
 /// Half-open UTF-8 byte offsets into the original BZI text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +114,7 @@ pub struct TextSourceMap {
 #[derive(Debug, Default)]
 struct SourceNode {
     origin: Option<TextOrigin>,
+    iteration_context: Vec<(String, LoopIterValue)>,
     keys: BTreeMap<String, usize>,
     indices: BTreeMap<usize, usize>,
 }
@@ -204,6 +205,34 @@ impl TextSourceMap {
         self.nodes[id].origin = Some(origin);
     }
 
+    pub(super) fn set_iteration_context(
+        &mut self,
+        id: usize,
+        context: Vec<(String, LoopIterValue)>,
+    ) {
+        self.nodes[id].iteration_context = context;
+    }
+
+    fn iteration_context(&self, path: &[PathSegment]) -> Vec<(String, LoopIterValue)> {
+        let Some(mut node) = self.nodes.first() else {
+            return Vec::new();
+        };
+        let mut context = &node.iteration_context;
+        for segment in path {
+            let Some(&index) = (match segment {
+                PathSegment::Key(key) => node.keys.get(key),
+                PathSegment::Index(index) => node.indices.get(index),
+            }) else {
+                break;
+            };
+            node = &self.nodes[index];
+            if node.origin.is_some() {
+                context = &node.iteration_context;
+            }
+        }
+        context.clone()
+    }
+
     pub(super) fn set_expression_tokens(&mut self, id: usize, tokens: Vec<ExpressionTokenSpan>) {
         self.nodes[id]
             .origin
@@ -241,12 +270,19 @@ impl TextSourceMap {
                 origin.span
             }
         });
+        let iteration_context = self.iteration_context(&path);
         TextError {
             error: Box::new(error),
             span,
             path,
             position: None,
             loop_iterations: origin.map_or_else(Vec::new, |origin| origin.loop_iterations.clone()),
+            details: (!iteration_context.is_empty()).then(|| {
+                Box::new(DiagnosticDetails {
+                    iteration_context,
+                    ..DiagnosticDetails::default()
+                })
+            }),
         }
     }
 }
@@ -264,6 +300,13 @@ pub struct TextError {
     pub position: Option<TextPosition>,
     /// Active loop variable values in outermost-to-innermost order.
     pub loop_iterations: Vec<u64>,
+    pub(super) details: Option<Box<DiagnosticDetails>>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct DiagnosticDetails {
+    pub(super) iteration_context: Vec<(String, LoopIterValue)>,
+    pub(super) code: Option<&'static str>,
 }
 
 impl TextError {
@@ -286,8 +329,20 @@ impl TextError {
         )
     }
 
+    pub(super) fn coded(code: &'static str, span: TextSpan, message: impl Into<String>) -> Self {
+        Self {
+            details: Some(Box::new(DiagnosticDetails {
+                code: Some(code),
+                ..DiagnosticDetails::default()
+            })),
+            ..Self::invalid(span, message)
+        }
+    }
+
     pub(super) fn with_source(mut self, source: &str) -> Self {
-        self.position = self.span.and_then(|span| span.start_position(source));
+        if self.position.is_none() {
+            self.position = self.span.and_then(|span| span.start_position(source));
+        }
         self
     }
 }
@@ -300,6 +355,7 @@ impl From<ModelError> for TextError {
             path: Vec::new(),
             position: None,
             loop_iterations: Vec::new(),
+            details: None,
         }
     }
 }
