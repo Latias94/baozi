@@ -85,7 +85,10 @@ pub(super) fn lower<'a>(
         stats: TextCheckStats::default(),
         conditional_types: BTreeMap::new(),
         placement_depth: 0,
+        site_ordinals: BTreeMap::new(),
     };
+    lowerer.site_ordinals =
+        syntax::build_site_ordinals(statements, lowerer.ledger, lowerer.control)?;
     lowerer.map = TextSourceMap::new(lowerer.ledger)?;
     lowerer.origin(0, TextSpan::new(0, source.len()), None)?;
     let mut document = Map::new();
@@ -157,16 +160,24 @@ struct Lowerer<'a, 'ledger> {
     stats: TextCheckStats,
     conditional_types: BTreeMap<(usize, usize), Ty>,
     placement_depth: usize,
+    site_ordinals: BTreeMap<(syntax::SiteKind, usize, usize), usize>,
 }
 
 struct CallFrame<'a> {
     name: &'a str,
     site: usize,
+    span: TextSpan,
     is_part: bool,
     loop_depth: usize,
 }
 
 impl<'a> Lowerer<'a, '_> {
+    pub(super) fn site_ordinal(&self, kind: syntax::SiteKind, span: TextSpan) -> usize {
+        self.site_ordinals
+            .get(&(kind, span.start, span.end))
+            .copied()
+            .unwrap_or(span.start)
+    }
     fn analyze(
         &mut self,
         statements: &[Item<Statement>],
