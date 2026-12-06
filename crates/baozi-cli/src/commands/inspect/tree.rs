@@ -10,13 +10,13 @@ use crate::commands::surface_triangles;
 
 const MAX_TREE_LEVELS: usize = 60;
 
-pub(super) struct SceneTree<'scene> {
-    pub(super) roots: Vec<TreeNode<'scene>>,
-    pub(super) truncated: bool,
+pub(in crate::commands) struct SceneTree<'scene> {
+    pub(in crate::commands) roots: Vec<TreeNode<'scene>>,
+    pub(in crate::commands) truncated: bool,
 }
 
 #[derive(Serialize)]
-pub(super) struct TreeNode<'scene> {
+pub(in crate::commands) struct TreeNode<'scene> {
     id: NodeId,
     name: Option<&'scene str>,
     visible: bool,
@@ -39,7 +39,7 @@ struct TreeMesh<'scene> {
 }
 
 impl<'scene> SceneTree<'scene> {
-    pub(super) fn collect(
+    pub(in crate::commands) fn collect(
         scene: &'scene Scene,
         cancellation: &CancellationToken,
     ) -> io::Result<Self> {

@@ -354,6 +354,70 @@ An operational failure still writes the report, with `null` for digests that cou
 When sampled, `pose_at` is the requested time and `clip` identifies any resolved animation with
 `selector` (null for the default), `index`, and `name`. Enabled contact audits appear in `lint.contacts`.
 
+## Recipe sessions
+
+Use a session for incremental Recipe v1 work and revision history. `apply` accepts `.bzi` and
+`.json` Recipe v1 files, including templates with `--param KEY=VALUE` overrides. Run
+`session init DIR` for an empty store, or let `apply --init` create it as needed.
+
+```sh
+baozi describe --category edit_ops --json
+baozi apply box.recipe.json --session work.session --init --json
+baozi checkpoint draft --session work.session --note "Before resizing" --json
+baozi session edit --session work.session --set defs.body./size/0=250mm --json
+baozi session inspect --session work.session --part body --json
+baozi session lint --session work.session --check-contacts --target web --json
+baozi session build --session work.session --out box.glb --render box.png --json
+baozi checkout-recipe --session work.session --out box.bzi --lock-out box.lock.json --json
+```
+
+Use `--ops-file FILE`, `--ops-file -` for stdin, or `--ops-json JSON` for typed edit batches.
+`--set defs.NAME.FIELD=VALUE` also accepts JSON pointers such as `defs.body./size/0=250mm`.
+Length fields accept `mm`, `cm`, `m`, and `in`. Use `--set param.NAME=VALUE` to update an attached
+template parameter. Structural edits detach the template. `checkout-recipe --template` exports
+the original template and its override map, or reports `template_detached`. A regular checkout
+writes expanded recipe JSON for Git.
+
+Use `--asset-root DIR` to capture external assets and `--asset-lock FILE` to verify the capture
+against a lock exported by `checkout-recipe --lock-out`. Committed revisions build using the
+captured assets. `session edit`, `apply`, and `session build` support `--dry-run` to verify and
+encode against a temporary store. Check `data.planned_artifacts` for the outputs.
+
+`session status` returns the current `head`. Use `session log --limit N` to page through commits
+and `--cursor` with the previous page's `data.next_before`. Use `--at REV` to inspect, build, or
+export from a commit sequence, commit ID, or checkpoint. `session diff --from REV --to REV`
+compares recipe revisions. Add `--scene`, `--visual`, or `--visual-only` for scene or render
+comparison. Differences and inconclusive renders return `3`.
+
+Mutations accept `--expected-head INSTANCE:SEQ:REV`, where `REV` is the recipe revision ID or
+`none`. `INSTANCE:0` also selects an empty genesis. `--force-latest` uses the current head as
+the baseline. Reuse a `--request-id` with the same request and precondition to replay its
+receipt. `checkpoint --list` and `checkpoint --delete NAME` manage saved revisions. `undo`
+walks backward through content states, and `rollback --checkpoint NAME`, `--commit SEQ|ID`,
+or `--genesis` restores a specific state. Each restoration advances `commit_seq`.
+`--message` labels the immediate CLI receipt in `data.message`. With the current session engine,
+`checkpoint --overwrite` returns `unsupported_feature` if the name already exists.
+
+Session commands with `--json` write one object even on a domain failure. Check `gate_failures`
+on a rejected edit and `materialization` on delivery failure. A delivery failure after a commit
+keeps `committed: true`. Use `session materialize --artifact ID --out PATH` to retry a file, or
+`--at REV --all-to DIR` to deliver all artifacts retained by a commit. Use `session recover`
+to validate the store and discard abandoned staging files. `--recreate` also rotates the
+store instance ID. `session gc` removes unreferenced objects.
+
+### MCP over stdio
+
+Launch `baozi mcp --session work.session` from an MCP client that supports `2024-11-05` or
+`2025-03-26`. Send one JSON-RPC frame per line. The server provides `edit`, `history`, `query`,
+and `build`. For a full schema, call `query` with `{"action":"describe","op":"edit"}`.
+Tool results carry compact receipt JSON in `content[0].text`. Inspect `isError` for a domain
+failure and the JSON-RPC `error` object for a protocol failure.
+
+`--read-only` limits clients to queries and other non-writing operations. Grant native asset
+reads with `--asset-root DIR` and external delivery with `--export-root DIR`. The server accepts
+inline `asset_ingest.files` and chunked `query` `read_artifact` requests without native roots.
+The default maximum input frame is 16 MiB. Use `--max-message-bytes` to adjust it.
+
 ## Convert
 
 `convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`,
@@ -469,7 +533,8 @@ follows. Archive users can use the matching bundled script in place of generatin
   dot-source the script from your PowerShell profile.
 
 `man` writes the roff source for `baozi(1)` to stdout. Use `baozi man --out-dir DIR` to generate
-the main manual and a section 1 page for every subcommand. To use the bundled manuals, copy
+the main manual and a section 1 page for every visible subcommand, including nested pages such
+as `baozi-session-edit(1)`. To use the bundled manuals, copy
 the archive's `man/*.1` files into `$HOME/.local/share/man/man1` and run
 `man -M "$HOME/.local/share/man" baozi`.
 

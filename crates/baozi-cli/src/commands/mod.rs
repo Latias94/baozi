@@ -13,6 +13,9 @@ mod packaging;
 mod paths;
 mod pose;
 mod render;
+mod session;
+
+pub(crate) use session::CliHost;
 mod validate;
 
 use std::error::Error;
@@ -51,6 +54,14 @@ pub(crate) fn run(
         Command::Formats { json } => formats::run(json, output)?,
         Command::Completions { shell } => packaging::completions(shell, output)?,
         Command::Man { out_dir } => packaging::man(out_dir.as_deref(), output)?,
+        session_command @ (Command::Session(_)
+        | Command::Apply(_)
+        | Command::CheckoutRecipe(_)
+        | Command::Checkpoint(_)
+        | Command::Undo(_)
+        | Command::Rollback(_)
+        | Command::Describe(_)) => return session::run(session_command, cancellation, output),
+        Command::Mcp(_) => unreachable!("MCP owns its stdio transport"),
     }
     Ok(Outcome::Success)
 }

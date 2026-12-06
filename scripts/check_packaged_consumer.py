@@ -61,6 +61,25 @@ def resolve(cargo: list[str], directory: Path, local: dict[str, Path], required:
     check_resolution(metadata, local, required)
 
 
+def check_cli_session(cli_run: list[str], cli: Path, recipe: Path) -> None:
+    session = recipe.parent / "packaged-session"
+
+    def report(*args: str) -> dict:
+        return json.loads(subprocess.check_output([*cli_run, *args, "--json"], cwd=cli))
+
+    operations = report("describe", "box", "--category", "node_ops").get("node_ops", [])
+    if [op.get("name") for op in operations] != ["box"]:
+        raise SystemExit(f"Packaged CLI did not describe the box operation: {operations}")
+    applied = report("apply", str(recipe), "--init", "--session", str(session))
+    status = report("session", "status", "--session", str(session))
+    head = applied.get("head", {})
+    if not applied.get("committed") or head.get("commit_seq") != 1 or head != status.get("head"):
+        raise SystemExit(f"Packaged CLI did not publish the expected session head: {applied}")
+    undone = report("undo", "--session", str(session))
+    if not undone.get("committed") or undone.get("head", {}).get("commit_seq") != 2 or undone["head"]["recipe_rev"] is not None:
+        raise SystemExit(f"Packaged CLI did not undo the initial session revision: {undone}")
+
+
 def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
     workspace = read_toml(ROOT / "Cargo.toml")["workspace"]
     version = workspace["package"]["version"]
@@ -182,7 +201,8 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
     ))
     if report.get("format") != "gltf" or report.get("counts", {}).get("triangles") != 12:
         raise SystemExit(f"Packaged CLI returned an unexpected recipe build inspection: {report}")
-    print("Packaged CLI help, feature and quality inspection, GLB/USDZ readback, and recipe build passed.")
+    check_cli_session(cli_run, cli, recipe)
+    print("Packaged CLI inspection, GLB/USDZ readback, recipe build, and session workflow passed.")
 
 
 def main() -> None:

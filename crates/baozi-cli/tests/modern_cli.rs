@@ -792,7 +792,16 @@ fn generators_cover_all_shells_and_manual_pages() {
         );
         let script = std::str::from_utf8(&output.stdout).unwrap();
         assert!(script.contains(signature), "{shell}: missing {signature}");
-        for subcommand in ["build", "list-scenes", "formats", "lint", "render"] {
+        for subcommand in [
+            "build",
+            "list-scenes",
+            "formats",
+            "lint",
+            "render",
+            "apply",
+            "session",
+            "mcp",
+        ] {
             assert!(script.contains(subcommand), "{shell}: missing {subcommand}");
         }
     }
@@ -807,9 +816,13 @@ fn generators_cover_all_shells_and_manual_pages() {
         );
     }
     let pages = [
+        "baozi-apply.1",
         "baozi-build.1",
+        "baozi-checkout-recipe.1",
+        "baozi-checkpoint.1",
         "baozi-completions.1",
         "baozi-convert.1",
+        "baozi-describe.1",
         "baozi-diff.1",
         "baozi-formats.1",
         "baozi-inspect.1",
@@ -817,7 +830,22 @@ fn generators_cover_all_shells_and_manual_pages() {
         "baozi-list-deps.1",
         "baozi-list-scenes.1",
         "baozi-man.1",
+        "baozi-mcp.1",
         "baozi-render.1",
+        "baozi-rollback.1",
+        "baozi-session-build.1",
+        "baozi-session-diff.1",
+        "baozi-session-edit.1",
+        "baozi-session-gc.1",
+        "baozi-session-init.1",
+        "baozi-session-inspect.1",
+        "baozi-session-lint.1",
+        "baozi-session-log.1",
+        "baozi-session-materialize.1",
+        "baozi-session-recover.1",
+        "baozi-session-status.1",
+        "baozi-session.1",
+        "baozi-undo.1",
         "baozi-validate.1",
         "baozi.1",
     ];
@@ -851,6 +879,10 @@ fn generators_cover_all_shells_and_manual_pages() {
             ],
             "baozi-diff.1" => &["--pose-at", "--clip", "name:"],
             "baozi-convert.1" => &["--bake-frame", "--bake-clip", "name:"],
+            "baozi-session-edit.1" => {
+                &["--session", "--ops-file", "--expected-head", "--request-id"]
+            }
+            "baozi-mcp.1" => &["--session", "--read-only", "--max-message-bytes"],
             _ => &[],
         };
         let unescaped = generated.replace("\\-", "-");

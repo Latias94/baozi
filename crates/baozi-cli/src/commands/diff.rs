@@ -31,8 +31,11 @@ macro_rules! compare_fields {
 
 mod connectivity;
 mod publish;
+mod session;
 mod visual;
 mod world;
+
+pub(super) use session::compare_session;
 
 pub(super) fn run(
     args: DiffArgs,

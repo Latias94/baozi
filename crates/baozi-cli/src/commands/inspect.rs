@@ -1,6 +1,6 @@
 //! Summarize imported scenes, optional feature audits, and surface quality.
 
-mod tree;
+pub(super) mod tree;
 
 use std::error::Error;
 use std::io::{self, Write};
@@ -206,7 +206,7 @@ fn write_text(
     Ok(())
 }
 
-fn quality_json(report: &MeshQualityReport) -> Value {
+pub(super) fn quality_json(report: &MeshQualityReport) -> Value {
     json!({
         "vertex_count": report.vertex_count,
         "triangle_count": report.triangle_count,

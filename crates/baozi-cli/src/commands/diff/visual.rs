@@ -20,17 +20,33 @@ mod report;
 
 pub(super) struct Report {
     pub(super) result: VisualDiffOutput,
-    output_path: Option<PathBuf>,
+    pub(super) output_path: Option<PathBuf>,
 }
 
 pub(super) fn config(args: &DiffArgs) -> VisualDiffConfig {
+    comparison_config(
+        args.visual_mode,
+        args.visual_view,
+        args.visual_profile,
+        args.visual_size,
+        args.visual_out.is_some(),
+    )
+}
+
+pub(super) fn comparison_config(
+    mode: Option<VisualModeArg>,
+    view: Option<VisualViewArg>,
+    profile: Option<VisualProfileArg>,
+    size: Option<u32>,
+    heatmap: bool,
+) -> VisualDiffConfig {
     let mut config = VisualDiffConfig::default();
-    config.mode = match args.visual_mode.unwrap_or_default() {
+    config.mode = match mode.unwrap_or_default() {
         VisualModeArg::Albedo => VisualDiffMode::Albedo,
         VisualModeArg::Clay => VisualDiffMode::Clay,
         VisualModeArg::Normals => VisualDiffMode::Normals,
     };
-    config.layout = match args.visual_view.unwrap_or_default() {
+    config.layout = match view.unwrap_or_default() {
         VisualViewArg::Quad => PreviewLayout::Quad,
         VisualViewArg::Front => PreviewLayout::Single(PreviewView::Front),
         VisualViewArg::Back => PreviewLayout::Single(PreviewView::Back),
@@ -40,15 +56,15 @@ pub(super) fn config(args: &DiffArgs) -> VisualDiffConfig {
         VisualViewArg::Bottom => PreviewLayout::Single(PreviewView::Bottom),
         VisualViewArg::Iso => PreviewLayout::Single(PreviewView::Iso),
     };
-    config.profile = match args.visual_profile.unwrap_or_default() {
+    config.profile = match profile.unwrap_or_default() {
         VisualProfileArg::Strict => VisualDiffProfile::Strict,
         VisualProfileArg::Lossy => VisualDiffProfile::Lossy,
     };
-    if let Some(size) = args.visual_size {
+    if let Some(size) = size {
         config.width = size;
         config.height = size;
     }
-    config.heatmap = args.visual_out.is_some();
+    config.heatmap = heatmap;
     config
 }
 
@@ -71,32 +87,7 @@ pub(super) fn run(
             .map_err(|error| format!("prepare heatmap {}: {error}", path.display()))
         })
         .transpose()?;
-    let [left_textures, right_textures] = decode_textures(
-        (&left.scene, poses.map(|p| &p[0].pose)),
-        (&right.scene, poses.map(|p| &p[1].pose)),
-        config,
-        cancellation,
-    )?;
-    let mut result = match poses {
-        Some([left_pose, right_pose]) => compare_pose_visuals_with_textures(
-            (&left.scene, &left_pose.pose),
-            (&right.scene, &right_pose.pose),
-            config,
-            &left_textures,
-            &right_textures,
-            cancellation,
-        ),
-        None => compare_scene_visuals_with_textures(
-            &left.scene,
-            &right.scene,
-            config,
-            &left_textures,
-            &right_textures,
-            cancellation,
-        ),
-    }
-    .map_err(|error| format!("compare visual surfaces: {error}"))?;
-    drop((left_textures, right_textures));
+    let mut result = capture([&left.scene, &right.scene], poses, config, cancellation)?;
     let output_path = if let Some(destination) = destination {
         let image = result
             .heatmap
@@ -115,6 +106,37 @@ pub(super) fn run(
         result,
         output_path,
     })
+}
+
+pub(super) fn capture(
+    [left, right]: [&Scene; 2],
+    poses: Option<&[SampledPose; 2]>,
+    config: &VisualDiffConfig,
+    cancellation: &CancellationToken,
+) -> Result<VisualDiffOutput, Box<dyn Error>> {
+    let left_pose = poses.map(|sample| &sample[0].pose);
+    let right_pose = poses.map(|sample| &sample[1].pose);
+    let [left_textures, right_textures] =
+        decode_textures((left, left_pose), (right, right_pose), config, cancellation)?;
+    match left_pose.zip(right_pose) {
+        Some((left_pose, right_pose)) => compare_pose_visuals_with_textures(
+            (left, left_pose),
+            (right, right_pose),
+            config,
+            &left_textures,
+            &right_textures,
+            cancellation,
+        ),
+        None => compare_scene_visuals_with_textures(
+            left,
+            right,
+            config,
+            &left_textures,
+            &right_textures,
+            cancellation,
+        ),
+    }
+    .map_err(|error| format!("compare visual surfaces: {error}").into())
 }
 
 fn decode_textures(
