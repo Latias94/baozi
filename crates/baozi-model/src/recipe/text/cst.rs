@@ -2,9 +2,12 @@
 
 use std::ops::Range;
 
+use crate::budget::ModelLedger;
+use crate::csg::CsgControl;
+
 use super::lexer::{Kind, Token};
-use super::parser::{Item, Statement};
-use super::{TextError, TextPosition, TextSpan};
+use super::parser::{Conditional, Field, Form, Item, Key, Statement, Value};
+use super::{TextError, TextPosition, TextSpan, push};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Trivia {
@@ -28,7 +31,6 @@ pub(crate) struct CstToken {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code, reason = "consumed by the Wave 1C override patcher")]
 pub(crate) struct OverrideSpan {
     pub(crate) name: Token,
     pub(crate) statement: TextSpan,
@@ -38,7 +40,6 @@ pub(crate) struct OverrideSpan {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code, reason = "consumed by the Wave 1C source formatter")]
 pub(crate) struct FrozenSpan {
     pub(crate) span: TextSpan,
     pub(crate) tokens: Range<usize>,
@@ -73,9 +74,185 @@ impl CstDocument {
     }
 
     /// Returns the lossless records intersecting the given byte span.
-    #[allow(dead_code, reason = "consumed by the Wave 1C source formatter")]
     pub(crate) fn token_range(&self, span: TextSpan) -> Range<usize> {
         token_range(&self.lossless, span)
+    }
+
+    pub(super) fn layout_roles(
+        &self,
+        source: &str,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Vec<LayoutRole>, TextError> {
+        let mut roles = Roles {
+            source,
+            doc: self,
+            ledger,
+            control,
+            marks: Vec::new(),
+        };
+        roles.items(&self.statements, Roles::statement)?;
+        Ok(roles.marks)
+    }
+}
+
+pub(super) struct LayoutRole {
+    pub(super) tokens: Range<usize>,
+    pub(super) unary: bool,
+}
+
+struct Roles<'doc, 'ledger, 'control> {
+    source: &'doc str,
+    doc: &'doc CstDocument,
+    ledger: &'ledger mut ModelLedger,
+    control: CsgControl<'control>,
+    marks: Vec<LayoutRole>,
+}
+
+impl Roles<'_, '_, '_> {
+    fn step(&mut self) -> Result<(), TextError> {
+        self.control.check()?;
+        self.ledger.charge_work(1)?;
+        Ok(())
+    }
+
+    fn items<T>(
+        &mut self,
+        items: &[Item<T>],
+        entry: fn(&mut Self, &T) -> Result<(), TextError>,
+    ) -> Result<(), TextError> {
+        for item in items {
+            self.step()?;
+            match item {
+                Item::Entry(item) => entry(self, item)?,
+                Item::If(branch) => self.conditional(branch, entry)?,
+                Item::For(repeat) => {
+                    self.value(&repeat.start)?;
+                    self.value(&repeat.end)?;
+                    self.items(&repeat.body, entry)?;
+                }
+                Item::Let { value, .. } => self.value(value)?,
+                Item::Assert { condition, message } => {
+                    self.assertion(condition, message.as_ref())?
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn conditional<T>(
+        &mut self,
+        branch: &Conditional<T>,
+        entry: fn(&mut Self, &T) -> Result<(), TextError>,
+    ) -> Result<(), TextError> {
+        self.value(&branch.condition)?;
+        self.items(&branch.yes, entry)?;
+        self.items(&branch.no, entry)
+    }
+
+    fn statement(&mut self, item: &Statement) -> Result<(), TextError> {
+        match item {
+            Statement::Named { name, value, .. } | Statement::Override { name, value } => {
+                self.name(*name)?;
+                self.value(value)
+            }
+            Statement::Define { name, stages } => {
+                self.name(*name)?;
+                self.values(stages)
+            }
+            Statement::Assert { condition, message } => self.assertion(condition, message.as_ref()),
+            Statement::Callable(callable) => self.items(&callable.body, Self::statement),
+            Statement::Name(value)
+            | Statement::Roots(value)
+            | Statement::Params(value)
+            | Statement::Append { value, .. }
+            | Statement::Let { value, .. }
+            | Statement::Expression(value) => self.value(value),
+        }
+    }
+
+    fn assertion(&mut self, condition: &Value, message: Option<&Value>) -> Result<(), TextError> {
+        self.value(condition)?;
+        message.map_or(Ok(()), |message| self.value(message))
+    }
+
+    fn value(&mut self, value: &Value) -> Result<(), TextError> {
+        self.step()?;
+        match &value.kind {
+            Form::Scalar(token) | Form::Param(token) => self.name(*token),
+            Form::Number { negative: true, .. } => self.minus(value),
+            Form::Tagged(name, fields) => {
+                self.name(*name)?;
+                self.fields(fields)
+            }
+            Form::Record(fields) => self.fields(fields),
+            Form::Call(name, values) => {
+                self.name(*name)?;
+                self.values(values)
+            }
+            Form::Pipe(values) => self.values(values),
+            Form::Array(items) => self.items(items, Self::value),
+            Form::Unary(kind, child) => {
+                if *kind == Kind::Minus {
+                    self.minus(value)?;
+                }
+                self.value(child)
+            }
+            Form::Binary(_, left, right) | Form::Index(left, right) => {
+                self.value(left)?;
+                self.value(right)
+            }
+            Form::If(branch) => self.conditional(branch, Self::value),
+            Form::NamedArg(name, child) => {
+                self.name(*name)?;
+                self.value(child)
+            }
+            Form::Number { .. } | Form::Expr(_) => Ok(()),
+        }
+    }
+
+    fn values(&mut self, values: &[Value]) -> Result<(), TextError> {
+        for value in values {
+            self.value(value)?;
+        }
+        Ok(())
+    }
+
+    fn fields(&mut self, fields: &[Field]) -> Result<(), TextError> {
+        for field in fields {
+            if let Key::Token(name) = field.key {
+                self.name(name)?;
+            }
+            self.value(&field.value)?;
+        }
+        Ok(())
+    }
+
+    fn name(&mut self, token: Token) -> Result<(), TextError> {
+        if token.kind == Kind::Ident && token.text(self.source).contains('{') {
+            self.mark(self.doc.token_range(token.span), false)?;
+        }
+        Ok(())
+    }
+
+    fn minus(&mut self, value: &Value) -> Result<(), TextError> {
+        for index in self.doc.token_range(value.span) {
+            self.step()?;
+            if self.doc.lossless[index].kind == CstKind::Syntax(Kind::Minus) {
+                return self.mark(index..index + 1, true);
+            }
+        }
+        unreachable!("a negative number or unary minus has a minus token");
+    }
+
+    fn mark(&mut self, tokens: Range<usize>, unary: bool) -> Result<(), TextError> {
+        debug_assert!(
+            self.marks
+                .last()
+                .is_none_or(|last| last.tokens.end <= tokens.start)
+        );
+        push(&mut self.marks, LayoutRole { tokens, unary }, self.ledger)?;
+        Ok(())
     }
 }
 

@@ -20,10 +20,13 @@ use crate::external::ExternalAssetResolver;
 mod check;
 pub(crate) mod cst;
 pub(super) mod decode;
+mod fmt_doc;
+mod fmt_print;
 mod format;
 mod lexer;
 mod lower;
 pub(crate) mod math;
+mod override_patch;
 mod parser;
 mod span;
 mod sugar;
@@ -34,7 +37,11 @@ pub use check::{
     LoopIterValue, TextCheckReport, TextCheckStats, TextDiagnostic, TextDiagnosticSeverity,
     check_recipe_bzi, check_recipe_bzi_with_cli_params,
 };
+pub use fmt_print::{format_source_bzi, format_source_bzi_with_control};
 pub use format::{format_recipe_bzi, format_template_bzi};
+pub use override_patch::{
+    patch_bzi_overrides, patch_bzi_overrides_with_control, patch_bzi_overrides_with_ledger,
+};
 pub use span::{
     ExpressionTokenSpan, PathSegment, TextError, TextOrigin, TextPosition, TextSourceMap, TextSpan,
 };

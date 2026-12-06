@@ -192,4 +192,20 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "bzi_check"
+path = "fuzz_targets/bzi_check.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bzi_fmt"
+path = "fuzz_targets/bzi_fmt.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
 [workspace]
