@@ -240,7 +240,12 @@ fn fmt_is_idempotent_and_preserves_unchanged_mtime() {
     );
     assert_eq!(fs::read(&path).unwrap(), stdout);
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    fs::File::open(&path).unwrap().set_modified(old).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     let mtime = fs::metadata(&path).unwrap().modified().unwrap();
     assert_eq!(
         report(dir, &["fmt", "rough.bzi", "--json"], 0)["files"][0]["changed"],

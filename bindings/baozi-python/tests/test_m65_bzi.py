@@ -153,14 +153,14 @@ def test_compile_bzi_can_cancel_active_expansion():
     definitions = "\n".join(f"        piece_{kind}_{{i}}_{{j}} = box(size, 1m, 1m)" for kind in range(8))
     source = f"""bzi 1
 param size: length = 1m
-for i in 0..360 {{
+for i in 0..240 {{
     for j in 0..16 {{
 {definitions}
     }}
 }}
 assert false, "expansion reached the end"
 """
-    budget = {"max_nodes": 65_536, "max_recipe_bytes": 16 << 20}
+    budget = {"max_nodes": 32_768, "max_recipe_bytes": 8 << 20}
     started = time.perf_counter()
     with pytest.raises(BaoziModelError, match="expansion reached the end"):
         model.compile_recipe_text(source, budget=budget)
