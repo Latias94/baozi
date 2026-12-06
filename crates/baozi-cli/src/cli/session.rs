@@ -4,11 +4,12 @@ mod options;
 
 use std::path::PathBuf;
 
-use baozi::session::ExpectedHead;
+use baozi::session::{CheckoutRecipeFormat, ExpectedHead};
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 
 use super::{
-    ExportFormatArg, VisualModeArg, VisualProfileArg, VisualViewArg, nonnegative_tolerance,
+    ExportFormatArg, GltfStrictPresetArg, VisualModeArg, VisualProfileArg, VisualViewArg,
+    nonnegative_tolerance,
 };
 pub(crate) use options::{DeliveryArgs, InspectContactArgs, OutputsArgs, PoseArgs, VerifyArgs};
 
@@ -159,6 +160,9 @@ pub(crate) struct EditOptions {
     pub(crate) target: Option<super::EngineTarget>,
     #[command(flatten)]
     pub(crate) verify: VerifyArgs,
+    /// Numeric preset for glTF imports. Requires --strict or an inherited strict import policy.
+    #[arg(long, value_enum, conflicts_with = "no_strict")]
+    pub(crate) gltf_strict_preset: Option<GltfStrictPresetArg>,
     #[command(flatten)]
     pub(crate) outputs: OutputsArgs,
 }
@@ -188,7 +192,7 @@ pub(crate) struct EditArgs {
 
 #[derive(Args)]
 pub(crate) struct ApplyArgs {
-    /// Recipe v1 JSON file (.bzi or .json).
+    /// Recipe v1 JSON or bzi 1 text file (.bzi or .json).
     #[arg(value_name = "RECIPE")]
     pub(crate) recipe: PathBuf,
     /// Override a declared recipe parameter. Repeat once for each key.
@@ -231,9 +235,27 @@ pub(crate) struct CheckoutArgs {
     /// Export the attached template and parameter overrides.
     #[arg(long)]
     pub(crate) template: bool,
+    /// Encoding for the recipe or attached template.
+    #[arg(long, value_enum, default_value_t = CheckoutFormatArg::Json)]
+    pub(crate) format: CheckoutFormatArg,
     /// Permit replacement of differing output files.
     #[arg(long)]
     pub(crate) overwrite: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum CheckoutFormatArg {
+    Json,
+    Bzi,
+}
+
+impl From<CheckoutFormatArg> for CheckoutRecipeFormat {
+    fn from(format: CheckoutFormatArg) -> Self {
+        match format {
+            CheckoutFormatArg::Json => Self::Json,
+            CheckoutFormatArg::Bzi => Self::Bzi,
+        }
+    }
 }
 
 #[derive(Args)]

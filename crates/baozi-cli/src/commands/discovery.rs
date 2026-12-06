@@ -15,7 +15,7 @@ pub(super) fn list_scenes(
     cancellation: &CancellationToken,
     out: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
-    let scenes = importer(args.strict, Default::default(), None, cancellation)
+    let scenes = importer(args.strict, None, Default::default(), None, cancellation)
         .list_scenes_file(&args.input)
         .map_err(|error| format!("list scenes {}: {error}", args.input.display()))?;
     if args.json {
@@ -42,7 +42,7 @@ pub(super) fn list_dependencies(
     cancellation: &CancellationToken,
     out: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
-    let deps = importer(args.strict, Default::default(), None, cancellation)
+    let deps = importer(args.strict, None, Default::default(), None, cancellation)
         .list_dependencies_file(&args.input)
         .map_err(|error| format!("list dependencies {}: {error}", args.input.display()))?;
     if args.json {

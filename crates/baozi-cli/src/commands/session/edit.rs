@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -6,19 +7,19 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use baozi::eval::ClipSelector as EvalClip;
-use baozi::model::recipe::{NodeDef, ParamDecl, ParamValue};
+use baozi::model::recipe::NodeDef;
+use baozi::model::recipe::text::{RecipeFormat, detect_recipe_format, recipe_source_payload};
 use baozi::model::{ModelErrorKind, Recipe};
 use baozi::session::{
     AssetIngest, ClipSelector, ContactConfig, EditOp, EditRequest, FindingSeverity,
     ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget, SessionControl, SessionError,
     SessionErrorKind, SessionRequest, VerifySpec, apply_patch_def_field, registry,
 };
-use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
-use crate::cli::FailOn;
 use crate::cli::session::{ApplyArgs, EditArgs, EditOptions, PoseArgs, VerifyArgs};
-use crate::commands::Outcome;
+use crate::cli::{FailOn, GltfStrictPresetArg};
+use crate::commands::{Outcome, recipe_input};
 
 use super::{CliResult, CliSession, Invocation, OpenMode, Reply, delivery, history, invalid};
 
@@ -42,26 +43,53 @@ pub(super) fn apply(
         asset_lock,
         target,
         verify,
+        gltf_strict_preset,
         outputs,
         ..
     } = args.edit;
     invocation.with_store(path, mode, dry_run, |cli| {
         let (request_id, expected_head) = history::intent(mutation);
-        let budget = cli.session.budget().max_request_bytes;
+        let budget = cli.session.budget();
         if !args.recipe.extension().is_some_and(|extension| {
             extension.eq_ignore_ascii_case("bzi") || extension.eq_ignore_ascii_case("json")
         }) {
             return Err(invalid("apply requires a .bzi or .json Recipe v1 file"));
         }
-        let bytes = read_file(&args.recipe, budget, &cli.control)?;
-        let recipe: Box<RawValue> = serde_json::from_slice(&bytes)
-            .map_err(|error| SessionError::new(SessionErrorKind::InvalidRecipe, error))?;
-        let overrides = if args.params.is_empty() {
-            BTreeMap::new()
-        } else {
-            let declared = declarations(recipe.get())?;
-            params(&declared, &args.params)?
+        let limit = budget.max_request_bytes.min(budget.model.max_recipe_bytes);
+        let bytes = read_file(&args.recipe, limit, &cli.control).map_err(|error| {
+            if error.kind == SessionErrorKind::BudgetExceeded {
+                SessionError::new(error.kind, format!("recipe exceeds the {limit} byte limit"))
+            } else {
+                error
+            }
+        })?;
+        let (recipe, mut overrides) = match detect_recipe_format(&bytes) {
+            RecipeFormat::Json => (
+                serde_json::from_slice::<Box<RawValue>>(recipe_source_payload(&bytes))
+                    .map_err(invalid_recipe)?,
+                BTreeMap::new(),
+            ),
+            RecipeFormat::BziText => {
+                let (_, parsed) = recipe_input::parse_bzi(&bytes, &budget.model, &budget.templates)
+                    .map_err(|error| {
+                        let kind = if error.error.kind == ModelErrorKind::BudgetExceeded {
+                            SessionErrorKind::BudgetExceeded
+                        } else {
+                            SessionErrorKind::InvalidRecipe
+                        };
+                        SessionError::new(kind, format!("{}:{error}", args.recipe.display()))
+                    })?;
+                (
+                    RawValue::from_string(parsed.template_json).map_err(invalid_recipe)?,
+                    parsed.param_overrides,
+                )
+            }
         };
+        if !args.params.is_empty() {
+            let pairs = recipe_input::param_pairs(&args.params).map_err(invalid)?;
+            let declared = recipe_input::declarations(recipe.get()).map_err(invalid_recipe)?;
+            overrides.extend(recipe_input::overrides(&declared, &pairs).map_err(invalid)?);
+        }
         let mut request = EditRequest::new(
             request_id,
             expected_head,
@@ -76,7 +104,15 @@ pub(super) fn apply(
         request.asset_ingest = asset_source(cli, asset_root, asset_lock, recipe_dir)?;
         request.verify = verification(&verify)?;
         request.outputs.delivery = delivery::target(target);
-        finish(cli, request, outputs, message, verify.strict, &[])
+        finish(
+            cli,
+            request,
+            outputs,
+            message,
+            verify.strict,
+            gltf_strict_preset,
+            &[],
+        )
     })
 }
 
@@ -93,6 +129,7 @@ pub(super) fn edit(
         asset_lock,
         target,
         verify,
+        gltf_strict_preset,
         outputs,
         ..
     } = args.edit;
@@ -119,7 +156,15 @@ pub(super) fn edit(
         request.asset_ingest = asset_source(cli, asset_root, asset_lock, None)?;
         request.verify = verification(&verify)?;
         request.outputs.delivery = delivery::target(target);
-        finish(cli, request, outputs, message, verify.strict, &args.set)
+        finish(
+            cli,
+            request,
+            outputs,
+            message,
+            verify.strict,
+            gltf_strict_preset,
+            &args.set,
+        )
     })
 }
 
@@ -129,29 +174,94 @@ fn finish(
     outputs: crate::cli::session::OutputsArgs,
     message: Option<String>,
     strict_import: bool,
+    preset: Option<GltfStrictPresetArg>,
     assignments: &[String],
 ) -> CliResult {
-    // Explicit --strict also selects strict imports. --no-strict changes only verification.
-    if strict_import {
-        request.import_policy = Some(ImportPolicyRecord {
-            strict: true,
-            ..ImportPolicyRecord::default()
-        });
-    }
     request.message = message;
     let plan = delivery::output_plan(cli, outputs, None)?;
     request.outputs.renders = plan.renders;
     request.outputs.exports = plan.exports;
     request.materialize = plan.materialize;
-    let receipt = if assignments.is_empty() {
-        cli.execute(SessionRequest::Edit(request))?
+    if !strict_import && preset.is_none() && assignments.is_empty() {
+        return Reply::receipt(cli.execute(SessionRequest::Edit(request))?);
+    }
+
+    // The baseline callback can only return ops. If the policy differs, restart before
+    // hashing or applying anything, keeping the original request ID and head precondition.
+    let (receipt, policy) = execute_with_policy(cli, &request, strict_import, preset, assignments);
+    let receipt = if let Some(policy) = policy {
+        request.import_policy = Some(policy);
+        execute_with_policy(cli, &request, strict_import, preset, assignments).0
     } else {
-        cli.session
-            .execute_edit_with_baseline(request, &cli.control, cli.dry_run, |revision| {
-                set_ops(revision, assignments, cli.session.budget(), &cli.control)
-            })?
+        receipt
     };
-    Reply::receipt(receipt)
+    Reply::receipt(receipt?)
+}
+
+fn execute_with_policy(
+    cli: &CliSession,
+    request: &EditRequest,
+    strict_import: bool,
+    preset: Option<GltfStrictPresetArg>,
+    assignments: &[String],
+) -> (
+    Result<baozi::session::SessionReceipt>,
+    Option<ImportPolicyRecord>,
+) {
+    let next_policy = Cell::new(None);
+    let receipt = cli.session.execute_edit_with_baseline(
+        request.clone(),
+        &cli.control,
+        cli.dry_run,
+        |revision| {
+            if strict_import || preset.is_some() {
+                let policy = import_policy(revision, strict_import, preset)?;
+                if request.import_policy.as_ref() != Some(&policy) {
+                    next_policy.set(Some(policy));
+                    return Err(SessionError::new(
+                        SessionErrorKind::HeadConflict,
+                        "import policy changed while preparing the edit",
+                    ));
+                }
+            }
+            if assignments.is_empty() {
+                Ok(request.ops.clone())
+            } else {
+                set_ops(revision, assignments, cli.session.budget(), &cli.control)
+            }
+        },
+    );
+    (receipt, next_policy.into_inner())
+}
+
+fn import_policy(
+    revision: Option<&RecipeRevision>,
+    strict_import: bool,
+    preset: Option<GltfStrictPresetArg>,
+) -> Result<ImportPolicyRecord> {
+    // --no-strict changes verification only. Preset selection may use inherited Strict mode.
+    let mut policy = revision.map_or_else(ImportPolicyRecord::default, |revision| {
+        let mut policy = revision.import_policy.clone();
+        if policy.explicit_required_formats.is_none() {
+            // Legacy records stored the union of required and locked formats.
+            // Recompute inferred requirements from the candidate's lock.
+            let locked = revision.asset_lock.format_ids().collect::<BTreeSet<_>>();
+            policy
+                .required_formats
+                .retain(|id| !locked.contains(id.as_str()));
+        }
+        policy
+    });
+    policy.strict |= strict_import;
+    if let Some(preset) = preset {
+        if !policy.strict {
+            return Err(invalid(
+                "--gltf-strict-preset requires --strict or an inherited strict import policy",
+            ));
+        }
+        policy.gltf_strict_preset = Some(preset.into());
+    }
+    Ok(policy)
 }
 
 fn asset_source(
@@ -214,9 +324,11 @@ fn set_ops(
             })?;
             let declared = match &declared {
                 Some(declared) => declared,
-                None => declared.insert(declarations(source)?),
+                None => {
+                    declared.insert(recipe_input::declarations(source).map_err(invalid_recipe)?)
+                }
             };
-            let value = param(declared, name, input)?;
+            let value = recipe_input::param_value(declared, name, input).map_err(invalid)?;
             overrides.insert(name.to_owned(), value.clone());
             ops.push(EditOp::SetParam {
                 name: name.into(),
@@ -307,43 +419,8 @@ fn patch_value(
     Ok((path.into(), registry::parse_patch_value(node, path, input)?))
 }
 
-fn declarations(source: &str) -> Result<BTreeMap<String, ParamDecl>> {
-    #[derive(Deserialize)]
-    struct Template {
-        #[serde(default)]
-        params: BTreeMap<String, ParamDecl>,
-    }
-    serde_json::from_str::<Template>(source)
-        .map(|template| template.params)
-        .map_err(|error| SessionError::new(SessionErrorKind::InvalidRecipe, error))
-}
-
-fn params(
-    declared: &BTreeMap<String, ParamDecl>,
-    assignments: &[String],
-) -> Result<BTreeMap<String, ParamValue>> {
-    let mut params = BTreeMap::new();
-    for assignment in assignments {
-        let (name, value) = assignment.split_once('=').expect("validated assignment");
-        if params
-            .insert(name.to_owned(), param(declared, name, value)?)
-            .is_some()
-        {
-            return Err(invalid(format!("duplicate parameter override {name:?}")));
-        }
-    }
-    Ok(params)
-}
-
-fn param(
-    declarations: &BTreeMap<String, ParamDecl>,
-    name: &str,
-    value: &str,
-) -> Result<ParamValue> {
-    let declared = declarations
-        .get(name)
-        .ok_or_else(|| invalid(format!("unknown recipe parameter {name:?}")))?;
-    ParamValue::parse_cli_value(declared.kind, value).map_err(invalid)
+fn invalid_recipe(error: impl std::fmt::Display) -> SessionError {
+    SessionError::new(SessionErrorKind::InvalidRecipe, error)
 }
 
 pub(super) fn verification(args: &VerifyArgs) -> Result<VerifySpec> {

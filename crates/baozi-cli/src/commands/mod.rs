@@ -12,6 +12,7 @@ mod mating;
 mod packaging;
 mod paths;
 mod pose;
+mod recipe_input;
 mod render;
 mod session;
 
@@ -21,13 +22,13 @@ mod validate;
 use std::error::Error;
 use std::path::Path;
 
-use baozi::formats::gltf::{GltfOptions, GltfSceneSelection};
+use baozi::formats::gltf::{GltfOptions, GltfSceneSelection, GltfStrictPreset};
 use baozi::scene::{Primitive, TopologyKind};
 use baozi::{
     CancellationToken, Diagnostic, ImportLimits, ImportMode, ImportReport, Importer, Scene,
 };
 
-use crate::cli::Command;
+use crate::cli::{Command, GltfStrictPresetArg};
 use crate::output::OutputContext;
 
 pub(crate) enum Outcome {
@@ -68,6 +69,7 @@ pub(crate) fn run(
 
 fn importer(
     strict: bool,
+    preset: Option<GltfStrictPresetArg>,
     limits: ImportLimits,
     scene: Option<usize>,
     cancellation: &CancellationToken,
@@ -77,10 +79,13 @@ fn importer(
     } else {
         ImportMode::Lenient
     };
-    let importer = Importer::default()
+    let mut importer = Importer::default()
         .with_mode(mode)
         .with_limits(limits)
         .with_cancellation(cancellation.clone());
+    if let Some(preset) = preset {
+        importer = importer.with_option(GltfStrictPreset::from(preset));
+    }
     if let Some(index) = scene {
         importer.with_option(
             GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(index)),

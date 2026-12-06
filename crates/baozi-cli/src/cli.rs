@@ -7,6 +7,8 @@ pub(crate) mod session;
 use std::path::PathBuf;
 
 use baozi::ImportLimits;
+use baozi::formats::gltf::GltfStrictPreset;
+use baozi::session::GltfStrictPresetRecord;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 pub(crate) use build::BuildArgs;
@@ -92,7 +94,7 @@ pub(crate) enum Command {
     /// Render geometry, material appearance, or physical contacts in orthographic views.
     /// JSON reports the geometry and pixel coverage for each output.
     Render(RenderArgs),
-    /// Compile a procedural Recipe v1 JSON file and export the resulting scene.
+    /// Compile a Recipe v1 JSON or bzi 1 text file and export the scene.
     Build(BuildArgs),
     /// Import an asset, apply requested passes, and export by file extension.
     ///
@@ -192,11 +194,38 @@ pub(crate) enum CompletionShell {
     Elvish,
 }
 
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub(crate) enum GltfStrictPresetArg {
+    /// Use the Khronos glTF Validator numeric tolerances.
+    #[default]
+    KhronosValidator,
+    /// Use Baozi's 0.1.x numeric rules.
+    Exact,
+}
+
+impl From<GltfStrictPresetArg> for GltfStrictPreset {
+    fn from(preset: GltfStrictPresetArg) -> Self {
+        match preset {
+            GltfStrictPresetArg::KhronosValidator => Self::KhronosValidator,
+            GltfStrictPresetArg::Exact => Self::Exact,
+        }
+    }
+}
+
+impl From<GltfStrictPresetArg> for GltfStrictPresetRecord {
+    fn from(preset: GltfStrictPresetArg) -> Self {
+        GltfStrictPreset::from(preset).into()
+    }
+}
+
 #[derive(Args, Default)]
 pub(crate) struct ImportArgs {
     /// Import using Baozi's strict mode.
     #[arg(long)]
     pub(crate) strict: bool,
+    /// Numeric preset for strict glTF imports [default: khronos-validator].
+    #[arg(long, value_enum, requires = "strict")]
+    pub(crate) gltf_strict_preset: Option<GltfStrictPresetArg>,
     #[command(flatten)]
     pub(crate) limits: LimitsArgs,
 }

@@ -11,8 +11,10 @@ pose and clip flags require an M4 checkout or a release containing M4. Check `ba
 `v0.1.1` provides `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
 
 Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then use
-`baozi render INPUT preview.png --layout quad --mode clay,normals --json` for CPU geometry previews.
+`baozi render INPUT quad/ --layout quad --mode clay,normals --json` for CPU geometry previews.
 Both `render` and `build --render` support `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact`.
+Multi-mode renders to `quad/` or an existing directory write one `<mode>.png` per mode. This
+also applies to `apply` and `session build` with `--render`. Dry runs create no output directories.
 `albedo` previews material and vertex colors, available base-color or diffuse textures, and alpha cutouts.
 Use `--mode shaded` for PBR or `--mode contact` for a physical contact heatmap.
 `lint` and `build --lint` accept `--check-contacts` with `--contact-tolerance METERS`,
@@ -25,6 +27,9 @@ to sample a pose. `0` is an index and `name:0` selects the exact name. `convert 
 uses the same syntax with `--bake-frame`.
 `baozi convert IN OUT --target ENGINE` selects Unity, Unreal, Godot, Bevy, or web defaults.
 Use `--normal-handedness directx` to flip normal-map green or `opengl` to keep OpenGL `+Y`.
+Strict glTF import uses `khronos-validator` by default in 0.2.0. Use `--strict --gltf-strict-preset exact`
+for the 0.1.x numeric rules. In `apply` and `session edit`, a preset can also use an inherited
+strict import policy. [glTF strict tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
 
 For procedural geometry, save this Recipe v1 JSON as `box.recipe.json`.
 
@@ -43,6 +48,13 @@ Recipe v1 supports `sweep`, `loft`, `shell`, `deform`, `bevel_edges`, and crease
 as well as nested attachments, skeletal skinning, procedural PBR textures, and spin, oscillate,
 and orbit motions. Repeat `--param KEY=VALUE`
 for distinct declared parameters and inspect `resolved_params` in the build report.
+`build` and `apply` also detect `bzi 1` text after optional comments or a BOM. Use `name = op {field: value}`
+for definitions, `root {source: name}` for placements, `|` for source pipelines, and lengths like `80mm`
+or angles like `45deg`. Use `external_part("scan.glb") | condition_external {steps: [remove_degenerates {}]}
+| fit_bounds {target_extent_m: 1.5m}` to clean and ground a scan. `collision_proxy {source: statue,
+kind: box, margin_m: 5mm}` generates an enclosing proxy. Place it as a root for a collider-only build.
+`--param KEY=VALUE` replaces the corresponding `override KEY = VALUE` in text. `build --lint --fail-on
+warning` includes cleanup findings in the gate.
 Both `build` and `convert` accept `--pack-uvs` to append an unbound atlas from UV0.
 Use `--uv-destination replace:0` for untextured procedural UV0 and `--uv-padding`,
 `--uv-resolution`, and `--uv-scope` to control the layout.
@@ -61,7 +73,8 @@ to preflight output paths and report `data.planned_artifacts` without creating f
 
 Use `checkpoint NAME` before a series of edits, `undo` to restore the preceding content state,
 and `rollback --checkpoint NAME` to restore the saved state. Use `checkout-recipe --out box.bzi`
-to write the recipe for Git. Pass `--session work.session` on each of these commands.
+for JSON or add `--format bzi` for text. Add `--template` to keep parameter declarations and overrides.
+Pass `--session work.session` on each of these commands.
 `checkpoint NAME --overwrite` updates an existing checkpoint. `--message` on `apply`,
 `session edit`, `undo`, or `rollback` is part of the idempotent request. A commit records it
 in `data.message` and commit history.
@@ -97,6 +110,7 @@ at startup.
 
 - [docs/formats/support-matrix.md](docs/formats/support-matrix.md): Authoritative input/output format support tiers and extension coverage
 - [docs/formats/standards-compliance.md](docs/formats/standards-compliance.md): Specification compliance details across supported 3D formats
+- [docs/standards-compliance.md](docs/standards-compliance.md): Baozi 0.2.0 glTF numeric presets and conformance coverage
 - [docs/model/scene-ir.md](docs/model/scene-ir.md): Owned `Scene` IR data model, typed arenas, and corner-domain attributes
 - [docs/model/coordinate-and-render-conventions.md](docs/model/coordinate-and-render-conventions.md): `SceneSpace`, handedness, up/front axes, units, winding, and UV origins
 - [docs/model/reading-scenes.md](docs/model/reading-scenes.md): Traversing scene hierarchy, placements, and instancing

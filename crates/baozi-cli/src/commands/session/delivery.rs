@@ -96,7 +96,7 @@ pub(super) fn checkout(
                 filename: names.next().expect("checkout requests a filename"),
                 template: args.template,
                 asset_lock_filename: names.next(),
-                format: Default::default(),
+                format: args.format.into(),
             }),
             materialize: Some(spec),
             ..BuildRequest::default()
@@ -294,6 +294,8 @@ fn locations(
             _ => Err(invalid("output paths must be relative to their shared parent without '..' components")),
         }).collect::<Result<Vec<_>>>().map(|parts| parts.join("/"))
     }).collect::<Result<Vec<_>>>()?;
+    // Artifact names stay relative to the shared parent even before it exists. Grant its
+    // existing ancestor so preflight can check nested destinations without creating them.
     cli.control.export_root = Some(existing_root(output_dir)?);
     Ok((
         names,

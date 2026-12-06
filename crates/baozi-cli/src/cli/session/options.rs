@@ -86,7 +86,7 @@ pub(crate) struct OutputsArgs {
     /// Export an asset to this path. Repeat for additional outputs.
     #[arg(long, value_name = "PATH")]
     pub(crate) out: Vec<PathBuf>,
-    /// PNG path for one mode, or a prefix or existing directory for multiple modes.
+    /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
     #[arg(long, value_name = "PATH")]
     pub(crate) render: Option<PathBuf>,
     /// Comma-separated preview modes [default: clay].
