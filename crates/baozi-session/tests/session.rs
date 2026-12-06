@@ -415,3 +415,107 @@ fn typed_params_and_profile_float_bits_participate_in_request_conflict() {
         SessionErrorKind::IdempotencyConflict
     );
 }
+
+#[test]
+fn strict_gltf_policy_schema_and_lenient_validation_agree() {
+    let session = Session::new(MemoryStore::new());
+    let control = SessionControl::default();
+    let described = run(
+        &session,
+        json!({"tool":"query","action":"describe","op":"edit"}),
+    );
+    assert_eq!(
+        described.data["tools"][0]["schema"]["properties"]["import_policy"]["anyOf"][0]["properties"]
+            ["gltf_strict_preset"]["anyOf"][0]["enum"],
+        json!(["khronos_validator", "exact"])
+    );
+    for preset in ["khronos_validator", "exact"] {
+        let request = json!({
+            "tool":"edit", "request_id":"invalid-preset", "expected_head":"force_latest",
+            "ops":[{"op":"replace_recipe","recipe":{"schema_version":1}}],
+            "import_policy":{"strict":false,"gltf_strict_preset":preset}
+        });
+        let error = session
+            .execute_json(&request.to_string(), &control)
+            .unwrap_err();
+        assert_eq!(error.kind, SessionErrorKind::InvalidRequest);
+        assert!(error.message.contains("gltf_strict_preset"));
+    }
+    assert_eq!(session.head(&control).unwrap().commit_seq, 0);
+}
+
+#[test]
+fn switching_gltf_strict_presets_resets_audit_without_changing_build_identity() {
+    use baozi_core::Scene;
+    use baozi_eval::ContactMatingExemption;
+    use baozi_import::Diagnostic;
+
+    struct AuditHost {
+        incomplete: bool,
+    }
+    impl SessionHost for AuditHost {
+        fn condition_scene(
+            &self,
+            _: &mut Scene,
+            _: &DeliverySpec,
+            _: &mut Vec<ContactMatingExemption>,
+            _: &SessionControl,
+        ) -> Result<HostDiagnostics, SessionError> {
+            Ok(HostDiagnostics {
+                diagnostics: vec![Diagnostic::warning("fixture.audit", "An existing warning")],
+                diagnostics_truncated: self.incomplete,
+                ..HostDiagnostics::default()
+            })
+        }
+    }
+
+    let control = SessionControl::default();
+    for (incomplete, reset_mode) in [(false, DeltaMode::Full), (true, DeltaMode::Partial)] {
+        let session = Session::new(MemoryStore::new()).with_host(AuditHost { incomplete });
+        let apply = |id, gltf_strict_preset| {
+            let SessionRequest::Edit(mut request) = edit(id, ExpectedHead::ForceLatest, "Block")
+            else {
+                unreachable!();
+            };
+            request.verify.strict = false;
+            request.import_policy = Some(ImportPolicyRecord {
+                strict: true,
+                gltf_strict_preset: Some(gltf_strict_preset),
+                ..ImportPolicyRecord::default()
+            });
+            let receipt = session
+                .execute(SessionRequest::Edit(request), &control)
+                .unwrap();
+            assert!(receipt.committed, "{:?}", receipt.gate_failures);
+            receipt
+        };
+        let exact = apply("exact", GltfStrictPresetRecord::Exact);
+        let khronos = apply("khronos", GltfStrictPresetRecord::KhronosValidator);
+        let same = apply("same", GltfStrictPresetRecord::KhronosValidator);
+        let exact_again = apply("exact-again", GltfStrictPresetRecord::Exact);
+
+        assert_ne!(exact.audit_profile_key, khronos.audit_profile_key);
+        assert_eq!(khronos.audit_profile_key, same.audit_profile_key);
+        assert_eq!(exact.audit_profile_key, exact_again.audit_profile_key);
+        assert!(exact.build_key.is_some());
+        for switched in [khronos, exact_again] {
+            assert_eq!(switched.build_key, exact.build_key);
+            assert_eq!(switched.delta_mode, reset_mode);
+            assert_eq!(switched.finding_set_complete, !incomplete);
+            assert_eq!(switched.new_findings, exact.new_findings);
+            assert!(
+                switched
+                    .new_findings
+                    .iter()
+                    .any(|finding| finding.code == "fixture.audit")
+            );
+            assert!(switched.changed_findings.is_empty());
+            assert_eq!(switched.resolved_count, 0);
+            assert!(switched.changed_parts.unwrap().assets.import_policy_changed);
+        }
+        if !incomplete {
+            assert_eq!(same.delta_mode, DeltaMode::Delta);
+            assert!(same.new_findings.is_empty());
+        }
+    }
+}

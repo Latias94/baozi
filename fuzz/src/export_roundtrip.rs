@@ -9,6 +9,7 @@ use baozi::{
     ExportedAssets, Exporter, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport,
     Importer, MemoryAssetIo, Scene,
     export::formats::{GltfBufferLayout, GltfCompression, PlyEncoding, StlEncoding},
+    formats::gltf::GltfStrictPreset,
     scene::{AnimationTarget, TopologyKind},
 };
 
@@ -110,6 +111,22 @@ fn roundtrip(data: &[u8]) -> Option<(ExportReport, ImportReport)> {
     assert_eq!(readback.format.id, export.format.id);
     assert_eq!(readback.loaded_assets().next(), Some(&path));
     assert_scene_reads(&readback.scene);
+    if export.format.id == "gltf" {
+        let options = reader
+            .options()
+            .clone()
+            .with_option(GltfStrictPreset::Exact);
+        let exact = match reader.read_asset_with(&io, &path, &options) {
+            Ok(report) => report,
+            Err(error) if matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }) => {
+                return None;
+            }
+            Err(error) => panic!("could not read exported {path} with Exact: {error}"),
+        };
+        assert_eq!(exact.format.id, export.format.id);
+        assert_eq!(exact.loaded_assets().next(), Some(&path));
+        assert_scene_reads(&exact.scene);
+    }
     Some((export, readback))
 }
 

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use baozi_import::GltfStrictPreset;
 use baozi_model::csg::CsgEngineKind;
 use baozi_model::recipe::ParamValue;
 use baozi_model::{CompileOptions, ModelBudget, ModelError, ModelErrorKind, Recipe};
@@ -15,6 +16,34 @@ mod tests;
 
 pub use diff::{AssetChanges, ChangedParts, KeyChanges, ParamChange, ParamChanges};
 pub(crate) use params::{deserialize_float, deserialize_override, deserialize_overrides};
+
+/// Numeric preset recorded for Strict glTF imports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GltfStrictPresetRecord {
+    /// Uses the Khronos glTF Validator numeric checks.
+    KhronosValidator,
+    /// Uses the Strict numeric checks from Baozi 0.1.x.
+    Exact,
+}
+
+impl From<GltfStrictPresetRecord> for GltfStrictPreset {
+    fn from(preset: GltfStrictPresetRecord) -> Self {
+        match preset {
+            GltfStrictPresetRecord::KhronosValidator => Self::KhronosValidator,
+            GltfStrictPresetRecord::Exact => Self::Exact,
+        }
+    }
+}
+
+impl From<GltfStrictPreset> for GltfStrictPresetRecord {
+    fn from(preset: GltfStrictPreset) -> Self {
+        match preset {
+            GltfStrictPreset::KhronosValidator => Self::KhronosValidator,
+            GltfStrictPreset::Exact => Self::Exact,
+        }
+    }
+}
 
 /// Serializable options that affect the model compiler's output or build identity.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

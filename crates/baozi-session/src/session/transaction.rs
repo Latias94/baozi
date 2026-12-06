@@ -14,8 +14,8 @@ use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtec
 use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
     ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditOp, EditRequest,
-    HistoryRequest, MaterializeSpec, RecipeRevision, SessionControl, SessionError,
-    SessionErrorKind, SessionHead, SessionReceipt, SessionRequest, UndoTarget,
+    GltfStrictPresetRecord, HistoryRequest, MaterializeSpec, RecipeRevision, SessionControl,
+    SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest, UndoTarget,
 };
 
 use super::Session;
@@ -53,6 +53,7 @@ impl Session {
         control.check()?;
         let (request_id, expected) = request.mutation().expect("mutation request");
         check_request_id(request_id)?;
+        // The intent and replay index use the caller's policy before revision defaults apply.
         let digest = resolver
             .is_none()
             .then(|| self.intent_digest(&request))
@@ -273,12 +274,24 @@ impl Session {
         request.verify.validate()?;
         let prior = read_revision_with_inputs(eval.store, eval.head.public.recipe_rev.as_deref())?;
         let prior_revision = prior.as_ref().map(|(revision, _)| revision);
+        let mut policy = match &request.import_policy {
+            Some(policy) => {
+                let mut policy = policy.clone();
+                if policy.strict {
+                    policy
+                        .gltf_strict_preset
+                        .get_or_insert(GltfStrictPresetRecord::KhronosValidator);
+                } else if policy.gltf_strict_preset.is_some() {
+                    return Err(invalid("gltf_strict_preset requires strict imports"));
+                }
+                policy
+            }
+            // Keep the stored preset, including the omitted value used by legacy Strict revisions.
+            None => prior_revision
+                .map(RecipeRevision::import_policy_for_edit)
+                .unwrap_or_default(),
+        };
         let mut candidate = apply_ops(prior_revision, &request.ops, &self.budget)?;
-        let mut policy = request
-            .import_policy
-            .clone()
-            .or_else(|| prior_revision.map(RecipeRevision::import_policy_for_edit))
-            .unwrap_or_default();
         let assets = eval.assets(
             &candidate.recipe,
             &policy,
@@ -548,5 +561,105 @@ impl Evaluation<'_, '_> {
             checkpoints,
             delivery: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ExpectedHead, MemoryStore, SessionBudget};
+
+    // Bytes and digest captured from M5, including a Strict policy and a default JSON checkout.
+    const M5_REQUEST: &str = concat!(
+        r#"{"tool":"edit","request_id":"m5-strict","expected_head":"force_latest","ops":[{"op":"replace_recipe","recipe":{"schema_version":1,"params":{"width":{"type":"float","default":1.25}},"defs":{"block":{"op":"box","size":[{"$param":"width"},1,1]}},"roots":[{"source":"block"}]},"params":{"width":1.25},"refresh_assets":false}],"#,
+        r#""asset_ingest":null,"import_policy":{"strict":true,"image_load_policy":"load","required_formats":[]},"#,
+        r#""verify":{"fail_on":"error","strict":true,"max_texture_size":null,"for_export":null,"contact_config":{"enabled":false,"contact_tolerance_meters":0.0001,"near_gap_threshold_meters":0.005,"warn_on_near_gap":false,"fail_on_unknown":true,"max_bodies":4096,"max_candidate_pairs":65536,"max_triangle_checks":5000000,"max_reported_pairs":256,"max_memory_bytes":67108864},"pose":{"kind":"rest"}},"#,
+        r#""outputs":{"delivery":{"target":"none","output_format":null,"optimize":null,"pack_uvs":false,"uv_padding":null,"uv_resolution":null,"uv_scope":null,"uv_destination":null,"normal_handedness":"auto","compress":null,"max_texture_size":null,"embed_mating_metadata":false},"renders":[],"exports":[],"visual_diff":null,"checkout_recipe":{"filename":"model.bzi","template":false,"asset_lock_filename":null}},"materialize":null}"#,
+    );
+    const M5_DIGEST: &str = "a1301b6b465a2b3b10df4045188ba5eee399e1b25d1878f5ea57d49010a76b54";
+
+    #[test]
+    fn m5_strict_request_retains_intent_bytes_replay_and_expiration() {
+        let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
+            max_retained_receipts: 2,
+            ..SessionBudget::default()
+        });
+        let control = SessionControl::default();
+        let request: SessionRequest = serde_json::from_str(M5_REQUEST).unwrap();
+        assert_eq!(serde_json::to_string(&request).unwrap(), M5_REQUEST);
+        assert_eq!(session.intent_digest(&request).unwrap(), M5_DIGEST);
+
+        let first = session.execute(request.clone(), &control).unwrap();
+        assert!(first.committed, "{:?}", first.gate_failures);
+        {
+            let store = session.store.maint(false, &control).unwrap();
+            let head = store.commit(false, &control).unwrap().read_head().unwrap();
+            let index = ReceiptIndex::load(&store, &head).unwrap();
+            assert_eq!(index.entries["m5-strict"].request_digest, M5_DIGEST);
+        }
+        let advance = |id: &str| {
+            let receipt = session
+                .execute(
+                    SessionRequest::Edit(EditRequest::new(
+                        id,
+                        ExpectedHead::ForceLatest,
+                        vec![EditOp::SetName {
+                            name: Some(id.into()),
+                        }],
+                    )),
+                    &control,
+                )
+                .unwrap();
+            assert!(receipt.committed, "{:?}", receipt.gate_failures);
+            receipt.head
+        };
+        let SessionRequest::Edit(edit) = &request else {
+            unreachable!("the M5 fixture is an edit");
+        };
+        let replay_resolved = |mut request: EditRequest| {
+            let ops = std::mem::take(&mut request.ops);
+            session.execute_edit_with_baseline(request, &control, false, |revision| {
+                assert!(
+                    revision.is_none(),
+                    "resolve against the original genesis state"
+                );
+                Ok(ops.clone())
+            })
+        };
+
+        let newer = advance("second");
+        for replay in [
+            session.execute(request.clone(), &control),
+            replay_resolved(edit.clone()),
+        ] {
+            let replay = replay.unwrap();
+            assert!(replay.committed && replay.replayed);
+            assert_eq!(replay.head, first.head);
+            assert_eq!(replay.current_head.as_ref(), Some(&newer));
+            assert_eq!(replay.artifacts, first.artifacts);
+        }
+
+        advance("third");
+        for replay in [
+            session.execute(request.clone(), &control),
+            replay_resolved(edit.clone()),
+        ] {
+            let error = replay.unwrap_err();
+            assert_eq!(error.kind, SessionErrorKind::IdempotencyExpired);
+            assert_eq!(error.original_commit_seq, Some(first.head.commit_seq));
+            assert_eq!(error.original_commit_id, first.head.head_commit);
+        }
+        let mut explicit = edit.clone();
+        explicit.import_policy.as_mut().unwrap().gltf_strict_preset =
+            Some(GltfStrictPresetRecord::KhronosValidator);
+        for replay in [
+            session.execute(SessionRequest::Edit(explicit.clone()), &control),
+            replay_resolved(explicit),
+        ] {
+            assert_eq!(
+                replay.unwrap_err().kind,
+                SessionErrorKind::IdempotencyConflict
+            );
+        }
     }
 }

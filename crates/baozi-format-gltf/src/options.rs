@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use baozi_import::ImportError;
 
+use crate::GltfStrictPreset;
 use crate::draco::DracoDecoder;
 use crate::extensions::GltfImportExtension;
 
@@ -14,8 +15,12 @@ pub struct GltfOptions {
     pub scene_selection: GltfSceneSelection,
     /// Controls how a primitive's tangents are handled when it has no `NORMAL` attribute.
     pub tangents_without_normals: GltfTangentsWithoutNormals,
-    /// Numeric validation settings for Strict mode.
-    pub strict_tolerances: GltfStrictTolerances,
+    /// Explicit numeric validation settings for Strict mode.
+    ///
+    /// Since 0.2.0, wrap direct assignments in `Some` or use
+    /// [`Self::with_strict_tolerances`]. `None` uses the configured [`GltfStrictPreset`]
+    /// or the Khronos Validator default.
+    pub strict_tolerances: Option<GltfStrictTolerances>,
     /// Optional Draco decoder. No decoder is built into the importer.
     pub draco_decoder: Option<Arc<dyn DracoDecoder>>,
     /// Additional extension handlers, with one handler per extension name.
@@ -31,10 +36,16 @@ impl GltfOptions {
         Self::default().with_strict_tolerances(GltfStrictTolerances::khronos_validator())
     }
 
+    /// Uses Baozi's 0.1.x numeric validation rules in Strict mode.
+    #[must_use]
+    pub fn exact_strict() -> Self {
+        Self::default().with_strict_tolerances(GltfStrictTolerances::exact())
+    }
+
     /// Sets the numeric validation settings for Strict mode.
     #[must_use]
     pub fn with_strict_tolerances(mut self, tolerances: GltfStrictTolerances) -> Self {
-        self.strict_tolerances = tolerances;
+        self.strict_tolerances = Some(tolerances);
         self
     }
 
@@ -103,9 +114,10 @@ pub enum GltfSkinWeightSumPolicy {
 
 /// Numeric tolerances for Strict glTF imports.
 ///
-/// `None` uses Baozi's default check for that field. All explicit tolerances must be finite
-/// and nonnegative. The importer checks the settings before decoding the document.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// Defaults to [`Self::khronos_validator`]. An individual `None` field uses Baozi's built-in
+/// check for that field. The importer checks that explicit tolerances are finite and
+/// nonnegative before decoding the document.
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GltfStrictTolerances {
     /// Maximum absolute difference from unit length for `NORMAL`.
@@ -131,6 +143,21 @@ pub struct GltfStrictTolerances {
     pub matrix_orthogonality: Option<f64>,
 }
 
+impl Default for GltfStrictTolerances {
+    fn default() -> Self {
+        Self::khronos_validator()
+    }
+}
+
+impl From<GltfStrictPreset> for GltfStrictTolerances {
+    fn from(preset: GltfStrictPreset) -> Self {
+        match preset {
+            GltfStrictPreset::KhronosValidator => Self::khronos_validator(),
+            GltfStrictPreset::Exact => Self::exact(),
+        }
+    }
+}
+
 impl GltfStrictTolerances {
     /// Uses Khronos `glTF-Validator 2.0.0-dev.3.10` length thresholds for directions and
     /// core rotations, along with its skin weight sum policy. Accessor extrema and vertex
@@ -145,6 +172,23 @@ impl GltfStrictTolerances {
             animation_rotation_length: Some(0.00769),
             instance_rotation_length: None,
             skin_weight_sum: GltfSkinWeightSumPolicy::KhronosValidator,
+            f32_extrema_relative: None,
+            f32_color_rounding: None,
+            matrix_orthogonality: None,
+        }
+    }
+
+    /// Uses Baozi's 0.1.x Strict rules, including rounding allowances based on the source encoding.
+    #[must_use]
+    pub const fn exact() -> Self {
+        Self {
+            normal_length: None,
+            tangent_length: None,
+            node_rotation_length: None,
+            node_rotation_component_bounds: false,
+            animation_rotation_length: None,
+            instance_rotation_length: None,
+            skin_weight_sum: GltfSkinWeightSumPolicy::EncodingAware,
             f32_extrema_relative: None,
             f32_color_rounding: None,
             matrix_orthogonality: None,

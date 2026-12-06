@@ -85,7 +85,7 @@ pub(super) fn read(
                     let mut worker = Worker {
                         bytes: &bytes,
                         mode,
-                        strict_tolerances: &strict_tolerances,
+                        strict_tolerances,
                         cancellation: &cancellation,
                         max_diagnostics: limits.max_diagnostics,
                         diagnostics: Vec::new(),
@@ -118,7 +118,7 @@ pub(super) fn read(
 struct Worker<'a> {
     bytes: &'a SharedByteBudget,
     mode: ImportMode,
-    strict_tolerances: &'a GltfStrictTolerances,
+    strict_tolerances: GltfStrictTolerances,
     cancellation: &'a CancellationToken,
     max_diagnostics: usize,
     diagnostics: Vec<Diagnostic>,
@@ -131,7 +131,7 @@ impl DecodeContext for Worker<'_> {
     }
 
     fn strict_tolerances(&self) -> GltfStrictTolerances {
-        *self.strict_tolerances
+        self.strict_tolerances
     }
 
     fn check_cancelled(&self) -> Result<(), ImportError> {

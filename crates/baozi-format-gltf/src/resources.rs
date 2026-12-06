@@ -23,7 +23,7 @@ use baozi_import::{
 
 use crate::budget::DECODED_BYTES;
 use crate::schema::{Document, item};
-use crate::{GltfOptions, GltfStrictTolerances};
+use crate::{GltfOptions, GltfStrictPreset, GltfStrictTolerances};
 
 type Bytes = SharedBytes;
 type UriData = (Bytes, Option<String>);
@@ -85,7 +85,8 @@ impl DecodeContext for ImportContext<'_> {
 
     fn strict_tolerances(&self) -> GltfStrictTolerances {
         self.option::<GltfOptions>()
-            .map(|options| options.strict_tolerances)
+            .and_then(|options| options.strict_tolerances)
+            .or_else(|| self.option::<GltfStrictPreset>().copied().map(Into::into))
             .unwrap_or_default()
     }
 

@@ -20,6 +20,21 @@ use crate::{CancellationToken, ImportLimits, ImportMode, ProgressCallback, Progr
 /// ```
 pub trait ImportOption: Any + Send + Sync + 'static {}
 
+/// Numeric validation preset for Strict glTF imports.
+///
+/// Pass this to [`ImportOptions::with_option`] and select [`ImportMode::Strict`].
+/// Explicit numeric tolerances in the glTF options take precedence.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GltfStrictPreset {
+    /// Uses the numeric checks of Khronos `glTF-Validator 2.0.0-dev.3.10`.
+    #[default]
+    KhronosValidator,
+    /// Uses Baozi's 0.1.x checks, including encoding-aware rounding tolerances.
+    Exact,
+}
+
+impl ImportOption for GltfStrictPreset {}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FormatOptions(HashMap<TypeId, Arc<dyn Any + Send + Sync>>);
 

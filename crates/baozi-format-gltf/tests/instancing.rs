@@ -216,19 +216,10 @@ fn strict_instance_rotation_repair_requires_its_own_tolerance() {
     };
     let doc = build(0.994);
     assert!(read(&importer(), &doc).is_err());
-    assert!(
-        read(
-            &importer().with_option(GltfOptions::khronos_validator()),
-            &doc
-        )
-        .is_err()
-    );
-    let configured = importer().with_option(
-        GltfOptions::khronos_validator().with_strict_tolerances(
-            GltfStrictTolerances::khronos_validator()
-                .with_instance_rotation_length_tolerance(0.007),
-        ),
-    );
+    assert!(read(&importer().with_option(GltfOptions::exact_strict()), &doc).is_err());
+    let configured = importer().with_option(GltfOptions::default().with_strict_tolerances(
+        GltfStrictTolerances::exact().with_instance_rotation_length_tolerance(0.007),
+    ));
     let report = read(&configured, &doc).unwrap();
     assert_eq!(
         report.scene.mesh_instances[0]

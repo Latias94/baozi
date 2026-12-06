@@ -38,6 +38,7 @@ pub(super) fn import_policy() -> Value {
     object(
         json!({
             "strict": flag(),
+            "gltf_strict_preset": nullable(string_enum(&["khronos_validator", "exact"])),
             "image_load_policy": { "const": "load" },
             "required_formats": array(text()),
             "explicit_required_formats": nullable(array(text())),

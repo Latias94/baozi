@@ -206,6 +206,28 @@ fn diff_reports_asset_scopes_and_compile_identity_changes() {
 }
 
 #[test]
+fn diff_compares_effective_gltf_strict_presets() {
+    let mut legacy = revision(json!([{"op":"replace_recipe","recipe":{"schema_version":1}}]));
+    legacy.import_policy.strict = true;
+    let mut exact = legacy.clone();
+    exact.import_policy.gltf_strict_preset = Some(GltfStrictPresetRecord::Exact);
+    let mut khronos = legacy.clone();
+    khronos.import_policy.gltf_strict_preset = Some(GltfStrictPresetRecord::KhronosValidator);
+    let budget = ModelBudget::default();
+    assert!(
+        ChangedParts::between(Some(&legacy), Some(&exact), &budget)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ChangedParts::between(Some(&legacy), Some(&khronos), &budget)
+            .unwrap()
+            .assets
+            .import_policy_changed
+    );
+}
+
+#[test]
 fn stored_recipe_digest_mismatch_has_a_corruption_error() {
     let mut rev = revision(json!([]));
     rev.recipe_digest = "0".repeat(64);

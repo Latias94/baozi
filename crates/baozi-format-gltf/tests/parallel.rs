@@ -8,7 +8,7 @@ use std::time::Duration;
 use baozi_core::{AnimationValues, Positions, Primitive};
 use baozi_format_gltf::{
     DracoAttributeRequest, DracoDecodeRequest, DracoDecodedAccessor, DracoDecodedPrimitive,
-    DracoDecoder, GltfImporter, GltfOptions,
+    DracoDecoder, GltfImporter, GltfOptions, GltfSceneSelection, GltfStrictPreset,
 };
 use baozi_import::{
     CancellationToken, DiagnosticSubject, FormatRegistry, ImportError, ImportErrorKind,
@@ -258,11 +258,10 @@ fn khronos_strict_repairs_match_serial_and_parallel_import() {
         doc["scenes"][0]["nodes"] = json!([0, 1, 2, 3, 4]);
         doc["skins"] = json!([{"joints":[1, 2, 3, 4]}]);
     });
-    let options = ImportOptions::new()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
+    let options = ImportOptions::new().with_mode(ImportMode::Strict);
     let serial = read(&bytes, options.clone()).unwrap();
-    let parallel = read(&bytes, options.with_thread_pool(pool())).unwrap();
+    let parallel_options = options.with_thread_pool(pool());
+    let parallel = read(&bytes, parallel_options.clone()).unwrap();
     assert_eq!(serial, parallel);
     assert_eq!(parallel.diagnostics.len(), 4);
     for (primitive, diagnostics) in parallel.diagnostics.as_chunks::<2>().0.iter().enumerate() {
@@ -281,6 +280,16 @@ fn khronos_strict_repairs_match_serial_and_parallel_import() {
         );
         assert!(output.influences.as_ref().unwrap().weights[0] < 0.25);
     }
+
+    let exact = parallel_options
+        .with_option(GltfStrictPreset::Exact)
+        .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(0)));
+    let error = read(&bytes, exact.clone()).unwrap_err();
+    assert!(error.to_string().contains("non-unit direction"), "{error}");
+    assert_eq!(
+        read(&bytes, exact.with_option(GltfOptions::khronos_validator())).unwrap(),
+        serial
+    );
 }
 
 #[test]

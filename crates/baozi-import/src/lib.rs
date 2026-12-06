@@ -39,7 +39,9 @@ pub use fs::{ExternalRefPolicy, FsAssetIo};
 pub use io::{AssetHandle, AssetIo, AssetStream, MemoryAssetIo};
 pub use limits::ImportLimits;
 pub use observation::{AssetObservation, ObservedAsset};
-pub use options::{CustomPropertiesOptions, ImageLoadPolicy, ImportOption, ImportOptions};
+pub use options::{
+    CustomPropertiesOptions, GltfStrictPreset, ImageLoadPolicy, ImportOption, ImportOptions,
+};
 pub use path::{AssetPath, PathError};
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 pub use rayon::{ThreadPool, ThreadPoolBuilder};
