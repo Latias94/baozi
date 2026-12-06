@@ -1,8 +1,6 @@
 //! Session-owned external asset snapshots and their persistent lock records.
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
-use std::fmt;
-use std::marker::PhantomData;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use baozi_import::{
@@ -12,8 +10,7 @@ use baozi_import::{
 use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
 use baozi_model::recipe::NodeDef;
 use baozi_model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
-use serde::de::{Error as _, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::materialize::protection::InputProtection;
 use crate::revision::invalid_model;
@@ -28,7 +25,7 @@ mod lock;
 mod memory;
 mod snapshot;
 pub(crate) use graph::placed_external_definitions;
-use lock::{build_lock, load_locked};
+use lock::{build_lock, load_locked, unique_asset_map};
 use snapshot::{AssetName, Capture, Files, Quota, ScopeIo};
 
 /// Explicit source for a fresh asset snapshot.
@@ -230,42 +227,6 @@ impl LockedAsset {
                 .as_ref()
                 .is_none_or(|ids| self.nested_format_ids.as_ref() == Some(ids))
     }
-}
-
-fn unique_asset_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct UniqueMap<T>(PhantomData<T>);
-
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for UniqueMap<T> {
-        type Value = BTreeMap<String, T>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("an asset map with distinct keys")
-        }
-
-        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-            let mut assets = BTreeMap::new();
-            while let Some(name) = map.next_key::<String>()? {
-                match assets.entry(name) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(map.next_value()?);
-                    }
-                    Entry::Occupied(entry) => {
-                        return Err(M::Error::custom(format!(
-                            "duplicate asset key {:?}",
-                            entry.key()
-                        )));
-                    }
-                }
-            }
-            Ok(assets)
-        }
-    }
-
-    deserializer.deserialize_map(UniqueMap(PhantomData))
 }
 
 /// Result of accessing a file during an external import.

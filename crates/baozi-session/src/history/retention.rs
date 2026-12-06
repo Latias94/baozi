@@ -262,11 +262,12 @@ pub(crate) fn check_request_id(request_id: &str) -> Result<(), SessionError> {
 pub(crate) fn request_digest(
     request: &SessionRequest,
     mut bytes: Vec<u8>,
+    max_recipe_bytes: usize,
 ) -> Result<String, SessionError> {
     if let SessionRequest::Edit(edit) = request
         && edit.ops.iter().any(EditOp::has_bzi_payload)
     {
-        bytes = normalize_bzi_leaves(&bytes, &edit.ops)?;
+        bytes = normalize_bzi_leaves(&bytes, &edit.ops, max_recipe_bytes)?;
     }
     let mut hash = Sha256::new();
     hash.update(b"baozi-req-intent-v1\0");
@@ -284,7 +285,11 @@ pub(crate) fn request_digest(
     Ok(hex)
 }
 
-fn normalize_bzi_leaves(bytes: &[u8], ops: &[EditOp]) -> Result<Vec<u8>, SessionError> {
+fn normalize_bzi_leaves(
+    bytes: &[u8],
+    ops: &[EditOp],
+    max_recipe_bytes: usize,
+) -> Result<Vec<u8>, SessionError> {
     #[derive(Deserialize)]
     struct Frame<'a> {
         #[serde(borrow)]
@@ -300,19 +305,16 @@ fn normalize_bzi_leaves(bytes: &[u8], ops: &[EditOp]) -> Result<Vec<u8>, Session
     // Use borrowed lexemes from the serialized frame so all bytes outside each
     // BZI leaf, including JSON recipes in the same batch, retain their identity.
     let frame: Frame<'_> = serde_json::from_slice(bytes).map_err(invalid)?;
-    let mut normalized = Vec::with_capacity(bytes.len());
+    let mut normalized = Vec::new();
     let mut cursor = 0;
     for (leaf, op) in frame.ops.into_iter().zip(ops) {
         if op.has_bzi_payload() {
-            let raw = leaf
-                .recipe
-                .expect("serialized replacement has a recipe")
-                .get();
-            let start = raw.as_ptr().addr() - bytes.as_ptr().addr();
-            let decoded: String = serde_json::from_str(raw).map_err(invalid)?;
+            let raw = leaf.recipe.expect("serialized replacement has a recipe");
+            let start = raw.get().as_ptr().addr() - bytes.as_ptr().addr();
+            let decoded = crate::edit::decode_bzi_source(raw, max_recipe_bytes)?;
             normalized.extend_from_slice(&bytes[cursor..start]);
             serde_json::to_writer(&mut normalized, &decoded).map_err(invalid)?;
-            cursor = start + raw.len();
+            cursor = start + raw.get().len();
         }
     }
     normalized.extend_from_slice(&bytes[cursor..]);

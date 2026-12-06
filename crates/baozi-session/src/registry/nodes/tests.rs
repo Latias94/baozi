@@ -206,6 +206,10 @@ fn kitbash_describe_exposes_step_tags_defaults_and_nested_dimensions() {
     );
     assert_eq!(simplify["lock_boundaries"]["default"], true);
     assert_eq!(simplify["lock_seams"]["default"], true);
+    assert_eq!(
+        simplify["max_error"]["anyOf"][0]["description"],
+        "Maximum error in source mesh-local units"
+    );
     assert_eq!(normals["overwrite_existing"]["default"], false);
     assert_eq!(normals["recompute_tangents"]["default"], false);
     assert_eq!(

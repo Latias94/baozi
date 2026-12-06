@@ -13,6 +13,9 @@ use baozi_model::recipe::text::{TextParseBudget, parse_recipe_bzi};
 use baozi_session::*;
 use serde_json::{Value, json};
 
+#[path = "m65_bzi_session/regressions.rs"]
+mod regressions;
+
 fn run(session: &Session, request: Value) -> SessionReceipt {
     session
         .execute_json(&request.to_string(), &SessionControl::default())
@@ -518,38 +521,6 @@ if active { unused = external_part("source.mesh") }
         );
         assert_eq!(inspect(&session).asset_lock, before);
     }
-}
-
-#[test]
-fn bzi_work_budget_carries_across_ops_and_edit_checkout_readback() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        model: ModelBudget {
-            max_nodes: 3,
-            ..ModelBudget::default()
-        },
-        ..SessionBudget::default()
-    });
-    let source = "bzi 1\nparam x: bool = false\nbase = box(1,1,1)\nif x { extra = box(1,1,1) }";
-    commit(&session, edit("initial", vec![replace(source, json!({}))]));
-    let baseline = head(&session);
-    let mut checkout = edit("checkout", vec![set("x", json!(true))]);
-    checkout["outputs"] =
-        json!({"checkout_recipe":{"filename":"template.bzi","template":true,"format":"bzi"}});
-    let batch = edit("batch", vec![set("x", json!(true)); 3]);
-    for request in [batch, checkout] {
-        let failed = run(&session, request);
-        assert!(
-            failed
-                .gate_failures
-                .iter()
-                .any(|gate| gate.code == "budget_exceeded"),
-            "{:?}",
-            failed.gate_failures
-        );
-        assert!(!failed.committed && failed.artifacts.is_empty());
-        assert_eq!(head(&session), baseline);
-    }
-    commit(&session, edit("single", vec![set("x", json!(true))]));
 }
 
 const CONTACTS: &str = r#"bzi 1

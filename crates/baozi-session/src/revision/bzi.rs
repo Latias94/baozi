@@ -2,17 +2,17 @@ use std::collections::BTreeMap;
 
 use baozi_model::csg::CsgControl;
 use baozi_model::recipe::text::{
-    NullResolver, ParsedBziRecipe, TextError, TextParseBudget,
+    NullResolver, ParsedBziRecipe, TextError, TextParseBudget, format_recipe_bzi_with_ledger,
     parse_recipe_bzi_with_params_and_ledger, patch_bzi_overrides_with_ledger,
 };
-use baozi_model::recipe::{ParamValue, TemplateBudget};
-use baozi_model::{ModelBudget, ModelLedger};
+use baozi_model::recipe::{ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
+use baozi_model::{ModelBudget, ModelLedger, Recipe};
 
 use crate::{RecipeRevision, SessionControl, SessionError, SessionErrorKind};
 
 use super::{digest_recipe_json, invalid_model, params::same_values};
 
-/// Accounts for BZI expansion and checkout within one edit or build.
+/// Accounts for recipe expansion and BZI checkout within one edit or build.
 #[derive(Debug)]
 pub(crate) struct BziBudget {
     ledger: ModelLedger,
@@ -25,6 +25,21 @@ impl BziBudget {
             ledger: ModelLedger::new(model),
             limits: TextParseBudget::for_model(model),
         }
+    }
+
+    pub(crate) fn resolve_json(
+        &mut self,
+        source: &str,
+        overrides: &BTreeMap<String, ParamValue>,
+        templates: &TemplateBudget,
+    ) -> Result<ResolvedRecipe, SessionError> {
+        Recipe::from_json_with_params_and_ledger(
+            source.as_bytes(),
+            overrides,
+            &mut self.ledger,
+            templates,
+        )
+        .map_err(invalid_model)
     }
 
     pub(crate) fn expand(
@@ -46,13 +61,16 @@ impl BziBudget {
         .map_err(invalid_text)?;
         for (name, value) in &parsed.param_overrides {
             let kind = parsed.resolved.resolved_params[name].kind();
-            if value.kind() != kind {
+            let compatible = value.kind() == kind
+                || matches!((kind, value), (ParamKind::Uint, ParamValue::Int(n)) if *n >= 0);
+            if !compatible {
                 return Err(SessionError::new(
                     SessionErrorKind::InvalidRecipe,
                     format!("BZI override {name:?} requires an explicit {kind:?} value"),
                 ));
             }
         }
+        // The model reports the total after resolving legacy `$(...)` expressions.
         self.limits.max_eval_steps = self
             .limits
             .max_eval_steps
@@ -68,6 +86,22 @@ impl BziBudget {
             .max_total_loop_iterations
             .saturating_sub(stats.loop_iterations);
         Ok(parsed)
+    }
+
+    pub(super) fn format_expanded(
+        &mut self,
+        recipe: &Recipe,
+        limits: &TextParseBudget,
+        control: CsgControl<'_>,
+    ) -> Result<String, SessionError> {
+        format_recipe_bzi_with_ledger(
+            recipe,
+            &mut self.ledger,
+            limits,
+            &TemplateBudget::default(),
+            control,
+        )
+        .map_err(invalid_text)
     }
 
     pub(super) fn checkout(
@@ -90,7 +124,10 @@ impl BziBudget {
         )
         .map_err(invalid_text)?;
         let parsed = self.expand(&text, &BTreeMap::new(), templates, control)?;
-        let canonical = parsed.recipe().to_canonical_json().map_err(invalid_model)?;
+        let canonical = parsed
+            .recipe()
+            .canonical_json_with_ledger(&mut self.ledger)
+            .map_err(invalid_model)?;
         if !same_values(&parsed.param_overrides, &revision.param_overrides)
             || !same_values(&parsed.resolved.resolved_params, &revision.resolved_params)
             || digest_recipe_json(&canonical) != revision.recipe_digest

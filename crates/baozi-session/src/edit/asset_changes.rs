@@ -17,6 +17,14 @@ impl EditCandidate {
         );
     }
 
+    pub(super) fn prune_bzi_asset_activations(&mut self) {
+        if !self.bzi_activated_refs.is_empty() {
+            let current = external_refs(&self.recipe).collect::<BTreeSet<_>>();
+            self.bzi_activated_refs
+                .retain(|reference| current.contains(reference.as_str()));
+        }
+    }
+
     pub(crate) fn check_bzi_asset_capture(
         &self,
         prior: Option<&RecipeRevision>,

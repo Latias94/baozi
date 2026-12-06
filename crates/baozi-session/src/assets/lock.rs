@@ -1,8 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
+use std::fmt;
+use std::marker::PhantomData;
 
 use baozi_core::{CancellationToken, SharedBytes};
 use baozi_import::AssetObservation;
 use baozi_model::recipe::compute_build_key;
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::store::{self, ObjectKind};
 use crate::{HostImport, SessionControl, SessionError, SessionErrorKind as Kind};
@@ -156,4 +160,40 @@ pub(super) fn model_dep_digest(
         digest = compute_build_key(&digest, &empty, block);
     }
     Ok(digest)
+}
+
+pub(super) fn unique_asset_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct UniqueMap<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for UniqueMap<T> {
+        type Value = BTreeMap<String, T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an asset map with distinct keys")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut assets = BTreeMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                match assets.entry(name) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(map.next_value()?);
+                    }
+                    Entry::Occupied(entry) => {
+                        return Err(M::Error::custom(format!(
+                            "duplicate asset key {:?}",
+                            entry.key()
+                        )));
+                    }
+                }
+            }
+            Ok(assets)
+        }
+    }
+
+    deserializer.deserialize_map(UniqueMap(PhantomData))
 }
